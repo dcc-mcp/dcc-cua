@@ -9,7 +9,7 @@ import time
 from uuid import uuid4
 
 from test_blender_workflows import (NO_CONSOLE, ROOT, confirmed_sequence, guarded_blender_task,
-                                   initial_snapshot, wait_scene)
+                                   initial_snapshot, record_connection_metrics, wait_scene)
 
 sys.path.insert(0, str(ROOT / "skills/cua-cli/scripts"))
 from checkpoint_plan import Action, Batch, Binding, Plan, Proof, Readback, run_plan
@@ -110,9 +110,10 @@ def pending_status(directory):
     return statuses
 
 
-def dispatch_and_interrupt(binary, pid, window, directory, report):
+def dispatch_and_interrupt(binary, pid, window, directory, report, *, entry="mcp-server", response_projection=None):
     report["calls"] = []
-    with guarded_blender_task(binary, pid, window, directory, report) as (_, call, _):
+    with guarded_blender_task(binary, pid, window, directory, report,
+                              entry=entry, response_projection=response_projection) as (mcp, call, _):
         binding = scene_binding(directory, pid, window)
         # Keep the native task and the activation policy with the same runner
         # that launched Blender. The worker only owns the durable journal.
@@ -145,11 +146,13 @@ def dispatch_and_interrupt(binary, pid, window, directory, report):
                 if worker.poll() is None:
                     worker.kill()
                     worker.wait(timeout=5)
+        record_connection_metrics(mcp, report)
 
 
-def resume_plan(binary, pid, window, directory, report):
+def resume_plan(binary, pid, window, directory, report, *, entry="mcp-server", response_projection=None):
     report["calls"] = []
-    with guarded_blender_task(binary, pid, window, directory, report) as (_, call, snapshot):
+    with guarded_blender_task(binary, pid, window, directory, report,
+                              entry=entry, response_projection=response_projection) as (mcp, call, snapshot):
         binding = scene_binding(directory, pid, window)
 
         def readback(expected, requested):
@@ -168,21 +171,30 @@ def resume_plan(binary, pid, window, directory, report):
                 raise RuntimeError("checkpoint attempted to replay an edit or skip the pending suffix")
             return apply_edits(call, snapshot, directory, report, expected, requested, requested, ACTIONS, 2)
 
-        return run_plan(scene_plan(binding), directory / "checkpoint.json", dispatch=dispatch, readback=readback)
+        result = run_plan(scene_plan(binding), directory / "checkpoint.json", dispatch=dispatch, readback=readback)
+        record_connection_metrics(mcp, report)
+        return result
 
 
-def benchmark_checkpoint(binary, pid, window, directory, report):
+def benchmark_checkpoint(binary, pid, window, directory, report, *, entry="mcp-server", response_projection=None):
+    report.update(entry=entry, response_projection=response_projection or "full")
     checkpoint = report["checkpoint"] = {}
     interrupted = checkpoint["interrupt"] = {}
-    dispatch_and_interrupt(binary, pid, window, directory, interrupted)
+    dispatch_and_interrupt(binary, pid, window, directory, interrupted,
+                           entry=entry, response_projection=response_projection)
     checkpoint["after_exit"] = pending_status(directory)
     resume = checkpoint["resume"] = {}
-    verified = resume_plan(binary, pid, window, directory, resume)["entries"]
+    verified = resume_plan(binary, pid, window, directory, resume,
+                           entry=entry, response_projection=response_projection)["entries"]
     checkpoint["final"] = {key: row["status"] for key, row in verified.items()}
     if checkpoint["final"] != {action.id: "verified" for action in ACTIONS}:
         raise RuntimeError("checkpoint did not verify every Blender action after resume")
 
 
-if __name__ == "__main__":
-    folder, pid, window, document_id = sys.argv[1:]
+def checkpoint_worker(arguments):
+    folder, pid, window, document_id = arguments
     interrupt_coordinator(Path(folder), Binding(int(pid), int(window), document_id))
+
+
+if __name__ == "__main__":
+    checkpoint_worker(sys.argv[1:])

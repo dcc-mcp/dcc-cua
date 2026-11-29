@@ -832,6 +832,12 @@ batched modeling and rigging keys, and checks the scene after each batch.
 python scripts/test_blender_workflows.py --entry task-jsonl --binary /path/to/dcc-cua --blender /path/to/blender --terminal-snapshot --response-projection structured_only --report terminal-plan.json
 ```
 
+`--entry task-jsonl` also selects the pointer and checkpoint benchmarks with
+`--pointer-sequence` or `--checkpoint-resume`. `--response-projection full` and
+`structured_only` are supported on both entries. Reports record the selected
+entry and the entry-specific received-byte counter; foreground guards and
+application readbacks remain the same.
+
 `host-jsonl` is the streaming CLI bridge for dcc-mcp-core and scripts. It keeps
 one negotiated Host session open, reads one `{request_id?, method, params}`
 object per line from stdin, and writes one response object per line to stdout.

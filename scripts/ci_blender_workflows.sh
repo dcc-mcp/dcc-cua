@@ -89,6 +89,10 @@ python -B plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/scripts/run.
   --report "$RUNNER_TEMP/blender-projection-structured.json" || status=$?
 "${runner[@]}" --entry task-jsonl --terminal-snapshot --response-projection structured_only \
   --report "$RUNNER_TEMP/blender-terminal-plan.json" || status=$?
+"${runner[@]}" --entry task-jsonl --pointer-sequence --response-projection structured_only \
+  --report "$RUNNER_TEMP/blender-terminal-pointer.json" || status=$?
+"${runner[@]}" --entry task-jsonl --checkpoint-resume --response-projection structured_only \
+  --report "$RUNNER_TEMP/blender-terminal-checkpoint.json" || status=$?
 python -B scripts/test_blender_projection.py --terminal "$RUNNER_TEMP/blender-terminal-plan.json" --full "$RUNNER_TEMP/blender-projection-full.json" \
   --projected "$RUNNER_TEMP/blender-projection-structured.json" \
   --report "$RUNNER_TEMP/blender-projection-comparison.json" || status=$?
