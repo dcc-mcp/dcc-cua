@@ -11,16 +11,26 @@
 Cross-platform Computer Use Automation runtime and CLI, backed by the
 open-source [CUA SDK](https://github.com/trycua/cua).
 
-## Creative software, one scoped window
+## Real modeling demos
 
-![AI-generated Kdenlive interface illustration showing a headphone video timeline, narration and music tracks, and a portrait product preview](docs/showcase/headphones-workflow-showcase.webp)
+Three backpack workflows captured from scoped application windows. The GIFs loop
+and the MP4s are playable from a local checkout. Each file is a continuous
+viewport excerpt at original speed (1×).
 
-*ImageGen interface reconstruction · workflow illustration.* A Kdenlive product
-edit makes the application context visible. DCC-CUA binds a specific application
-window so an agent can observe it, perform bounded actions, and read back the
-result. The image is generated; it does not record a DCC-CUA session or prove
-that an action or export completed.
-[Image sources, attribution and the original Kdenlive screenshot](docs/showcase/README.md).
+| Blender | Maya | 3ds Max |
+| --- | --- | --- |
+| ![Three backpacks take shape together in one Blender scene](docs/showcase/blender-modeling.gif) | ![Three backpack meshes grow through native edits in Maya](docs/showcase/maya-modeling.gif) | ![3ds Max builds one backpack after another](docs/showcase/3ds-max-modeling.gif) |
+| Shared scene with three logical input lanes · [MP4 (4.2 s)](docs/showcase/blender-modeling.mp4) | Native mesh construction from an empty scene · [MP4 (16.2 s)](docs/showcase/maya-modeling.mp4) | Serial construction, one backpack at a time · [MP4 (14.7 s)](docs/showcase/3ds-max-modeling.mp4) |
+
+Blender and the serial Max recording build Alpine, Transit and Expedition with
+230 parts. Each Max button press runs eight native feature builders for one bag.
+Maya constructs Aegis, Kestrel and Nomad from 41 meshes and shows their edges
+during modeling. The colored lane markers belong to the scene tools. Desktop
+input uses one shared OS keyboard and mouse stream.
+
+The installed Blender recipe builds the 230-part design. Maya and Max batch
+use the same 41-part design for comparison.
+[Run the batch recipes](plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/references/rebuild.md) · [Recording intervals and provenance](docs/showcase/README.md#modeling-recordings).
 
 ## Runtime and integration
 
@@ -240,7 +250,7 @@ application-rendered panel.
 
 The repository also ships standalone Agent Skills under `skills/`:
 
-- `cua-cli`: the standalone CLI control loop, verification, safety, and long-task recovery;
+- [`cua-cli`](skills/cua-cli/SKILL.md): the standalone CLI control loop, verification, safety, and long-task recovery;
 - `cua-profile-authoring`: official and user-authored semantic profile guidance.
 
 They use the released `dcc-cua` CLI and are included in release archives, so

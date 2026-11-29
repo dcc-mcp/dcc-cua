@@ -11,14 +11,20 @@
 `dcc-cua` 是基于开源 [CUA SDK](https://github.com/trycua/cua) 的跨平台
 Computer Use Automation 运行时和命令行工具，支持 Windows、Linux 和 macOS。
 
-## 把操作落在明确的软件窗口里
+## 真实建模演示
 
-![AI 生成的 Kdenlive 界面示意，展示耳机宣传片时间线、旁白与配乐轨道及竖屏产品预览](docs/showcase/headphones-workflow-showcase.webp)
+三段背包建模流程均录自绑定的应用窗口。GIF 循环播放，MP4 可在本地检出后播放。
+每个文件都截取了原录像中的一段连续视口画面，以原速（1×）播放。
 
-*ImageGen 界面重构 · 操作示意。* 用一次 Kdenlive 产品视频剪辑，展示 Agent 面对的
-软件工作区。DCC-CUA 绑定明确的应用窗口，让 Agent 观察界面、执行有边界的操作并读取结果。
-本图为生成示意，不是真实会话录屏，也不证明某次操作或导出已完成。
-[图片来源、署名与原始 Kdenlive 截图](docs/showcase/README.md)。
+| Blender | Maya | 3ds Max |
+| --- | --- | --- |
+| ![三个背包在同一个 Blender 场景中逐步成形](docs/showcase/blender-modeling.gif) | ![Maya 中的三个背包通过原生网格操作逐步成形](docs/showcase/maya-modeling.gif) | ![3ds Max 依次构建三个背包](docs/showcase/3ds-max-modeling.gif) |
+| 同一场景中的三路逻辑输入 · [MP4（4.2 秒）](docs/showcase/blender-modeling.mp4) | 从空场景开始的原生网格建模 · [MP4（16.2 秒）](docs/showcase/maya-modeling.mp4) | 逐个背包串行构建 · [MP4（14.7 秒）](docs/showcase/3ds-max-modeling.mp4) |
+
+Blender 和 Max 串行录像构建的是 Alpine、Transit、Expedition，共 230 个部件。Max 每次点击在一个回调内执行八组原生建模操作，完成一只包。Maya 构建的是 Aegis、Kestrel、Nomad，共 41 个网格，建模过程中显示网格边线。彩色标记由场景工具绘制，桌面输入共用一套系统键鼠。
+
+安装后的 Blender 配方生成 230 部件版本。Maya 与 Max 的批处理配方使用同一套 41 部件设计，方便比较。
+[运行批处理配方](plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/references/rebuild.md) · [录制区间与素材来源](docs/showcase/README.md#modeling-recordings)。
 
 项目最初来自 `dcc-mcp-core`，现在由独立仓库维护通用的 Host 协议、安全边界和
 平台能力。`dcc-mcp-core` 是它的使用方，而不是运行时依赖。发布包内只有一个
@@ -193,7 +199,7 @@ dcc-cua profile --id maya --pid $pid --window-id $hwnd --surface home --query ne
 
 发布包还包含两个独立 Agent Skill：
 
-- `skills/cua-cli`：CLI 控制循环、验证、安全策略和长任务恢复；
+- [`cua-cli`](skills/cua-cli/SKILL.md)：CLI 控制循环、验证、安全策略和长任务恢复；
 - `skills/cua-profile-authoring`：官方及用户自定义 Profile 的编写规范。
 
 ## 常用 CLI

@@ -1,7 +1,7 @@
 {
   "name": "dcc-cua-computer-use",
-  "version": "0.6.0",
-  "description": "Automation-first exact-window bridge for the installed dcc-cua runtime.",
+  "version": "0.7.0",
+  "description": "Exact-window CUA bridge and editable backpack modeling recipes for Blender, Maya and 3ds Max.",
   "author": {
     "name": "loonghao",
     "email": "hal.long@outlook.com",
@@ -16,6 +16,7 @@
     "exact-window",
     "automation"
   ],
+  "skills": "./skills/",
   "mcpServers": "./.mcp.json",
   "interface": {
     "displayName": "dcc-cua",
@@ -28,7 +29,7 @@
     "defaultPrompt": [
       "Start this exact-window DCC-CUA task and report its provider, runtime, PID, and HWND.",
       "Operate this bounded DCC-CUA task and verify every mutation.",
-      "Stop the DCC-CUA task when the requested work is complete."
+      "Build the three showcase backpacks in an empty scene and verify the saved model."
     ],
     "screenshots": [],
     "brandColor": "#00A8C6"
