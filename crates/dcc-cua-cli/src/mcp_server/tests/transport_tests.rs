@@ -192,3 +192,33 @@ async fn terminal_lines_share_tool_dispatch_metrics_and_cleanup() {
     assert!(replies[3]["error"].is_object() || replies[3]["result"]["isError"] == true);
     assert_eq!(published(&path)["shutdown"]["cleanup_status"], "completed");
 }
+
+#[rstest]
+#[tokio::test]
+async fn terminal_initializes_connection_identity_before_the_first_tool_call() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().canonicalize().unwrap().join("connections");
+    let server = isolated_server(&path);
+    let (mut client, stream) = tokio::io::duplex(256);
+    let mut input = BufReader::new(stream);
+    let mut output = Vec::new();
+    let future = run_connection(server, &mut input, &mut output, Framing::Terminal);
+    tokio::pin!(future);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), &mut future)
+            .await
+            .is_err()
+    );
+    let record = published(&path);
+    assert_eq!(record["state"], "initialized");
+    assert_eq!(record["client_info"]["name"], "dcc-cua-task-jsonl");
+    let registry = crate::connection_diagnostics::list_connections(Some(path.clone()));
+    assert!(
+        crate::extension_transport::candidate_records(registry)
+            .unwrap()
+            .is_empty()
+    );
+    client.shutdown().await.unwrap();
+    future.await.unwrap();
+    assert_eq!(published(&path)["shutdown"]["cleanup_status"], "completed");
+}

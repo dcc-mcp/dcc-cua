@@ -330,6 +330,15 @@ impl TaskAuthorizationServer {
         }
     }
 
+    fn initialize_client(&mut self, params: &Value) {
+        if self.client_display_name.is_none() {
+            self.client_display_name = Some(client_display_name(params));
+            if let Some(diagnostics) = self.diagnostics.as_mut() {
+                diagnostics.initialized(params);
+            }
+        }
+    }
+
     async fn handle_rpc(&mut self, message: Value) -> Option<Value> {
         self.update_diagnostics();
         let id = message.get("id").cloned().unwrap_or(Value::Null);
@@ -353,11 +362,8 @@ impl TaskAuthorizationServer {
             .filter(|value| value.is_object())
             .cloned()
             .unwrap_or_else(|| json!({}));
-        if method == "initialize" && self.client_display_name.is_none() {
-            self.client_display_name = Some(client_display_name(&params));
-            if let Some(diagnostics) = self.diagnostics.as_mut() {
-                diagnostics.initialized(&params);
-            }
+        if method == "initialize" {
+            self.initialize_client(&params);
         }
         let result = match method {
             "initialize" => Ok(json!({
@@ -1826,6 +1832,11 @@ async fn run_connection<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     framing: Framing,
 ) -> Result<(), Box<dyn Error>> {
     let mut reason = CloseReason::InputError;
+    if framing == Framing::Terminal {
+        server.initialize_client(&json!({"clientInfo": {
+            "name": "dcc-cua-task-jsonl", "title": "DCC-CUA CLI", "version": env!("CARGO_PKG_VERSION")
+        }}));
+    }
     let result = run_transport(&mut server, input, output, &mut reason, framing).await;
     // Preserve the last observed task/Host associations at disconnect. Dropping
     // transports below does not attest that Host cleanup has finished.

@@ -810,7 +810,8 @@ supervisor does not already own an endpoint.
 
 Use `dcc-cua task-jsonl` for authorized window tasks from a terminal script.
 Keep the process open and send one `{id,name,arguments}` object per line. It
-runs the same task service as `dcc-cua mcp-server`. The tool names,
+runs the same task service as `dcc-cua mcp-server` and initializes its
+connection as `dcc-cua-task-jsonl` for diagnostics and browser-provider discovery. The tool names,
 arguments, scoped task IDs and results follow the MCP task contract.
 Each reply carries the matching ID and either a tool result or a protocol error.
 Check `result.isError` before consuming `result.structuredContent`. Use
