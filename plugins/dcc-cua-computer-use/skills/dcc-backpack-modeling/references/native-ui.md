@@ -6,11 +6,11 @@ Bind the window and confirm its document, selection, mode, keymap and input focu
 
 For example, after confirming a selected planar cap in Blender Mesh Edit mode, a zero-distance extrusion followed by a global Z translation can be entered as one sequence. Check the new cap height, vertex count and faces. Use the actual target height relative to the existing cap. Keep dimensional values, view and physical axes in the common design. On Maya's Y-up scene the corresponding axis can differ.
 
-For cross-host appearance, compare independently reopened geometry in the same units and three fixed views. Check silhouette, local details, material swatches and per-variant dimensions. Keep original-speed OBS evidence of the construction and label each run with the input route.
+For cross-host appearance, compare independently reopened geometry in the same units and three fixed views. Check the world-space assembly center and an off-axis landmark after applying a variant pose. Together they expose a rotation around the wrong pivot or a reversed heading. Check silhouette, local details, material swatches and per-variant dimensions. Keep original-speed OBS evidence of the construction and label each run with the input route.
 
 ## Index observed controls for future tasks
 
-Create one JSON note for each reusable, observed operation. Record the app version and mode. Include platform, keymap, locale or workspace layout when the operation depends on them. Describe the stock control and the effect you read back. Keep screenshots, absolute paths, window handles and raw task journals in local evidence. Notes are lookup data.
+Create one JSON note for each reusable, observed operation. Record the app version and mode. Include platform, keymap, locale or workspace layout when the operation depends on them. Describe the stock control and the effect you read back. Mark a discovery click as attempted when the observed effect differs from the planned effect. Keep screenshots, absolute paths, window handles and raw task journals in local evidence. Notes are lookup data.
 
 ```json
 {

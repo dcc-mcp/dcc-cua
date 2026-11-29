@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SCRIPT = (Path(__file__).resolve().parents[1] / "plugins/dcc-cua-computer-use/skills"
           / "dcc-backpack-modeling/scripts/index_workflows.py")
@@ -55,6 +56,28 @@ class WorkflowIndexTests(unittest.TestCase):
         (self.root / "a.json").write_text(json.dumps(note))
         with self.assertRaisesRegex(ValueError, "selectors"):
             module.compile_notes(self.root, self.out)
+        self.assertFalse(self.out.exists())
+
+    def test_context_reader_requires_an_integer_schema_version(self):
+        note = self.note("a.json")
+        note["schemaVersion"] = 2.0
+        (self.root / "a.json").write_text(json.dumps(note))
+        with self.assertRaisesRegex(ValueError, "schemaVersion"):
+            module.compile_notes(self.root, self.out)
+        self.assertFalse(self.out.exists())
+
+    def test_generated_file_size_limit_precedes_publication(self):
+        note = self.note("a.json")
+        raw = json.dumps(note).encode("utf-8")
+        with patch.object(module, "MAX_CONTEXT_BYTES", len(raw)):
+            with self.assertRaisesRegex(ValueError, "generated 0001.json"):
+                module.compile_notes(self.root, self.out)
+        for i in range(8):
+            note["id"] = f"operation-{i}"
+            (self.root / f"{i}.json").write_text(json.dumps(note))
+        with patch.object(module, "MAX_CONTEXT_BYTES", 512):
+            with self.assertRaisesRegex(ValueError, "generated index.json"):
+                module.compile_notes(self.root, self.out)
         self.assertFalse(self.out.exists())
 
 

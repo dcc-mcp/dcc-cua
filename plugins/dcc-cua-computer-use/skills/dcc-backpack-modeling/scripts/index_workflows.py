@@ -8,6 +8,8 @@ from pathlib import Path
 import re
 import tempfile
 
+MAX_CONTEXT_BYTES = 2 * 1024 * 1024
+
 
 def text_map(note, name):
     values = note.get(name)
@@ -24,11 +26,11 @@ def compile_notes(source, output):
         raise ValueError("choose a new output directory for this index snapshot")
     groups = defaultdict(dict)
     for path in sorted(source.glob("*.json")):
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > 2 * 1024 * 1024:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > MAX_CONTEXT_BYTES:
             raise ValueError(f"invalid workflow note: {path.name}")
         note = json.loads(path.read_text(encoding="utf-8"))
         try:
-            if note["schemaVersion"] != 2:
+            if type(note["schemaVersion"]) is not int or note["schemaVersion"] != 2:
                 raise ValueError("expected schemaVersion 2")
             verification = note["verification"]
             if verification["status"] in ("attempted", "failed", "unconfirmed"):
@@ -69,7 +71,10 @@ def compile_notes(source, output):
 
 
 def write_json(path, value):
-    path.write_text(json.dumps(value, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    data = (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8")
+    if len(data) > MAX_CONTEXT_BYTES:
+        raise ValueError(f"generated {path.name} exceeds the context file size limit")
+    path.write_bytes(data)
 
 
 if __name__ == "__main__":
