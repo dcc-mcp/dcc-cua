@@ -2,8 +2,9 @@ use super::*;
 mod activation_integration;
 use rstest::rstest;
 use std::sync::{
-    Arc, Barrier,
+    Arc, Barrier, Mutex,
     atomic::{AtomicBool, AtomicUsize, Ordering},
+    mpsc::{Receiver, SyncSender, sync_channel},
 };
 use std::time::{Duration, Instant};
 use windows_sys::Win32::{
@@ -12,16 +13,64 @@ use windows_sys::Win32::{
     System::LibraryLoader::GetModuleHandleW,
     UI::WindowsAndMessaging::{
         CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-        GWLP_USERDATA, GetMessageW, MSG, PostQuitMessage, RegisterClassW, SetWindowLongPtrW,
-        TranslateMessage, UnregisterClassW, WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_NCCREATE,
-        WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, MSG, PostMessageW, PostQuitMessage,
+        RegisterClassW, SetWindowLongPtrW, TranslateMessage, UnregisterClassW, WM_APP, WM_CLOSE,
+        WM_ERASEBKGND, WM_NCCREATE, WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     },
 };
 
 struct Fixture {
     window: HWND,
     worker: Option<std::thread::JoinHandle<()>>,
-    delayed: Arc<AtomicBool>,
+    gate: Arc<QueueGate>,
+}
+
+struct QueueGate {
+    entered: Mutex<Option<SyncSender<()>>>,
+    exited: Mutex<Option<SyncSender<()>>>,
+    release: AtomicBool,
+}
+
+impl QueueGate {
+    fn new() -> Self {
+        Self {
+            entered: Mutex::new(None),
+            exited: Mutex::new(None),
+            release: AtomicBool::new(true),
+        }
+    }
+}
+
+fn signal(slot: &Mutex<Option<SyncSender<()>>>) {
+    let sender = slot
+        .lock()
+        .expect("the owned fixture signal state must be usable")
+        .take();
+    if let Some(sender) = sender {
+        let _ = sender.send(());
+    }
+}
+
+struct QueueBlockGuard {
+    gate: Arc<QueueGate>,
+    exited: Option<Receiver<()>>,
+}
+
+impl QueueBlockGuard {
+    fn release(&mut self) {
+        self.gate.release.store(true, Ordering::SeqCst);
+        if let Some(exited) = self.exited.take() {
+            exited
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the owned fixture callback must return after explicit release");
+        }
+    }
+}
+
+impl Drop for QueueBlockGuard {
+    fn drop(&mut self) {
+        self.gate.release.store(true, Ordering::SeqCst);
+    }
 }
 
 static FIXTURE_INDEX: AtomicUsize = AtomicUsize::new(0);
@@ -36,9 +85,10 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
         return 0;
     }
     if message == WM_APP + 7 {
-        let delayed = unsafe { &*(l as *const AtomicBool) };
-        if delayed.load(Ordering::SeqCst) {
-            std::thread::sleep(Duration::from_millis(220));
+        let gate = unsafe { &*(GetWindowLongPtrW(window, GWLP_USERDATA) as *const QueueGate) };
+        signal(&gate.entered);
+        while !gate.release.load(Ordering::SeqCst) {
+            std::thread::sleep(Duration::from_millis(1));
         }
         return 1;
     }
@@ -50,11 +100,11 @@ unsafe extern "system" fn procedure(window: HWND, message: u32, w: WPARAM, l: LP
 
 impl Fixture {
     fn new() -> Self {
-        let delayed = Arc::new(AtomicBool::new(false));
+        let gate = Arc::new(QueueGate::new());
         let ready = Arc::new(Barrier::new(2));
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let (sender, receiver) = sync_channel(1);
         let worker = {
-            let delayed = Arc::clone(&delayed);
+            let gate = Arc::clone(&gate);
             let ready = Arc::clone(&ready);
             std::thread::spawn(move || unsafe {
                 let class = format!(
@@ -89,7 +139,7 @@ impl Fixture {
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                     instance,
-                    Arc::as_ptr(&delayed).cast(),
+                    Arc::as_ptr(&gate).cast(),
                 );
                 assert!(!window.is_null());
                 sender.send(window as usize as u64).unwrap();
@@ -97,7 +147,11 @@ impl Fixture {
                 let mut message: MSG = std::mem::zeroed();
                 while GetMessageW(&mut message, std::ptr::null_mut(), 0, 0) > 0 {
                     TranslateMessage(&message);
+                    let blocking = message.message == WM_APP + 7;
                     DispatchMessageW(&message);
+                    if blocking {
+                        signal(&gate.exited);
+                    }
                 }
                 DestroyWindow(window);
                 UnregisterClassW(class.as_ptr(), instance);
@@ -108,26 +162,37 @@ impl Fixture {
         Self {
             window,
             worker: Some(worker),
-            delayed,
+            gate,
         }
     }
 
-    fn fail_after_delay(&self) {
-        self.delayed.store(true, Ordering::SeqCst);
-        let mut result = 0;
-        let dispatched = unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::SendMessageTimeoutW(
-                self.window,
-                WM_APP + 7,
-                0,
-                Arc::as_ptr(&self.delayed) as isize,
-                windows_sys::Win32::UI::WindowsAndMessaging::SMTO_ABORTIFHUNG,
-                30,
-                &mut result,
-            )
+    fn start_delayed_queue(&self) -> QueueBlockGuard {
+        let (entered_sender, entered_receiver) = sync_channel(1);
+        let (exited_sender, exited_receiver) = sync_channel(1);
+        *self
+            .gate
+            .entered
+            .lock()
+            .expect("the owned fixture signal state must be usable") = Some(entered_sender);
+        *self
+            .gate
+            .exited
+            .lock()
+            .expect("the owned fixture signal state must be usable") = Some(exited_sender);
+        self.gate.release.store(false, Ordering::SeqCst);
+        let blocked = QueueBlockGuard {
+            gate: Arc::clone(&self.gate),
+            exited: Some(exited_receiver),
         };
-        assert_eq!(dispatched, 0, "owned fixture must delay its message queue");
-        self.delayed.store(false, Ordering::SeqCst);
+        let posted = unsafe { PostMessageW(self.window, WM_APP + 7, 0, 0) };
+        assert_ne!(
+            posted, 0,
+            "the owned fixture must post its blocking callback"
+        );
+        entered_receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the owned fixture must acknowledge callback entry");
+        blocked
     }
 }
 
@@ -194,7 +259,7 @@ fn delayed_owned_queue_records_role_phase_elapsed_and_bound(
     #[case] phase: ActivationProbePhase,
 ) {
     let fixture = Fixture::new();
-    fixture.fail_after_delay();
+    let mut blocked = fixture.start_delayed_queue();
     let started = Instant::now();
     let error = probe(fixture.window, role, phase, 40).unwrap_err();
     let elapsed = started.elapsed();
@@ -214,6 +279,15 @@ fn delayed_owned_queue_records_role_phase_elapsed_and_bound(
     let encoded = serde_json::to_value(&diagnostic).unwrap();
     assert_eq!(encoded.as_object().unwrap().len(), 5);
     println!("probe diagnostic {encoded}");
+    blocked.release();
+    assert!(
+        probe_activation_input_queue(
+            fixture.window,
+            ActivationProbeRole::Target,
+            ActivationProbePhase::FinalSynchronization,
+        )
+        .is_ok()
+    );
 }
 
 #[rstest]
@@ -228,7 +302,7 @@ fn probe_clears_last_error_before_each_call() {
         )
         .is_ok()
     );
-    fixture.fail_after_delay();
+    let mut blocked = fixture.start_delayed_queue();
     let UiaError::ActivationProbeFailed(diagnostic) = probe(
         fixture.window,
         ActivationProbeRole::Target,
@@ -243,4 +317,5 @@ fn probe_clears_last_error_before_each_call() {
         "a failed probe must clear stale Win32 error state"
     );
     assert!(!format!("{diagnostic:?}").is_empty());
+    blocked.release();
 }
