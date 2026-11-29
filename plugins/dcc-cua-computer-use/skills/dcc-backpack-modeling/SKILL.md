@@ -1,6 +1,6 @@
 ---
 name: dcc-backpack-modeling
-description: Rebuild the DCC-CUA three-backpack showcase as editable Blender, Maya or 3ds Max geometry. Use for native scripted modeling, batch reproduction and checking the saved scene.
+description: Rebuild the DCC-CUA three-backpack showcase as editable Blender, Maya or 3ds Max geometry. Use for native scripted modeling, batch reproduction, and testing hard-surface modeling techniques on a controlled asset.
 license: MIT
 metadata:
   dcc-mcp:
@@ -12,6 +12,9 @@ metadata:
 # Rebuild the three backpacks
 
 Select the user's DCC and use the [native commands and verification steps](references/rebuild.md).
+For editable repetition and continuous seams, use the
+[hard-surface comparison](references/hard-surface.md). Test each rule on
+the same asset before carrying it into a production recipe.
 Resolve the scripts relative to this installed skill. Use a fresh output path and
 an empty modeling document. A new batch process lets the artist keep their
 current document open.

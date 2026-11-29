@@ -37,6 +37,9 @@ For an operation with a scripting fallback, verify the same native result
 against the recipe's output contract. See the
 [cross-adapter modeling contract](https://github.com/dcc-mcp/dcc-mcp-core/tree/477d57e36fdff727373592bb939b238d80089198/skills/mesh-ops).
 
+Use the [controlled hard-surface comparison](hard-surface.md) to test an
+editable repeat count or the seam between two sections before adapting a recipe.
+
 Maya and Max run 24 groups of three stages. Each native stage has 13
 readbacks, including the starting state and intermediate edits, for 72
 commits and 936 samples. Blender runs eight groups of three features, for 24

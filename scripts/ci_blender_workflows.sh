@@ -72,6 +72,13 @@ runner+=(--binary "$binary" --blender "$blender")
 # Each invocation owns a fresh Blender process. Collect all application
 # readbacks even when one fixture fails, and keep the CI result failing.
 status=0
+comparison=("$blender" --background --factory-startup --disable-autoexec --python-exit-code 1
+  --python plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/scripts/blender_sleeve_comparison.py --)
+if "${comparison[@]}" build "$RUNNER_TEMP/blender-sleeve"; then
+  "${comparison[@]}" verify "$RUNNER_TEMP/blender-sleeve" || status=$?
+else
+  status=$?
+fi
 python -B plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/scripts/run.py \
   blender --executable "$blender" --output "$RUNNER_TEMP/blender-backpacks" || status=$?
 "${runner[@]}" --report "$RUNNER_TEMP/blender-workflows.json" || status=$?
