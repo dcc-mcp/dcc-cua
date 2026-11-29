@@ -122,6 +122,12 @@ struct InputGuard<'a> {
     focus: u32,
 }
 
+pub(super) struct FocusLifecycle {
+    pub(super) window: Window,
+    pub(super) destroyed: bool,
+    previous_mask: EventMask,
+}
+
 // Fence only a single press/release group. Delays, Escape polling on its
 // own client, and application state readback run outside the server grab.
 struct DispatchFence(Arc<Connection>);
@@ -154,6 +160,58 @@ impl Drop for DispatchFence {
 }
 
 impl LinuxPixels {
+    // The caller holds the server fence while reading focus and subscribing,
+    // so the receiver cannot be destroyed and replaced between those steps.
+    fn pin_focus_lifecycle(&mut self, focus: Window) -> ComputerUseResult<()> {
+        if focus == 0 || focus == self.window {
+            return Ok(());
+        }
+        let previous_mask = self
+            .connection
+            .get_window_attributes(focus)
+            .map_err(native)?
+            .reply()
+            .map_err(native)?
+            .your_event_mask;
+        self.connection
+            .change_window_attributes(
+                focus,
+                &ChangeWindowAttributesAux::new()
+                    .event_mask(previous_mask | EventMask::STRUCTURE_NOTIFY),
+            )
+            .map_err(native)?
+            .check()
+            .map_err(native)?;
+        self.focus_lifecycle = Some(FocusLifecycle {
+            window: focus,
+            destroyed: false,
+            previous_mask,
+        });
+        Ok(())
+    }
+
+    fn clear_focus_lifecycle(&mut self) -> ComputerUseResult<bool> {
+        if self.focus_lifecycle.is_none() {
+            return Ok(false);
+        }
+        self.connection.stream().renew();
+        let _fence = DispatchFence::acquire(&self.connection)?;
+        self.drain_events(false)?;
+        let focus = self.focus_lifecycle.take().expect("active focus lifecycle");
+        // Never alter the event mask of a replacement with the same XID.
+        if !focus.destroyed {
+            self.connection
+                .change_window_attributes(
+                    focus.window,
+                    &ChangeWindowAttributesAux::new().event_mask(focus.previous_mask),
+                )
+                .map_err(native)?
+                .check()
+                .map_err(native)?;
+        }
+        Ok(focus.destroyed)
+    }
+
     fn dispatch_fence(
         &mut self,
         frame: &ExecutionFrame,
@@ -226,6 +284,16 @@ impl LinuxPixels {
     fn validate_input(&mut self, guard: &InputGuard<'_>) -> ComputerUseResult<()> {
         drop(self.admit_input(guard)?);
         let target = self.target()?;
+        if self
+            .focus_lifecycle
+            .as_ref()
+            .is_some_and(|focus| focus.destroyed)
+        {
+            return Err(refused(
+                ComputerUseErrorCode::InvalidTarget,
+                "the focused X11 receiver was destroyed during this action; observe again before continuing",
+            ));
+        }
         if target.bounds != guard.observation.source_rect
             || target.pid != guard.observation.process_id
             || target.window_id != guard.observation.window_handle
@@ -270,14 +338,52 @@ impl LinuxPixels {
         generation: u64,
         cancelled: Arc<AtomicBool>,
     ) -> ComputerUseResult<ComputerUseToolResult> {
-        let guard = InputGuard {
-            deadline,
-            generation,
-            cancelled: &cancelled,
-            observation: &observation,
-            focus: focus_window(&self.connection, self.window)?,
-        };
-        self.validate_input(&guard)?;
+        let outcome = (|| {
+            self.begin()?;
+            let fence = DispatchFence::acquire(&self.connection)?;
+            self.drain_events(false)?;
+            let focus = focus_window(&self.connection, self.window)?;
+            self.pin_focus_lifecycle(focus)?;
+            drop(fence);
+            let guard = InputGuard {
+                deadline,
+                generation,
+                cancelled: &cancelled,
+                observation: &observation,
+                focus,
+            };
+            self.guarded_dispatch_inner(&action, &guard)
+        })();
+        let cleanup = self.clear_focus_lifecycle();
+        if cleanup.is_err() {
+            self.usable = false;
+        }
+        outcome.and_then(|result| {
+            if cleanup? {
+                return Err(refused(
+                    ComputerUseErrorCode::InvalidTarget,
+                    "the focused X11 receiver was destroyed during this action; observe again before continuing",
+                )
+                .with_details(ComputerUseErrorDetails {
+                    action_attempted: Some(true),
+                    input_sent: Some(ComputerUseInputState::Unknown),
+                    completion: Some(ComputerUseCompletionState::Unknown),
+                    effect_unknown: Some(true),
+                    blind_retry: Some(false),
+                    fresh_observation_required: Some(true),
+                    ..Default::default()
+                }));
+            }
+            Ok(result)
+        })
+    }
+
+    fn guarded_dispatch_inner(
+        &mut self,
+        action: &ComputerUseAction,
+        guard: &InputGuard<'_>,
+    ) -> ComputerUseResult<ComputerUseToolResult> {
+        self.validate_input(guard)?;
         let map = Keymap::read(self)?;
         let steps = action
             .keys
@@ -288,8 +394,9 @@ impl LinuxPixels {
         let mut wait_ms = 0;
         let start = Instant::now();
         let dispatch = (|| {
-            let frame = ExecutionFrame::show(self, observation.source_rect, map.code(0xff1b)?)?;
-            self.validate_input(&guard)?;
+            let frame =
+                ExecutionFrame::show(self, guard.observation.source_rect, map.code(0xff1b)?)?;
+            self.validate_input(guard)?;
             let pointer = self
                 .connection
                 .query_pointer(guard.focus)
@@ -328,7 +435,7 @@ impl LinuxPixels {
                 ..Default::default()
             };
             if matches!(action.action.as_str(), "move" | "click" | "drag") {
-                self.pointer_action(&action, base, &guard, &frame, &mut attempted)?;
+                self.pointer_action(action, base, guard, &frame, &mut attempted)?;
             } else {
                 for (index, chord) in steps.iter().enumerate() {
                     if index != 0 {
@@ -336,19 +443,19 @@ impl LinuxPixels {
                         let until = before + Duration::from_millis(action.delay_ms.unwrap_or(0));
                         while let Some(remaining) = until.checked_duration_since(Instant::now()) {
                             std::thread::sleep(remaining.min(Duration::from_millis(8)));
-                            drop(self.admit_input(&guard)?);
+                            drop(self.admit_input(guard)?);
                             frame.check_escape()?;
                         }
                         wait_ms += before.elapsed().as_millis() as u64;
                     }
-                    let _fence = self.dispatch_fence(&frame, &guard)?;
+                    let _fence = self.dispatch_fence(&frame, guard)?;
                     if Keymap::read(self)? != map {
                         return Err(invalid(
                             "the X11 keyboard mapping changed during the sequence",
                         ));
                     }
                     let mut state = 0;
-                    let _admission = self.admit_input(&guard)?;
+                    let _admission = self.admit_input(guard)?;
                     attempted = true;
                     for &(code, mask) in chord {
                         self.send_event(
@@ -376,7 +483,7 @@ impl LinuxPixels {
                     }
                 }
             }
-            self.validate_input(&guard)?;
+            self.validate_input(guard)?;
             frame.validate(self)
         })();
         if let Err(error) = dispatch {

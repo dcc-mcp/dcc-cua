@@ -473,7 +473,7 @@ async fn linux_pixels_native_keys_require_owned_bounded_focus(
         accepted
     );
     let snapshot = session.screenshot_pixels_only().await.unwrap();
-    let action = ComputerUseAction {
+    let mut action = ComputerUseAction {
         action: "key_sequence".into(),
         keys: vec!["CTRL+SHIFT+U".into(), "5".into()],
         observation_id: Some(snapshot.observation.observation_id),
@@ -484,6 +484,18 @@ async fn linux_pixels_native_keys_require_owned_bounded_focus(
         .await;
     if accepted {
         result.unwrap();
+        action.observation_id = Some(
+            session
+                .screenshot_pixels_only()
+                .await
+                .unwrap()
+                .observation
+                .observation_id,
+        );
+        session
+            .perform_action_with_deadline(&action, Some(Instant::now() + Duration::from_secs(3)))
+            .await
+            .unwrap();
     } else {
         let error = result.unwrap_err();
         assert_eq!(error.code, ComputerUseErrorCode::TargetUnavailable);
@@ -503,21 +515,176 @@ async fn linux_pixels_native_keys_require_owned_bounded_focus(
         }
     }
     if accepted {
-        assert_eq!(pressed.len(), 4);
-        assert_eq!(released.len(), 4);
+        assert_eq!(pressed.len(), 8);
+        assert_eq!(released.len(), 8);
         assert!(
             pressed
                 .iter()
                 .chain(&released)
                 .all(|&(window, _)| window == focused)
         );
-        assert_eq!(
-            pressed.iter().map(|&(_, code)| code).collect::<Vec<_>>(),
-            vec![released[2].1, released[1].1, released[0].1, released[3].1]
-        );
+        for (pressed, released) in pressed.chunks_exact(4).zip(released.chunks_exact(4)) {
+            assert_eq!(
+                pressed.iter().map(|&(_, code)| code).collect::<Vec<_>>(),
+                vec![released[2].1, released[1].1, released[0].1, released[3].1]
+            );
+        }
     } else {
         assert!(pressed.is_empty() && released.is_empty());
         assert!(foreign.poll_for_event().unwrap().is_none());
+    }
+    assert!(session.stop().await.unwrap().success);
+}
+
+#[rstest]
+#[case("key_sequence")]
+#[case("drag")]
+#[tokio::test]
+#[ignore = "requires a private authenticated Xvfb display"]
+async fn linux_pixels_native_recreated_focus_xid_stops_a_guarded_sequence(#[case] operation: &str) {
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::InputFocus;
+
+    let fixture = Fixture::new();
+    let child = Fixture::focus_child(&fixture.connection, fixture.window);
+    let lease = Arc::new(crate::RecordingAuthorization::new(u64::MAX));
+    let (mut session, _) = counting_session();
+    session.active = false;
+    session.scope = fixture.scope();
+    session.live_observation = None;
+    eprintln!(
+        "provider=dcc-cua runtime={} pid={} hwnd={}",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id(),
+        fixture.window
+    );
+    fixture
+        .connection
+        .set_input_focus(InputFocus::PARENT, child, x11rb::CURRENT_TIME)
+        .unwrap()
+        .check()
+        .unwrap();
+    session.start_pixels_only().await.unwrap();
+    session.enable_guarded_unix_input(lease).await.unwrap();
+    let snapshot = session.screenshot_pixels_only().await.unwrap();
+    let mut fields = if operation == "drag" {
+        json!({"path":[{"x":5,"y":5},{"x":55,"y":35}],"duration_ms":600,"steps":2})
+    } else {
+        json!({"keys":["CTRL+SHIFT+A","B"],"delay_ms":200})
+    };
+    fields["action"] = json!(operation);
+    fields["observation_id"] = json!(snapshot.observation.observation_id);
+    let action = serde_json::from_value(fields).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let recreate = async {
+        let mut pressed = Vec::new();
+        let mut released = Vec::new();
+        loop {
+            match fixture.connection.poll_for_event().unwrap() {
+                Some(Event::KeyPress(key)) => {
+                    assert_eq!(key.event, child);
+                    pressed.push(key.detail);
+                }
+                Some(Event::KeyRelease(key)) => {
+                    assert_eq!(key.event, child);
+                    released.push(key.detail);
+                    if released.len() == 3 {
+                        pressed.reverse();
+                        assert_eq!(pressed, released, "the first chord must be balanced");
+                        break;
+                    }
+                }
+                Some(Event::ButtonPress(button)) if operation == "drag" => {
+                    assert_eq!((button.event, button.detail), (fixture.window, 1));
+                    break;
+                }
+                _ => {}
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+        // Queue the whole replacement while this fixture owns the server.
+        // The runtime can only observe the old or the recreated, focused XID.
+        fixture.connection.grab_server().unwrap().check().unwrap();
+        fixture
+            .connection
+            .destroy_window(child)
+            .unwrap()
+            .check()
+            .unwrap();
+        fixture
+            .connection
+            .create_window(
+                0,
+                child,
+                fixture.window,
+                -1,
+                -1,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                0,
+                &CreateWindowAux::new(),
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+        fixture
+            .connection
+            .map_window(child)
+            .unwrap()
+            .check()
+            .unwrap();
+        fixture
+            .connection
+            .set_input_focus(InputFocus::PARENT, child, x11rb::CURRENT_TIME)
+            .unwrap()
+            .check()
+            .unwrap();
+        fixture.connection.ungrab_server().unwrap().check().unwrap();
+        true
+    };
+    let (result, recreated) = tokio::join!(
+        session.perform_action_with_deadline(&action, Some(deadline)),
+        recreate
+    );
+    assert!(recreated, "initial input was never delivered: {result:?}");
+    let error = result.unwrap_err();
+    assert_eq!(error.code, ComputerUseErrorCode::InvalidTarget);
+    assert_eq!(
+        structured_error_details(&error).action_attempted,
+        Some(true)
+    );
+    assert_eq!(structured_error_details(&error).blind_retry, Some(false));
+    assert_eq!(
+        structured_error_details(&error).input_sent,
+        Some(ComputerUseInputState::Unknown)
+    );
+    assert_eq!(
+        structured_error_details(&error).completion,
+        Some(ComputerUseCompletionState::Unknown)
+    );
+    fixture.sync();
+    let mut button_releases = Vec::new();
+    while let Some(event) = fixture.connection.poll_for_event().unwrap() {
+        if let Event::ButtonRelease(button) = &event {
+            button_releases.push((button.event, button.detail, button.event_x, button.event_y));
+        }
+        assert!(
+            !matches!(
+                event,
+                Event::KeyPress(_) | Event::KeyRelease(_) | Event::MotionNotify(_)
+            ),
+            "synthetic input continued after the focused receiver was replaced"
+        );
+    }
+    if operation == "drag" {
+        assert_eq!(button_releases, [(fixture.window, 1, 5, 5)]);
+    } else {
+        assert!(button_releases.is_empty());
     }
     assert!(session.stop().await.unwrap().success);
 }

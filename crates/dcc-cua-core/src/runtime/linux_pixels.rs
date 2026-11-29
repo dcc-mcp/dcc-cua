@@ -99,6 +99,7 @@ pub(super) struct LinuxPixels {
     usable: bool,
     native_task_authorization: Option<(String, Arc<crate::NativeTaskAuthorization>)>,
     pub(super) input_lease: Option<Arc<crate::RecordingAuthorization>>,
+    focus_lifecycle: Option<input::FocusLifecycle>,
 }
 
 use super::unix_pixels::Handle;
@@ -219,6 +220,7 @@ impl LinuxPixels {
             usable: true,
             native_task_authorization,
             input_lease: None,
+            focus_lifecycle: None,
         };
         let evidence = bound.evidence()?;
         bound.drain_events(false)?;
@@ -241,6 +243,12 @@ impl LinuxPixels {
             let Some(event) = self.connection.poll_for_event().map_err(native)? else {
                 return Ok(());
             };
+            if let Event::DestroyNotify(event) = &event
+                && let Some(focus) = &mut self.focus_lifecycle
+                && event.window == focus.window
+            {
+                focus.destroyed = true;
+            }
             let identity_lost = matches!(&event, Event::DestroyNotify(event) if event.window == self.window)
                 || matches!(&event, Event::PropertyNotify(event) if event.window == self.window && event.atom == self.pid_atom);
             if identity_lost {
