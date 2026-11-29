@@ -173,6 +173,8 @@ def _durable_replace(source, destination, *, replace_existing=True):
 def _create_checkpoint_directory(path):
     if path.is_dir():
         return
+    if path == path.parent:
+        raise FileNotFoundError(f"checkpoint filesystem root is unavailable: {path}")
     _create_checkpoint_directory(path.parent)
     if os.name == "nt":
         temporary = Path(mkdtemp(prefix=".checkpoint-dir-", dir=path.parent))
