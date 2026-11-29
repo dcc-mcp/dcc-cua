@@ -132,6 +132,7 @@ impl Fixture {
 
 #[rstest]
 #[case("focus", ComputerUseErrorCode::TargetUnavailable)]
+#[case("focus_return", ComputerUseErrorCode::TargetUnavailable)]
 #[case("child_focus", ComputerUseErrorCode::TargetUnavailable)]
 #[case("cover", ComputerUseErrorCode::CaptureFailed)]
 #[case("revoke", ComputerUseErrorCode::InvalidAction)]
@@ -231,6 +232,18 @@ async fn linux_pixels_native_sequence_stops_after_delivered_prefix(
             baseline.len() + 4
         );
         match cause {
+            "focus_return" => {
+                fixture.connection.grab_server().unwrap().check().unwrap();
+                for focus in [other, receiver] {
+                    fixture
+                        .connection
+                        .set_input_focus(InputFocus::PARENT, focus, x11rb::CURRENT_TIME)
+                        .unwrap()
+                        .check()
+                        .unwrap();
+                }
+                fixture.connection.ungrab_server().unwrap().check().unwrap();
+            }
             "focus" => fixture
                 .connection
                 .set_input_focus(InputFocus::PARENT, other, x11rb::CURRENT_TIME)
