@@ -4,7 +4,7 @@ import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/cua-cli/scripts"))
-from action_sequence import window_sequence
+from action_sequence import WindowReadback, window_sequence
 
 
 class ObservationRecoveryTests(unittest.TestCase):
@@ -35,6 +35,21 @@ class ObservationRecoveryTests(unittest.TestCase):
                             (1, 2), initial, [{"action": "click"}], journal, capture_final=True)
         self.assertEqual(journal[0]["delivery_status"], "succeeded")
         self.assertEqual(journal[0]["status"], "observation_failed")
+
+    def test_verifier_snapshot_supersedes_the_action_capture(self):
+        def snapshot(token):
+            return {"observation_id": token, "observation": {"process_id": 1, "window_handle": 2}}
+
+        def call(method, params):
+            if method == "snapshot":
+                return snapshot("verified")
+            return {"status": "succeeded", "post_snapshot": snapshot("dispatched")}
+
+        journal = []
+        result = window_sequence(call, (1, 2), snapshot("initial"), [{"action": "click"}], journal,
+                                 lambda *_: WindowReadback("selected", call("snapshot", {})), capture_final=True)
+        self.assertEqual(result["observation_id"], "verified")
+        self.assertEqual(journal[0]["readback"], "selected")
 
     def test_failed_recovery_preserves_delivery_and_stops_before_next_action(self):
         observation = {"observation_id": "before", "observation": {"process_id": 1, "window_handle": 2}}
