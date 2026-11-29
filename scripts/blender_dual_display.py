@@ -129,6 +129,17 @@ def owned_process(stack, command, env, log):
     return process
 
 
+def free_display_number():
+    """Skip display numbers already claimed by existing runners or Xvfb."""
+    sockets = Path("/tmp/.X11-unix")
+    locks = Path("/tmp")
+    for number in range(0, 1000):
+        if (not (sockets / f"X{number}").exists()
+                and not (locks / f".X{number}-lock").exists()):
+            return number
+    raise RuntimeError("No free private X11 display number")
+
+
 def launch_desktop(stack, lane):
     authority = lane / "private.xauth"
     authority.touch(mode=0o600)
@@ -138,8 +149,9 @@ def launch_desktop(stack, lane):
     read_fd, write_fd = os.pipe()
     try:
         log = stack.enter_context((lane / "xvfb.log").open("wb"))
+        allocated = free_display_number()
         server = subprocess.Popen(
-            ["Xvfb", "-displayfd", str(write_fd), "-screen", "0", "1600x1100x24",
+            ["Xvfb", f":{allocated}", "-displayfd", str(write_fd), "-screen", "0", "1600x1100x24",
              "-nolisten", "tcp", "-noreset", "-auth", str(authority)],
             pass_fds=(write_fd,), stdout=log, stderr=subprocess.STDOUT)
         stack.callback(stop_owned, server)
@@ -148,7 +160,8 @@ def launch_desktop(stack, lane):
         if not select.select([read_fd], [], [], 20)[0]:
             raise RuntimeError("Private Xvfb allocation timed out")
         number = os.read(read_fd, 64).decode().strip()
-        if not number.isdecimal() or server.poll() is not None:
+        if (not number.isdecimal() or number != str(allocated)
+                or server.poll() is not None):
             raise RuntimeError("Private Xvfb allocation failed")
     finally:
         os.close(read_fd)
