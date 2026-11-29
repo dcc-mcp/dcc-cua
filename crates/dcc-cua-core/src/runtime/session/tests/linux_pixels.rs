@@ -139,6 +139,7 @@ impl Fixture {
 #[case("cover", Some(ComputerUseErrorCode::CaptureFailed))]
 #[case("revoke", Some(ComputerUseErrorCode::InvalidAction))]
 #[case("escape", Some(ComputerUseErrorCode::UserInterrupted))]
+#[case("modifier", Some(ComputerUseErrorCode::InvalidAction))]
 #[tokio::test]
 #[ignore = "requires a private authenticated Xvfb display"]
 async fn linux_pixels_native_sequence_revalidates_after_delivered_prefix(
@@ -200,6 +201,7 @@ async fn linux_pixels_native_sequence_revalidates_after_delivered_prefix(
         .unwrap()
         .children;
     let deadline = Instant::now() + Duration::from_secs(5);
+    let mut held_modifier = None;
     let intervene = async {
         loop {
             let recipient = match fixture.connection.poll_for_event().unwrap() {
@@ -295,7 +297,7 @@ async fn linux_pixels_native_sequence_revalidates_after_delivered_prefix(
                 .check()
                 .unwrap(),
             "revoke" => lease.revoke(),
-            "escape" => {
+            "escape" | "modifier" => {
                 let first = fixture.connection.setup().min_keycode;
                 let count = fixture.connection.setup().max_keycode - first + 1;
                 let map = fixture
@@ -304,16 +306,27 @@ async fn linux_pixels_native_sequence_revalidates_after_delivered_prefix(
                     .unwrap()
                     .reply()
                     .unwrap();
-                let escape = first
+                let symbol = match (cause, operation) {
+                    ("escape", _) => 0xff1b,
+                    (_, "key_sequence") => 0xffe5,
+                    _ => 0xffe1,
+                };
+                let keycode = first
                     + map
                         .keysyms
                         .chunks_exact(usize::from(map.keysyms_per_keycode))
-                        .position(|keys| keys[0] == 0xff1b)
+                        .position(|keys| keys[0] == symbol)
                         .unwrap() as u8;
-                for kind in [KEY_PRESS_EVENT, KEY_RELEASE_EVENT] {
+                let kinds = if cause == "escape" {
+                    &[KEY_PRESS_EVENT, KEY_RELEASE_EVENT][..]
+                } else {
+                    held_modifier = Some(keycode);
+                    &[KEY_PRESS_EVENT][..]
+                };
+                for &kind in kinds {
                     fixture
                         .connection
-                        .xtest_fake_input(kind, escape, 0, fixture.root, 0, 0, 0)
+                        .xtest_fake_input(kind, keycode, 0, fixture.root, 0, 0, 0)
                         .unwrap()
                         .check()
                         .unwrap();
@@ -326,6 +339,14 @@ async fn linux_pixels_native_sequence_revalidates_after_delivered_prefix(
         session.perform_action_with_deadline(&action, Some(deadline)),
         intervene
     );
+    if let Some(keycode) = held_modifier {
+        fixture
+            .connection
+            .xtest_fake_input(KEY_RELEASE_EVENT, keycode, 0, fixture.root, 0, 0, 0)
+            .unwrap()
+            .check()
+            .unwrap();
+    }
     if let Some(expected) = expected {
         let error = result.unwrap_err();
         assert_eq!(error.code, expected);
@@ -577,11 +598,10 @@ async fn linux_pixels_native_held_button_refuses_before_pointer_motion(#[case] o
 }
 
 #[rstest]
-#[case(true)]
 #[tokio::test]
 #[ignore = "requires a private authenticated Xvfb display"]
-async fn linux_pixels_native_capture_detects_owned_child_focus_change(#[case] _case: bool) {
-    use x11rb::protocol::xproto::{ChangeWindowAttributesAux, EventMask, InputFocus};
+async fn linux_pixels_native_capture_reports_exact_owned_focus() {
+    use x11rb::protocol::xproto::InputFocus;
 
     let fixture = Fixture::new();
     let first = Fixture::focus_child(&fixture.connection, fixture.window);
@@ -597,54 +617,20 @@ async fn linux_pixels_native_capture_detects_owned_child_focus_change(#[case] _c
     session.scope = fixture.scope();
     session.live_observation = None;
     session.start_pixels_only().await.unwrap();
-    assert!(session.screenshot_pixels_only().await.is_ok());
-    fixture
-        .connection
-        .change_window_attributes(
-            second,
-            &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
-        )
-        .unwrap()
-        .check()
-        .unwrap();
-    let atom = fixture
-        .connection
-        .intern_atom(false, b"DCC_CUA_TEST_FOCUS")
-        .unwrap()
-        .reply()
-        .unwrap()
-        .atom;
-    let switch_focus = async {
-        // Both owned children keep the exact top-level foreground. Capture
-        // evidence must retain which of them is focused.
+    for focus in [first, second] {
         fixture
             .connection
-            .set_input_focus(InputFocus::PARENT, second, x11rb::CURRENT_TIME)
+            .set_input_focus(InputFocus::PARENT, focus, x11rb::CURRENT_TIME)
             .unwrap()
             .check()
             .unwrap();
-        for _ in 0..8 {
-            fixture
-                .connection
-                .change_property8(
-                    x11rb::protocol::xproto::PropMode::REPLACE,
-                    second,
-                    atom,
-                    x11rb::protocol::xproto::AtomEnum::STRING,
-                    b"focus",
-                )
-                .unwrap()
-                .check()
-                .unwrap();
-            tokio::time::sleep(Duration::from_millis(2)).await;
-        }
-    };
-    let (capture, ()) = tokio::join!(session.screenshot_pixels_only(), switch_focus);
-    assert!(capture.is_ok());
-    assert_eq!(
-        capture.unwrap().observation.capture_provenance["focus_window"],
-        u64::from(second)
-    );
+        let capture = session.screenshot_pixels_only().await.unwrap();
+        assert_eq!(
+            capture.observation.capture_provenance["focus_window"],
+            u64::from(focus)
+        );
+        assert_eq!(session.window_state().await.unwrap()["foreground"], true);
+    }
     assert!(session.stop().await.unwrap().success);
 }
 

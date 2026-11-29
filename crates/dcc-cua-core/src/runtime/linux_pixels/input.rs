@@ -494,6 +494,7 @@ impl LinuxPixels {
             let frame =
                 ExecutionFrame::show(self, guard.observation.source_rect, map.code(0xff1b)?)?;
             self.validate_input(guard)?;
+            self.require_unmodified_keyboard(&map)?;
             let base = KeyPressEvent {
                 time: frame.timestamp(),
                 event: guard.focus,
