@@ -218,12 +218,15 @@ def main():
         ui.action(dict(action="move", **point))
         signal.with_suffix(".ready").touch(exist_ok=False)
         wait_file(signal.with_suffix(".go"), [])
+        ui.snapshot()
         result["started"] = time.monotonic_ns()
         if phase == "pointer":
             state, result["pointer"] = pointer(ui)
         else:
             state = modeling(ui, int(phase[-1]))
         result.update(ended=time.monotonic_ns(), objects=state["objects"], status="passed")
+        write_json(signal.with_suffix(".done"), result)
+    result["connection_closed"] = time.monotonic_ns()
     write_json(signal.with_suffix(".result"), result)
 
 

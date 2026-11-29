@@ -102,23 +102,12 @@ class PointerReadback(bpy.types.Operator):
         return {"RUNNING_MODAL"}
 
 
-class SelectionFence(bpy.types.Operator):
-    bl_idname = "wm.dual_display_deselect"
-    bl_label = "Clear the native selection"
-
-    def execute(self, context):
-        for item in context.selected_objects:
-            item.select_set(False)
-        return {"FINISHED"}
-
-
 bpy.utils.register_class(Readback)
 bpy.utils.register_class(PointerReadback)
-bpy.utils.register_class(SelectionFence)
 keymap = bpy.context.window_manager.keyconfigs.addon.keymaps.new(name="3D View", space_type="VIEW_3D")
 keymap.keymap_items.new("wm.dual_display_readback", "F5", "PRESS", head=True)
 keymap.keymap_items.new("mesh.primitive_plane_add", "F6", "PRESS", head=True)
-keymap.keymap_items.new("wm.dual_display_deselect", "F7", "PRESS", head=True)
+keymap.keymap_items.new("object.select_all", "F7", "PRESS", head=True).properties.action = "DESELECT"
 
 
 def ready():

@@ -214,17 +214,21 @@ def run_phase(root, binary, bindings, phase, mode, round_index):
         ready = time.monotonic_ns()
         dispatch_workers(WORKERS, bindings, mode,
             lambda worker: (root / f"{phase}-{worker}.go").touch(exist_ok=False),
-            lambda worker: wait_file(root / f"{phase}-{worker}.result", [workers[worker]]))
-        completed = time.monotonic_ns()
+            lambda worker: wait_file(root / f"{phase}-{worker}.done", [workers[worker]]))
+        for worker in WORKERS:
+            wait_file(root / f"{phase}-{worker}.result", [workers[worker]])
         for process in workers.values():
             if process.wait(timeout=30) != 0:
                 raise RuntimeError("Worker connection cleanup failed")
         closed = time.monotonic_ns()
         rows = [read_json(root / f"{phase}-{worker}.result") for worker in WORKERS]
+        action_start = min(row["started"] for row in rows)
+        action_end = max(row["ended"] for row in rows)
         record = dict(phase=phase, mode=mode, workers=rows,
                       connection_setup_seconds=(ready - started) / 1e9,
-                      action_window_seconds=(completed - ready) / 1e9,
-                      connection_cleanup_seconds=(closed - completed) / 1e9)
+                      post_barrier_preparation_seconds=(action_start - ready) / 1e9,
+                      action_window_seconds=(action_end - action_start) / 1e9,
+                      connection_cleanup_seconds=(closed - action_end) / 1e9)
         record["overlap_seconds"] = validate_phase(record, bindings, round_index)
         print(json.dumps({key: value for key, value in record.items() if key != "workers"}), flush=True)
         return record
@@ -276,6 +280,7 @@ def main():
     summary = dict(schema="dcc-cua.dual-display-blender.v1", status="failed",
                    platform="linux-x11", provider="dcc-cua", runtime=version,
                    runtime_sha256=file_hash(binary), phases=[], host_model_usage=None)
+    summary["blender"] = subprocess.check_output([str(blender), "--version"], text=True, timeout=15).splitlines()[0]
     started = time.monotonic_ns()
     try:
         with ExitStack() as stack:
@@ -290,8 +295,10 @@ def main():
             summary["bindings"] = bindings
             summary["application_startup_seconds"] = (time.monotonic_ns() - started) / 1e9
             print("bindings_ready", flush=True)
+            confirmation_start = time.monotonic_ns()
             if args.confirmation_file:
                 wait_file(args.confirmation_file, [], timeout=180)
+            summary["confirmation_wait_seconds"] = (time.monotonic_ns() - confirmation_start) / 1e9
             for index, mode in enumerate(SCHEDULE):
                 summary["phases"].append(run_phase(root, binary, bindings, mode + str(index), mode, index))
                 write_json(args.output, summary)
