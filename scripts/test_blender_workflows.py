@@ -1,5 +1,6 @@
-"""Run the two example macros on a disposable foreground Blender window via DCC-CUA."""
+"""Run guarded workflows on a disposable foreground Blender window via DCC-CUA."""
 import argparse
+from contextlib import contextmanager
 import json
 import math
 import os
@@ -199,14 +200,16 @@ def initial_snapshot(call, pid, window, report):
     return snapshot
 
 
-def benchmark(binary, pid, window, directory, report, terminal_snapshot):
+@contextmanager
+def guarded_blender_task(binary, pid, window, directory, report, *, click=False):
     manifest = json.loads(subprocess.check_output([binary, "manifest"], text=True, creationflags=NO_CONSOLE))
     version = manifest["version"]
     print(f"provider=dcc-cua runtime={version} pid={pid} hwnd={window}", flush=True)
     report.update(provider="dcc-cua", runtime=version, pid=pid, window_handle=window)
     capability = manifest["runtime"].get("exact_window_pixels", {}).get("key_sequence")
+    names = ("click", "key_sequence") if click else ("key_sequence",)
     actions = [{"action": name, "input_kind": "raw_input", "secret_input": False,
-                "authorization_category": "raw_input"} for name in ("click", "key_sequence") if capability]
+                "authorization_category": "raw_input"} for name in names if capability]
     methods = ["snapshot"]
     if os.name == "nt" or sys.platform.startswith("linux"):
         methods.append("get_window_state")
@@ -246,6 +249,49 @@ def benchmark(binary, pid, window, directory, report, terminal_snapshot):
                 metrics["redacted_rectangles"] = visibility["redacted_rectangles"][:16]
             return receipt
 
+        if os.name == "nt" or sys.platform.startswith("linux"):
+            native_state = call("get_window_state", {})["state"]
+            report["initial_window"] = {k: native_state[k] for k in (
+                "foreground", "bounds", "visible_bounds", "visible", "minimized", "maximized") if k in native_state}
+            deadline = time.monotonic() + (1 if os.name == "nt" else 5)
+            while not native_state["foreground"] and time.monotonic() < deadline:
+                time.sleep(0.15)
+                native_state = call("get_window_state", {})["state"]
+            if os.name == "nt":
+                if native_state["minimized"]:
+                    operation = "restore_activate"
+                elif not native_state["visible"]:
+                    raise RuntimeError("the bound Blender window is not visible")
+                elif not native_state["foreground"]:
+                    # A visible normal or maximized window uses the native
+                    # foreground handoff without changing its placement.
+                    operation = "activate"
+                else:
+                    operation = None
+                if operation is not None:
+                    report["activation_operation"] = operation
+                    call("change_window_state", {"operation": operation})
+                    native_state = call("get_window_state", {})["state"]
+                if native_state["minimized"] or not native_state["visible"]:
+                    raise RuntimeError("the bound Blender window is not available for foreground input")
+            if not native_state["foreground"]:
+                raise RuntimeError("the bound Blender window did not receive foreground focus")
+        snapshot = initial_snapshot(call, pid, window, report)
+        observation = snapshot["observation"]
+        report["capture_size"] = [observation["width"], observation["height"]]
+        if sys.platform == "darwin":
+            provenance = observation["capture_provenance"]
+            for field in ("accessibility_granted", "exact_ax_focus", "input_exposure", "input_blocker", "native_window_bounds"):
+                report[field] = provenance.get(field)
+        assert (observation["process_id"], observation["window_handle"]) == (pid, window)
+        if not capability:
+            raise RuntimeError("guarded_key_sequence_v1 is absent from the native runtime manifest")
+        yield mcp, call, snapshot
+        mcp.stop(task)
+
+
+def benchmark(binary, pid, window, directory, report, terminal_snapshot):
+    with guarded_blender_task(binary, pid, window, directory, report, click=True) as (mcp, call, snapshot):
         def next_observation(receipt):
             post = receipt["post_snapshot"]
             if receipt.get("status") != "succeeded":
@@ -261,29 +307,7 @@ def benchmark(binary, pid, window, directory, report, terminal_snapshot):
                 raise RuntimeError("Blender observation target changed")
             return post["observation_id"]
 
-        if os.name == "nt" or sys.platform.startswith("linux"):
-            native_state = call("get_window_state", {})["state"]
-            report["initial_window"] = {k: native_state[k] for k in ("foreground", "bounds", "visible_bounds", "minimized") if k in native_state}
-            if not native_state["foreground"]:
-                if os.name == "nt":
-                    call("change_window_state", {"operation": "restore_activate"})
-                else:
-                    deadline = time.monotonic() + 5
-                    while not native_state["foreground"] and time.monotonic() < deadline:
-                        time.sleep(0.15)
-                        native_state = call("get_window_state", {})["state"]
-                    if not native_state["foreground"]:
-                        raise RuntimeError("Blender did not receive X11 keyboard focus")
-        snapshot = initial_snapshot(call, pid, window, report)
         observation = snapshot["observation"]
-        report["capture_size"] = [observation["width"], observation["height"]]
-        if sys.platform == "darwin":
-            provenance = observation["capture_provenance"]
-            for field in ("accessibility_granted", "exact_ax_focus", "input_exposure", "input_blocker", "native_window_bounds"):
-                report[field] = provenance.get(field)
-        assert (observation["process_id"], observation["window_handle"]) == (pid, window)
-        if not capability:
-            raise RuntimeError("guarded_key_sequence_v1 is absent from the native runtime manifest")
         state = wait_scene(directory, lambda s: "viewport_fraction" in s)
         x, y = state["viewport_fraction"]
         click = {"action": "click", "input_kind": "raw_input", "intent": "navigate", "delivery_mode": "foreground",
@@ -319,7 +343,6 @@ def benchmark(binary, pid, window, directory, report, terminal_snapshot):
             if capture_after:
                 observation_id = next_observation(result)
         report["metrics"] = structured(mcp.tool("dcc_cua_metrics", {}))
-        mcp.stop(task)
 
 
 def confirmed_sequence(result, action):
@@ -336,7 +359,9 @@ def main():
     parser.add_argument("--binary", type=Path, required=True)
     parser.add_argument("--blender", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
-    parser.add_argument("--pointer-sequence", action="store_true", help="verify move, click and held drag events")
+    case = parser.add_mutually_exclusive_group()
+    case.add_argument("--pointer-sequence", action="store_true", help="verify move, click and held drag events")
+    case.add_argument("--checkpoint-resume", action="store_true", help="verify a partial batch across coordinator exit")
     parser.add_argument("--terminal-snapshot", action="store_true",
                         help="include the terminal screenshot when comparing image transport")
     parser.add_argument("--window-geometry", type=int, nargs=4, metavar=("X", "Y", "WIDTH", "HEIGHT"),
@@ -349,6 +374,8 @@ def main():
             directory = Path(folder)
             if args.pointer_sequence:
                 (directory / "pointer-benchmark").touch()
+            if args.checkpoint_resume:
+                (directory / "checkpoint-benchmark").touch()
             env = dict(os.environ, DCC_CUA_BLENDER_BENCH=folder, BLENDER_USER_CONFIG=str(directory / "config"))
             # Leave space for the title bar, taskbar and exterior execution
             # frame even on the hosted Windows and macOS virtual displays.
@@ -369,6 +396,9 @@ def main():
                     if args.pointer_sequence:
                         from test_pointer_workflows import benchmark_pointer
                         benchmark_pointer(args.binary.resolve(), pid, window, directory, report)
+                    elif args.checkpoint_resume:
+                        from blender_checkpoint_workflow import benchmark_checkpoint
+                        benchmark_checkpoint(args.binary.resolve(), pid, window, directory, report)
                     else:
                         benchmark(args.binary.resolve(), pid, window, directory, report, args.terminal_snapshot)
                 except Exception:

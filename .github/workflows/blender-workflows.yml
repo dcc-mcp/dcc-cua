@@ -9,7 +9,9 @@ on:
       - 'scripts/*blender*'
       - 'scripts/test_pointer_workflows.py'
       - 'scripts/test_action_sequence.py'
+      - 'scripts/test_checkpoint_plan.py'
       - 'skills/cua-cli/scripts/action_sequence.py'
+      - 'skills/cua-cli/scripts/checkpoint_plan.py'
       - 'scripts/fixtures/blender_scene_readback.py'
       - 'scripts/fixtures/blender_macos.swift'
       - '.github/workflows/blender-workflows.yml'
@@ -49,10 +51,10 @@ jobs:
         run: C:/msys64/usr/bin/bash.exe -lc 'pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-mesa'
       - run: cargo build --release --locked -p dcc-cua-cli
       - name: Check script journal recovery
-        run: python -B -m unittest scripts.test_action_sequence
-      - name: Verify mesh extrusion and armature keyframes
+        run: python -B -m unittest scripts.test_action_sequence scripts.test_checkpoint_plan
+      - name: Verify Blender workflows and checkpoint resume
         shell: bash
-        timeout-minutes: 10
+        timeout-minutes: 12
         run: bash scripts/ci_blender_workflows.sh
       - name: Upload measurements
         if: "!cancelled()"
@@ -62,5 +64,6 @@ jobs:
           path: |
             ${{ runner.temp }}/blender-workflows.json
             ${{ runner.temp }}/blender-pointer.json
+            ${{ runner.temp }}/blender-checkpoint.json
           if-no-files-found: warn
           retention-days: 5

@@ -14,23 +14,20 @@ from action_sequence import window_sequence
 
 
 def benchmark_pointer(binary, pid, hwnd, directory, report):
+    from test_blender_workflows import checked_result, initial_snapshot, wait_scene
+
     version = json.loads(subprocess.check_output([binary, "manifest"], text=True))["version"]
     print(f"provider=dcc-cua runtime={version} pid={pid} hwnd={hwnd}", flush=True)
     report.update(provider="dcc-cua", runtime=version, pid=pid, hwnd=hwnd, journal=[])
     with client(binary, os.environ.copy(), None) as mcp:
-        def checked(result):
-            if result.get("isError"):
-                error = json.loads(result["content"][0]["text"])
-                raise RuntimeError(str(error.get("error_code") or error.get("error") or error.get("code"))[:200])
-            return structured(result)
-
-        opened = checked(mcp.tool("start_task", {
+        opened = checked_result(mcp.tool("start_task", {
             "application_label": "Disposable Blender pointer benchmark", "surface": "window",
             "observation_mode": "semantic" if os.name == "nt" else "pixels_only",
             "target_process_id": pid, "target_window_handle": hwnd, "ttl_minutes": 3,
             "allowed_methods": ["snapshot", "execute_action"],
             "allowed_actions": [{"action": name, "input_kind": "raw_input", "secret_input": False,
-                                 "authorization_category": "raw_input"} for name in ("move", "click", "drag")]}))
+                                 "authorization_category": "raw_input"} for name in ("move", "click", "drag")],
+        }), "start_task", report)
         task = opened["task_id"]
         mcp.tasks.append(task)
         assert attest(opened) == (pid, hwnd) and opened["runtime_version"] == version
@@ -38,11 +35,26 @@ def benchmark_pointer(binary, pid, hwnd, directory, report):
 
         def call(method, params):
             start = time.perf_counter()
+            if sys.platform.startswith("linux") and method == "execute_action" and params.get("capture_after"):
+                # Let X11 process frame teardown and the Blender pointer redraw
+                # before the Host takes a new guarded capture. A failed X11
+                # capture can permanently invalidate its retained window lease.
+                params = dict(params, post_snapshot_delay_ms=120)
             response = mcp.call(task, method, params)
-            report["calls"].append({"method": method, "roundtrip_ms": round((time.perf_counter()-start)*1000)})
-            return checked(response)
+            entry = {"method": method, "roundtrip_ms": round((time.perf_counter()-start)*1000)}
+            report["calls"].append(entry)
+            receipt = checked_result(response, method, report)
+            post = receipt.get("post_snapshot") or {}
+            if post.get("success") is False:
+                entry["post_snapshot_error"] = post.get("code")
+                if post.get("message") in {
+                    "X11 window properties or stacking changed during capture",
+                    "the exact X11 target changed during capture",
+                    "the exact X11 target is occluded; pixels were discarded",
+                }:
+                    entry["post_snapshot_reason"] = post["message"]
+            return receipt
 
-        from test_blender_workflows import initial_snapshot, wait_scene
         snapshot = initial_snapshot(call, pid, hwnd, report)
         scene = wait_scene(directory, lambda s: "pointer_targets" in s)
         source, center, destination = scene["pointer_targets"]
@@ -85,5 +97,5 @@ def benchmark_pointer(binary, pid, hwnd, directory, report):
         boundary = window_sequence(call, (pid, hwnd), snapshot, steps[:2], report["journal"], verify,
                                    capture_final=True)
         window_sequence(call, (pid, hwnd), boundary, steps[2:], report["journal"], verify)
-        report["metrics"] = checked(mcp.tool("dcc_cua_metrics", {}))
+        report["metrics"] = structured(mcp.tool("dcc_cua_metrics", {}))
         mcp.stop(task)

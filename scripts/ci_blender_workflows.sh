@@ -69,9 +69,10 @@ case "$RUNNER_OS" in
     ;;
 esac
 runner+=(--binary "$binary" --blender "$blender")
-# Each invocation owns a fresh Blender process. Collect both application
+# Each invocation owns a fresh Blender process. Collect all application
 # readbacks even when one fixture fails, and keep the CI result failing.
 status=0
 "${runner[@]}" --report "$RUNNER_TEMP/blender-workflows.json" || status=$?
 "${runner[@]}" --pointer-sequence --report "$RUNNER_TEMP/blender-pointer.json" || status=$?
+"${runner[@]}" --checkpoint-resume --report "$RUNNER_TEMP/blender-checkpoint.json" || status=$?
 exit "$status"
