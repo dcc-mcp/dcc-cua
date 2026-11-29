@@ -84,4 +84,7 @@ python -B plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/scripts/run.
 "${runner[@]}" --report "$RUNNER_TEMP/blender-workflows.json" || status=$?
 "${runner[@]}" --pointer-sequence --report "$RUNNER_TEMP/blender-pointer.json" || status=$?
 "${runner[@]}" --checkpoint-resume --report "$RUNNER_TEMP/blender-checkpoint.json" || status=$?
+if [[ "$RUNNER_OS" == "Linux" ]]; then
+  bash scripts/ci_blender_dual_display.sh "$blender" || status=$?
+fi
 exit "$status"

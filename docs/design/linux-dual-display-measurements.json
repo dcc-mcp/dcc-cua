@@ -1,0 +1,83 @@
+{
+  "schema": "dcc-cua.dual-display-blender.v1",
+  "status": "passed",
+  "provider": "dcc-cua",
+  "runtime": "1.22.0",
+  "platform": "linux-x11",
+  "host_model_usage": null,
+  "timing_scope": "Action round trips include native post-observations and readback fences",
+  "same_display_native_run": false,
+  "application_startup_seconds": 5.28,
+  "total_seconds": 81.807,
+  "display_bindings": {
+    "alpha": {
+      "runtime": "1.22.0",
+      "display": ":0",
+      "pid": 70011,
+      "hwnd": 4194306
+    },
+    "bravo": {
+      "runtime": "1.22.0",
+      "display": ":1",
+      "pid": 70199,
+      "hwnd": 2097154
+    }
+  },
+  "phases": [
+    {
+      "phase": "serial0",
+      "mode": "serial",
+      "action_window_seconds": 7.289,
+      "connection_setup_seconds": 1.765,
+      "connection_cleanup_seconds": 0.032,
+      "overlap_seconds": 0.0
+    },
+    {
+      "phase": "parallel1",
+      "mode": "parallel",
+      "action_window_seconds": 4.29,
+      "connection_setup_seconds": 1.658,
+      "connection_cleanup_seconds": 0.008,
+      "overlap_seconds": 3.922
+    },
+    {
+      "phase": "parallel2",
+      "mode": "parallel",
+      "action_window_seconds": 4.375,
+      "connection_setup_seconds": 1.939,
+      "connection_cleanup_seconds": 0.065,
+      "overlap_seconds": 4.088
+    },
+    {
+      "phase": "serial3",
+      "mode": "serial",
+      "action_window_seconds": 7.843,
+      "connection_setup_seconds": 1.831,
+      "connection_cleanup_seconds": 0.032,
+      "overlap_seconds": 0.0
+    }
+  ],
+  "pointer": {
+    "action_window_seconds": 6.296,
+    "worker_overlap_seconds": 5.886,
+    "native_held_overlap_seconds": 0.595
+  },
+  "independent_reopen": {
+    "alpha": {
+      "exit_code": 0,
+      "elapsed_seconds": 0.617,
+      "original_meshes": 12,
+      "unchanged_originals": 12,
+      "pointer_copies": 4,
+      "world_z_delta": 3
+    },
+    "bravo": {
+      "exit_code": 0,
+      "elapsed_seconds": 0.416,
+      "original_meshes": 12,
+      "unchanged_originals": 12,
+      "pointer_copies": 4,
+      "world_z_delta": 3
+    }
+  }
+}
