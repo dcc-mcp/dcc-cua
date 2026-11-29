@@ -1,6 +1,6 @@
 {
   "name": "dcc-cua-computer-use",
-  "version": "0.7.0",
+  "version": "0.9.0",
   "description": "Exact-window DCC-CUA skills with an automation-first Agent Host bridge.",
   "author": {
     "name": "loonghao",

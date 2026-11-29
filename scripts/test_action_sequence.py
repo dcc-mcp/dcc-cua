@@ -1,10 +1,48 @@
 """Check recovery after a delivered action loses its post-action observation."""
 from pathlib import Path
+import json
 import sys
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/cua-cli/scripts"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from action_sequence import WindowReadback, window_sequence
+from test_blender_workflows import checked_result
+
+
+class WorkflowFailureDiagnosticsTests(unittest.TestCase):
+    def test_native_blocker_is_reported_without_window_content(self):
+        report = {}
+        message = ("Computer Use failed: macOS window is covered by another on-screen surface "
+                   "(window 43, layer 20, system_dock 1, center_hit -1)")
+        response = {"isError": True, "content": [{"type": "text", "text": json.dumps({
+            "code": "backend_unavailable", "message": message,
+            "details": {"action_attempted": True, "input_sent": "unknown", "completion": "unknown"},
+        })}]}
+        with self.assertRaisesRegex(RuntimeError, "macOS window is covered"):
+            checked_result(response, "execute_action", report)
+        self.assertEqual(report["tool_failure"], {
+            "method": "execute_action", "code": "backend_unavailable",
+            "reason": "macOS window is covered by another on-screen surface",
+            "native_input_blocker": {"window": 43, "layer": 20, "system_dock": 1, "center_hit": -1},
+            "action_attempted": True, "input_sent": "unknown", "completion": "unknown",
+        })
+
+    def test_unknown_or_content_bearing_blocker_is_not_published(self):
+        for message in (
+            "private window title (window 43, layer 20, system_dock 1, center_hit -1)",
+            "macOS window is covered by another on-screen surface (window 43, layer 20, "
+            "system_dock 1, center_hit -1) private content",
+        ):
+            with self.subTest(message=message):
+                report = {}
+                response = {"isError": True, "content": [{"type": "text", "text": json.dumps({
+                    "code": "backend_unavailable", "message": message,
+                })}]}
+                with self.assertRaises(RuntimeError):
+                    checked_result(response, "execute_action", report)
+                self.assertIsNone(report["tool_failure"]["reason"])
+                self.assertNotIn("native_input_blocker", report["tool_failure"])
 
 
 class ObservationRecoveryTests(unittest.TestCase):
