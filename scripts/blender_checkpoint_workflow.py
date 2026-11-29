@@ -90,6 +90,8 @@ def interrupt_coordinator(directory, binding):
     def dispatch(expected, batch_id, requested):
         if batch_id != "scene-edits" or requested != ACTIONS:
             raise RuntimeError("interrupt worker received an unexpected action batch")
+        # Entry into dispatch proves the journal write and sync returned.
+        (directory / "checkpoint-dispatch-ready").touch(exist_ok=False)
         if sys.stdin.readline() != "settled\n":
             raise RuntimeError("runner did not confirm the guarded Blender prefix")
         evidence(sample_scene(directory, fences=1), expected, requested, PREFIX, 1)
@@ -120,10 +122,12 @@ def dispatch_and_interrupt(binary, pid, window, directory, report):
                               stdout=sys.stdout, stderr=sys.stderr, text=True) as worker:
             try:
                 deadline = time.monotonic() + 15
-                while not (directory / "checkpoint.json").is_file():
+                while not (directory / "checkpoint-dispatch-ready").is_file():
                     if worker.poll() is not None or time.monotonic() >= deadline:
                         raise RuntimeError("Blender checkpoint worker did not prepare the batch")
                     time.sleep(0.03)
+                if worker.poll() is not None:
+                    raise RuntimeError("Blender checkpoint worker exited before the guarded prefix")
                 pending_status(directory)
                 snapshot = initial_snapshot(call, pid, window, report)
                 target = snapshot["observation"]
