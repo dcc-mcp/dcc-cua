@@ -108,7 +108,8 @@ class CheckpointPlanTests(unittest.TestCase):
         self.dispatched.clear()
         self.assertEqual(self.run_checkpoint(), journal)
         self.assertEqual(self.dispatched, [])
-        self.assertEqual(self.observed, [(), ("prepare", *KEY_IDS, "finish")])
+        all_ids = ("prepare", *KEY_IDS, "finish")
+        self.assertEqual(self.observed, [(), all_ids, all_ids])
 
     def test_process_crash_after_app_commit_recovers_without_replaying(self):
         child = self.child("""
@@ -125,7 +126,7 @@ crash_before_journal_commit(Path(sys.argv[1]))
         self.assertEqual(self.committed, {"prepare", *KEY_IDS})
         self.run_checkpoint()
         self.assertEqual(self.dispatched, [("finish", ("finish",))])
-        self.assertEqual(self.observed, [("prepare", *KEY_IDS)])
+        self.assertEqual(self.observed, [("prepare", *KEY_IDS), ("prepare", *KEY_IDS, "finish")])
 
     def test_partial_dispatch_stops_and_retries_only_proven_absent_members(self):
         def partial(binding, batch, actions):
@@ -200,6 +201,21 @@ crash_before_journal_commit(Path(sys.argv[1]))
         with self.assertRaisesRegex(CheckpointBlocked, "verified history.*light.create"):
             self.run_checkpoint()
         self.assertEqual(self.journal(), original)
+        self.assertEqual(self.dispatched, [])
+
+    def test_final_readback_detects_a_later_batch_invalidating_history(self):
+        def invalidate_earlier_effect(binding, batch, actions):
+            report = self.dispatch(binding, batch, actions)
+            if batch == "finish":
+                self.committed.remove("prepare")
+            return report
+
+        with self.assertRaisesRegex(CheckpointBlocked, "verified history.*prepare"):
+            self.run_checkpoint(dispatch=invalidate_earlier_effect)
+        self.assertEqual(self.observed[-1], ("prepare", *KEY_IDS, "finish"))
+        self.dispatched.clear()
+        with self.assertRaisesRegex(CheckpointBlocked, "verified history.*prepare"):
+            self.run_checkpoint()
         self.assertEqual(self.dispatched, [])
 
     def test_rejects_wrong_plan_target_and_document_before_callbacks(self):

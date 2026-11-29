@@ -261,6 +261,12 @@ def _check_retry_order(batch, pending):
             raise CheckpointBlocked(f"retry would reorder lane {action.lane!r} at {action.id!r}")
 
 
+def _require_applied(actions, proofs):
+    for action in actions:
+        if proofs[action.id].status != "applied":
+            raise CheckpointBlocked(f"verified history cannot be confirmed for {action.id!r}")
+
+
 def run_plan(plan: Plan, checkpoint_path, *, dispatch, readback) -> dict:
     """Return the completed journal or raise at the first blocked batch.
 
@@ -268,6 +274,7 @@ def run_plan(plan: Plan, checkpoint_path, *, dispatch, readback) -> dict:
     supplied ordered tuple and returns app Readback. readback(binding, actions)
     does a fresh, read-only check of the named IDs, including verified history.
     For a new journal it receives an empty tuple and still attests the binding.
+    After any dispatch, a final readback must confirm all plan IDs together.
     Both callbacks return the observed binding and evidence for every given ID.
     Callback exceptions stop the run and propagate unchanged.
     """
@@ -277,22 +284,19 @@ def run_plan(plan: Plan, checkpoint_path, *, dispatch, readback) -> dict:
     if path.name.rstrip(" .").casefold().endswith(".lock"):
         raise ValueError("checkpoint paths ending in .lock are reserved for coordinator locks")
     binding = plan.binding
+    actions = tuple(action for batch in plan.batches for action in batch.actions)
 
     with _exclusive_lock(path):
         journal = _load(path, header, plan)
         entries = journal["entries"]
-        remembered = tuple(action for batch in plan.batches for action in batch.actions
-                           if action.id in entries)
+        remembered = tuple(action for action in actions if action.id in entries)
         proofs = _proofs(readback(binding, deepcopy(remembered)), binding, remembered)
-        unverified = []
-        for action in remembered:
-            if entries[action.id]["status"] != "verified":
-                unverified.append(action)
-            elif proofs[action.id].status != "applied":
-                raise CheckpointBlocked(f"verified history cannot be confirmed for {action.id!r}")
+        _require_applied((action for action in remembered if entries[action.id]["status"] == "verified"), proofs)
+        unverified = [action for action in remembered if entries[action.id]["status"] != "verified"]
         if unverified:
             _record(path, journal, unverified, proofs)
 
+        dispatched = False
         for batch in plan.batches:
             pending = tuple(action for action in batch.actions
                             if entries.get(action.id, {}).get("status") != "verified")
@@ -308,10 +312,14 @@ def run_plan(plan: Plan, checkpoint_path, *, dispatch, readback) -> dict:
             _save(path, journal)
 
             report = dispatch(binding, batch.id, deepcopy(pending))
+            dispatched = True
             proofs = _proofs(report, binding, pending)
             _record(path, journal, pending, proofs)
             incomplete = [action.id for action in pending if entries[action.id]["status"] != "verified"]
             if incomplete:
                 raise CheckpointBlocked(f"batch {batch.id!r} did not verify: {incomplete!r}")
 
+        if dispatched:
+            final_proofs = _proofs(readback(binding, deepcopy(actions)), binding, actions)
+            _require_applied(actions, final_proofs)
         return journal

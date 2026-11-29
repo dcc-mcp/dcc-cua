@@ -525,8 +525,9 @@ attempt across lanes, including a subset on recovery. Keep the caller's existing
 authorization, fresh observation, and target/document checks at dispatch. Keep
 connection-scoped task IDs and observation references in the live callback.
 Raise on a dispatch failure. `readback(binding, actions)` is read-only and receives
-all journaled actions on resume, including verified history. An empty tuple
-requests a binding check. Both callbacks return `Readback(observed_binding,
+all journaled actions on resume, including verified history. After dispatch,
+completion requires one fresh readback confirming every action together. An
+empty tuple requests a binding check. Both callbacks return `Readback(observed_binding,
 {action_id: Proof(status, evidence)})` covering every requested ID. Use `applied`
 or `not_applied` only with positive app evidence in a nonempty JSON object. A
 `not_applied` proof must rule out partial effects and outstanding delivery.

@@ -151,8 +151,12 @@ def resume_plan(binary, pid, window, directory, report):
         def readback(expected, requested):
             if requested != ACTIONS:
                 raise RuntimeError("checkpoint requested unexpected application history")
-            result = evidence(sample_scene(directory), expected, requested, PREFIX, 1)
-            report["readback"] = {action_id: proof.status for action_id, proof in result.proofs.items()}
+            final = report.get("app_fences") == 2
+            committed, fences = (ACTIONS, 2) if final else (PREFIX, 1)
+            result = evidence(sample_scene(directory), expected, requested, committed, fences)
+            report["final_readback" if final else "readback"] = {
+                action_id: proof.status for action_id, proof in result.proofs.items()
+            }
             return result
 
         def dispatch(expected, batch_id, requested):
