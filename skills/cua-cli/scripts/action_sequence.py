@@ -16,7 +16,7 @@ def run_sequence(steps, dispatch, journal, verify=None, next_observation=None, *
         if not isinstance(step, dict) or not isinstance(step.get("action"), str):
             raise ValueError(f"invalid step {number}")
     for number, step in enumerate(steps, 1):
-        entry = {"step": number, "action": step["action"], "status": "pending"}
+        entry = {"step": len(journal) + 1, "action": step["action"], "status": "pending"}
         journal.append(entry)
         start = perf_counter()
         failure_status = "dispatch_unconfirmed"

@@ -20,9 +20,11 @@ class ObservationRecoveryTests(unittest.TestCase):
             return {"status": "succeeded", "post_snapshot": snapshot(len(requests))}
 
         initial = snapshot(0)
-        boundary = window_sequence(call, (1, 2), initial, [{"action": "move"}], [], capture_final=True)
-        self.assertIsNone(window_sequence(call, (1, 2), boundary, [{"action": "click"}], []))
+        journal = []
+        boundary = window_sequence(call, (1, 2), initial, [{"action": "move"}], journal, capture_final=True)
+        self.assertIsNone(window_sequence(call, (1, 2), boundary, [{"action": "click"}], journal))
         self.assertEqual(requests, [("0", True), ("1", False)])
+        self.assertEqual([entry["step"] for entry in journal], [1, 2])
 
     def test_final_capture_rejects_changed_target_after_delivery(self):
         initial = {"observation_id": "before", "observation": {"process_id": 1, "window_handle": 2}}
