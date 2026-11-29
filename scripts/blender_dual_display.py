@@ -140,6 +140,38 @@ def free_display_number():
     raise RuntimeError("No free private X11 display number")
 
 
+def read_displayfd_line(read_fd, expected, deadline, wait=None, read_chunk=None):
+    """Read Xvfb's display line through its newline before closing the pipe."""
+    # Xorg writes the number and its newline in two separate calls to
+    # displayfd, then closes that descriptor. Closing the read end after only
+    # the digits makes the second write fail with EPIPE and kills Xvfb.
+    wait = wait or (lambda remaining: select.select([read_fd], [], [], remaining)[0])
+    read_chunk = read_chunk or (lambda: os.read(read_fd, 64))
+    line = bytearray()
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0 or not wait(remaining):
+            raise RuntimeError("Private Xvfb allocation timed out")
+        chunk = read_chunk()
+        if not chunk:
+            raise RuntimeError("Private Xvfb closed displayfd before a complete line")
+        line.extend(chunk)
+        if len(line) > 64:
+            raise RuntimeError("Private Xvfb display line exceeds its bounded length")
+        if b"\n" not in line:
+            continue
+        number, trailing = bytes(line).split(b"\n", 1)
+        if trailing:
+            raise RuntimeError("Private Xvfb sent data after the display line")
+        try:
+            text = number.decode("ascii")
+        except UnicodeDecodeError as error:
+            raise RuntimeError("Private Xvfb sent a non-ASCII display line") from error
+        if not text.isdecimal() or text != str(expected):
+            raise RuntimeError("Private Xvfb display number differs from the allocation")
+        return text
+
+
 def launch_desktop(stack, lane):
     authority = lane / "private.xauth"
     authority.touch(mode=0o600)
@@ -150,6 +182,7 @@ def launch_desktop(stack, lane):
     try:
         log = stack.enter_context((lane / "xvfb.log").open("wb"))
         allocated = free_display_number()
+        deadline = time.monotonic() + 20
         server = subprocess.Popen(
             ["Xvfb", f":{allocated}", "-displayfd", str(write_fd), "-screen", "0", "1600x1100x24",
              "-nolisten", "tcp", "-noreset", "-auth", str(authority)],
@@ -157,11 +190,8 @@ def launch_desktop(stack, lane):
         stack.callback(stop_owned, server)
         os.close(write_fd)
         write_fd = None
-        if not select.select([read_fd], [], [], 20)[0]:
-            raise RuntimeError("Private Xvfb allocation timed out")
-        number = os.read(read_fd, 64).decode().strip()
-        if (not number.isdecimal() or number != str(allocated)
-                or server.poll() is not None):
+        number = read_displayfd_line(read_fd, allocated, deadline)
+        if server.poll() is not None:
             raise RuntimeError("Private Xvfb allocation failed")
     finally:
         os.close(read_fd)
