@@ -26,8 +26,8 @@ def compare(full, projected):
     projected_effects = [(case["case"], case["scene"]) for case in projected["cases"]]
     if full_effects != projected_effects or full["signed_translation"] != projected["signed_translation"]:
         raise ValueError("projection changed the actual Blender scene effects")
-    if full["metrics"]["observations"]["post_action_snapshots_total"] != projected["metrics"]["observations"]["post_action_snapshots_total"]:
-        raise ValueError("projection changed post-action capture count")
+    if full["metrics"]["observations"] != projected["metrics"]["observations"]:
+        raise ValueError("projection comparison requires the same observation workload")
     first, second = full["metrics"]["transport"], projected["metrics"]["transport"]
     if first["output_native_images_total"] <= 0 or first["output_image_base64_bytes_total"] <= 0:
         raise ValueError("full baseline did not emit native MCP images")
@@ -67,6 +67,16 @@ class ProjectionComparisonTests(unittest.TestCase):
         result = compare(self.report("full"), self.report("structured_only"))
         self.assertEqual(result["saved_mcp_bytes"], 1100)
         self.assertFalse(result["host_binary_transport_savings_measured"])
+
+    def test_unequal_observation_workloads_cannot_claim_savings(self):
+        for counter in ("standalone_snapshots_total", "post_action_snapshots_total", "post_snapshot_reuses_total"):
+            with self.subTest(counter=counter):
+                full = self.report("full")
+                projected = self.report("structured_only")
+                full["metrics"]["observations"][counter] = 100
+                projected["metrics"]["observations"][counter] = 1
+                with self.assertRaisesRegex(ValueError, "same observation workload"):
+                    compare(full, projected)
 
     def test_changed_effect_or_untruthful_counters_fail(self):
         for field in ("scene", "bytes", "images", "captures"):
