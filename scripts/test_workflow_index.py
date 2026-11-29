@@ -68,6 +68,20 @@ class WorkflowIndexTests(unittest.TestCase):
                     module.compile_notes(self.root, self.out)
                 self.assertFalse(self.out.exists())
 
+    def test_builtin_alias_notes_do_not_publish(self):
+        for profile in ("unreal", "unreal-engine"):
+            with self.subTest(profile=profile):
+                self.note("a.json", profile=profile)
+                with self.assertRaisesRegex(ValueError, "is an alias; use 'ue'"):
+                    module.compile_notes(self.root, self.out)
+                self.assertFalse(self.out.exists())
+
+        self.note("a.json", profile="ue")
+        self.assertEqual(module.compile_notes(self.root, self.out), 1)
+        self.assertEqual(
+            json.loads((self.out / "ue/index.json").read_text())["profileId"], "ue"
+        )
+
     def test_unscoped_verified_note_is_rejected(self):
         note = self.note("a.json")
         note["selectors"] = {}

@@ -9,6 +9,7 @@ import re
 import tempfile
 
 MAX_CONTEXT_BYTES = 2 * 1024 * 1024
+BUILTIN_ALIASES = {"unreal": "ue", "unreal-engine": "ue"}
 
 
 def text_map(note, name):
@@ -43,6 +44,8 @@ def compile_notes(source, output):
                     or profile.endswith(".")
                     or re.fullmatch(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?", profile)):
                 raise ValueError("invalid portable profile ID")
+            if profile in BUILTIN_ALIASES:
+                raise ValueError(f"profile ID {profile!r} is an alias; use {BUILTIN_ALIASES[profile]!r}")
             workflow = note["id"]
             if not isinstance(workflow, str) or not workflow.strip() or workflow in groups[profile]:
                 raise ValueError("empty or duplicate workflow ID within profile")
