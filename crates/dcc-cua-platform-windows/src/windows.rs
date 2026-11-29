@@ -41,7 +41,7 @@ pub(crate) const UIA_WORKER_PROTOCOL_VERSION: u32 = 1;
 const POWERSHELL_STDIN_BOOTSTRAP: &str = "$encoded = [Console]::In.ReadLine(); \
     $script = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)); \
     Invoke-Expression $script";
-const ACTIVATION_INPUT_SYNC_TIMEOUT_MS: u32 = 250;
+const ACTIVATION_INPUT_SYNC_TIMEOUT_MS: u32 = 1_000;
 const STDERR_LIMIT: u64 = 64 * 1024;
 const BACKEND: &str = include_str!("../assets/windows_uia_backend.ps1");
 const HELPERS: &str = include_str!("../assets/windows_uia_helpers.ps1");
