@@ -114,14 +114,21 @@ def verified(case, state, before):
 
 def wait_scene(directory, predicate):
     deadline = time.monotonic() + 8
+    last_read_error = None
     while time.monotonic() < deadline:
         file = directory / "scene.json"
         if file.is_file():
-            state = json.loads(file.read_text(encoding="utf-8"))
-            if predicate(state):
-                return state
+            try:
+                state = json.loads(file.read_text(encoding="utf-8"))
+            except PermissionError as error:
+                # Atomic replacement can briefly deny a Windows reader access.
+                last_read_error = error
+            else:
+                last_read_error = None
+                if predicate(state):
+                    return state
         time.sleep(0.03)
-    raise RuntimeError("Blender scene readback did not confirm the expected state")
+    raise RuntimeError("Blender scene readback did not confirm the expected state") from last_read_error
 
 
 def checked_result(response, method, report):

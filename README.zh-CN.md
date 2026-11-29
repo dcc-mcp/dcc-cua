@@ -341,6 +341,31 @@ UIA worker 脚本通过私有 stdin 管道直接加载，不再写入同用户�
 
 ## Host IPC
 
+终端脚本可以通过 `dcc-cua task-jsonl` 调用已打包的任务服务。保持进程打开，
+每行发送一个 `{id,name,arguments}` 对象，响应使用同一个 `id` 返回工具结果或协议错误。
+该入口与 `dcc-cua mcp-server` 共用任务服务，并初始化连接诊断与浏览器 provider 发现。
+
+```powershell
+'{"id":1,"name":"dcc_cua_metrics","arguments":{}}' | dcc-cua task-jsonl
+```
+
+窗口任务先调用 `start_task` 绑定确切目标与有限动作范围，在同一连接中通过
+`dcc_cua_task_call` 复用返回的任务 ID，结束时调用 `stop_task`。任务、观察和不透明引用
+都属于创建它们的连接。读取 `result.structuredContent` 前检查 `result.isError`。
+`dcc_cua_task_call` 支持 `response_projection: "structured_only"`，默认值为 `full`。
+两种投影共用授权、前台检查、中断和清理流程。
+
+完整原生输入示例可在仓库中运行，它会创建临时 Blender 文档并验证模型与骨骼结果。
+
+```powershell
+python scripts/test_blender_workflows.py --entry task-jsonl --binary /path/to/dcc-cua --blender /path/to/blender --terminal-snapshot --response-projection structured_only --report terminal-plan.json
+```
+
+同一入口支持 `--pointer-sequence` 与 `--checkpoint-resume`，报告记录实际入口和响应投影。
+`task-jsonl` 使用随二进制打包的任务服务与受限 Host 生命周期。
+直接使用下列 Host IPC 命令时，先用 `host-ensure` 确保常驻 Host 可用。
+该命令仅准备进程，任务仍需通过原有范围与授权检查。
+
 多步骤 Agent 应复用一个持久 Host 连接，让同一 PID/窗口 ID 保持控制指示、会话和
 observation fence：
 
