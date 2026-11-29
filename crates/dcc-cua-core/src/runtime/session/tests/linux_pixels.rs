@@ -358,6 +358,9 @@ async fn linux_pixels_native_sequence_revalidates_after_delivered_prefix(
             Event::KeyPress(key) if key.response_type & 0x80 != 0 => {
                 continued.push((key.event, "key_press"))
             }
+            Event::KeyRelease(key) if key.response_type & 0x80 != 0 => {
+                continued.push((key.event, "key_release"))
+            }
             Event::MotionNotify(motion) if motion.response_type & 0x80 != 0 => {
                 continued.push((motion.event, "motion"))
             }
@@ -367,7 +370,7 @@ async fn linux_pixels_native_sequence_revalidates_after_delivered_prefix(
     let expected_continued = if expected.is_some() {
         Vec::new()
     } else if operation == "key_sequence" {
-        vec![(receiver, "key_press")]
+        vec![(receiver, "key_press"), (receiver, "key_release")]
     } else {
         vec![(fixture.window, "motion"); 2]
     };
@@ -576,6 +579,7 @@ async fn linux_pixels_native_held_button_refuses_before_pointer_motion(#[case] o
 #[rstest]
 #[case("top", true)]
 #[case("child", true)]
+#[case("child_before_action", true)]
 #[case("grandchild", true)]
 #[case("foreign_child", false)]
 #[case("foreign_parent", false)]
@@ -593,9 +597,9 @@ async fn linux_pixels_native_keys_require_owned_bounded_focus(
     let fixture = Fixture::new();
     let (foreign, _) = x11rb::connect(None).unwrap();
     let child = Fixture::focus_child(&fixture.connection, fixture.window);
-    let focused = match topology {
+    let mut focused = match topology {
         "top" => fixture.window,
-        "child" => child,
+        "child" | "child_before_action" => child,
         "grandchild" => Fixture::focus_child(&fixture.connection, child),
         "foreign_child" => Fixture::focus_child(&foreign, fixture.window),
         "foreign_parent" => {
@@ -642,6 +646,15 @@ async fn linux_pixels_native_keys_require_owned_bounded_focus(
         accepted
     );
     let snapshot = session.screenshot_pixels_only().await.unwrap();
+    if topology == "child_before_action" {
+        focused = Fixture::focus_child(&fixture.connection, fixture.window);
+        fixture
+            .connection
+            .set_input_focus(InputFocus::PARENT, focused, x11rb::CURRENT_TIME)
+            .unwrap()
+            .check()
+            .unwrap();
+    }
     let mut action = ComputerUseAction {
         action: "key_sequence".into(),
         keys: vec!["CTRL+SHIFT+U".into(), "5".into()],

@@ -13,9 +13,12 @@ moving the cursor. A drag stays on the bound client window for its entire
 path. Applications must accept exact-window X11 events.
 Keyboard focus may be on the bound top-level or a viewable descendant within
 32 ancestry links, with every descendant owned by the same X11 client.
-Each guarded action subscribes to that receiver's lifecycle under the same
-server fence that reads focus, retains the exact receiver, and revalidates it
-under every chord's fence. Keys are delivered to that receiver. A focus change,
+Each guarded action selects the eligible receiver focused when the action
+starts. The screenshot binds the top-level pixel surface. A switch between
+eligible children before action start is accepted. The action subscribes to
+the selected receiver's lifecycle under the same server fence that reads focus,
+retains that exact receiver, and revalidates it under every chord's fence.
+Keys are delivered to that receiver. A focus change during the action,
 receiver destruction and XID reuse, sibling, foreign-client child, or over-depth
 ancestry refuses further delivery. When a held gesture is interrupted, the
 runtime attempts a balancing pointer release only after acquiring the server

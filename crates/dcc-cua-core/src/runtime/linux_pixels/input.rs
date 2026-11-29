@@ -311,7 +311,7 @@ impl LinuxPixels {
         fence: &DispatchFence,
     ) -> ComputerUseResult<()> {
         drop(self.admit_input(guard)?);
-        let target = self.target_with_fence(fence)?;
+        let target = self.target_with_fence(Some(fence))?;
         if self
             .focus_lifecycle
             .as_ref()

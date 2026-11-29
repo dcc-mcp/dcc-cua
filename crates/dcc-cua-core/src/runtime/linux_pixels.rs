@@ -295,11 +295,13 @@ impl LinuxPixels {
     }
 
     fn evidence(&self) -> ComputerUseResult<Evidence> {
-        let fence = input::DispatchFence::acquire(&self.connection)?;
-        self.evidence_with_fence(&fence)
+        self.evidence_with_fence(None)
     }
 
-    fn evidence_with_fence(&self, fence: &input::DispatchFence) -> ComputerUseResult<Evidence> {
+    fn evidence_with_fence(
+        &self,
+        fence: Option<&input::DispatchFence>,
+    ) -> ComputerUseResult<Evidence> {
         if self
             .connection
             .get_selection_owner(self.compositor_atom)
@@ -429,7 +431,14 @@ impl LinuxPixels {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let focus = focus_window(&self.connection, self.window, fence)?;
+        let focus = if let Some(fence) = fence {
+            focus_window(&self.connection, self.window, fence)?
+        } else {
+            // Read-only scans retain their before/after evidence and event
+            // checks. Only focus ancestry needs this short atomic fence.
+            let fence = input::DispatchFence::acquire(&self.connection)?;
+            focus_window(&self.connection, self.window, &fence)?
+        };
         Ok(Evidence {
             target: WindowTarget {
                 pid: self.pid,
@@ -637,14 +646,12 @@ impl LinuxPixels {
     }
 
     pub(super) fn target(&mut self) -> ComputerUseResult<WindowTarget> {
-        self.begin()?;
-        let fence = input::DispatchFence::acquire(&self.connection)?;
-        self.target_with_fence(&fence)
+        self.target_with_fence(None)
     }
 
     fn target_with_fence(
         &mut self,
-        fence: &input::DispatchFence,
+        fence: Option<&input::DispatchFence>,
     ) -> ComputerUseResult<WindowTarget> {
         self.begin()?;
         self.drain_events(false)?;
