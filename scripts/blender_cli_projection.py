@@ -89,4 +89,3 @@ if __name__ == "__main__":
     parser.add_argument("--window-id", required=True, type=int)
     args = parser.parse_args()
     print(json.dumps(verify_cli_projection(args.binary, args.pid, args.window_id), indent=2))
-

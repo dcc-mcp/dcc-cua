@@ -1,0 +1,95 @@
+"""Compare real, fresh-process Blender MCP projection runs and their scene readbacks."""
+import argparse
+import json
+from pathlib import Path
+import unittest
+
+
+def compare(full, projected):
+    for report, projection in ((full, "full"), (projected, "structured_only")):
+        if not report["success"] or report["response_projection"] != projection:
+            raise ValueError("both Blender projection workflows must succeed")
+        if report["provider"] != "dcc-cua" or report["platform"] != full["platform"]:
+            raise ValueError("Blender comparison provider or platform differs")
+        if report["runtime"] != full["runtime"]:
+            raise ValueError("Blender comparison runtime differs")
+        metrics = report["metrics"]
+        if metrics["transport"]["output_bytes_total"] != report["measured_mcp_output_bytes"]:
+            raise ValueError("reported MCP output differs from measured JSONL bytes")
+        if metrics["observations"]["standalone_snapshots_total"] < 1:
+            raise ValueError("comparison omitted its initial capture")
+        if metrics["observations"]["post_action_snapshots_total"] < 1:
+            raise ValueError("comparison omitted guarded post-action captures")
+        if not all(case["verified"] for case in report["cases"]):
+            raise ValueError("Blender scene effects were not verified")
+    full_effects = [(case["case"], case["scene"]) for case in full["cases"]]
+    projected_effects = [(case["case"], case["scene"]) for case in projected["cases"]]
+    if full_effects != projected_effects or full["signed_translation"] != projected["signed_translation"]:
+        raise ValueError("projection changed the actual Blender scene effects")
+    if full["metrics"]["observations"]["post_action_snapshots_total"] != projected["metrics"]["observations"]["post_action_snapshots_total"]:
+        raise ValueError("projection changed post-action capture count")
+    first, second = full["metrics"]["transport"], projected["metrics"]["transport"]
+    if first["output_native_images_total"] <= 0 or first["output_image_base64_bytes_total"] <= 0:
+        raise ValueError("full baseline did not emit native MCP images")
+    if second["output_native_images_total"] != 0 or second["output_image_base64_bytes_total"] != 0:
+        raise ValueError("structured_only still emitted native MCP images")
+    cli = projected["cli_projection"]
+    if cli["runtime"] != projected["runtime"] or len(cli["observations"]) != 3:
+        raise ValueError("CLI parity evidence is missing or from another runtime")
+    saved = first["output_bytes_total"] - second["output_bytes_total"]
+    if saved <= 0:
+        raise ValueError("projection did not reduce measured MCP bytes")
+    return {"success": True, "platform": full["platform"], "same_scene_effects": True,
+            "full_mcp_bytes": first["output_bytes_total"], "structured_only_mcp_bytes": second["output_bytes_total"],
+            "saved_mcp_bytes": saved, "saved_percent": round(100 * saved / first["output_bytes_total"], 2),
+            "full_image_base64_bytes": first["output_image_base64_bytes_total"],
+            "structured_only_image_base64_bytes": second["output_image_base64_bytes_total"],
+            "full_observations": full["metrics"]["observations"], "projected_observations": projected["metrics"]["observations"],
+            "cli_projection": cli,
+            "host_binary_transport_savings_measured": False,
+            "model_usage": {"full": full["metrics"]["model_tokens"], "projected": projected["metrics"]["model_tokens"]}}
+
+
+class ProjectionComparisonTests(unittest.TestCase):
+    def report(self, projection):
+        images = projection == "full"
+        byte_count = 1500 if images else 400
+        return {"success": True, "response_projection": projection, "platform": "test", "provider": "dcc-cua", "runtime": "1",
+                "measured_mcp_output_bytes": byte_count, "cases": [{"case": "model", "verified": True, "scene": {"vertices": 8}}],
+                "signed_translation": {"location": [-0.25, 0, 0]},
+                "cli_projection": {"runtime": "1", "observations": [{}, {}, {}]},
+                "metrics": {"transport": {"output_bytes_total": byte_count, "output_native_images_total": 2 if images else 0,
+                                          "output_image_base64_bytes_total": 1100 if images else 0},
+                            "observations": {"standalone_snapshots_total": 1, "post_action_snapshots_total": 1},
+                            "model_tokens": {"available": False}}}
+
+    def test_measured_bytes_and_same_scene(self):
+        result = compare(self.report("full"), self.report("structured_only"))
+        self.assertEqual(result["saved_mcp_bytes"], 1100)
+        self.assertFalse(result["host_binary_transport_savings_measured"])
+
+    def test_changed_effect_or_untruthful_counters_fail(self):
+        for field in ("scene", "bytes", "images", "captures"):
+            with self.subTest(field=field):
+                projected = self.report("structured_only")
+                if field == "scene":
+                    projected["cases"][0]["scene"]["vertices"] = 9
+                elif field == "bytes":
+                    projected["measured_mcp_output_bytes"] += 1
+                elif field == "images":
+                    projected["metrics"]["transport"]["output_image_base64_bytes_total"] = 4
+                else:
+                    projected["metrics"]["observations"]["post_action_snapshots_total"] = 0
+                with self.assertRaises(ValueError):
+                    compare(self.report("full"), projected)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--full", type=Path, required=True)
+    parser.add_argument("--projected", type=Path, required=True)
+    parser.add_argument("--report", type=Path, required=True)
+    args = parser.parse_args()
+    result = compare(json.loads(args.full.read_text()), json.loads(args.projected.read_text()))
+    args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
+    print(json.dumps(result))

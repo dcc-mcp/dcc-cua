@@ -128,6 +128,45 @@ encoded JSONL bytes, including accessibility trees, metadata and framing.
 These two fields sum to `output_bytes_total`. Image tokenization happens at the
 model provider.
 
+### Code workers and image delivery
+
+After installing a runtime that advertises `response_projection` in the
+`dcc_cua_task_call` schema, a code worker can request a receipt with the full
+structured observation and omit native image blocks for calls whose effects it
+verifies through application facts. Keep the field outside native `params`.
+
+```json
+{
+  "task_id": "<current task>",
+  "method": "snapshot",
+  "params": {},
+  "response_projection": "structured_only"
+}
+```
+
+The same option applies to `execute_action`, including `capture_after: true`.
+Reuse its exact `post_snapshot.observation_id` for the next action on the same
+bound task. Every advertised attachment is validated before projection.
+Internal capture, visibility checks, the indicator, task authorization and
+input guards still execute. Unsupported methods, invalid values and placement
+inside `params` fail before dispatch. An action's unknown or in-flight outcome
+still requires positive application evidence before any retry.
+
+The default `full` response carries MCP native `type="image"` blocks with
+Base64 data and a MIME type. Use those images for visual decisions. A local
+path or resource can defer image delivery only when the consuming Agent Host
+has a resolver that can read it and supply the image to its visual consumer.
+The existing CLI `host-jsonl --output-dir` route can write image attachments
+for such local readers. A bare path in a tool response does not provide pixels
+to a model. `structured_only` adds no image-reference route.
+
+Reconnect the MCP server after upgrading and inspect `tools/list` before using
+this field. Compare `dcc_cua_metrics` with received UTF-8 JSONL byte counts.
+The three-platform Blender workflow publishes `blender-projection-full.json`,
+`blender-projection-structured.json` and their comparison, including independent
+scene readbacks and snapshot counts. These measurements cover MCP output.
+Host binary transport and model-token savings require separate measurements.
+
 For native buttons, request `accessibility_snapshot` with bounded `max_nodes`
 and `max_depth`. Clients that consume `structuredContent` can set
 `compact_text: true` alongside `method` in `dcc_cua_task_call` to send the

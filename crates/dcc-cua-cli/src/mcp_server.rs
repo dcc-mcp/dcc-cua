@@ -889,6 +889,7 @@ impl TaskAuthorizationServer {
     }
 
     async fn task_call(&mut self, arguments: Value) -> Result<Value, String> {
+        let projection = super::mcp_output::ResponseProjection::parse(&arguments)?;
         let summary = match arguments.get("compact_text") {
             None | Some(Value::Bool(false)) => None,
             Some(Value::Bool(true)) if arguments["method"] == "accessibility_snapshot" => Some(
@@ -1019,7 +1020,12 @@ impl TaskAuthorizationServer {
         });
         self.performance
             .record_task_call(&method, &performance_params, &host);
-        super::mcp_output::project_tool_result(host, response.binary_attachment.as_deref(), summary)
+        super::mcp_output::project_tool_result(
+            host,
+            response.binary_attachment.as_deref(),
+            summary,
+            projection,
+        )
     }
 }
 

@@ -12,6 +12,7 @@ mod capture_preparation_tests;
 mod interaction_recovery_tests;
 mod lifetime_tests;
 mod native_menu_tests;
+mod response_projection_tests;
 mod transport_tests;
 
 #[rstest]
@@ -83,31 +84,6 @@ async fn metrics_bound_unknown_names_and_require_actual_usage() {
             .find(|t| t["name"] == "dcc_cua_record_model_usage")
             .unwrap()["annotations"]["idempotentHint"],
         false
-    );
-}
-
-#[rstest]
-#[tokio::test]
-async fn compact_text_keeps_the_structured_observation_and_preserves_error_text() {
-    let observation = json!({"type":"accessibility_snapshot","observation_id":"new","root":{"elements":[{"element_token":"bound:1"}]}});
-    let projected =
-        crate::mcp_output::project_tool_result(observation.clone(), None, Some("summary")).unwrap();
-    assert_eq!(projected["structuredContent"], observation);
-    assert_eq!(projected["content"][0]["text"], "summary");
-    let error = crate::mcp_output::project_tool_result(
-        json!({"type":"error","message":"stale target"}),
-        None,
-        Some("summary"),
-    )
-    .unwrap();
-    assert_eq!(error["content"][0]["text"], "stale target");
-    let mut server = test_server();
-    assert!(
-        server
-            .task_call(json!({"method":"execute_action","compact_text":true}))
-            .await
-            .unwrap_err()
-            .contains("compact_text")
     );
 }
 
