@@ -1,12 +1,14 @@
 """Synthetic contract tests. Native acceptance is a separate Linux workflow."""
 
 import copy
+import os
 from pathlib import Path
 import sys
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blender_dual_display as dual
@@ -25,6 +27,61 @@ def phase(mode):
 
 
 class ContractTests(unittest.TestCase):
+    def test_displayfd_reader_consumes_fragmented_number_and_newline(self):
+        chunks = iter([b"1", b"2", b"\n"])
+        number = dual.read_displayfd_line(
+            3, 12, time.monotonic() + 1,
+            wait=lambda remaining: True,
+            read_chunk=lambda: next(chunks))
+        self.assertEqual(number, "12")
+
+    def test_displayfd_reader_rejects_incomplete_mismatched_or_trailing_replies(self):
+        for chunks in ([b"12", b""], [b"13\n"], [b"12\nmore"],
+                       [b"12\r\n"], [b"not-decimal\n"]):
+            with self.subTest(chunks=chunks):
+                parts = iter(chunks)
+                with self.assertRaises(RuntimeError):
+                    dual.read_displayfd_line(
+                        3, 12, time.monotonic() + 1,
+                        wait=lambda remaining: True,
+                        read_chunk=lambda: next(parts))
+
+    def test_displayfd_reader_uses_an_absolute_deadline(self):
+        observed = []
+
+        def wait(remaining):
+            observed.append(remaining)
+            return len(observed) < 2
+
+        with mock.patch.object(dual.time, "monotonic", side_effect=[8.0, 9.0]):
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                dual.read_displayfd_line(
+                    3, 12, 10.0, wait=wait, read_chunk=lambda: b"12")
+        self.assertEqual(observed, [2.0, 1.0])
+
+    @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux X11 displayfd")
+    def test_real_displayfd_pipe_survives_fragmented_number_and_newline(self):
+        read_fd, write_fd = os.pipe()
+
+        def publish():
+            try:
+                os.write(write_fd, b"4")
+                time.sleep(0.02)
+                os.write(write_fd, b"2")
+                time.sleep(0.02)
+                os.write(write_fd, b"\n")
+            finally:
+                os.close(write_fd)
+
+        writer = threading.Thread(target=publish)
+        writer.start()
+        try:
+            number = dual.read_displayfd_line(read_fd, 42, time.monotonic() + 2)
+        finally:
+            writer.join()
+            os.close(read_fd)
+        self.assertEqual(number, "42")
+
     def test_binding_requires_exact_process_window_display(self):
         for field, value in (("pid", 0), ("hwnd", 0), ("display", ""), ("runtime", ""),
                              ("provider", "other")):

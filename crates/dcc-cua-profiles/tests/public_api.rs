@@ -139,6 +139,106 @@ fn extend_profile(root: &Path, parent_id: &str) {
 }
 
 #[rstest]
+fn built_in_context_uses_versioned_local_notes_without_an_installed_package() {
+    let workspace = tempdir().expect("workspace");
+    let store = ProfileStore::open(workspace.path().join("store")).expect("empty store");
+    let root = workspace.path().join("notes");
+    fs::create_dir(&root).expect("knowledge root");
+    let identities = BTreeMap::from([("app.version".into(), "5.1.1".into())]);
+    let selectors = BTreeMap::from([("mode".into(), "EDIT_MESH".into())]);
+    fs::write(root.join("index.json"), json!({"schemaVersion":2,"profileId":"blender",
+        "documents":[{"id":"extrude","path":"extrude.json","identities":identities,"selectors":selectors}]}).to_string()).unwrap();
+    fs::write(
+        root.join("extrude.json"),
+        json!({"schemaVersion":2,"profileId":"blender",
+        "id":"extrude","fences":identities})
+        .to_string(),
+    )
+    .unwrap();
+    let request = ProfileContextRequest {
+        profile_id: "blender".into(),
+        identities,
+        selectors,
+        knowledge_root: Some(root),
+    };
+    let exact = store
+        .context(request.clone())
+        .expect("built-in local knowledge");
+    assert_eq!(exact.documents.len(), 1);
+    assert_eq!(exact.documents[0].id, "extrude");
+    let mut other = request.clone();
+    other.selectors.insert("mode".into(), "OBJECT".into());
+    assert!(store.context(other).expect("wrong mode").requires_refresh);
+    let mut stale = request.clone();
+    stale.identities.insert("app.version".into(), "4.5".into());
+    assert!(
+        store
+            .context(stale)
+            .expect("wrong version")
+            .requires_refresh
+    );
+    let mut unknown = request;
+    unknown.profile_id = "uninstalled-host".into();
+    assert!(store.context(unknown).is_err());
+}
+
+#[rstest]
+fn built_in_alias_resolves_to_canonical_profile_ownership() {
+    let workspace = tempdir().expect("workspace");
+    let store = ProfileStore::open(workspace.path().join("store")).expect("empty store");
+    let root = workspace.path().join("notes");
+    fs::create_dir(&root).expect("knowledge root");
+    let identities = BTreeMap::from([("app.version".into(), "5.6".into())]);
+    let selectors = BTreeMap::from([("mode".into(), "EDITOR".into())]);
+    fs::write(
+        root.join("index.json"),
+        json!({"schemaVersion":2,"profileId":"ue",
+            "documents":[{"id":"editor","path":"editor.json","identities":identities,"selectors":selectors}]})
+            .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("editor.json"),
+        json!({"schemaVersion":2,"profileId":"ue",
+            "id":"editor","fences":identities})
+        .to_string(),
+    )
+    .unwrap();
+
+    for alias in ["unreal", "unreal-engine", "UNREAL"] {
+        let context = store
+            .context(ProfileContextRequest {
+                profile_id: alias.into(),
+                identities: identities.clone(),
+                selectors: selectors.clone(),
+                knowledge_root: Some(root.clone()),
+            })
+            .expect("canonical profile ownership");
+        assert_eq!(context.profile_id, "ue");
+        assert_eq!(context.documents.len(), 1);
+        assert_eq!(context.documents[0].id, "editor");
+        assert_eq!(context.selection, ContextSelection::Exact);
+    }
+
+    let mismatched = workspace.path().join("wrong-owner");
+    fs::create_dir(&mismatched).expect("mismatched knowledge root");
+    fs::write(
+        mismatched.join("index.json"),
+        json!({"schemaVersion":2,"profileId":"unreal","documents":[]}).to_string(),
+    )
+    .unwrap();
+    let error = store
+        .context(ProfileContextRequest {
+            profile_id: "unreal".into(),
+            identities: BTreeMap::new(),
+            selectors: BTreeMap::new(),
+            knowledge_root: Some(mismatched),
+        })
+        .expect_err("alias-owned index must not be accepted");
+    assert!(error.to_string().contains("profileId does not match ue"));
+}
+
+#[rstest]
 fn embedder_can_install_resolve_match_and_select_context_without_the_cli() {
     let workspace = tempdir().expect("workspace");
     let source = workspace.path().join("source");
