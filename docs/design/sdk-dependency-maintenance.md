@@ -7,17 +7,18 @@ this contract with `scripts/test_sdk_dependency_contract.py`.
 
 ## Upstream synchronization status
 
-The workspace tracks the upstream Try CUA Driver source tag `cua-driver-rs-v0.68.1`.
+The workspace tracks the upstream Try CUA Driver source tag `cua-driver-rs-v0.69.0`.
 DCC CUA pins its immutable release commit
-`trycua/cua@6444c9a182e1373d66aa67710b6b90a5d4853270` across the runtime,
+`trycua/cua@4faf963cb8744a104d920ad1a822a13d02a219d3` across the runtime,
 platform adapters, cursor renderer, testkit and generated workspace-hack
 manifest.
 
-The source update moves from Driver 0.68.0 to the upstream 0.68.1 tag at its
-verified signed release commit. This patch focuses macOS text-entry controls
-on click and confirms focus through native Accessibility readback. The dependency contract, lockfile
-resolution, downstream compilation, formatting, linting and native acceptance
-remain required gates for delivery.
+Upstream marks 0.69.0 as a prerelease. It routes Linux pointer and overlay
+operations through LinuxRoutes, targets the exact Windows control for
+background element keys, drains Windows daemon connections on shutdown and
+keeps browser attachment state with its grant. Downstream native workflows
+exercise the existing DCC-CUA target, input and observation contracts.
+[Upstream release notes](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.69.0)
 
 The opt-in `exact_macos_text_click_focuses_each_field` GUI regression uses the
 packaged DCC private worker and an exact PID/window-bound runtime session. It
@@ -28,7 +29,7 @@ architectures.
 
 ## Current source candidate
 
-The current source candidate is the official `trycua/cua` Driver 0.68.1
+The current source candidate is the official `trycua/cua` Driver 0.69.0
 release commit above. The prior Driver 0.60.0 validation record and the older
 `loonghao/cua` compatibility history remain below for migration traceability.
 
