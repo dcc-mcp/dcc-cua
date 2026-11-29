@@ -57,15 +57,17 @@ pub struct ProfileContext {
 
 pub(crate) fn select_context(
     store: &ProfileStore,
-    request: ProfileContextRequest,
+    mut request: ProfileContextRequest,
 ) -> Result<ProfileContext, ProfilePackageError> {
     validate_pairs(&request.identities, "identity")?;
     validate_pairs(&request.selectors, "selector")?;
+    let builtin = builtin_profile(&request.profile_id);
+    if let Some(builtin) = builtin {
+        request.profile_id = builtin.id.clone();
+    }
     let package = store.package(&request.profile_id)?;
-    if package.is_none() && builtin_profile(&request.profile_id).is_none() {
-        return Err(ProfilePackageError::NotInstalled(
-            request.profile_id.clone(),
-        ));
+    if package.is_none() && builtin.is_none() {
+        return Err(ProfilePackageError::NotInstalled(request.profile_id));
     }
 
     let mut indexes = Vec::new();
