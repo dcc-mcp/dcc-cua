@@ -157,13 +157,15 @@ def launch_desktop(stack, lane):
     display = ":" + number
     subprocess.run(["xauth", "-f", str(authority), "add", display, ".", cookie],
                    check=True, capture_output=True, timeout=10)
-    env = dict(os.environ, DISPLAY=display, XAUTHORITY=str(authority), XDG_SESSION_TYPE="x11",
-               OPENBOX_CONFIG_DIR=str(lane / "openbox-config"))
+    env = dict(os.environ, DISPLAY=display, XAUTHORITY=str(authority), XDG_SESSION_TYPE="x11")
     env.pop("WAYLAND_DISPLAY", None)
-    manager = owned_process(stack, ["openbox"], env, lane / "openbox.log")
+    env.pop("SESSION_MANAGER", None)
+    env.pop("DBUS_SESSION_BUS_ADDRESS", None)
+    manager = owned_process(stack, ["openbox", "--sm-disable"], env, lane / "openbox.log")
     deadline = time.monotonic() + 20
     while time.monotonic() < deadline:
         if manager.poll() is not None or server.poll() is not None:
+            print(f"private_desktop_exit xvfb={server.poll()} openbox={manager.poll()}", flush=True)
             raise RuntimeError("Private X11 desktop exited")
         if subprocess.run(["wmctrl", "-m"], env=env, capture_output=True, timeout=5).returncode == 0:
             return env

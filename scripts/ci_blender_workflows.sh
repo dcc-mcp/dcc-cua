@@ -46,7 +46,6 @@ case "$RUNNER_OS" in
       bash -ec 'openbox >/dev/null 2>&1 &
         for _ in {1..100}; do wmctrl -m >/dev/null 2>&1 && break; sleep 0.05; done
         wmctrl -m >/dev/null
-        unset DBUS_SESSION_BUS_ADDRESS
         exec "$@"' -- "${runner[@]}")
     blender="$scratch/${file%.tar.xz}/blender"
     ;;
