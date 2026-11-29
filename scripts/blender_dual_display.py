@@ -157,7 +157,8 @@ def launch_desktop(stack, lane):
     display = ":" + number
     subprocess.run(["xauth", "-f", str(authority), "add", display, ".", cookie],
                    check=True, capture_output=True, timeout=10)
-    env = dict(os.environ, DISPLAY=display, XAUTHORITY=str(authority), XDG_SESSION_TYPE="x11")
+    env = dict(os.environ, DISPLAY=display, XAUTHORITY=str(authority), XDG_SESSION_TYPE="x11",
+               OPENBOX_CONFIG_DIR=str(lane / "openbox-config"))
     env.pop("WAYLAND_DISPLAY", None)
     manager = owned_process(stack, ["openbox"], env, lane / "openbox.log")
     deadline = time.monotonic() + 20
