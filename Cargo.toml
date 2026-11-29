@@ -39,9 +39,9 @@ rstest = "0.26.1"
 #
 # The revision is pinned explicitly instead of following a moving branch.
 # See docs/design/sdk-dependency-maintenance.md for migration and acceptance.
-cua-driver-contract = { git = "https://github.com/trycua/cua.git", rev = "cb4f8dbe279c9f815efdef888ec938fb89bab8d6" }
-cua-driver-sdk = { git = "https://github.com/trycua/cua.git", rev = "cb4f8dbe279c9f815efdef888ec938fb89bab8d6" }
-cua-driver-testkit = { git = "https://github.com/trycua/cua.git", rev = "cb4f8dbe279c9f815efdef888ec938fb89bab8d6" }
-cursor-overlay = { git = "https://github.com/trycua/cua.git", rev = "cb4f8dbe279c9f815efdef888ec938fb89bab8d6" }
-platform-macos = { git = "https://github.com/trycua/cua.git", rev = "cb4f8dbe279c9f815efdef888ec938fb89bab8d6" }
-platform-windows = { git = "https://github.com/trycua/cua.git", rev = "cb4f8dbe279c9f815efdef888ec938fb89bab8d6" }
+cua-driver-contract = { git = "https://github.com/trycua/cua.git", rev = "6444c9a182e1373d66aa67710b6b90a5d4853270" }
+cua-driver-sdk = { git = "https://github.com/trycua/cua.git", rev = "6444c9a182e1373d66aa67710b6b90a5d4853270" }
+cua-driver-testkit = { git = "https://github.com/trycua/cua.git", rev = "6444c9a182e1373d66aa67710b6b90a5d4853270" }
+cursor-overlay = { git = "https://github.com/trycua/cua.git", rev = "6444c9a182e1373d66aa67710b6b90a5d4853270" }
+platform-macos = { git = "https://github.com/trycua/cua.git", rev = "6444c9a182e1373d66aa67710b6b90a5d4853270" }
+platform-windows = { git = "https://github.com/trycua/cua.git", rev = "6444c9a182e1373d66aa67710b6b90a5d4853270" }
