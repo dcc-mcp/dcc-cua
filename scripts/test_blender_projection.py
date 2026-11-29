@@ -33,7 +33,8 @@ def compare(full, projected, terminal=None):
     if terminal is not None:
         if (not terminal["success"] or terminal["entry"] != "task-jsonl"
                 or terminal["response_projection"] != "structured_only"
-                or terminal["measured_terminal_output_bytes"] <= 0):
+                or terminal["measured_terminal_output_bytes"] <= 0
+                or terminal["metrics"]["transport"]["output_bytes_total"] != terminal["measured_terminal_output_bytes"]):
             raise ValueError("terminal task did not produce a verified structured run")
         if any(terminal[key] != projected[key] for key in ("provider", "platform", "runtime", "signed_translation")):
             raise ValueError("terminal task binding or signed translation differs from MCP")
@@ -86,7 +87,7 @@ class ProjectionComparisonTests(unittest.TestCase):
     def test_terminal_scene_and_compact_reply_must_match(self):
         full = self.report("full")
         projected = self.report("structured_only")
-        terminal = dict(self.report("structured_only"), entry="task-jsonl", measured_terminal_output_bytes=440,
+        terminal = dict(self.report("structured_only"), entry="task-jsonl", measured_terminal_output_bytes=400,
                         calls=[{"image_blocks": 0, "image_base64_bytes": 0}])
         compare(full, projected, terminal)
         terminal["cases"][0]["scene"]["vertices"] = 9

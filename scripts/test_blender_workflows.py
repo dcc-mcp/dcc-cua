@@ -366,8 +366,8 @@ def benchmark(binary, pid, window, directory, report, terminal_snapshot, respons
         byte_counter = "measured_mcp_output_bytes" if entry == "mcp-server" else "measured_terminal_output_bytes"
         report[byte_counter] = mcp.output_bytes_total
         report["metrics"] = structured(mcp.tool("dcc_cua_metrics", {}))
-        if entry == "mcp-server" and report["metrics"]["transport"]["output_bytes_total"] != report[byte_counter]:
-            raise RuntimeError("MCP byte counter differs from received UTF-8 JSONL bytes")
+        if report["metrics"]["transport"]["output_bytes_total"] != report[byte_counter]:
+            raise RuntimeError(f"{entry} byte counter differs from received UTF-8 JSONL bytes")
 
 
 def confirmed_sequence(result, action):

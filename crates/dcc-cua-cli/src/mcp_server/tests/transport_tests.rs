@@ -159,7 +159,8 @@ async fn eof_with_unknown_owned_host_cleanup_cannot_report_success() {
 #[tokio::test]
 async fn terminal_lines_share_tool_dispatch_metrics_and_cleanup() {
     let directory = tempfile::tempdir().unwrap();
-    let server = isolated_server(directory.path());
+    let path = directory.path().canonicalize().unwrap().join("connections");
+    let server = isolated_server(&path);
     let input = concat!(
         "{bad json\n",
         "{\"id\":7,\"method\":\"tools/call\",\"params\":{}}\n",
@@ -189,8 +190,5 @@ async fn terminal_lines_share_tool_dispatch_metrics_and_cleanup() {
     assert!(replies[2]["result"]["structuredContent"]["transport"].is_object());
     assert_eq!(replies[3]["id"], 9);
     assert!(replies[3]["error"].is_object() || replies[3]["result"]["isError"] == true);
-    assert_eq!(
-        published(directory.path())["shutdown"]["cleanup_status"],
-        "completed"
-    );
+    assert_eq!(published(&path)["shutdown"]["cleanup_status"], "completed");
 }
