@@ -21,6 +21,7 @@ from checkpoint_plan import (
     Readback,
     run_program,
 )
+import checkpoint_plan
 
 
 class ProgramTests(unittest.TestCase):
@@ -176,6 +177,8 @@ class ProgramTests(unittest.TestCase):
                 (),
                 ("left", "right"),
                 ("left", "right"),
+                ("left", "right"),
+                ("left", "right", "renamed"),
                 ("left", "right", "renamed"),
                 ("left", "right", "renamed"),
             ],
@@ -234,6 +237,34 @@ class ProgramTests(unittest.TestCase):
         self.assertEqual(self.calls, [])
         selection[0] = "shell-one"
         self.assertEqual(self.execute(readback=readback)["status"], "completed")
+
+    def test_state_change_during_journaling_blocks_dispatch(self):
+        reads = [0]
+        changed = [False]
+
+        def readback(binding, actions):
+            reads[0] += 1
+            result = self.observe(binding, actions)
+            state = dict(result.state)
+            if changed[0]:
+                state["selection"] = "shell-two"
+            return Readback(binding, result.proofs, state)
+
+        original_save = checkpoint_plan._save
+        saved = [False]
+
+        def save_after_journaling(path, journal):
+            original_save(path, journal)
+            if path.name.startswith("batch-") and not saved[0]:
+                saved[0] = True
+                changed[0] = True
+
+        self.addCleanup(setattr, checkpoint_plan, "_save", original_save)
+        checkpoint_plan._save = save_after_journaling
+
+        with self.assertRaisesRegex(CheckpointBlocked, "frozen decision|after journaling"):
+            self.execute(readback=readback)
+        self.assertEqual(self.calls, [])
 
     def test_post_dispatch_readback_replaces_applied_pre_dispatch_proof(self):
         self.effects["left"] = "applied"

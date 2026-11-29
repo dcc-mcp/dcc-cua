@@ -219,6 +219,13 @@ def _evidence_valid(evidence, required):
     return True
 
 
+def _state_matches(expected, observed):
+    return (_evidence_valid(expected, required=False)
+            and _evidence_valid(observed.state, required=False)
+            and json.dumps(expected, sort_keys=True)
+            == json.dumps(observed.state, sort_keys=True))
+
+
 def _load(path, header, plan):
     try:
         journal = json.loads(path.read_text(encoding="utf-8"))
@@ -391,14 +398,25 @@ def _run_program_batch(plan, history, path, decision_state, state_after, dispatc
             applied = tuple(action for action in batch.actions if proofs[action.id].status == "applied")
             if applied and state_after is not None:
                 expected = state_after(expected, deepcopy(applied))
-            if (not _evidence_valid(expected, required=False) or not _evidence_valid(observed.state, required=False)
-                    or json.dumps(expected, sort_keys=True) != json.dumps(observed.state, sort_keys=True)):
+            if not _state_matches(expected, observed):
                 raise CheckpointBlocked("application state no longer matches the frozen decision")
             for action in batch.actions:
                 entries.setdefault(action.id, {"status": "in_flight", "evidence": {}})
             for action in pending:
                 entries[action.id] = {"status": "in_flight", "evidence": {}}
             _save(path, journal)
+            saved = readback(plan.binding, deepcopy(actions))
+            saved_proofs = _proofs(saved, plan.binding, actions)
+            _require_applied(history, saved_proofs)
+            if any(saved_proofs[action.id].status in ("unknown", "in_flight")
+                   for action in batch.actions):
+                raise CheckpointBlocked("pending program action requires reconciliation")
+            saved_pending = tuple(action for action in batch.actions
+                                  if saved_proofs[action.id].status == "not_applied")
+            if saved_pending != pending:
+                raise CheckpointBlocked("pending actions changed after journaling")
+            if not _state_matches(expected, saved):
+                raise CheckpointBlocked("application state changed after journaling")
             receipt = dispatch(plan.binding, batch.id, deepcopy(pending))
             delivered = _proofs(receipt, plan.binding, pending)
             # Preserve application-confirmed deliveries across a failed final read.
@@ -426,7 +444,8 @@ def run_program(program_id, binding, lanes, directory, *, decide, dispatch, read
     A generated batch is persisted before dispatch and reconciled before any
     new decision on resume. Dispatch uses the caller's existing guarded task.
     state_after(decision_state, applied_actions) may project only the changes
-    explained by a verified prefix. With no projection the facts must match.
+    explained by verified actions. Retry order is enforced per lane. With no
+    projection the facts must match.
     Give each independent document its own program directory.
     """
     if (not _identifier(program_id) or not _binding_valid(binding)
