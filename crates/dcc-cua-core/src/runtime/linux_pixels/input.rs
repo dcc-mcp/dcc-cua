@@ -524,7 +524,13 @@ impl LinuxPixels {
                         .map_err(native)?
                         .reply()
                         .map_err(native)?;
-                    if !pointer.same_screen || u16::from(pointer.mask) & !2 != 0 {
+                    if !pointer.same_screen {
+                        return Err(invalid(
+                            "X11 chord requires the pointer on the target screen",
+                        ));
+                    }
+                    self.require_unmodified_keyboard(&map)?;
+                    if u16::from(pointer.mask) & !2 != 0 {
                         return Err(invalid(
                             "X11 input requires an unmodified pointer on the same display",
                         ));

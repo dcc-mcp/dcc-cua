@@ -81,7 +81,9 @@ impl LinuxPixels {
                     .map_err(native)?
                     .reply()
                     .map_err(native)?;
-                if !pointer.same_screen || u16::from(pointer.mask) & !2 != 0 {
+                // WarpPointer can return an idle pointer from another screen.
+                // Landing below requires same_screen after the move.
+                if u16::from(pointer.mask) & !2 != 0 {
                     return Err(invalid(
                         "X11 input requires an unmodified pointer on the same display",
                     ));
