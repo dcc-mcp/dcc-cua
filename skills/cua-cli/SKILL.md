@@ -82,6 +82,15 @@ option off for a terminal plan whose application readback is sufficient.
 If verification takes a newer snapshot on this connection, return it with
 the evidence as `WindowReadback(evidence, latest_snapshot)`.
 
+For a Windows workflow that switches applications, open the next exact
+PID/HWND task within the existing user-authorized scope. Grant
+`get_window_state` and `change_window_state`. Read the state, call
+`restore_activate` if foreground input requires activation, then take a fresh
+snapshot on that task. If startup races an activation request, inspect the
+actual foreground state before proceeding. Windows can refuse activation.
+Honor that refusal and reconcile delivered steps with application readback.
+Each application has its own observation IDs and execution frame.
+
 For `dcc_cua_task_call` / `execute_action`, pass `observation_id` and an
 `action` containing `action`, `input_kind` and `intent`. Semantic input also
 needs the current `accessibility_state_id` and element reference. Request the
