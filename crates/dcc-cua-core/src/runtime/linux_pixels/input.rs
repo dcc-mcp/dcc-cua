@@ -140,7 +140,10 @@ enum FocusOutcome {
 // Fence bounded native evidence reads and individual press/release groups.
 // Delays, Escape polling on its own client, and application state readback
 // run outside the server grab.
-pub(super) struct DispatchFence(Arc<Connection>);
+pub(super) struct DispatchFence {
+    connection: Arc<Connection>,
+    released: bool,
+}
 
 impl DispatchFence {
     pub(super) fn acquire(connection: &Arc<Connection>) -> ComputerUseResult<Self> {
@@ -149,22 +152,39 @@ impl DispatchFence {
             native(error)
         })?;
         // The server can already own the grab while its acknowledgement is pending.
-        let fence = Self(Arc::clone(connection));
+        let fence = Self {
+            connection: Arc::clone(connection),
+            released: false,
+        };
         cookie.check().map_err(native)?;
         Ok(fence)
+    }
+    fn release(mut self) -> ComputerUseResult<()> {
+        self.connection.stream().renew();
+        let released = self
+            .connection
+            .ungrab_server()
+            .map_err(native)?
+            .check()
+            .map_err(native);
+        self.released = released.is_ok();
+        released
     }
 }
 
 impl Drop for DispatchFence {
     fn drop(&mut self) {
-        self.0.stream().renew();
+        if self.released {
+            return;
+        }
+        self.connection.stream().renew();
         if !self
-            .0
+            .connection
             .ungrab_server()
             .is_ok_and(|cookie| cookie.check().is_ok())
         {
             // X11 releases a client's grabs when its transport disconnects.
-            self.0.stream().disconnect();
+            self.connection.stream().disconnect();
         }
     }
 }
@@ -229,7 +249,7 @@ impl LinuxPixels {
             return Ok(FocusOutcome::Stable);
         }
         self.connection.stream().renew();
-        let _fence = DispatchFence::acquire(&self.connection)?;
+        let fence = DispatchFence::acquire(&self.connection)?;
         self.drain_events(false)?;
         let focus = self.focus_lifecycle.take().expect("active focus lifecycle");
         // Never alter the event mask of a replacement with the same XID.
@@ -243,6 +263,7 @@ impl LinuxPixels {
                 .check()
                 .map_err(native)?;
         }
+        fence.release()?;
         Ok(if focus.destroyed {
             FocusOutcome::Destroyed
         } else if focus.focus_lost {
@@ -518,21 +539,21 @@ impl LinuxPixels {
                         wait_ms += before.elapsed().as_millis() as u64;
                     }
                     let _fence = self.dispatch_fence(&frame, guard)?;
+                    if Keymap::read(self)? != map {
+                        return Err(invalid(
+                            "the X11 keyboard mapping changed during the sequence",
+                        ));
+                    }
+                    self.require_unmodified_keyboard(&map)?;
                     let pointer = self
                         .connection
                         .query_pointer(guard.focus)
                         .map_err(native)?
                         .reply()
                         .map_err(native)?;
-                    if !pointer.same_screen {
+                    if !pointer.same_screen || u16::from(pointer.mask) & !2 != 0 {
                         return Err(invalid(
-                            "X11 chord requires the pointer on the target screen",
-                        ));
-                    }
-                    self.require_unmodified_keyboard(&map)?;
-                    if u16::from(pointer.mask) & !2 != 0 {
-                        return Err(invalid(
-                            "X11 input requires an unmodified pointer on the same display",
+                            "X11 chord requires an unmodified pointer on the target screen",
                         ));
                     }
                     let chord_base = KeyPressEvent {
@@ -542,12 +563,6 @@ impl LinuxPixels {
                         root_y: pointer.root_y,
                         ..base
                     };
-                    if Keymap::read(self)? != map {
-                        return Err(invalid(
-                            "the X11 keyboard mapping changed during the sequence",
-                        ));
-                    }
-                    self.require_unmodified_keyboard(&map)?;
                     let mut state = 0;
                     let _admission = self.admit_input(guard)?;
                     attempted = true;

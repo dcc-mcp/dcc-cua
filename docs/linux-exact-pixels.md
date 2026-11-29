@@ -27,13 +27,19 @@ can fail if the original receiver is unreachable.
 The pinned focus must survive through post-delivery validation and cleanup.
 A click that changes focus on release can return an uncertain-completion error
 after delivery, requiring a fresh observation before any further action.
-Capture compares the exact focused XID before and after encoding and retries
-one changed frame before rejecting an unstable capture.
+Capture compares the resolved eligible XID before and after encoding and retries
+one changed frame before rejecting an unstable capture. The published
+`focus_window` is zero when neither the bound window nor an eligible descendant
+has focus. Focus moving between unrelated windows therefore leaves both resolved
+samples at zero and does not itself trigger a retry.
 
 Input-state checks use the core X11 logical keyboard and button state.
 The button mask covers buttons 1 through 5. Synchronous device grabs can delay
 logical state updates relative to physical input. Multi-master keyboard focus
 tracking and extended button state require device-specific XInput2 support.
+The pre-warp button check is best effort because a button can be pressed before
+the subsequent WarpPointer request. A failed landing check is reported as an
+attempted move and requires a fresh observation.
 Activation, live capture, capture preparation and recording are unavailable
 on this route. Wayland/XWayland, remote X11, shaped windows,
 composited desktops and other pixel formats fail closed. These limits are also
