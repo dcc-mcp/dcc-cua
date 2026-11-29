@@ -8,7 +8,7 @@ import subprocess
 import sys
 from uuid import uuid4
 
-from test_blender_workflows import ROOT, confirmed_sequence, guarded_blender_task, wait_scene
+from test_blender_workflows import NO_CONSOLE, ROOT, confirmed_sequence, guarded_blender_task, wait_scene
 
 sys.path.insert(0, str(ROOT / "skills/cua-cli/scripts"))
 from checkpoint_plan import Action, Batch, Binding, Plan, Proof, Readback, run_plan
@@ -102,8 +102,12 @@ def run_phase(binary, pid, window, directory, report, *, interrupt):
 def benchmark_checkpoint(binary, pid, window, directory, report):
     checkpoint = report["checkpoint"] = {}
     try:
+        # A Windows console created for the worker can take focus from the
+        # already launched fixture. Keep its attestation on the runner streams.
         subprocess_result = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()),
-                                            str(binary), str(pid), str(window), str(directory)], timeout=90)
+                                            str(binary), str(pid), str(window), str(directory)], timeout=90,
+                                           creationflags=NO_CONSOLE, stdin=subprocess.DEVNULL,
+                                           stdout=sys.stdout, stderr=sys.stderr)
     except subprocess.TimeoutExpired:
         raise RuntimeError("Blender checkpoint worker did not reach the interrupt boundary") from None
     interrupted = directory / "checkpoint-interrupt.json"
