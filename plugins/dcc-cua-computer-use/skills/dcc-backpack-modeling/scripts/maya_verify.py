@@ -6,10 +6,12 @@ import sys
 from collections import Counter
 from hashlib import sha256
 from math import isclose
+from pathlib import Path
 
 from maya import cmds
 from maya.api import OpenMaya as om
 
+_RECIPE = json.loads(Path(__file__).with_name("recipe.json").read_text(encoding="utf-8"))["lanes"]
 _LANES = {"A": ("Aegis", -3.8), "B": ("Kestrel", 0.0), "C": ("Nomad", 3.8)}
 _SHELL_EDITS = {
     "Aegis": ("HeelFlare", "WaistInset", "BodyRise", "ShoulderFlare", "CrownTaper", "CrownSeat"),
@@ -85,7 +87,7 @@ def _fingerprint(group):
     return _digest([(shape, _topology(_mesh(shape)), _coordinates(_mesh(shape))) for shape in _shapes(group)])
 
 
-def _material(mesh, design):
+def _material(mesh, design, material, expected_color):
     shaders, assignments = mesh.getConnectedShaders(0)
     _check(len(shaders) == 1 and all(index == 0 for index in assignments),
            f"Expected a single native shader on {mesh.name()}")
@@ -94,11 +96,15 @@ def _material(mesh, design):
     _check(len(nodes) == 1 and cmds.nodeType(nodes[0]) == "blinn",
            f"Unexpected surface shader in {group}")
     shader = nodes[0]
-    _check(shader.startswith(design + "_") and group == shader + "SG",
+    _check(shader == f"{design}_{material}" and group == shader + "SG",
            f"Unexpected material assignment on {mesh.name()}: {shader}")
     color, = cmds.getAttr(f"{shader}.color")
     settings = [cmds.getAttr(f"{shader}.{attribute}") for attribute in
                 ("eccentricity", "specularRollOff", "reflectivity")]
+    expected_settings = (.38, .15, 0) if material == "rubber" else (.24, .49, 0)
+    _check(all(isclose(actual, expected, abs_tol=1e-6)
+               for actual, expected in zip((*color, *settings), (*expected_color, *expected_settings))),
+           f"Unexpected material color or settings on {mesh.name()}: {shader}")
     return shader, tuple(round(value, 6) for value in (*color, *settings))
 
 
@@ -168,9 +174,12 @@ def _check_scene():
         _check(cmds.getAttr(f"{group}.nextStage") == _STAGE_COUNT, f"Incomplete stage sequence in {design}")
         panel, _ = _PANEL_EDITS[design]
         part_faces = {"Shell": 182, panel: 86, **_ATTACHMENTS[design]}
+        expected_materials = {stage["name"]: stage["material"] for stage in _RECIPE[lane]["stages"]
+                              if stage["kind"] == "part"}
         shapes = _shapes(group)
         _check(len(shapes) == len(part_faces), f"Unexpected visible mesh count in {design}: {len(shapes)}")
         signatures, materials, totals = [], [], Counter()
+        geometry = []
         found_parts = set()
         for shape in shapes:
             transform = shape.rsplit("|", 2)[1]
@@ -190,8 +199,11 @@ def _check_scene():
                     selection = cmds.getAttr(f"{node}.inputComponents") or []
                     _check(len(selection) == 1 and re.fullmatch(r"f\[\d+\]", selection[0]), f"Implicit or invalid face target on {node}: {selection}")
             counts, connectivity = mesh.getVertices()
-            signatures.append((part, list(counts), list(connectivity), _coordinates(mesh, x), history))
-            materials.append((part, _material(mesh, design)))
+            coordinates = _coordinates(mesh, x)
+            signatures.append((part, list(counts), list(connectivity), coordinates, history))
+            geometry.append(_digest((list(counts), list(connectivity), coordinates)))
+            material = expected_materials[part]
+            materials.append((part, _material(mesh, design, material, _RECIPE[lane]["materials"][material])))
             totals.update(kind for _, kind in history)
             seen_shapes.add(shape)
         bounds = cmds.exactWorldBoundingBox(group)
@@ -203,11 +215,12 @@ def _check_scene():
             "height": round(height, 4), "width": round(width, 4), "signature": _digest(signatures),
             "history_types": dict(totals),
             "material_signature": _digest(materials),
+            "geometry_signature": _digest(sorted(geometry)),
         }
 
     scene_shapes = {shape for shape in cmds.ls(type="mesh", long=True) if not cmds.getAttr(f"{shape}.intermediateObject")}
     _check(scene_shapes == seen_shapes, f"Extra or missing mesh shapes: {scene_shapes ^ seen_shapes}")
-    _check(len({report["signature"] for report in reports.values()}) == len(_LANES), "Repeated geometry signature")
+    _check(len({report["geometry_signature"] for report in reports.values()}) == len(_LANES), "Repeated geometry signature")
     return reports
 
 

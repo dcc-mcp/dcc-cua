@@ -4,11 +4,12 @@ STAGES[lane][index] is the display label. Lanes A, B, C run left to right.
 Call begin in stage order within each lane on Maya's main thread.
 An op exposes components for the controller's selection union. sample(t)
 sets absolute, normalized progress and returns point(), the live world-space
-tuple. finish() records the last sampled state and releases the lane. Send
+tuple. finish() reads the committed state and releases the lane. Send
 sample(1.0) before finish() to build to the design dimensions. The primary
 live readback is op.plug and op.value. op.values includes every driven plug.
 """
 
+from contextlib import contextmanager
 from dataclasses import dataclass
 from math import isfinite
 from time import perf_counter_ns
@@ -358,6 +359,32 @@ class Operation:
         return self._evidence
 
 
+@contextmanager
+def _stage_transaction():
+    """Roll back native stage creation and its initial sample as one undo chunk."""
+    undo_enabled = cmds.undoInfo(query=True, state=True)
+    nodes_before = set(cmds.ls(uuid=True))
+    if not undo_enabled:
+        cmds.undoInfo(stateWithoutFlush=True)
+    try:
+        cmds.undoInfo(openChunk=True, chunkName="Backpack initial sample")
+        failed = False
+        try:
+            yield
+        except BaseException:
+            failed = True
+            raise
+        finally:
+            cmds.undoInfo(closeChunk=True)
+            # Every stage creates a primitive or a history node. An exception
+            # before any node was created must preserve the caller's undo item.
+            if failed and set(cmds.ls(uuid=True)) != nodes_before:
+                cmds.undo()
+    finally:
+        if not undo_enabled:
+            cmds.undoInfo(stateWithoutFlush=False)
+
+
 def begin(lane, index, *, timing=None):
     """Start the next stage in a lane without changing the active selection."""
     if type(lane) is int and 0 <= lane < len(_LANES):
@@ -380,24 +407,28 @@ def begin(lane, index, *, timing=None):
 
     selection = om.MGlobal.getActiveSelectionList()
     try:
-        if index == 0:
-            cmds.group(empty=True, world=True, name=group[1:])
-            cmds.setAttr(f"{group}.translateX", _CENTERS[lane_index])
-            cmds.addAttr(group, longName="nextStage", attributeType="long", hidden=True)
-        stage = _RECIPES[lane_index][index]
-        if isinstance(stage, _Part):
-            before = {"vertices": 0, "edges": 0, "faces": 0}
-            shape, components, history, drives, face = _part(lane_index, group, stage)
-        else:
-            transform = f"{group}|{design}_{stage.part}"
-            shape = _shape(transform)
-            before = _topology(shape)
-            components, history, drives, face = _edit(shape, stage, f"{design}_{stage.name}")
-            shape = _shape(transform)
-        op = Operation(lane, index, group, shape, components, history, drives, before, face)
-        _active[lane] = op
-        op.sample(0.0, timing=timing)
-        return op
+        with _stage_transaction():
+            if index == 0:
+                cmds.group(empty=True, world=True, name=group[1:])
+                cmds.setAttr(f"{group}.translateX", _CENTERS[lane_index])
+                cmds.addAttr(group, longName="nextStage", attributeType="long", hidden=True)
+            stage = _RECIPES[lane_index][index]
+            if isinstance(stage, _Part):
+                before = {"vertices": 0, "edges": 0, "faces": 0}
+                shape, components, history, drives, face = _part(lane_index, group, stage)
+            else:
+                transform = f"{group}|{design}_{stage.part}"
+                shape = _shape(transform)
+                before = _topology(shape)
+                components, history, drives, face = _edit(shape, stage, f"{design}_{stage.name}")
+                shape = _shape(transform)
+            op = Operation(lane, index, group, shape, components, history, drives, before, face)
+            _active[lane] = op
+            op.sample(0.0, timing=timing)
+            return op
+    except BaseException:
+        _active.pop(lane, None)
+        raise
     finally:
         if om.MGlobal.getActiveSelectionList().getSelectionStrings() != selection.getSelectionStrings():
             om.MGlobal.setActiveSelectionList(selection)
