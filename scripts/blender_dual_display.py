@@ -166,6 +166,8 @@ def launch_desktop(stack, lane):
     while time.monotonic() < deadline:
         if manager.poll() is not None or server.poll() is not None:
             print(f"private_desktop_exit xvfb={server.poll()} openbox={manager.poll()}", flush=True)
+            for log_name in ("xvfb.log", "openbox.log"):
+                print(log_name + "\n" + (lane / log_name).read_text(errors="replace")[-2000:], flush=True)
             raise RuntimeError("Private X11 desktop exited")
         if subprocess.run(["wmctrl", "-m"], env=env, capture_output=True, timeout=5).returncode == 0:
             return env
