@@ -213,7 +213,7 @@ pub struct UiaAction {
     pub delivery_mode: Option<String>,
 }
 
-#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
+#[derive(Debug, thiserror::Error)]
 pub enum UiaError {
     #[error("Windows window activation was interrupted")]
     UserInterrupted,

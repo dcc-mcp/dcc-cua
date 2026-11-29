@@ -13,8 +13,8 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{
         CREATESTRUCTW, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
         GWLP_USERDATA, GetMessageW, MSG, PostQuitMessage, RegisterClassW, SetWindowLongPtrW,
-        TranslateMessage, WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_NCCREATE, WNDCLASSW,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
+        TranslateMessage, UnregisterClassW, WM_APP, WM_CLOSE, WM_ERASEBKGND, WM_NCCREATE,
+        WNDCLASSW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_POPUP,
     },
 };
 
@@ -89,7 +89,7 @@ impl Fixture {
                     std::ptr::null_mut(),
                     std::ptr::null_mut(),
                     instance,
-                    Arc::as_ptr(&delayed) as *const AtomicBool as *mut _,
+                    Arc::as_ptr(&delayed).cast(),
                 );
                 assert!(!window.is_null());
                 sender.send(window as usize as u64).unwrap();
@@ -100,6 +100,7 @@ impl Fixture {
                     DispatchMessageW(&message);
                 }
                 DestroyWindow(window);
+                UnregisterClassW(class.as_ptr(), instance);
             })
         };
         let window = receiver.recv_timeout(Duration::from_secs(5)).unwrap() as HWND;
