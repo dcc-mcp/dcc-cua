@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blender_dual_display as dual
@@ -52,12 +53,11 @@ class ContractTests(unittest.TestCase):
             observed.append(remaining)
             return len(observed) < 2
 
-        with self.assertRaisesRegex(RuntimeError, "timed out"):
-            dual.read_displayfd_line(
-                3, 12, time.monotonic() + 0.05, wait=wait,
-                read_chunk=lambda: b"12")
-        self.assertEqual(len(observed), 2)
-        self.assertLess(observed[1], observed[0])
+        with mock.patch.object(dual.time, "monotonic", side_effect=[8.0, 9.0]):
+            with self.assertRaisesRegex(RuntimeError, "timed out"):
+                dual.read_displayfd_line(
+                    3, 12, 10.0, wait=wait, read_chunk=lambda: b"12")
+        self.assertEqual(observed, [2.0, 1.0])
 
     @unittest.skipUnless(sys.platform.startswith("linux"), "requires Linux X11 displayfd")
     def test_real_displayfd_pipe_survives_fragmented_number_and_newline(self):
