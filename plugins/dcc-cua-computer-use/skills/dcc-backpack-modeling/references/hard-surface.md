@@ -46,11 +46,28 @@ require a pitched helix and its own continuity check.
 
 Look up the active adapter's `mesh-ops` recipe and its argument schema.
 Identify the modeling unit and the intended seam selection before choosing
-a weld threshold. Maya exposes `polyMergeVertex`. 3ds Max Editable Poly
-exposes `polyop.weldVertsByThreshold` with the object's vertex weld threshold.
-Run the four cases in that host before claiming equivalent behavior. For a
-repeated feature, verify what changes when the artist edits count, spacing
-or the source feature. Linked copies alone establish reuse of shape.
+a weld threshold. Verify the original rib positions after a count edit.
+
+| Host | Editable repetition at fixed spacing | Continuous sleeve seam |
+| --- | --- | --- |
+| Maya 2026 with MASH | Set the linear Distribute node's `pointCount`. Drive `amplitudeZ` with `(pointCount - 1) * spacing` and read the Repro mesh. A fixed total span would move the existing ribs when the count changes. | Pass only the coincident seam vertices to `cmds.polyMergeVertex`. Keep construction history and check the evaluated mesh after reopen. |
+| 3ds Max 2024 | Use a Grid Array in Relative Offset mode. Set `countX = countY = 1`, `offsetZ = 0`, `spacingZ = 0.195` scene units and `center = false`. Edit `countZ` to add ribs from the same starting position. | Set `weldThreshold` on the owned Editable Poly and pass the seam vertex selection to `polyop.weldVertsByThreshold`. Max component indices start at one. |
+
+On Blender 5.1.1, Maya 2026.3.4 and 3ds Max 2024.2.14, all four initial
+variants matched the baseline surface in their own host within the fixture's
+coordinate tolerance. Editing the repeat count produced nine ribs at fixed
+spacing. Welding the chosen sleeve loops reduced the boundary count from
+192 to zero and joined the two shell sections along 96 edges.
+
+For a reference-driven asset, specify the parts, dimensions and views before
+building. When the active adapter exposes `model-state@1`, compare its observed
+state against `model-spec@1` with Core's verification skill. Keep unavailable
+fields explicit. The sleeve example reports its own native topology and count
+measurements. See [Modeling Spec v2](https://github.com/dcc-mcp/dcc-modeling-spec/tree/main/skill/modeling-spec)
+and the [Core verification contract](https://github.com/dcc-mcp/dcc-mcp-core/pull/2912).
+
+For the native repetition controls, see [Maya MASH Distribute](https://help.autodesk.com/cloudhelp/2026/ENU/Maya-MotionGraphics/files/GUID-B718F1FE-8688-4A57-95DD-5B22C4D40F1A.htm)
+and the [3ds Max Array modifier](https://help.autodesk.com/cloudhelp/2024/ENU/MAXScript-Help/files/3ds-Max-Objects-and-Interfaces/Modifier-MAXWrapper-and/Modifier-and-SpacewarpModifier/Modifiers/Parametric-Modifiers/GUID-3736D212-8F08-4F85-B030-9B8F4CCA9A33.html).
 
 ## Sources
 
