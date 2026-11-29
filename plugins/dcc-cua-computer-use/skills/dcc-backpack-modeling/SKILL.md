@@ -6,12 +6,13 @@ metadata:
   dcc-mcp:
     dcc: multi
     layer: workflow
-    version: "1.1.0"
+    version: "1.2.0"
 ---
 
 # Rebuild the three backpacks
 
 For hand-built modeling, use the [native UI batching and profile workflow](references/native-ui.md).
+When later edits depend on the current scene, use the [decision-driven program interface](references/decision-programs.md).
 For a scripted or batch reproduction, select the user's DCC and use the [native commands and verification steps](references/rebuild.md).
 For editable repetition and continuous seams, use the
 [hard-surface comparison](references/hard-surface.md). Test each rule on

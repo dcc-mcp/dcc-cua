@@ -10,6 +10,7 @@ on:
       - 'scripts/test_pointer_workflows.py'
       - 'scripts/test_action_sequence.py'
       - 'scripts/test_checkpoint_plan.py'
+      - 'scripts/test_decision_program.py'
       - 'scripts/test_workflow_index.py'
       - 'skills/cua-cli/scripts/action_sequence.py'
       - 'skills/cua-cli/scripts/checkpoint_plan.py'
@@ -53,7 +54,7 @@ jobs:
         run: C:/msys64/usr/bin/bash.exe -lc 'pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-mesa'
       - run: cargo build --release --locked -p dcc-cua-cli
       - name: Check script journal recovery and profile indexes
-        run: python -B -m unittest scripts.test_action_sequence scripts.test_checkpoint_plan scripts.test_workflow_index
+        run: python -B -m unittest scripts.test_action_sequence scripts.test_checkpoint_plan scripts.test_decision_program scripts.test_workflow_index
       - name: Verify Blender workflows and checkpoint resume
         shell: bash
         timeout-minutes: 12
