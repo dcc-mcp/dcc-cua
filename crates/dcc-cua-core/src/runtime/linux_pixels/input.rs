@@ -117,6 +117,9 @@ struct InputGuard<'a> {
     generation: u64,
     cancelled: &'a AtomicBool,
     observation: &'a ComputerUseObservation,
+    /// The exact X11 receiver, revalidated under every dispatch fence.
+    /// A GUI toolkit may focus an owned descendant of the bound top-level.
+    focus: u32,
 }
 
 // Fence only a single press/release group. Delays, Escape polling on its
@@ -249,6 +252,13 @@ impl LinuxPixels {
                 "the exact X11 window lacks keyboard focus",
             ));
         }
+        let focus = focus_window(&self.connection, self.window)?;
+        if focus == 0 || focus != guard.focus {
+            return Err(refused(
+                ComputerUseErrorCode::TargetUnavailable,
+                "the exact X11 window lacks keyboard focus",
+            ));
+        }
         Ok(())
     }
 
@@ -265,6 +275,7 @@ impl LinuxPixels {
             generation,
             cancelled: &cancelled,
             observation: &observation,
+            focus: focus_window(&self.connection, self.window)?,
         };
         self.validate_input(&guard)?;
         let map = Keymap::read(self)?;
@@ -281,7 +292,7 @@ impl LinuxPixels {
             self.validate_input(&guard)?;
             let pointer = self
                 .connection
-                .query_pointer(self.window)
+                .query_pointer(guard.focus)
                 .map_err(native)?
                 .reply()
                 .map_err(native)?;
@@ -304,16 +315,15 @@ impl LinuxPixels {
                 ));
             }
             let coords = (pointer.win_x, pointer.win_y);
-            let [x, y, _, _] = observation.source_rect;
             let base = KeyPressEvent {
                 time: frame.timestamp(),
-                event: self.window,
+                event: guard.focus,
                 root: self.root,
                 child: 0,
                 event_x: coords.0,
                 event_y: coords.1,
-                root_x: i16::try_from(x + i32::from(coords.0)).map_err(native)?,
-                root_y: i16::try_from(y + i32::from(coords.1)).map_err(native)?,
+                root_x: pointer.root_x,
+                root_y: pointer.root_y,
                 same_screen: true,
                 ..Default::default()
             };

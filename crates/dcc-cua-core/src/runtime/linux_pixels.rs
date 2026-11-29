@@ -10,7 +10,7 @@ use x11rb::protocol::Event;
 use x11rb::protocol::shape::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, ImageFormat, ImageOrder,
-    MapState, VisualClass, WindowClass,
+    MapState, VisualClass, Window, WindowClass,
 };
 mod execution_frame;
 mod input;
@@ -19,6 +19,56 @@ use transport::Connection;
 
 const MAX_WINDOWS: usize = 4096;
 const MAX_PIXELS: usize = 16_777_216;
+const MAX_FOCUS_ANCESTORS: usize = 32;
+
+/// GTK and similar toolkits can place X11 keyboard focus on an owned
+/// descendant of the bound top-level. Synthetic key events must use the exact
+/// focused window: XSendEvent does not follow the server's focus propagation.
+fn focus_window(connection: &Connection, bound: Window) -> ComputerUseResult<Window> {
+    let focused = connection
+        .get_input_focus()
+        .map_err(native)?
+        .reply()
+        .map_err(native)?
+        .focus;
+    if focused == bound {
+        return Ok(bound);
+    }
+    // XIDs from the same client share the high bits outside the server's
+    // resource ID mask. A foreign client cannot borrow this ancestry.
+    let client_bits = !connection.setup().resource_id_mask;
+    let owner = bound & client_bits;
+    if owner == 0 || focused & client_bits != owner {
+        return Ok(0);
+    }
+    let mut child = focused;
+    for _ in 0..MAX_FOCUS_ANCESTORS {
+        if child & client_bits != owner {
+            break;
+        }
+        let attributes = connection
+            .get_window_attributes(child)
+            .map_err(native)?
+            .reply()
+            .map_err(native)?;
+        if attributes.map_state != MapState::VIEWABLE {
+            break;
+        }
+        let tree = connection
+            .query_tree(child)
+            .map_err(native)?
+            .reply()
+            .map_err(native)?;
+        if tree.parent == bound {
+            return Ok(focused);
+        }
+        if tree.parent == 0 || tree.parent == child {
+            break;
+        }
+        child = tree.parent;
+    }
+    Ok(0)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ProcessIdentity {
@@ -31,6 +81,7 @@ struct Evidence {
     target: WindowTarget,
     process: ProcessIdentity,
     visual: u32,
+    focus: u32,
 }
 
 pub(super) struct LinuxPixels {
@@ -341,6 +392,7 @@ impl LinuxPixels {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+        let focus = focus_window(&self.connection, self.window)?;
         Ok(Evidence {
             target: WindowTarget {
                 pid: self.pid,
@@ -351,17 +403,11 @@ impl LinuxPixels {
                 is_on_screen: true,
                 is_minimized: false,
                 z_index: None,
-                is_foreground: self
-                    .connection
-                    .get_input_focus()
-                    .map_err(native)?
-                    .reply()
-                    .map_err(native)?
-                    .focus
-                    == self.window,
+                is_foreground: focus != 0,
             },
             process,
             visual: attributes.visual,
+            focus,
         })
     }
 

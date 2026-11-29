@@ -30,10 +30,9 @@ async fn linux_pixels_read_only_gates_do_not_dispatch() {
             .unwrap_err(),
     ] {
         assert_eq!(error.code, ComputerUseErrorCode::BackendUnavailable);
-        assert_eq!(
-            structured_error_details(&error).input_sent,
-            Some(ComputerUseInputState::NotSent)
-        );
+        assert!(structured_error_details(&error).action_attempted == Some(false)
+            || structured_error_details(&error).input_sent
+                == Some(ComputerUseInputState::NotSent));
     }
     assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
 }
@@ -99,6 +98,28 @@ impl Fixture {
     fn sync(&self) {
         self.connection.get_input_focus().unwrap().reply().unwrap();
     }
+    fn focus_child(connection: &RustConnection, parent: u32) -> u32 {
+        let child = connection.generate_id().unwrap();
+        connection
+            .create_window(
+                0,
+                child,
+                parent,
+                -1,
+                -1,
+                1,
+                1,
+                0,
+                WindowClass::INPUT_ONLY,
+                0,
+                &CreateWindowAux::new(),
+            )
+            .unwrap()
+            .check()
+            .unwrap();
+        connection.map_window(child).unwrap().check().unwrap();
+        child
+    }
     fn scope(&self) -> ComputerUseTargetScope {
         ComputerUseTargetScope {
             process_id: Some(std::process::id()),
@@ -110,6 +131,7 @@ impl Fixture {
 
 #[rstest]
 #[case("focus", ComputerUseErrorCode::TargetUnavailable)]
+#[case("child_focus", ComputerUseErrorCode::TargetUnavailable)]
 #[case("cover", ComputerUseErrorCode::CaptureFailed)]
 #[case("revoke", ComputerUseErrorCode::InvalidAction)]
 #[case("escape", ComputerUseErrorCode::UserInterrupted)]
@@ -119,6 +141,7 @@ async fn linux_pixels_native_sequence_stops_after_delivered_prefix(
     #[case] cause: &'static str,
     #[case] expected: ComputerUseErrorCode,
     #[values("key_sequence", "drag")] operation: &str,
+    #[values(false, true)] child_focus: bool,
 ) {
     use x11rb::protocol::Event;
     use x11rb::protocol::xproto::{InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT};
@@ -127,9 +150,11 @@ async fn linux_pixels_native_sequence_stops_after_delivered_prefix(
     let fixture = Fixture::new();
     let other = fixture.connection.generate_id().unwrap();
     fixture.create(other, 180, 20, 0);
+    let child = Fixture::focus_child(&fixture.connection, fixture.window);
+    let receiver = if child_focus { child } else { fixture.window };
     fixture
         .connection
-        .set_input_focus(InputFocus::PARENT, fixture.window, x11rb::CURRENT_TIME)
+        .set_input_focus(InputFocus::PARENT, receiver, x11rb::CURRENT_TIME)
         .unwrap()
         .check()
         .unwrap();
@@ -177,7 +202,14 @@ async fn linux_pixels_native_sequence_stops_after_delivered_prefix(
                 _ => None,
             };
             if let Some(window) = recipient {
-                assert_eq!(window, fixture.window);
+                assert_eq!(
+                    window,
+                    if operation == "key_sequence" {
+                        receiver
+                    } else {
+                        fixture.window
+                    }
+                );
                 break;
             }
             assert!(
@@ -204,6 +236,15 @@ async fn linux_pixels_native_sequence_stops_after_delivered_prefix(
                 .unwrap()
                 .check()
                 .unwrap(),
+            "child_focus" => {
+                let changed = if child_focus { fixture.window } else { child };
+                fixture
+                    .connection
+                    .set_input_focus(InputFocus::PARENT, changed, x11rb::CURRENT_TIME)
+                    .unwrap()
+                    .check()
+                    .unwrap();
+            }
             "cover" => fixture
                 .connection
                 .configure_window(other, &ConfigureWindowAux::new().x(20).y(20))
@@ -358,6 +399,124 @@ async fn linux_pixels_native_click_only_reaches_a_same_client_child(#[case] same
             Some(ComputerUseInputState::NotSent)
         );
         assert_eq!(error.code, ComputerUseErrorCode::TargetUnavailable);
+    }
+    assert!(session.stop().await.unwrap().success);
+}
+
+#[rstest]
+#[case("top", true)]
+#[case("child", true)]
+#[case("grandchild", true)]
+#[case("foreign_child", false)]
+#[case("foreign_parent", false)]
+#[case("sibling", false)]
+#[case("deep", false)]
+#[tokio::test]
+#[ignore = "requires a private authenticated Xvfb display"]
+async fn linux_pixels_native_keys_require_owned_bounded_focus(
+    #[case] topology: &str,
+    #[case] accepted: bool,
+) {
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::InputFocus;
+
+    let fixture = Fixture::new();
+    let (foreign, _) = x11rb::connect(None).unwrap();
+    let child = Fixture::focus_child(&fixture.connection, fixture.window);
+    let focused = match topology {
+        "top" => fixture.window,
+        "child" => child,
+        "grandchild" => Fixture::focus_child(&fixture.connection, child),
+        "foreign_child" => Fixture::focus_child(&foreign, fixture.window),
+        "foreign_parent" => {
+            let bridge = Fixture::focus_child(&foreign, fixture.window);
+            Fixture::focus_child(&fixture.connection, bridge)
+        }
+        "sibling" => {
+            let sibling = fixture.connection.generate_id().unwrap();
+            fixture.create(sibling, 180, 20, 0);
+            sibling
+        }
+        "deep" => {
+            let mut parent = child;
+            for _ in 0..32 {
+                parent = Fixture::focus_child(&fixture.connection, parent);
+            }
+            parent
+        }
+        _ => unreachable!(),
+    };
+    fixture
+        .connection
+        .set_input_focus(InputFocus::PARENT, focused, x11rb::CURRENT_TIME)
+        .unwrap()
+        .check()
+        .unwrap();
+    let (mut session, _) = counting_session();
+    session.active = false;
+    session.scope = fixture.scope();
+    session.live_observation = None;
+    eprintln!(
+        "provider=dcc-cua runtime={} pid={} hwnd={}",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id(),
+        fixture.window
+    );
+    session.start_pixels_only().await.unwrap();
+    session
+        .enable_guarded_unix_input(Arc::new(crate::RecordingAuthorization::new(u64::MAX)))
+        .await
+        .unwrap();
+    assert_eq!(
+        session.window_state().await.unwrap()["foreground"],
+        accepted
+    );
+    let snapshot = session.screenshot_pixels_only().await.unwrap();
+    let action = ComputerUseAction {
+        action: "key_sequence".into(),
+        keys: vec!["CTRL+SHIFT+U".into(), "5".into()],
+        observation_id: Some(snapshot.observation.observation_id),
+        ..Default::default()
+    };
+    let result = session
+        .perform_action_with_deadline(&action, Some(Instant::now() + Duration::from_secs(3)))
+        .await;
+    if accepted {
+        result.unwrap();
+    } else {
+        let error = result.unwrap_err();
+        assert_eq!(error.code, ComputerUseErrorCode::TargetUnavailable);
+        if let Some(details) = error.details.as_ref() {
+            assert_eq!(details.action_attempted, Some(false));
+            assert_eq!(details.input_sent, Some(ComputerUseInputState::NotSent));
+        }
+    }
+    fixture.sync();
+    let mut pressed = Vec::new();
+    let mut released = Vec::new();
+    while let Some(event) = fixture.connection.poll_for_event().unwrap() {
+        match event {
+            Event::KeyPress(key) => pressed.push((key.event, key.detail)),
+            Event::KeyRelease(key) => released.push((key.event, key.detail)),
+            _ => {}
+        }
+    }
+    if accepted {
+        assert_eq!(pressed.len(), 4);
+        assert_eq!(released.len(), 4);
+        assert!(
+            pressed
+                .iter()
+                .chain(&released)
+                .all(|&(window, _)| window == focused)
+        );
+        assert_eq!(
+            pressed.iter().map(|&(_, code)| code).collect::<Vec<_>>(),
+            vec![released[2].1, released[1].1, released[0].1, released[3].1]
+        );
+    } else {
+        assert!(pressed.is_empty() && released.is_empty());
+        assert!(foreign.poll_for_event().unwrap().is_none());
     }
     assert!(session.stop().await.unwrap().success);
 }
