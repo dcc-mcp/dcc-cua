@@ -18,6 +18,8 @@ metadata:
 
 # Standalone dcc-cua CLI
 
+Use the [decision-driven program interface](references/decision-programs.md) to turn observed application state into bounded batches, pause for visual decisions and resume verified work.
+
 This project is an independent CUA control plane. It does not depend on Maya
 MCP, a DCC adapter, `dcc-mcp-cli`, or generic Computer Use. Use the released
 `dcc-cua` binary for UI work instead of generic Computer Use or the in-app
