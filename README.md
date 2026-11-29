@@ -24,7 +24,7 @@ viewport excerpt at original speed (1×).
 
 The colored lane markers belong to the scene tools. Desktop input uses one
 shared OS keyboard and mouse stream.
-[Recording intervals and provenance](docs/showcase/README.md#modeling-recordings).
+[Rebuild the editable scenes with the installed plugin](plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/references/rebuild.md) · [Recording intervals and provenance](docs/showcase/README.md#modeling-recordings).
 
 ## Runtime and integration
 
