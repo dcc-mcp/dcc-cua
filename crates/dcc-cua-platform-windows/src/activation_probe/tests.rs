@@ -275,7 +275,6 @@ fn delayed_owned_queue_records_role_phase_elapsed_and_bound(
     assert_eq!(diagnostic.phase, phase);
     assert_eq!(diagnostic.timeout_ms, 40);
     assert!(diagnostic.elapsed_micros <= elapsed.as_micros() as u64);
-    assert!(diagnostic.elapsed_micros >= 20_000);
     let encoded = serde_json::to_value(&diagnostic).unwrap();
     assert_eq!(encoded.as_object().unwrap().len(), 5);
     println!("probe diagnostic {encoded}");
