@@ -846,15 +846,7 @@ async fn linux_pixels_native_recreated_focus_xid_stops_a_guarded_sequence(#[case
                 Some(Event::KeyPress(key)) => {
                     assert_eq!(key.event, child);
                     pressed.push(key.detail);
-                }
-                Some(Event::KeyRelease(key)) => {
-                    assert_eq!(key.event, child);
-                    released.push(key.detail);
-                    if released.len() == 3 {
-                        pressed.reverse();
-                        assert_eq!(pressed, released, "the first chord must be balanced");
-                        break;
-                    }
+                    break;
                 }
                 Some(Event::ButtonPress(button)) if operation == "drag" => {
                     assert_eq!((button.event, button.detail), (fixture.window, 1));
@@ -867,9 +859,28 @@ async fn linux_pixels_native_recreated_focus_xid_stops_a_guarded_sequence(#[case
             }
             tokio::time::sleep(Duration::from_millis(2)).await;
         }
-        // Queue the whole replacement while this fixture owns the server.
-        // The runtime can only observe the old or the recreated, focused XID.
+        // Request the native barrier at the first event. The runtime's fence
+        // finishes the whole first group before this grab can be acknowledged.
         fixture.connection.grab_server().unwrap().check().unwrap();
+        if operation == "key_sequence" {
+            while let Some(event) = fixture.connection.poll_for_event().unwrap() {
+                match event {
+                    Event::KeyPress(key) => {
+                        assert_eq!(key.event, child);
+                        pressed.push(key.detail);
+                    }
+                    Event::KeyRelease(key) => {
+                        assert_eq!(key.event, child);
+                        released.push(key.detail);
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(pressed.len(), 3, "only the first chord may reach the child");
+            pressed.reverse();
+            assert_eq!(pressed, released, "the first chord must be balanced");
+        }
+        // The next group remains behind this barrier until replacement ends.
         fixture
             .connection
             .destroy_window(child)
