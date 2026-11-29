@@ -4,6 +4,7 @@ import json
 import sys
 from collections import Counter
 from hashlib import sha256
+from itertools import combinations
 from math import isclose, sqrt
 from pathlib import Path
 
@@ -22,6 +23,33 @@ def _point(point):
 
 def _digest(data):
     return sha256(json.dumps(data, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def _same_geometry(first, second):
+    """Match the part multiset despite native float32 translation roundoff."""
+    if len(first) != len(second):
+        return False
+    candidates = []
+    for points, faces in first:
+        candidates.append([
+            index for index, (other_points, other_faces) in enumerate(second)
+            if faces == other_faces and len(points) == len(other_points)
+            and all(abs(a - b) <= 1e-5 for point, other in zip(points, other_points)
+                    for a, b in zip(point, other))
+        ])
+    matched = {}
+
+    def assign(part, visited):
+        for candidate in candidates[part]:
+            if candidate in visited:
+                continue
+            visited.add(candidate)
+            if candidate not in matched or assign(matched[candidate], visited):
+                matched[candidate] = part
+                return True
+        return False
+
+    return all(assign(part, set()) for part in range(len(first)))
 
 
 def _bounds(r, node):
@@ -90,7 +118,7 @@ def _scene_report(r):
     _need({r.getHandleByAnim(node) for node in r.objects} == modeled | presentation, "Scene has additional nodes outside the three backpacks and presentation pair")
     base_handles = {r.getHandleByAnim(node.baseObject) for node in objects}
     _need(len(base_handles) == len(objects), "Found instanced base geometry")
-    reports = {}
+    reports, normalized = {}, {}
     for lane, bag in RECIPE.items():
         design = bag["name"]
         root = r.getNodeByName(f"{design}_Backpack", exact=True)
@@ -102,7 +130,7 @@ def _scene_report(r):
         expected_parts = _expected_parts(bag)
         children = sorted(root.children, key=lambda node: str(node.name))
         _need(set(parts) == {str(node.name) for node in children}, f"Wrong part set for {lane}")
-        extents, signatures, geometry = [], [], []
+        extents, signatures, geometry, normalized_parts = [], [], [], []
         material_counts, bases, modifiers = Counter(), Counter(), Counter()
         faces_total = 0
         for node in children:
@@ -141,6 +169,7 @@ def _scene_report(r):
             coordinates = [(round(x - bag["center_x"], 5), round(y, 5), round(z, 5))
                            for x, y, z in vertices]
             geometry.append(_digest((coordinates, faces)))
+            normalized_parts.append(([(x - bag["center_x"], y, z) for x, y, z in vertices], faces))
             if stage["name"] in {"Shield", "Keel", "Cassette"}:
                 _need(bounds[0][1] < -.55, f"Main front panel faces the wrong direction on {name}")
         low = tuple(min(box[0][i] for box in extents) for i in range(3))
@@ -155,7 +184,9 @@ def _scene_report(r):
             "base_types": dict(bases), "modifiers": dict(modifiers), "signature": _digest(signatures),
             "geometry_signature": _digest(sorted(geometry)),
         }
-    _need(len({bag["geometry_signature"] for bag in reports.values()}) == 3, "Repeated geometry signature")
+        normalized[lane] = normalized_parts
+    for first, second in combinations(normalized.values(), 2):
+        _need(not _same_geometry(first, second), "Repeated geometry signature")
     return reports, bool(presentation)
 
 
