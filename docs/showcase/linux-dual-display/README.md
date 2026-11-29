@@ -17,4 +17,3 @@ scenes. It is an excerpt of a pointer phase. It does not represent independent
 physical pointers on one desktop, a continuous full build, or host-model
 latency. The separate benchmark JSON records measured windows, exact process
 and display bindings, native event overlap and independent scene reopens.
-
