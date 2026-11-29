@@ -5,17 +5,25 @@ on MCP or Host failure. journal is caller-owned and survives exceptions. verify,
 when supplied, checks the application's effect before the next step.
 """
 
+from dataclasses import dataclass
 from time import perf_counter
 
 
-def run_sequence(steps, dispatch, journal, verify=None, next_observation=None):
+@dataclass
+class WindowReadback:
+    """Evidence plus the latest snapshot obtained by a verifier on this task."""
+    evidence: object
+    snapshot: dict
+
+
+def run_sequence(steps, dispatch, journal, verify=None, next_observation=None, *, capture_final=False):
     if not isinstance(steps, list) or not 1 <= len(steps) <= 64:
         raise ValueError("expected 1–64 declared steps")
     for number, step in enumerate(steps, 1):
         if not isinstance(step, dict) or not isinstance(step.get("action"), str):
             raise ValueError(f"invalid step {number}")
     for number, step in enumerate(steps, 1):
-        entry = {"step": number, "action": step["action"], "status": "pending"}
+        entry = {"step": len(journal) + 1, "action": step["action"], "status": "pending"}
         journal.append(entry)
         start = perf_counter()
         failure_status = "dispatch_unconfirmed"
@@ -26,7 +34,7 @@ def run_sequence(steps, dispatch, journal, verify=None, next_observation=None):
             entry["status"] = "delivered"
             if next_observation is not None:
                 entry["delivery_status"] = receipt["status"]
-                if not last:
+                if not last or capture_final:
                     failure_status = "observation_failed"
                     next_observation(receipt)
             if verify is not None:
@@ -40,33 +48,47 @@ def run_sequence(steps, dispatch, journal, verify=None, next_observation=None):
             entry["elapsed_ms"] = round((perf_counter() - start) * 1000)
 
 
-def window_sequence(call, target, initial_snapshot, steps, journal, verify=None):
-    """Use ordinary execute_action payloads and reuse each post-action capture."""
-    def bound_id(snapshot):
+def window_sequence(call, target, initial_snapshot, steps, journal, verify=None, *, capture_final=False):
+    """Optionally return the final bound snapshot for another plan on this task."""
+    def validate_snapshot(snapshot):
         observed = snapshot["observation"]
         if (observed["process_id"], observed["window_handle"]) != target:
             raise RuntimeError("sequence observation target changed")
-        return snapshot["observation_id"]
+        if not snapshot.get("observation_id"):
+            raise RuntimeError("sequence observation ID missing")
 
-    observation_id = bound_id(initial_snapshot)
+    current_snapshot = initial_snapshot
+    validate_snapshot(current_snapshot)
 
     def dispatch(action, last):
-        receipt = call("execute_action", {"observation_id": observation_id, "action": action,
-                                         "capture_after": not last})
+        receipt = call("execute_action", {"observation_id": current_snapshot["observation_id"], "action": action,
+                                         "capture_after": not last or capture_final})
         if receipt.get("status") != "succeeded":
             raise RuntimeError("window action did not complete")
         return receipt
 
     def next_observation(receipt):
-        nonlocal observation_id
+        nonlocal current_snapshot
         post = receipt["post_snapshot"]
         if post.get("success") is False:
             if post.get("action_was_executed") is not True or receipt.get("observation_required") is not True:
                 raise RuntimeError("post-action capture is ambiguous")
             post = call("snapshot", {})
-        observation_id = bound_id(post)
+        validate_snapshot(post)
+        current_snapshot = post
 
-    run_sequence(steps, dispatch, journal, verify, next_observation)
+    def verify_effect(action, receipt):
+        nonlocal current_snapshot
+        result = verify(action, receipt)
+        if isinstance(result, WindowReadback):
+            validate_snapshot(result.snapshot)
+            current_snapshot = result.snapshot
+            return result.evidence
+        return result
+
+    run_sequence(steps, dispatch, journal, verify_effect if verify is not None else None, next_observation,
+                 capture_final=capture_final)
+    return current_snapshot if capture_final else None
 
 
 def browser_pointer_sequence(call, target_id, tab_id, steps, journal, verify=None):

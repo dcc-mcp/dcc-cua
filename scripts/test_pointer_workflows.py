@@ -81,6 +81,9 @@ def benchmark_pointer(binary, pid, hwnd, directory, report):
             report["last_events"] = events
             raise RuntimeError(f"Blender did not confirm {step['action']}")
 
-        window_sequence(call, (pid, hwnd), snapshot, steps, report["journal"], verify)
+        # Start the drag from the click's checked final capture on this same lease.
+        boundary = window_sequence(call, (pid, hwnd), snapshot, steps[:2], report["journal"], verify,
+                                   capture_final=True)
+        window_sequence(call, (pid, hwnd), boundary, steps[2:], report["journal"], verify)
         report["metrics"] = checked(mcp.tool("dcc_cua_metrics", {}))
         mcp.stop(task)

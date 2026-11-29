@@ -426,6 +426,14 @@ the inner browser structured receipt. For native windows, pass
 `window_sequence(call, (pid, hwnd), initial_snapshot, steps, journal, verify)`
 with an adapter returning the checked Host receipt. The optional verification
 callback receives the step and receipt and can return application evidence.
+Use the delivered post-snapshot or independent application state for readback.
+A verifier that takes a newer snapshot on the same task must return
+`WindowReadback(evidence, latest_snapshot)` so the runner can advance its
+observation ID. Only the evidence is stored in the journal.
+For a decision that needs the final window state, set `capture_final=True`
+and use the returned snapshot to start the next plan on the same connection,
+task and target. A failed final capture follows the same observation-only
+recovery as an intermediate step. A terminal plan defaults to no final capture.
 Save the input plan alongside the journal. Its timings include observation
 and delivery, with total elapsed time through readback recorded separately.
 
