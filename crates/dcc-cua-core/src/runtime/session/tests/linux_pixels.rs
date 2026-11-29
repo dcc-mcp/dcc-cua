@@ -576,9 +576,11 @@ async fn linux_pixels_native_held_button_refuses_before_pointer_motion(#[case] o
     assert!(session.stop().await.unwrap().success);
 }
 
+#[rstest]
+#[case(true)]
 #[tokio::test]
 #[ignore = "requires a private authenticated Xvfb display"]
-async fn linux_pixels_native_capture_detects_owned_child_focus_change() {
+async fn linux_pixels_native_capture_detects_owned_child_focus_change(#[case] _case: bool) {
     use x11rb::protocol::xproto::{ChangeWindowAttributesAux, EventMask, InputFocus};
 
     let fixture = Fixture::new();
