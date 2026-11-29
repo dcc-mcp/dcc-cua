@@ -1,0 +1,89 @@
+{
+  "schema": "dcc-cua.dual-display-blender.v1",
+  "status": "passed",
+  "provider": "dcc-cua",
+  "runtime": "1.22.0",
+  "blender": "Blender 5.1.1",
+  "platform": "linux-x11",
+  "host_model_usage": null,
+  "timing_scope": "Action round trips include native post-observations and readback fences",
+  "same_display_native_run": false,
+  "application_startup_seconds": 3.538,
+  "confirmation_wait_seconds": 29.039,
+  "total_seconds": 70.376,
+  "display_bindings": {
+    "alpha": {
+      "runtime": "1.22.0",
+      "display": ":0",
+      "pid": 80230,
+      "hwnd": 4194306
+    },
+    "bravo": {
+      "runtime": "1.22.0",
+      "display": ":1",
+      "pid": 80412,
+      "hwnd": 4194306
+    }
+  },
+  "phases": [
+    {
+      "phase": "serial0",
+      "mode": "serial",
+      "action_window_seconds": 6.184,
+      "connection_setup_seconds": 1.175,
+      "post_barrier_preparation_seconds": 0.163,
+      "connection_cleanup_seconds": 0.067,
+      "overlap_seconds": 0.0
+    },
+    {
+      "phase": "parallel1",
+      "mode": "parallel",
+      "action_window_seconds": 3.881,
+      "connection_setup_seconds": 1.483,
+      "post_barrier_preparation_seconds": 0.221,
+      "connection_cleanup_seconds": 0.103,
+      "overlap_seconds": 3.562
+    },
+    {
+      "phase": "parallel2",
+      "mode": "parallel",
+      "action_window_seconds": 3.678,
+      "connection_setup_seconds": 1.306,
+      "post_barrier_preparation_seconds": 0.19,
+      "connection_cleanup_seconds": 0.095,
+      "overlap_seconds": 3.261
+    },
+    {
+      "phase": "serial3",
+      "mode": "serial",
+      "action_window_seconds": 7.077,
+      "connection_setup_seconds": 1.833,
+      "post_barrier_preparation_seconds": 0.223,
+      "connection_cleanup_seconds": 0.072,
+      "overlap_seconds": 0.0
+    }
+  ],
+  "pointer": {
+    "action_window_seconds": 5.809,
+    "worker_overlap_seconds": 5.693,
+    "native_held_overlap_seconds": 0.519
+  },
+  "independent_reopen": {
+    "alpha": {
+      "exit_code": 0,
+      "elapsed_seconds": 1.224,
+      "original_meshes": 12,
+      "unchanged_originals": 12,
+      "pointer_copies": 4,
+      "world_z_delta": 3
+    },
+    "bravo": {
+      "exit_code": 0,
+      "elapsed_seconds": 0.768,
+      "original_meshes": 12,
+      "unchanged_originals": 12,
+      "pointer_copies": 4,
+      "world_z_delta": 3
+    }
+  }
+}
