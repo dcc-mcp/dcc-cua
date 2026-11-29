@@ -8,6 +8,32 @@ from action_sequence import window_sequence
 
 
 class ObservationRecoveryTests(unittest.TestCase):
+    def test_followup_uses_verified_final_capture(self):
+        def snapshot(number):
+            return {"observation_id": str(number), "observation": {"process_id": 1, "window_handle": 2}}
+
+        requests = []
+
+        def call(method, params):
+            self.assertEqual(method, "execute_action")
+            requests.append((params["observation_id"], params["capture_after"]))
+            return {"status": "succeeded", "post_snapshot": snapshot(len(requests))}
+
+        initial = snapshot(0)
+        boundary = window_sequence(call, (1, 2), initial, [{"action": "move"}], [], capture_final=True)
+        self.assertIsNone(window_sequence(call, (1, 2), boundary, [{"action": "click"}], []))
+        self.assertEqual(requests, [("0", True), ("1", False)])
+
+    def test_final_capture_rejects_changed_target_after_delivery(self):
+        initial = {"observation_id": "before", "observation": {"process_id": 1, "window_handle": 2}}
+        changed = {"observation_id": "after", "observation": {"process_id": 3, "window_handle": 2}}
+        journal = []
+        with self.assertRaisesRegex(RuntimeError, "target changed"):
+            window_sequence(lambda *_: {"status": "succeeded", "post_snapshot": changed},
+                            (1, 2), initial, [{"action": "click"}], journal, capture_final=True)
+        self.assertEqual(journal[0]["delivery_status"], "succeeded")
+        self.assertEqual(journal[0]["status"], "observation_failed")
+
     def test_failed_recovery_preserves_delivery_and_stops_before_next_action(self):
         observation = {"observation_id": "before", "observation": {"process_id": 1, "window_handle": 2}}
         calls, journal = [], []

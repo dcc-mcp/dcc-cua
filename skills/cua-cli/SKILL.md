@@ -76,6 +76,9 @@ window, including path points and duration for a drag. Browser pointer steps
 use unique control labels and resolve fresh references on the same tab.
 Stop at a decision boundary. A delivered step becomes verified only after
 application readback. An unconfirmed step can have partial effects.
+When continuing on the same window and task, pass `capture_final=True` to
+`window_sequence` and give its returned snapshot to the next plan. Leave the
+option off for a terminal plan whose application readback is sufficient.
 
 For `dcc_cua_task_call` / `execute_action`, pass `observation_id` and an
 `action` containing `action`, `input_kind` and `intent`. Semantic input also

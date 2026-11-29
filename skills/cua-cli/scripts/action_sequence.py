@@ -8,9 +8,10 @@ when supplied, checks the application's effect before the next step.
 from time import perf_counter
 
 
-def run_sequence(steps, dispatch, journal, verify=None, next_observation=None):
+def run_sequence(steps, dispatch, journal, verify=None, next_observation=None, *, capture_final=False):
     if not isinstance(steps, list) or not 1 <= len(steps) <= 64:
         raise ValueError("expected 1–64 declared steps")
+    final_snapshot = None
     for number, step in enumerate(steps, 1):
         if not isinstance(step, dict) or not isinstance(step.get("action"), str):
             raise ValueError(f"invalid step {number}")
@@ -26,9 +27,11 @@ def run_sequence(steps, dispatch, journal, verify=None, next_observation=None):
             entry["status"] = "delivered"
             if next_observation is not None:
                 entry["delivery_status"] = receipt["status"]
-                if not last:
+                if not last or capture_final:
                     failure_status = "observation_failed"
-                    next_observation(receipt)
+                    snapshot = next_observation(receipt)
+                    if last:
+                        final_snapshot = snapshot
             if verify is not None:
                 failure_status = "verification_failed"
                 entry["readback"] = verify(step, receipt)
@@ -38,10 +41,11 @@ def run_sequence(steps, dispatch, journal, verify=None, next_observation=None):
             raise
         finally:
             entry["elapsed_ms"] = round((perf_counter() - start) * 1000)
+    return final_snapshot
 
 
-def window_sequence(call, target, initial_snapshot, steps, journal, verify=None):
-    """Use ordinary execute_action payloads and reuse each post-action capture."""
+def window_sequence(call, target, initial_snapshot, steps, journal, verify=None, *, capture_final=False):
+    """Optionally return the final bound snapshot for another plan on this task."""
     def bound_id(snapshot):
         observed = snapshot["observation"]
         if (observed["process_id"], observed["window_handle"]) != target:
@@ -52,7 +56,7 @@ def window_sequence(call, target, initial_snapshot, steps, journal, verify=None)
 
     def dispatch(action, last):
         receipt = call("execute_action", {"observation_id": observation_id, "action": action,
-                                         "capture_after": not last})
+                                         "capture_after": not last or capture_final})
         if receipt.get("status") != "succeeded":
             raise RuntimeError("window action did not complete")
         return receipt
@@ -65,8 +69,9 @@ def window_sequence(call, target, initial_snapshot, steps, journal, verify=None)
                 raise RuntimeError("post-action capture is ambiguous")
             post = call("snapshot", {})
         observation_id = bound_id(post)
+        return post
 
-    run_sequence(steps, dispatch, journal, verify, next_observation)
+    return run_sequence(steps, dispatch, journal, verify, next_observation, capture_final=capture_final)
 
 
 def browser_pointer_sequence(call, target_id, tab_id, steps, journal, verify=None):
