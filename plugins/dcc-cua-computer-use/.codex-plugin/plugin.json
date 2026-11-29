@@ -1,6 +1,6 @@
 {
   "name": "dcc-cua-computer-use",
-  "version": "0.7.0",
+  "version": "0.9.0",
   "description": "Exact-window CUA bridge and editable backpack modeling recipes for Blender, Maya and 3ds Max.",
   "author": {
     "name": "loonghao",

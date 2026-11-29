@@ -12,7 +12,7 @@ from test_blender_workflows import (NO_CONSOLE, ROOT, confirmed_sequence, guarde
                                    initial_snapshot, wait_scene)
 
 sys.path.insert(0, str(ROOT / "skills/cua-cli/scripts"))
-from checkpoint_plan import Action, Batch, Binding, Plan, Proof, Readback, run_plan
+from checkpoint_plan import Action, AskPlanner, Batch, Binding, Proof, Readback, run_program
 
 
 ACTIONS = (
@@ -22,7 +22,6 @@ ACTIONS = (
     Action("light.far", "light", {"key": "U"}),
 )
 PREFIX = ACTIONS[:2]
-SUFFIX = ACTIONS[2:]
 INTERRUPTED = 73
 
 
@@ -48,7 +47,7 @@ def evidence(scene, binding, requested, committed, fences):
         action.id: Proof("applied" if action.id in expected_ids else "not_applied",
                          {"action_id": action.id, "scene_objects": scene["objects"], "input_fences": fences})
         for action in requested
-    })
+    }, state={"objects": scene["objects"], "events": scene["events"]})
 
 
 def scene_binding(directory, pid, window):
@@ -58,37 +57,63 @@ def scene_binding(directory, pid, window):
     return Binding(pid, window, scene["document"])
 
 
-def scene_plan(binding):
-    return Plan("blender-shared-scene", binding, ("mesh", "light"), (Batch("scene-edits", ACTIONS),))
+def decide(state, completed):
+    if not completed and not state["objects"]:
+        return Batch("scene-edits", ACTIONS[:3])
+    if completed == ("scene-edits",) and state["events"] == [a.id for a in ACTIONS[:3]]:
+        return Batch("far-light", (ACTIONS[3],))
+    if completed == ("scene-edits", "far-light") and state["events"] == [a.id for a in ACTIONS]:
+        return None
+    return AskPlanner("unexpected Blender scene inventory")
 
 
-def apply_edits(call, snapshot, directory, report, binding, requested, delivered, committed, fences):
+def program(directory, binding, dispatch, readback):
+    def state_after(state, applied):
+        state["events"].extend(action.id for action in applied if action.id not in state["events"])
+        objects = {tuple(item) for item in state["objects"]}
+        objects.update((action.id, action.lane.upper()) for action in applied)
+        state["objects"] = sorted(list(item) for item in objects)
+        return state
+
+    return run_program("blender-shared-scene", binding, ("mesh", "light"), directory / "program",
+                       decide=decide, dispatch=dispatch, readback=readback, state_after=state_after, max_batches=2)
+
+
+def apply_edits(call, snapshot, directory, report, binding, requested, delivered, committed, fences,
+                *, capture_after=False):
     # The first request excludes the suffix. The final key fences the Blender
     # event queue after those exact edits. The Host receipt and app fence prove
     # the omitted IDs had no outstanding input.
     action = {"action": "key_sequence", "input_kind": "raw_input", "intent": "ordinary_edit",
               "delivery_mode": "foreground", "keys": [item.payload["key"] for item in delivered] + ["P"]}
     receipt = call("execute_action", {"observation_id": snapshot["observation_id"],
-                                       "action": action, "capture_after": False})
+                                       "action": action, "capture_after": capture_after})
     report["delivery"] = confirmed_sequence(receipt, action)
-    report["dispatched"] = [item.id for item in delivered]
+    report.setdefault("dispatched", []).extend(item.id for item in delivered)
     state = sample_scene(directory, fences=fences)
     result = evidence(state, binding, requested, committed, fences)
     report["app_events"] = state["events"]
     report["app_objects"] = state["objects"]
     report["app_fences"] = state["fences"]
+    if capture_after:
+        post = receipt["post_snapshot"]
+        if post.get("success") is False:
+            raise RuntimeError(f"Blender delivered {report['dispatched']!r} but post-capture failed: {post.get('code')}")
+        actual = post["observation"]
+        if (actual["process_id"], actual["window_handle"]) != (binding.process_id, binding.window_handle):
+            raise RuntimeError("post-observation belongs to a different Blender window")
+        snapshot.clear()
+        snapshot.update(post)
     return result
 
 
 def interrupt_coordinator(directory, binding):
     """Hold the journal lock across the runner's confirmed Blender delivery."""
     def readback(expected, requested):
-        if requested:
-            raise RuntimeError("interrupt worker requires a new checkpoint")
         return evidence(sample_scene(directory), expected, requested, (), 0)
 
     def dispatch(expected, batch_id, requested):
-        if batch_id != "scene-edits" or requested != ACTIONS:
+        if batch_id != "scene-edits" or requested != ACTIONS[:3]:
             raise RuntimeError("interrupt worker received an unexpected action batch")
         # Entry into dispatch proves the journal write and sync returned.
         (directory / "checkpoint-dispatch-ready").touch(exist_ok=False)
@@ -98,14 +123,14 @@ def interrupt_coordinator(directory, binding):
         # Release the actual process lock by exiting before run_plan can commit.
         os._exit(INTERRUPTED)
 
-    run_plan(scene_plan(binding), directory / "checkpoint.json", dispatch=dispatch, readback=readback)
+    program(directory, binding, dispatch, readback)
     raise RuntimeError("Blender checkpoint worker completed without interrupting")
 
 
 def pending_status(directory):
-    journal = json.loads((directory / "checkpoint.json").read_text(encoding="utf-8"))
+    journal = json.loads((directory / "program/batch-0000.json").read_text(encoding="utf-8"))
     statuses = {key: row["status"] for key, row in journal["entries"].items()}
-    if statuses != {action.id: "in_flight" for action in ACTIONS}:
+    if statuses != {action.id: "in_flight" for action in ACTIONS[:3]}:
         raise RuntimeError("expected the entire Blender batch to be journaled in flight")
     return statuses
 
@@ -133,7 +158,7 @@ def dispatch_and_interrupt(binary, pid, window, directory, report):
                 target = snapshot["observation"]
                 if (target["process_id"], target["window_handle"]) != (pid, window):
                     raise RuntimeError("Blender observation target changed before the checkpoint prefix")
-                result = apply_edits(call, snapshot, directory, report, binding, ACTIONS, PREFIX, PREFIX, 1)
+                result = apply_edits(call, snapshot, directory, report, binding, ACTIONS[:3], PREFIX, PREFIX, 1)
                 report["readback"] = {action_id: proof.status for action_id, proof in result.proofs.items()}
                 try:
                     worker.communicate("settled\n", timeout=15)
@@ -153,22 +178,23 @@ def resume_plan(binary, pid, window, directory, report):
         binding = scene_binding(directory, pid, window)
 
         def readback(expected, requested):
-            if requested != ACTIONS:
-                raise RuntimeError("checkpoint requested unexpected application history")
-            final = report.get("app_fences") == 2
-            committed, fences = (ACTIONS, 2) if final else (PREFIX, 1)
+            fences = report.get("app_fences", 1)
+            committed = {1: PREFIX, 2: ACTIONS[:3], 3: ACTIONS}[fences]
             result = evidence(sample_scene(directory), expected, requested, committed, fences)
-            report["final_readback" if final else "readback"] = {
+            report["final_readback" if requested == ACTIONS else "readback"] = {
                 action_id: proof.status for action_id, proof in result.proofs.items()
             }
             return result
 
         def dispatch(expected, batch_id, requested):
-            if batch_id != "scene-edits" or requested != SUFFIX:
-                raise RuntimeError("checkpoint attempted to replay an edit or skip the pending suffix")
-            return apply_edits(call, snapshot, directory, report, expected, requested, requested, ACTIONS, 2)
+            if batch_id == "scene-edits" and requested == ACTIONS[2:3]:
+                return apply_edits(call, snapshot, directory, report, expected, requested, requested,
+                                   ACTIONS[:3], 2, capture_after=True)
+            if batch_id == "far-light" and requested == ACTIONS[3:]:
+                return apply_edits(call, snapshot, directory, report, expected, requested, requested, ACTIONS, 3)
+            raise RuntimeError("checkpoint attempted to replay an edit or skip a decision")
 
-        return run_plan(scene_plan(binding), directory / "checkpoint.json", dispatch=dispatch, readback=readback)
+        return program(directory, binding, dispatch, readback)
 
 
 def benchmark_checkpoint(binary, pid, window, directory, report):
@@ -177,8 +203,11 @@ def benchmark_checkpoint(binary, pid, window, directory, report):
     dispatch_and_interrupt(binary, pid, window, directory, interrupted)
     checkpoint["after_exit"] = pending_status(directory)
     resume = checkpoint["resume"] = {}
-    verified = resume_plan(binary, pid, window, directory, resume)["entries"]
-    checkpoint["final"] = {key: row["status"] for key, row in verified.items()}
+    outcome = resume_plan(binary, pid, window, directory, resume)
+    checkpoint["program"] = outcome
+    if outcome != {"status": "completed", "completed_batches": ["scene-edits", "far-light"]}:
+        raise RuntimeError("application-driven program failed to finish both batches")
+    checkpoint["final"] = {key: "verified" for key, value in resume["final_readback"].items() if value == "applied"}
     if checkpoint["final"] != {action.id: "verified" for action in ACTIONS}:
         raise RuntimeError("checkpoint did not verify every Blender action after resume")
 

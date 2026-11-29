@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use dcc_cua_semantic_profiles::builtin_profile;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -56,13 +57,18 @@ pub struct ProfileContext {
 
 pub(crate) fn select_context(
     store: &ProfileStore,
-    request: ProfileContextRequest,
+    mut request: ProfileContextRequest,
 ) -> Result<ProfileContext, ProfilePackageError> {
     validate_pairs(&request.identities, "identity")?;
     validate_pairs(&request.selectors, "selector")?;
-    let package = store
-        .package(&request.profile_id)?
-        .ok_or_else(|| ProfilePackageError::NotInstalled(request.profile_id.clone()))?;
+    let builtin = builtin_profile(&request.profile_id);
+    if let Some(builtin) = builtin {
+        request.profile_id = builtin.id.clone();
+    }
+    let package = store.package(&request.profile_id)?;
+    if package.is_none() && builtin.is_none() {
+        return Err(ProfilePackageError::NotInstalled(request.profile_id));
+    }
 
     let mut indexes = Vec::new();
     if let Some(knowledge_root) = &request.knowledge_root {
@@ -71,14 +77,18 @@ pub(crate) fn select_context(
             indexes.push((user_index, knowledge_root.clone()));
         }
     }
-    indexes.extend(
-        package
-            .manifest
-            .artifacts
-            .iter()
-            .filter(|artifact| artifact.artifact_type == ProfilePackageArtifactType::ContextIndex)
-            .map(|artifact| (package.root.join(&artifact.path), package.root.clone())),
-    );
+    if let Some(package) = package {
+        indexes.extend(
+            package
+                .manifest
+                .artifacts
+                .iter()
+                .filter(|artifact| {
+                    artifact.artifact_type == ProfilePackageArtifactType::ContextIndex
+                })
+                .map(|artifact| (package.root.join(&artifact.path), package.root.clone())),
+        );
+    }
 
     let documents = select_documents(
         &request.profile_id,
