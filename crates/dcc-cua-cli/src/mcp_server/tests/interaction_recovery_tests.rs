@@ -232,6 +232,7 @@ async fn refusal_preserves_native_diagnostics_without_granting_background_input(
 #[case("malformed_diagnostic")]
 #[case("wrong_target")]
 #[case("other_error")]
+#[case("input_failed_probe")]
 #[tokio::test]
 async fn unrelated_or_unverified_errors_do_not_invent_recovery(#[case] variant: &str) {
     let mut response = activation_refusal();
@@ -246,10 +247,20 @@ async fn unrelated_or_unverified_errors_do_not_invent_recovery(#[case] variant: 
             response["details"]["foreground_activation"]["target"]["process_id"] = json!(99)
         }
         "other_error" => response["code"] = json!("target_unavailable"),
+        "input_failed_probe" => {
+            response["code"] = json!("input_failed");
+            response["details"] = json!({"activation_probe":{
+                "role":"target","phase":"final_synchronization",
+                "elapsed_micros":1000000,"timeout_ms":1000,"os_error":0
+            }});
+        }
         _ => unreachable!(),
     }
     let result = public_response(input_task(true, true), "change_window_state", response).await;
     assert!(result.get("interaction_recovery").is_none());
+    if variant == "input_failed_probe" {
+        assert_eq!(result["details"]["activation_probe"]["role"], "target");
+    }
 }
 
 #[rstest]

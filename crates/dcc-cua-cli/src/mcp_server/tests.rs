@@ -6,6 +6,7 @@ use super::frame_recovery::add_frame_recovery_guidance;
 use super::*;
 
 mod action_contract_tests;
+mod activation_probe_projection_tests;
 mod capture_popup_tests;
 mod capture_preparation_tests;
 mod interaction_recovery_tests;
@@ -760,17 +761,21 @@ fn task_remote_error_projection_preserves_typed_identity_and_closed_diagnostics(
 #[rstest]
 #[case("capture")]
 #[case("foreground_activation")]
+#[case("activation_probe")]
 #[case("capture_preparation")]
 fn task_remote_error_projection_rejects_malformed_diagnostic_independently(#[case] field: &str) {
     let mut details = json!({
         "capture":root_bounds_capture_fixture(),
         "foreground_activation":foreground_remote_diagnostic_fixture(),
         "capture_preparation":{"reason":"gate_busy","os_error":null},
+        "activation_probe":{"role":"foreground","phase":"before_input_attachment",
+            "elapsed_micros":1000000,"timeout_ms":1000,"os_error":0},
         "phase":"PRIVATE_PHASE","automatic_input":"PRIVATE_BOOL"
     });
     match field {
         "capture" => details[field]["reason"] = json!("PRIVATE_REASON"),
         "foreground_activation" => details[field]["attempts"][0]["phase"] = json!("PRIVATE_PHASE"),
+        "activation_probe" => details[field]["role"] = json!("PRIVATE_ROLE"),
         "capture_preparation" => details[field]["reason"] = json!("PRIVATE_REASON"),
         _ => unreachable!(),
     }
@@ -781,7 +786,12 @@ fn task_remote_error_projection_rejects_malformed_diagnostic_independently(#[cas
     };
     let value =
         serde_json::to_value(project_task_remote_error(&error, "snapshot").unwrap()).unwrap();
-    for name in ["capture", "foreground_activation", "capture_preparation"] {
+    for name in [
+        "capture",
+        "foreground_activation",
+        "capture_preparation",
+        "activation_probe",
+    ] {
         assert_eq!(
             value["details"].get(name).is_some(),
             name != field,

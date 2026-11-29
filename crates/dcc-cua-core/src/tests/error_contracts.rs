@@ -88,6 +88,60 @@ fn foreground_activation_core_contract_refuses_unbounded_or_open_metadata(#[case
 
 #[cfg(windows)]
 #[rstest]
+fn native_activation_probe_failure_remains_input_failed_without_granting_input() {
+    let value = json!({
+        "role":"foreground","phase":"before_input_attachment",
+        "elapsed_micros":1000234,"timeout_ms":1000,"os_error":1460
+    });
+    let native: dcc_cua_protocol::activation_probe::ActivationProbeDiagnostic =
+        serde_json::from_value(value.clone()).unwrap();
+    let mapped = map_windows_window_mutation_error(
+        "activate exact target",
+        dcc_cua_platform_windows::UiaError::ActivationProbeFailed(native),
+    );
+    assert_eq!(mapped.code, ComputerUseErrorCode::InputFailed);
+    assert!(
+        mapped
+            .message
+            .contains("did not answer the bounded activation responsiveness probe")
+    );
+    let details = mapped
+        .details
+        .expect("typed refusal must carry measurements");
+    assert_eq!(
+        serde_json::to_value(details.activation_probe.unwrap()).unwrap(),
+        value
+    );
+    assert_eq!(details.action_attempted, None);
+    assert_eq!(details.input_sent, None);
+    assert_eq!(details.foreground_activation, None);
+    assert_eq!(details.background_delivery_viable, None);
+}
+
+#[rstest]
+fn activation_probe_details_roundtrip_and_legacy_none_omission() {
+    let value = json!({
+        "role":"target","phase":"final_synchronization",
+        "elapsed_micros":999999,"timeout_ms":1000,"os_error":0
+    });
+    let diagnostic: dcc_cua_protocol::activation_probe::ActivationProbeDiagnostic =
+        serde_json::from_value(value.clone()).unwrap();
+    let details = crate::ComputerUseErrorDetails {
+        activation_probe: Some(diagnostic),
+        ..Default::default()
+    };
+    let encoded = serde_json::to_value(details).unwrap();
+    assert_eq!(encoded["activation_probe"], value);
+    assert_eq!(encoded.as_object().unwrap().len(), 1);
+    assert!(
+        crate::ComputerUseErrorDetails::default()
+            .activation_probe
+            .is_none()
+    );
+}
+
+#[cfg(windows)]
+#[rstest]
 fn foreground_activation_native_error_mapping_preserves_exact_numeric_diagnostic() {
     let expected = serde_json::to_value(foreground_activation_core_fixture()).unwrap();
     let native = serde_json::from_value::<

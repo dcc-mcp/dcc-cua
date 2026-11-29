@@ -204,6 +204,12 @@ pub(crate) fn map_windows_window_mutation_error(
     error: dcc_cua_platform_windows::UiaError,
 ) -> ComputerUseError {
     let details = match &error {
+        dcc_cua_platform_windows::UiaError::ActivationProbeFailed(diagnostic) => {
+            Some(ComputerUseErrorDetails {
+                activation_probe: Some(diagnostic.clone()),
+                ..Default::default()
+            })
+        }
         dcc_cua_platform_windows::UiaError::ForegroundActivationRefused {
             background_delivery_viable,
             suggested_delivery_mode,

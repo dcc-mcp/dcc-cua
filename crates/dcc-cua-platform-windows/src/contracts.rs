@@ -238,6 +238,10 @@ pub enum UiaError {
     #[error("Windows UI Automation operation failed: {0}")]
     OperationFailed(String),
     #[error(
+        "Windows UI Automation operation failed: a window input queue did not answer the bounded activation responsiveness probe"
+    )]
+    ActivationProbeFailed(dcc_cua_protocol::activation_probe::ActivationProbeDiagnostic),
+    #[error(
         "Windows UI Automation worker protocol mismatch: expected {expected}, received {actual:?}"
     )]
     ProtocolMismatch { expected: u32, actual: Option<u64> },
