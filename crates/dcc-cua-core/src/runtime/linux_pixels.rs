@@ -24,7 +24,11 @@ const MAX_FOCUS_ANCESTORS: usize = 32;
 /// GTK and similar toolkits can place X11 keyboard focus on an owned
 /// descendant of the bound top-level. Synthetic key events must use the exact
 /// focused window: XSendEvent does not follow the server's focus propagation.
-fn focus_window(connection: &Connection, bound: Window) -> ComputerUseResult<Window> {
+fn focus_window(
+    connection: &Connection,
+    bound: Window,
+    _fence: &input::DispatchFence,
+) -> ComputerUseResult<Window> {
     let focused = connection
         .get_input_focus()
         .map_err(native)?
@@ -288,6 +292,11 @@ impl LinuxPixels {
     }
 
     fn evidence(&self) -> ComputerUseResult<Evidence> {
+        let fence = input::DispatchFence::acquire(&self.connection)?;
+        self.evidence_with_fence(&fence)
+    }
+
+    fn evidence_with_fence(&self, fence: &input::DispatchFence) -> ComputerUseResult<Evidence> {
         if self
             .connection
             .get_selection_owner(self.compositor_atom)
@@ -417,7 +426,7 @@ impl LinuxPixels {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let focus = focus_window(&self.connection, self.window)?;
+        let focus = focus_window(&self.connection, self.window, fence)?;
         Ok(Evidence {
             target: WindowTarget {
                 pid: self.pid,
@@ -626,8 +635,17 @@ impl LinuxPixels {
 
     pub(super) fn target(&mut self) -> ComputerUseResult<WindowTarget> {
         self.begin()?;
+        let fence = input::DispatchFence::acquire(&self.connection)?;
+        self.target_with_fence(&fence)
+    }
+
+    fn target_with_fence(
+        &mut self,
+        fence: &input::DispatchFence,
+    ) -> ComputerUseResult<WindowTarget> {
+        self.begin()?;
         self.drain_events(false)?;
-        let target = self.evidence()?.target;
+        let target = self.evidence_with_fence(fence)?.target;
         self.drain_events(false)?;
         Ok(target)
     }

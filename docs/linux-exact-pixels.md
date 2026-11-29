@@ -17,8 +17,10 @@ Each guarded action subscribes to that receiver's lifecycle under the same
 server fence that reads focus, retains the exact receiver, and revalidates it
 under every chord's fence. Keys are delivered to that receiver. A focus change,
 receiver destruction and XID reuse, sibling, foreign-client child, or over-depth
-ancestry refuses further delivery. The surviving top-level still receives a
-balancing pointer release when a held gesture is interrupted.
+ancestry refuses further delivery. When a held gesture is interrupted, the
+runtime attempts a balancing pointer release only after acquiring the server
+fence and verifying the original top-level survives. This best-effort release
+can fail if the original receiver is unreachable.
 Activation, live capture, capture preparation and recording are unavailable
 on this route. Wayland/XWayland, remote X11, shaped windows,
 composited desktops and other pixel formats fail closed. These limits are also

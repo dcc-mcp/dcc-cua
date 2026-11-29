@@ -75,6 +75,17 @@ impl LinuxPixels {
                 if self.pointer_destination(event.root_x, event.root_y)? != destination {
                     return Err(invalid("X11 pointer destination changed"));
                 }
+                let pointer = self
+                    .connection
+                    .query_pointer(self.window)
+                    .map_err(native)?
+                    .reply()
+                    .map_err(native)?;
+                if !pointer.same_screen || u16::from(pointer.mask) & !2 != 0 {
+                    return Err(invalid(
+                        "X11 input requires an unmodified pointer on the same display",
+                    ));
+                }
                 let admission = self.admit_input(guard)?;
                 *attempted = true;
                 self.connection

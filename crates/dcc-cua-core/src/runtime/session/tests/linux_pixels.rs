@@ -418,6 +418,113 @@ async fn linux_pixels_native_click_only_reaches_a_same_client_child(#[case] same
 }
 
 #[rstest]
+#[case("move")]
+#[case("click")]
+#[case("drag")]
+#[tokio::test]
+#[ignore = "requires a private authenticated Xvfb display"]
+async fn linux_pixels_native_held_button_refuses_before_pointer_motion(#[case] operation: &str) {
+    use x11rb::protocol::Event;
+    use x11rb::protocol::xproto::{BUTTON_PRESS_EVENT, BUTTON_RELEASE_EVENT, InputFocus};
+    use x11rb::protocol::xtest::ConnectionExt as _;
+
+    let fixture = Fixture::new();
+    fixture
+        .connection
+        .set_input_focus(InputFocus::PARENT, fixture.window, x11rb::CURRENT_TIME)
+        .unwrap()
+        .check()
+        .unwrap();
+    fixture
+        .connection
+        .warp_pointer(x11rb::NONE, fixture.window, 0, 0, 0, 0, 1, 1)
+        .unwrap()
+        .check()
+        .unwrap();
+    let (mut session, _) = counting_session();
+    session.active = false;
+    session.scope = fixture.scope();
+    session.live_observation = None;
+    eprintln!(
+        "provider=dcc-cua runtime={} pid={} hwnd={}",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id(),
+        fixture.window
+    );
+    session.start_pixels_only().await.unwrap();
+    session
+        .enable_guarded_unix_input(Arc::new(crate::RecordingAuthorization::new(u64::MAX)))
+        .await
+        .unwrap();
+    let snapshot = session.screenshot_pixels_only().await.unwrap();
+    fixture
+        .connection
+        .xtest_fake_input(
+            BUTTON_PRESS_EVENT,
+            1,
+            x11rb::CURRENT_TIME,
+            fixture.root,
+            0,
+            0,
+            0,
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+    let mut fields = if operation == "drag" {
+        json!({"path":[{"x":5,"y":5},{"x":55,"y":35}],"duration_ms":200,"steps":2})
+    } else {
+        json!({"x":5,"y":5})
+    };
+    fields["action"] = json!(operation);
+    fields["observation_id"] = json!(snapshot.observation.observation_id);
+    let action = serde_json::from_value(fields).unwrap();
+    let result = session
+        .perform_action_with_deadline(&action, Some(Instant::now() + Duration::from_secs(3)))
+        .await;
+    fixture
+        .connection
+        .xtest_fake_input(
+            BUTTON_RELEASE_EVENT,
+            1,
+            x11rb::CURRENT_TIME,
+            fixture.root,
+            0,
+            0,
+            0,
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+    let position = fixture
+        .connection
+        .query_pointer(fixture.window)
+        .unwrap()
+        .reply()
+        .unwrap();
+    let error = result.unwrap_err();
+    assert_eq!(error.code, ComputerUseErrorCode::InvalidAction);
+    assert_eq!(
+        structured_error_details(&error).action_attempted,
+        Some(false)
+    );
+    assert_eq!(
+        structured_error_details(&error).input_sent,
+        Some(ComputerUseInputState::NotSent)
+    );
+    assert_eq!((position.win_x, position.win_y), (1, 1));
+    while let Some(event) = fixture.connection.poll_for_event().unwrap() {
+        let response_type = match event {
+            Event::MotionNotify(event) => Some(event.response_type),
+            Event::ButtonPress(event) | Event::ButtonRelease(event) => Some(event.response_type),
+            _ => None,
+        };
+        assert!(response_type.is_none_or(|response_type| response_type & 0x80 == 0));
+    }
+    assert!(session.stop().await.unwrap().success);
+}
+
+#[rstest]
 #[case("top", true)]
 #[case("child", true)]
 #[case("grandchild", true)]

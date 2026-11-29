@@ -137,12 +137,13 @@ enum FocusOutcome {
     Destroyed,
 }
 
-// Fence only a single press/release group. Delays, Escape polling on its
-// own client, and application state readback run outside the server grab.
-struct DispatchFence(Arc<Connection>);
+// Fence bounded native evidence reads and individual press/release groups.
+// Delays, Escape polling on its own client, and application state readback
+// run outside the server grab.
+pub(super) struct DispatchFence(Arc<Connection>);
 
 impl DispatchFence {
-    fn acquire(connection: &Arc<Connection>) -> ComputerUseResult<Self> {
+    pub(super) fn acquire(connection: &Arc<Connection>) -> ComputerUseResult<Self> {
         let cookie = connection.grab_server().map_err(|error| {
             connection.stream().disconnect();
             native(error)
@@ -236,7 +237,7 @@ impl LinuxPixels {
     ) -> ComputerUseResult<DispatchFence> {
         frame.check_escape()?;
         let fence = DispatchFence::acquire(&self.connection)?;
-        self.validate_input(guard)?;
+        self.validate_input_with_fence(guard, &fence)?;
         frame.require_exposed(self)?;
         Ok(fence)
     }
@@ -300,7 +301,17 @@ impl LinuxPixels {
 
     fn validate_input(&mut self, guard: &InputGuard<'_>) -> ComputerUseResult<()> {
         drop(self.admit_input(guard)?);
-        let target = self.target()?;
+        let fence = DispatchFence::acquire(&self.connection)?;
+        self.validate_input_with_fence(guard, &fence)
+    }
+
+    fn validate_input_with_fence(
+        &mut self,
+        guard: &InputGuard<'_>,
+        fence: &DispatchFence,
+    ) -> ComputerUseResult<()> {
+        drop(self.admit_input(guard)?);
+        let target = self.target_with_fence(fence)?;
         if self
             .focus_lifecycle
             .as_ref()
@@ -347,7 +358,7 @@ impl LinuxPixels {
                 "the exact X11 window lacks keyboard focus",
             ));
         }
-        let focus = focus_window(&self.connection, self.window)?;
+        let focus = focus_window(&self.connection, self.window, fence)?;
         if focus == 0 || focus != guard.focus {
             return Err(refused(
                 ComputerUseErrorCode::TargetUnavailable,
@@ -377,7 +388,7 @@ impl LinuxPixels {
             drop(self.admit_input(&setup)?);
             let fence = DispatchFence::acquire(&self.connection)?;
             self.drain_events(false)?;
-            let focus = focus_window(&self.connection, self.window)?;
+            let focus = focus_window(&self.connection, self.window, &fence)?;
             self.pin_focus_lifecycle(focus)?;
             drop(fence);
             let guard = InputGuard {
