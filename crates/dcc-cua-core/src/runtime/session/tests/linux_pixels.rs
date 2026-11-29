@@ -131,22 +131,26 @@ impl Fixture {
 }
 
 #[rstest]
-#[case("focus", ComputerUseErrorCode::TargetUnavailable)]
-#[case("focus_return", ComputerUseErrorCode::TargetUnavailable)]
-#[case("child_focus", ComputerUseErrorCode::TargetUnavailable)]
-#[case("cover", ComputerUseErrorCode::CaptureFailed)]
-#[case("revoke", ComputerUseErrorCode::InvalidAction)]
-#[case("escape", ComputerUseErrorCode::UserInterrupted)]
+#[case("focus", Some(ComputerUseErrorCode::TargetUnavailable))]
+#[case("focus_return", Some(ComputerUseErrorCode::TargetUnavailable))]
+#[case("focus_return_grab", Some(ComputerUseErrorCode::TargetUnavailable))]
+#[case("grab", None)]
+#[case("child_focus", Some(ComputerUseErrorCode::TargetUnavailable))]
+#[case("cover", Some(ComputerUseErrorCode::CaptureFailed))]
+#[case("revoke", Some(ComputerUseErrorCode::InvalidAction))]
+#[case("escape", Some(ComputerUseErrorCode::UserInterrupted))]
 #[tokio::test]
 #[ignore = "requires a private authenticated Xvfb display"]
-async fn linux_pixels_native_sequence_stops_after_delivered_prefix(
+async fn linux_pixels_native_sequence_revalidates_after_delivered_prefix(
     #[case] cause: &'static str,
-    #[case] expected: ComputerUseErrorCode,
+    #[case] expected: Option<ComputerUseErrorCode>,
     #[values("key_sequence", "drag")] operation: &str,
     #[values(false, true)] child_focus: bool,
 ) {
     use x11rb::protocol::Event;
-    use x11rb::protocol::xproto::{InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT};
+    use x11rb::protocol::xproto::{
+        GrabMode, GrabStatus, InputFocus, KEY_PRESS_EVENT, KEY_RELEASE_EVENT,
+    };
     use x11rb::protocol::xtest::ConnectionExt as _;
 
     let fixture = Fixture::new();
@@ -232,12 +236,37 @@ async fn linux_pixels_native_sequence_stops_after_delivered_prefix(
             baseline.len() + 4
         );
         match cause {
-            "focus_return" => {
+            "focus_return" | "focus_return_grab" | "grab" => {
                 fixture.connection.grab_server().unwrap().check().unwrap();
-                for focus in [other, receiver] {
+                if cause != "focus_return" {
+                    let reply = fixture
+                        .connection
+                        .grab_keyboard(
+                            false,
+                            other,
+                            x11rb::CURRENT_TIME,
+                            GrabMode::ASYNC,
+                            GrabMode::ASYNC,
+                        )
+                        .unwrap()
+                        .reply()
+                        .unwrap();
+                    assert_eq!(reply.status, GrabStatus::SUCCESS);
+                }
+                if cause != "grab" {
+                    for focus in [other, receiver] {
+                        fixture
+                            .connection
+                            .set_input_focus(InputFocus::PARENT, focus, x11rb::CURRENT_TIME)
+                            .unwrap()
+                            .check()
+                            .unwrap();
+                    }
+                }
+                if cause != "focus_return" {
                     fixture
                         .connection
-                        .set_input_focus(InputFocus::PARENT, focus, x11rb::CURRENT_TIME)
+                        .ungrab_keyboard(x11rb::CURRENT_TIME)
                         .unwrap()
                         .check()
                         .unwrap();
@@ -297,13 +326,17 @@ async fn linux_pixels_native_sequence_stops_after_delivered_prefix(
         session.perform_action_with_deadline(&action, Some(deadline)),
         intervene
     );
-    let error = result.unwrap_err();
-    assert_eq!(error.code, expected);
-    assert_eq!(
-        structured_error_details(&error).action_attempted,
-        Some(true)
-    );
-    assert_eq!(structured_error_details(&error).blind_retry, Some(false));
+    if let Some(expected) = expected {
+        let error = result.unwrap_err();
+        assert_eq!(error.code, expected);
+        assert_eq!(
+            structured_error_details(&error).action_attempted,
+            Some(true)
+        );
+        assert_eq!(structured_error_details(&error).blind_retry, Some(false));
+    } else {
+        result.unwrap();
+    }
     assert!(session.stop().await.unwrap().success);
     assert_eq!(
         fixture
@@ -316,18 +349,34 @@ async fn linux_pixels_native_sequence_stops_after_delivered_prefix(
         baseline
     );
     let mut releases = Vec::new();
+    let mut continued = Vec::new();
     while let Some(event) = fixture.connection.poll_for_event().unwrap() {
         if let Event::ButtonRelease(up) = &event {
             releases.push((up.event, up.detail, up.event_x, up.event_y));
         }
-        assert!(
-            !matches!(event, Event::KeyPress(key) if key.response_type & 0x80 != 0)
-                && !matches!(event, Event::MotionNotify(motion) if motion.response_type & 0x80 != 0),
-            "synthetic input continued after interruption"
-        );
+        match event {
+            Event::KeyPress(key) if key.response_type & 0x80 != 0 => {
+                continued.push((key.event, "key_press"))
+            }
+            Event::MotionNotify(motion) if motion.response_type & 0x80 != 0 => {
+                continued.push((motion.event, "motion"))
+            }
+            _ => {}
+        }
     }
+    let expected_continued = if expected.is_some() {
+        Vec::new()
+    } else if operation == "key_sequence" {
+        vec![(receiver, "key_press")]
+    } else {
+        vec![(fixture.window, "motion"); 2]
+    };
+    assert_eq!(continued, expected_continued);
     if operation == "drag" {
-        assert_eq!(releases, [(fixture.window, 1, 5, 5)]);
+        let (x, y) = if expected.is_some() { (5, 5) } else { (55, 35) };
+        assert_eq!(releases, [(fixture.window, 1, x, y)]);
+    } else {
+        assert!(releases.is_empty());
     }
 }
 
@@ -625,32 +674,45 @@ async fn linux_pixels_native_keys_require_owned_bounded_focus(
         }
     }
     fixture.sync();
-    let mut pressed = Vec::new();
-    let mut released = Vec::new();
+    let mut events = Vec::new();
     while let Some(event) = fixture.connection.poll_for_event().unwrap() {
         match event {
-            Event::KeyPress(key) => pressed.push((key.event, key.detail)),
-            Event::KeyRelease(key) => released.push((key.event, key.detail)),
+            Event::KeyPress(key) => events.push((true, key.event, key.detail)),
+            Event::KeyRelease(key) => events.push((false, key.event, key.detail)),
             _ => {}
         }
     }
     if accepted {
-        assert_eq!(pressed.len(), 8);
-        assert_eq!(released.len(), 8);
-        assert!(
-            pressed
-                .iter()
-                .chain(&released)
-                .all(|&(window, _)| window == focused)
-        );
-        for (pressed, released) in pressed.chunks_exact(4).zip(released.chunks_exact(4)) {
-            assert_eq!(
-                pressed.iter().map(|&(_, code)| code).collect::<Vec<_>>(),
-                vec![released[2].1, released[1].1, released[0].1, released[3].1]
-            );
-        }
+        let setup = fixture.connection.setup();
+        let mapping = fixture
+            .connection
+            .get_keyboard_mapping(setup.min_keycode, setup.max_keycode - setup.min_keycode + 1)
+            .unwrap()
+            .reply()
+            .unwrap();
+        let codes = [0xffe3, 0xffe1, u32::from(b'u'), u32::from(b'5')].map(|symbol| {
+            setup.min_keycode
+                + mapping
+                    .keysyms
+                    .chunks_exact(usize::from(mapping.keysyms_per_keycode))
+                    .position(|keys| keys[0] == symbol)
+                    .unwrap() as u8
+        });
+        let [ctrl, shift, u, five] = codes;
+        let expected_sequence = [
+            (true, ctrl),
+            (true, shift),
+            (true, u),
+            (false, u),
+            (false, shift),
+            (false, ctrl),
+            (true, five),
+            (false, five),
+        ]
+        .map(|(pressed, code)| (pressed, focused, code));
+        assert_eq!(events, expected_sequence.repeat(2));
     } else {
-        assert!(pressed.is_empty() && released.is_empty());
+        assert!(events.is_empty());
         assert!(foreign.poll_for_event().unwrap().is_none());
     }
     assert!(session.stop().await.unwrap().success);

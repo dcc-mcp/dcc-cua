@@ -10,7 +10,7 @@ use x11rb::protocol::Event;
 use x11rb::protocol::shape::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, ImageFormat, ImageOrder,
-    MapState, VisualClass, Window, WindowClass,
+    MapState, NotifyMode, VisualClass, Window, WindowClass,
 };
 mod execution_frame;
 mod input;
@@ -267,7 +267,10 @@ impl LinuxPixels {
             if let Event::FocusOut(event) = &event
                 && let Some(focus) = &mut self.focus_lifecycle
                 && event.event == focus.window
+                && matches!(event.mode, NotifyMode::NORMAL | NotifyMode::WHILE_GRABBED)
             {
+                // Grab/Ungrab events describe a keyboard grab as a virtual
+                // focus change. The pinned receiver remains the real focus.
                 focus.focus_lost = true;
             }
             let identity_lost = matches!(&event, Event::DestroyNotify(event) if event.window == self.window)
