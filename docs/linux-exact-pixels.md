@@ -7,8 +7,8 @@ The one-shot snapshot is read-only. A connected Agent Host can separately grant
 `execute_action` with foreground `raw_input` scopes for `move`, `click`,
 `drag` and `key_sequence` on a retained session. Click and drag use the
 unmodified primary button. Each pointer sample and chord requires the same focused, unobscured
-window, a live lease and a visible exterior execution frame. Escape interrupts
-the sequence. Each pointer sample checks the destination before and after
+window, a live lease and a visible exterior execution frame. Escape checks run
+throughout the sequence. Each pointer sample checks the destination before and after
 moving the cursor. A drag stays on the bound client window for its entire
 path. Applications must accept exact-window X11 events.
 Keyboard focus may be on the bound top-level or a viewable descendant within
@@ -37,6 +37,9 @@ Input-state checks use the core X11 logical keyboard and button state.
 The button mask covers buttons 1 through 5. Synchronous device grabs can delay
 logical state updates relative to physical input. Multi-master keyboard focus
 tracking and extended button state require device-specific XInput2 support.
+An active asynchronous keyboard grab can receive an entire Escape tap between
+polls while focus stays fixed and the queried key state has returned to released.
+That tap can be missed by this core-X11 route.
 The pre-warp button check is best effort because a button can be pressed before
 the subsequent WarpPointer request. A failed landing check is reported as an
 attempted move and requires a fresh observation.

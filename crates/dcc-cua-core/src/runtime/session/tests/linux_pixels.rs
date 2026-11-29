@@ -131,6 +131,130 @@ impl Fixture {
 }
 
 #[rstest]
+#[case(false)]
+#[case(true)]
+#[tokio::test]
+#[ignore = "requires a private authenticated Xvfb display"]
+async fn linux_pixels_native_interruption_preserves_pre_dispatch_details(
+    #[case] after_input: bool,
+) {
+    use x11rb::protocol::xproto::{ConnectionExt as _, EventMask, InputFocus};
+
+    let fixture = Fixture::new();
+    fixture
+        .connection
+        .change_window_attributes(
+            fixture.window,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::KEY_RELEASE),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+    fixture
+        .connection
+        .set_input_focus(InputFocus::PARENT, fixture.window, x11rb::CURRENT_TIME)
+        .unwrap()
+        .check()
+        .unwrap();
+    let (mut session, calls) = counting_session();
+    session.active = false;
+    session.scope = fixture.scope();
+    session.live_observation = None;
+    eprintln!(
+        "provider=dcc-cua runtime={} pid={} hwnd={}",
+        env!("CARGO_PKG_VERSION"),
+        std::process::id(),
+        fixture.window
+    );
+    session.start_pixels_only().await.unwrap();
+    let lease = Arc::new(crate::RecordingAuthorization::new(u64::MAX));
+    session
+        .enable_guarded_unix_input(lease.clone())
+        .await
+        .unwrap();
+    let snapshot = session.screenshot_pixels_only().await.unwrap();
+    let action = serde_json::from_value(json!({
+        "action": "key_sequence",
+        "keys": ["A", "B"],
+        "delay_ms": if after_input { 400 } else { 0 },
+        "observation_id": snapshot.observation.observation_id
+    }))
+    .unwrap();
+    let outcome =
+        crate::runtime::unix_pixels::operate(session.unix_pixels.clone().unwrap(), move |bound| {
+            bound.guarded_action(
+                action,
+                snapshot.observation,
+                Instant::now() + Duration::from_secs(5),
+                dcc_cua_interrupt::interrupt_generation(),
+                Arc::new(std::sync::atomic::AtomicBool::new(!after_input)),
+            )
+        });
+    let revoke = async {
+        if after_input {
+            let until = Instant::now() + Duration::from_secs(3);
+            loop {
+                if fixture
+                    .connection
+                    .poll_for_event()
+                    .unwrap()
+                    .is_some_and(|event| matches!(event, x11rb::protocol::Event::KeyRelease(_)))
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < until,
+                    "the first chord was never delivered"
+                );
+                tokio::time::sleep(Duration::from_millis(2)).await;
+            }
+        }
+        lease.revoke();
+    };
+    let (error, ()) = tokio::join!(outcome, revoke);
+    let error = error.unwrap_err();
+    let details = structured_error_details(&error);
+    assert_eq!(
+        error.code,
+        if after_input {
+            ComputerUseErrorCode::InvalidAction
+        } else {
+            ComputerUseErrorCode::UserInterrupted
+        }
+    );
+    assert_eq!(
+        details.phase,
+        Some(if after_input {
+            ComputerUseErrorPhase::ActionDispatch
+        } else {
+            ComputerUseErrorPhase::PreDispatch
+        })
+    );
+    assert_eq!(details.action_attempted, Some(after_input));
+    assert_eq!(
+        details.input_sent,
+        Some(if after_input {
+            ComputerUseInputState::Unknown
+        } else {
+            ComputerUseInputState::NotSent
+        })
+    );
+    assert_eq!(
+        details.completion,
+        Some(if after_input {
+            ComputerUseCompletionState::Unknown
+        } else {
+            ComputerUseCompletionState::Known
+        })
+    );
+    assert_eq!(details.effect_unknown, Some(after_input));
+    assert_eq!(details.blind_retry, Some(false));
+    assert_eq!(details.fresh_observation_required, Some(true));
+    assert!(session.stop().await.unwrap().success);
+    assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
+}
+
+#[rstest]
 #[case("focus", Some(ComputerUseErrorCode::TargetUnavailable))]
 #[case("focus_return", Some(ComputerUseErrorCode::TargetUnavailable))]
 #[case("focus_return_grab", Some(ComputerUseErrorCode::TargetUnavailable))]
@@ -141,6 +265,7 @@ impl Fixture {
 #[case("escape", Some(ComputerUseErrorCode::UserInterrupted))]
 #[case("modifier", Some(ComputerUseErrorCode::InvalidAction))]
 #[case("lock", Some(ComputerUseErrorCode::InvalidAction))]
+#[case("keymap", Some(ComputerUseErrorCode::InvalidAction))]
 #[tokio::test]
 #[ignore = "requires a private authenticated Xvfb display"]
 async fn linux_pixels_native_sequence_revalidates_after_delivered_prefix(
@@ -203,6 +328,7 @@ async fn linux_pixels_native_sequence_revalidates_after_delivered_prefix(
         .children;
     let deadline = Instant::now() + Duration::from_secs(5);
     let mut held_modifier = None;
+    let mut original_keymap = None;
     let intervene = async {
         loop {
             let recipient = match fixture.connection.poll_for_event().unwrap() {
@@ -298,6 +424,26 @@ async fn linux_pixels_native_sequence_revalidates_after_delivered_prefix(
                 .check()
                 .unwrap(),
             "revoke" => lease.revoke(),
+            "keymap" => {
+                let first = fixture.connection.setup().min_keycode;
+                let count = fixture.connection.setup().max_keycode - first + 1;
+                let map = fixture
+                    .connection
+                    .get_keyboard_mapping(first, count)
+                    .unwrap()
+                    .reply()
+                    .unwrap();
+                let mut changed = map.keysyms.clone();
+                let escape = changed.iter().position(|symbol| *symbol == 0xff1b).unwrap();
+                changed[escape] = 0xffc9;
+                fixture
+                    .connection
+                    .change_keyboard_mapping(count, first, map.keysyms_per_keycode, &changed)
+                    .unwrap()
+                    .check()
+                    .unwrap();
+                original_keymap = Some((first, count, map));
+            }
             "escape" | "modifier" | "lock" => {
                 let first = fixture.connection.setup().min_keycode;
                 let count = fixture.connection.setup().max_keycode - first + 1;
@@ -344,6 +490,14 @@ async fn linux_pixels_native_sequence_revalidates_after_delivered_prefix(
         fixture
             .connection
             .xtest_fake_input(KEY_RELEASE_EVENT, keycode, 0, fixture.root, 0, 0, 0)
+            .unwrap()
+            .check()
+            .unwrap();
+    }
+    if let Some((first, count, map)) = original_keymap {
+        fixture
+            .connection
+            .change_keyboard_mapping(count, first, map.keysyms_per_keycode, &map.keysyms)
             .unwrap()
             .check()
             .unwrap();

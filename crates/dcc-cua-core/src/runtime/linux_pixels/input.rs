@@ -160,15 +160,25 @@ impl DispatchFence {
         Ok(fence)
     }
     fn release(mut self) -> ComputerUseResult<()> {
-        self.connection.stream().renew();
-        let released = self
-            .connection
-            .ungrab_server()
-            .map_err(native)?
-            .check()
-            .map_err(native);
+        let released = self.ungrab();
         self.released = released.is_ok();
         released
+    }
+
+    fn ungrab(&self) -> ComputerUseResult<()> {
+        // Cleanup gets its own bounded allowance without extending capture
+        // or dispatch reads that continue on this retained connection.
+        let deadline = self
+            .connection
+            .stream()
+            .replace_deadline(Instant::now() + transport::OPERATION_TIMEOUT);
+        let result = self
+            .connection
+            .ungrab_server()
+            .map_err(native)
+            .and_then(|cookie| cookie.check().map_err(native));
+        self.connection.stream().replace_deadline(deadline);
+        result
     }
 }
 
@@ -177,12 +187,7 @@ impl Drop for DispatchFence {
         if self.released {
             return;
         }
-        self.connection.stream().renew();
-        if !self
-            .connection
-            .ungrab_server()
-            .is_ok_and(|cookie| cookie.check().is_ok())
-        {
+        if self.ungrab().is_err() {
             // X11 releases a client's grabs when its transport disconnects.
             self.connection.stream().disconnect();
         }
@@ -476,7 +481,13 @@ impl LinuxPixels {
             (Err(error), _) => Err(error),
         };
         result.map_err(|error| {
+            let details = error.details.as_deref().cloned().unwrap_or_default();
             error.with_details(ComputerUseErrorDetails {
+                phase: Some(if attempted {
+                    ComputerUseErrorPhase::ActionDispatch
+                } else {
+                    ComputerUseErrorPhase::PreDispatch
+                }),
                 action_attempted: Some(attempted),
                 input_sent: Some(if attempted {
                     ComputerUseInputState::Unknown
@@ -491,7 +502,7 @@ impl LinuxPixels {
                 effect_unknown: Some(attempted),
                 blind_retry: Some(false),
                 fresh_observation_required: Some(true),
-                ..Default::default()
+                ..details
             })
         })
     }
@@ -502,7 +513,7 @@ impl LinuxPixels {
         guard: &InputGuard<'_>,
     ) -> ComputerUseResult<ComputerUseToolResult> {
         self.validate_input(guard)?;
-        let mut map = Keymap::read(self)?;
+        let map = Keymap::read(self)?;
         let steps = action
             .keys
             .iter()
@@ -525,7 +536,7 @@ impl LinuxPixels {
                 ..Default::default()
             };
             if matches!(action.action.as_str(), "move" | "click" | "drag") {
-                self.pointer_action(action, base, guard, &frame, &mut map, &mut attempted)?;
+                self.pointer_action(action, base, guard, &frame, &map, &mut attempted)?;
             } else {
                 for (index, chord) in steps.iter().enumerate() {
                     if index != 0 {
@@ -596,7 +607,13 @@ impl LinuxPixels {
             frame.validate(self)
         })();
         if let Err(error) = dispatch {
+            let details = error.details.as_deref().cloned().unwrap_or_default();
             return Err(error.with_details(ComputerUseErrorDetails {
+                phase: Some(if attempted {
+                    ComputerUseErrorPhase::ActionDispatch
+                } else {
+                    ComputerUseErrorPhase::PreDispatch
+                }),
                 action_attempted: Some(attempted),
                 input_sent: Some(if attempted {
                     ComputerUseInputState::Unknown
@@ -611,7 +628,7 @@ impl LinuxPixels {
                 effect_unknown: Some(attempted),
                 blind_retry: Some(false),
                 fresh_observation_required: Some(true),
-                ..Default::default()
+                ..details
             }));
         }
         Ok(ComputerUseToolResult {
