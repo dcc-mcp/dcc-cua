@@ -102,7 +102,7 @@ def _scene_report(r):
         expected_parts = _expected_parts(bag)
         children = sorted(root.children, key=lambda node: str(node.name))
         _need(set(parts) == {str(node.name) for node in children}, f"Wrong part set for {lane}")
-        extents, signatures = [], []
+        extents, signatures, geometry = [], [], []
         material_counts, bases, modifiers = Counter(), Counter(), Counter()
         faces_total = 0
         for node in children:
@@ -138,6 +138,9 @@ def _scene_report(r):
             bounds = _bounds(r, node)
             extents.append(bounds)
             signatures.append((name, base, stack, rgb, [[round(x, 5) for x in point] for point in vertices], faces, bounds))
+            coordinates = [(round(x - bag["center_x"], 5), round(y, 5), round(z, 5))
+                           for x, y, z in vertices]
+            geometry.append(_digest((coordinates, faces)))
             if stage["name"] in {"Shield", "Keel", "Cassette"}:
                 _need(bounds[0][1] < -.55, f"Main front panel faces the wrong direction on {name}")
         low = tuple(min(box[0][i] for box in extents) for i in range(3))
@@ -150,8 +153,9 @@ def _scene_report(r):
             "width_depth_height": [round(value, 4) for value in (width, depth, height)],
             "bounds_min_max": [low, high], "materials": dict(material_counts),
             "base_types": dict(bases), "modifiers": dict(modifiers), "signature": _digest(signatures),
+            "geometry_signature": _digest(sorted(geometry)),
         }
-    _need(len({bag["signature"] for bag in reports.values()}) == 3, "Repeated lane signature")
+    _need(len({bag["geometry_signature"] for bag in reports.values()}) == 3, "Repeated geometry signature")
     return reports, bool(presentation)
 
 

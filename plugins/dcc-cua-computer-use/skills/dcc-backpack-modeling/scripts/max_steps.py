@@ -11,6 +11,7 @@ and scale directly from the cap vertices. Indices in components are Max 1-based.
 """
 
 import json
+from contextlib import ExitStack
 from math import cos, isfinite, radians, sin
 from pathlib import Path
 
@@ -99,7 +100,7 @@ def _material(root, bag, kind):
     return material
 
 
-def _chamfer(node, name, width, rims=False):
+def _chamfer(name, width, rims=False):
     modifier = rt.ChamferMod(name=name)
     modifier.amount = width
     modifier.segments = 2
@@ -110,7 +111,6 @@ def _chamfer(node, name, width, rims=False):
     modifier.limitEffect = True
     modifier.smooth = True
     modifier.smoothThreshold = 32.0
-    rt.addModifier(node, modifier)
     return modifier
 
 
@@ -134,7 +134,26 @@ class _Parameters:
             self.place()
 
 
-def _new_part(root, bag, stage):
+def _delete_node(node):
+    if rt.isValidNode(node):
+        rt.delete(node)
+
+
+def _remove_modifier(node, modifier):
+    if modifier in node.modifiers:
+        rt.deleteModifier(node, modifier)
+
+
+def _restore_object(node, base, modifiers):
+    if node.baseObject != base or tuple(node.modifiers) != modifiers:
+        for modifier in list(node.modifiers):
+            rt.deleteModifier(node, modifier)
+        node.baseObject = base
+        for modifier in reversed(modifiers):
+            rt.addModifier(node, modifier)
+
+
+def _new_part(root, bag, stage, rollback):
     name = f"{bag['name']}_{stage['name']}"
     size = stage["size"]
     kind = stage["primitive"]
@@ -151,6 +170,7 @@ def _new_part(root, bag, stage):
         node = rt.Torus(name=name, radius1=radius, radius2=tube, segs=24, sides=8)
         channels = (("radius1", radius * .74, radius),)
 
+    rollback.callback(_delete_node, node)
     node.parent = root
     node.material = _material(root, bag, stage["material"])
     base = node.baseObject
@@ -166,7 +186,7 @@ def _new_part(root, bag, stage):
 
     history = f"{name}.baseObject ({rt.classOf(base)})"
     if stage["bevel"]:
-        _chamfer(node, name + "_EdgeRadii", stage["bevel"], rims=kind == "cylinder")
+        rt.addModifier(node, _chamfer(name + "_EdgeRadii", stage["bevel"], rims=kind == "cylinder"))
     def point():
         if stage["name"] in {"Shell", "Shield", "Keel", "Cassette"}:
             return _world(node, (0, -float(base.length) * .5, float(base.height) * .5))
@@ -331,35 +351,53 @@ def begin(lane, index):
     expected = int(rt.getUserProp(root, "nextStage")) if root is not None else 0
     if index != expected:
         raise ValueError(f"Lane {lane} expects stage {expected}, got {index}")
-    if root is None:
-        root = rt.Point(name=root_name, pos=rt.Point3(bag["center_x"], 0, 0), size=.1,
-                        box=False, cross=False, centerMarker=False, axisTripod=False)
-        rt.setUserProp(root, "nextStage", 0)
+    with ExitStack() as temporary, ExitStack() as rollback:
+        rollback.callback(_ACTIVE.pop, lane, None)
+        if root is None:
+            root = rt.Point(name=root_name, pos=rt.Point3(bag["center_x"], 0, 0), size=.1,
+                            box=False, cross=False, centerMarker=False, axisTripod=False)
+            rollback.callback(_delete_node, root)
+            rt.setUserProp(root, "nextStage", 0)
 
-    stage = bag["stages"][index]
-    kind = stage["kind"]
-    if kind == "part":
-        before = {"vertices": 0, "edges": 0, "faces": 0}
-        node, drive, components, history = _new_part(root, bag, stage)
-        family = "primitive:" + stage["primitive"]
-    else:
-        node = rt.getNodeByName(f"{design}_{stage['part']}", exact=True)
-        if node is None or node.parent != root:
-            raise RuntimeError(f"Missing owned part for lane {lane} stage {index}")
-        before = _topology(node)
-        name = f"{design}_{stage['name']}"
-        if kind == "bevel":
-            width = stage["width"]
-            modifier = _chamfer(node, name, width * .29)
-            drive = _Parameters(modifier, name, (("amount", width * .29, width),), lambda: _mesh_centroid(node))
-            components = (f"{node.name}.edges[*]",)
-            history, family = name, "modifier:chamfer"
+        stage = bag["stages"][index]
+        kind = stage["kind"]
+        if kind == "part":
+            before = {"vertices": 0, "edges": 0, "faces": 0}
+            node, drive, components, history = _new_part(root, bag, stage, rollback)
+            family = "primitive:" + stage["primitive"]
         else:
-            drive = _CapEdit(node, stage)
-            components = tuple(f"{node.name}.face[{face}]" for face in drive.faces)
-            family = "editable_poly:bevel" if stage["inset"] else "editable_poly:extrude"
-            history = str(rt.classOf(drive.poly))
-    op = Operation(lane, index, root, node, drive, components, history, before, family)
-    _ACTIVE[lane] = op
-    op.sample(0.0)
-    return op
+            node = rt.getNodeByName(f"{design}_{stage['part']}", exact=True)
+            if node is None or node.parent != root:
+                raise RuntimeError(f"Missing owned part for lane {lane} stage {index}")
+            before = _topology(node)
+            name = f"{design}_{stage['name']}"
+            if kind == "bevel":
+                width = stage["width"]
+                modifier = _chamfer(name, width * .29)
+                rollback.callback(_remove_modifier, node, modifier)
+                rt.addModifier(node, modifier)
+                drive = _Parameters(modifier, name, (("amount", width * .29, width),), lambda: _mesh_centroid(node))
+                components = (f"{node.name}.edges[*]",)
+                history, family = name, "modifier:chamfer"
+            else:
+                # Conversion and the first cap sample must leave the owned
+                # primitive, modifier stack and caller's undo state intact.
+                working = rt.copy(node)
+                temporary.callback(_delete_node, working)
+                drive = _CapEdit(working, stage)
+                drive.plug = f"{node.name}.polyop.{drive.attribute}"
+                components = tuple(f"{node.name}.face[{face}]" for face in drive.faces)
+                family = "editable_poly:bevel" if stage["inset"] else "editable_poly:extrude"
+                history = str(rt.classOf(drive.poly))
+        op = Operation(lane, index, root, node, drive, components, history, before, family)
+        _ACTIVE[lane] = op
+        op.sample(0.0)
+        if kind == "extrude":
+            # Preserve the original native references to restore a failed
+            # transfer. The source is untouched until the first sample succeeds.
+            base, modifiers = node.baseObject, tuple(node.modifiers)
+            rollback.callback(_restore_object, node, base, modifiers)
+            rt.instanceReplace(node, working)
+            drive.node = node
+        rollback.pop_all()
+        return op
