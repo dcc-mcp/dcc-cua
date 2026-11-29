@@ -20,6 +20,8 @@ def compare(full, projected):
             raise ValueError("comparison omitted its initial capture")
         if metrics["observations"]["post_action_snapshots_total"] < 1:
             raise ValueError("comparison omitted guarded post-action captures")
+        if [case["case"] for case in report["cases"]] != ["model", "rig"]:
+            raise ValueError("comparison requires both the model and rig cases")
         if not all(case["verified"] for case in report["cases"]):
             raise ValueError("Blender scene effects were not verified")
     full_effects = [(case["case"], case["scene"]) for case in full["cases"]]
@@ -55,7 +57,8 @@ class ProjectionComparisonTests(unittest.TestCase):
         images = projection == "full"
         byte_count = 1500 if images else 400
         return {"success": True, "response_projection": projection, "platform": "test", "provider": "dcc-cua", "runtime": "1",
-                "measured_mcp_output_bytes": byte_count, "cases": [{"case": "model", "verified": True, "scene": {"vertices": 8}}],
+                "measured_mcp_output_bytes": byte_count, "cases": [{"case": "model", "verified": True, "scene": {"vertices": 8}},
+                                                           {"case": "rig", "verified": True, "scene": {"bones": 3}}],
                 "signed_translation": {"location": [-0.25, 0, 0]},
                 "cli_projection": {"runtime": "1", "observations": [{}, {}, {}]},
                 "metrics": {"transport": {"output_bytes_total": byte_count, "output_native_images_total": 2 if images else 0,
@@ -76,6 +79,15 @@ class ProjectionComparisonTests(unittest.TestCase):
                 full["metrics"]["observations"][counter] = 100
                 projected["metrics"]["observations"][counter] = 1
                 with self.assertRaisesRegex(ValueError, "same observation workload"):
+                    compare(full, projected)
+
+    def test_missing_cases_cannot_claim_parity(self):
+        for count in (0, 1):
+            with self.subTest(count=count):
+                full, projected = self.report("full"), self.report("structured_only")
+                full["cases"] = full["cases"][:count]
+                projected["cases"] = projected["cases"][:count]
+                with self.assertRaisesRegex(ValueError, "model and rig"):
                     compare(full, projected)
 
     def test_changed_effect_or_untruthful_counters_fail(self):
