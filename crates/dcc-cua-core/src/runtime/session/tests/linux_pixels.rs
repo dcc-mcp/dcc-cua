@@ -30,9 +30,11 @@ async fn linux_pixels_read_only_gates_do_not_dispatch() {
             .unwrap_err(),
     ] {
         assert_eq!(error.code, ComputerUseErrorCode::BackendUnavailable);
-        assert!(structured_error_details(&error).action_attempted == Some(false)
-            || structured_error_details(&error).input_sent
-                == Some(ComputerUseInputState::NotSent));
+        assert!(
+            structured_error_details(&error).action_attempted == Some(false)
+                || structured_error_details(&error).input_sent
+                    == Some(ComputerUseInputState::NotSent)
+        );
     }
     assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
 }
