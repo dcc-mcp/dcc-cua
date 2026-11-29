@@ -209,6 +209,7 @@ def run_phase(root, binary, bindings, phase, mode, round_index):
             env = dict(os.environ, **read_json(lane / "environment.json"),
                        DCC_CUA_DUAL_LANE=str(lane), DCC_CUA_BINARY=str(binary),
                        DCC_CUA_PHASE=phase)
+            env.pop("WAYLAND_DISPLAY", None)
             workers[worker] = owned_process(stack,
                 [sys.executable, "-B", str(ROOT / "scripts/blender_dual_display_worker.py")],
                 env, lane / (phase + ".log"))

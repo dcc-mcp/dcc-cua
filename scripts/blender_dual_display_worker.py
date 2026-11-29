@@ -168,6 +168,20 @@ def verify_events(events, kind):
                 held_interval=({"started": downs[0]["t_ns"], "ended": ups[0]["t_ns"]} if downs else None))
 
 
+def wait_pointer_events(path, offset, kind, timeout=3):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        lines = path.read_text().split("\n")[:-1] if path.is_file() else []
+        events = [json.loads(line) for line in lines[offset:]]
+        try:
+            receipt = verify_events(events, kind)
+        except RuntimeError:
+            time.sleep(0.02)
+        else:
+            return receipt, len(lines)
+    raise RuntimeError("Timed out waiting for native " + kind + " events")
+
+
 def pointer(ui):
     state = ui.sequence([])
     source, center, destination = state["pointer_targets"]
@@ -179,9 +193,8 @@ def pointer(ui):
     for kind, params in (("move", source), ("click", center),
                          ("drag", dict(path=[source, destination], steps=16, duration_ms=600))):
         ui.action(dict(action=kind, **params))
-        events = [json.loads(line) for line in event_path.read_text().splitlines()][event_count:]
-        receipts.append(verify_events(events, kind))
-        event_count += len(events)
+        receipt, event_count = wait_pointer_events(event_path, event_count, kind)
+        receipts.append(receipt)
     # F4 finishes the read-only event observer and F7 clears the selection.
     ui.sequence(["F4", "F7"])
     ui.action(dict(action="key_sequence", keys=["B"], delay_ms=12))

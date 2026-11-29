@@ -3,11 +3,14 @@
 import copy
 from pathlib import Path
 import sys
+import tempfile
+import threading
+import time
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blender_dual_display as dual
-from blender_dual_display_worker import verify_events
+from blender_dual_display_worker import verify_events, wait_pointer_events
 
 
 BINDINGS = {worker: dict(provider="dcc-cua", runtime="fixture", pid=100 + index,
@@ -81,6 +84,29 @@ class ContractTests(unittest.TestCase):
         for bad in (events[:2], events[1:], [events[0], events[2]]):
             with self.assertRaises(RuntimeError):
                 verify_events(bad, "drag")
+
+    def test_pointer_waits_for_delayed_application_events(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "events.jsonl"
+
+            def publish():
+                time.sleep(0.03)
+                path.write_text('{"event":"down","held":true,"t_ns":1}\n')
+                time.sleep(0.03)
+                with path.open("a") as stream:
+                    stream.write('{"event":"move","held":true,"t_ns":2}\n')
+                    stream.write('{"event":"up","held":false,"t_ns":3}\n')
+
+            writer = threading.Thread(target=publish)
+            writer.start()
+            try:
+                receipt, count = wait_pointer_events(path, 0, "drag", timeout=1)
+            finally:
+                writer.join()
+            self.assertEqual(count, 3)
+            self.assertEqual(receipt["held_interval"], dict(started=1, ended=3))
+            with self.assertRaises(RuntimeError):
+                wait_pointer_events(path, count, "drag", timeout=0.02)
 
     def test_planned_native_chords_are_integer_and_bounded(self):
         for worker in dual.WORKERS:
