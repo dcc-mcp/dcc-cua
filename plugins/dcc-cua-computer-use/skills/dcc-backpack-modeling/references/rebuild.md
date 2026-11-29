@@ -26,6 +26,17 @@ Valid DCC installations and applicable licensing are required.
 | 3ds Max | `backpacks.max` | Aegis, Kestrel and Nomad with 41 parts. Native primitives, Editable Poly cap edits and Chamfer modifiers follow the bundled [Max recipe](../scripts/recipe.json). |
 | Blender | `backpacks.blend` | Alpine, Transit and Expedition with 75, 78 and 77 parts. Meshes, curves, materials and modifiers stay editable. |
 
+The serial 3ds Max recording on the homepage shows the 230-part Alpine,
+Transit and Expedition design. This Max batch command builds the 41-part
+Aegis, Kestrel and Nomad design for direct comparison with Maya.
+
+When planning a different asset through DCC-MCP, look up the shared
+`mesh-ops` recipe using `recipes__list` and `recipes__get`. Validate the
+inputs and resolve each returned step against the active adapter's tools.
+For an operation with a scripting fallback, verify the same native result
+against the recipe's output contract. See the
+[cross-adapter modeling contract](https://github.com/dcc-mcp/dcc-mcp-core/tree/477d57e36fdff727373592bb939b238d80089198/skills/mesh-ops).
+
 Maya and Max run 24 groups of three stages. Each native stage has 13
 readbacks, including the starting state and intermediate edits, for 72
 commits and 936 samples. Blender runs eight groups of three features, for 24

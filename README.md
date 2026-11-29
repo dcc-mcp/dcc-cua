@@ -22,9 +22,15 @@ viewport excerpt at original speed (1×).
 | ![Three backpacks take shape together in one Blender scene](docs/showcase/blender-modeling.gif) | ![Three backpack meshes grow through native edits in Maya](docs/showcase/maya-modeling.gif) | ![3ds Max builds one backpack after another](docs/showcase/3ds-max-modeling.gif) |
 | Shared scene with three logical input lanes · [MP4 (4.2 s)](docs/showcase/blender-modeling.mp4) | Native mesh construction from an empty scene · [MP4 (16.2 s)](docs/showcase/maya-modeling.mp4) | Serial construction, one backpack at a time · [MP4 (14.7 s)](docs/showcase/3ds-max-modeling.mp4) |
 
-The colored lane markers belong to the scene tools. Desktop input uses one
-shared OS keyboard and mouse stream.
-[Rebuild the editable scenes with the installed plugin](plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/references/rebuild.md) · [Recording intervals and provenance](docs/showcase/README.md#modeling-recordings).
+Blender and the serial Max recording build Alpine, Transit and Expedition with
+230 parts. Each Max button press runs eight native feature builders for one bag.
+Maya constructs Aegis, Kestrel and Nomad from 41 meshes and shows their edges
+during modeling. The colored lane markers belong to the scene tools. Desktop
+input uses one shared OS keyboard and mouse stream.
+
+The installed Blender recipe builds the 230-part design. Maya and Max batch
+use the same 41-part design for comparison.
+[Run the batch recipes](plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/references/rebuild.md) · [Recording intervals and provenance](docs/showcase/README.md#modeling-recordings).
 
 ## Runtime and integration
 

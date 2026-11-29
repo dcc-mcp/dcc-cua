@@ -18,7 +18,19 @@ Intervals use the source video clock and exclude the ending timestamp. The
 Blender and Maya MP4s run from the empty work area to the built bags. The Maya
 GIF starts after shell construction has begun. The 3ds Max MP4 shows three
 successive builds, and its shorter GIF begins with the first bag already in view.
-The captures show different workflows and workloads.
+The Blender and serial Max recordings use the same three designs with 75, 78
+and 77 parts. Max starts with zero objects. Each button click runs eight native
+feature builders for one bag, including chamfered boxes, profile meshes and
+splines. The saved Max scene contains 33 editable meshes, 138 chamfered boxes
+and 59 splines across the three bags. Maya starts from native primitives and
+applies face extrusions and bevels to a separate 41-mesh design. Its viewport
+shows edges during construction. Blender uses studio lighting and material
+colors. Model detail, viewport shading and the work per gesture differ.
+
+The installed Max batch recipe reproduces the 41-part Maya comparison design.
+These scripts call each host's native modeling API directly. DCC-MCP agents
+can also look up the [shared mesh-ops recipes](https://github.com/dcc-mcp/dcc-mcp-core/tree/477d57e36fdff727373592bb939b238d80089198/skills/mesh-ops)
+to discover canonical operations and adapter routes.
 
 ### Original OBS sources
 

@@ -21,8 +21,10 @@ Computer Use Automation 运行时和命令行工具，支持 Windows、Linux 和
 | ![三个背包在同一个 Blender 场景中逐步成形](docs/showcase/blender-modeling.gif) | ![Maya 中的三个背包通过原生网格操作逐步成形](docs/showcase/maya-modeling.gif) | ![3ds Max 依次构建三个背包](docs/showcase/3ds-max-modeling.gif) |
 | 同一场景中的三路逻辑输入 · [MP4（4.2 秒）](docs/showcase/blender-modeling.mp4) | 从空场景开始的原生网格建模 · [MP4（16.2 秒）](docs/showcase/maya-modeling.mp4) | 逐个背包串行构建 · [MP4（14.7 秒）](docs/showcase/3ds-max-modeling.mp4) |
 
-彩色通道标记由场景工具绘制。桌面输入共用一套系统键鼠。
-[使用已安装的插件重建可编辑场景](plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/references/rebuild.md) · [录制区间与素材来源](docs/showcase/README.md#modeling-recordings)。
+Blender 和 Max 串行录像构建的是 Alpine、Transit、Expedition，共 230 个部件。Max 每次点击在一个回调内执行八组原生建模操作，完成一只包。Maya 构建的是 Aegis、Kestrel、Nomad，共 41 个网格，建模过程中显示网格边线。彩色标记由场景工具绘制，桌面输入共用一套系统键鼠。
+
+安装后的 Blender 配方生成 230 部件版本。Maya 与 Max 的批处理配方使用同一套 41 部件设计，方便比较。
+[运行批处理配方](plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/references/rebuild.md) · [录制区间与素材来源](docs/showcase/README.md#modeling-recordings)。
 
 项目最初来自 `dcc-mcp-core`，现在由独立仓库维护通用的 Host 协议、安全边界和
 平台能力。`dcc-mcp-core` 是它的使用方，而不是运行时依赖。发布包内只有一个
