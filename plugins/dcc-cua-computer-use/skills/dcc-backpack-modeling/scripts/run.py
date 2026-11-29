@@ -20,6 +20,17 @@ HERE = Path(__file__).resolve().parent
 WORKER = HERE / "worker.py"
 
 
+def _windows_taskkill():
+    import ctypes
+
+    path = ctypes.create_unicode_buffer(32768)
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    length = kernel.GetSystemDirectoryW(path, len(path))
+    if not 0 < length < len(path):
+        raise OSError("Cannot resolve the Windows system directory")
+    return Path(path.value) / "taskkill.exe"
+
+
 def _stop_process(process, output):
     if process.poll() is not None:
         return
@@ -29,8 +40,11 @@ def _stop_process(process, output):
     except subprocess.TimeoutExpired:
         if os.name == "nt":
             # Only the batch process tree created by this runner is targeted.
-            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"],
-                           capture_output=True, timeout=10, check=False)
+            try:
+                subprocess.run([_windows_taskkill(), "/PID", str(process.pid), "/T", "/F"],
+                               capture_output=True, timeout=10, check=False)
+            except (OSError, subprocess.TimeoutExpired):
+                pass  # The direct child still gets killed and reaped below.
         else:
             try:
                 os.killpg(process.pid, signal.SIGKILL)
