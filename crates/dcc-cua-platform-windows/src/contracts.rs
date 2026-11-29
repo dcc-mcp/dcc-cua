@@ -213,7 +213,7 @@ pub struct UiaAction {
     pub delivery_mode: Option<String>,
 }
 
-#[derive(Debug, thiserror::Error)]
+#[derive(Debug, thiserror::Error, Clone, PartialEq, Eq)]
 pub enum UiaError {
     #[error("Windows window activation was interrupted")]
     UserInterrupted,
@@ -237,6 +237,10 @@ pub enum UiaError {
     BackendUnavailable(String),
     #[error("Windows UI Automation operation failed: {0}")]
     OperationFailed(String),
+    #[error(
+        "Windows UI Automation operation failed: a window input queue did not answer the bounded activation responsiveness probe"
+    )]
+    ActivationProbeFailed(dcc_cua_protocol::activation_probe::ActivationProbeDiagnostic),
     #[error(
         "Windows UI Automation worker protocol mismatch: expected {expected}, received {actual:?}"
     )]

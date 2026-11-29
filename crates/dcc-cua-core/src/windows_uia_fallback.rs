@@ -220,6 +220,7 @@ fn map_error(error: UiaError) -> ComputerUseError {
         UiaError::Unsupported
         | UiaError::BackendUnavailable(_)
         | UiaError::OperationFailed(_)
+        | UiaError::ActivationProbeFailed(_)
         | UiaError::ProtocolMismatch { .. }
         | UiaError::ForegroundActivationRefused { .. } => ComputerUseErrorCode::BackendUnavailable,
     };

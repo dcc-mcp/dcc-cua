@@ -7,6 +7,7 @@ use std::{
 };
 
 use base64::Engine as _;
+use dcc_cua_protocol::activation_probe::{ActivationProbePhase, ActivationProbeRole};
 use serde_json::{Value, json};
 use windows_sys::Win32::{
     Foundation::{GetLastError, RECT, SetLastError},
@@ -18,10 +19,9 @@ use windows_sys::Win32::{
         WindowsAndMessaging::{
             BringWindowToTop, GA_ROOT, GUITHREADINFO, GW_OWNER, GetAncestor, GetForegroundWindow,
             GetGUIThreadInfo, GetWindow, GetWindowRect, GetWindowThreadProcessId, HWND_TOP,
-            IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SMTO_ABORTIFHUNG,
-            SW_RESTORE, SW_SHOW, SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-            SWP_SHOWWINDOW, SendMessageTimeoutW, SetForegroundWindow, SetWindowPos,
-            ShowWindowAsync, WM_CLOSE, WM_NULL,
+            IsIconic, IsWindow, IsWindowVisible, IsZoomed, PostMessageW, SW_RESTORE, SW_SHOW,
+            SWP_ASYNCWINDOWPOS, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+            SetForegroundWindow, SetWindowPos, ShowWindowAsync, WM_CLOSE,
         },
     },
 };
@@ -31,6 +31,7 @@ use crate::{
     WindowsForegroundActivationDiagnostic, WindowsForegroundActivationPhase,
     WindowsForegroundRelation, WindowsPointerButton, WindowsRawInputSnapshot,
     WindowsWindowIdentity,
+    activation_probe::probe_activation_input_queue,
     snapshot::{ElementFence, SnapshotState, normalize, resolve_index},
     visible_capture::ThreadDpiAwarenessGuard,
 };
@@ -41,7 +42,6 @@ pub(crate) const UIA_WORKER_PROTOCOL_VERSION: u32 = 1;
 const POWERSHELL_STDIN_BOOTSTRAP: &str = "$encoded = [Console]::In.ReadLine(); \
     $script = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)); \
     Invoke-Expression $script";
-const ACTIVATION_INPUT_SYNC_TIMEOUT_MS: u32 = 1_000;
 const STDERR_LIMIT: u64 = 64 * 1024;
 const BACKEND: &str = include_str!("../assets/windows_uia_backend.ps1");
 const HELPERS: &str = include_str!("../assets/windows_uia_helpers.ps1");
@@ -578,6 +578,9 @@ fn error_detail(error: &UiaError) -> &str {
         | UiaError::NoAccessibilityProvider(message)
         | UiaError::BackendUnavailable(message)
         | UiaError::OperationFailed(message) => message,
+        UiaError::ActivationProbeFailed(_) => {
+            "a window input queue did not answer the bounded activation responsiveness probe"
+        }
         UiaError::InteractiveDesktopUnavailable { reason, .. } => reason,
         UiaError::ForegroundActivationRefused { reason, .. } => reason,
         UiaError::ProtocolMismatch { .. } => "UIA worker protocol mismatch",
@@ -794,36 +797,15 @@ fn synchronize_activated_input_queue(
     expected: windows_sys::Win32::Foundation::HWND,
     diagnostic: &WindowsForegroundActivationDiagnostic,
 ) -> Result<(), UiaError> {
-    probe_activation_input_queue(expected)?;
+    probe_activation_input_queue(
+        expected,
+        ActivationProbeRole::Target,
+        ActivationProbePhase::FinalSynchronization,
+    )?;
     if unsafe { GetForegroundWindow() } != expected {
         return Err(foreground_activation_refused(
             "the exact target lost foreground while synchronizing activation input",
             diagnostic.clone(),
-        ));
-    }
-    Ok(())
-}
-
-/// Call before merging input queues. A responsive probe does not prevent a later OS hang.
-fn probe_activation_input_queue(
-    expected: windows_sys::Win32::Foundation::HWND,
-) -> Result<(), UiaError> {
-    let mut message_result = 0;
-    let synchronized = unsafe {
-        SendMessageTimeoutW(
-            expected,
-            WM_NULL,
-            0,
-            0,
-            SMTO_ABORTIFHUNG,
-            ACTIVATION_INPUT_SYNC_TIMEOUT_MS,
-            &mut message_result,
-        )
-    } != 0;
-    if !synchronized {
-        return Err(UiaError::OperationFailed(
-            "a window input queue did not answer the bounded activation responsiveness probe"
-                .into(),
         ));
     }
     Ok(())
@@ -942,13 +924,21 @@ fn activate_with_attached_input(
             || {
                 // Probe while input queues are still independent.
                 if expected_thread != current_thread {
-                    probe_activation_input_queue(expected)?;
+                    probe_activation_input_queue(
+                        expected,
+                        ActivationProbeRole::Target,
+                        ActivationProbePhase::BeforeInputAttachment,
+                    )?;
                 }
                 if !foreground.is_null()
                     && foreground != expected
                     && foreground_thread != current_thread
                 {
-                    probe_activation_input_queue(foreground)?;
+                    probe_activation_input_queue(
+                        foreground,
+                        ActivationProbeRole::Foreground,
+                        ActivationProbePhase::BeforeInputAttachment,
+                    )?;
                 }
                 Ok(())
             },

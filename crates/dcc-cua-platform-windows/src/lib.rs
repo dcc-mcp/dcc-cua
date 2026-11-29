@@ -5,6 +5,8 @@
 //! usable but CUA's combined window snapshot path is not.
 
 #[cfg(windows)]
+mod activation_probe;
+#[cfg(windows)]
 mod attached_focus;
 mod capture_geometry;
 #[cfg(windows)]

@@ -647,6 +647,9 @@ pub struct ComputerUseErrorDetails {
     /// Numeric observations of existing foreground activation calls only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground_activation: Option<ComputerUseForegroundActivationDiagnostic>,
+    /// Content-free measurements of a failed Windows queue probe, without input authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activation_probe: Option<dcc_cua_protocol::activation_probe::ActivationProbeDiagnostic>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timed_out: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

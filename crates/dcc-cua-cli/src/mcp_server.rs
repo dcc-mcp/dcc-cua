@@ -1595,6 +1595,8 @@ struct TaskRemoteErrorDiagnostics {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     foreground_activation: Option<dcc_cua_core::ComputerUseForegroundActivationDiagnostic>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    activation_probe: Option<dcc_cua_protocol::activation_probe::ActivationProbeDiagnostic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     capture_preparation: Option<dcc_cua_protocol::capture_preparation::PreparationError>,
 }
 
@@ -1669,6 +1671,7 @@ fn project_task_remote_error(
     let diagnostic = TaskRemoteErrorDiagnostics {
         capture: remote_error_field(remote_details, "capture"),
         foreground_activation: remote_error_field(remote_details, "foreground_activation"),
+        activation_probe: remote_error_field(remote_details, "activation_probe"),
         capture_preparation: remote_error_field(remote_details, "capture_preparation"),
     };
     let mut details = TaskRemoteErrorDetails {
@@ -1724,6 +1727,7 @@ fn project_task_remote_error(
                 .map(|preparation| TaskRemoteErrorReason::CapturePreparation(preparation.reason))
         });
     let has_diagnostic = diagnostic.capture.is_some()
+        || diagnostic.activation_probe.is_some()
         || diagnostic.foreground_activation.is_some()
         || diagnostic.capture_preparation.is_some();
     let has_details = !serde_json::to_value(&details).ok()?.as_object()?.is_empty();
