@@ -68,8 +68,15 @@ def decide(state, completed):
 
 
 def program(directory, binding, dispatch, readback):
+    def state_after(state, applied):
+        state["events"].extend(action.id for action in applied if action.id not in state["events"])
+        objects = {tuple(item) for item in state["objects"]}
+        objects.update((action.id, action.lane.upper()) for action in applied)
+        state["objects"] = sorted(list(item) for item in objects)
+        return state
+
     return run_program("blender-shared-scene", binding, ("mesh", "light"), directory / "program",
-                       decide=decide, dispatch=dispatch, readback=readback, max_batches=2)
+                       decide=decide, dispatch=dispatch, readback=readback, state_after=state_after, max_batches=2)
 
 
 def apply_edits(call, snapshot, directory, report, binding, requested, delivered, committed, fences,
@@ -90,6 +97,8 @@ def apply_edits(call, snapshot, directory, report, binding, requested, delivered
     report["app_fences"] = state["fences"]
     if capture_after:
         post = receipt["post_snapshot"]
+        if post.get("success") is False:
+            raise RuntimeError(f"Blender delivered {report['dispatched']!r} but post-capture failed: {post.get('code')}")
         actual = post["observation"]
         if (actual["process_id"], actual["window_handle"]) != (binding.process_id, binding.window_handle):
             raise RuntimeError("post-observation belongs to a different Blender window")

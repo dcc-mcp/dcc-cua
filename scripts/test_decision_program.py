@@ -69,8 +69,17 @@ class ProgramTests(unittest.TestCase):
         return None
 
     def execute(self, decide=None, **changes):
+        def state_after(state, applied):
+            state["parts"] = sorted(
+                set(state["parts"]) | {action.id for action in applied}
+            )
+            return state
+
         kwargs = dict(
-            decide=decide or self.decide, dispatch=self.dispatch, readback=self.observe
+            decide=decide or self.decide,
+            dispatch=self.dispatch,
+            readback=self.observe,
+            state_after=state_after,
         )
         kwargs.update(changes)
         return run_program("bags", self.binding, ("viewport",), self.root, **kwargs)
@@ -204,3 +213,60 @@ class ProgramTests(unittest.TestCase):
                 dispatch=self.dispatch,
                 readback=self.observe,
             )
+
+    def test_changed_selection_blocks_first_dispatch_and_frozen_resume(self):
+        selection = ["shell-one"]
+
+        def readback(binding, actions):
+            result = self.observe(binding, actions)
+            return Readback(
+                binding, result.proofs, dict(result.state, selection=selection[0])
+            )
+
+        def select_another(state, completed):
+            selection[0] = "shell-two"
+            return self.decide(state, completed)
+
+        with self.assertRaisesRegex(CheckpointBlocked, "frozen decision"):
+            self.execute(decide=select_another, readback=readback)
+        with self.assertRaisesRegex(CheckpointBlocked, "frozen decision"):
+            self.execute(readback=readback)
+        self.assertEqual(self.calls, [])
+        selection[0] = "shell-one"
+        self.assertEqual(self.execute(readback=readback)["status"], "completed")
+
+    def test_post_dispatch_readback_replaces_applied_pre_dispatch_proof(self):
+        self.effects["left"] = "applied"
+
+        def lose_left(binding, batch_id, actions):
+            report = self.dispatch(binding, batch_id, actions)
+            del self.effects["left"]
+            return report
+
+        with self.assertRaises(CheckpointBlocked):
+            self.execute(dispatch=lose_left)
+        entries = json.loads((self.root / "batch-0000.json").read_text())["entries"]
+        self.assertEqual(entries["left"]["status"], "not_applied")
+        self.assertEqual(entries["right"]["status"], "verified")
+
+    def test_unexplained_state_change_after_partial_delivery_blocks_suffix(self):
+        def crash(binding, batch_id, actions):
+            self.dispatch(binding, batch_id, actions[:1])
+            raise OSError("interrupted")
+
+        with self.assertRaises(OSError):
+            self.execute(dispatch=crash)
+        self.effects["unrelated-edit"] = "applied"
+        with self.assertRaisesRegex(CheckpointBlocked, "frozen decision"):
+            self.execute()
+        self.assertEqual(self.calls, ["left"])
+
+    def test_creates_nested_checkpoint_before_dispatch(self):
+        self.root = self.root / "task" / "document"
+
+        def inspect_files(binding, batch_id, actions):
+            self.assertTrue((self.root / "program.json").is_file())
+            self.assertTrue((self.root / "batch-0000.json").is_file())
+            return self.dispatch(binding, batch_id, actions)
+
+        self.assertEqual(self.execute(dispatch=inspect_files)["status"], "completed")

@@ -9,6 +9,7 @@ Import `Action`, `Batch`, `AskPlanner` and `run_program` from the installed skil
 | `readback(binding, actions)` | Read the exact process, window and document. Return a `Readback` containing the observed binding, one `Proof` for every requested action ID, and current JSON facts in `state`. Applied and not-applied proofs require evidence. An outstanding input or uncertain effect is reported as in-flight or unknown. |
 | `decide(state, completed_batches)` | Use the observed shape, selection, mode or field values to produce a `Batch` of up to 64 named actions. Return `AskPlanner(reason)` at a visual or creative choice. Return `None` when the application evidence meets the task's completion condition. |
 | `dispatch(binding, batch_id, actions)` | Translate the declared payloads into already granted calls on the attested DCC-CUA session. Verify their application effects and return a `Readback`. Limit this adapter to the commands required by the task. |
+| Optional `state_after(decision_state, applied_actions)` | Predict the decision facts after the application has already applied these actions. Preserve the expected selection, document mode and other prerequisites unless the verified edits themselves change them. Use stable facts that the adapter can independently read back. |
 
 For a duplication task, a planner can express both the numeric operation and the point where it needs another observation.
 
@@ -33,7 +34,7 @@ result = run_program("duplicate-panels", binding, ("viewport",), checkpoint_dire
                      decide=decide, dispatch=guarded_dispatch, readback=inspect_scene)
 ```
 
-In this example, the adapter verifies the source identities, expected copy identities and the world-space Z offset. Choose a new scoped directory for each task and document. A generated batch is saved before any of its input is delivered. On resume, the coordinator reconciles that batch with live application evidence before asking for the next decision. An uncertain effect stops the run. A confirmed prefix remains in the journal.
+In this example, the adapter verifies the source identities, expected copy identities and the world-space Z offset. Choose a new scoped directory for each task and document. The coordinator saves each batch and the facts that justified it before input. It compares those facts with a fresh readback before sending the first edit. On resume it verifies the applied prefix and compares the projected state before sending the suffix. Without a projection the original decision facts must still match. After delivery it reads the effects of the whole batch, including previously applied actions. An uncertain effect or an unexplained state change stops the run.
 
 For concurrent agents, give each worker its own persistent connection and checkpoint directory. Workers can plan concurrently. Serialize foreground gestures on a shared input desktop. Separate input desktops can execute independently after the real display, PID, window and document bindings are verified. Keep a modal operation, its selection and its commit on the same worker. For text entry, bind the actual focused editor and verify committed Unicode text. A pending IME composition calls for a decision boundary.
 
