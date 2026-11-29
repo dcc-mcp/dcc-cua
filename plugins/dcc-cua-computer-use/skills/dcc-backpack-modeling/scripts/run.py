@@ -76,7 +76,10 @@ def _launch(executable, output, run, action, deadline):
                     raise TimeoutError(f"{action} exceeded the batch timeout")
                 time.sleep(.1)
         finally:
-            _stop_process(process, output)
+            try:
+                _stop_process(process, output)
+            finally:
+                write_json(host / "exit.json", {"action": action, "exit_code": process.poll()})
     guard(output)
     report_path = output / f"{action}.json"
     if not report_path.is_file():
@@ -86,9 +89,10 @@ def _launch(executable, output, run, action, deadline):
         raise RuntimeError(f"{action} returned a receipt for a different run")
     if report["status"] == "cancelled":
         raise Cancelled(f"{action} was cancelled")
-    if process.returncode or report["status"] != "complete":
-        raise RuntimeError(f"{action} failed. See {report_path} and {host / 'console.log'}")
-    return report
+    if report["status"] != "complete" or process.returncode:
+        raise RuntimeError(f"{action} failed with host exit code {process.returncode}. "
+                           f"See {report_path} and {host / 'console.log'}")
+    return dict(report, host_exit_code=process.returncode)
 
 
 def run(engine, executable, output, timeout=600):
@@ -124,7 +128,8 @@ def run(engine, executable, output, timeout=600):
             raise RuntimeError("The reopened geometry or file differs from the build receipt")
         guard(output)
         result = dict(status="complete", scene=scene.name, scene_sha256=reopened["scene_sha256"],
-                      stages=checkpoint["stages"], samples=samples, verification="reopen.json")
+                      stages=checkpoint["stages"], samples=samples, verification="reopen.json",
+                      host_exit_codes={job["action"]: job["host_exit_code"] for job in (built, reopened)})
     except (Cancelled, KeyboardInterrupt) as exc:
         result = dict(status="cancelled", error=str(exc) or "Interrupted")
     except Exception as exc:

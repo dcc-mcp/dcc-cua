@@ -52,7 +52,9 @@ saved file SHA-256 before reporting success.
   function.
 - `build.json` and `reopen.json` contain the native verification results.
   `result.json` with `status: "complete"` confirms the two reports and the
-  scene hash agree. The launcher exits with code 0 on success.
+  scene hash agree. The launcher exits with code 0 on success. Each phase
+  logs the native host exit code in its own host directory, for example
+  `build-host/exit.json`. A nonzero host exit fails the run.
 - To stop, press Ctrl+C in the launcher or create an empty file named `stop`
   in the output directory. The current native call may finish before the
   worker stops. Retain the checkpoint and logs, then use a new output

@@ -191,11 +191,6 @@ def main():
     except Exception:
         result = {"status": "error", "error": traceback.format_exc()}
     write_json(output / f"{action}.json", dict(run, action=action, **result))
-    if run["engine"] == "max":
-        from pymxs import runtime
-
-        if runtime.maxOps.isInNonInteractiveMode():
-            runtime.quitMAX(quiet=True)
 
 
 if __name__ == "__main__":
