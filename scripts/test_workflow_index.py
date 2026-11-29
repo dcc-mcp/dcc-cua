@@ -1,0 +1,62 @@
+"""Contract tests for the portable native UI knowledge compiler."""
+import importlib.util
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+SCRIPT = (Path(__file__).resolve().parents[1] / "plugins/dcc-cua-computer-use/skills"
+          / "dcc-backpack-modeling/scripts/index_workflows.py")
+spec = importlib.util.spec_from_file_location("index_workflows", SCRIPT)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+
+
+class WorkflowIndexTests(unittest.TestCase):
+    def setUp(self):
+        staging = tempfile.TemporaryDirectory()
+        self.addCleanup(staging.cleanup)
+        self.root = Path(staging.name)
+        self.out = self.root / "out"
+
+    def note(self, filename, profile="blender", status="verified"):
+        value = dict(schemaVersion=2, profileId=profile, id="extrude", fences={"app.version": "5.1"},
+                     selectors={"mode": "Edit"}, verification={"status": status, "readback": "New cap at expected depth."})
+        (self.root / filename).write_text(json.dumps(value), encoding="utf-8")
+        return value
+
+    def test_multiple_hosts_and_unconfirmed_samples(self):
+        original = self.note("b.json")
+        self.note("m.json", profile="maya")
+        self.note("failed.json", profile="3dsmax", status="unconfirmed")
+        self.assertEqual(module.compile_notes(self.root, self.out), 2)
+        self.assertFalse((self.out / "3dsmax").exists())
+        for profile in ["blender", "maya"]:
+            root = self.out / profile
+            entry, = json.loads((root / "index.json").read_text())["documents"]
+            doc = json.loads((root / entry["path"]).read_text())
+            self.assertEqual(entry["identities"], doc["fences"])
+            self.assertEqual(entry["selectors"], doc["selectors"])
+            self.assertEqual(doc["profileId"], profile)
+        self.assertEqual(original, json.loads((self.out / "blender/workflows/0001.json").read_text()))
+        with self.assertRaises(ValueError):
+            module.compile_notes(self.root, self.out)
+
+    def test_duplicate_notes_do_not_publish_a_partial_snapshot(self):
+        self.note("a.json")
+        self.note("b.json")
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            module.compile_notes(self.root, self.out)
+        self.assertFalse(self.out.exists())
+
+    def test_unscoped_verified_note_is_rejected(self):
+        note = self.note("a.json")
+        note["selectors"] = {}
+        (self.root / "a.json").write_text(json.dumps(note))
+        with self.assertRaisesRegex(ValueError, "selectors"):
+            module.compile_notes(self.root, self.out)
+        self.assertFalse(self.out.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()
