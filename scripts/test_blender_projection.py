@@ -5,6 +5,19 @@ from pathlib import Path
 import unittest
 
 
+def projected_reply_bytes(report):
+    calls = [call for call in report["calls"]
+             if call["method"] in ("snapshot", "execute_action")]
+    if not calls or sum(call["method"] == "snapshot" for call in calls) < 1:
+        raise ValueError("projection comparison needs measured snapshot replies")
+    if sum(call["method"] == "execute_action" for call in calls) < 1:
+        raise ValueError("projection comparison needs measured action replies")
+    total = sum(call["mcp_response_bytes"] for call in calls)
+    if total <= 0 or total > report["metrics"]["transport"]["output_bytes_total"]:
+        raise ValueError("measured projected replies exceed the MCP transport total")
+    return total
+
+
 def compare(full, projected, terminal=None):
     for report, projection in ((full, "full"), (projected, "structured_only")):
         if not report["success"] or report["response_projection"] != projection:
@@ -43,6 +56,8 @@ def compare(full, projected, terminal=None):
             raise ValueError("terminal task changed Blender scene effects")
         if any(call["image_blocks"] or call["image_base64_bytes"] for call in terminal["calls"]):
             raise ValueError("terminal structured run unexpectedly emitted an image")
+    full_bytes = projected_reply_bytes(full)
+    projected_bytes = projected_reply_bytes(projected)
     first, second = full["metrics"]["transport"], projected["metrics"]["transport"]
     if first["output_native_images_total"] <= 0 or first["output_image_base64_bytes_total"] <= 0:
         raise ValueError("full baseline did not emit native MCP images")
@@ -51,12 +66,14 @@ def compare(full, projected, terminal=None):
     cli = projected["cli_projection"]
     if cli["runtime"] != projected["runtime"] or len(cli["observations"]) != 3:
         raise ValueError("CLI parity evidence is missing or from another runtime")
-    saved = first["output_bytes_total"] - second["output_bytes_total"]
+    saved = full_bytes - projected_bytes
     if saved <= 0:
         raise ValueError("projection did not reduce measured MCP bytes")
     return {"success": True, "platform": full["platform"], "same_scene_effects": True,
-            "full_mcp_bytes": first["output_bytes_total"], "structured_only_mcp_bytes": second["output_bytes_total"],
-            "saved_mcp_bytes": saved, "saved_percent": round(100 * saved / first["output_bytes_total"], 2),
+            "full_mcp_bytes": full_bytes, "structured_only_mcp_bytes": projected_bytes,
+            "saved_mcp_bytes": saved, "saved_percent": round(100 * saved / full_bytes, 2),
+            "full_mcp_transport_bytes": first["output_bytes_total"],
+            "structured_only_mcp_transport_bytes": second["output_bytes_total"],
             "full_image_base64_bytes": first["output_image_base64_bytes_total"],
             "structured_only_image_base64_bytes": second["output_image_base64_bytes_total"],
             "full_observations": full["metrics"]["observations"], "projected_observations": projected["metrics"]["observations"],
@@ -68,9 +85,16 @@ def compare(full, projected, terminal=None):
 class ProjectionComparisonTests(unittest.TestCase):
     def report(self, projection):
         images = projection == "full"
-        byte_count = 1500 if images else 400
+        snapshot_bytes = 1100 if images else 0
+        action_bytes = 400
+        polling_bytes = 400
+        byte_count = snapshot_bytes + action_bytes + polling_bytes
         return {"success": True, "response_projection": projection, "platform": "test", "provider": "dcc-cua", "runtime": "1",
-                "measured_mcp_output_bytes": byte_count, "cases": [{"case": "model", "verified": True, "scene": {"vertices": 8}},
+                "measured_mcp_output_bytes": byte_count,
+                "calls": [{"method": "get_window_state", "mcp_response_bytes": polling_bytes},
+                          {"method": "snapshot", "mcp_response_bytes": snapshot_bytes},
+                          {"method": "execute_action", "mcp_response_bytes": action_bytes}],
+                "cases": [{"case": "model", "verified": True, "scene": {"vertices": 8}},
                                                            {"case": "rig", "verified": True, "scene": {"bones": 3}}],
                 "signed_translation": {"location": [-0.25, 0, 0]},
                 "cli_projection": {"runtime": "1", "observations": [{}, {}, {}]},
@@ -82,12 +106,17 @@ class ProjectionComparisonTests(unittest.TestCase):
     def test_measured_bytes_and_same_scene(self):
         result = compare(self.report("full"), self.report("structured_only"))
         self.assertEqual(result["saved_mcp_bytes"], 1100)
+        self.assertEqual(result["full_mcp_bytes"], 1500)
+        self.assertEqual(result["structured_only_mcp_bytes"], 400)
+        self.assertEqual(result["full_mcp_transport_bytes"], 1900)
+        self.assertEqual(result["structured_only_mcp_transport_bytes"], 800)
         self.assertFalse(result["host_binary_transport_savings_measured"])
 
     def test_terminal_scene_and_compact_reply_must_match(self):
         full = self.report("full")
         projected = self.report("structured_only")
-        terminal = dict(self.report("structured_only"), entry="task-jsonl", measured_terminal_output_bytes=400,
+        terminal = dict(self.report("structured_only"), entry="task-jsonl",
+                        measured_terminal_output_bytes=projected["metrics"]["transport"]["output_bytes_total"],
                         calls=[{"image_blocks": 0, "image_base64_bytes": 0}])
         compare(full, projected, terminal)
         terminal["cases"][0]["scene"]["vertices"] = 9
@@ -97,6 +126,24 @@ class ProjectionComparisonTests(unittest.TestCase):
         terminal["calls"][0]["image_blocks"] = 1
         with self.assertRaisesRegex(ValueError, "emitted an image"):
             compare(full, projected, terminal)
+
+    def test_foreground_polling_does_not_change_projection_savings(self):
+        full, projected = self.report("full"), self.report("structured_only")
+        full["calls"].append({"method": "get_window_state", "mcp_response_bytes": 100})
+        full["calls"].append({"method": "get_window_state", "mcp_response_bytes": 100})
+        full["measured_mcp_output_bytes"] += 200
+        full["metrics"]["transport"]["output_bytes_total"] += 200
+        result = compare(full, projected)
+        self.assertEqual(result["saved_mcp_bytes"], 1100)
+        self.assertEqual(result["saved_percent"], 73.33)
+
+    def test_missing_projected_replies_cannot_claim_savings(self):
+        for method in ("snapshot", "execute_action"):
+            with self.subTest(method=method):
+                projected = self.report("structured_only")
+                projected["calls"] = [call for call in projected["calls"] if call["method"] != method]
+                with self.assertRaisesRegex(ValueError, "measured .* replies"):
+                    compare(self.report("full"), projected)
 
     def test_unequal_observation_workloads_cannot_claim_savings(self):
         for counter in ("standalone_snapshots_total", "post_action_snapshots_total", "post_snapshot_reuses_total"):
