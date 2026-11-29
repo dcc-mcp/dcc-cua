@@ -261,6 +261,20 @@ class ProgramTests(unittest.TestCase):
             self.execute()
         self.assertEqual(self.calls, ["left"])
 
+    def test_lost_confirmed_delivery_remains_blocked_on_resume(self):
+        def lose_delivered_edit(binding, batch_id, actions):
+            report = self.dispatch(binding, batch_id, actions)
+            self.effects.pop("right")
+            return report
+
+        with self.assertRaises(CheckpointBlocked):
+            self.execute(dispatch=lose_delivered_edit)
+        entries = json.loads((self.root / "batch-0000.json").read_text())["entries"]
+        self.assertEqual(entries["right"]["status"], "verified")
+        with self.assertRaises(CheckpointBlocked):
+            self.execute()
+        self.assertEqual(self.calls, ["left", "right"])
+
     def test_creates_nested_checkpoint_before_dispatch(self):
         self.root = self.root / "task" / "document"
 

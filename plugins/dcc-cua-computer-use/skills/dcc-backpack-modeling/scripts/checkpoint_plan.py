@@ -401,8 +401,13 @@ def _run_program_batch(plan, history, path, decision_state, state_after, dispatc
             _save(path, journal)
             receipt = dispatch(plan.binding, batch.id, deepcopy(pending))
             delivered = _proofs(receipt, plan.binding, pending)
+            # Preserve application-confirmed deliveries across a failed final read.
+            # Actions omitted from dispatch still need fresh whole-batch evidence.
+            _record(path, journal, pending, delivered)
             observed = inspect()
             proofs = dict(observed.proofs)
+            _require_applied((action for action in batch.actions
+                              if entries[action.id]["status"] == "verified"), proofs)
             for action in pending:
                 delivery = delivered[action.id]
                 if delivery.status in ("unknown", "in_flight") and proofs[action.id].status != "applied":
