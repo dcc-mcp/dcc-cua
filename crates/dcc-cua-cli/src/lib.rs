@@ -45,7 +45,8 @@ use bounded_jsonl::BoundedJsonlReader;
 use cli_args::*;
 use failure_output::{fatal_error_line, internal_failure_line};
 use mcp_output::{
-    HostJsonlImageMetrics, HostJsonlResponseFormat, JsonlResponseOutput, response_image_metrics,
+    HostJsonlImageMetrics, HostJsonlResponseFormat, JsonlResponseOutput, ResponseProjection,
+    response_image_metrics,
 };
 use native_tools::{call_tool, list_apps, list_tools};
 
@@ -773,7 +774,7 @@ async fn host_jsonl_inner(
             continue;
         }
         metrics.record_input(line);
-        let mut request = match parse_jsonl_request(line) {
+        let (mut request, projection) = match parse_jsonl_envelope(line) {
             Ok(request) => request,
             Err(error) => {
                 write_jsonl_response(
@@ -834,31 +835,16 @@ async fn host_jsonl_inner(
                 }
                 let next_index = index;
                 index = index.saturating_add(1);
-                match parse_jsonl_request(next_line.trim()) {
-                    Ok(next_request) if is_parallel_discovery_method(&next_request.method) => {
+                match parse_jsonl_envelope(next_line.trim()) {
+                    Ok((next_request, _)) if is_parallel_discovery_method(&next_request.method) => {
                         metrics.record_input(next_line.trim());
                         metrics.record_request(&next_request);
                         batch.push((next_index, next_request));
                     }
-                    Ok(_) => {
+                    // Keep later validation errors behind the already admitted batch.
+                    Ok(_) | Err(_) => {
                         pending_line = Some((next_index, next_line));
                         break;
-                    }
-                    Err(error) => {
-                        metrics.record_input(next_line.trim());
-                        write_jsonl_response(
-                            &mut output,
-                            mcp_output::format_value(
-                                json!({
-                                    "type": "error",
-                                    "code": "invalid_request",
-                                    "message": error,
-                                }),
-                                response_format,
-                            )?,
-                            metrics,
-                        )
-                        .await?;
                     }
                 }
             }
@@ -890,7 +876,7 @@ async fn host_jsonl_inner(
                             request_index,
                             metrics,
                             &request_method,
-                            response_format,
+                            (response_format, ResponseProjection::Full),
                         )
                         .await?;
                         continue;
@@ -939,7 +925,7 @@ async fn host_jsonl_inner(
                     line_index,
                     metrics,
                     &request_method,
-                    response_format,
+                    (response_format, projection),
                 )
                 .await?;
                 continue;
@@ -1412,11 +1398,13 @@ fn replace_file(source: &std::path::Path, destination: &std::path::Path) -> std:
     }
 }
 
-fn parse_jsonl_request(line: &str) -> Result<JsonlRequest, String> {
+fn parse_jsonl_envelope(line: &str) -> Result<(JsonlRequest, ResponseProjection), String> {
     let line = line.strip_prefix('\u{feff}').unwrap_or(line);
     let value: serde_json::Value = serde_json::from_str(line)
         .map_err(|error| format!("JSONL request is invalid JSON: {error}"))?;
-    RequestEnvelope::from_value(&value).map_err(|error| format!("JSONL {error}"))
+    let request = RequestEnvelope::from_value(&value).map_err(|error| format!("JSONL {error}"))?;
+    let projection = ResponseProjection::parse(&value)?;
+    Ok((request, projection))
 }
 
 fn measured_jsonl_response_value(
@@ -1425,10 +1413,10 @@ fn measured_jsonl_response_value(
     index: usize,
     metrics: &mut HostJsonlMetrics,
     request_method: &str,
-    response_format: HostJsonlResponseFormat,
+    mode: (HostJsonlResponseFormat, ResponseProjection),
 ) -> Result<serde_json::Value, Box<dyn std::error::Error>> {
     metrics.record_response(request_method, &response.value);
-    let output = jsonl_response_value_with_metrics(response, output_dir, index, response_format)?;
+    let output = jsonl_response_value_with_metrics(response, output_dir, index, mode)?;
     metrics.record_images(output.image_metrics);
     Ok(output.value)
 }
@@ -1437,7 +1425,7 @@ fn jsonl_response_value_with_metrics(
     response: HostResponse,
     output_dir: Option<&str>,
     index: usize,
-    response_format: HostJsonlResponseFormat,
+    mode: (HostJsonlResponseFormat, ResponseProjection),
 ) -> Result<JsonlResponseOutput, Box<dyn std::error::Error>> {
     let mut value = response.value;
     let shared_image = value
@@ -1454,29 +1442,33 @@ fn jsonl_response_value_with_metrics(
     };
     let attachment_bytes = binary_attachment.as_deref().or(shared_bytes.as_deref());
     let image_metrics = response_image_metrics(&value, attachment_bytes);
-    if response_format == HostJsonlResponseFormat::Mcp {
-        if let (Some(bytes), Some(directory)) = (attachment_bytes, output_dir) {
-            let path = format!("{directory}/response-{index}.bin");
-            fs::write(&path, bytes)?;
-            value["_dcc_cua_binary_output"] = json!(path);
-        }
-        return Ok(JsonlResponseOutput {
-            value: mcp_output::call_tool_result(value, attachment_bytes)
-                .map_err(std::io::Error::other)?,
-            image_metrics,
-        });
+    let (format, projection) = mode;
+    let file = output_dir
+        .zip(attachment_bytes)
+        .map(|(directory, bytes)| (format!("{directory}/response-{index}.bin"), bytes));
+    if let Some((path, _)) = &file {
+        value["_dcc_cua_binary_output"] = json!(path);
     }
-    if let Some(bytes) = binary_attachment {
-        let directory = output_dir.ok_or(
-            "JSONL response contains image bytes; pass --output-dir or negotiate shared_memory",
-        )?;
-        let path = format!("{directory}/response-{index}.bin");
-        fs::write(&path, bytes)?;
-        value["_dcc_cua_binary_output"] = json!(path);
-    } else if let (Some(bytes), Some(directory)) = (shared_bytes, output_dir) {
-        let path = format!("{directory}/response-{index}.bin");
-        fs::write(&path, bytes)?;
-        value["_dcc_cua_binary_output"] = json!(path);
+    let value = match format {
+        HostJsonlResponseFormat::Mcp => {
+            mcp_output::project_tool_result(value, attachment_bytes, None, projection)
+                .map_err(std::io::Error::other)?
+        }
+        HostJsonlResponseFormat::Host => {
+            if projection == ResponseProjection::StructuredOnly {
+                mcp_output::validate_image_attachments(&value, attachment_bytes)
+                    .map_err(std::io::Error::other)?;
+            } else if binary_attachment.is_some() && file.is_none() {
+                return Err(
+                    "JSONL response contains image bytes; pass --output-dir or negotiate shared_memory"
+                        .into(),
+                );
+            }
+            value
+        }
+    };
+    if let Some((path, bytes)) = file {
+        fs::write(path, bytes)?;
     }
     Ok(JsonlResponseOutput {
         value,
@@ -1524,7 +1516,7 @@ async fn write_measured_jsonl_response<W: AsyncWrite + Unpin>(
     index: usize,
     metrics: &mut HostJsonlMetrics,
     request_method: &str,
-    response_format: HostJsonlResponseFormat,
+    mode: (HostJsonlResponseFormat, ResponseProjection),
 ) -> Result<(), Box<dyn std::error::Error>> {
     let response_request_id = response.value.get("request_id").cloned();
     let value = match measured_jsonl_response_value(
@@ -1533,12 +1525,12 @@ async fn write_measured_jsonl_response<W: AsyncWrite + Unpin>(
         index,
         metrics,
         request_method,
-        response_format,
+        mode,
     ) {
         Ok(value) => value,
         Err(error) => mcp_output::format_value(
             mcp_output::output_error_value(error.to_string(), response_request_id.as_ref()),
-            response_format,
+            mode.0,
         )?,
     };
     write_jsonl_response(output, value, metrics).await?;

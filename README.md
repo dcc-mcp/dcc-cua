@@ -829,6 +829,18 @@ server.
 dcc-cua host-jsonl --response-format mcp --snapshot-transport shared_memory
 ```
 
+In either CLI response format, a `snapshot` or `execute_action` request can
+set `"response_projection":"structured_only"` alongside `method`. Use this for
+planned steps that consume an observation ID and structured evidence. Omit the
+field or set it to `full` when the planner needs pixels. The choice applies to
+one request on the open connection. The MCP server accepts the same field on
+`dcc_cua_task_call`. Each entry point uses its own connection-bound session.
+
+A compact response still validates attachments and counts captured image bytes.
+The CLI writes those bytes locally when `--output-dir` is explicit. Without
+that flag it can return a compact binary-frame receipt without writing a file.
+The MCP image block in a full response is ready for a vision-capable client.
+
 `--parallel-discovery` batches contiguous `ping`, `list_apps`, `list_tools`,
 `list_windows`, `screen_size`, and `cursor_position` requests for up to 5 ms or
 32 lines, preserves input order and `request_id`, and leaves stateful,

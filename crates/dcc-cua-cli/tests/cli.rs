@@ -650,11 +650,18 @@ fn host_jsonl_argument_failure_never_emits_a_one_shot_envelope() {
 }
 
 #[rstest]
-fn midstream_host_jsonl_failure_has_no_one_shot_trailer() {
+#[case(false)]
+#[case(true)]
+fn midstream_host_jsonl_failure_has_no_one_shot_trailer(#[case] parallel: bool) {
     let fixture_directory = tempfile::tempdir().expect("create Host fixture directory");
     let fixture = compile_failing_jsonl_host(fixture_directory.path());
-    let mut child = Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
-        .args(["host-jsonl", "--spawn"])
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dcc-cua"));
+    command.arg("host-jsonl");
+    if parallel {
+        command.arg("--parallel-discovery");
+    }
+    let mut child = command
+        .arg("--spawn")
         .arg(fixture)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -666,9 +673,9 @@ fn midstream_host_jsonl_failure_has_no_one_shot_trailer() {
         .take()
         .expect("host-jsonl stdin")
         .write_all(
-            b"{\"request_id\":\"first\",\"method\":\"ping\",\"params\":{}}\n{\"request_id\":\"second\",\"method\":\"ping\",\"params\":{}}\n",
+            b"{\"request_id\":\"first\",\"method\":\"ping\",\"params\":{}}\n{\"method\":\"snapshot\",\"response_projection\":\"bad\"}\n{\"request_id\":\"second\",\"method\":\"get_window_state\",\"params\":{}}\n",
         )
-        .expect("write two host-jsonl requests");
+        .expect("write host-jsonl requests");
     let output = child.wait_with_output().expect("host-jsonl should exit");
 
     assert_eq!(output.status.code(), Some(1));
@@ -678,11 +685,12 @@ fn midstream_host_jsonl_failure_has_no_one_shot_trailer() {
         .lines()
         .map(|line| serde_json::from_str::<serde_json::Value>(line).expect("JSONL response"))
         .collect::<Vec<_>>();
-    assert_eq!(lines.len(), 2, "unexpected protocol trailer: {lines:?}");
+    assert_eq!(lines.len(), 3, "unexpected protocol trailer: {lines:?}");
     assert_eq!(lines[0]["type"], "pong");
     assert_eq!(lines[0]["request_id"], "first");
-    assert_eq!(lines[1]["type"], "error");
-    assert!(lines[1].get("success").is_none());
+    assert_eq!(lines[1]["code"], "invalid_request");
+    assert_eq!(lines[2]["type"], "error");
+    assert!(lines[2].get("success").is_none());
 }
 
 #[rstest]
