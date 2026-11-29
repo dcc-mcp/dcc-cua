@@ -342,6 +342,14 @@ def benchmark(binary, pid, window, directory, report, terminal_snapshot):
                                     "scene": state})
             if capture_after:
                 observation_id = next_observation(result)
+            if case == "model":
+                name = state["name"]
+                move = dict(action, keys=["G", "X", "-", "0", ".", "2", "5", "ENTER"])
+                moved = call("execute_action", {"observation_id": observation_id, "action": move, "capture_after": True})
+                confirmed_sequence(moved, move)
+                state = wait_scene(directory, lambda s: s.get("name") == name and s.get("location") == [-0.25, 0, 0])
+                report["signed_translation"] = {"name": name, "location": state["location"]}
+                observation_id = next_observation(moved)
         report["metrics"] = structured(mcp.tool("dcc_cua_metrics", {}))
 
 

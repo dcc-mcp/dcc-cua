@@ -37,6 +37,8 @@ impl<'a> Chord<'a> {
                 key,
                 "return"
                     | "enter"
+                    | "."
+                    | "-"
                     | "space"
                     | "tab"
                     | "left"

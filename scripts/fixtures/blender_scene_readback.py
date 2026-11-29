@@ -133,6 +133,7 @@ def read_scene():
         if obj.type == "MESH":
             heights = [v.co.z for v in obj.data.vertices]
             state.update(vertices=len(heights), faces=len(obj.data.polygons), scale=vector(obj.scale),
+                         location=vector(obj.location),
                          height=max(heights) - min(heights) if heights else 0)
         elif obj.type == "ARMATURE":
             state.update(armature_state(obj))
