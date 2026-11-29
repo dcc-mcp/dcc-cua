@@ -97,6 +97,7 @@ struct Evidence {
     target: WindowTarget,
     process: ProcessIdentity,
     visual: u32,
+    focus: Window,
 }
 
 pub(super) struct LinuxPixels {
@@ -453,6 +454,7 @@ impl LinuxPixels {
             },
             process,
             visual: attributes.visual,
+            focus,
         })
     }
 
@@ -774,6 +776,7 @@ impl LinuxPixels {
             "accessibility_available":false, "degraded":false, "whole_desktop_capture":false,
             "fallback":null, "process_id":self.pid, "window_handle":self.window,
             "native_window_bounds":after.target.bounds, "capture_generation":self.generation,
+            "focus_window":after.focus,
             "process_start_ticks":self.process.start_ticks, "identity_source":"local_proc_and_x11_owner_metadata",
             "window_lifecycle_subscription":true, "occlusion_checked":true, "coordinate_units":"x11_pixels"});
         Ok((png, after.target, provenance))

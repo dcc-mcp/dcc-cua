@@ -576,6 +576,76 @@ async fn linux_pixels_native_held_button_refuses_before_pointer_motion(#[case] o
     assert!(session.stop().await.unwrap().success);
 }
 
+#[tokio::test]
+#[ignore = "requires a private authenticated Xvfb display"]
+async fn linux_pixels_native_capture_detects_owned_child_focus_change() {
+    use x11rb::protocol::xproto::{ChangeWindowAttributesAux, EventMask, InputFocus};
+
+    let fixture = Fixture::new();
+    let first = Fixture::focus_child(&fixture.connection, fixture.window);
+    let second = Fixture::focus_child(&fixture.connection, fixture.window);
+    fixture
+        .connection
+        .set_input_focus(InputFocus::PARENT, first, x11rb::CURRENT_TIME)
+        .unwrap()
+        .check()
+        .unwrap();
+    let (mut session, _) = counting_session();
+    session.active = false;
+    session.scope = fixture.scope();
+    session.live_observation = None;
+    session.start_pixels_only().await.unwrap();
+    assert!(session.screenshot_pixels_only().await.is_ok());
+    fixture
+        .connection
+        .change_window_attributes(
+            second,
+            &ChangeWindowAttributesAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+        )
+        .unwrap()
+        .check()
+        .unwrap();
+    let atom = fixture
+        .connection
+        .intern_atom(false, b"DCC_CUA_TEST_FOCUS")
+        .unwrap()
+        .reply()
+        .unwrap()
+        .atom;
+    let switch_focus = async {
+        // Both owned children keep the exact top-level foreground. Capture
+        // evidence must retain which of them is focused.
+        fixture
+            .connection
+            .set_input_focus(InputFocus::PARENT, second, x11rb::CURRENT_TIME)
+            .unwrap()
+            .check()
+            .unwrap();
+        for _ in 0..8 {
+            fixture
+                .connection
+                .change_property8(
+                    x11rb::protocol::xproto::PropMode::REPLACE,
+                    second,
+                    atom,
+                    x11rb::protocol::xproto::AtomEnum::STRING,
+                    b"focus",
+                )
+                .unwrap()
+                .check()
+                .unwrap();
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    let (capture, ()) = tokio::join!(session.screenshot_pixels_only(), switch_focus);
+    assert!(capture.is_ok());
+    assert_eq!(
+        capture.unwrap().observation.capture_provenance["focus_window"],
+        u64::from(second)
+    );
+    assert!(session.stop().await.unwrap().success);
+}
+
 #[rstest]
 #[case("top", true)]
 #[case("child", true)]

@@ -170,6 +170,28 @@ impl Drop for DispatchFence {
 }
 
 impl LinuxPixels {
+    fn require_unmodified_keyboard(&self, map: &Keymap) -> ComputerUseResult<()> {
+        let state = self
+            .connection
+            .query_keymap()
+            .map_err(native)?
+            .reply()
+            .map_err(native)?;
+        let held = map
+            .modifiers
+            .iter()
+            .copied()
+            .filter(|&key| key != 0)
+            .any(|key| state.keys[usize::from(key / 8)] & (1 << (key % 8)) != 0);
+        if held {
+            // A latched Lock bit is allowed only when its key is released.
+            return Err(invalid(
+                "X11 input requires an unmodified keyboard on the same display",
+            ));
+        }
+        Ok(())
+    }
+
     // The caller holds the server fence while reading focus and subscribing,
     // so the receiver cannot be destroyed and replaced between those steps.
     fn pin_focus_lifecycle(&mut self, focus: Window) -> ComputerUseResult<()> {
@@ -472,24 +494,6 @@ impl LinuxPixels {
             let frame =
                 ExecutionFrame::show(self, guard.observation.source_rect, map.code(0xff1b)?)?;
             self.validate_input(guard)?;
-            let key_state = self
-                .connection
-                .query_keymap()
-                .map_err(native)?
-                .reply()
-                .map_err(native)?;
-            let held_modifier = map
-                .modifiers
-                .iter()
-                .copied()
-                .filter(|&key| key != 0)
-                .any(|key| key_state.keys[usize::from(key / 8)] & (1 << (key % 8)) != 0);
-            // A latched core Lock modifier does not imply a physically held key.
-            if held_modifier {
-                return Err(invalid(
-                    "X11 input requires an unmodified pointer on the same display",
-                ));
-            }
             let base = KeyPressEvent {
                 time: frame.timestamp(),
                 event: guard.focus,
@@ -536,6 +540,7 @@ impl LinuxPixels {
                             "the X11 keyboard mapping changed during the sequence",
                         ));
                     }
+                    self.require_unmodified_keyboard(&map)?;
                     let mut state = 0;
                     let _admission = self.admit_input(guard)?;
                     attempted = true;
