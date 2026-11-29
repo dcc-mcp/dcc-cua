@@ -71,6 +71,8 @@ def _world(node, position):
 
 
 def _mesh_centroid(node):
+    # snapshotAsMesh evaluates vertices in Max world space. Applying
+    # objectTransform again would double-transform this centroid.
     mesh = rt.snapshotAsMesh(node)
     return _center([_xyz(point) for point in rt.meshop.getVerts(mesh, _ALL_COMPONENTS)])
 

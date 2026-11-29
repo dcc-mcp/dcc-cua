@@ -4,7 +4,7 @@ import json
 import sys
 from collections import Counter
 from hashlib import sha256
-from math import isclose
+from math import isclose, sqrt
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -30,6 +30,42 @@ def _bounds(r, node):
 
 def _vertices(r, mesh):
     return [_point(r.getVert(mesh, index)) for index in range(1, mesh.numverts + 1)]
+
+
+def _triangle_area(a, b, c):
+    first = tuple(b[axis] - a[axis] for axis in range(3))
+    second = tuple(c[axis] - a[axis] for axis in range(3))
+    normal = (
+        first[1] * second[2] - first[2] * second[1],
+        first[2] * second[0] - first[0] * second[2],
+        first[0] * second[1] - first[1] * second[0],
+    )
+    return .5 * sqrt(sum(component * component for component in normal))
+
+
+def _expected_parts(bag):
+    """Derive the final native base type and live Chamfer stack from the recipe.
+
+    A cap edit converts its part to Editable Poly and bakes any earlier modifiers.
+    Later bevel stages remain live on the converted part.
+    """
+    design = bag["name"]
+    primitives = {"cube": "Box", "cylinder": "Cylinder", "torus": "Torus"}
+    expected = {}
+    for stage in bag["stages"]:
+        if stage["kind"] == "part":
+            name = stage["name"]
+            stack = []
+            if stage["bevel"]:
+                stack.append((f"{design}_{name}_EdgeRadii", round(float(stage["bevel"]), 6)))
+            expected[name] = (primitives[stage["primitive"]], stack)
+        elif stage["kind"] == "extrude":
+            expected[stage["part"]] = ("Editable_Poly", [])
+        else:
+            base, stack = expected[stage["part"]]
+            stack.append((f"{design}_{stage['name']}", round(float(stage["width"]), 6)))
+            expected[stage["part"]] = (base, stack)
+    return {name: (base, tuple(stack)) for name, (base, stack) in expected.items()}
 
 
 def _presentation_handles(r):
@@ -63,6 +99,7 @@ def _scene_report(r):
         _need(abs(root.pos.y) < 1e-6 and abs(root.pos.z) < 1e-6, f"Wrong vertical or depth offset on {lane}")
         _need(int(r.getUserProp(root, "nextStage")) == 24, f"Incomplete stage sequence for {lane}")
         parts = {f"{design}_{stage['name']}": stage for stage in bag["stages"] if stage["kind"] == "part"}
+        expected_parts = _expected_parts(bag)
         children = sorted(root.children, key=lambda node: str(node.name))
         _need(set(parts) == {str(node.name) for node in children}, f"Wrong part set for {lane}")
         extents, signatures = [], []
@@ -79,9 +116,12 @@ def _scene_report(r):
             _need(rgb == expected_rgb, f"Wrong diffuse color on {name}: {rgb}")
             material_counts[expected_material] += 1
             base = str(r.classOf(node.baseObject))
-            _need(base.casefold() in {"box", "cylinder", "torus", "editable_poly"}, f"Unexpected native type {base} on {name}")
+            expected_base, expected_stack = expected_parts[stage["name"]]
+            _need(base == expected_base, f"Expected native type {expected_base} on {name}, got {base}")
             bases[base] += 1
             stack = tuple((str(mod.name), str(r.classOf(mod)), round(float(mod.amount), 6)) for mod in node.modifiers)
+            actual_stack = tuple((modifier, round(amount, 6)) for modifier, _, amount in stack)
+            _need(actual_stack == expected_stack, f"Expected modifier stack {expected_stack} on {name}, got {actual_stack}")
             _need(all(kind.casefold() in {"chamfer", "chamfermod"} and amount > 0 for _, kind, amount in stack), f"Unexpected modifier stack on {name}")
             modifiers.update(kind for _, kind, _ in stack)
             mesh = r.snapshotAsMesh(node)
@@ -90,6 +130,8 @@ def _scene_report(r):
             incidence = Counter()
             for a, b, c in faces:
                 _need(len({a, b, c}) == 3, f"Degenerate face indices on {name}")
+                _need(_triangle_area(vertices[a - 1], vertices[b - 1], vertices[c - 1]) > 1e-8,
+                      f"Zero-area evaluated face on {name}")
                 incidence.update(tuple(sorted(edge)) for edge in ((a, b), (b, c), (c, a)))
             _need(all(count == 2 for count in incidence.values()), f"Open or nonmanifold evaluated mesh on {name}")
             faces_total += len(faces)

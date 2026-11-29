@@ -299,7 +299,7 @@ class Operation:
     def values(self):
         """Read every driven attribute directly from Maya."""
         values = {attr: cmds.getAttr(f"{self.history}.{attr}") for attr, _, _ in self._drives}
-        self._sample_values = values
+        self._sample_values = dict(values)
         return values
 
     def sample(self, t, *, timing=None):
@@ -333,14 +333,18 @@ class Operation:
         return tuple(sum(vertex[axis] for vertex in vertices) / len(vertices) for axis in range(3))
 
     def finish(self, *, reuse_sample=False):
-        """Release the lane and report actual topology and plug values."""
+        """Release the lane and report one consistent state of the committed mesh."""
         if self._evidence is None:
             if _active.get(self.lane) is not self:
                 raise RuntimeError("This gesture is no longer active")
             if reuse_sample and (self._sample_values is None or self.sample_point is None):
                 raise RuntimeError("The final sample must have live native readback before commit")
-            values = self._sample_values if reuse_sample else self.values
-            point = self.sample_point if reuse_sample else self.point()
+            # A caller may have edited the scene after sampling. Read the point,
+            # plug values and topology together so the receipt describes the mesh
+            # that is actually committed. The compatibility flag still requires
+            # a live native readback at the final sample.
+            values = self.values
+            point = self.point()
             evidence = {
                 "lane": self.lane, "index": self.index, "label": STAGES[self.lane][self.index],
                 "shape": self.shape, "components": self.components, "history": self.history,
