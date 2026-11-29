@@ -446,6 +446,21 @@ prefix. Inspect that state before issuing further input.
 
 ## Other agent hosts
 
+### Independent Linux agent workers
+
+Each agent can own a native Blender process on an independent Linux X11
+display with its own scoped MCP connection. The dual-display benchmark
+publishes each worker's exact provider, runtime, PID, native window handle and
+display. It measures action intervals and independently reopens both saved
+scenes. Its FIFO scheduler serializes workers assigned to one display and
+admits independent display queues concurrently.
+
+Startup, action and reopening clocks are separate. The native benchmark runs
+on Linux. The existing Windows and macOS Blender acceptance remains in place.
+Agents on one foreground desktop share its native pointer. Host-model usage
+requires a separate Agent Host report. See the
+[reproducible benchmark](design/linux-dual-display-agent-workers.md).
+
 Hosts that support `.codex-plugin/plugin.json` can load the checkout directly.
 Hosts that only support an `SKILL.md` directory can load the individual
 directories under `skills/`; `skills/cua-cli` is the base contract and
