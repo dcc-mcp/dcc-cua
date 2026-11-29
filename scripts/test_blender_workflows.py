@@ -141,6 +141,13 @@ def checked_result(response, method, report):
                         diagnostic["reason"] = native.group(1)
                     message = str(error.get("message", ""))
                     reason = message.split(": ", 1)[-1]
+                    blocker = re.fullmatch(
+                        r"(?P<reason>.+) \(window (?P<window>\d+), layer (?P<layer>-?\d+), "
+                        r"system_dock (?P<system_dock>[01]), center_hit (?P<center_hit>-?\d+)\)",
+                        reason,
+                    )
+                    if blocker:
+                        reason = blocker["reason"]
                     if not native and reason in {
                         "guarded native pixel input requires the connected task deadline",
                         "the exact macOS window lacks AX focus",
@@ -164,6 +171,11 @@ def checked_result(response, method, report):
                         "no exposed X11 execution frame band",
                     }:
                         diagnostic["reason"] = reason
+                        if blocker:
+                            diagnostic["native_input_blocker"] = {
+                                field: int(blocker[field])
+                                for field in ("window", "layer", "system_dock", "center_hit")
+                            }
                     details = error.get("details") or {}
                     for field in ("phase", "action_attempted", "input_sent", "completion"):
                         if field in details:
