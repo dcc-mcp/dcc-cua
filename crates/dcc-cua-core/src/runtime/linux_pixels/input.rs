@@ -70,6 +70,8 @@ impl Keymap {
             "ENTER" | "RETURN" => 0xff0d,
             "TAB" => 0xff09,
             "SPACE" => 0x20,
+            "." => u32::from(b'.'),
+            "-" => u32::from(b'-'),
             "LEFT" => 0xff51,
             "UP" => 0xff52,
             "RIGHT" => 0xff53,

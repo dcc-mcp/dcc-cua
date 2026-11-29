@@ -11,3 +11,8 @@ threads-required = "num-cpus"
 [[profile.default.overrides]]
 filter = 'package(dcc-cua-e2e) & test(external_pixels_only_cli_covers_provider_free_capture_failure_and_cleanup)'
 threads-required = "num-cpus"
+
+# Focus readback and unaddressed typing require exclusive desktop ownership.
+[[profile.default.overrides]]
+filter = 'package(dcc-cua-e2e) & test(exact_macos_text_click_focuses_each_field)'
+threads-required = "num-cpus"

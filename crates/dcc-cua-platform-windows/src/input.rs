@@ -977,6 +977,8 @@ pub(crate) fn virtual_key(key: &str) -> Result<u16, WindowsHeldKeyError> {
         "pageup" | "pgup" => VK_PRIOR,
         "pagedown" | "pgdn" => VK_NEXT,
         "comma" | "," => VK_OEM_COMMA,
+        "." => VK_OEM_PERIOD,
+        "-" => VK_OEM_MINUS,
         "f1" => VK_F1,
         "f2" => VK_F2,
         "f3" => VK_F3,
