@@ -33,8 +33,11 @@ command. A batch run measures native scene execution. Use the original OBS
 frames to measure visible updates in a recording.
 
 For native UI modeling, keep one task connection open through the plan.
-Send `snapshot` and `execute_action` through the MCP task or through an
-authorized CLI `host-jsonl` connection. On runtimes advertising
+Agents use `dcc-cua mcp-server`; terminal scripts use `dcc-cua task-jsonl`.
+Both run `start_task`, then `dcc_cua_task_call` for `snapshot` and
+`execute_action`, and finish with `stop_task` on their original connection.
+Batch known gestures and verify the application effect at stage boundaries.
+On runtimes advertising
 `response_projection`, use `structured_only` alongside `method` for steps
 verified from application state. Return `full` when judging silhouettes,
 bevels, or shading. A capture on either route must match the bound window.

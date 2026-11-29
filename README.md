@@ -808,6 +808,29 @@ pixels, pass `--output-dir DIR`; metadata-only batches can omit it. `host-call` 
 `host-batch` accept `--spawn BINARY` for a one-shot stdio-managed Host when a
 supervisor does not already own an endpoint.
 
+Use `dcc-cua task-jsonl` for authorized window tasks from a terminal script.
+Keep the process open and send one `{id,name,arguments}` object per line. It
+runs the same task service as `dcc-cua mcp-server`. The tool names,
+arguments, scoped task IDs and results follow the MCP task contract.
+Each reply carries the matching ID and either a tool result or a protocol error.
+Check `result.isError` before consuming `result.structuredContent`. Use
+`start_task` once with the exact target and bounded actions, reuse its task ID
+in `dcc_cua_task_call`, then call `stop_task` on the same connection.
+
+A terminal-only example reads connection metrics without targeting a window:
+
+```bash
+echo '{"id":1,"name":"dcc_cua_metrics","arguments":{}}' | dcc-cua task-jsonl
+```
+
+For a complete native-input example, run the Blender benchmark from a checkout.
+It opens a disposable document, binds its window, clicks the viewport, executes
+batched modeling and rigging keys, and checks the scene after each batch.
+
+```bash
+python scripts/test_blender_workflows.py --entry task-jsonl --binary /path/to/dcc-cua --blender /path/to/blender --terminal-snapshot --response-projection structured_only --report terminal-plan.json
+```
+
 `host-jsonl` is the streaming CLI bridge for dcc-mcp-core and scripts. It keeps
 one negotiated Host session open, reads one `{request_id?, method, params}`
 object per line from stdin, and writes one response object per line to stdout.

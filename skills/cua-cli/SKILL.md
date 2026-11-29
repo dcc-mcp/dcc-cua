@@ -364,6 +364,13 @@ For a custom-rendered transition, set `capture_after: true` and a bounded
 do not sleep and issue a redundant standalone snapshot. When `capture_after`
 is false, treat `observation_required: true` as a mandatory snapshot fence.
 
+For a terminal-controlled plan, keep one `dcc-cua task-jsonl` process open.
+Send one `{id,name,arguments}` per line and check the matching ID, protocol
+errors and `result.isError`. Use the same `start_task → dcc_cua_task_call →
+stop_task` lifecycle and exact target as an agent using `dcc-cua mcp-server`.
+The lower-level `host-jsonl` bridge serves embedders that own their Host
+connection and input authorization.
+
 For a planned step with structured verification, set
 `"response_projection":"structured_only"` beside `method` on a `host-jsonl`
 line or a `dcc_cua_task_call`. Both accept it for `snapshot` and

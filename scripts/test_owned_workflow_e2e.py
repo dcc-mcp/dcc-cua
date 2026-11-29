@@ -106,8 +106,11 @@ class OwnedFixtureProcess:
 
 
 class Mcp:
-    def __init__(self, binary, environment, expected_fixture):
-        self.process = subprocess.Popen([str(binary), "mcp-server"], env=environment,
+    def __init__(self, binary, environment, expected_fixture, *, entry="mcp-server"):
+        if entry not in {"mcp-server", "task-jsonl"}:
+            raise ValueError("unsupported task entry point")
+        self.entry = entry
+        self.process = subprocess.Popen([str(binary), entry], env=environment,
                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.PIPE, text=True, encoding="utf-8",
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
@@ -124,8 +127,9 @@ class Mcp:
         self.error_reader = threading.Thread(target=self._read_errors, daemon=True)
         self.error_reader.start()
         try:
-            self.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
-                                   "clientInfo": {"name": "owned-workflow-fixture", "version": "1"}})
+            if entry == "mcp-server":
+                self.rpc("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
+                                        "clientInfo": {"name": "owned-workflow-fixture", "version": "1"}})
         except BaseException:
             if self.process.poll() is None:
                 self.process.kill()
@@ -156,8 +160,11 @@ class Mcp:
         self.stderr.extend(value.encode("utf-8"))
 
     def rpc(self, method, params):
+        return self.exchange({"jsonrpc": "2.0", "method": method, "params": params})
+
+    def exchange(self, request):
         self.sequence += 1
-        request = {"jsonrpc": "2.0", "id": self.sequence, "method": method, "params": params}
+        request["id"] = self.sequence
         self.process.stdin.write(json.dumps(request) + "\n")
         self.process.stdin.flush()
         try:
@@ -172,7 +179,10 @@ class Mcp:
         return reply["result"]
 
     def tool(self, name, arguments):
-        return self.rpc("tools/call", {"name": name, "arguments": arguments})
+        params = {"name": name, "arguments": arguments}
+        if self.entry == "task-jsonl":
+            return self.exchange(params)
+        return self.rpc("tools/call", params)
 
     def call(self, task, method, params=None):
         return self.tool("dcc_cua_task_call", {"task_id": task, "method": method,
@@ -258,8 +268,8 @@ class Mcp:
 
 
 @contextmanager
-def client(binary, environment, fixture):
-    value = Mcp(binary, environment, fixture)
+def client(binary, environment, fixture, *, entry="mcp-server"):
+    value = Mcp(binary, environment, fixture, entry=entry)
     try:
         yield value
     finally:
