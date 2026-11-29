@@ -68,7 +68,7 @@ function Bounds-Object($rect) {
   }
 }
 
-function Value-Pattern-Metadata([System.Windows.Automation.AutomationElement]$element) {
+function Value-Pattern-Metadata([System.Windows.Automation.AutomationElement]$element, [bool]$redactValue) {
   $result = [ordered]@{
     available = $null
     value = $null
@@ -77,7 +77,7 @@ function Value-Pattern-Metadata([System.Windows.Automation.AutomationElement]$el
     $pattern = $null
     if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
       $result.available = $true
-      if (-not [bool]$element.Current.IsPassword) {
+      if (-not $redactValue -and -not [bool]$element.Current.IsPassword) {
         try { $result.value = $pattern.Current.Value } catch {}
       }
     } else {
@@ -87,13 +87,13 @@ function Value-Pattern-Metadata([System.Windows.Automation.AutomationElement]$el
   return $result
 }
 
-function Cached-Value-Pattern-Metadata([System.Windows.Automation.AutomationElement]$element, [bool]$isPassword) {
+function Cached-Value-Pattern-Metadata([System.Windows.Automation.AutomationElement]$element, [bool]$redactValue) {
   $result = [ordered]@{
     available = Cached-Pattern-Available $element ([System.Windows.Automation.AutomationElement]::IsValuePatternAvailableProperty)
     value = $null
   }
-  if ($result.available -eq $true -and -not $isPassword) {
-    # Values are intentionally not prefetched before the password check.
+  if ($result.available -eq $true -and -not $redactValue) {
+    # Values stay live and require both metadata clearance and a fresh password check.
     try {
       if ([bool]$element.Current.IsPassword) { return $result }
       $value = $element.GetCurrentPropertyValue([System.Windows.Automation.ValuePattern]::ValueProperty, $true)
@@ -177,14 +177,15 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     automation_id = $secretFacts.automation_id
     class_name = $secretFacts.class_name
   }
+  $redactValue = $isPassword -or [bool]$policyFacts.secret_marker
   if ($script:snapshotCached) {
-    $valuePattern = Cached-Value-Pattern-Metadata $element $isPassword
+    $valuePattern = Cached-Value-Pattern-Metadata $element $redactValue
     $textPatternAvailable = Cached-Pattern-Available $element ([System.Windows.Automation.AutomationElement]::IsTextPatternAvailableProperty)
     $invokePatternAvailable = Cached-Pattern-Available $element ([System.Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty)
     $rangeValuePatternAvailable = Cached-Pattern-Available $element ([System.Windows.Automation.AutomationElement]::IsRangeValuePatternAvailableProperty)
     $checked = Cached-Pattern-Checked $element
   } else {
-    $valuePattern = Value-Pattern-Metadata $element
+    $valuePattern = Value-Pattern-Metadata $element $redactValue
     $textPatternAvailable = Pattern-Available $element ([System.Windows.Automation.TextPattern]::Pattern)
     $invokePatternAvailable = Pattern-Available $element ([System.Windows.Automation.InvokePattern]::Pattern)
     $rangeValuePatternAvailable = Pattern-Available $element ([System.Windows.Automation.RangeValuePattern]::Pattern)

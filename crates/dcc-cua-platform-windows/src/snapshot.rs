@@ -91,7 +91,13 @@ fn flatten(
     element.insert("role".into(), json!(role(node)));
     element.insert("name".into(), json!(name));
     element.insert("label".into(), json!(string(node, "name")));
-    element.insert("value".into(), node["value"].clone());
+    let value = if node["is_password"].as_bool().unwrap_or(false) || policy_category == "credential"
+    {
+        Value::Null
+    } else {
+        node["value"].clone()
+    };
+    element.insert("value".into(), value);
     element.insert(
         "value_pattern_available".into(),
         node["value_pattern_available"].clone(),
