@@ -92,8 +92,20 @@ fn flatten(
     element.insert("name".into(), json!(name));
     element.insert("label".into(), json!(string(node, "name")));
     element.insert("value".into(), node["value"].clone());
+    element.insert(
+        "value_pattern_available".into(),
+        node["value_pattern_available"].clone(),
+    );
     element.insert("enabled".into(), node["enabled"].clone());
     element.insert("checked".into(), node["checked"].clone());
+    element.insert(
+        "invoke_pattern_available".into(),
+        node["invoke_pattern_available"].clone(),
+    );
+    element.insert(
+        "range_value_pattern_available".into(),
+        node["range_value_pattern_available"].clone(),
+    );
     element.insert("bounds".into(), node["bounds"].clone());
     element.insert("depth".into(), json!(depth));
     element.insert("automation_id".into(), json!(automation_id));
