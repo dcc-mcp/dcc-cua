@@ -27,6 +27,8 @@ def material(n):
         p.inputs["Base Color"].default_value = (*rgb, 1)
         p.inputs["Metallic"].default_value = metal
         p.inputs["Roughness"].default_value = rough
+        m.metallic = metal
+        m.roughness = rough
     return m
 
 def collection():
@@ -138,11 +140,16 @@ def band(name,path,width,thick,mat):
     verts=[]
     for x,y,z in path:
         verts.extend([(x-width/2,y-thick/2,z),(x+width/2,y-thick/2,z),(x+width/2,y+thick/2,z),(x-width/2,y+thick/2,z)])
-    faces=[(3,2,1,0)]
-    for k in range(len(path)-1):
-        for i in range(4):faces.append((k*4+i,k*4+(i+1)%4,(k+1)*4+(i+1)%4,(k+1)*4+i))
-    faces.append(tuple(range(len(verts)-4,len(verts))))
-    return mesh(name,verts,faces,mat,.043,True)
+    faces = [(0, 1, 2, 3)]
+    # The suspension path descends in Z. Reverse the side and cap winding so
+    # the closed strap faces outward.
+    for k in range(len(path) - 1):
+        for i in range(4):
+            j = (i + 1) % 4
+            faces.append((k * 4 + i, (k + 1) * 4 + i, (k + 1) * 4 + j, k * 4 + j))
+    last = len(verts) - 4
+    faces.append(tuple(range(last + 3, last - 1, -1)))
+    return mesh(name, verts, faces, mat, .043, True)
 
 def harness():
     for s in [-1,1]:

@@ -14,6 +14,7 @@ MATERIAL_LABELS = (
     "Anodized metal", "Ballistic nylon", "Deep petrol", "Graphite",
     "Petrol enamel", "Seam", "Signal orange",
 )
+REQUIRED_MODIFIERS = ("BEVEL", "WEIGHTED_NORMAL")
 
 
 def add_hash(hasher, value):
@@ -42,7 +43,17 @@ def material_properties(material):
             or links[0].to_socket != output.inputs["Surface"]
             or not links[0].is_valid or links[0].is_muted):
         raise ValueError("unexpected_material_links")
-    properties = []
+    if (quantize(shader.inputs["Base Color"].default_value, 1000000)
+            != quantize(material.diffuse_color, 1000000)):
+        raise ValueError("inconsistent_material_properties")
+    for socket, attribute in (("Metallic", "metallic"), ("Roughness", "roughness")):
+        if (round(shader.inputs[socket].default_value * 1000000)
+                != round(getattr(material, attribute) * 1000000)):
+            raise ValueError("inconsistent_material_properties")
+    properties = [
+        ("metallic", round(material.metallic * 1000000)),
+        ("roughness", round(material.roughness * 1000000)),
+    ]
     for socket in shader.inputs:
         if not hasattr(socket, "default_value"):
             continue
@@ -55,7 +66,37 @@ def material_properties(material):
     return (quantize(material.diffuse_color, 1000000), tuple(properties))
 
 
+def native_modifier_stack(obj):
+    modifiers = tuple(obj.modifiers)
+    if len(modifiers) != len(REQUIRED_MODIFIERS):
+        raise ValueError("missing_native_modifier")
+    bevel, normals = modifiers
+    if (tuple(modifier.type for modifier in modifiers) != REQUIRED_MODIFIERS
+            or bevel.name != "Machined edge" or normals.name != "Face normals"
+            or bevel.width <= 0 or bevel.segments != 3 or not bevel.harden_normals
+            or not bevel.show_viewport or not bevel.show_render
+            or not normals.show_viewport or not normals.show_render):
+        raise ValueError("unexpected_native_modifier")
+    return (
+        (bevel.name, bevel.type, round(bevel.width * 1000000), bevel.segments,
+         bevel.harden_normals, bevel.affect, bevel.limit_method,
+         round(bevel.angle_limit * 1000000), bevel.offset_type,
+         bevel.show_viewport, bevel.show_render),
+        (normals.name, normals.type, normals.mode, normals.weight,
+         round(normals.thresh * 1000000), normals.keep_sharp, normals.use_face_influence,
+         normals.show_viewport, normals.show_render),
+    )
+
+
 def part_fingerprints(obj, depsgraph):
+    if obj.type == "MESH":
+        stack = native_modifier_stack(obj)
+    elif obj.type == "CURVE":
+        if obj.modifiers:
+            raise ValueError("unexpected_curve_modifier")
+        stack = ()
+    else:
+        raise ValueError("unexpected_part_type")
     evaluated = obj.evaluated_get(depsgraph)
     mesh = evaluated.to_mesh()
     if mesh is None:
@@ -101,6 +142,7 @@ def part_fingerprints(obj, depsgraph):
             "materials": materials,
             "assignments": digest((world_hash, tuple(m.name for m in materials),
                                    assignments.hexdigest())),
+            "native_stack": stack,
         }
     finally:
         evaluated.to_mesh_clear()
@@ -128,6 +170,8 @@ def inspect_group(name, scene, depsgraph):
             issues.add("part_outside_view_layer")
             continue
         try:
+            # Every mesh in this recipe is beveled. Curves use native bevel
+            # depth and remain valid without mesh modifiers.
             row = part_fingerprints(obj, depsgraph)
             material_slots.update((m.name, m) for m in row["materials"])
             rows.append(row)
@@ -166,4 +210,5 @@ def inspect_group(name, scene, depsgraph):
             "".join(sorted(row["legacy"] for row in rows)).encode("utf-8")
         ).hexdigest(),
         "issues": sorted(issues),
+        "native_stack_sha256": digest(sorted(row["native_stack"] for row in rows)),
     }
