@@ -375,12 +375,14 @@ For a planned step with structured verification, set
 `"response_projection":"structured_only"` beside `method` on a `host-jsonl`
 line or a `dcc_cua_task_call`. Both accept it for `snapshot` and
 `execute_action`. Reuse the returned observation ID on the same connection.
-For visual decisions, start the CLI bridge with `host-jsonl --response-format mcp`
-or call the MCP task tool directly. Request `full` and pass the native image block
-to the planner. A compact receipt carries structured evidence and capture metadata.
+For visual decisions, request `full` on the active `task-jsonl` or MCP task
+connection and pass the native image block to the planner. Embedders using the
+Host bridge select `host-jsonl --response-format mcp` for the same image shape. A compact receipt carries structured evidence and capture metadata.
 
-For a task that lasts longer than one turn, use one persistent `host-jsonl`
-connection and keep its `open_session` active. Set one bounded
+For a multi-turn terminal task, keep the original `task-jsonl` process open
+so the task ID and observation references stay valid. An MCP client likewise
+keeps its original connection. An embedder that owns the Host connection and
+input authorization keeps its `host-jsonl` session open and sets one bounded
 `idle_timeout_ms` for the logical task (15 minutes by default); every authorized
 session request renews it. If it expires, open a fresh session and take a fresh
 observation—never replay the previous action. Embedders should prefer
