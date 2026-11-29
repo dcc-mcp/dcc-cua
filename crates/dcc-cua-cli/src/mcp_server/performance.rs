@@ -233,14 +233,16 @@ impl McpPerformance {
         true
     }
 
-    pub(crate) fn record_task_outcome(&mut self, params: &Value) {
-        if let (Some(success), Some(ms)) =
+    pub(crate) fn record_task_outcome(&mut self, params: &Value) -> bool {
+        let (Some(success), Some(ms)) =
             (params["success"].as_bool(), params["elapsed_ms"].as_u64())
-        {
-            self.task_outcomes = self.task_outcomes.saturating_add(1);
-            self.tasks_succeeded = self.tasks_succeeded.saturating_add(u64::from(success));
-            self.task_wall_ms = self.task_wall_ms.saturating_add(ms);
-        }
+        else {
+            return false;
+        };
+        self.task_outcomes = self.task_outcomes.saturating_add(1);
+        self.tasks_succeeded = self.tasks_succeeded.saturating_add(u64::from(success));
+        self.task_wall_ms = self.task_wall_ms.saturating_add(ms);
+        true
     }
 
     pub(crate) fn report(&self) -> Value {

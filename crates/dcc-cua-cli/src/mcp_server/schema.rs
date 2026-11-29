@@ -327,6 +327,16 @@ pub(super) fn tool_definitions() -> Vec<Value> {
             "annotations": {"readOnlyHint": true, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false}
         }),
         json!({
+            "name": "dcc_cua_record_task_outcome",
+            "title": "Report completed task outcome",
+            "description": "Record one verified task outcome and its measured end-to-end elapsed time on this connection. Report each completed task once.",
+            "inputSchema": {
+                "type": "object", "required": ["success", "elapsed_ms"],
+                "properties": {"success": {"type": "boolean"}, "elapsed_ms": {"type": "integer", "minimum": 0}}
+            },
+            "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": false}
+        }),
+        json!({
             "name": "dcc_cua_record_model_usage",
             "title": "Report model token usage",
             "description": "Record exact model input/output token counts supplied by the Agent Host. This only updates local debug counters and grants no task authority. Prefer the one-way notifications/dcc-cua/model_usage message when the client can emit it without a tool round trip.",

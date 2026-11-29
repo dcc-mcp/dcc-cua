@@ -368,6 +368,8 @@ For a terminal-controlled plan, keep one `dcc-cua task-jsonl` process open.
 Send one `{id,name,arguments}` per line and check the matching ID, protocol
 errors and `result.isError`. Use the same `start_task → dcc_cua_task_call →
 stop_task` lifecycle and exact target as an agent using `dcc-cua mcp-server`.
+Report the verified outcome once with `dcc_cua_record_task_outcome` and the
+task's measured `elapsed_ms`. Both entries expose the same connection metrics.
 The lower-level `host-jsonl` bridge serves embedders that own their Host
 connection and input authorization.
 

@@ -487,6 +487,13 @@ impl TaskAuthorizationServer {
                 "task_status" => self.task_status(arguments).map(tool_result),
                 "dcc_cua_metrics" => Ok(tool_result(self.performance.report())),
                 "dcc_cua_record_model_usage" => self.record_model_usage(arguments).map(tool_result),
+                "dcc_cua_record_task_outcome" => {
+                    if self.performance.record_task_outcome(&arguments) {
+                        Ok(tool_result(self.performance.report()))
+                    } else {
+                        Err("task outcome requires boolean success and nonnegative integer elapsed_ms".into())
+                    }
+                }
                 _ => {
                     metric_name = "unknown";
                     Err(format!("unknown DCC-CUA MCP tool: {name}"))

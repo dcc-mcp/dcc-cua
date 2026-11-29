@@ -161,7 +161,9 @@ not retain prompts, responses, task arguments, coordinates, paths, or pixels.
 
 Forward each completed model call's provider usage once on the same MCP
 connection. Supply `cached_input_tokens` and `model_elapsed_ms` only when the
-Host measured them. Keep task wall time on its own outcome notification.
+Host measured them. Report each completed task once using the outcome notification
+or the shared `dcc_cua_record_task_outcome` tool. A terminal script can send
+`{"id":8,"name":"dcc_cua_record_task_outcome","arguments":{"success":true,"elapsed_ms":2480}}`.
 Send each JSON-RPC notification on its own line.
 
 ```jsonl

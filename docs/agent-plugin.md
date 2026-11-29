@@ -21,6 +21,8 @@ The MCP surface is intentionally small:
   observation-reuse counters.
 - `dcc_cua_record_model_usage` records exact model input and output token
   counts supplied by the Agent Host.
+- `dcc_cua_record_task_outcome` records a completed task's success and measured
+  end-to-end elapsed time from either entry.
 
 There are no MCP UI resources or separate prepare, authorize, and start tools.
 The internal constructor-owned broker remains process-local so an MCP caller
@@ -86,8 +88,8 @@ The checkout also includes `.claude-plugin/marketplace.json` and a portable
 directly through their native MCP configuration.
 
 After installation, confirm that `tools/list` exposes `start_task`,
-`task_status`, `stop_task`, `dcc_cua_task_call`, `dcc_cua_metrics`, and
-`dcc_cua_record_model_usage`. Instrumented builds also advertise the
+`task_status`, `stop_task`, `dcc_cua_task_call`, `dcc_cua_metrics`,
+`dcc_cua_record_model_usage` and `dcc_cua_record_task_outcome`. Instrumented builds also advertise the
 read-only `dcc-cua://connection/current` and `dcc-cua://connection/metrics`
 resources. Both report only the caller's current connection. They do not grant
 task authority or list other clients. Use `dcc-cua connections` for the local
