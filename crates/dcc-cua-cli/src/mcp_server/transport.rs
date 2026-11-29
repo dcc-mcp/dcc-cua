@@ -5,13 +5,14 @@ use std::time::Instant;
 use serde_json::Value;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use super::{CloseReason, TaskAuthorizationServer, rpc_error};
+use super::{CloseReason, Framing, TaskAuthorizationServer, rpc_error};
 
 pub(super) async fn run_transport<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     server: &mut TaskAuthorizationServer,
     input: &mut R,
     output: &mut W,
     reason: &mut CloseReason,
+    framing: Framing,
 ) -> Result<(), Box<dyn Error>> {
     loop {
         *reason = CloseReason::InputError;
@@ -39,11 +40,14 @@ pub(super) async fn run_transport<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
-        let decoded: Value = match serde_json::from_slice(&line) {
+        let decoded = match serde_json::from_slice(&line)
+            .map_err(|_| rpc_error(Value::Null, -32700, "Parse error"))
+            .and_then(|value| framing.decode(value))
+        {
             Ok(value) => value,
-            Err(_) => {
+            Err(error) => {
                 *reason = CloseReason::OutputError;
-                let response = rpc_error(Value::Null, -32700, "Parse error");
+                let response = framing.encode(error);
                 let encoded = format!("{response}\n");
                 output.write_all(encoded.as_bytes()).await?;
                 output.flush().await?;
@@ -83,6 +87,7 @@ pub(super) async fn run_transport<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin
             Value::Array(responses)
         };
         *reason = CloseReason::OutputError;
+        let response = framing.encode(response);
         let encoded = format!("{response}\n");
         output.write_all(encoded.as_bytes()).await?;
         output.flush().await?;

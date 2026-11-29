@@ -6,11 +6,13 @@ mod task_payload;
 use task_payload::proposal_payload;
 mod capture_popup;
 mod frame_recovery;
+mod framing;
 mod interaction_recovery;
 mod owned_host;
 mod performance;
 mod start_contract;
 mod transport;
+pub(crate) use framing::Framing;
 mod workflows;
 use transport::run_transport;
 
@@ -1805,22 +1807,26 @@ fn runtime_build() -> RuntimeBuildIdentity {
     }
 }
 
-pub async fn run(diagnostics_dir: Option<std::path::PathBuf>) -> Result<(), Box<dyn Error>> {
+pub(crate) async fn run(
+    diagnostics_dir: Option<std::path::PathBuf>,
+    framing: Framing,
+) -> Result<(), Box<dyn Error>> {
     let mut server = TaskAuthorizationServer::automatic();
     server.workflows = workflows::startup_policy()?;
     server.diagnostics = Some(ConnectionDiagnostics::new(runtime_build(), diagnostics_dir));
     let mut input = BufReader::new(tokio::io::stdin());
     let mut output = BufWriter::new(tokio::io::stdout());
-    run_connection(server, &mut input, &mut output).await
+    run_connection(server, &mut input, &mut output, framing).await
 }
 
 async fn run_connection<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     mut server: TaskAuthorizationServer,
     input: &mut R,
     output: &mut W,
+    framing: Framing,
 ) -> Result<(), Box<dyn Error>> {
     let mut reason = CloseReason::InputError;
-    let result = run_transport(&mut server, input, output, &mut reason).await;
+    let result = run_transport(&mut server, input, output, &mut reason, framing).await;
     // Preserve the last observed task/Host associations at disconnect. Dropping
     // transports below does not attest that Host cleanup has finished.
     server.update_diagnostics();

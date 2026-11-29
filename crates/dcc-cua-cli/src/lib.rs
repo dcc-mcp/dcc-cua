@@ -153,6 +153,7 @@ fn terminal_error_output(arguments: &[OsString]) -> TerminalErrorOutput {
                     | "host"
                     | "host-jsonl"
                     | "mcp-server"
+                    | "task-jsonl"
                     | "__private-worker"
                     | "__process-audio-worker"
                     | "__capture-preparation-supervisor-v1"
@@ -315,8 +316,13 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         host_jsonl(&flags).await?;
         return Ok(());
     }
-    if command == "mcp-server" {
-        mcp_server::run(diagnostics_directory(&flags)?).await?;
+    if matches!(command.as_str(), "mcp-server" | "task-jsonl") {
+        let framing = if command == "task-jsonl" {
+            mcp_server::Framing::Terminal
+        } else {
+            mcp_server::Framing::Mcp
+        };
+        mcp_server::run(diagnostics_directory(&flags)?, framing).await?;
         return Ok(());
     }
     if command == "connections" {
