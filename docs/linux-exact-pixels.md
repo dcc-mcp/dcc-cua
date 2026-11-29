@@ -11,6 +11,11 @@ window, a live lease and a visible exterior execution frame. Escape interrupts
 the sequence. Each pointer sample checks the destination before and after
 moving the cursor. A drag stays on the bound client window for its entire
 path. Applications must accept exact-window X11 events.
+Keyboard focus may be on the bound top-level or a viewable descendant within
+32 ancestry links, with every descendant owned by the same X11 client.
+Each guarded action retains the exact focused receiver and revalidates it under
+every chord's server fence. Keys are delivered to that receiver. A focus change,
+sibling, foreign-client child, or over-depth ancestry refuses further delivery.
 Activation, live capture, capture preparation and recording are unavailable
 on this route. Wayland/XWayland, remote X11, shaped windows,
 composited desktops and other pixel formats fail closed. These limits are also
