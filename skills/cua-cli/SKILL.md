@@ -509,6 +509,37 @@ disconnected session, policy/authorization failure, or `user_interrupted`, stop
 the current stage and recover the environment before retrying; do not switch to
 another input technology.
 
+### Resumable code plans
+
+Import [checkpoint_plan](scripts/checkpoint_plan.py) from the skill's `scripts`
+directory. Declare `Plan(id, binding, lanes, batches)` with ordered `Batch(id,
+actions)` values and `Action(id, lane, payload)` IDs unique across all lanes
+and batches. Use named lanes for independent work and JSON objects for payloads.
+Bind `Binding(process_id, window_handle, document_id)` to the exact target and
+an app-proven identity for the open document instance. Preserve that identity
+across MCP reconnects and distinguish a reopened or replaced document.
+
+Call `run_plan(plan, checkpoint_path, dispatch=dispatch, readback=readback)`.
+`dispatch(binding, batch_id, actions)` receives one ordered tuple for a guarded
+attempt across lanes, including a subset on recovery. Keep the caller's existing
+authorization, fresh observation, and target/document checks at dispatch. Keep
+connection-scoped task IDs and observation references in the live callback.
+Raise on a dispatch failure. `readback(binding, actions)` is read-only and receives
+all journaled actions on resume, including verified history. An empty tuple
+requests a binding check. Both callbacks return `Readback(observed_binding,
+{action_id: Proof(status, evidence)})` covering every requested ID. Use `applied`
+or `not_applied` only with positive app evidence in a nonempty JSON object. A
+`not_applied` proof must rule out partial effects and outstanding delivery.
+Use `unknown` or `in_flight` when the app cannot establish a settled outcome.
+
+Use one checkpoint path per plan and bound document on a local filesystem,
+with an existing parent directory. Keep its `.lock` sidecar in place. The
+coordinator records intent before dispatch, stops at the first failure, and
+returns the completed journal on success. Resume with the same declaration and
+path after recovery. Verified IDs are skipped after fresh confirmation. Any
+unresolved ID raises `CheckpointBlocked`, and retry preserves each lane's action
+order. A competing coordinator raises `CheckpointBusy` before any callback.
+
 The ControlBanner is visible on the physical desktop and its structured status
 (`visible`, `healthy`, `target_frame_visible`, and `interrupted`) is returned by
 the Host so users and agents can verify that control is active. Exact-window

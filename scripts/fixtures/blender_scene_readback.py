@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+from uuid import uuid4
 
 import bpy
 
@@ -10,6 +11,8 @@ directory = Path(os.environ["DCC_CUA_BLENDER_BENCH"])
 bpy.context.preferences.view.show_splash = False
 bpy.context.preferences.view.language = "en_US"
 pointer_benchmark = (directory / "pointer-benchmark").is_file()
+checkpoint_benchmark = (directory / "checkpoint-benchmark").is_file()
+CHECKPOINT_KEYS = {"J": "mesh.near", "K": "light.near", "L": "mesh.far", "U": "light.far"}
 
 
 class PointerReadback(bpy.types.Operator):
@@ -35,6 +38,36 @@ class PointerReadback(bpy.types.Operator):
             print(json.dumps(point), file=out)
         # Own this benchmark gesture through release. Passing its press to the
         # box-select tool starts another modal operator that consumes the up.
+        return {"RUNNING_MODAL"}
+
+
+class CheckpointReadback(bpy.types.Operator):
+    bl_idname = "wm.dcc_checkpoint_readback"
+    bl_label = "Apply checkpoint fixture edits"
+
+    def invoke(self, context, event):
+        context.scene["dcc_checkpoint_document"] = uuid4().hex
+        context.window_manager.modal_handler_add(self)
+        return {"RUNNING_MODAL"}
+
+    def modal(self, context, event):
+        if event.type == "P":
+            if event.value == "PRESS":
+                read_scene.checkpoint_fences += 1
+            return {"RUNNING_MODAL"}
+        action_id = CHECKPOINT_KEYS.get(event.type)
+        if action_id is None:
+            return {"PASS_THROUGH"}
+        if event.value == "PRESS":
+            if action_id.startswith("mesh."):
+                data = bpy.data.meshes.new(action_id)
+                data.from_pydata([(0, 0, 0), (1, 0, 0), (0, 1, 0)], [], [(0, 1, 2)])
+            else:
+                data = bpy.data.lights.new(action_id, type="POINT")
+            obj = bpy.data.objects.new(action_id, data)
+            obj["dcc_checkpoint_action"] = action_id
+            context.scene.collection.objects.link(obj)
+            read_scene.checkpoint_actions.append(action_id)
         return {"RUNNING_MODAL"}
 
 
@@ -69,6 +102,19 @@ def read_scene():
     obj = context.view_layer.objects.active
     state = {"mode": context.mode, "frame": context.scene.frame_current,
              "objects": sorted(context.scene.objects.keys())}
+    if checkpoint_benchmark:
+        if not read_scene.listening:
+            bpy.utils.register_class(CheckpointReadback)
+            bpy.ops.wm.dcc_checkpoint_readback("INVOKE_DEFAULT")
+            read_scene.listening = True
+        request = directory / "checkpoint-request"
+        state["checkpoint"] = {
+            "request": request.read_text(encoding="utf-8") if request.exists() else None,
+            "pid": os.getpid(), "document": context.scene.get("dcc_checkpoint_document"),
+            "events": read_scene.checkpoint_actions.copy(), "fences": read_scene.checkpoint_fences,
+            "objects": sorted((obj["dcc_checkpoint_action"], obj.type) for obj in context.scene.objects
+                              if "dcc_checkpoint_action" in obj),
+        }
     viewport = max((area for area in context.window.screen.areas if area.type == "VIEW_3D"),
                    key=lambda area: area.width * area.height, default=None)
     if viewport:
@@ -105,4 +151,6 @@ def read_scene():
 read_scene.previous = None
 read_scene.ready = False
 read_scene.listening = False
+read_scene.checkpoint_actions = []
+read_scene.checkpoint_fences = 0
 bpy.app.timers.register(read_scene, first_interval=0.1)
