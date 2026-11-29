@@ -126,15 +126,13 @@ pub(super) struct FocusLifecycle {
     pub(super) window: Window,
     pub(super) destroyed: bool,
     pub(super) focus_lost: bool,
-    pub(super) replaced: bool,
     previous_mask: EventMask,
 }
 
-#[derive(PartialEq)]
 enum FocusOutcome {
     Stable,
     Lost,
-    Replaced,
+    Destroyed,
 }
 
 // Fence only a single press/release group. Delays, Escape polling on its
@@ -196,7 +194,6 @@ impl LinuxPixels {
             window: focus,
             destroyed: false,
             focus_lost: false,
-            replaced: false,
             previous_mask,
         });
         Ok(())
@@ -221,9 +218,9 @@ impl LinuxPixels {
                 .check()
                 .map_err(native)?;
         }
-        Ok(if focus.replaced {
-            FocusOutcome::Replaced
-        } else if focus.destroyed || focus.focus_lost {
+        Ok(if focus.destroyed {
+            FocusOutcome::Destroyed
+        } else if focus.focus_lost {
             FocusOutcome::Lost
         } else {
             FocusOutcome::Stable
@@ -308,8 +305,18 @@ impl LinuxPixels {
             .is_some_and(|focus| focus.destroyed)
         {
             return Err(refused(
-                ComputerUseErrorCode::TargetUnavailable,
+                ComputerUseErrorCode::InvalidTarget,
                 "the focused X11 receiver was destroyed during this action; observe again before continuing",
+            ));
+        }
+        if self
+            .focus_lifecycle
+            .as_ref()
+            .is_some_and(|focus| focus.focus_lost)
+        {
+            return Err(refused(
+                ComputerUseErrorCode::TargetUnavailable,
+                "the pinned X11 receiver lost focus during this action",
             ));
         }
         if target.bounds != guard.observation.source_rect
@@ -380,23 +387,57 @@ impl LinuxPixels {
             };
             self.guarded_dispatch_inner(&action, &guard)
         })();
+        let attempted = match &outcome {
+            Ok(_) => true,
+            Err(error) => error
+                .details
+                .as_ref()
+                .and_then(|details| details.action_attempted)
+                .unwrap_or(false),
+        };
         let cleanup = self.clear_focus_lifecycle();
         if cleanup.is_err() {
             self.usable = false;
         }
-        match (outcome, cleanup) {
+        let result = match (outcome, cleanup) {
             (Ok(result), Ok(FocusOutcome::Stable)) => Ok(result),
             (Ok(_), Ok(FocusOutcome::Lost)) => Err(refused(
                 ComputerUseErrorCode::TargetUnavailable,
-                "the focused X11 receiver was destroyed or lost focus during this action; observe again before continuing",
+                "the pinned X11 receiver lost focus during this action; observe again before continuing",
             )),
-            (Ok(_), Ok(FocusOutcome::Replaced)) => Err(refused(
+            (Ok(_), Ok(FocusOutcome::Destroyed)) => Err(refused(
                 ComputerUseErrorCode::InvalidTarget,
-                "the focused X11 receiver was replaced during this action; observe again before continuing",
+                "the focused X11 receiver was destroyed during this action; observe again before continuing",
             )),
-            (Ok(_), Err(_)) => Err(invalid("X11 focus lifecycle cleanup failed")),
+            (Ok(_), Err(error)) => Err(error),
+            (Err(mut error), Err(cleanup)) => {
+                error.message = format!(
+                    "{}. X11 lifecycle cleanup also failed: {}",
+                    error.message, cleanup.message
+                );
+                Err(error)
+            }
             (Err(error), _) => Err(error),
-        }
+        };
+        result.map_err(|error| {
+            error.with_details(ComputerUseErrorDetails {
+                action_attempted: Some(attempted),
+                input_sent: Some(if attempted {
+                    ComputerUseInputState::Unknown
+                } else {
+                    ComputerUseInputState::NotSent
+                }),
+                completion: Some(if attempted {
+                    ComputerUseCompletionState::Unknown
+                } else {
+                    ComputerUseCompletionState::Known
+                }),
+                effect_unknown: Some(attempted),
+                blind_retry: Some(false),
+                fresh_observation_required: Some(true),
+                ..Default::default()
+            })
+        })
     }
 
     fn guarded_dispatch_inner(
@@ -418,12 +459,6 @@ impl LinuxPixels {
             let frame =
                 ExecutionFrame::show(self, guard.observation.source_rect, map.code(0xff1b)?)?;
             self.validate_input(guard)?;
-            let pointer = self
-                .connection
-                .query_pointer(guard.focus)
-                .map_err(native)?
-                .reply()
-                .map_err(native)?;
             let key_state = self
                 .connection
                 .query_keymap()
@@ -437,21 +472,16 @@ impl LinuxPixels {
                 .filter(|&key| key != 0)
                 .any(|key| key_state.keys[usize::from(key / 8)] & (1 << (key % 8)) != 0);
             // A latched core Lock modifier does not imply a physically held key.
-            if !pointer.same_screen || u16::from(pointer.mask) & !2 != 0 || held_modifier {
+            if held_modifier {
                 return Err(invalid(
                     "X11 input requires an unmodified pointer on the same display",
                 ));
             }
-            let coords = (pointer.win_x, pointer.win_y);
             let base = KeyPressEvent {
                 time: frame.timestamp(),
                 event: guard.focus,
                 root: self.root,
                 child: 0,
-                event_x: coords.0,
-                event_y: coords.1,
-                root_x: pointer.root_x,
-                root_y: pointer.root_y,
                 same_screen: true,
                 ..Default::default()
             };
@@ -470,6 +500,24 @@ impl LinuxPixels {
                         wait_ms += before.elapsed().as_millis() as u64;
                     }
                     let _fence = self.dispatch_fence(&frame, guard)?;
+                    let pointer = self
+                        .connection
+                        .query_pointer(guard.focus)
+                        .map_err(native)?
+                        .reply()
+                        .map_err(native)?;
+                    if !pointer.same_screen || u16::from(pointer.mask) & !2 != 0 {
+                        return Err(invalid(
+                            "X11 input requires an unmodified pointer on the same display",
+                        ));
+                    }
+                    let chord_base = KeyPressEvent {
+                        event_x: pointer.win_x,
+                        event_y: pointer.win_y,
+                        root_x: pointer.root_x,
+                        root_y: pointer.root_y,
+                        ..base
+                    };
                     if Keymap::read(self)? != map {
                         return Err(invalid(
                             "the X11 keyboard mapping changed during the sequence",
@@ -482,7 +530,7 @@ impl LinuxPixels {
                         self.send_event(
                             KeyPressEvent {
                                 time: frame.timestamp(),
-                                ..base
+                                ..chord_base
                             },
                             KEY_PRESS_EVENT,
                             code,
@@ -494,7 +542,7 @@ impl LinuxPixels {
                         self.send_event(
                             KeyPressEvent {
                                 time: frame.timestamp(),
-                                ..base
+                                ..chord_base
                             },
                             KEY_RELEASE_EVENT,
                             code,

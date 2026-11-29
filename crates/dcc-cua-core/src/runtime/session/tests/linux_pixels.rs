@@ -653,7 +653,7 @@ async fn linux_pixels_native_recreated_focus_xid_stops_a_guarded_sequence(#[case
     );
     assert!(recreated, "initial input was never delivered: {result:?}");
     let error = result.unwrap_err();
-    assert_eq!(error.code, ComputerUseErrorCode::TargetUnavailable);
+    assert_eq!(error.code, ComputerUseErrorCode::InvalidTarget);
     assert_eq!(
         structured_error_details(&error).action_attempted,
         Some(true)

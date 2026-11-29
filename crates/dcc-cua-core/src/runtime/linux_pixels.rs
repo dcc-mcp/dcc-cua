@@ -46,19 +46,31 @@ fn focus_window(connection: &Connection, bound: Window) -> ComputerUseResult<Win
         if child & client_bits != owner {
             break;
         }
-        let attributes = connection
+        let attributes = match connection
             .get_window_attributes(child)
             .map_err(native)?
             .reply()
-            .map_err(native)?;
+        {
+            Ok(attributes) => attributes,
+            Err(x11rb::errors::ReplyError::X11Error(error))
+                if error.error_kind == x11rb::protocol::ErrorKind::Window =>
+            {
+                return Ok(0);
+            }
+            Err(error) => return Err(native(error)),
+        };
         if attributes.map_state != MapState::VIEWABLE {
             break;
         }
-        let tree = connection
-            .query_tree(child)
-            .map_err(native)?
-            .reply()
-            .map_err(native)?;
+        let tree = match connection.query_tree(child).map_err(native)?.reply() {
+            Ok(tree) => tree,
+            Err(x11rb::errors::ReplyError::X11Error(error))
+                if error.error_kind == x11rb::protocol::ErrorKind::Window =>
+            {
+                return Ok(0);
+            }
+            Err(error) => return Err(native(error)),
+        };
         if tree.parent == bound {
             return Ok(focused);
         }
@@ -81,7 +93,6 @@ struct Evidence {
     target: WindowTarget,
     process: ProcessIdentity,
     visual: u32,
-    focus: u32,
 }
 
 pub(super) struct LinuxPixels {
@@ -248,10 +259,10 @@ impl LinuxPixels {
                 && event.window == focus.window
             {
                 focus.destroyed = true;
-                focus.replaced = true;
             }
-            if let Event::FocusOut(_) = event
+            if let Event::FocusOut(event) = &event
                 && let Some(focus) = &mut self.focus_lifecycle
+                && event.event == focus.window
             {
                 focus.focus_lost = true;
             }
@@ -421,7 +432,6 @@ impl LinuxPixels {
             },
             process,
             visual: attributes.visual,
-            focus,
         })
     }
 
