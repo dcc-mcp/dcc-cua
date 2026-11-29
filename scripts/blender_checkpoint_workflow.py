@@ -124,6 +124,13 @@ def benchmark_checkpoint(binary, pid, window, directory, report):
 
 
 if __name__ == "__main__":
-    binary, pid, window, directory = sys.argv[1:]
-    run_phase(Path(binary), int(pid), int(window), Path(directory), {}, interrupt=True)
-    raise RuntimeError("Blender checkpoint worker completed without interrupting")
+    binary, pid, window, folder = sys.argv[1:]
+    directory = Path(folder)
+    report = {}
+    try:
+        run_phase(Path(binary), int(pid), int(window), directory, report, interrupt=True)
+        raise RuntimeError("Blender checkpoint worker completed without interrupting")
+    finally:
+        # The deliberate process exit writes its report before exiting. This
+        # fallback keeps structured diagnostics for unexpected worker failures.
+        (directory / "checkpoint-interrupt.json").write_text(json.dumps(report), encoding="utf-8")

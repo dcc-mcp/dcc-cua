@@ -533,8 +533,9 @@ or `not_applied` only with positive app evidence in a nonempty JSON object. A
 Use `unknown` or `in_flight` when the app cannot establish a settled outcome.
 
 Use one checkpoint path per plan and bound document on a local filesystem,
-with an existing parent directory. Keep its `.lock` sidecar in place. The
-coordinator records intent before dispatch, stops at the first failure, and
+with an existing parent directory. The `.lock` suffix is reserved for sidecars.
+Keep the sidecar in place. The coordinator records intent before dispatch,
+stops at the first failure, and
 returns the completed journal on success. Resume with the same declaration and
 path after recovery. Verified IDs are skipped after fresh confirmation. Any
 unresolved ID raises `CheckpointBlocked`, and retry preserves each lane's action

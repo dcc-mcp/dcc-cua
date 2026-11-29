@@ -273,6 +273,14 @@ sys.exit(1)
                 self.run_checkpoint(dispatch=self.unexpected)
         self.assertFalse(self.path.exists())
 
+    def test_checkpoint_cannot_replace_another_coordinators_lock(self):
+        for name in ("checkpoint.json.lock", "checkpoint.json.LOCK"):
+            with self.subTest(name=name):
+                path = self.path.with_name(name)
+                with self.assertRaisesRegex(ValueError, "reserved for coordinator locks"):
+                    run_plan(PLAN, path, dispatch=self.unexpected, readback=self.unexpected)
+                self.assertFalse(path.exists())
+
     def test_invalid_history_cannot_skip_batch_members(self):
         journal = self.run_checkpoint()
         del journal["entries"]["light.create"]

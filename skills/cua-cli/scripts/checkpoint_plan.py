@@ -274,6 +274,8 @@ def run_plan(plan: Plan, checkpoint_path, *, dispatch, readback) -> dict:
     plan = deepcopy(plan)
     header = _plan_header(plan)
     path = Path(checkpoint_path).resolve()
+    if path.name.rstrip(" .").casefold().endswith(".lock"):
+        raise ValueError("checkpoint paths ending in .lock are reserved for coordinator locks")
     binding = plan.binding
 
     with _exclusive_lock(path):
