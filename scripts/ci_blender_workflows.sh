@@ -92,4 +92,7 @@ python -B plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/scripts/run.
 python -B scripts/test_blender_projection.py --terminal "$RUNNER_TEMP/blender-terminal-plan.json" --full "$RUNNER_TEMP/blender-projection-full.json" \
   --projected "$RUNNER_TEMP/blender-projection-structured.json" \
   --report "$RUNNER_TEMP/blender-projection-comparison.json" || status=$?
+if [[ "$RUNNER_OS" == "Linux" ]]; then
+  bash scripts/ci_blender_dual_display.sh "$blender" || status=$?
+fi
 exit "$status"

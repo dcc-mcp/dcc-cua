@@ -10,6 +10,7 @@ on:
       - 'scripts/test_pointer_workflows.py'
       - 'scripts/test_action_sequence.py'
       - 'scripts/test_checkpoint_plan.py'
+      - 'scripts/fixtures/*dual_display*'
       - 'skills/cua-cli/scripts/action_sequence.py'
       - 'skills/cua-cli/scripts/checkpoint_plan.py'
       - 'plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/**'
@@ -53,6 +54,8 @@ jobs:
       - run: cargo build --release --locked -p dcc-cua-cli
       - name: Check script journal recovery
         run: python -B -m unittest scripts.test_action_sequence scripts.test_checkpoint_plan scripts.test_blender_projection
+      - name: Check dual-display agent worker contract
+        run: python -B -m unittest scripts.test_blender_dual_display -v
       - name: Verify Blender workflows and checkpoint resume
         shell: bash
         timeout-minutes: 12
@@ -70,5 +73,6 @@ jobs:
             ${{ runner.temp }}/blender-terminal-plan.json
             ${{ runner.temp }}/blender-backpacks/result.json
             ${{ runner.temp }}/blender-sleeve/verified.json
+            ${{ runner.temp }}/blender-dual-display.json
           if-no-files-found: warn
           retention-days: 5
