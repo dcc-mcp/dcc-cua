@@ -749,10 +749,9 @@ async fn linux_pixels_native_keys_require_owned_bounded_focus(
     } else {
         let error = result.unwrap_err();
         assert_eq!(error.code, ComputerUseErrorCode::TargetUnavailable);
-        if let Some(details) = error.details.as_ref() {
-            assert_eq!(details.action_attempted, Some(false));
-            assert_eq!(details.input_sent, Some(ComputerUseInputState::NotSent));
-        }
+        let details = structured_error_details(&error);
+        assert_eq!(details.action_attempted, Some(false));
+        assert_eq!(details.input_sent, Some(ComputerUseInputState::NotSent));
     }
     fixture.sync();
     let mut events = Vec::new();

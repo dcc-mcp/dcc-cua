@@ -24,6 +24,16 @@ ancestry refuses further delivery. When a held gesture is interrupted, the
 runtime attempts a balancing pointer release only after acquiring the server
 fence and verifying the original top-level survives. This best-effort release
 can fail if the original receiver is unreachable.
+The pinned focus must survive through post-delivery validation and cleanup.
+A click that changes focus on release can return an uncertain-completion error
+after delivery, requiring a fresh observation before any further action.
+Capture compares the exact focused XID before and after encoding and retries
+one changed frame before rejecting an unstable capture.
+
+Input-state checks use the core X11 logical keyboard and button state.
+The button mask covers buttons 1 through 5. Synchronous device grabs can delay
+logical state updates relative to physical input. Multi-master keyboard focus
+tracking and extended button state require device-specific XInput2 support.
 Activation, live capture, capture preparation and recording are unavailable
 on this route. Wayland/XWayland, remote X11, shaped windows,
 composited desktops and other pixel formats fail closed. These limits are also
