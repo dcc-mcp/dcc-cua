@@ -248,6 +248,12 @@ impl LinuxPixels {
                 && event.window == focus.window
             {
                 focus.destroyed = true;
+                focus.replaced = true;
+            }
+            if let Event::FocusOut(_) = event
+                && let Some(focus) = &mut self.focus_lifecycle
+            {
+                focus.focus_lost = true;
             }
             let identity_lost = matches!(&event, Event::DestroyNotify(event) if event.window == self.window)
                 || matches!(&event, Event::PropertyNotify(event) if event.window == self.window && event.atom == self.pid_atom);

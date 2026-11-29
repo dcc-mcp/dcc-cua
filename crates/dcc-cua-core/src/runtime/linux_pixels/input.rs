@@ -125,7 +125,16 @@ struct InputGuard<'a> {
 pub(super) struct FocusLifecycle {
     pub(super) window: Window,
     pub(super) destroyed: bool,
+    pub(super) focus_lost: bool,
+    pub(super) replaced: bool,
     previous_mask: EventMask,
+}
+
+#[derive(PartialEq)]
+enum FocusOutcome {
+    Stable,
+    Lost,
+    Replaced,
 }
 
 // Fence only a single press/release group. Delays, Escape polling on its
@@ -163,7 +172,7 @@ impl LinuxPixels {
     // The caller holds the server fence while reading focus and subscribing,
     // so the receiver cannot be destroyed and replaced between those steps.
     fn pin_focus_lifecycle(&mut self, focus: Window) -> ComputerUseResult<()> {
-        if focus == 0 || focus == self.window {
+        if focus == 0 {
             return Ok(());
         }
         let previous_mask = self
@@ -176,8 +185,9 @@ impl LinuxPixels {
         self.connection
             .change_window_attributes(
                 focus,
-                &ChangeWindowAttributesAux::new()
-                    .event_mask(previous_mask | EventMask::STRUCTURE_NOTIFY),
+                &ChangeWindowAttributesAux::new().event_mask(
+                    previous_mask | EventMask::STRUCTURE_NOTIFY | EventMask::FOCUS_CHANGE,
+                ),
             )
             .map_err(native)?
             .check()
@@ -185,14 +195,16 @@ impl LinuxPixels {
         self.focus_lifecycle = Some(FocusLifecycle {
             window: focus,
             destroyed: false,
+            focus_lost: false,
+            replaced: false,
             previous_mask,
         });
         Ok(())
     }
 
-    fn clear_focus_lifecycle(&mut self) -> ComputerUseResult<bool> {
+    fn clear_focus_lifecycle(&mut self) -> ComputerUseResult<FocusOutcome> {
         if self.focus_lifecycle.is_none() {
-            return Ok(false);
+            return Ok(FocusOutcome::Stable);
         }
         self.connection.stream().renew();
         let _fence = DispatchFence::acquire(&self.connection)?;
@@ -209,7 +221,13 @@ impl LinuxPixels {
                 .check()
                 .map_err(native)?;
         }
-        Ok(focus.destroyed)
+        Ok(if focus.replaced {
+            FocusOutcome::Replaced
+        } else if focus.destroyed || focus.focus_lost {
+            FocusOutcome::Lost
+        } else {
+            FocusOutcome::Stable
+        })
     }
 
     fn dispatch_fence(
@@ -290,7 +308,7 @@ impl LinuxPixels {
             .is_some_and(|focus| focus.destroyed)
         {
             return Err(refused(
-                ComputerUseErrorCode::InvalidTarget,
+                ComputerUseErrorCode::TargetUnavailable,
                 "the focused X11 receiver was destroyed during this action; observe again before continuing",
             ));
         }
@@ -340,6 +358,14 @@ impl LinuxPixels {
     ) -> ComputerUseResult<ComputerUseToolResult> {
         let outcome = (|| {
             self.begin()?;
+            let setup = InputGuard {
+                deadline,
+                generation,
+                cancelled: &cancelled,
+                observation: &observation,
+                focus: 0,
+            };
+            drop(self.admit_input(&setup)?);
             let fence = DispatchFence::acquire(&self.connection)?;
             self.drain_events(false)?;
             let focus = focus_window(&self.connection, self.window)?;
@@ -358,24 +384,19 @@ impl LinuxPixels {
         if cleanup.is_err() {
             self.usable = false;
         }
-        outcome.and_then(|result| {
-            if cleanup? {
-                return Err(refused(
-                    ComputerUseErrorCode::InvalidTarget,
-                    "the focused X11 receiver was destroyed during this action; observe again before continuing",
-                )
-                .with_details(ComputerUseErrorDetails {
-                    action_attempted: Some(true),
-                    input_sent: Some(ComputerUseInputState::Unknown),
-                    completion: Some(ComputerUseCompletionState::Unknown),
-                    effect_unknown: Some(true),
-                    blind_retry: Some(false),
-                    fresh_observation_required: Some(true),
-                    ..Default::default()
-                }));
-            }
-            Ok(result)
-        })
+        match (outcome, cleanup) {
+            (Ok(result), Ok(FocusOutcome::Stable)) => Ok(result),
+            (Ok(_), Ok(FocusOutcome::Lost)) => Err(refused(
+                ComputerUseErrorCode::TargetUnavailable,
+                "the focused X11 receiver was destroyed or lost focus during this action; observe again before continuing",
+            )),
+            (Ok(_), Ok(FocusOutcome::Replaced)) => Err(refused(
+                ComputerUseErrorCode::InvalidTarget,
+                "the focused X11 receiver was replaced during this action; observe again before continuing",
+            )),
+            (Ok(_), Err(_)) => Err(invalid("X11 focus lifecycle cleanup failed")),
+            (Err(error), _) => Err(error),
+        }
     }
 
     fn guarded_dispatch_inner(
