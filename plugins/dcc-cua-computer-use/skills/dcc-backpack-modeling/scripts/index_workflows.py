@@ -38,7 +38,10 @@ def compile_notes(source, output):
             if verification["status"] != "verified" or not isinstance(verification.get("readback"), str) or not verification["readback"].strip():
                 raise ValueError("verified operation requires an application readback")
             profile = note["profileId"]
-            if not isinstance(profile, str) or not re.fullmatch(r"[a-z0-9][a-z0-9_-]*", profile) or re.fullmatch(r"con|prn|aux|nul|com[0-9]|lpt[0-9]", profile):
+            if (not isinstance(profile, str)
+                    or not re.fullmatch(r"[a-z0-9][a-z0-9_.-]{0,79}", profile)
+                    or profile.endswith(".")
+                    or re.fullmatch(r"(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)?", profile)):
                 raise ValueError("invalid portable profile ID")
             workflow = note["id"]
             if not isinstance(workflow, str) or not workflow.strip() or workflow in groups[profile]:

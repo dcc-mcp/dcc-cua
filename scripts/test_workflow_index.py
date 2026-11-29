@@ -50,6 +50,24 @@ class WorkflowIndexTests(unittest.TestCase):
             module.compile_notes(self.root, self.out)
         self.assertFalse(self.out.exists())
 
+    def test_dotted_profile_id_is_preserved(self):
+        profile = "studio.blender"
+        self.note("a.json", profile=profile)
+        self.assertEqual(module.compile_notes(self.root, self.out), 1)
+        index = json.loads((self.out / profile / "index.json").read_text())
+        self.assertEqual(index["profileId"], profile)
+        document = json.loads((self.out / profile / index["documents"][0]["path"]).read_text())
+        self.assertEqual(document["profileId"], profile)
+
+    def test_nonportable_profile_ids_do_not_publish(self):
+        for profile in ("con", "con.blender", "com1.notes", "nul.json", "studio.",
+                        "../blender", "studio/blender", "studio\\blender", "a" * 81):
+            with self.subTest(profile=profile):
+                self.note("a.json", profile=profile)
+                with self.assertRaisesRegex(ValueError, "portable profile ID"):
+                    module.compile_notes(self.root, self.out)
+                self.assertFalse(self.out.exists())
+
     def test_unscoped_verified_note_is_rejected(self):
         note = self.note("a.json")
         note["selectors"] = {}
