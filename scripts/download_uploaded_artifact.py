@@ -2,7 +2,9 @@
 
 An isolated 404 is not proof of transient failure. Retries require the same job
 credential to list the exact artifact in this run with matching identity first.
-No credential, response body, redirect URL, or raw stderr is logged.
+The inventory proof may briefly lag the upload, so every 404 recheck uses the
+same bounded visibility retry as the initial proof. No credential, response
+body, redirect URL, or raw stderr is logged.
 """
 
 import argparse
@@ -238,7 +240,7 @@ def download(api, *, repository, root, identity, sleep=time.sleep):
             except HttpFailure as error:
                 if error.status != 404 or attempt == MAX_ATTEMPTS:
                     raise
-                confirm_in_run()  # Recheck expiry, identity and same-token access.
+                confirm_uploaded_in_run()
                 emit(
                     stage=stage,
                     attempt=attempt,
