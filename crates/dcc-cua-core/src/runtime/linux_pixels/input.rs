@@ -481,7 +481,7 @@ impl LinuxPixels {
         guard: &InputGuard<'_>,
     ) -> ComputerUseResult<ComputerUseToolResult> {
         self.validate_input(guard)?;
-        let map = Keymap::read(self)?;
+        let mut map = Keymap::read(self)?;
         let steps = action
             .keys
             .iter()
@@ -504,7 +504,7 @@ impl LinuxPixels {
                 ..Default::default()
             };
             if matches!(action.action.as_str(), "move" | "click" | "drag") {
-                self.pointer_action(action, base, guard, &frame, &map, &mut attempted)?;
+                self.pointer_action(action, base, guard, &frame, &mut map, &mut attempted)?;
             } else {
                 for (index, chord) in steps.iter().enumerate() {
                     if index != 0 {
