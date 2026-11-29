@@ -1,0 +1,30 @@
+---
+name: dcc-backpack-modeling
+description: Rebuild the DCC-CUA three-backpack showcase as editable Blender, Maya or 3ds Max geometry. Use for native scripted modeling, batch reproduction and checking the saved scene.
+license: MIT
+metadata:
+  dcc-mcp:
+    dcc: multi
+    layer: workflow
+    version: "1.0.0"
+---
+
+# Rebuild the three backpacks
+
+Select the user's DCC and use the [native commands and verification steps](references/rebuild.md).
+Resolve the scripts relative to this installed skill. Use a fresh output path and
+an empty modeling document. A new batch process lets the artist keep their
+current document open.
+
+The Blender showcase assembles groups of procedural parts. The Maya and 3ds
+Max recipes build the three shells and their details through native modeling
+stages. Keep the deterministic steps inside the DCC. Read back the expected
+objects and reopen the saved scene before reporting completion.
+
+For a recorded UI run, bind the foreground DCC window through the project
+DCC-CUA route and report the runtime version, PID and window handle before
+the first observation or input. Record the shortcut delivery, application
+acceptance, first visible change and final scene verification separately.
+When acceptance is unknown, inspect the same document before sending another
+command. A batch run measures native scene execution. Use the original OBS
+frames to measure visible updates in a recording.

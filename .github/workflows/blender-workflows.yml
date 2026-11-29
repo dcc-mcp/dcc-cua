@@ -12,6 +12,7 @@ on:
       - 'scripts/test_checkpoint_plan.py'
       - 'skills/cua-cli/scripts/action_sequence.py'
       - 'skills/cua-cli/scripts/checkpoint_plan.py'
+      - 'plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/**'
       - 'scripts/fixtures/blender_scene_readback.py'
       - 'scripts/fixtures/blender_macos.swift'
       - '.github/workflows/blender-workflows.yml'
@@ -65,5 +66,6 @@ jobs:
             ${{ runner.temp }}/blender-workflows.json
             ${{ runner.temp }}/blender-pointer.json
             ${{ runner.temp }}/blender-checkpoint.json
+            ${{ runner.temp }}/blender-backpacks/result.json
           if-no-files-found: warn
           retention-days: 5

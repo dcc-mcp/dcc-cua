@@ -2,13 +2,13 @@
 param()
 
 $ErrorActionPreference = "Stop"
-$skillsRoot = Join-Path $PSScriptRoot "..\skills"
-$skillDirectories = @(Get-ChildItem -LiteralPath $skillsRoot -Directory | Where-Object {
-    Test-Path -LiteralPath (Join-Path $_.FullName "SKILL.md") -PathType Leaf
+$skillRoots = @(
+    (Join-Path $PSScriptRoot "..\skills"),
+    (Join-Path $PSScriptRoot "..\plugins\dcc-cua-computer-use\skills")
+)
+$skillDirectories = @(foreach ($root in $skillRoots) {
+    Get-ChildItem -LiteralPath $root -Directory
 })
-if ($skillDirectories.Count -eq 0) {
-    throw "No Agent Skills found under $skillsRoot"
-}
 
 foreach ($directory in $skillDirectories) {
     $skillPath = Join-Path $directory.FullName "SKILL.md"
