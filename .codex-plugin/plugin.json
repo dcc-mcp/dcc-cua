@@ -1,6 +1,6 @@
 {
   "name": "dcc-cua-computer-use",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Exact-window DCC-CUA skills with an automation-first Agent Host bridge.",
   "author": {
     "name": "loonghao",
@@ -30,7 +30,7 @@
     "defaultPrompt": [
       "Control this exact application window with dcc-cua and verify every action.",
       "Run a long packaged-game acceptance test with a persistent ControlBanner session.",
-      "Use bounded held WASD keypresses and save final gameplay evidence."
+      "Rebuild the three showcase backpacks using the bundled modeling recipe."
     ],
     "screenshots": [],
     "brandColor": "#00A8C6"

@@ -1307,14 +1307,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertEqual(MARKETPLACE_PLUGIN.name, manifest["name"])
         self.assertEqual(manifest["version"], root_manifest["version"])
         self.assertEqual(manifest["mcpServers"], "./.mcp.json")
-        self.assertNotIn("skills", manifest)
+        skills = MARKETPLACE_PLUGIN / manifest["skills"]
+        self.assertEqual(skills.resolve(), (MARKETPLACE_PLUGIN / "skills").resolve())
+        self.assertTrue((skills / "dcc-backpack-modeling" / "SKILL.md").is_file())
         self.assertEqual(
             json.loads((MARKETPLACE_PLUGIN / ".mcp.json").read_text(encoding="utf-8")),
             json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8")),
         )
         self.assertEqual(
             {path.name for path in MARKETPLACE_PLUGIN.iterdir()},
-            {".codex-plugin", ".mcp.json"},
+            {".codex-plugin", ".mcp.json", "skills"},
         )
 
     def test_browser_store_preflight_is_short_lived_and_non_mutating(self):

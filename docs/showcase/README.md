@@ -1,5 +1,56 @@
 # Showcase sources
 
+## Modeling recordings
+
+These excerpts come from finalized OBS window captures of the applications
+running the backpack workflows. Each asset uses a single continuous source
+interval at 1× playback. The crop keeps the modeling viewport and removes the
+title bars, surrounding panels and desktop. MP4s retain all 30 frames per second
+in the selected interval, and the looping GIFs sample the footage at 10 fps.
+
+| Workflow | Source size and duration | GIF source interval | MP4 source interval | Viewport crop `x, y, width, height` |
+| --- | --- | --- | --- | --- |
+| Blender, one scene with three logical lanes | 1958 × 1164, 10.633 s | [2.700–6.900 s](blender-modeling.gif) | [2.700–6.900 s](blender-modeling.mp4) | `108, 150, 1440, 792` |
+| Maya, native mesh construction | 1984 × 1048, 37.433 s | [9.800–17.800 s](maya-modeling.gif) | [7.400–23.600 s](maya-modeling.mp4) | `154, 316, 1240, 464` |
+| 3ds Max, serial shaded construction | 1674 × 888, 30.533 s | [9.800–18.800 s](3ds-max-modeling.gif) | [4.700–19.400 s](3ds-max-modeling.mp4) | `86, 204, 920, 404` |
+
+Intervals use the source video clock and exclude the ending timestamp. The
+Blender and Maya MP4s run from the empty work area to the built bags. The Maya
+GIF starts after shell construction has begun. The 3ds Max MP4 shows three
+successive builds, and its shorter GIF begins with the first bag already in view.
+The Blender and serial Max recordings use the same three designs with 75, 78
+and 77 parts. Max starts with zero objects. Each button click runs eight native
+feature builders for one bag, including chamfered boxes, profile meshes and
+splines. The saved Max scene contains 33 editable meshes, 138 chamfered boxes
+and 59 splines across the three bags. Maya starts from native primitives and
+applies face extrusions and bevels to a separate 41-mesh design. Its viewport
+shows edges during construction. Blender uses studio lighting and material
+colors. Model detail, viewport shading and the work per gesture differ.
+
+The installed Max batch recipe reproduces the 41-part Maya comparison design.
+These scripts call each host's native modeling API directly. DCC-MCP agents
+can also look up the [shared mesh-ops recipes](https://github.com/dcc-mcp/dcc-mcp-core/tree/477d57e36fdff727373592bb939b238d80089198/skills/mesh-ops)
+to discover canonical operations and adapter routes.
+
+### Original OBS sources
+
+| Workflow | SHA-256 |
+| --- | --- |
+| Blender | `4c8b41f33d47938a904b4111a86850daf7ca335fe5a9b3c2167223a1bf698230` |
+| Maya | `c4f6dfdc48e192d3db03214a908c67605d6ffaa00049faaeb7f4addcd2ebd2de` |
+| 3ds Max | `e74be956d7e2a695e0b158be8f86a8bc3f2116241f95ad4c41083fb2e204e46e` |
+
+### Published excerpts
+
+| Asset | Bytes | SHA-256 |
+| --- | ---: | --- |
+| [Blender GIF](blender-modeling.gif) | 491,919 | `93f3525073e47196cfb059ca985f5aa79f5d060a291df51e7b3d0e0b3cf9679d` |
+| [Blender MP4](blender-modeling.mp4) | 120,025 | `05ff29d5dd3f0e7becaea8d5e1815d6b9136e03bdecb37af264a87f0e554fea4` |
+| [Maya GIF](maya-modeling.gif) | 473,108 | `57452770c922183a3e1c084f337ea1487f3ef7275ffbceb629e5316ee1ddd81b` |
+| [Maya MP4](maya-modeling.mp4) | 677,530 | `0bfe3cc1c72fe2a3ce13ddf52e3fe2d894d54c3dc7b15d5b029c3dadacf530a5` |
+| [3ds Max GIF](3ds-max-modeling.gif) | 221,914 | `16d902825b5d9ceb6b88aeca7b7308fb5d947b78d5faf555bcdcf355c3f3332a` |
+| [3ds Max MP4](3ds-max-modeling.mp4) | 154,398 | `3c369663f12867ba9c0aeee8e5404bd633a49e13347187a9cc1e31c2718deb66` |
+
 ## ImageGen interface reconstruction: a headphone product-video edit
 
 - [Generated source PNG](kdenlive-headphones-workflow.png): 1672 × 941 pixels, 1,627,554 bytes; exact copy of the selected built-in ImageGen output.

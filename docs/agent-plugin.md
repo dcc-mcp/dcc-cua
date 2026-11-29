@@ -39,8 +39,10 @@ custom in-process embeddings, but it is not part of the packaged MCP flow.
 This checkout is a standalone Codex-compatible agent plugin. The root manifest
 is [.codex-plugin/plugin.json](../.codex-plugin/plugin.json); it exposes the
 repository `skills/` directory and local `dcc-cua mcp-server` bridge. The
-marketplace package under `plugins/dcc-cua-computer-use` contains only the MCP
-manifest and configuration, never Rust sources, build output, or `target/`.
+marketplace package under `plugins/dcc-cua-computer-use` includes the bridge
+configuration and the [backpack modeling skill](../plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/SKILL.md).
+The skill resolves its recipes and scripts inside the installed package. The
+root `cua-cli` skill points to that same copy in the checkout and release archive.
 
 ## Installation
 

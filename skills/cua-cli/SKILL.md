@@ -11,7 +11,7 @@ metadata:
     dcc: computer-use
     layer: infrastructure
     compatibility: dcc-cua 0.2+ on Windows, macOS, or Linux.
-    version: "0.4.2"
+    version: "0.5.0"
     search-hint: "dcc-cua CLI exact window multilingual profile localized aliases snapshot act verify UIA visual control banner long task recovery"
     tags: "computer-use, ui-control, infrastructure, read-only"
 ---
@@ -24,6 +24,12 @@ MCP, a DCC adapter, `dcc-mcp-cli`, or generic Computer Use. Use the released
 Browser skill. Keep authoritative scene, asset, or engine operations on an
 available typed DCC-MCP route; use dcc-cua for the exact-window UI path that the
 typed route cannot cover.
+
+For the three-backpack showcase in Blender, Maya or 3ds Max, use the
+[bundled modeling skill](../../plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/SKILL.md).
+It includes the recipe, DCC-specific scripts and instructions for checking the
+saved scene. Use the native batch route for an editable artifact. When a task
+also requires a recording or UI timing, collect exact-window evidence separately.
 
 For resident-Host commands (`ping`, `host-call`, `host-batch`), a
 `host_not_running` error means the selected local endpoint was missing or
