@@ -337,9 +337,10 @@ read last-error value after clearing it before the call. Neither NULL with error
 zero nor a previous HWND proves activation. The native BOOL trace is unchanged;
 actual foreground, instance, frame and final `WM_NULL` verification remain required.
 
-Before attaching the queues, target and current-foreground responsiveness use the
-existing 250 ms `WM_NULL` probe. This reduces exposure to an already hung queue;
-the interruption/native gate runs again after the probes, before the first attach.
+Before attaching the queues, each `WM_NULL` probe waits up to one second for the
+target or current foreground window to respond. A responsive window returns immediately.
+The same bound applies to the final synchronization after activation. The interruption
+and native instance checks run again before the first attach.
 Probes cannot bound synchronous `SetFocus` after a later OS race. Detaches run before
 propagating a returned guard or focus error. A request timeout or process shutdown
 does not itself establish that a blocked native call finished or detached. Do not
