@@ -5,6 +5,27 @@ MCP connection per measured phase. The coordinator queues work FIFO for each
 display. Independent display queues can run concurrently. Agents sharing a
 desktop share its foreground and pointer.
 
+![Native pointer operations on two separate X11 displays](../showcase/linux-dual-display/two-worker-pointers.gif)
+
+The linked visual is an earlier native pointer excerpt with fixed viewport
+crops and original-speed playback. Its recording is independent of the
+integer-distance benchmark below. The media note records its scope and timing.
+[Play MP4](../showcase/linux-dual-display/two-worker-pointers.mp4) ·
+[Media QA](../showcase/linux-dual-display/README.md) ·
+[Native measurement receipt](linux-dual-display-measurements.json)
+
+## Parallel planning in one scene
+
+A separate native experiment used three planner processes to prepare
+components A010, A011 and A026. One foreground connection delivered stock
+Blender Add Cube, numeric transforms and bevel sequentially into one scene.
+The run completed in 10.815 seconds including readbacks. Independent reopening
+confirmed each component's bounds and its 24 vertices and 26 faces.
+
+That result covers parallel planning with serialized native input. The
+dual-display benchmark covers concurrent input on two independent desktops.
+Neither measurement establishes simultaneous native edits to one scene.
+
 ## Reproduce
 
 Use Linux with Python 3, Xvfb, xauth, Openbox, wmctrl, a built DCC-CUA CLI, and
