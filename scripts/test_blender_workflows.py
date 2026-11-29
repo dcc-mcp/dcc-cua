@@ -251,14 +251,29 @@ def guarded_blender_task(binary, pid, window, directory, report, *, click=False)
 
         if os.name == "nt" or sys.platform.startswith("linux"):
             native_state = call("get_window_state", {})["state"]
-            report["initial_window"] = {k: native_state[k] for k in ("foreground", "bounds", "visible_bounds", "minimized") if k in native_state}
+            report["initial_window"] = {k: native_state[k] for k in (
+                "foreground", "bounds", "visible_bounds", "visible", "minimized", "maximized") if k in native_state}
             deadline = time.monotonic() + (1 if os.name == "nt" else 5)
             while not native_state["foreground"] and time.monotonic() < deadline:
                 time.sleep(0.15)
                 native_state = call("get_window_state", {})["state"]
-            if not native_state["foreground"] and os.name == "nt":
-                call("change_window_state", {"operation": "restore_activate"})
-                native_state = call("get_window_state", {})["state"]
+            if os.name == "nt":
+                if native_state["minimized"]:
+                    operation = "restore_activate"
+                elif not native_state["visible"]:
+                    raise RuntimeError("the bound Blender window is not visible")
+                elif not native_state["foreground"]:
+                    # A visible normal or maximized window uses the native
+                    # foreground handoff without changing its placement.
+                    operation = "activate"
+                else:
+                    operation = None
+                if operation is not None:
+                    report["activation_operation"] = operation
+                    call("change_window_state", {"operation": operation})
+                    native_state = call("get_window_state", {})["state"]
+                if native_state["minimized"] or not native_state["visible"]:
+                    raise RuntimeError("the bound Blender window is not available for foreground input")
             if not native_state["foreground"]:
                 raise RuntimeError("the bound Blender window did not receive foreground focus")
         snapshot = initial_snapshot(call, pid, window, report)

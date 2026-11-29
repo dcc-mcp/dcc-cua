@@ -1,14 +1,15 @@
 """Interrupt and resume a guarded multi-lane plan against the same Blender scene."""
 
-from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
 import subprocess
 import sys
+import time
 from uuid import uuid4
 
-from test_blender_workflows import NO_CONSOLE, ROOT, confirmed_sequence, guarded_blender_task, wait_scene
+from test_blender_workflows import (NO_CONSOLE, ROOT, confirmed_sequence, guarded_blender_task,
+                                   initial_snapshot, wait_scene)
 
 sys.path.insert(0, str(ROOT / "skills/cua-cli/scripts"))
 from checkpoint_plan import Action, Batch, Binding, Plan, Proof, Readback, run_plan
@@ -50,91 +51,130 @@ def evidence(scene, binding, requested, committed, fences):
     })
 
 
-def run_phase(binary, pid, window, directory, report, *, interrupt):
-    progress, fences = ((), 0) if interrupt else (PREFIX, 1)
+def scene_binding(directory, pid, window):
+    scene = sample_scene(directory)
+    if scene["pid"] != pid or not scene["document"]:
+        raise RuntimeError("Blender checkpoint document is outside the bound target")
+    return Binding(pid, window, scene["document"])
+
+
+def scene_plan(binding):
+    return Plan("blender-shared-scene", binding, ("mesh", "light"), (Batch("scene-edits", ACTIONS),))
+
+
+def apply_edits(call, snapshot, directory, report, binding, requested, delivered, committed, fences):
+    # The first request excludes the suffix. The final key fences the Blender
+    # event queue after those exact edits. The Host receipt and app fence prove
+    # the omitted IDs had no outstanding input.
+    action = {"action": "key_sequence", "input_kind": "raw_input", "intent": "ordinary_edit",
+              "delivery_mode": "foreground", "keys": [item.payload["key"] for item in delivered] + ["P"]}
+    receipt = call("execute_action", {"observation_id": snapshot["observation_id"],
+                                       "action": action, "capture_after": False})
+    report["delivery"] = confirmed_sequence(receipt, action)
+    report["dispatched"] = [item.id for item in delivered]
+    state = sample_scene(directory, fences=fences)
+    result = evidence(state, binding, requested, committed, fences)
+    report["app_events"] = state["events"]
+    report["app_objects"] = state["objects"]
+    report["app_fences"] = state["fences"]
+    return result
+
+
+def interrupt_coordinator(directory, binding):
+    """Hold the journal lock across the runner's confirmed Blender delivery."""
+    def readback(expected, requested):
+        if requested:
+            raise RuntimeError("interrupt worker requires a new checkpoint")
+        return evidence(sample_scene(directory), expected, requested, (), 0)
+
+    def dispatch(expected, batch_id, requested):
+        if batch_id != "scene-edits" or requested != ACTIONS:
+            raise RuntimeError("interrupt worker received an unexpected action batch")
+        if sys.stdin.readline() != "settled\n":
+            raise RuntimeError("runner did not confirm the guarded Blender prefix")
+        evidence(sample_scene(directory, fences=1), expected, requested, PREFIX, 1)
+        # Release the actual process lock by exiting before run_plan can commit.
+        os._exit(INTERRUPTED)
+
+    run_plan(scene_plan(binding), directory / "checkpoint.json", dispatch=dispatch, readback=readback)
+    raise RuntimeError("Blender checkpoint worker completed without interrupting")
+
+
+def pending_status(directory):
+    journal = json.loads((directory / "checkpoint.json").read_text(encoding="utf-8"))
+    statuses = {key: row["status"] for key, row in journal["entries"].items()}
+    if statuses != {action.id: "in_flight" for action in ACTIONS}:
+        raise RuntimeError("expected the entire Blender batch to be journaled in flight")
+    return statuses
+
+
+def dispatch_and_interrupt(binary, pid, window, directory, report):
     report["calls"] = []
-    with ExitStack() as task:
-        _, call, snapshot = task.enter_context(guarded_blender_task(binary, pid, window, directory, report))
-        scene = sample_scene(directory)
-        if scene["pid"] != pid or not scene["document"]:
-            raise RuntimeError("Blender checkpoint document is outside the bound target")
-        binding = Binding(pid, window, scene["document"])
-        plan = Plan("blender-shared-scene", binding, ("mesh", "light"), (Batch("scene-edits", ACTIONS),))
+    with guarded_blender_task(binary, pid, window, directory, report) as (_, call, _):
+        binding = scene_binding(directory, pid, window)
+        # Keep the native task and the activation policy with the same runner
+        # that launched Blender. The worker only owns the durable journal.
+        command = [sys.executable, "-B", str(Path(__file__).resolve()), str(directory),
+                   str(pid), str(window), binding.document_id]
+        with subprocess.Popen(command, creationflags=NO_CONSOLE, stdin=subprocess.PIPE,
+                              stdout=sys.stdout, stderr=sys.stderr, text=True) as worker:
+            try:
+                deadline = time.monotonic() + 15
+                while not (directory / "checkpoint.json").is_file():
+                    if worker.poll() is not None or time.monotonic() >= deadline:
+                        raise RuntimeError("Blender checkpoint worker did not prepare the batch")
+                    time.sleep(0.03)
+                pending_status(directory)
+                snapshot = initial_snapshot(call, pid, window, report)
+                target = snapshot["observation"]
+                if (target["process_id"], target["window_handle"]) != (pid, window):
+                    raise RuntimeError("Blender observation target changed before the checkpoint prefix")
+                result = apply_edits(call, snapshot, directory, report, binding, ACTIONS, PREFIX, PREFIX, 1)
+                report["readback"] = {action_id: proof.status for action_id, proof in result.proofs.items()}
+                try:
+                    worker.communicate("settled\n", timeout=15)
+                except subprocess.TimeoutExpired:
+                    raise RuntimeError("Blender checkpoint worker did not exit after verifying the prefix") from None
+                if worker.returncode != INTERRUPTED:
+                    raise RuntimeError(f"Blender checkpoint worker missed the controlled exit (code {worker.returncode})")
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+                    worker.wait(timeout=5)
+
+
+def resume_plan(binary, pid, window, directory, report):
+    report["calls"] = []
+    with guarded_blender_task(binary, pid, window, directory, report) as (_, call, snapshot):
+        binding = scene_binding(directory, pid, window)
 
         def readback(expected, requested):
-            if requested != (() if interrupt else ACTIONS):
+            if requested != ACTIONS:
                 raise RuntimeError("checkpoint requested unexpected application history")
-            result = evidence(sample_scene(directory), expected, requested, progress, fences)
+            result = evidence(sample_scene(directory), expected, requested, PREFIX, 1)
             report["readback"] = {action_id: proof.status for action_id, proof in result.proofs.items()}
             return result
 
         def dispatch(expected, batch_id, requested):
-            if requested != (ACTIONS if interrupt else SUFFIX):
+            if batch_id != "scene-edits" or requested != SUFFIX:
                 raise RuntimeError("checkpoint attempted to replay an edit or skip the pending suffix")
-            delivered = PREFIX if interrupt else requested
-            # The first request deliberately excludes the suffix. The final key
-            # fences the app event queue after those exact edits. Combined with
-            # the Host receipt, it proves the omitted IDs had no outstanding input.
-            action = {"action": "key_sequence", "input_kind": "raw_input", "intent": "ordinary_edit",
-                      "delivery_mode": "foreground", "keys": [item.payload["key"] for item in delivered] + ["P"]}
-            receipt = call("execute_action", {"observation_id": snapshot["observation_id"],
-                                               "action": action, "capture_after": False})
-            report["delivery"] = confirmed_sequence(receipt, action)
-            report["batch"] = batch_id
-            report["dispatched"] = [item.id for item in delivered]
-            state = sample_scene(directory, fences=fences + 1)
-            result = evidence(state, expected, requested, progress + delivered, fences + 1)
-            report["app_events"] = state["events"]
-            report["app_objects"] = state["objects"]
-            report["app_fences"] = state["fences"]
-            if interrupt:
-                # Shut down the native task while keeping Blender open. Exit
-                # this process with the journal lock still held and before the
-                # coordinator can commit the already observed app proofs.
-                task.close()
-                (directory / "checkpoint-interrupt.json").write_text(json.dumps(report), encoding="utf-8")
-                os._exit(INTERRUPTED)
-            return result
+            return apply_edits(call, snapshot, directory, report, expected, requested, requested, ACTIONS, 2)
 
-        return run_plan(plan, directory / "checkpoint.json", dispatch=dispatch, readback=readback)
+        return run_plan(scene_plan(binding), directory / "checkpoint.json", dispatch=dispatch, readback=readback)
 
 
 def benchmark_checkpoint(binary, pid, window, directory, report):
     checkpoint = report["checkpoint"] = {}
-    try:
-        # A Windows console created for the worker can take focus from the
-        # already launched fixture. Keep its attestation on the runner streams.
-        subprocess_result = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()),
-                                            str(binary), str(pid), str(window), str(directory)], timeout=90,
-                                           creationflags=NO_CONSOLE, stdin=subprocess.DEVNULL,
-                                           stdout=sys.stdout, stderr=sys.stderr)
-    except subprocess.TimeoutExpired:
-        raise RuntimeError("Blender checkpoint worker did not reach the interrupt boundary") from None
-    interrupted = directory / "checkpoint-interrupt.json"
-    if interrupted.is_file():
-        checkpoint["interrupt"] = json.loads(interrupted.read_text(encoding="utf-8"))
-    if subprocess_result.returncode != INTERRUPTED or "interrupt" not in checkpoint:
-        raise RuntimeError(f"Blender checkpoint worker missed the controlled exit (code {subprocess_result.returncode})")
-    pending = json.loads((directory / "checkpoint.json").read_text(encoding="utf-8"))["entries"]
-    checkpoint["after_exit"] = {key: row["status"] for key, row in pending.items()}
-    if checkpoint["after_exit"] != {action.id: "in_flight" for action in ACTIONS}:
-        raise RuntimeError("coordinator had already committed the interrupted Blender batch")
-
+    interrupted = checkpoint["interrupt"] = {}
+    dispatch_and_interrupt(binary, pid, window, directory, interrupted)
+    checkpoint["after_exit"] = pending_status(directory)
     resume = checkpoint["resume"] = {}
-    verified = run_phase(binary, pid, window, directory, resume, interrupt=False)["entries"]
+    verified = resume_plan(binary, pid, window, directory, resume)["entries"]
     checkpoint["final"] = {key: row["status"] for key, row in verified.items()}
     if checkpoint["final"] != {action.id: "verified" for action in ACTIONS}:
         raise RuntimeError("checkpoint did not verify every Blender action after resume")
 
 
 if __name__ == "__main__":
-    binary, pid, window, folder = sys.argv[1:]
-    directory = Path(folder)
-    report = {}
-    try:
-        run_phase(Path(binary), int(pid), int(window), directory, report, interrupt=True)
-        raise RuntimeError("Blender checkpoint worker completed without interrupting")
-    finally:
-        # The deliberate process exit writes its report before exiting. This
-        # fallback keeps structured diagnostics for unexpected worker failures.
-        (directory / "checkpoint-interrupt.json").write_text(json.dumps(report), encoding="utf-8")
+    folder, pid, window, document_id = sys.argv[1:]
+    interrupt_coordinator(Path(folder), Binding(int(pid), int(window), document_id))
