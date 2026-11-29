@@ -504,7 +504,7 @@ impl LinuxPixels {
                 ..Default::default()
             };
             if matches!(action.action.as_str(), "move" | "click" | "drag") {
-                self.pointer_action(action, base, guard, &frame, &mut attempted)?;
+                self.pointer_action(action, base, guard, &frame, &map, &mut attempted)?;
             } else {
                 for (index, chord) in steps.iter().enumerate() {
                     if index != 0 {

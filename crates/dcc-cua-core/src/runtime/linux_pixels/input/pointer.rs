@@ -8,6 +8,7 @@ impl LinuxPixels {
         base: KeyPressEvent,
         guard: &InputGuard<'_>,
         frame: &ExecutionFrame,
+        map: &Keymap,
         attempted: &mut bool,
     ) -> ComputerUseResult<()> {
         if !action.modifiers.is_empty() || action.button.as_deref().is_some_and(|b| b != "left") {
@@ -75,6 +76,7 @@ impl LinuxPixels {
                 if self.pointer_destination(event.root_x, event.root_y)? != destination {
                     return Err(invalid("X11 pointer destination changed"));
                 }
+                self.require_unmodified_keyboard(map)?;
                 let pointer = self
                     .connection
                     .query_pointer(self.window)

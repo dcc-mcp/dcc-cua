@@ -140,6 +140,7 @@ impl Fixture {
 #[case("revoke", Some(ComputerUseErrorCode::InvalidAction))]
 #[case("escape", Some(ComputerUseErrorCode::UserInterrupted))]
 #[case("modifier", Some(ComputerUseErrorCode::InvalidAction))]
+#[case("lock", Some(ComputerUseErrorCode::InvalidAction))]
 #[tokio::test]
 #[ignore = "requires a private authenticated Xvfb display"]
 async fn linux_pixels_native_sequence_revalidates_after_delivered_prefix(
@@ -297,7 +298,7 @@ async fn linux_pixels_native_sequence_revalidates_after_delivered_prefix(
                 .check()
                 .unwrap(),
             "revoke" => lease.revoke(),
-            "escape" | "modifier" => {
+            "escape" | "modifier" | "lock" => {
                 let first = fixture.connection.setup().min_keycode;
                 let count = fixture.connection.setup().max_keycode - first + 1;
                 let map = fixture
@@ -308,7 +309,7 @@ async fn linux_pixels_native_sequence_revalidates_after_delivered_prefix(
                     .unwrap();
                 let symbol = match (cause, operation) {
                     ("escape", _) => 0xff1b,
-                    (_, "key_sequence") => 0xffe5,
+                    ("lock", _) | (_, "key_sequence") => 0xffe5,
                     _ => 0xffe1,
                 };
                 let keycode = first
@@ -399,6 +400,15 @@ async fn linux_pixels_native_sequence_revalidates_after_delivered_prefix(
     if operation == "drag" {
         let (x, y) = if expected.is_some() { (5, 5) } else { (55, 35) };
         assert_eq!(releases, [(fixture.window, 1, x, y)]);
+        if cause == "lock" {
+            let pointer = fixture
+                .connection
+                .query_pointer(fixture.window)
+                .unwrap()
+                .reply()
+                .unwrap();
+            assert_eq!((pointer.win_x, pointer.win_y), (5, 5));
+        }
     } else {
         assert!(releases.is_empty());
     }
