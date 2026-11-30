@@ -21,6 +21,12 @@ connection, checkpoint, and application state. This can include independent
 browser DOM discovery, non-focus form operations, and Windows background UIA
 controls when the runtime advertises the required concurrency.
 
+Preserve each worker's process and document across related decisions. Record
+whether the runtime attached to an existing target or created a runtime-owned
+instance, then retain that exact PID/HWND on the worker. Retries and checkpoint
+resume use the live binding and fresh readback. A new GUI launch is a new task
+boundary and requires explicit user authorization.
+
 Serialize every worker that consumes the same native keyboard, pointer, focus,
 active tab, selection, modal chain, or application-global transaction. Keep
 browser form entry and submit on one worker when focus or field dependencies are

@@ -51,7 +51,10 @@ browser, form, and independent background UI work. For complex workflows it
 automatically selects a bounded decision program, uses an explicit application
 gesture adapter when one owns the operation, runs isolated targets in parallel
 when the Host advertises that concurrency, serializes shared native focus, and
-retains checkpoint evidence for resume.
+retains checkpoint evidence for resume. Related steps keep the existing DCC
+process and document, distinguish attachment to an existing PID/HWND from a
+runtime-created instance, and use the resulting exact binding throughout the
+task.
 
 ## Installation
 

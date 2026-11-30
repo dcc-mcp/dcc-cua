@@ -50,6 +50,12 @@ script, decision program, or parallel workers.
 1. Discover the typed DCC-MCP route, exact application target, and available
    capabilities. Use an owning typed tool or an explicit application gesture
    adapter when it directly expresses the operation. Verify its typed result.
+   Keep the same DCC PID/HWND and open document across related steps. Before the
+   first UI operation, identify whether the runtime attached to an existing
+   target or created a runtime-owned instance. For a created instance, carry the
+   returned PID/HWND through the rest of the task. A failed step or resumed
+   checkpoint requires a fresh observation or a typed blocker against that same
+   live target; a separate GUI launch requires a new explicit request.
 2. Decompose the remaining work into focus domains. A focus domain includes one
    interactive desktop, its foreground keyboard and pointer stream, active
    controls, modal chains, and any application state changed by those inputs.
