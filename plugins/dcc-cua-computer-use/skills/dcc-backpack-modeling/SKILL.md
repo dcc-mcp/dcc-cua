@@ -46,3 +46,5 @@ On runtimes advertising
 `response_projection`, use `structured_only` alongside `method` for steps
 verified from application state. Return `full` when judging silhouettes,
 bevels, or shading. A capture on either route must match the bound window.
+
+For a visual refinement or a matched showcase across DCCs, also use the installed `dcc-model-quality` skill.
