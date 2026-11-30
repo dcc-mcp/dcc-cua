@@ -279,7 +279,7 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         stdoutln!("dcc-cua {}", env!("CARGO_PKG_VERSION"));
         return Ok(());
     }
-    reject_unknown_flags(&flags)?;
+    reject_unknown_flags(&command, &flags)?;
     if is_help_request(&command, &flags) {
         print_help()?;
         return Ok(());
@@ -1771,15 +1771,15 @@ async fn launch_app(
 
 fn launch_request(flags: &[String]) -> ComputerUseLaunchRequest {
     ComputerUseLaunchRequest {
-        name: flag_value(flags, "--name"),
-        bundle_id: flag_value(flags, "--bundle-id"),
-        aumid: flag_value(flags, "--aumid"),
-        path: flag_value(flags, "--path"),
-        launch_path: flag_value(flags, "--launch-path"),
-        urls: flag_values(flags, "--url"),
-        additional_arguments: flag_values(flags, "--arg"),
-        creates_new_application_instance: has_flag(flags, "--new-instance"),
-        start_minimized: has_flag(flags, "--start-minimized"),
+        name: launch_flag_value(flags, "--name"),
+        bundle_id: launch_flag_value(flags, "--bundle-id"),
+        aumid: launch_flag_value(flags, "--aumid"),
+        path: launch_flag_value(flags, "--path"),
+        launch_path: launch_flag_value(flags, "--launch-path"),
+        urls: launch_flag_values(flags, "--url"),
+        additional_arguments: launch_flag_values(flags, "--arg"),
+        creates_new_application_instance: launch_has_flag(flags, "--new-instance"),
+        start_minimized: launch_has_flag(flags, "--start-minimized"),
     }
 }
 
