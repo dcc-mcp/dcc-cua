@@ -39,6 +39,14 @@ MARKETPLACE_PLUGIN = ROOT / "plugins" / "dcc-cua-computer-use"
 README = ROOT / "README.md"
 README_ZH = ROOT / "README.zh-CN.md"
 CLI_SKILL = ROOT / "skills" / "cua-cli" / "SKILL.md"
+MARKETPLACE_CUA_SKILL = (
+    ROOT
+    / "plugins"
+    / "dcc-cua-computer-use"
+    / "skills"
+    / "cua-cli"
+    / "SKILL.md"
+)
 CHECKOUT_ACTION = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 DOWNLOAD_ACTION = "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093"
 UPLOAD_ACTION = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
@@ -526,6 +534,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn(b"\r", README.read_bytes())
         self.assertNotIn(b"\r", README_ZH.read_bytes())
         self.assertNotIn(b"\r", CLI_SKILL.read_bytes())
+        self.assertNotIn(b"\r", MARKETPLACE_CUA_SKILL.read_bytes())
 
     def test_release_matrix_builds_every_supported_native_target(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
@@ -1365,6 +1374,32 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertIsNotNone(metadata)
             selection_text = " ".join(metadata.group(1).lower().split())
 
+            links = re.findall(r"\[[^]]+\]\(([^)]+)\)", router)
+            self.assertTrue(
+                {
+                    "../dcc-backpack-modeling/scripts/checkpoint_plan.py",
+                    "../dcc-backpack-modeling/references/native-ui.md#run-the-isolated-task-jsonl-acceptance-fixture",
+                }.issubset(links)
+            )
+            for target in links:
+                relative = target.split("#", 1)[0]
+                if not relative or "://" in relative:
+                    continue
+                with self.subTest(link=target):
+                    self.assertTrue(
+                        (skills_root / "cua-cli" / relative).resolve().is_file(),
+                        target,
+                    )
+
+            checkpoint = (
+                skills_root
+                / "dcc-backpack-modeling"
+                / "scripts"
+                / "checkpoint_plan.py"
+            ).read_text(encoding="utf-8")
+            self.assertIn("class Binding", checkpoint)
+            self.assertIn("def run_program", checkpoint)
+
         for trigger in (
             "default general dcc-cua",
             "browser, form",
@@ -1382,6 +1417,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for requirement in (
             "start_task",
             "get_window_state",
+            "dcc-cua mcp-server",
+            "dcc-cua task-jsonl",
+            "dcc-cua manifest",
+            "result.iserror",
             "at most 64 named actions",
             "at most 64 batches",
             "local task journal",
@@ -1391,6 +1430,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "parallelize only isolated domains",
             "preserve evidence for resume",
             "same-document production continuation",
+            "native ui is the required path",
+            "explicit fresh-fixture demo",
         ):
             with self.subTest(requirement=requirement):
                 self.assertIn(requirement, normalized)

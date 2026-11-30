@@ -31,6 +31,11 @@ an available typed DCC-MCP tool or an explicit application gesture adapter when
 it directly expresses the operation, then verify the typed result. Do not fall
 back to generic Computer Use or a browser-side control skill.
 
+For a task that explicitly asks for native UI modeling or hand-built artifact
+work, native UI is the required path. A typed geometry operation may support
+inspection or an explicitly requested scripted or batch route, but it must not
+replace the requested UI gestures or their evidence.
+
 Before the first observation or input, report
 `provider=dcc-cua runtime=<version> pid=<pid> hwnd=<hwnd>` for the bound target.
 
@@ -72,10 +77,22 @@ not run a new-document test fixture or modeling launcher.
 
 ## Keep one task connection
 
-Keep one DCC-CUA MCP connection open from `start_task` through all observations,
-actions, readbacks, and `stop_task`. Task IDs and observation, element, browser,
-and window-state references are connection-scoped. They cannot cross a
-disconnect or be reused by another connection.
+Agents use `dcc-cua mcp-server`. A terminal script may use
+`dcc-cua task-jsonl` only when the installed runtime advertises it. Inspect
+`dcc-cua manifest` and the command help before selecting the terminal path. A
+compatibility version in this skill does not prove that `task-jsonl` exists. If
+the runtime does not advertise it, use `mcp-server` or update the runtime.
+
+Keep one `mcp-server` or `task-jsonl` process open from `start_task` through all
+observations, actions, readbacks, and `stop_task`. Task IDs and observation,
+element, browser, and window-state references are connection-scoped. They
+cannot cross a disconnect or be reused by another connection.
+
+For `task-jsonl`, send one `{id,name,arguments}` object per line. Match every
+reply to its request ID and check protocol errors plus `result.isError` before
+reading `result.structuredContent`. Both surfaces expose the same
+`start_task`, `get_window_state`, bounded task calls, and `stop_task` lifecycle
+on their original connection.
 
 After a reconnect, create a new authorized task for the same verified live
 process, window, and document, then obtain a fresh observation. The local task
@@ -83,6 +100,12 @@ journal can preserve native target identity across connections. It cannot make
 the old task or opaque references resumable.
 
 ## Bound the decision program
+
+The packaged executable coordinator is
+[checkpoint_plan.py](../dcc-backpack-modeling/scripts/checkpoint_plan.py).
+Import its `Binding`, `Action`, `Batch`, `Readback`, and `run_program` contracts
+from the installed bundle. The caller supplies readback, decision, and dispatch
+callbacks for the current task. Do not copy the helper into a task document.
 
 - Declare at most 64 named actions in one batch and at most 64 batches in one
   program.
@@ -101,6 +124,11 @@ the old task or opaque references resumable.
 A navigation or submission that replaces the document ends the current
 program. Verify the destination, bind the new document identity, and start a
 new program. Do not continue dispatching against the old document.
+
+For Blender, the explicit fresh-fixture demo is the
+[isolated Task JSONL acceptance fixture](../dcc-backpack-modeling/references/native-ui.md#run-the-isolated-task-jsonl-acceptance-fixture).
+It launches new Blender documents for an isolated test. It is not production
+continuation guidance and must not be run to retry work in an existing scene.
 
 ## Parallelize only isolated domains
 
