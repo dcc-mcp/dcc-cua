@@ -86,7 +86,7 @@ def _polygon_distance(first, second):
     def point_segment(point, start, end):
         edge = (end[0] - start[0], end[1] - start[1])
         squared = edge[0] * edge[0] + edge[1] * edge[1]
-        if squared <= _EPSILON:
+        if squared == 0.0:
             return math.dist(point, start)
         offset = (point[0] - start[0], point[1] - start[1])
         amount = max(0.0, min(1.0, (offset[0] * edge[0] + offset[1] * edge[1]) / squared))
@@ -341,6 +341,7 @@ def _dag_path_is_visible(shape):
 
 
 def _shape_names(requested, all_visible):
+    requested_scope = requested is not None
     nodes = requested or (
         None if all_visible else cmds.ls(selection=True, long=True, allPaths=True)
     )
@@ -372,10 +373,21 @@ def _shape_names(requested, all_visible):
                     noIntermediate=True,
                     fullPath=True,
                 ) or []
+                root_prefix = match + "|"
                 for descendant in descendants:
-                    node_shapes.update(cmds.ls(descendant, long=True, allPaths=True) or [])
+                    for path in cmds.ls(descendant, long=True, allPaths=True) or []:
+                        if path.startswith(root_prefix):
+                            node_shapes.add(path)
         if not node_shapes:
             raise ValueError(f"mesh scope name contains no polygon mesh: {node!r}")
+        if requested_scope:
+            node_shapes = {
+                shape
+                for shape in node_shapes
+                if not cmds.getAttr(shape + ".intermediateObject")
+            }
+        if not node_shapes:
+            raise ValueError(f"mesh scope name contains no auditable polygon mesh: {node!r}")
         shapes.update(node_shapes)
     result = []
     for shape in sorted(shapes):
@@ -604,7 +616,7 @@ def _mesh_report(shape, uv_set, resolution):
         "mesh": shape,
         "uv_set": active_set,
         "uv_set_available": True,
-        "native_overlap_checkable": True,
+        "native_overlap_checkable": bool(triangles),
         "uv_set_error": None,
         "faces": int(mesh.numPolygons),
         "triangles": len(triangles),
@@ -779,6 +791,8 @@ def _native_overlap_faces(shapes, uv_set=None):
         return []
     previous = cmds.ls(selection=True, flatten=True) or []
     previous_uv_sets = {}
+    overlaps = []
+    audit_error = None
     try:
         if uv_set:
             for shape in shapes:
@@ -789,16 +803,32 @@ def _native_overlap_faces(shapes, uv_set=None):
                 if current_set != uv_set:
                     cmds.polyUVSet(shape, currentUVSet=True, uvSet=uv_set)
         cmds.select([shape + ".map[*]" for shape in shapes], replace=True)
-        return sorted(cmds.polyUVOverlap(overlappingComponents=True) or [])
-    finally:
+        overlaps = sorted(cmds.polyUVOverlap(overlappingComponents=True) or [])
+    except Exception as error:
+        audit_error = error
+
+    restore_errors = []
+    for shape, previous_set in previous_uv_sets.items():
         try:
-            for shape, previous_set in previous_uv_sets.items():
-                cmds.polyUVSet(shape, currentUVSet=True, uvSet=previous_set)
-        finally:
-            if previous:
-                cmds.select(previous, replace=True)
-            else:
-                cmds.select(clear=True)
+            cmds.polyUVSet(shape, currentUVSet=True, uvSet=previous_set)
+        except Exception as error:
+            restore_errors.append(f"{shape}: {error}")
+    try:
+        if previous:
+            cmds.select(previous, replace=True)
+        else:
+            cmds.select(clear=True)
+    except Exception as error:
+        restore_errors.append(f"selection: {error}")
+
+    if restore_errors:
+        details = "; ".join(restore_errors)
+        if audit_error is not None:
+            details = f"native overlap: {audit_error}; restore: {details}"
+        raise RuntimeError(f"UV audit state restoration failed: {details}") from audit_error
+    if audit_error is not None:
+        raise RuntimeError(str(audit_error)) from audit_error
+    return overlaps
 
 
 def audit(shapes, resolution=2048, padding_pixels=16, uv_set=None, aspect_limit=None,
@@ -847,12 +877,13 @@ def audit(shapes, resolution=2048, padding_pixels=16, uv_set=None, aspect_limit=
     native_shapes = [
         report["mesh"] for report in reports if report["native_overlap_checkable"]
     ]
+    native_overlaps = []
     native_overlap_error = None
-    try:
-        native_overlaps = _native_overlap_faces(native_shapes, uv_set)
-    except RuntimeError as error:
-        native_overlaps = []
-        native_overlap_error = str(error)
+    if native_shapes:
+        try:
+            native_overlaps = _native_overlap_faces(native_shapes, uv_set)
+        except RuntimeError as error:
+            native_overlap_error = str(error)
     topology_values = [report["topology_aspect_area_weighted_p95"] for report in reports]
     jacobian_values = [report["jacobian_anisotropy_area_weighted_p95"] for report in reports]
     automated_pass = (
@@ -1088,7 +1119,7 @@ def main():
 
     try:
         scene, args.output = _resolve_scene_and_output(args.scene, args.output)
-    except ValueError as error:
+    except (OSError, ValueError) as error:
         parser.error(str(error))
     if scene is not None:
         scene_before = hashlib.sha256(scene.read_bytes()).hexdigest()
@@ -1107,8 +1138,13 @@ def main():
 
     references = _reference_status()
     reference_files = _reference_file_paths(references)
+    open_scene = None
+    if scene is None:
+        open_scene_name = cmds.file(query=True, sceneName=True)
+        if open_scene_name:
+            open_scene = Path(open_scene_name)
     try:
-        _ensure_output_is_not_input(args.output, [scene, *reference_files])
+        _ensure_output_is_not_input(args.output, [scene or open_scene, *reference_files])
     except ValueError as error:
         parser.error(str(error))
 

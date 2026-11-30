@@ -1,5 +1,6 @@
 """Synthetic regressions for the backpack Maya topology and UV verifier."""
 
+import io
 import json
 import math
 from itertools import combinations
@@ -116,6 +117,28 @@ class UvRelationTests(unittest.TestCase):
         self.assertEqual(coincident_report["cross_mesh_positive_area"], 1)
         self.assertEqual(nearby_report["cross_mesh_padding_violations"], 1)
 
+    def test_short_nonzero_edge_uses_its_projected_distance(self):
+        first = self.triangle(
+            "first",
+            0,
+            (0, 0),
+            ((0.125, 0.25), (0.125, 0.25 + 2**-17), (0.0625, 0.25)),
+        )
+        second = self.triangle(
+            "second",
+            0,
+            (0, 0),
+            (
+                (0.125 + 2**-13 - 2**-26, 0.25 + 2**-18),
+                (0.1875, 0.234375),
+                (0.1875, 0.265625),
+            ),
+        )
+
+        report = verifier._uv_relations([first, second], 1, 8192)
+
+        self.assertEqual(report["cross_mesh_padding_violations"], 1)
+
     def test_same_mesh_island_padding_is_checked_separately(self):
         first = {
             **self.triangle("mesh", 0, (0, 0), ((0.2, 0.2), (0.3, 0.2), (0.2, 0.3))),
@@ -196,7 +219,7 @@ class UvRelationTests(unittest.TestCase):
             "A", 0, (0, 0), ((0.1, 0.1), (0.2, 0.1), (0.1, 0.2))
         )
         distractor = self.triangle(
-            "B", 0, (0, 0), ((0.25, 0.8), (0.3, 0.8), (0.25, 0.9))
+            "B", 0, (0, 0), ((0.203, 0.8), (0.253, 0.8), (0.203, 0.9))
         )
         later = self.triangle(
             "C", 0, (0, 0), ((0.205, 0.1), (0.305, 0.1), (0.205, 0.2))
@@ -361,7 +384,7 @@ class MeshReportTests(unittest.TestCase):
 
             @staticmethod
             def getAssignedUVs(uv_set):
-                return [], []
+                return [0], []
 
             @staticmethod
             def getUVs(uv_set):
@@ -374,6 +397,18 @@ class MeshReportTests(unittest.TestCase):
         self.assertTrue(report["uv_set_available"])
         self.assertFalse(report["native_overlap_checkable"])
         self.assertEqual(report["missing_uv_faces"], 1)
+        with (
+            patch.object(verifier, "cmds", object()),
+            patch.object(verifier, "om", object()),
+            patch.object(verifier, "_mesh_report", return_value=(report, [])),
+            patch.object(verifier, "_native_overlap_faces", return_value=[]) as native,
+        ):
+            result = verifier.audit(
+                ["|Pack|geo"], resolution=100, padding_pixels=0, uv_set="map1"
+            )
+
+        self.assertFalse(result["automated_audit_passed"])
+        native.assert_not_called()
 
 
 class AuditGateTests(unittest.TestCase):
@@ -408,7 +443,7 @@ class AuditGateTests(unittest.TestCase):
 
         self.assertFalse(result["automated_audit_passed"])
         self.assertEqual(result["summary"]["missingUvSets"], 1)
-        native.assert_called_once_with([], "map1")
+        native.assert_not_called()
 
     def test_empty_named_uv_set_fails_without_native_overlap(self):
         report = self._report("empty", native_overlap_checkable=False, missing_uv_faces=1)
@@ -423,7 +458,19 @@ class AuditGateTests(unittest.TestCase):
         self.assertFalse(result["automated_audit_passed"])
         self.assertEqual(result["summary"]["missingUvSets"], 0)
         self.assertEqual(result["summary"]["missingUvFaces"], 1)
-        native.assert_called_once_with([], "map1")
+        native.assert_not_called()
+
+    def test_mapped_mesh_still_dispatches_native_overlap(self):
+        report = self._report("mapped")
+        with (
+            patch.object(verifier, "cmds", object()),
+            patch.object(verifier, "om", object()),
+            patch.object(verifier, "_mesh_report", return_value=(report, [])),
+            patch.object(verifier, "_native_overlap_faces", return_value=[]) as native,
+        ):
+            verifier.audit(["mapped"], resolution=100, padding_pixels=0, uv_set="map1")
+
+        native.assert_called_once_with(["mapped"], "map1")
 
     def test_native_overlap_failure_is_reported_without_losing_the_audit(self):
         report = self._report("mesh")
@@ -506,6 +553,45 @@ class NativeOverlapTests(unittest.TestCase):
         self.assertEqual(commands.current, {"first": "map1", "second": "lightmap"})
         self.assertEqual(commands.selected, ["previous"])
 
+    def test_restore_failure_does_not_prevent_other_uv_sets_or_selection_restoring(self):
+        class _Commands:
+            def __init__(self):
+                self.original = {"first": "map1", "second": "map2"}
+                self.current = dict(self.original)
+                self.selected = ["previous"]
+                self.restored = []
+
+            def ls(self, selection=False, flatten=False):
+                return list(self.selected) if selection else []
+
+            def polyUVSet(self, shape, query=False, currentUVSet=False, uvSet=None):
+                if query:
+                    return [self.current[shape]]
+                if shape == "first" and uvSet == "map1":
+                    raise RuntimeError("first restore denied")
+                if uvSet == self.original[shape]:
+                    self.restored.append(shape)
+                self.current[shape] = uvSet
+                return None
+
+            def select(self, items=None, replace=False, clear=False):
+                if clear:
+                    self.selected = []
+                elif replace:
+                    self.selected = list(items)
+
+            def polyUVOverlap(self, overlappingComponents=False):
+                return []
+
+        commands = _Commands()
+        with patch.object(verifier, "cmds", commands):
+            with self.assertRaisesRegex(RuntimeError, "first restore denied"):
+                verifier._native_overlap_faces(["first", "second"], uv_set="lightmap")
+
+        self.assertEqual(commands.restored, ["second"])
+        self.assertEqual(commands.current, {"first": "lightmap", "second": "map2"})
+        self.assertEqual(commands.selected, ["previous"])
+
 
 class ReportSafetyTests(unittest.TestCase):
     def test_non_finite_metric_values_are_reported_explicitly(self):
@@ -539,6 +625,46 @@ class ReportSafetyTests(unittest.TestCase):
 
             self.assertEqual(resolved_scene, scene.resolve())
             self.assertEqual(resolved_output, (Path(directory) / "report.json").resolve())
+
+    def test_missing_scene_is_reported_as_a_command_line_error(self):
+        with TemporaryDirectory() as directory:
+            missing = Path(directory) / "missing.ma"
+            with (
+                patch.object(verifier, "cmds", object()),
+                patch.object(verifier, "om", object()),
+                patch.object(sys, "argv", ["maya_uv_verify.py", "--scene", str(missing)]),
+                patch("sys.stderr", new=io.StringIO()),
+            ):
+                with self.assertRaises(SystemExit) as raised:
+                    verifier.main()
+
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_open_scene_cannot_be_overwritten_when_scene_flag_is_omitted(self):
+        class _Commands:
+            @staticmethod
+            def file(query=False, sceneName=False):
+                assert query
+                assert sceneName
+                return "C:/assets/open.ma"
+
+        open_scene = Path("C:/assets/open.ma")
+        with (
+            patch.object(verifier, "cmds", _Commands()),
+            patch.object(verifier, "om", object()),
+            patch.object(
+                sys,
+                "argv",
+                ["maya_uv_verify.py", "--all-visible", "--output", str(open_scene)],
+            ),
+            patch.object(verifier, "_reference_status", return_value={}),
+            patch.object(verifier, "_reference_file_paths", return_value=[]),
+            patch("sys.stderr", new=io.StringIO()),
+        ):
+            with self.assertRaises(SystemExit) as raised:
+                verifier.main()
+
+        self.assertEqual(raised.exception.code, 2)
 
     def test_report_output_must_not_overwrite_a_referenced_file(self):
         with TemporaryDirectory() as directory:
@@ -605,6 +731,54 @@ class ShapeScopeTests(unittest.TestCase):
         with patch.object(verifier, "cmds", _Commands()):
             with self.assertRaisesRegex(ValueError, "ambiguous"):
                 verifier._shape_names(["geo"], False)
+
+    def test_instanced_descendants_outside_the_requested_root_are_excluded(self):
+        class _Commands:
+            @staticmethod
+            def ls(node=None, long=False, allPaths=False, **kwargs):
+                if node == "PackGroup":
+                    return ["|Pack"]
+                if node == "|Pack|geo":
+                    return ["|Pack|geo", "|Other|geo"]
+                return []
+
+            @staticmethod
+            def nodeType(node):
+                return "transform" if node == "|Pack" else "mesh"
+
+            @staticmethod
+            def listRelatives(node, **kwargs):
+                return ["|Pack|geo"]
+
+            @staticmethod
+            def getAttr(attribute):
+                assert attribute.endswith(".intermediateObject")
+                return False
+
+        with patch.object(verifier, "cmds", _Commands()):
+            self.assertEqual(verifier._shape_names(["PackGroup"], False), ["|Pack|geo"])
+
+    def test_mixed_explicit_scope_with_an_intermediate_mesh_fails(self):
+        class _Commands:
+            @staticmethod
+            def ls(node=None, long=False, allPaths=False, **kwargs):
+                return {
+                    "valid": ["|Pack|valid"],
+                    "geoOrig": ["|Pack|geoOrig"],
+                }.get(node, [])
+
+            @staticmethod
+            def nodeType(node):
+                return "mesh"
+
+            @staticmethod
+            def getAttr(attribute):
+                assert attribute.endswith(".intermediateObject")
+                return attribute.startswith("|Pack|geoOrig")
+
+        with patch.object(verifier, "cmds", _Commands()):
+            with self.assertRaisesRegex(ValueError, "no auditable polygon mesh"):
+                verifier._shape_names(["valid", "geoOrig"], False)
 
     def test_reference_status_uses_actual_loaded_state(self):
         class _Commands:
