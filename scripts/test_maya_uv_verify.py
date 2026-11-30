@@ -2,6 +2,7 @@
 
 import json
 import math
+from itertools import combinations
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
@@ -172,6 +173,77 @@ class UvRelationTests(unittest.TestCase):
         self.assertTrue(verifier._bounds_may_be_within_padding(first, (0.105, 0.2, 0.0, 0.1), 0.01))
         self.assertFalse(verifier._bounds_may_be_within_padding(first, (0.2, 0.3, 0.0, 0.1), 0.01))
         self.assertFalse(verifier._bounds_may_be_within_padding(first, (0.0, 0.1, 0.2, 0.3), 0.01))
+
+    def test_y_distractor_does_not_expire_unseen_overlap_pair(self):
+        first = self.triangle(
+            "A", 0, (0, 0), ((0.01, 0.05), (0.8, 0.05), (0.7, 0.22))
+        )
+        distractor = self.triangle(
+            "B", 0, (0, 0), ((0.05, 0.8), (0.06, 0.8), (0.05, 0.85))
+        )
+        later = self.triangle(
+            "C", 0, (0, 0), ((0.3, 0.08), (0.42, 0.08), (0.4, 0.1))
+        )
+
+        direct = verifier._uv_relations([first, later], 0, 2048)
+        with_distractor = verifier._uv_relations([first, distractor, later], 0, 2048)
+
+        self.assertEqual(direct["cross_mesh_positive_area"], 1)
+        self.assertEqual(with_distractor["cross_mesh_positive_area"], 1)
+
+    def test_y_distractor_does_not_expire_unseen_padding_pair(self):
+        first = self.triangle(
+            "A", 0, (0, 0), ((0.1, 0.1), (0.2, 0.1), (0.1, 0.2))
+        )
+        distractor = self.triangle(
+            "B", 0, (0, 0), ((0.25, 0.8), (0.3, 0.8), (0.25, 0.9))
+        )
+        later = self.triangle(
+            "C", 0, (0, 0), ((0.205, 0.1), (0.305, 0.1), (0.205, 0.2))
+        )
+
+        direct = verifier._uv_relations([first, later], 20.48, 2048)
+        with_distractor = verifier._uv_relations([first, distractor, later], 20.48, 2048)
+
+        self.assertEqual(direct["cross_mesh_padding_violations"], 1)
+        self.assertEqual(with_distractor["cross_mesh_padding_violations"], 1)
+
+    def test_sweep_matches_all_pairs_oracle_with_x_and_y_distractors(self):
+        anchors = (
+            (0.01, 0.05),
+            (0.05, 0.08),
+            (0.22, 0.05),
+            (0.50, 0.08),
+            (0.51, 0.50),
+            (0.02, 0.70),
+            (0.30, 0.90),
+            (0.49, 0.49),
+            (0.06, 0.30),
+        )
+        triangles = [
+            self.triangle(
+                f"mesh-{index}",
+                0,
+                (0, 0),
+                ((x, y), (x + 0.08, y), (x + 0.04, y + 0.08)),
+            )
+            for index, (x, y) in enumerate(anchors)
+        ]
+
+        for padding in (0.0, 0.02, 0.06):
+            expected_overlaps = 0
+            expected_padding = 0
+            for first, second in combinations(triangles, 2):
+                area = verifier.triangle_overlap_area(first["uv"], second["uv"])
+                if area > verifier._EPSILON:
+                    expected_overlaps += 1
+                elif verifier._polygon_distance(first["uv"], second["uv"]) < padding:
+                    expected_padding += 1
+
+            actual = verifier._uv_relations(triangles, padding * 2048, 2048)
+
+            self.assertEqual(actual["cross_mesh_positive_area"], expected_overlaps)
+            self.assertEqual(actual["cross_mesh_padding_violations"], expected_padding)
 
     def test_triangle_tile_uses_integer_floor(self):
         self.assertEqual(verifier._tile_coordinates(1.02, 2.99), (1, 2))

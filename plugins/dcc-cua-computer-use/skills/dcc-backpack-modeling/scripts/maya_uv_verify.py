@@ -723,12 +723,16 @@ def _uv_relations(triangles, padding_pixels, resolution, sample_limit=40):
             min(point[0] for point in current["uv"]), max(point[0] for point in current["uv"]),
             min(point[1] for point in current["uv"]), max(point[1] for point in current["uv"]),
         )
+        # A Y-separated candidate can meet a later triangle after the current
+        # one, so only the monotonic X sweep may expire active entries here.
         active = [
             other
             for other in active
-            if _bounds_may_be_within_padding(other[0], current_bounds, padding_uv)
+            if other[0][1] + padding_uv >= current_bounds[0] - _EPSILON
         ]
         for other_bounds, other in active:
+            if not _bounds_may_be_within_padding(other_bounds, current_bounds, padding_uv):
+                continue
             shared_mesh = other["mesh"] == current["mesh"]
             padding_scope = _padding_scope(current, other)
             separation_x = max(other_bounds[0] - current_bounds[1], current_bounds[0] - other_bounds[1])
