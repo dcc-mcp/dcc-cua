@@ -26,7 +26,7 @@ fn unacknowledged_cursor_restore_blocks_local_cleanup_reuse() {
 async fn cursor_restore_wait_allows_another_task_to_progress() {
     let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = std::sync::mpsc::channel();
-    let restore = await_blocking_cursor_restore(move || {
+    let restore = crate::runtime::recording::await_blocking_cursor_restore(move || {
         let _ = entered_tx.send(());
         release_rx
             .recv()
