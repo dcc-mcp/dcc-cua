@@ -14,6 +14,10 @@ SCRIPTS = ROOT / "skills/cua-cli/scripts"
 BUNDLED = ROOT / "plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/scripts"
 CLI_SKILL = ROOT / "skills/cua-cli/SKILL.md"
 DECISION_PROGRAMS = ROOT / "skills/cua-cli/references/decision-programs.md"
+BACKPACK_NATIVE_UI = (
+    ROOT
+    / "plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/references/native-ui.md"
+)
 sys.path.insert(0, str(SCRIPTS))
 from checkpoint_plan import (
     Action,
@@ -244,6 +248,23 @@ class SkillContractTests(unittest.TestCase):
             "task ids and observation ids cannot cross connections",
         ):
             with self.subTest(reference_requirement=requirement):
+                self.assertIn(requirement, reference)
+
+    def test_task_jsonl_fixture_is_not_production_resume(self):
+        reference = " ".join(BACKPACK_NATIVE_UI.read_text(encoding="utf-8").split())
+        reference = reference.lower()
+        for requirement in (
+            "independent acceptance fixture",
+            "launches new blender documents",
+            "not production continuation guidance",
+            "do not run `task_jsonl_modeling.py`, `run.py`, or another modeling test launcher",
+            "existing application pid/hwnd and original document",
+            "same `task-jsonl` or `mcp-server` connection",
+            "`start_task`, then `get_window_state`",
+            "execute the bounded plan",
+            "new document is a separate decision",
+        ):
+            with self.subTest(requirement=requirement):
                 self.assertIn(requirement, reference)
 
 
