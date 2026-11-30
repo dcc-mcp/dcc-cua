@@ -252,9 +252,32 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         .expect("second background request failed");
     let receipts = [first, second];
     for (index, receipt) in receipts.iter().enumerate() {
+        eprintln!("background action receipt {index}: {}", receipt.value);
+        assert_eq!(
+            receipt.value["type"], "action_completed",
+            "unexpected background action envelope: {}",
+            receipt.value
+        );
+        assert_eq!(
+            receipt.value["status"], "succeeded",
+            "background action did not report a successful native result: {}",
+            receipt.value
+        );
         assert_eq!(receipt.value["success"], true, "{}", receipt.value);
-        let evidence = &receipt.value["windows_uia"];
-        assert_eq!(evidence["delivery_mode"], "background", "{evidence}");
+        let evidence = receipt.value["result"]
+            .get("windows_uia")
+            .filter(|value| value.is_object())
+            .unwrap_or_else(|| {
+                panic!(
+                    "background action receipt omitted windows_uia evidence: {}",
+                    receipt.value
+                )
+            });
+        assert_eq!(
+            evidence["delivery_mode"], "background",
+            "background action receipt: {}",
+            receipt.value
+        );
         assert_eq!(
             evidence["control"]["process_id"], window_targets[index].0,
             "background receipt bound another process: {evidence}"
