@@ -2,9 +2,12 @@
 
 import json
 from pathlib import Path
+import subprocess
 import sys
+import textwrap
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/cua-cli/scripts"
@@ -22,6 +25,194 @@ from checkpoint_plan import (
     run_program,
 )
 import checkpoint_plan
+
+
+MIXED_BATCH_CRASH = '''
+import json
+import os
+from pathlib import Path
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import checkpoint_plan
+from checkpoint_plan import Action, Batch, Binding, Proof, Readback, run_program
+
+root = Path(sys.argv[2])
+binding = Binding(100, 22, "scene-one")
+actions = (
+    Action("left", "viewport", {"action": "key_sequence"}),
+    Action("right", "viewport", {"action": "key_sequence"}),
+)
+effects = {"left": "applied", "right": "not_applied"}
+state = {"parts": ["left"]}
+durable_replace = checkpoint_plan._durable_replace
+
+
+def observe(bound, requested):
+    return Readback(
+        bound,
+        {
+            action.id: Proof(
+                effects[action.id], {"app_action_id": action.id}
+            )
+            for action in requested
+        },
+        state,
+    )
+
+
+def decide(current, completed):
+    return Batch("shells", actions) if not completed else None
+
+
+def dispatch(bound, batch_id, pending):
+    (root / "dispatched").write_text(
+        json.dumps([action.id for action in pending]), encoding="utf-8"
+    )
+    effects.update({action.id: "applied" for action in pending})
+    return observe(bound, pending)
+
+
+def state_after(current, applied):
+    return dict(current, parts=sorted({*current["parts"], *(a.id for a in applied)}))
+
+
+def crash_after_batch_commit(source, destination):
+    journal = json.loads(source.read_text(encoding="utf-8"))
+    entries = journal.get("entries", {})
+    crash = destination.name == "batch-0000.json" and (
+        entries.get("left", {}).get("status") == "verified"
+        and entries.get("right", {}).get("status") == "in_flight"
+    )
+    durable_replace(source, destination)
+    if crash:
+        os._exit(73)
+
+
+checkpoint_plan._durable_replace = crash_after_batch_commit
+run_program(
+    "bags", binding, ("viewport",), root,
+    decide=decide, dispatch=dispatch, readback=observe, state_after=state_after,
+)
+'''
+
+
+MIXED_BATCH_RETRY = '''
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from checkpoint_plan import Action, Batch, Binding, CheckpointBlocked, Proof, Readback, run_program
+
+root = Path(sys.argv[2])
+binding = Binding(100, 22, "scene-one")
+actions = (
+    Action("left", "viewport", {"action": "key_sequence"}),
+    Action("right", "viewport", {"action": "key_sequence"}),
+)
+state = {"parts": ["left"]}
+dispatched = []
+
+
+def observe(bound, requested):
+    proofs = {}
+    for action in requested:
+        proofs[action.id] = Proof("not_applied", {"app_action_id": action.id})
+    return Readback(bound, proofs, state)
+
+
+def decide(current, completed):
+    return Batch("shells", actions) if not completed else None
+
+
+def dispatch(bound, batch_id, pending):
+    dispatched.extend(action.id for action in pending)
+    return Readback(
+        bound,
+        {action.id: Proof("applied", {"app_action_id": action.id}) for action in pending},
+        state,
+    )
+
+
+def state_after(current, applied):
+    return dict(current, parts=sorted({*current["parts"], *(a.id for a in applied)}))
+
+
+try:
+    run_program(
+        "bags", binding, ("viewport",), root,
+        decide=decide, dispatch=dispatch, readback=observe, state_after=state_after,
+    )
+except CheckpointBlocked as error:
+    if "verified history" not in str(error):
+        raise
+else:
+    raise AssertionError("contradictory app proof was accepted")
+if dispatched:
+    raise AssertionError("verified work was replayed after contradictory readback")
+print("verified proof was not replayed")
+'''
+
+
+MIXED_BATCH_RETRY_SUCCESS = '''
+import json
+from pathlib import Path
+import sys
+
+sys.path.insert(0, sys.argv[1])
+from checkpoint_plan import Action, Batch, Binding, Proof, Readback, run_program
+
+root = Path(sys.argv[2])
+binding = Binding(100, 22, "scene-one")
+actions = (
+    Action("left", "viewport", {"action": "key_sequence"}),
+    Action("right", "viewport", {"action": "key_sequence"}),
+)
+state = {"parts": ["left"]}
+dispatched = []
+
+
+def observe(bound, requested):
+    return Readback(
+        bound,
+        {
+            action.id: Proof(
+                "applied" if action.id in {"left", *dispatched} else "not_applied",
+                {"app_action_id": action.id},
+            )
+            for action in requested
+        },
+        state,
+    )
+
+
+def decide(current, completed):
+    return Batch("shells", actions) if not completed else None
+
+
+def dispatch(bound, batch_id, pending):
+    dispatched.extend(action.id for action in pending)
+    state["parts"] = sorted({*state["parts"], *dispatched})
+    return Readback(
+        bound,
+        {action.id: Proof("applied", {"app_action_id": action.id}) for action in pending},
+        state,
+    )
+
+
+def state_after(current, applied):
+    return dict(current, parts=sorted({*current["parts"], *(a.id for a in applied)}))
+
+
+result = run_program(
+    "bags", binding, ("viewport",), root,
+    decide=decide, dispatch=dispatch, readback=observe, state_after=state_after,
+)
+if result["status"] != "completed" or dispatched != ["right"]:
+    raise AssertionError(f"resume did not dispatch only the pending suffix: {dispatched}")
+print("resume dispatched only the pending suffix")
+'''
 
 
 class ProgramTests(unittest.TestCase):
@@ -163,6 +354,102 @@ class ProgramTests(unittest.TestCase):
             (BUNDLED / "checkpoint_plan.py").read_bytes(),
         )
 
+    def test_mixed_batch_crash_and_retry_use_both_packaged_copies(self):
+        for scripts_directory in (SCRIPTS, BUNDLED):
+            with self.subTest(scripts_directory=scripts_directory):
+                with TemporaryDirectory() as directory:
+                    child = subprocess.run(
+                        [
+                            sys.executable,
+                            "-B",
+                            "-c",
+                            textwrap.dedent(MIXED_BATCH_CRASH),
+                            str(scripts_directory),
+                            directory,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    self.assertEqual(child.returncode, 73, child.stderr)
+                    journal = json.loads(
+                        (Path(directory) / "batch-0000.json").read_text(encoding="utf-8")
+                    )
+                    entries = journal["entries"]
+                    self.assertEqual(entries["left"]["status"], "verified")
+                    self.assertEqual(entries["left"]["evidence"], {"app_action_id": "left"})
+                    self.assertEqual(entries["right"]["status"], "in_flight")
+                    self.assertEqual(entries["right"]["evidence"], {})
+                    self.assertFalse(
+                        (Path(directory) / "dispatched").exists(),
+                        "the crash must happen before the pending suffix is dispatched",
+                    )
+
+                    retry = subprocess.run(
+                        [
+                            sys.executable,
+                            "-B",
+                            "-c",
+                            textwrap.dedent(MIXED_BATCH_RETRY),
+                            str(scripts_directory),
+                            directory,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    self.assertEqual(retry.returncode, 0, retry.stderr)
+                    self.assertIn("verified proof was not replayed", retry.stdout)
+
+                    successful = subprocess.run(
+                        [
+                            sys.executable,
+                            "-B",
+                            "-c",
+                            textwrap.dedent(MIXED_BATCH_RETRY_SUCCESS),
+                            str(scripts_directory),
+                            directory,
+                        ],
+                        capture_output=True,
+                        text=True,
+                        timeout=15,
+                    )
+                    self.assertEqual(successful.returncode, 0, successful.stderr)
+                    self.assertIn(
+                        "resume dispatched only the pending suffix", successful.stdout
+                    )
+
+    def test_existing_checkpoint_directory_syncs_its_parent_after_interrupted_creation(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            synced = []
+
+            def record(path):
+                synced.append(path)
+
+            with (patch.object(checkpoint_plan, "_sync_directory", record),
+                  patch.object(checkpoint_plan.os, "name", "posix")):
+                checkpoint_plan._create_checkpoint_directory(root)
+                self.assertEqual(synced, [root.parent])
+
+                synced.clear()
+                (root / "program.json").touch()
+                checkpoint_plan._create_checkpoint_directory(root)
+                self.assertEqual(synced, [])
+
+    def test_existing_checkpoint_directory_does_not_sync_parent_on_windows(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            synced = []
+
+            def record(path):
+                synced.append(path)
+
+            with (patch.object(checkpoint_plan, "_sync_directory", record),
+                  patch.object(checkpoint_plan.os, "name", "nt")):
+                checkpoint_plan._create_checkpoint_directory(root)
+                self.assertEqual(synced, [])
+
     def test_reuses_post_batch_facts_for_next_decision(self):
         reads = []
 
@@ -266,7 +553,7 @@ class ProgramTests(unittest.TestCase):
             self.execute(readback=readback)
         self.assertEqual(self.calls, [])
 
-    def test_post_dispatch_readback_replaces_applied_pre_dispatch_proof(self):
+    def test_contradictory_readback_preserves_applied_proof(self):
         self.effects["left"] = "applied"
 
         def lose_left(binding, batch_id, actions):
@@ -277,7 +564,7 @@ class ProgramTests(unittest.TestCase):
         with self.assertRaises(CheckpointBlocked):
             self.execute(dispatch=lose_left)
         entries = json.loads((self.root / "batch-0000.json").read_text())["entries"]
-        self.assertEqual(entries["left"]["status"], "not_applied")
+        self.assertEqual(entries["left"]["status"], "verified")
         self.assertEqual(entries["right"]["status"], "verified")
 
     def test_unexplained_state_change_after_partial_delivery_blocks_suffix(self):

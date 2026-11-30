@@ -172,6 +172,10 @@ def _durable_replace(source, destination, *, replace_existing=True):
 
 def _create_checkpoint_directory(path):
     if path.is_dir():
+        # A completed program.json proves the directory entry survived its
+        # creation sync. Recovery from an interrupted mkdir still needs one.
+        if os.name != "nt" and not (path / "program.json").is_file():
+            _sync_directory(path.parent)
         return
     if path == path.parent:
         raise FileNotFoundError(f"checkpoint filesystem root is unavailable: {path}")
@@ -400,8 +404,14 @@ def _run_program_batch(plan, history, path, decision_state, state_after, dispatc
                 expected = state_after(expected, deepcopy(applied))
             if not _state_matches(expected, observed):
                 raise CheckpointBlocked("application state no longer matches the frozen decision")
-            for action in batch.actions:
-                entries.setdefault(action.id, {"status": "in_flight", "evidence": {}})
+            # Applied proofs and pending dispatch markers share one durable
+            # write. A crash between separate writes would leave a partial
+            # batch that resume cannot reconcile.
+            for action in applied:
+                entries[action.id] = {
+                    "status": "verified",
+                    "evidence": deepcopy(proofs[action.id].evidence) or {},
+                }
             for action in pending:
                 entries[action.id] = {"status": "in_flight", "evidence": {}}
             _save(path, journal)
