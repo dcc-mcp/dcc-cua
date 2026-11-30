@@ -236,6 +236,7 @@ pub(crate) fn document_for_platform(exact_window_pixels_available: bool) -> Valu
             "response_formats": ["host", "mcp"],
             "mcp_response_flag": ["--response-format", "mcp"],
             "mcp_native_image_content": true,
+            "response_projection": {"methods": ["snapshot", "execute_action"], "default": "full", "values": ["full", "structured_only"]},
             "rust_crate": "dcc-cua-client",
         },
         "runtime": {

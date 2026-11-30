@@ -33,3 +33,10 @@ acceptance, first visible change and final scene verification separately.
 When acceptance is unknown, inspect the same document before sending another
 command. A batch run measures native scene execution. Use the original OBS
 frames to measure visible updates in a recording.
+
+For native UI modeling, keep one task connection open through the plan.
+Send `snapshot` and `execute_action` through the MCP task or through an
+authorized CLI `host-jsonl` connection. On runtimes advertising
+`response_projection`, use `structured_only` alongside `method` for steps
+verified from application state. Return `full` when judging silhouettes,
+bevels, or shading. A capture on either route must match the bound window.

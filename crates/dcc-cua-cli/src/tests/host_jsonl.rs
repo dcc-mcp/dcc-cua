@@ -55,7 +55,7 @@ async fn output_error_keeps_the_stream_available_for_the_next_response() {
         0,
         &mut metrics,
         "desktop_session_snapshot",
-        HostJsonlResponseFormat::Host,
+        (HostJsonlResponseFormat::Host, ResponseProjection::Full),
     )
     .await
     .unwrap();
@@ -66,7 +66,7 @@ async fn output_error_keeps_the_stream_available_for_the_next_response() {
         1,
         &mut metrics,
         "get_desktop_session_state",
-        HostJsonlResponseFormat::Host,
+        (HostJsonlResponseFormat::Host, ResponseProjection::Full),
     )
     .await
     .unwrap();
@@ -85,4 +85,83 @@ async fn output_error_keeps_the_stream_available_for_the_next_response() {
     assert_eq!(responses[1]["request_id"], "core-state-2");
     assert_eq!(responses[1]["type"], "desktop_session_state");
     assert_eq!(responses[1]["active"], true);
+}
+
+#[rstest]
+#[case("snapshot", ResponseProjection::Full)]
+#[case("execute_action", ResponseProjection::StructuredOnly)]
+fn jsonl_projection_stays_out_of_native_params(
+    #[case] method: &str,
+    #[case] expected: ResponseProjection,
+) {
+    let mut envelope = json!({"method": method, "params": {"session_id":"s"}});
+    if expected == ResponseProjection::StructuredOnly {
+        envelope["response_projection"] = json!("structured_only");
+    }
+    let (request, projection) = parse_jsonl_envelope(&envelope.to_string()).unwrap();
+    assert_eq!(projection, expected);
+    assert_eq!(request.params, envelope["params"]);
+}
+
+#[rstest]
+#[case(json!({"method":"snapshot","response_projection":null}))]
+#[case(json!({"method":"snapshot","response_projection":"skip_validation"}))]
+#[case(json!({"method":"ping","response_projection":"full"}))]
+#[case(json!({"method":"execute_action","params":{"response_projection":"structured_only"}}))]
+fn jsonl_rejects_invalid_projection_before_dispatch(#[case] envelope: serde_json::Value) {
+    assert!(parse_jsonl_envelope(&envelope.to_string()).is_err());
+}
+
+#[rstest]
+#[case(HostJsonlResponseFormat::Host)]
+#[case(HostJsonlResponseFormat::Mcp)]
+fn structured_only_validates_binary_and_preserves_capture_metrics(
+    #[case] format: HostJsonlResponseFormat,
+) {
+    let mode = (format, ResponseProjection::StructuredOnly);
+    let response = |length| HostResponse {
+        value: json!({"observation_id":"obs-1","image":{"encoding":"binary_frame","length":length}}),
+        binary_attachment: Some(b"png".to_vec()),
+    };
+    let output = jsonl_response_value_with_metrics(response(3), None, 0, mode).unwrap();
+    let value = match format {
+        HostJsonlResponseFormat::Mcp => {
+            assert_eq!(output.value["content"].as_array().unwrap().len(), 1);
+            assert_eq!(output.value["content"][0]["type"], "text");
+            &output.value["structuredContent"]
+        }
+        HostJsonlResponseFormat::Host => &output.value,
+    };
+    assert_eq!(value["observation_id"], "obs-1");
+    assert!(value.get("_dcc_cua_binary_output").is_none());
+    assert_eq!(output.image_metrics.encoded_bytes_total, 3);
+    assert!(jsonl_response_value_with_metrics(response(4), None, 1, mode).is_err());
+}
+
+#[rstest]
+fn structured_only_can_save_shared_pixels_without_rendering_an_image_block() {
+    let image = dcc_cua_shm::SharedImage::from_bytes(b"png", "image/png").unwrap();
+    let mut descriptor = serde_json::to_value(image.descriptor()).unwrap();
+    descriptor["encoding"] = json!("shared_memory");
+    let directory = tempfile::tempdir().unwrap();
+    let response = HostResponse {
+        value: json!({"image": descriptor, "observation_id":"obs-2"}),
+        binary_attachment: None,
+    };
+    let output = jsonl_response_value_with_metrics(
+        response,
+        directory.path().to_str(),
+        2,
+        (
+            HostJsonlResponseFormat::Mcp,
+            ResponseProjection::StructuredOnly,
+        ),
+    )
+    .unwrap();
+    assert_eq!(output.value["content"].as_array().unwrap().len(), 1);
+    assert_eq!(output.value["structuredContent"]["observation_id"], "obs-2");
+    assert_eq!(
+        std::fs::read(directory.path().join("response-2.bin")).unwrap(),
+        b"png"
+    );
 }

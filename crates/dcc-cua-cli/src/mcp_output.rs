@@ -3,6 +3,44 @@
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::{Value, json};
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum ResponseProjection {
+    #[default]
+    Full,
+    StructuredOnly,
+}
+
+impl ResponseProjection {
+    pub(super) fn parse(arguments: &Value) -> Result<Self, String> {
+        if arguments.pointer("/params/response_projection").is_some() {
+            return Err(
+                "response_projection belongs alongside method, outside native params".into(),
+            );
+        }
+        let Some(value) = arguments.get("response_projection") else {
+            return Ok(Self::Full);
+        };
+        if !matches!(
+            arguments["method"].as_str(),
+            Some("snapshot" | "execute_action")
+        ) {
+            return Err(
+                "response_projection is supported only for snapshot and execute_action".into(),
+            );
+        }
+        serde_json::from_value(value.clone())
+            .map_err(|_| "response_projection must be full or structured_only".into())
+    }
+}
+
+pub(super) fn validate_image_attachments(
+    value: &Value,
+    attachment_bytes: Option<&[u8]>,
+) -> Result<(), String> {
+    native_images(value, attachment_bytes).map(|_| ())
+}
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(super) enum HostJsonlResponseFormat {
     #[default]
@@ -49,14 +87,21 @@ pub(super) fn call_tool_result(
     structured_content: Value,
     attachment_bytes: Option<&[u8]>,
 ) -> Result<Value, String> {
-    project_tool_result(structured_content, attachment_bytes, None)
+    project_tool_result(
+        structured_content,
+        attachment_bytes,
+        None,
+        ResponseProjection::Full,
+    )
 }
 
 pub(super) fn project_tool_result(
     structured_content: Value,
     attachment_bytes: Option<&[u8]>,
     success_summary: Option<&str>,
+    projection: ResponseProjection,
 ) -> Result<Value, String> {
+    // Validate every descriptor before deciding whether any bytes are encoded.
     let images = native_images(&structured_content, attachment_bytes)?;
     let is_error = structured_content["type"] == "error"
         || structured_content
@@ -66,9 +111,24 @@ pub(super) fn project_tool_result(
     let text = success_summary
         .filter(|_| !is_error)
         .map(str::to_owned)
-        .unwrap_or_else(|| response_text(&structured_content, !images.is_empty(), is_error));
+        .unwrap_or_else(|| {
+            response_text(
+                &structured_content,
+                !images.is_empty(),
+                is_error,
+                projection,
+            )
+        });
     let mut content = vec![json!({"type": "text", "text": text})];
-    content.extend(images);
+    if projection == ResponseProjection::Full {
+        content.extend(images.into_iter().map(|image| {
+            json!({
+                "type": "image",
+                "data": BASE64_STANDARD.encode(image.bytes),
+                "mimeType": image.mime_type,
+            })
+        }));
+    }
     Ok(json!({
         "content": content,
         "structuredContent": structured_content,
@@ -153,8 +213,16 @@ fn png_pixel_count(image: &[u8]) -> Option<u64> {
     u64::from(width).checked_mul(u64::from(height))
 }
 
-fn native_images(value: &Value, bytes: Option<&[u8]>) -> Result<Vec<Value>, String> {
-    let descriptors = image_descriptors(value);
+struct NativeImage<'a> {
+    bytes: &'a [u8],
+    mime_type: &'a str,
+}
+
+fn native_images<'a>(
+    value: &'a Value,
+    bytes: Option<&'a [u8]>,
+) -> Result<Vec<NativeImage<'a>>, String> {
+    let descriptors = image_descriptors(value)?;
     if descriptors.is_empty() {
         if bytes.is_some() {
             return Err("Host response supplied image bytes without an image descriptor".into());
@@ -170,25 +238,25 @@ fn native_images(value: &Value, bytes: Option<&[u8]>) -> Result<Vec<Value>, Stri
         .collect()
 }
 
-fn image_descriptors(value: &Value) -> Vec<&Value> {
-    if let Some(attachments) = value["attachments"].as_array()
-        && !attachments.is_empty()
-    {
-        return attachments.iter().collect();
+fn image_descriptors(value: &Value) -> Result<Vec<&Value>, String> {
+    if let Some(attachments) = value.get("attachments") {
+        let attachments = attachments
+            .as_array()
+            .ok_or_else(|| "image attachments must be an array".to_owned())?;
+        if !attachments.is_empty() {
+            return Ok(attachments.iter().collect());
+        }
     }
-    value.get("image").into_iter().collect()
+    Ok(value.get("image").into_iter().collect())
 }
 
-fn native_image(descriptor: &Value, bytes: &[u8]) -> Result<Value, String> {
-    let offset = descriptor["offset"].as_u64().map_or(Ok(0), |value| {
-        usize::try_from(value).map_err(|_| "image offset is too large")
-    })?;
+fn native_image<'a>(descriptor: &'a Value, bytes: &'a [u8]) -> Result<NativeImage<'a>, String> {
+    if !descriptor.is_object() {
+        return Err("image descriptor must be an object".into());
+    }
+    let offset = image_extent(descriptor, "offset", 0)?;
     let default_length = bytes.len().saturating_sub(offset);
-    let length = descriptor["length"]
-        .as_u64()
-        .map_or(Ok(default_length), |value| {
-            usize::try_from(value).map_err(|_| "image length is too large")
-        })?;
+    let length = image_extent(descriptor, "length", default_length)?;
     let end = offset
         .checked_add(length)
         .ok_or_else(|| "image attachment range overflowed".to_owned())?;
@@ -202,14 +270,28 @@ fn native_image(descriptor: &Value, bytes: &[u8]) -> Result<Value, String> {
         .as_str()
         .or_else(|| descriptor["mimeType"].as_str())
         .unwrap_or("image/png");
-    Ok(json!({
-        "type": "image",
-        "data": BASE64_STANDARD.encode(image),
-        "mimeType": mime_type,
-    }))
+    Ok(NativeImage {
+        bytes: image,
+        mime_type,
+    })
 }
 
-fn response_text(value: &Value, has_images: bool, is_error: bool) -> String {
+fn image_extent(descriptor: &Value, field: &str, default: usize) -> Result<usize, String> {
+    match descriptor.get(field) {
+        None => Ok(default),
+        Some(value) => value
+            .as_u64()
+            .and_then(|value| usize::try_from(value).ok())
+            .ok_or_else(|| format!("image {field} must be a representable nonnegative integer")),
+    }
+}
+
+fn response_text(
+    value: &Value,
+    has_images: bool,
+    is_error: bool,
+    projection: ResponseProjection,
+) -> String {
     if is_error && let Some(message) = value["message"].as_str() {
         return message.to_owned();
     }
@@ -231,6 +313,9 @@ fn response_text(value: &Value, has_images: bool, is_error: bool) -> String {
             _ => "DCC-CUA returned native image content.",
         }
         .to_owned();
+    }
+    if !is_error && projection == ResponseProjection::StructuredOnly {
+        return "DCC-CUA returned a receipt. Read status and observation evidence in structuredContent.".into();
     }
     serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
 }

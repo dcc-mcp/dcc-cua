@@ -351,9 +351,13 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "method": {"type": "string"},
                     "params": {"type": "object"},
                     "include_metrics": {"type":"boolean", "default":false, "description":"When true, add a connection-scoped performance snapshot to result _meta for debugging. It is omitted by default to avoid increasing model message tokens."},
-                    "compact_text":{"type":"boolean","default":false,"description":"For accessibility_snapshot, retain the full tree in structuredContent and return a short text block for clients that consume the structured result."}
+                    "compact_text":{"type":"boolean","default":false,"description":"For accessibility_snapshot, retain the full tree in structuredContent and return a short text block for clients that consume the structured result."},
+                    "response_projection":{"type":"string","enum":["full","structured_only"],"default":"full","description":"Only for snapshot and execute_action. structured_only returns a short receipt and full structuredContent without native MCP image blocks. Internal capture, attachment validation, observation IDs and input guards still apply. Use full for visual decisions. Set this output option alongside method, outside params."}
                 },
                 "allOf": [{
+                    "if":{"required":["response_projection"]},
+                    "then":{"properties":{"method":{"enum":["snapshot","execute_action"]}}}
+                }, {
                     "if":{"required":["compact_text"],"properties":{"compact_text":{"const":true}}},
                     "then":{"properties":{"method":{"const":"accessibility_snapshot"}}}
                 }, {

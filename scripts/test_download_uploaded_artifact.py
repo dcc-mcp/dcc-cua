@@ -104,12 +104,72 @@ class UploadedArtifactDownloadTests(unittest.TestCase):
             "exact_artifact_still_proven_in_current_run", self.output.getvalue()
         )
 
+    def test_lagging_inventory_during_metadata_404_is_rechecked_with_a_bound(self):
+        self.api.listings = [
+            {"total_count": 1, "artifacts": [self.api.metadata]},
+            {"total_count": 1, "artifacts": [{"id": 999}]},
+            {"total_count": 1, "artifacts": [self.api.metadata]},
+        ]
+        self.api.metadata_reads = [
+            reader.HttpFailure("metadata", 404),
+            self.api.metadata,
+        ]
+        self.run_download()
+        self.assertEqual(self.delays, [1, 1])
+        self.assertEqual([c[0] for c in self.api.calls].count("run_artifacts"), 3)
+        self.assertIn("upload_visibility_propagation", self.output.getvalue())
+        self.assertIn(
+            "exact_artifact_still_proven_in_current_run", self.output.getvalue()
+        )
+        self.assertEqual((self.root / "artifact.zip").read_bytes(), self.api.payload)
+
     def test_proven_bundle_404_removes_partial_before_retry(self):
         self.api.bundles = [reader.HttpFailure("bundle", 404), self.api.payload]
         self.run_download()
         self.assertEqual(self.delays, [1])
         self.assertEqual(list(self.root.glob("*.part-*")), [])
         self.assertEqual((self.root / "artifact.zip").read_bytes(), self.api.payload)
+
+    def test_lagging_inventory_during_bundle_404_requires_fresh_proof(self):
+        self.api.listings = [
+            {"total_count": 1, "artifacts": [self.api.metadata]},
+            {"total_count": 0, "artifacts": []},
+            {"total_count": 1, "artifacts": [self.api.metadata]},
+        ]
+        self.api.bundles = [reader.HttpFailure("bundle", 404), self.api.payload]
+        self.run_download()
+        self.assertEqual(self.delays, [1, 1])
+        self.assertEqual([c[0] for c in self.api.calls].count("bundle"), 2)
+        self.assertEqual(list(self.root.glob("*.part-*")), [])
+        self.assertEqual((self.root / "artifact.zip").read_bytes(), self.api.payload)
+
+    def test_permanent_inventory_loss_after_metadata_404_blocks_retry(self):
+        self.api.listings = [
+            {"total_count": 1, "artifacts": [self.api.metadata]},
+            {"total_count": 0, "artifacts": []},
+        ]
+        self.api.metadata_reads = [reader.HttpFailure("metadata", 404)]
+        with self.assertRaises(reader.ArtifactNotVisible):
+            self.run_download()
+        self.assertEqual(self.delays, [1, 2])
+        self.assertEqual([c[0] for c in self.api.calls].count("run_artifacts"), 4)
+        self.assertEqual([c[0] for c in self.api.calls].count("metadata"), 1)
+        self.assertFalse(any(c[0] == "bundle" for c in self.api.calls))
+
+    def test_expired_proof_after_inventory_lag_blocks_metadata_retry(self):
+        expired = copy.deepcopy(self.api.metadata)
+        expired["expired"] = True
+        self.api.listings = [
+            {"total_count": 1, "artifacts": [self.api.metadata]},
+            {"total_count": 0, "artifacts": []},
+            {"total_count": 1, "artifacts": [expired]},
+        ]
+        self.api.metadata_reads = [reader.HttpFailure("metadata", 404)]
+        with self.assertRaisesRegex(ValueError, "expired"):
+            self.run_download()
+        self.assertEqual(self.delays, [1])
+        self.assertEqual([c[0] for c in self.api.calls].count("metadata"), 1)
+        self.assertFalse(any(c[0] == "bundle" for c in self.api.calls))
 
     def test_persistent_404_never_becomes_success(self):
         self.api.metadata_reads = [reader.HttpFailure("metadata", 404)]

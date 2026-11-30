@@ -113,6 +113,8 @@ class Mcp:
                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         self.replies = queue.Queue(maxsize=8)
         self.sequence = 0
+        self.output_bytes_total = 0
+        self.last_response_bytes = 0
         self.tasks = []
         self.expected_fixture = expected_fixture
         self.owned_processes = []
@@ -142,9 +144,10 @@ class Mcp:
                 if not line:
                     self.replies.put(None)
                     return
-                if len(line.encode("utf-8")) > MAX_RESPONSE_BYTES or not line.endswith("\n"):
+                byte_count = len(line.encode("utf-8"))
+                if byte_count > MAX_RESPONSE_BYTES or not line.endswith("\n"):
                     raise AssertionError("MCP response exceeded bounded frame")
-                self.replies.put(json.loads(line))
+                self.replies.put((json.loads(line), byte_count))
         except (ValueError, OSError, AssertionError) as error:
             self.replies.put(error)
 
@@ -158,9 +161,12 @@ class Mcp:
         self.process.stdin.write(json.dumps(request) + "\n")
         self.process.stdin.flush()
         try:
-            reply = self.replies.get(timeout=45)
+            received = self.replies.get(timeout=45)
         except queue.Empty as error:
             raise AssertionError("MCP response timed out") from error
+        assert isinstance(received, tuple), "MCP response stream failed"
+        reply, self.last_response_bytes = received
+        self.output_bytes_total += self.last_response_bytes
         assert isinstance(reply, dict), "MCP response stream failed"
         assert reply.get("id") == self.sequence and "error" not in reply, "MCP RPC failed"
         return reply["result"]

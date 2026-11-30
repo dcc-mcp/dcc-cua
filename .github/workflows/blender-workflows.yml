@@ -55,7 +55,7 @@ jobs:
         run: C:/msys64/usr/bin/bash.exe -lc 'pacman -Sy --noconfirm --needed mingw-w64-ucrt-x86_64-mesa'
       - run: cargo build --release --locked -p dcc-cua-cli
       - name: Check script journal recovery and profile indexes
-        run: python -B -m unittest scripts.test_action_sequence scripts.test_checkpoint_plan scripts.test_decision_program scripts.test_workflow_index
+        run: python -B -m unittest scripts.test_action_sequence scripts.test_checkpoint_plan scripts.test_blender_projection scripts.test_decision_program scripts.test_workflow_index
       - name: Check dual-display agent worker contract
         run: python -B -m unittest scripts.test_blender_dual_display -v
       - name: Verify Blender workflows and checkpoint resume
@@ -71,6 +71,7 @@ jobs:
             ${{ runner.temp }}/blender-workflows.json
             ${{ runner.temp }}/blender-pointer.json
             ${{ runner.temp }}/blender-checkpoint.json
+            ${{ runner.temp }}/blender-projection-*.json
             ${{ runner.temp }}/blender-backpacks/result.json
             ${{ runner.temp }}/blender-sleeve/verified.json
             ${{ runner.temp }}/blender-dual-display.json

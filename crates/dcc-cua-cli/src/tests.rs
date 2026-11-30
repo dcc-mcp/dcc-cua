@@ -680,7 +680,7 @@ fn jsonl_response_writes_host_owned_shared_memory() {
         response,
         output_dir.to_str(),
         7,
-        HostJsonlResponseFormat::Host,
+        (HostJsonlResponseFormat::Host, ResponseProjection::Full),
     )
     .unwrap()
     .value;
@@ -705,9 +705,14 @@ fn jsonl_response_preserves_shared_memory_when_no_output_directory_is_requested(
         binary_attachment: None,
     };
 
-    let value = jsonl_response_value_with_metrics(response, None, 7, HostJsonlResponseFormat::Host)
-        .unwrap()
-        .value;
+    let value = jsonl_response_value_with_metrics(
+        response,
+        None,
+        7,
+        (HostJsonlResponseFormat::Host, ResponseProjection::Full),
+    )
+    .unwrap()
+    .value;
 
     assert_eq!(value["request_id"], "core-snapshot-1");
     assert_eq!(value["image"], descriptor);
@@ -764,9 +769,14 @@ fn mcp_jsonl_response_promotes_shared_memory_snapshot_to_native_image() {
         binary_attachment: None,
     };
 
-    let output = jsonl_response_value_with_metrics(response, None, 0, HostJsonlResponseFormat::Mcp)
-        .unwrap()
-        .value;
+    let output = jsonl_response_value_with_metrics(
+        response,
+        None,
+        0,
+        (HostJsonlResponseFormat::Mcp, ResponseProjection::Full),
+    )
+    .unwrap()
+    .value;
 
     assert_eq!(output["content"][0]["type"], "text");
     assert_eq!(output["content"][1]["type"], "image");
@@ -886,7 +896,7 @@ fn host_jsonl_metrics_charge_binary_and_shared_memory_images_equally() {
         1,
         &mut binary_metrics,
         "snapshot",
-        HostJsonlResponseFormat::Host,
+        (HostJsonlResponseFormat::Host, ResponseProjection::Full),
     )
     .unwrap();
     let mut shared_metrics = HostJsonlMetrics::default();
@@ -896,7 +906,7 @@ fn host_jsonl_metrics_charge_binary_and_shared_memory_images_equally() {
         2,
         &mut shared_metrics,
         "snapshot",
-        HostJsonlResponseFormat::Host,
+        (HostJsonlResponseFormat::Host, ResponseProjection::Full),
     )
     .unwrap();
     let binary_report =
@@ -946,7 +956,7 @@ fn host_jsonl_metrics_count_images_with_unknown_dimensions() {
         1,
         &mut metrics,
         "snapshot",
-        HostJsonlResponseFormat::Host,
+        (HostJsonlResponseFormat::Host, ResponseProjection::Full),
     )
     .unwrap();
     let report = metrics.report(HostJsonlRunStatus::Succeeded, std::time::Duration::ZERO);
@@ -1201,7 +1211,7 @@ fn host_jsonl_metrics_count_successful_action_responses() {
         0,
         &mut metrics,
         &request.method,
-        HostJsonlResponseFormat::Host,
+        (HostJsonlResponseFormat::Host, ResponseProjection::Full),
     )
     .unwrap();
     let report = metrics.report(HostJsonlRunStatus::Succeeded, std::time::Duration::ZERO);
@@ -2039,3 +2049,7 @@ fn strings<const N: usize>(values: [&str; N]) -> Vec<String> {
     values.into_iter().map(str::to_owned).collect()
 }
 mod context_only;
+
+fn parse_jsonl_request(line: &str) -> Result<JsonlRequest, String> {
+    parse_jsonl_envelope(line).map(|(request, _)| request)
+}

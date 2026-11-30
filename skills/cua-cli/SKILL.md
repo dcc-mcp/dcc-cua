@@ -366,6 +366,14 @@ For a custom-rendered transition, set `capture_after: true` and a bounded
 do not sleep and issue a redundant standalone snapshot. When `capture_after`
 is false, treat `observation_required: true` as a mandatory snapshot fence.
 
+For a planned step with structured verification, set
+`"response_projection":"structured_only"` beside `method` on a `host-jsonl`
+line or a `dcc_cua_task_call`. Both accept it for `snapshot` and
+`execute_action`. Reuse the returned observation ID on the same connection.
+For visual decisions, start the CLI bridge with `host-jsonl --response-format mcp`
+or call the MCP task tool directly. Request `full` and pass the native image block
+to the planner. A compact receipt carries structured evidence and capture metadata.
+
 For a task that lasts longer than one turn, use one persistent `host-jsonl`
 connection and keep its `open_session` active. Set one bounded
 `idle_timeout_ms` for the logical task (15 minutes by default); every authorized
