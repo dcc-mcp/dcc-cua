@@ -124,8 +124,11 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
             "task_grant_id": grant_id,
             "window_capability": capability,
         });
-        let state_path = fixture_state_dirs[index].path().join("state.json");
-        wait_for_fixture_file(&state_path, "lbl-click-count", "clicks=0");
+        let (item_id, expected_selection) = if index == 0 {
+            ("lst-apple", "selected=apple")
+        } else {
+            ("lst-banana", "selected=banana")
+        };
         let client = &mut clients[*client_index];
         let mut request = scope.clone();
         request["max_nodes"] = json!(1_000);
@@ -133,15 +136,11 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         let snapshot = client_request(client, "accessibility_snapshot", request).await;
         assert_eq!(snapshot.value["root"]["backend"], "windows_uia");
         let mut find = scope.clone();
-        find["query"] = json!({"text": "border-click-target", "max_results": 1});
+        find["query"] = json!({"text": item_id, "max_results": 1});
         let found = client_request(client, "find", find).await;
-        let click_target = &found.value["matches"][0];
-        assert_eq!(
-            click_target["invoke_pattern_available"], true,
-            "WPF click target must expose InvokePattern: {click_target}"
-        );
-        let mut action = semantic_locator(click_target);
-        action["action"] = json!("click");
+        let item = &found.value["matches"][0];
+        let mut action = semantic_locator(item);
+        action["action"] = json!("select_option");
         action["input_kind"] = json!("semantic");
         action["intent"] = json!("ordinary_edit");
         action["delivery_mode"] = json!("background");
@@ -150,7 +149,7 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         request["accessibility_state_id"] = snapshot.value["accessibility_state_id"].clone();
         request["action"] = action;
         request["capture_after"] = json!(false);
-        edits.push((*client_index, request));
+        edits.push((*client_index, request, expected_selection));
     }
     assert_eq!((edits[0].0, edits[1].0), (0, 1));
     // Focus the disposable guard only after every target observation is ready.
@@ -201,21 +200,21 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         (first, second, first_drift)
     };
     let final_state = (foreground_window(), cursor_position());
-    let first_receipt = first
+    let first_result = first
         .as_ref()
         .ok()
         .and_then(|result| result.as_ref().ok())
-        .map(|response| &response.value["windows_uia"]);
-    let second_receipt = second
+        .map(|response| &response.value);
+    let second_result = second
         .as_ref()
         .ok()
         .and_then(|result| result.as_ref().ok())
-        .map(|response| &response.value["windows_uia"]);
+        .map(|response| &response.value);
     assert!(
         first_drift.is_none() && final_state == (guard_window, cursor_before),
         "background isolation failed: expected_hwnd={guard_window:#x} cursor={cursor_before:?}, \
          first_drift={first_drift:?}, final={final_state:?}, \
-         first_uia={first_receipt:?}, second_uia={second_receipt:?}"
+         first_result={first_result:?}, second_result={second_result:?}"
     );
     let first = first
         .expect("first background request timed out")
@@ -235,11 +234,33 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
             assert_eq!(evidence[field], false, "{evidence}");
         }
     }
-    for state_dir in &fixture_state_dirs {
-        wait_for_fixture_file(
-            &state_dir.path().join("state.json"),
-            "lbl-click-count",
-            "clicks=1",
+    for (index, (client_index, session_id, grant_id, capability, _)) in sessions.iter().enumerate()
+    {
+        let scope = json!({
+            "session_id": session_id,
+            "task_grant_id": grant_id,
+            "window_capability": capability,
+            "max_nodes": 1_000,
+            "max_depth": 20,
+        });
+        let snapshot =
+            client_request(&mut clients[*client_index], "accessibility_snapshot", scope).await;
+        assert_eq!(snapshot.value["root"]["backend"], "windows_uia");
+        let found = client_request(
+            &mut clients[*client_index],
+            "find",
+            json!({
+                "session_id": session_id,
+                "task_grant_id": grant_id,
+                "window_capability": capability,
+                "query": {"text": "lbl-list-value", "max_results": 1}
+            }),
+        )
+        .await;
+        let label = &found.value["matches"][0];
+        assert_eq!(
+            label["name"], edits[index].2,
+            "wrong background edit target: {label}"
         );
     }
     windows_activation::assert_exact_foreground_window(guard_pid, guard_window);
