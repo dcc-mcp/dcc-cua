@@ -258,7 +258,7 @@ pub(super) async fn arrange_wpf_frames(
     clients: &mut [HostClient],
     sessions: &[Session],
     window_targets: &[WindowTarget],
-) {
+) -> Vec<[i32; 4]> {
     let requested_frames = controlled_wpf_frames();
     let mut confirmed_frames = Vec::with_capacity(sessions.len());
     for (client_index, session_id, grant_id, capability, window_handle) in sessions {
@@ -319,6 +319,74 @@ pub(super) async fn arrange_wpf_frames(
         !rectangles_intersect(confirmed_frames[0], confirmed_frames[1]),
         "controlled exact-window pixel fixtures still overlap after DCC-CUA confirmation: {confirmed_frames:?}"
     );
+    confirmed_frames
+}
+
+pub(super) fn cover_targets_with_topmost_guard(guard_window: u64, target_frames: &[[i32; 4]]) {
+    use windows_sys::Win32::Foundation::{HWND, RECT};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, GetWindowRect, HWND_TOPMOST, SM_CXSCREEN, SM_CYSCREEN, SWP_NOACTIVATE,
+        SWP_SHOWWINDOW, SetWindowPos,
+    };
+
+    let [screen_width, screen_height] =
+        unsafe { [GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)] };
+    assert!(
+        screen_width > 0 && screen_height > 0,
+        "controlled foreground guard needs a positive desktop size: {screen_width}x{screen_height}"
+    );
+    let guard = guard_window as HWND;
+    assert_ne!(
+        unsafe {
+            SetWindowPos(
+                guard,
+                HWND_TOPMOST,
+                0,
+                0,
+                screen_width,
+                screen_height,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )
+        },
+        0,
+        "could not make the disposable foreground guard cover the exact desktop"
+    );
+    let mut guard_rect = RECT::default();
+    assert_ne!(
+        unsafe { GetWindowRect(guard, &mut guard_rect) },
+        0,
+        "could not read the disposable foreground guard frame"
+    );
+    let guard_rect = [
+        guard_rect.left,
+        guard_rect.top,
+        guard_rect.right - guard_rect.left,
+        guard_rect.bottom - guard_rect.top,
+    ];
+    assert!(
+        guard_rect[0] <= 0
+            && guard_rect[1] <= 0
+            && guard_rect[0] + guard_rect[2] >= screen_width
+            && guard_rect[1] + guard_rect[3] >= screen_height,
+        "foreground guard does not cover the full test desktop: guard={guard_rect:?} desktop={screen_width}x{screen_height}"
+    );
+    for target in target_frames {
+        let visible = [
+            target[0].max(0),
+            target[1].max(0),
+            (target[0] + target[2]).min(screen_width) - target[0].max(0),
+            (target[1] + target[3]).min(screen_height) - target[1].max(0),
+        ];
+        assert!(
+            visible[2] > 0
+                && visible[3] > 0
+                && guard_rect[0] <= visible[0]
+                && guard_rect[1] <= visible[1]
+                && guard_rect[0] + guard_rect[2] >= visible[0] + visible[2]
+                && guard_rect[1] + guard_rect[3] >= visible[1] + visible[3],
+            "foreground guard does not fully occlude the visible target area: guard={guard_rect:?} target={target:?} visible={visible:?}"
+        );
+    }
 }
 
 pub(super) async fn arrange_and_assert_cross_host_pixels(
@@ -326,7 +394,7 @@ pub(super) async fn arrange_and_assert_cross_host_pixels(
     sessions: &[Session],
     window_targets: &[WindowTarget],
 ) {
-    arrange_wpf_frames(clients, sessions, window_targets).await;
+    let _confirmed_frames = arrange_wpf_frames(clients, sessions, window_targets).await;
     assert_cross_host_exact_pixels(clients, sessions, window_targets).await;
 }
 
