@@ -1,6 +1,12 @@
 ---
 name: dcc-model-quality
 description: Refine and evaluate editable polygon props in a DCC. Use for complaints about shape, edge flow, subdivision, construction, material scale or UV quality, and for comparable modeling showcases across applications.
+license: MIT
+metadata:
+  dcc-mcp:
+    dcc: multi
+    layer: workflow
+    version: "1.0.0"
 ---
 
 # Refine a model against a reference

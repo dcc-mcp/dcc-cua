@@ -22,6 +22,8 @@ uv run --script scripts/check_obj.py model-triangles.obj --resolution 2048 --pad
 
 The example gutter applies to this example atlas. Choose the resolution and clearance for the texture being delivered. The report measures area-weighted triangle stretch, missing or inverted UVs, tile crossings, positive-area overlaps and clearance. For deliberately mirrored or stacked UVs, interpret those findings against the documented material contract. Inspect shading, seam placement, directional texture and the final renderer independently.
 
+If a native atlas passes and its exported copy misses the target by a fraction of a pixel, read the reported minimum distances before editing the mesh. In a three-host test, the default text writers produced minima of 7.9995 and 7.9872 pixels from an 8-pixel source. Preserving full native face-corner precision through the same imports recovered the original margins. Verify the precision of the final delivery format or pack with enough headroom for its quantization.
+
 ## Sources used in this workflow
 
 - The [Marvelous Designer backpack breakdown, pp. 63–65](https://s3.marvelousdesigner.com/newmdweb/magazine/Online-MD-2025_3rd_Edition.pdf) illustrates load, folds, an inner volume and anchored trim.
