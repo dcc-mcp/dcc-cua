@@ -32,6 +32,17 @@ a fresh application readback for every action. Resume only the same checkpoint
 after revalidating the exact binding and settled proofs. An unknown or in-flight
 input blocks replay.
 
+`run_program` accepts at most 64 generated batches, with at most 64 named actions
+per batch. If the task needs more, finish the current verified boundary, stop the
+program, and start a new program from a fresh readback without replaying actions
+whose effects are already verified.
+
+A form submission or navigation that replaces the document ends the current
+program. Verify the submission result, bind the new document ID, and start a new
+program with a new checkpoint identity. Every `dispatch` and `readback` in a
+program must retain its original binding, so the replaced document cannot
+continue the old program.
+
 Import `Action`, `Batch`, `AskPlanner` and `run_program` from the installed skill's `scripts/checkpoint_plan.py`. Provide these application-specific callbacks.
 
 | Callback | Contract |

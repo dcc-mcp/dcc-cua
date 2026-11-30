@@ -65,15 +65,23 @@ script, decision program, or parallel workers.
    session. Keep a selection and its commit on the same worker.
 5. Automatically use a bounded decision program for the long portion of the
    workflow. Declare finite batches of at most 64 named actions, choose the next
-   batch from a fresh readback, and stop at visual or creative decisions. When
-   an isolated target can advance independently, assign it to another worker and
-   domain rather than interleaving it through the shared-focus worker.
+   batch from a fresh readback, and stop at visual or creative decisions. A
+   program may generate at most 64 batches. At that boundary, verify the current
+   state, end the program, and start a new program from that evidence without
+   replaying completed actions. When an isolated target can advance
+   independently, assign it to another worker and domain rather than
+   interleaving it through the shared-focus worker.
 6. Persist the plan, exact binding, epoch, decision facts, and evidence before
    dispatch. Require a fresh readback after delivery and record verified,
    not-applied, unknown, or in-flight proofs. Resume the same checkpoint after a
    reconnect or interruption only after revalidating the binding and proof. An
    unknown or in-flight input blocks replay until the application establishes a
    settled outcome.
+
+Treat a changed document binding as a program boundary. After a form submission
+or navigation replaces the document, verify the destination, bind its new
+document ID, and start a new program. Do not use the old binding for further
+dispatch or readback, and do not replay the submission.
 
 This routing policy applies to browser pages and forms, native DCC interfaces,
 and independent background controls. The [resumable code plans](#resumable-code-plans)
