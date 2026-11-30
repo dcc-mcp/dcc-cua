@@ -5,12 +5,17 @@ import math
 from pathlib import Path
 import sys
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLED = ROOT / "plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/scripts"
+TOPOLOGY_UV_REFERENCE = (
+    ROOT
+    / "plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/references/topology-uv.md"
+)
 sys.path.insert(0, str(BUNDLED))
 
 import maya_uv_verify as verifier
@@ -53,6 +58,21 @@ class TriangleMetricTests(unittest.TestCase):
         self.assertAlmostEqual(anisotropy, 1.0)
         self.assertTrue(math.isclose(scale, tiny, rel_tol=1e-12, abs_tol=0.0))
 
+    def test_texel_density_summary_ignores_missing_and_non_finite_samples(self):
+        triangles = [
+            {"texel_density": None, "weight": 100.0},
+            {"texel_density": math.inf, "weight": 100.0},
+            {"texel_density": 2.0, "weight": 1.0},
+        ]
+
+        summary = verifier._texel_density_summary(triangles)
+
+        self.assertEqual(summary["p05"], 2.0)
+        self.assertEqual(summary["p50"], 2.0)
+        self.assertEqual(summary["p95"], 2.0)
+        self.assertEqual(summary["relativeSpread"], 0.0)
+        self.assertEqual(summary["status"], "ok")
+
     def test_triangle_overlap_is_positive_area_only(self):
         first = ((0.0, 0.0), (1.0, 0.0), (0.0, 1.0))
         same = first
@@ -66,6 +86,18 @@ class UvRelationTests(unittest.TestCase):
     @staticmethod
     def triangle(mesh, face, tile, uv):
         return {"mesh": mesh, "face": face, "tile": tile, "uv": uv}
+
+    def test_uv_islands_join_only_matching_uv_continuous_edges(self):
+        face_uv_data = {
+            0: ([0, 1, 2, 3], [10, 11, 12, 13]),
+            1: ([1, 4, 5, 2], [11, 14, 15, 12]),
+            2: ([1, 2, 6], [21, 22, 23]),
+        }
+
+        roots = verifier._uv_island_roots(face_uv_data)
+
+        self.assertEqual(roots[0], roots[1])
+        self.assertNotEqual(roots[0], roots[2])
 
     def test_cross_mesh_overlap_and_padding_are_counted(self):
         coincident = [
@@ -82,6 +114,34 @@ class UvRelationTests(unittest.TestCase):
 
         self.assertEqual(coincident_report["cross_mesh_positive_area"], 1)
         self.assertEqual(nearby_report["cross_mesh_padding_violations"], 1)
+
+    def test_same_mesh_island_padding_is_checked_separately(self):
+        first = {
+            **self.triangle("mesh", 0, (0, 0), ((0.2, 0.2), (0.3, 0.2), (0.2, 0.3))),
+            "uv_island": "mesh:0",
+        }
+        second = {
+            **self.triangle("mesh", 1, (0, 0), ((0.305, 0.2), (0.405, 0.2), (0.305, 0.3))),
+            "uv_island": "mesh:1",
+        }
+        same_island = [{**first, "uv_island": "mesh:0"}, {**second, "uv_island": "mesh:0"}]
+
+        different_report = verifier._uv_relations([first, second], 2, 100)
+        same_report = verifier._uv_relations(same_island, 2, 100)
+
+        self.assertEqual(different_report["same_mesh_island_padding_violations"], 1)
+        self.assertEqual(same_report["same_mesh_island_padding_violations"], 0)
+
+    def test_tile_margin_is_checked_independently(self):
+        triangles = [
+            self.triangle("mesh", 0, (0, 0), ((0.001, 0.2), (0.101, 0.2), (0.001, 0.3))),
+            self.triangle("mesh", 1, (0, 0), ((0.4, 0.4), (0.5, 0.4), (0.4, 0.5))),
+        ]
+
+        report = verifier._uv_relations(triangles, 8, 2048)
+
+        self.assertEqual(report["udim_tile_margin_violations"], 1)
+        self.assertEqual(report["tile_margin_samples"][0]["face"], 0)
 
     def test_distinct_udim_tiles_do_not_share_padding(self):
         triangles = [
@@ -106,6 +166,13 @@ class UvRelationTests(unittest.TestCase):
         self.assertEqual(report["cross_mesh_padding_violations"], 2)
         self.assertEqual(len(report["padding_samples"]), 1)
 
+    def test_candidate_pruning_checks_both_uv_axes(self):
+        first = (0.0, 0.1, 0.0, 0.1)
+
+        self.assertTrue(verifier._bounds_may_be_within_padding(first, (0.105, 0.2, 0.0, 0.1), 0.01))
+        self.assertFalse(verifier._bounds_may_be_within_padding(first, (0.2, 0.3, 0.0, 0.1), 0.01))
+        self.assertFalse(verifier._bounds_may_be_within_padding(first, (0.0, 0.1, 0.2, 0.3), 0.01))
+
     def test_triangle_tile_uses_integer_floor(self):
         self.assertEqual(verifier._tile_coordinates(1.02, 2.99), (1, 2))
         self.assertEqual(verifier._tile(1.02, 2.99), 1022)
@@ -119,6 +186,16 @@ class UvRelationTests(unittest.TestCase):
             verifier._tile_uv_triangles(crossing_boundary),
             [(0, 0), (1, 0)],
         )
+
+    def test_tiny_tile_crossing_is_detected_independently_of_occupancy_cutoff(self):
+        tiny_crossing = (
+            (0.999999, 0.0),
+            (1.000000000001, 0.000000000001),
+            (0.999999, 1.0),
+        )
+
+        self.assertEqual(verifier._tile_uv_triangles(tiny_crossing), [(0, 0)])
+        self.assertTrue(verifier._tile_uv_triangle_crosses_boundary(tiny_crossing))
 
     def test_out_of_range_udim_is_not_enumerated_or_aliased(self):
         far_u = ((100.0, 0.0), (101.0, 0.0), (100.0, 1.0))
@@ -155,6 +232,168 @@ class UvRelationTests(unittest.TestCase):
         report = verifier._uv_relations([crossing, other], 0, 100)
 
         self.assertGreater(report["cross_mesh_positive_area"], 0)
+
+
+class MeshReportTests(unittest.TestCase):
+    @staticmethod
+    def _open_maya(mesh):
+        class _SelectionList:
+            def add(self, shape):
+                self.shape = shape
+
+            def getDagPath(self, index):
+                return self.shape
+
+        return SimpleNamespace(
+            MSelectionList=_SelectionList,
+            MFnMesh=lambda dag_path: mesh,
+            MSpace=SimpleNamespace(kWorld=0),
+        )
+
+    def test_missing_requested_uv_set_returns_a_failing_mesh_report(self):
+        class _Mesh:
+            numPolygons = 1
+
+            @staticmethod
+            def getUVSetNames():
+                return ["map1"]
+
+        with patch.object(verifier, "om", self._open_maya(_Mesh())):
+            report, triangles = verifier._mesh_report("|Pack|geo", "lightmap", 100)
+
+        self.assertEqual(triangles, [])
+        self.assertFalse(report["uv_set_available"])
+        self.assertFalse(report["native_overlap_checkable"])
+        self.assertEqual(report["missing_uv_faces"], 1)
+        self.assertIn("missing", report["uv_set_error"])
+
+    def test_empty_existing_uv_set_returns_without_calling_native_overlap(self):
+        class _Mesh:
+            numPolygons = 1
+
+            @staticmethod
+            def getUVSetNames():
+                return ["map1"]
+
+            @staticmethod
+            def getPoints(space):
+                return [(0.0, 0.0, 0.0), (1.0, 0.0, 0.0), (1.0, 1.0, 0.0), (0.0, 1.0, 0.0)]
+
+            @staticmethod
+            def getVertices():
+                return [4], [0, 1, 2, 3]
+
+            @staticmethod
+            def getTriangles():
+                return [2], [0, 1, 2, 0, 2, 3]
+
+            @staticmethod
+            def getAssignedUVs(uv_set):
+                return [], []
+
+            @staticmethod
+            def getUVs(uv_set):
+                return [], []
+
+        with patch.object(verifier, "om", self._open_maya(_Mesh())):
+            report, triangles = verifier._mesh_report("|Pack|geo", "map1", 100)
+
+        self.assertEqual(triangles, [])
+        self.assertTrue(report["uv_set_available"])
+        self.assertFalse(report["native_overlap_checkable"])
+        self.assertEqual(report["missing_uv_faces"], 1)
+
+
+class AuditGateTests(unittest.TestCase):
+    @staticmethod
+    def _report(shape, *, uv_set_available=True, native_overlap_checkable=True,
+                missing_uv_faces=0):
+        report = verifier._unavailable_uv_mesh_report(
+            shape,
+            "map1",
+            1,
+            uv_set_available,
+            None if uv_set_available else "missing UV set",
+        )
+        report["native_overlap_checkable"] = native_overlap_checkable
+        report["missing_uv_faces"] = missing_uv_faces
+        return report
+
+    def test_missing_uv_set_fails_without_invoking_native_overlap(self):
+        report = self._report(
+            "missing",
+            uv_set_available=False,
+            native_overlap_checkable=False,
+            missing_uv_faces=1,
+        )
+        with (
+            patch.object(verifier, "cmds", object()),
+            patch.object(verifier, "om", object()),
+            patch.object(verifier, "_mesh_report", return_value=(report, [])),
+            patch.object(verifier, "_native_overlap_faces", return_value=[]) as native,
+        ):
+            result = verifier.audit(["missing"], resolution=100, padding_pixels=0, uv_set="map1")
+
+        self.assertFalse(result["automated_audit_passed"])
+        self.assertEqual(result["summary"]["missingUvSets"], 1)
+        native.assert_called_once_with([], "map1")
+
+    def test_empty_named_uv_set_fails_without_native_overlap(self):
+        report = self._report("empty", native_overlap_checkable=False, missing_uv_faces=1)
+        with (
+            patch.object(verifier, "cmds", object()),
+            patch.object(verifier, "om", object()),
+            patch.object(verifier, "_mesh_report", return_value=(report, [])),
+            patch.object(verifier, "_native_overlap_faces", return_value=[]) as native,
+        ):
+            result = verifier.audit(["empty"], resolution=100, padding_pixels=0, uv_set="map1")
+
+        self.assertFalse(result["automated_audit_passed"])
+        self.assertEqual(result["summary"]["missingUvSets"], 0)
+        self.assertEqual(result["summary"]["missingUvFaces"], 1)
+        native.assert_called_once_with([], "map1")
+
+    def test_native_overlap_failure_is_reported_without_losing_the_audit(self):
+        report = self._report("mesh")
+        with (
+            patch.object(verifier, "cmds", object()),
+            patch.object(verifier, "om", object()),
+            patch.object(verifier, "_mesh_report", return_value=(report, [])),
+            patch.object(
+                verifier,
+                "_native_overlap_faces",
+                side_effect=RuntimeError("UV data unavailable"),
+            ),
+        ):
+            result = verifier.audit(["mesh"], resolution=100, padding_pixels=0, uv_set="map1")
+
+        self.assertFalse(result["automated_audit_passed"])
+        self.assertEqual(
+            result["summary"]["nativePolyUvOverlapError"],
+            "UV data unavailable",
+        )
+
+    def test_tile_margin_failure_is_gated(self):
+        report = self._report("mesh")
+        triangle = {
+            "mesh": "mesh",
+            "face": 0,
+            "tile": (0, 0),
+            "uv": ((0.001, 0.2), (0.101, 0.2), (0.001, 0.3)),
+            "uv_island": "mesh:0",
+            "texel_density": 1.0,
+            "weight": 1.0,
+        }
+        with (
+            patch.object(verifier, "cmds", object()),
+            patch.object(verifier, "om", object()),
+            patch.object(verifier, "_mesh_report", return_value=(report, [triangle])),
+            patch.object(verifier, "_native_overlap_faces", return_value=[]),
+        ):
+            result = verifier.audit(["mesh"], resolution=2048, padding_pixels=8, uv_set="map1")
+
+        self.assertFalse(result["automated_audit_passed"])
+        self.assertEqual(result["summary"]["udim_tile_margin_violations"], 1)
 
 
 class NativeOverlapTests(unittest.TestCase):
@@ -229,6 +468,32 @@ class ReportSafetyTests(unittest.TestCase):
             self.assertEqual(resolved_scene, scene.resolve())
             self.assertEqual(resolved_output, (Path(directory) / "report.json").resolve())
 
+    def test_report_output_must_not_overwrite_a_referenced_file(self):
+        with TemporaryDirectory() as directory:
+            reference = Path(directory) / "shared.ma"
+            reference.write_text("// Maya ASCII\n", encoding="utf-8")
+            safe_output = Path(directory) / "uv-audit.json"
+
+            with self.assertRaisesRegex(ValueError, "referenced file"):
+                verifier._ensure_output_is_not_input(safe_output.with_name("shared.ma"), [reference])
+            verifier._ensure_output_is_not_input(safe_output, [reference])
+
+    def test_incomplete_all_visible_scope_report_fails_closed(self):
+        report = verifier._incomplete_scope_report(
+            "no loaded visible meshes",
+            2048,
+            8,
+            "map1",
+            None,
+            None,
+            None,
+        )
+
+        self.assertFalse(report["automated_audit_passed"])
+        self.assertFalse(report["final_uv_verified"])
+        self.assertEqual(report["scopeError"], "no loaded visible meshes")
+        self.assertEqual(report["summary"]["meshes"], 0)
+
 
 class ShapeScopeTests(unittest.TestCase):
     def test_unresolved_explicit_mesh_name_fails(self):
@@ -259,11 +524,22 @@ class ShapeScopeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "contains no polygon mesh"):
                 verifier._shape_names(["EmptyGroup"], False)
 
+    def test_ambiguous_short_mesh_name_is_rejected(self):
+        class _Commands:
+            @staticmethod
+            def ls(*args, **kwargs):
+                return ["|First|geo", "|Second|geo"]
+
+        with patch.object(verifier, "cmds", _Commands()):
+            with self.assertRaisesRegex(ValueError, "ambiguous"):
+                verifier._shape_names(["geo"], False)
+
     def test_reference_status_uses_actual_loaded_state(self):
         class _Commands:
             @staticmethod
-            def ls(type=None):
-                return ["loadedRefRN", "unloadedRefRN"]
+            def ls(references=False):
+                assert references
+                return ["loadedRefRN", "unloadedRefRN", "sharedReferenceNode"]
 
             @staticmethod
             def referenceQuery(reference, isLoaded=False):
@@ -274,6 +550,30 @@ class ShapeScopeTests(unittest.TestCase):
                 verifier._reference_status(),
                 {"loadedRefRN": True, "unloadedRefRN": False},
             )
+
+    def test_reference_file_paths_are_available_for_output_collision_checks(self):
+        class _Commands:
+            @staticmethod
+            def referenceQuery(reference, filename=False, withoutCopyNumber=False):
+                assert filename
+                assert withoutCopyNumber
+                return {
+                    "firstRN": "C:/assets/first.ma",
+                    "secondRN": "C:/assets/second.ma",
+                }[reference]
+
+        with patch.object(verifier, "cmds", _Commands()):
+            paths = verifier._reference_file_paths(["firstRN", "secondRN"])
+
+        self.assertEqual({path.name for path in paths}, {"first.ma", "second.ma"})
+
+
+class ReferenceDocumentationTests(unittest.TestCase):
+    def test_reopen_uses_a_distinct_report_name(self):
+        reference = TOPOLOGY_UV_REFERENCE.read_text(encoding="utf-8")
+
+        self.assertIn("uv-audit-baseline.json", reference)
+        self.assertIn("uv-audit-reopen.json", reference)
 
 
 if __name__ == "__main__":

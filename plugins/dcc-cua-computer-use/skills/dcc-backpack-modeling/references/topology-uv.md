@@ -38,8 +38,11 @@ the scene, then run the verifier from the installed skill directory with Maya's
 batch Python. The verifier opens that saved file before auditing:
 
 ```sh
-mayapy scripts/maya_uv_verify.py --scene absolute/path/to/pack.ma --meshes PackShell Harness --uv-set uvMain --resolution 2048 --padding-pixels 16 --output uv-audit.json
+mayapy scripts/maya_uv_verify.py --scene absolute/path/to/pack.ma --meshes PackShell Harness --uv-set uvMain --resolution 2048 --padding-pixels 16 --output uv-audit-baseline.json
 ```
+
+The first process writes `uv-audit-baseline.json`. In the reopened process,
+write `uv-audit-reopen.json` so both reports remain available for comparison.
 
 Pass every transform in the intended atlas. Use `--all-visible` only when every
 visible mesh in the saved scene belongs to that atlas and its UDIM range. If the
@@ -52,16 +55,24 @@ The report uses Maya `MFnMesh.getTriangles()` and `getAssignedUVs()`. Eligible
 native triangles contribute to per-mesh area-weighted percentiles for the UV
 Jacobian's 2D singular-value ratio and UV-derived texel density at the chosen
 resolution. Faces without assigned UVs and degenerate triangles are excluded
-from percentile inputs and retained as failing diagnostics. The verifier checks
-triangles from every selected mesh for positive-area overlap and checks
-cross-mesh UV clearance against the requested pixel padding. It reports UV
-bounds from assigned UVs, positive-area UDIM occupancy, missing or degenerate
-triangles, triangles that cross tile boundaries and the area-weighted P95 face
-aspect for each mesh. Positive-area overlap, native `polyUVOverlap`, cross-mesh
-padding, tile crossings, negative UV orientation and collapsed topology fail
-the automated gate. Threshold flags can turn the cage, Jacobian or texel-density
-spread into a failing gate. The scan supports UDIM columns 0-9 and rows 0-99,
-which includes extended rows such as tile 1101.
+from percentile inputs and retained as failing diagnostics.
+
+The verifier checks positive-area overlap among triangles within each mesh and
+across all selected meshes. It applies the requested padding to three separate
+boundaries: between different meshes, between different UV islands on the same
+mesh, and between every chart and its UDIM tile edge. UV island continuity is
+derived from shared 3D edges whose endpoint UV indices match, so adjacent faces
+in one continuous island do not count as a padding violation. The report keeps
+the same-mesh island and tile-margin counts separate from cross-mesh clearance.
+
+The report also includes UV bounds from assigned UVs, positive-area UDIM
+occupancy, missing or degenerate triangles, triangles that cross tile
+boundaries and the area-weighted P95 face aspect for each mesh. Positive-area
+overlap, native `polyUVOverlap`, all three padding scopes, tile crossings,
+negative UV orientation and collapsed topology fail the automated gate.
+Threshold flags can turn the cage, Jacobian or texel-density spread into a
+failing gate. The scan supports UDIM columns 0-9 and rows 0-99, which includes
+extended rows such as tile 1101.
 
 Review every warning with the intended seam layout. Mirrored or shared islands
 need an explicit production reason. Treat a report that never says
@@ -71,9 +82,10 @@ need an explicit production reason. Treat a report that never says
 
 Assign a checker map independently to each intended UDIM at the production
 resolution, inspect it and save that checker assignment in the scene. Run the
-verifier on that saved file to establish the baseline. Reopen the same file and
-repeat the audit without saving further edits. Compare topology, UV bounds and
-scene hash across both runs. Inspect the body, pockets, harness, webbing and
+verifier on that saved file with `--output uv-audit-baseline.json`. Reopen the
+same file, repeat the audit without saving further edits, and write
+`--output uv-audit-reopen.json`. Compare topology, UV bounds and scene hash
+across both runs. Inspect the body, pockets, harness, webbing and
 small hardware at the same texel density. Check stretch direction, rotated
 islands, visible seam drift and padding at shell boundaries. Confirm that
 charts stay inside their declared UDIM range and leave at least the requested

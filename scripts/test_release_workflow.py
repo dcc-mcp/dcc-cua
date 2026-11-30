@@ -1306,6 +1306,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
         root_manifest = json.loads(ROOT_PLUGIN.read_text(encoding="utf-8"))
         self.assertEqual(MARKETPLACE_PLUGIN.name, manifest["name"])
         self.assertEqual(manifest["version"], root_manifest["version"])
+        self.assertGreater(
+            tuple(int(component) for component in manifest["version"].split(".")),
+            (0, 9, 0),
+        )
         self.assertEqual(manifest["mcpServers"], "./.mcp.json")
         skills = MARKETPLACE_PLUGIN / manifest["skills"]
         self.assertEqual(skills.resolve(), (MARKETPLACE_PLUGIN / "skills").resolve())

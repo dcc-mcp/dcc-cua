@@ -20,6 +20,11 @@ except ImportError:  # Pure helpers remain testable outside mayapy.
 _EPSILON = 1e-10
 _UDIM_COLUMNS = 10
 _UDIM_ROWS = 100
+_MANUAL_UV_CHECKS = (
+    "checker at the intended resolution for every UDIM",
+    "visible seam, stretch and small-hardware texel check",
+    "saved-scene reopen and repeat audit",
+)
 
 
 def _subtract(a, b):
@@ -59,7 +64,11 @@ def _polygon_area(polygon):
 
 
 def _weighted_percentile(samples, percentile):
-    weighted = sorted((value, weight) for value, weight in samples if weight > _EPSILON)
+    weighted = sorted(
+        (value, weight)
+        for value, weight in samples
+        if value is not None and math.isfinite(value) and weight > _EPSILON
+    )
     if not weighted:
         return None
     total = sum(weight for _, weight in weighted)
@@ -216,6 +225,66 @@ def _tile_uv_triangles(triangle_uvs):
     return occupied
 
 
+def _interval_crosses_tile_boundary(minimum, maximum, limit):
+    first_boundary = max(1, math.floor(minimum) + 1)
+    last_boundary = min(limit - 1, math.ceil(maximum) - 1)
+    return first_boundary <= last_boundary
+
+
+def _tile_uv_triangle_crosses_boundary(triangle_uvs):
+    """Return whether a valid triangle spans an interior UDIM boundary."""
+    if not _tile_uv_extent_is_valid(triangle_uvs):
+        return False
+    minimum_u = min(point[0] for point in triangle_uvs)
+    maximum_u = max(point[0] for point in triangle_uvs)
+    minimum_v = min(point[1] for point in triangle_uvs)
+    maximum_v = max(point[1] for point in triangle_uvs)
+    return (
+        _interval_crosses_tile_boundary(minimum_u, maximum_u, _UDIM_COLUMNS)
+        or _interval_crosses_tile_boundary(minimum_v, maximum_v, _UDIM_ROWS)
+    )
+
+
+def _uv_island_roots(face_uv_data):
+    """Partition faces into UV islands through shared, UV-continuous edges."""
+    parent = {face_index: face_index for face_index in face_uv_data}
+
+    def find(face_index):
+        while parent[face_index] != face_index:
+            parent[face_index] = parent[parent[face_index]]
+            face_index = parent[face_index]
+        return face_index
+
+    def union(first, second):
+        first_root = find(first)
+        second_root = find(second)
+        if first_root != second_root:
+            parent[max(first_root, second_root)] = min(first_root, second_root)
+
+    edge_owners = {}
+    for face_index, (face, face_uv_ids) in sorted(face_uv_data.items()):
+        if len(face) != len(face_uv_ids):
+            continue
+        for index in range(len(face)):
+            next_index = (index + 1) % len(face)
+            first_vertex = face[index]
+            second_vertex = face[next_index]
+            if first_vertex == second_vertex:
+                continue
+            if first_vertex < second_vertex:
+                edge = (first_vertex, second_vertex)
+                uv_edge = (face_uv_ids[index], face_uv_ids[next_index])
+            else:
+                edge = (second_vertex, first_vertex)
+                uv_edge = (face_uv_ids[next_index], face_uv_ids[index])
+            owners = edge_owners.setdefault(edge, [])
+            for other_face, other_uv_edge in owners:
+                if other_uv_edge == uv_edge:
+                    union(face_index, other_face)
+            owners.append((face_index, uv_edge))
+    return {face_index: find(face_index) for face_index in sorted(parent)}
+
+
 def _invalid_udim_bounds(bounds):
     return bool(
         bounds
@@ -242,6 +311,29 @@ def _metric_status(value):
     return "ok"
 
 
+def _texel_density_summary(triangles):
+    samples = [
+        (triangle["texel_density"], triangle["weight"])
+        for triangle in triangles
+        if triangle["texel_density"] is not None
+    ]
+    p05 = _weighted_percentile(samples, 0.05)
+    p50 = _weighted_percentile(samples, 0.50)
+    p95 = _weighted_percentile(samples, 0.95)
+    relative_spread = (
+        (p95 - p05) / p50
+        if p50 is not None and p50 > 0.0 and p95 is not None and p05 is not None
+        else None
+    )
+    return {
+        "p05": _safe_json_number(p05),
+        "p50": _safe_json_number(p50),
+        "p95": _safe_json_number(p95),
+        "relativeSpread": _safe_json_number(relative_spread),
+        "status": "ok" if relative_spread is not None else "invalid",
+    }
+
+
 def _dag_path_is_visible(shape):
     selection = om.MSelectionList()
     selection.add(shape)
@@ -264,6 +356,10 @@ def _shape_names(requested, all_visible):
         matches = cmds.ls(node, long=True, allPaths=True) or []
         if not matches:
             raise ValueError(f"mesh scope name did not resolve: {node!r}")
+        if len(matches) > 1:
+            raise ValueError(
+                f"mesh scope name is ambiguous and resolved to {len(matches)} DAG paths: {node!r}"
+            )
         node_shapes = set()
         for match in matches:
             if cmds.nodeType(match) == "mesh":
@@ -294,20 +390,85 @@ def _shape_names(requested, all_visible):
     return result
 
 
+def _unavailable_uv_mesh_report(shape, uv_set, face_count, uv_set_available, error):
+    return {
+        "mesh": shape,
+        "uv_set": uv_set,
+        "uv_set_available": uv_set_available,
+        "native_overlap_checkable": False,
+        "uv_set_error": error,
+        "faces": face_count,
+        "triangles": 0,
+        "missing_uv_faces": face_count,
+        "collapsed_topology_faces": 0,
+        "non_finite_uv_triangles": 0,
+        "degenerate_uv_triangles": 0,
+        "degenerate_3d_triangles": 0,
+        "cross_tile_uv_triangles": 0,
+        "invalid_udim_triangles": 0,
+        "non_finite_jacobian_triangles": 0,
+        "negative_orientation_triangles": 0,
+        "uv_bounds": None,
+        "udim_tiles": [],
+        "topology_aspect_area_weighted_p95": None,
+        "topology_aspect_status": "missing",
+        "jacobian_anisotropy_area_weighted_p95": None,
+        "jacobian_anisotropy_status": "missing",
+        "texel_density": {
+            "p05": None,
+            "p50": None,
+            "p95": None,
+            "status": "invalid",
+        },
+    }
+
+
 def _mesh_report(shape, uv_set, resolution):
     selection = om.MSelectionList()
     selection.add(shape)
     mesh = om.MFnMesh(selection.getDagPath(0))
+    face_count = int(mesh.numPolygons)
     set_names = list(mesh.getUVSetNames())
     active_set = uv_set or (cmds.polyUVSet(shape, query=True, currentUVSet=True) or [None])[0]
     if active_set not in set_names:
-        raise ValueError(f"{shape} has no UV set named {active_set!r}")
+        return _unavailable_uv_mesh_report(
+            shape,
+            active_set,
+            face_count,
+            False,
+            f"UV set {active_set!r} is missing",
+        ), []
 
     points = mesh.getPoints(om.MSpace.kWorld)
     face_counts, face_vertices = mesh.getVertices()
-    uv_counts, uv_ids = mesh.getAssignedUVs(active_set)
     triangle_counts, triangle_vertices = mesh.getTriangles()
-    all_u, all_v = mesh.getUVs(active_set)
+    try:
+        uv_counts, uv_ids = mesh.getAssignedUVs(active_set)
+        all_u, all_v = mesh.getUVs(active_set)
+    except RuntimeError as error:
+        return _unavailable_uv_mesh_report(
+            shape,
+            active_set,
+            face_count,
+            True,
+            f"UV set {active_set!r} could not be read: {error}",
+        ), []
+    if len(uv_counts) != len(face_counts):
+        return _unavailable_uv_mesh_report(
+            shape,
+            active_set,
+            face_count,
+            True,
+            f"UV set {active_set!r} has no complete face assignments",
+        ), []
+    if len(all_u) != len(all_v):
+        return _unavailable_uv_mesh_report(
+            shape,
+            active_set,
+            face_count,
+            True,
+            f"UV set {active_set!r} has mismatched coordinate arrays",
+        ), []
     coordinates = [(float(all_u[index]), float(all_v[index])) for index in range(len(all_u))]
     face_offsets = [0]
     for count in face_counts:
@@ -319,6 +480,7 @@ def _mesh_report(shape, uv_set, resolution):
     topology_aspects = []
     jacobians = []
     triangles = []
+    valid_face_uv_data = {}
     used_uv_ids = set()
     occupied_tiles = set()
     missing_uv_faces = 0
@@ -362,8 +524,12 @@ def _mesh_report(shape, uv_set, resolution):
 
         if len(face_uv_ids) != len(face):
             continue
+        if any(uv_id < 0 or uv_id >= len(coordinates) for uv_id in face_uv_ids):
+            missing_uv_faces += 1
+            continue
         used_uv_ids.update(face_uv_ids)
         uv_by_vertex = {vertex: coordinates[uv_id] for vertex, uv_id in zip(face, face_uv_ids)}
+        valid_face_uv_data[face_index] = (face, face_uv_ids)
         for triangle in triangle_faces:
             triangle_points = [tuple(points[index]) for index in triangle]
             if any(index not in uv_by_vertex for index in triangle):
@@ -381,7 +547,7 @@ def _mesh_report(shape, uv_set, resolution):
             if not tile_extent_valid:
                 invalid_udim_triangles += 1
             occupied_tiles.update(triangle_tiles)
-            if len(triangle_tiles) > 1:
+            if _tile_uv_triangle_crosses_boundary(triangle_uvs):
                 cross_tile_triangles += 1
             metrics = jacobian_metrics(triangle_points, triangle_uvs)
             if len(triangle_tiles) != 1:
@@ -415,6 +581,10 @@ def _mesh_report(shape, uv_set, resolution):
                 "weight": _triangle_area(triangle_points),
             })
 
+    island_roots = _uv_island_roots(valid_face_uv_data)
+    for triangle in triangles:
+        triangle["uv_island"] = f"{shape}:{island_roots[triangle['face']]}"
+
     bounds = None
     used_coordinates = [
         coordinates[uv_id]
@@ -427,19 +597,15 @@ def _mesh_report(shape, uv_set, resolution):
         tiles = sorted(1001 + tile_u + 10 * tile_v for tile_u, tile_v in occupied_tiles)
     else:
         tiles = []
-    density = [
-        (triangle["texel_density"], triangle["weight"])
-        for triangle in triangles
-        if triangle["texel_density"] is not None
-    ]
     topology_p95 = _weighted_percentile(topology_aspects, 0.95)
     jacobian_p95 = _weighted_percentile(jacobians, 0.95)
-    density_p05 = _weighted_percentile(density, 0.05)
-    density_p50 = _weighted_percentile(density, 0.50)
-    density_p95 = _weighted_percentile(density, 0.95)
+    texel_density = _texel_density_summary(triangles)
     return {
         "mesh": shape,
         "uv_set": active_set,
+        "uv_set_available": True,
+        "native_overlap_checkable": True,
+        "uv_set_error": None,
         "faces": int(mesh.numPolygons),
         "triangles": len(triangles),
         "missing_uv_faces": missing_uv_faces,
@@ -457,18 +623,24 @@ def _mesh_report(shape, uv_set, resolution):
         "topology_aspect_status": _metric_status(topology_p95),
         "jacobian_anisotropy_area_weighted_p95": _safe_json_number(jacobian_p95),
         "jacobian_anisotropy_status": _metric_status(jacobian_p95),
-        "texel_density": {
-            "p05": _safe_json_number(density_p05),
-            "p50": _safe_json_number(density_p50),
-            "p95": _safe_json_number(density_p95),
-            "status": (
-                "ok" if all(
-                    value is not None and math.isfinite(value)
-                    for value in (density_p05, density_p50, density_p95)
-                ) else "invalid"
-            ),
-        },
+        "texel_density": texel_density,
     }, triangles
+
+
+def _bounds_may_be_within_padding(first, second, padding):
+    separation_u = max(first[0] - second[1], second[0] - first[1])
+    separation_v = max(first[2] - second[3], second[2] - first[3])
+    return separation_u <= padding + _EPSILON and separation_v <= padding + _EPSILON
+
+
+def _padding_scope(first, second):
+    if first["mesh"] != second["mesh"]:
+        return "cross_mesh"
+    first_island = first.get("uv_island", (first["mesh"], first["face"]))
+    second_island = second.get("uv_island", (second["mesh"], second["face"]))
+    if first_island != second_island:
+        return "same_mesh_islands"
+    return None
 
 
 def _uv_relations(triangles, padding_pixels, resolution, sample_limit=40):
@@ -493,6 +665,28 @@ def _uv_relations(triangles, padding_pixels, resolution, sample_limit=40):
                 "tile": (tile_u, tile_v),
                 "uv": [(u_value - tile_u, v_value - tile_v) for u_value, v_value in clipped],
             })
+    tile_margin_violations = []
+    tile_margin_violation_count = 0
+    if padding_uv > 0.0:
+        for triangle in comparable:
+            margin = min(
+                point[0] for point in triangle["uv"]
+            )
+            margin = min(
+                margin,
+                1.0 - max(point[0] for point in triangle["uv"]),
+                min(point[1] for point in triangle["uv"]),
+                1.0 - max(point[1] for point in triangle["uv"]),
+            )
+            if margin + _EPSILON < padding_uv:
+                tile_margin_violation_count += 1
+                if len(tile_margin_violations) < sample_limit:
+                    tile_margin_violations.append({
+                        "mesh": triangle["mesh"],
+                        "face": triangle["face"],
+                        "tile": triangle["tile"],
+                        "marginPixels": margin * resolution,
+                    })
     ordered = sorted(
         comparable,
         key=lambda triangle: (triangle["tile"], min(point[0] for point in triangle["uv"])),
@@ -501,7 +695,24 @@ def _uv_relations(triangles, padding_pixels, resolution, sample_limit=40):
     padding_violations = []
     within_count = 0
     cross_count = 0
-    padding_violation_count = 0
+    cross_padding_count = 0
+    same_island_padding_count = 0
+
+    def record_padding(scope, current, other):
+        nonlocal cross_padding_count, same_island_padding_count
+        if scope == "cross_mesh":
+            cross_padding_count += 1
+        else:
+            same_island_padding_count += 1
+        if len(padding_violations) < sample_limit:
+            padding_violations.append({
+                "scope": scope,
+                "mesh": current["mesh"],
+                "otherMesh": other["mesh"],
+                "face": current["face"],
+                "otherFace": other["face"],
+            })
+
     active = []
     current_tile = None
     for current in ordered:
@@ -512,24 +723,31 @@ def _uv_relations(triangles, padding_pixels, resolution, sample_limit=40):
             min(point[0] for point in current["uv"]), max(point[0] for point in current["uv"]),
             min(point[1] for point in current["uv"]), max(point[1] for point in current["uv"]),
         )
-        active = [other for other in active if other[0][1] + padding_uv >= current_bounds[0]]
+        active = [
+            other
+            for other in active
+            if _bounds_may_be_within_padding(other[0], current_bounds, padding_uv)
+        ]
         for other_bounds, other in active:
             shared_mesh = other["mesh"] == current["mesh"]
+            padding_scope = _padding_scope(current, other)
             separation_x = max(other_bounds[0] - current_bounds[1], current_bounds[0] - other_bounds[1])
             separation_y = max(other_bounds[2] - current_bounds[3], current_bounds[2] - other_bounds[3])
             if separation_x > _EPSILON or separation_y > _EPSILON:
-                if not shared_mesh and math.hypot(max(0.0, separation_x), max(0.0, separation_y)) < padding_uv:
+                if (
+                    padding_scope is not None
+                    and math.hypot(max(0.0, separation_x), max(0.0, separation_y)) < padding_uv
+                ):
                     if _polygon_distance(current["uv"], other["uv"]) < padding_uv:
-                        padding_violation_count += 1
-                        if len(padding_violations) < sample_limit:
-                            padding_violations.append({"mesh": current["mesh"], "otherMesh": other["mesh"], "face": current["face"], "otherFace": other["face"]})
+                        record_padding(padding_scope, current, other)
                 continue
             area = triangle_overlap_area(current["uv"], other["uv"])
             if area <= _EPSILON:
-                if not shared_mesh and _polygon_distance(current["uv"], other["uv"]) < padding_uv:
-                    padding_violation_count += 1
-                    if len(padding_violations) < sample_limit:
-                        padding_violations.append({"mesh": current["mesh"], "otherMesh": other["mesh"], "face": current["face"], "otherFace": other["face"]})
+                if (
+                    padding_scope is not None
+                    and _polygon_distance(current["uv"], other["uv"]) < padding_uv
+                ):
+                    record_padding(padding_scope, current, other)
                 continue
             if shared_mesh:
                 within_count += 1
@@ -542,13 +760,19 @@ def _uv_relations(triangles, padding_pixels, resolution, sample_limit=40):
         "within_mesh_positive_area": within_count,
         "cross_mesh_positive_area": cross_count,
         "padding_pixels_required": padding_pixels,
-        "cross_mesh_padding_violations": padding_violation_count,
+        "padding_violations": cross_padding_count + same_island_padding_count,
+        "cross_mesh_padding_violations": cross_padding_count,
+        "same_mesh_island_padding_violations": same_island_padding_count,
+        "udim_tile_margin_violations": tile_margin_violation_count,
         "overlap_samples": overlaps,
         "padding_samples": padding_violations,
+        "tile_margin_samples": tile_margin_violations,
     }
 
 
 def _native_overlap_faces(shapes, uv_set=None):
+    if not shapes:
+        return []
     previous = cmds.ls(selection=True, flatten=True) or []
     previous_uv_sets = {}
     try:
@@ -603,6 +827,7 @@ def audit(shapes, resolution=2048, padding_pixels=16, uv_set=None, aspect_limit=
         if any(report["uv_bounds"] for report in reports) else None
     udims = sorted({tile for report in reports for tile in report["udim_tiles"]})
     invalid_udim = _invalid_udim_bounds(bounds)
+    missing_uv_sets = sum(1 for report in reports if not report["uv_set_available"])
     missing_uv = sum(report["missing_uv_faces"] for report in reports)
     collapsed_topology = sum(report["collapsed_topology_faces"] for report in reports)
     non_finite_uv = sum(report["non_finite_uv_triangles"] for report in reports)
@@ -612,43 +837,41 @@ def audit(shapes, resolution=2048, padding_pixels=16, uv_set=None, aspect_limit=
     invalid_udim_triangles = sum(report["invalid_udim_triangles"] for report in reports)
     non_finite_jacobian = sum(report["non_finite_jacobian_triangles"] for report in reports)
     negative_orientation = sum(report["negative_orientation_triangles"] for report in reports)
-    density_samples = [(triangle["texel_density"], triangle["weight"]) for triangle in triangles]
-    p05 = _weighted_percentile(density_samples, 0.05)
-    p50 = _weighted_percentile(density_samples, 0.50)
-    p95 = _weighted_percentile(density_samples, 0.95)
-    texel_spread = (
-        (p95 - p05) / p50
-        if p50 is not None and p50 > 0.0 and p95 is not None and p05 is not None
-        and all(math.isfinite(value) for value in (p05, p50, p95))
-        else None
-    )
+    texel_density = _texel_density_summary(triangles)
+    texel_spread = texel_density["relativeSpread"]
     relations = _uv_relations(triangles, padding_pixels, resolution, sample_limit)
-    native_overlaps = _native_overlap_faces(shapes, uv_set)
+    native_shapes = [
+        report["mesh"] for report in reports if report["native_overlap_checkable"]
+    ]
+    native_overlap_error = None
+    try:
+        native_overlaps = _native_overlap_faces(native_shapes, uv_set)
+    except RuntimeError as error:
+        native_overlaps = []
+        native_overlap_error = str(error)
     topology_values = [report["topology_aspect_area_weighted_p95"] for report in reports]
     jacobian_values = [report["jacobian_anisotropy_area_weighted_p95"] for report in reports]
     automated_pass = (
-        missing_uv == 0 and collapsed_topology == 0
+        missing_uv_sets == 0 and missing_uv == 0 and collapsed_topology == 0
         and degenerate_uv == 0 and degenerate_3d == 0
         and non_finite_uv == 0
         and cross_tile_uv == 0 and invalid_udim_triangles == 0
         and non_finite_jacobian == 0
-        and negative_orientation == 0 and not invalid_udim and not native_overlaps
+        and negative_orientation == 0 and not invalid_udim
+        and native_overlap_error is None and not native_overlaps
         and relations["within_mesh_positive_area"] == 0
         and relations["cross_mesh_positive_area"] == 0
-        and relations["cross_mesh_padding_violations"] == 0
+        and relations["padding_violations"] == 0
+        and relations["udim_tile_margin_violations"] == 0
         and (aspect_limit is None or all(value is not None and value <= aspect_limit for value in topology_values))
         and (jacobian_limit is None or all(value is not None and value <= jacobian_limit for value in jacobian_values))
         and (texel_spread_limit is None or texel_spread is not None and texel_spread <= texel_spread_limit)
     )
     return {
-        "schemaVersion": 1,
+        "schemaVersion": 2,
         "automated_audit_passed": automated_pass,
         "final_uv_verified": False,
-        "manual_checks_required": [
-            "checker at the intended resolution for every UDIM",
-            "visible seam, stretch and small-hardware texel check",
-            "saved-scene reopen and repeat audit",
-        ],
+        "manual_checks_required": list(_MANUAL_UV_CHECKS),
         "settings": {
             "resolution": resolution,
             "paddingPixels": padding_pixels,
@@ -662,26 +885,71 @@ def audit(shapes, resolution=2048, padding_pixels=16, uv_set=None, aspect_limit=
             "triangles": len(triangles),
             "uvBounds": bounds,
             "udimTiles": udims,
+            "missingUvSets": missing_uv_sets,
             "missingUvFaces": missing_uv,
             "collapsedTopologyFaces": collapsed_topology,
             "nonFiniteUvTriangles": non_finite_uv,
             "degenerateUvTriangles": degenerate_uv,
             "crossTileUvTriangles": cross_tile_uv,
             "negativeOrientationTriangles": negative_orientation,
-            "texelDensity": {
-                "p05": _safe_json_number(p05),
-                "p50": _safe_json_number(p50),
-                "p95": _safe_json_number(p95),
-                "relativeSpread": _safe_json_number(texel_spread),
-                "status": "ok" if texel_spread is not None else "invalid",
-            },
+            "texelDensity": texel_density,
             "nativePolyUvOverlapFaces": native_overlaps,
+            "nativePolyUvOverlapError": native_overlap_error,
             "degenerate3dTriangles": degenerate_3d,
             "invalidUdimTriangles": invalid_udim_triangles,
             "nonFiniteJacobianTriangles": non_finite_jacobian,
             **relations,
         },
         "meshes": reports,
+    }
+
+
+def _incomplete_scope_report(error, resolution, padding_pixels, uv_set, aspect_limit,
+                             jacobian_limit, texel_spread_limit):
+    return {
+        "schemaVersion": 2,
+        "automated_audit_passed": False,
+        "final_uv_verified": False,
+        "manual_checks_required": list(_MANUAL_UV_CHECKS),
+        "scopeError": error,
+        "settings": {
+            "resolution": resolution,
+            "paddingPixels": padding_pixels,
+            "uvSet": uv_set,
+            "aspectLimit": aspect_limit,
+            "jacobianAnisotropyLimit": jacobian_limit,
+            "texelSpreadLimit": texel_spread_limit,
+        },
+        "summary": {
+            "meshes": 0,
+            "triangles": 0,
+            "uvBounds": None,
+            "udimTiles": [],
+            "missingUvSets": 0,
+            "missingUvFaces": 0,
+            "collapsedTopologyFaces": 0,
+            "nonFiniteUvTriangles": 0,
+            "degenerateUvTriangles": 0,
+            "crossTileUvTriangles": 0,
+            "negativeOrientationTriangles": 0,
+            "texelDensity": _texel_density_summary([]),
+            "nativePolyUvOverlapFaces": [],
+            "nativePolyUvOverlapError": None,
+            "degenerate3dTriangles": 0,
+            "invalidUdimTriangles": 0,
+            "nonFiniteJacobianTriangles": 0,
+            "within_mesh_positive_area": 0,
+            "cross_mesh_positive_area": 0,
+            "padding_pixels_required": padding_pixels,
+            "padding_violations": 0,
+            "cross_mesh_padding_violations": 0,
+            "same_mesh_island_padding_violations": 0,
+            "udim_tile_margin_violations": 0,
+            "overlap_samples": [],
+            "padding_samples": [],
+            "tile_margin_samples": [],
+        },
+        "meshes": [],
     }
 
 
@@ -733,12 +1001,61 @@ def _resolve_scene_and_output(scene_path, output_path):
     return scene, output
 
 
+def _ensure_output_is_not_input(output, input_paths):
+    if output is None:
+        return
+    resolved_output = output.resolve(strict=False)
+    if any(
+        input_path is not None
+        and resolved_output == Path(input_path).resolve(strict=False)
+        for input_path in input_paths
+    ):
+        raise ValueError("report output must not overwrite the scene or a referenced file")
+
+
 def _reference_status():
-    references = sorted(cmds.ls(type="reference") or [])
+    references = sorted(cmds.ls(references=True) or [])
     return {
         reference: bool(cmds.referenceQuery(reference, isLoaded=True))
         for reference in references
+        if reference != "sharedReferenceNode"
     }
+
+
+def _reference_file_paths(references):
+    paths = set()
+    for reference in references:
+        filename = cmds.referenceQuery(reference, filename=True, withoutCopyNumber=True)
+        if filename:
+            paths.add(Path(filename).resolve(strict=False))
+    return sorted(paths, key=str)
+
+
+def _attach_scene_status(report, scene, scene_before, scene_after, scene_after_audit,
+                         references, all_visible):
+    all_references_loaded = all(references.values())
+    report["scene"] = {
+        "path": str(scene) if scene else None,
+        "opened": scene is not None,
+        "sha256": scene_after,
+        "sha256AfterAudit": scene_after_audit,
+        "unchangedByAudit": (
+            scene_before == scene_after == scene_after_audit if scene else True
+        ),
+        "referencesLoaded": all_references_loaded,
+        "allReferencesLoaded": all_references_loaded,
+        "unloadedReferences": sorted(
+            reference for reference, loaded in references.items() if not loaded
+        ),
+        "referenceCount": len(references),
+        "allVisibleScopeComplete": not all_visible or all_references_loaded,
+    }
+    if (
+        not report["scene"]["unchangedByAudit"]
+        or not report["scene"]["allVisibleScopeComplete"]
+    ):
+        report["automated_audit_passed"] = False
+    return report
 
 
 def main():
@@ -785,33 +1102,42 @@ def main():
         scene_before = scene_after = None
 
     references = _reference_status()
-    shapes = _shape_names(args.meshes, args.all_visible)
-    report = audit(
-        shapes, args.resolution, args.padding_pixels, args.uv_set, args.aspect_limit,
-        args.jacobian_limit, args.texel_spread_limit,
-    )
+    reference_files = _reference_file_paths(references)
+    try:
+        _ensure_output_is_not_input(args.output, [scene, *reference_files])
+    except ValueError as error:
+        parser.error(str(error))
+
+    try:
+        shapes = _shape_names(args.meshes, args.all_visible)
+    except ValueError as error:
+        if args.all_visible and any(not loaded for loaded in references.values()):
+            report = _incomplete_scope_report(
+                str(error),
+                args.resolution,
+                args.padding_pixels,
+                args.uv_set,
+                args.aspect_limit,
+                args.jacobian_limit,
+                args.texel_spread_limit,
+            )
+        else:
+            raise
+    else:
+        report = audit(
+            shapes, args.resolution, args.padding_pixels, args.uv_set, args.aspect_limit,
+            args.jacobian_limit, args.texel_spread_limit,
+        )
     scene_after_audit = hashlib.sha256(scene.read_bytes()).hexdigest() if scene else None
-    unchanged_by_audit = (
-        scene_before == scene_after == scene_after_audit if scene else True
+    report = _attach_scene_status(
+        report,
+        scene,
+        scene_before,
+        scene_after,
+        scene_after_audit,
+        references,
+        args.all_visible,
     )
-    all_references_loaded = all(references.values())
-    unloaded_references = sorted(
-        reference for reference, loaded in references.items() if not loaded
-    )
-    report["scene"] = {
-        "path": str(scene) if scene else None,
-        "opened": scene is not None,
-        "sha256": scene_after,
-        "sha256AfterAudit": scene_after_audit,
-        "unchangedByAudit": unchanged_by_audit,
-        "referencesLoaded": all_references_loaded,
-        "allReferencesLoaded": all_references_loaded,
-        "unloadedReferences": unloaded_references,
-        "referenceCount": len(references),
-        "allVisibleScopeComplete": not args.all_visible or all_references_loaded,
-    }
-    if not unchanged_by_audit or not report["scene"]["allVisibleScopeComplete"]:
-        report["automated_audit_passed"] = False
     _write_report(args.output, report)
     return 0 if report["automated_audit_passed"] else 1
 
