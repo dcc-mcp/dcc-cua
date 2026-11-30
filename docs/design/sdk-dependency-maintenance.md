@@ -7,11 +7,13 @@ this contract with `scripts/test_sdk_dependency_contract.py`.
 
 ## Upstream synchronization status
 
-The workspace tracks the upstream Try CUA Driver source tag `cua-driver-rs-v0.69.0`.
-DCC CUA pins its immutable release commit
-`trycua/cua@4faf963cb8744a104d920ad1a822a13d02a219d3` across the runtime,
+The workspace tracks the upstream Try CUA Driver source tag `cua-driver-rs-v0.69.2`.
+DCC CUA pins the immutable compatibility commit
+`loonghao/cua@692c4e1ca15ab72caed7410020eb9544341204a0` across the runtime,
 platform adapters, cursor renderer, testkit and generated workspace-hack
-manifest.
+manifest. The compatibility commit preserves typed Windows launch argument
+boundaries; upstream `v0.69.0`, `v0.69.1`, `v0.69.2` and the inspected `main` snapshot
+still joined `additional_arguments` without quoting.
 
 Upstream marks 0.69.0 as a prerelease. It routes Linux pointer and overlay
 operations through LinuxRoutes, targets the exact Windows control for
@@ -29,9 +31,9 @@ architectures.
 
 ## Current source candidate
 
-The current source candidate is the official `trycua/cua` Driver 0.69.0
-release commit above. The prior Driver 0.60.0 validation record and the older
-`loonghao/cua` compatibility history remain below for migration traceability.
+The current source candidate is the `loonghao/cua` Driver 0.69.2 compatibility
+commit above. The prior Driver 0.60.0 validation record and the older
+compatibility history remain below for migration traceability.
 
 ## Previous Driver 0.60.0 source and validation
 

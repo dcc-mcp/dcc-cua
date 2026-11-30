@@ -163,6 +163,28 @@ fn launch_parser_preserves_an_explicit_browser_target_and_url(
 }
 
 #[rstest]
+#[case(r"C:\fixtures\plain.ma")]
+#[case(r"C:\multi component folder\scene alpha.ma")]
+fn launch_parser_preserves_typed_file_argument_boundaries(#[case] scene: &str) {
+    let flags = strings([
+        "--path",
+        r"C:\fixtures\CuaTestHarness.Wpf.exe",
+        "--arg",
+        "--file",
+        "--arg",
+        scene,
+    ]);
+
+    let request = launch_request(&flags);
+
+    assert_eq!(
+        request.path.as_deref(),
+        Some(r"C:\fixtures\CuaTestHarness.Wpf.exe")
+    );
+    assert_eq!(request.additional_arguments, ["--file", scene]);
+}
+
+#[rstest]
 #[case("full", true)]
 #[case("visual", true)]
 #[case("semantic", false)]
@@ -338,6 +360,42 @@ fn unknown_cli_flags_fail_closed_before_dispatch() {
         error,
         "unknown option; use `help` to list supported options"
     );
+}
+
+#[rstest]
+#[case("--file")]
+#[case("--path")]
+fn typed_launch_argument_values_are_opaque(#[case] value: &str) {
+    let flags = strings(["--arg", value]);
+
+    reject_unknown_flags(&flags).unwrap();
+    assert_eq!(flag_values(&flags, "--arg"), [value]);
+}
+
+#[rstest]
+fn unknown_cli_flag_after_a_typed_launch_argument_still_fails_closed() {
+    let error = reject_unknown_flags(&[
+        "--arg".into(),
+        "--file".into(),
+        "--arg".into(),
+        "scene alpha.ma".into(),
+        "--hwnd".into(),
+        "123".into(),
+    ])
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        "unknown option; use `help` to list supported options"
+    );
+}
+
+#[rstest]
+fn missing_typed_launch_argument_value_fails_closed() {
+    let error =
+        reject_unknown_flags(&["--path".into(), "fixture.exe".into(), "--arg".into()]).unwrap_err();
+
+    assert_eq!(error, "--arg requires a value");
 }
 
 #[rstest]

@@ -176,16 +176,26 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
 ];
 
 pub(super) fn reject_unknown_flags(flags: &[String]) -> Result<(), String> {
-    for argument in flags {
+    let mut index = 0;
+    while let Some(argument) = flags.get(index) {
         let Some(name) = (argument.starts_with("--") || argument == "-h").then(|| {
             argument
                 .split_once('=')
                 .map_or(argument.as_str(), |(name, _)| name)
         }) else {
+            index += 1;
             continue;
         };
         if !KNOWN_FLAG_NAMES.contains(&name) {
             return Err("unknown option; use `help` to list supported options".into());
+        }
+        index += 1;
+        if argument == "--arg" {
+            if index == flags.len() {
+                return Err("--arg requires a value".into());
+            }
+            // A typed launch argument is opaque even when it begins with `--`.
+            index += 1;
         }
     }
     Ok(())
