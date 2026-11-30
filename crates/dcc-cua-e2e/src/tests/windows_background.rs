@@ -135,24 +135,26 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         let snapshot = client_request(client, "accessibility_snapshot", request).await;
         assert_eq!(snapshot.value["root"]["backend"], "windows_uia");
         let mut find = scope.clone();
-        find["query"] = json!({"text": "btn-increment", "max_results": 1});
+        find["query"] = json!({"text": "txt-input", "max_results": 1});
         let found = client_request(client, "find", find).await;
-        let increment = &found.value["matches"][0];
+        let input = &found.value["matches"][0];
         assert_eq!(
-            increment["invoke_pattern_available"], true,
-            "WPF increment target must expose InvokePattern: {increment}"
+            input["value_pattern_available"], true,
+            "WPF text target must expose ValuePattern: {input}"
         );
-        let mut action = semantic_locator(increment);
-        action["action"] = json!("click");
+        let marker = format!("parallel-background-{index}");
+        let mut action = semantic_locator(input);
+        action["action"] = json!("set_text");
         action["input_kind"] = json!("semantic");
         action["intent"] = json!("ordinary_edit");
         action["delivery_mode"] = json!("background");
+        action["text"] = json!(marker);
         let mut request = scope;
         request["observation_id"] = snapshot.value["observation_id"].clone();
         request["accessibility_state_id"] = snapshot.value["accessibility_state_id"].clone();
         request["action"] = action;
         request["capture_after"] = json!(false);
-        edits.push((*client_index, request));
+        edits.push((*client_index, request, marker));
     }
     assert_eq!((edits[0].0, edits[1].0), (0, 1));
     // Focus the disposable guard only after every target observation is ready.
@@ -235,7 +237,7 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
             "background receipt bound another process: {evidence}"
         );
         assert_eq!(
-            evidence["control"]["automation_id"], "btn-increment",
+            evidence["control"]["automation_id"], "txt-input",
             "background receipt bound another control: {evidence}"
         );
         for field in [
@@ -265,19 +267,19 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
                 "session_id": session_id,
                 "task_grant_id": grant_id,
                 "window_capability": capability,
-                "query": {"text": "lbl-counter", "max_results": 1}
+                "query": {"text": "txt-input", "max_results": 1}
             }),
         )
         .await;
-        let label = &found.value["matches"][0];
+        let input = &found.value["matches"][0];
         assert_eq!(
-            label["name"], "counter=1",
-            "wrong background edit target: {label}"
+            input["value"], edits[index].2,
+            "wrong background edit target: {input}"
         );
         wait_for_fixture_file(
             &fixture_state_dirs[index].path().join("state.json"),
-            "lbl-counter",
-            "counter=1",
+            "txt-input",
+            &edits[index].2,
         );
     }
     windows_activation::assert_exact_foreground_window(guard_pid, guard_window);
