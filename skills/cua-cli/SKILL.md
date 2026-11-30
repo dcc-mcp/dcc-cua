@@ -55,7 +55,9 @@ script, decision program, or parallel workers.
    target or created a runtime-owned instance. For a created instance, carry the
    returned PID/HWND through the rest of the task. A failed step or resumed
    checkpoint requires a fresh observation or a typed blocker against that same
-   live target; a separate GUI launch requires a new explicit request.
+   live target. Retrying does not launch another GUI. Launching a new target is
+   a new decision boundary and must be explicitly within the requested task
+   scope.
 2. Decompose the remaining work into focus domains. A focus domain includes one
    interactive desktop, its foreground keyboard and pointer stream, active
    controls, modal chains, and any application state changed by those inputs.

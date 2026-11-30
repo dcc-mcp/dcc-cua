@@ -24,8 +24,9 @@ controls when the runtime advertises the required concurrency.
 Preserve each worker's process and document across related decisions. Record
 whether the runtime attached to an existing target or created a runtime-owned
 instance, then retain that exact PID/HWND on the worker. Retries and checkpoint
-resume use the live binding and fresh readback. A new GUI launch is a new task
-boundary and requires explicit user authorization.
+resume use the live binding and fresh readback. Retrying does not launch another
+GUI. Launching a new target is a new decision boundary and must be explicitly
+within the requested task scope.
 
 Serialize every worker that consumes the same native keyboard, pointer, focus,
 active tab, selection, modal chain, or application-global transaction. Keep

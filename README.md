@@ -268,7 +268,8 @@ raw-input ordering have one owner.
 Related steps keep the existing DCC process and document. The task reports
 whether it attached to an existing PID/HWND or received a runtime-created
 instance, and uses that exact binding for observations, retries and resume. A
-new GUI launch requires a new explicit request.
+retry does not launch another GUI; launching a new target is a separate decision
+boundary within the requested task scope.
 Public `session_id` values are connection-scoped: Host mints a private CUA
 runtime identity for every opened window or desktop session and rewrites it at
 the IPC boundary. Two agents may therefore both use `session-1` without sharing
