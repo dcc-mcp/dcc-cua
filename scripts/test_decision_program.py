@@ -12,6 +12,12 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/cua-cli/scripts"
 BUNDLED = ROOT / "plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/scripts"
+CLI_SKILL = ROOT / "skills/cua-cli/SKILL.md"
+DECISION_PROGRAMS = ROOT / "skills/cua-cli/references/decision-programs.md"
+BACKPACK_NATIVE_UI = (
+    ROOT
+    / "plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/references/native-ui.md"
+)
 sys.path.insert(0, str(SCRIPTS))
 from checkpoint_plan import (
     Action,
@@ -20,6 +26,7 @@ from checkpoint_plan import (
     Binding,
     CheckpointBlocked,
     CheckpointError,
+    ProgramBatchBudgetExhausted,
     Proof,
     Readback,
     run_program,
@@ -215,6 +222,52 @@ print("resume dispatched only the pending suffix")
 '''
 
 
+class SkillContractTests(unittest.TestCase):
+    def test_existing_window_continuity_contract(self):
+        def normalized(path):
+            return " ".join(path.read_text(encoding="utf-8").split())
+
+        skill = normalized(CLI_SKILL).lower()
+        reference = normalized(DECISION_PROGRAMS).lower()
+        for requirement in (
+            "local task journal",
+            "instance/process launch identity",
+            "renew the task lease",
+            "session registry reports zero matching sessions",
+            "runtime-owned instance",
+            "task ids and observation ids cannot cross connections",
+            "same live document",
+            "explicit isolation is a separate decision",
+        ):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, skill)
+
+        for requirement in (
+            "renew the lease",
+            "requested task explicitly authorizes that separate decision",
+            "task ids and observation ids cannot cross connections",
+        ):
+            with self.subTest(reference_requirement=requirement):
+                self.assertIn(requirement, reference)
+
+    def test_task_jsonl_fixture_is_not_production_resume(self):
+        reference = " ".join(BACKPACK_NATIVE_UI.read_text(encoding="utf-8").split())
+        reference = reference.lower()
+        for requirement in (
+            "independent acceptance fixture",
+            "launches new blender documents",
+            "not production continuation guidance",
+            "do not run `task_jsonl_modeling.py`, `run.py`, or another modeling test launcher",
+            "existing application pid/hwnd and original document",
+            "same `task-jsonl` or `mcp-server` connection",
+            "`start_task`, then `get_window_state`",
+            "execute the bounded plan",
+            "new document is a separate decision",
+        ):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, reference)
+
+
 class ProgramTests(unittest.TestCase):
     def setUp(self):
         directory = TemporaryDirectory()
@@ -328,8 +381,9 @@ class ProgramTests(unittest.TestCase):
         self.assertEqual(self.calls, ["right", "renamed"])
 
     def test_budget_and_duplicate_ids_stop_before_new_dispatch(self):
-        with self.assertRaises(CheckpointBlocked):
+        with self.assertRaises(ProgramBatchBudgetExhausted) as blocked:
             self.execute(max_batches=1)
+        self.assertEqual(str(blocked.exception), "program reached its declared batch budget")
         first = tuple(self.calls)
         with self.assertRaises(ValueError):
             self.execute(

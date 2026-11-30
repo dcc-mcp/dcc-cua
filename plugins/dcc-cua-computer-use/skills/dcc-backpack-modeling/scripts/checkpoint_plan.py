@@ -65,6 +65,10 @@ class CheckpointBlocked(CheckpointError):
     """The plan cannot proceed with the current application evidence."""
 
 
+class ProgramBatchBudgetExhausted(CheckpointBlocked):
+    """The generated program reached its maximum batch count."""
+
+
 _VERSION = 1
 _PROOF_STATES = ("applied", "not_applied", "unknown", "in_flight")
 _ENTRY_STATES = ("verified", "not_applied", "unknown", "in_flight")
@@ -527,7 +531,7 @@ def run_program(program_id, binding, lanes, directory, *, decide, dispatch, read
                         result.update(status="decision_required", reason=choice.reason, state=decision_state)
                     return result
                 if cursor == max_batches:
-                    raise CheckpointBlocked("program reached its declared batch budget")
+                    raise ProgramBatchBudgetExhausted("program reached its declared batch budget")
                 if (not isinstance(choice, Batch) or not isinstance(choice.actions, (tuple, list))
                         or not 1 <= len(choice.actions) <= 64):
                     raise ValueError("a decision must return a batch of 1–64 actions")
