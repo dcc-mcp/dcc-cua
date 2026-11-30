@@ -262,9 +262,9 @@ decision program and can assign isolated browser DOM, form, UIA, or background
 work to parallel workers. Workers that share native focus, an active tab, a
 modal chain, a selection, or application-global transaction state are
 serialized. Raw actions that consume the single OS keyboard/mouse stream use one
-fair Host-wide FIFO and release it before post-action capture. Run one Host
-process per interactive OS seat so the shared Escape broadcast and raw-input
-ordering have one owner.
+fair Host-wide FIFO and hold it through the post-action wait and capture. Run one
+Host process per interactive OS seat so the shared Escape broadcast and
+raw-input ordering have one owner.
 Public `session_id` values are connection-scoped: Host mints a private CUA
 runtime identity for every opened window or desktop session and rewrites it at
 the IPC boundary. Two agents may therefore both use `session-1` without sharing
