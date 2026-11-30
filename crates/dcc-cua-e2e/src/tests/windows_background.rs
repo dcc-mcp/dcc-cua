@@ -150,23 +150,66 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         edits.push((*client_index, request, marker));
     }
     assert_eq!((edits[0].0, edits[1].0), (0, 1));
-    let (left, right) = clients.split_at_mut(1);
-    let actions = async {
-        tokio::join!(
-            client_request(&mut left[0], "execute_action", edits[0].1.clone()),
-            client_request(&mut right[0], "execute_action", edits[1].1.clone()),
-        )
+    // Reject setup drift before issuing work. Once both calls are in flight,
+    // retain any drift and their receipts instead of dropping requests on panic.
+    windows_activation::assert_exact_foreground_window(guard_pid, guard_window);
+    assert_eq!(cursor_position(), cursor_before, "setup moved the cursor");
+    let foreground_window = || unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as usize as u64
     };
-    let (first, second) = tokio::select! {
-        results = actions => results,
-        _ = async {
-            loop {
-                windows_activation::assert_exact_foreground_window(guard_pid, guard_window);
-                assert_eq!(cursor_position(), cursor_before, "background actions moved the cursor");
-                tokio::time::sleep(Duration::from_millis(20)).await;
+    let (first, second, first_drift) = {
+        let (left, right) = clients.split_at_mut(1);
+        let started = Instant::now();
+        let actions = async {
+            tokio::join!(
+                tokio::time::timeout(
+                    Duration::from_secs(90),
+                    left[0].request("execute_action", edits[0].1.clone())
+                ),
+                tokio::time::timeout(
+                    Duration::from_secs(90),
+                    right[0].request("execute_action", edits[1].1.clone())
+                ),
+            )
+        };
+        tokio::pin!(actions);
+        let mut first_drift = None;
+        let (first, second) = loop {
+            let window = foreground_window();
+            let cursor = cursor_position();
+            if first_drift.is_none() && (window != guard_window || cursor != cursor_before) {
+                first_drift = Some((started.elapsed(), window, cursor));
             }
-        } => unreachable!(),
+            tokio::select! {
+                results = &mut actions => break results,
+                _ = tokio::time::sleep(Duration::from_millis(20)) => {}
+            }
+        };
+        (first, second, first_drift)
     };
+    let final_state = (foreground_window(), cursor_position());
+    let first_receipt = first
+        .as_ref()
+        .ok()
+        .and_then(|result| result.as_ref().ok())
+        .map(|response| &response.value["windows_uia"]);
+    let second_receipt = second
+        .as_ref()
+        .ok()
+        .and_then(|result| result.as_ref().ok())
+        .map(|response| &response.value["windows_uia"]);
+    assert!(
+        first_drift.is_none() && final_state == (guard_window, cursor_before),
+        "background isolation failed: expected_hwnd={guard_window:#x} cursor={cursor_before:?}, \
+         first_drift={first_drift:?}, final={final_state:?}, \
+         first_uia={first_receipt:?}, second_uia={second_receipt:?}"
+    );
+    let first = first
+        .expect("first background request timed out")
+        .expect("first background request failed");
+    let second = second
+        .expect("second background request timed out")
+        .expect("second background request failed");
     for receipt in [first, second] {
         assert_eq!(receipt.value["success"], true, "{}", receipt.value);
         let evidence = &receipt.value["windows_uia"];
