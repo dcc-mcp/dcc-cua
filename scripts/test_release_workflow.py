@@ -520,6 +520,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 "/README.md text eol=lf",
                 "/README.zh-CN.md text eol=lf",
                 "/skills/cua-cli/SKILL.md text eol=lf",
+                "/plugins/dcc-cua-computer-use/skills/cua-cli/SKILL.md text eol=lf",
             }.issubset(attributes)
         )
         self.assertNotIn(b"\r", README.read_bytes())
@@ -1322,6 +1323,77 @@ class ReleaseWorkflowTests(unittest.TestCase):
             {path.name for path in MARKETPLACE_PLUGIN.iterdir()},
             {".codex-plugin", ".mcp.json", "skills"},
         )
+
+    def test_installed_marketplace_bundle_discovers_general_cua_router(self):
+        marketplace = json.loads(MARKETPLACE.read_text(encoding="utf-8"))
+        source = (ROOT / marketplace["plugins"][0]["source"]["path"]).resolve()
+        source_manifest = json.loads(
+            (source / ".codex-plugin" / "plugin.json").read_text(encoding="utf-8")
+        )
+
+        with tempfile.TemporaryDirectory() as directory:
+            installed = (
+                Path(directory)
+                / "plugins"
+                / "cache"
+                / marketplace["name"]
+                / source_manifest["name"]
+                / source_manifest["version"]
+            )
+            shutil.copytree(source, installed)
+            manifest = json.loads(
+                (installed / ".codex-plugin" / "plugin.json").read_text(
+                    encoding="utf-8"
+                )
+            )
+            skills_root = (installed / manifest["skills"]).resolve()
+            self.assertEqual(skills_root, (installed / "skills").resolve())
+            self.assertFalse(any(path.is_symlink() for path in installed.rglob("*")))
+
+            discovered = {
+                path.parent.name
+                for path in skills_root.glob("*/SKILL.md")
+                if path.is_file()
+            }
+            self.assertIn("cua-cli", discovered)
+
+            router = (skills_root / "cua-cli" / "SKILL.md").read_text(
+                encoding="utf-8"
+            )
+            normalized = " ".join(router.split()).lower()
+            metadata = re.match(r"\A---\s(.*?)\s---\s", router, re.DOTALL)
+            self.assertIsNotNone(metadata)
+            selection_text = " ".join(metadata.group(1).lower().split())
+
+        for trigger in (
+            "default general dcc-cua",
+            "browser, form",
+            "independent background",
+            "complex or dependent workflows",
+            "existing live process",
+            "same document",
+            "arbitrary dcc-cua tasks",
+            "continuing an existing application window",
+        ):
+            with self.subTest(trigger=trigger):
+                self.assertIn(trigger, selection_text)
+        self.assertNotIn("backpack", selection_text)
+
+        for requirement in (
+            "start_task",
+            "get_window_state",
+            "at most 64 named actions",
+            "at most 64 batches",
+            "local task journal",
+            "session registry count of zero",
+            "cannot cross a disconnect",
+            "serialize every ui step that targets the same live document",
+            "parallelize only isolated domains",
+            "preserve evidence for resume",
+            "same-document production continuation",
+        ):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, normalized)
 
     def test_browser_store_preflight_is_short_lived_and_non_mutating(self):
         workflow = PREFLIGHT_WORKFLOW.read_text(encoding="utf-8")
