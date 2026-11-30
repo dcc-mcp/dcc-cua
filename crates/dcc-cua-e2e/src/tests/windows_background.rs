@@ -128,26 +128,59 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         let mut request = scope.clone();
         request["max_nodes"] = json!(1_000);
         request["max_depth"] = json!(20);
+        let initial_snapshot =
+            client_request(client, "accessibility_snapshot", request.clone()).await;
+        assert_eq!(initial_snapshot.value["root"]["backend"], "windows_uia");
+        let mut find = scope.clone();
+        find["query"] = json!({"text": "chk-agreed", "max_results": 1});
+        let initial_found = client_request(client, "find", find).await;
+        let initial_checkbox = &initial_found.value["matches"][0];
+        assert_eq!(
+            initial_checkbox["checked"], false,
+            "WPF checkbox did not start unchecked: {initial_checkbox}"
+        );
+
+        // Run the two concurrent actions from opposite initial states. Each
+        // process then has a distinct expected post-state, so delivery to the
+        // wrong scoped fixture cannot satisfy the final assertions.
+        if index == 0 {
+            let mut action = semantic_locator(initial_checkbox);
+            action["action"] = json!("toggle");
+            action["input_kind"] = json!("semantic");
+            action["intent"] = json!("ordinary_edit");
+            action["delivery_mode"] = json!("background");
+            let mut prepared = scope.clone();
+            prepared["observation_id"] = initial_snapshot.value["observation_id"].clone();
+            prepared["accessibility_state_id"] =
+                initial_snapshot.value["accessibility_state_id"].clone();
+            prepared["action"] = action;
+            prepared["capture_after"] = json!(false);
+            let seeded = client_request(client, "execute_action", prepared).await;
+            assert_eq!(seeded.value["success"], true, "{}", seeded.value);
+        }
+
         let snapshot = client_request(client, "accessibility_snapshot", request).await;
         assert_eq!(snapshot.value["root"]["backend"], "windows_uia");
         let mut find = scope.clone();
-        find["query"] = json!({"text": "txt-input", "max_results": 1});
+        find["query"] = json!({"text": "chk-agreed", "max_results": 1});
         let found = client_request(client, "find", find).await;
-        let input = &found.value["matches"][0];
-        assert!(input.is_object(), "missing scoped WPF input");
-        let marker = format!("parallel-background-{index}");
-        let mut action = semantic_locator(input);
-        action["action"] = json!("set_text");
+        let checkbox = &found.value["matches"][0];
+        assert_eq!(
+            checkbox["checked"],
+            index == 0,
+            "scoped WPF checkbox seed state is wrong: {checkbox}"
+        );
+        let mut action = semantic_locator(checkbox);
+        action["action"] = json!("toggle");
         action["input_kind"] = json!("semantic");
         action["intent"] = json!("ordinary_edit");
         action["delivery_mode"] = json!("background");
-        action["text"] = json!(marker);
         let mut request = scope;
         request["observation_id"] = snapshot.value["observation_id"].clone();
         request["accessibility_state_id"] = snapshot.value["accessibility_state_id"].clone();
         request["action"] = action;
         request["capture_after"] = json!(false);
-        edits.push((*client_index, request, marker));
+        edits.push((*client_index, request, index != 0));
     }
     assert_eq!((edits[0].0, edits[1].0), (0, 1));
     // Focus the disposable guard only after every target observation is ready.
@@ -246,14 +279,22 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
             }),
         )
         .await;
-        let state = snapshot.value["root"].to_string();
-        assert!(
-            state.contains(&edits[index].2),
-            "missing own background edit"
-        );
-        assert!(
-            !state.contains(&edits[1 - index].2),
-            "cross-target background edit"
+        assert_eq!(snapshot.value["root"]["backend"], "windows_uia");
+        let found = client_request(
+            &mut clients[*client_index],
+            "find",
+            json!({
+                "session_id": session_id,
+                "task_grant_id": grant_id,
+                "window_capability": capability,
+                "query": {"text": "chk-agreed", "max_results": 1}
+            }),
+        )
+        .await;
+        let checkbox = &found.value["matches"][0];
+        assert_eq!(
+            checkbox["checked"], edits[index].2,
+            "wrong background edit target: {checkbox}"
         );
     }
     windows_activation::assert_exact_foreground_window(guard_pid, guard_window);
