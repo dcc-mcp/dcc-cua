@@ -2,6 +2,7 @@ use rstest::rstest;
 
 #[cfg(windows)]
 mod coordinate_scope;
+mod uia_cache_request;
 
 #[cfg(windows)]
 use crate::wgc::{

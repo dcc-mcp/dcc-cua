@@ -6,6 +6,29 @@ $ProtocolVersion = 1
 
 $ChildScope = [System.Windows.Automation.TreeScope]::Children
 $TrueCondition = [System.Windows.Automation.Condition]::TrueCondition
+$SnapshotCacheRequest = New-Object System.Windows.Automation.CacheRequest
+$SnapshotCacheRequest.TreeScope = [System.Windows.Automation.TreeScope]::Element
+$SnapshotCacheRequest.TreeFilter = $TrueCondition
+$SnapshotCacheRequest.AutomationElementMode = [System.Windows.Automation.AutomationElementMode]::Full
+foreach ($property in @(
+  [System.Windows.Automation.AutomationElement]::NameProperty,
+  [System.Windows.Automation.AutomationElement]::AutomationIdProperty,
+  [System.Windows.Automation.AutomationElement]::ClassNameProperty,
+  [System.Windows.Automation.AutomationElement]::ControlTypeProperty,
+  [System.Windows.Automation.AutomationElement]::IsPasswordProperty,
+  [System.Windows.Automation.AutomationElement]::ProcessIdProperty,
+  [System.Windows.Automation.AutomationElement]::NativeWindowHandleProperty,
+  [System.Windows.Automation.AutomationElement]::IsEnabledProperty,
+  [System.Windows.Automation.AutomationElement]::IsOffscreenProperty,
+  [System.Windows.Automation.AutomationElement]::HasKeyboardFocusProperty,
+  [System.Windows.Automation.AutomationElement]::BoundingRectangleProperty,
+  [System.Windows.Automation.AutomationElement]::IsValuePatternAvailableProperty,
+  [System.Windows.Automation.AutomationElement]::IsTextPatternAvailableProperty,
+  [System.Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty,
+  [System.Windows.Automation.AutomationElement]::IsRangeValuePatternAvailableProperty,
+  [System.Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty,
+  [System.Windows.Automation.TogglePattern]::ToggleStateProperty
+)) { $SnapshotCacheRequest.Add($property) }
 
 function As-Array($value) {
   if ($null -eq $value) { return @() }
@@ -45,7 +68,7 @@ function Bounds-Object($rect) {
   }
 }
 
-function Value-Pattern-Metadata([System.Windows.Automation.AutomationElement]$element) {
+function Value-Pattern-Metadata([System.Windows.Automation.AutomationElement]$element, [bool]$redactValue) {
   $result = [ordered]@{
     available = $null
     value = $null
@@ -54,7 +77,7 @@ function Value-Pattern-Metadata([System.Windows.Automation.AutomationElement]$el
     $pattern = $null
     if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
       $result.available = $true
-      if (-not [bool]$element.Current.IsPassword) {
+      if (-not $redactValue -and -not [bool]$element.Current.IsPassword) {
         try { $result.value = $pattern.Current.Value } catch {}
       }
     } else {
@@ -62,6 +85,33 @@ function Value-Pattern-Metadata([System.Windows.Automation.AutomationElement]$el
     }
   } catch {}
   return $result
+}
+
+function Cached-Value-Pattern-Metadata([System.Windows.Automation.AutomationElement]$element, [bool]$redactValue) {
+  $result = [ordered]@{
+    available = Cached-Pattern-Available $element ([System.Windows.Automation.AutomationElement]::IsValuePatternAvailableProperty)
+    value = $null
+  }
+  if ($result.available -eq $true -and -not $redactValue) {
+    # Values stay live and require both metadata clearance and a fresh password check.
+    try {
+      if ([bool]$element.Current.IsPassword) { return $result }
+      $value = $element.GetCurrentPropertyValue([System.Windows.Automation.ValuePattern]::ValueProperty, $true)
+      if ($value -is [string]) { $result.value = $value }
+    } catch {}
+  }
+  return $result
+}
+
+function Cached-Pattern-Available(
+  [System.Windows.Automation.AutomationElement]$element,
+  [System.Windows.Automation.AutomationProperty]$availabilityProperty
+) {
+  try {
+    $value = $element.GetCachedPropertyValue($availabilityProperty, $true)
+    if ($value -is [bool]) { return $value }
+  } catch {}
+  return $null
 }
 
 function Pattern-Available(
@@ -86,11 +136,61 @@ function Pattern-Checked([System.Windows.Automation.AutomationElement]$element) 
   return $null
 }
 
+function Cached-Pattern-Checked([System.Windows.Automation.AutomationElement]$element) {
+  try {
+    $value = $element.GetCachedPropertyValue([System.Windows.Automation.TogglePattern]::ToggleStateProperty, $true)
+    if ($value -is [System.Windows.Automation.ToggleState]) {
+      return $value -eq [System.Windows.Automation.ToggleState]::On
+    }
+  } catch {}
+  return $null
+}
+
+function Has-Authentication-Secret-Marker-From-Facts($facts) {
+  try {
+    $normalized = ((([string]$facts.name) + " " + ([string]$facts.automation_id) + " " + ([string]$facts.class_name)) -replace '[^A-Za-z0-9]+', ' ').Trim().ToLowerInvariant()
+    foreach ($phrase in @("password", "credential", "authentication code", "auth code", "verification code", "one time code", "passcode")) {
+      if ($normalized.Contains($phrase)) { return $true }
+    }
+    foreach ($token in ($normalized -split ' ')) {
+      if ($token -in @("otp", "mfa", "2fa")) { return $true }
+    }
+  } catch {
+    return $true
+  }
+  return $false
+}
+
 function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int]$depth, [string]$path) {
   $script:nodeCount = $script:nodeCount + 1
-  $current = $element.Current
-  $valuePattern = Value-Pattern-Metadata $element
-  $textPatternAvailable = Pattern-Available $element ([System.Windows.Automation.TextPattern]::Pattern)
+  $cached = if ($script:snapshotCached) { $element.Cached } else { $element.Current }
+  $isPassword = [bool]$cached.IsPassword
+  $secretFacts = @{
+    name = [string]$cached.Name
+    automation_id = [string]$cached.AutomationId
+    class_name = [string]$cached.ClassName
+  }
+  $policyFacts = @{
+    is_password = $isPassword
+    secret_marker = Has-Authentication-Secret-Marker-From-Facts $secretFacts
+    name = $secretFacts.name
+    automation_id = $secretFacts.automation_id
+    class_name = $secretFacts.class_name
+  }
+  $redactValue = $isPassword -or [bool]$policyFacts.secret_marker
+  if ($script:snapshotCached) {
+    $valuePattern = Cached-Value-Pattern-Metadata $element $redactValue
+    $textPatternAvailable = Cached-Pattern-Available $element ([System.Windows.Automation.AutomationElement]::IsTextPatternAvailableProperty)
+    $invokePatternAvailable = Cached-Pattern-Available $element ([System.Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty)
+    $rangeValuePatternAvailable = Cached-Pattern-Available $element ([System.Windows.Automation.AutomationElement]::IsRangeValuePatternAvailableProperty)
+    $checked = Cached-Pattern-Checked $element
+  } else {
+    $valuePattern = Value-Pattern-Metadata $element $redactValue
+    $textPatternAvailable = Pattern-Available $element ([System.Windows.Automation.TextPattern]::Pattern)
+    $invokePatternAvailable = Pattern-Available $element ([System.Windows.Automation.InvokePattern]::Pattern)
+    $rangeValuePatternAvailable = Pattern-Available $element ([System.Windows.Automation.RangeValuePattern]::Pattern)
+    $checked = Pattern-Checked $element
+  }
   $runtimeId = Runtime-Id $element
   $children = @()
   if ($depth -lt $payload.max_depth -and $script:nodeCount -lt $payload.max_nodes) {
@@ -105,23 +205,25 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
   return [ordered]@{
     runtime_id = $runtimeId
     fallback_path = $path
-    name = $current.Name
-    automation_id = $current.AutomationId
-    class_name = $current.ClassName
-    control_type = $current.ControlType.ProgrammaticName
-    is_password = [bool]$current.IsPassword
-    process_id = [int]$current.ProcessId
-    native_window_handle = [int]$current.NativeWindowHandle
-    enabled = [bool]$current.IsEnabled
-    offscreen = [bool]$current.IsOffscreen
-    focused = [bool]$current.HasKeyboardFocus
-    bounds = Bounds-Object $current.BoundingRectangle
+    name = $cached.Name
+    automation_id = $cached.AutomationId
+    class_name = $cached.ClassName
+    control_type = $cached.ControlType.ProgrammaticName
+    is_password = $isPassword
+    process_id = [int]$cached.ProcessId
+    native_window_handle = [int]$cached.NativeWindowHandle
+    enabled = [bool]$cached.IsEnabled
+    offscreen = [bool]$cached.IsOffscreen
+    focused = [bool]$cached.HasKeyboardFocus
+    bounds = Bounds-Object $cached.BoundingRectangle
     value = $valuePattern.value
     value_pattern_available = $valuePattern.available
     text_pattern_available = $textPatternAvailable
-    checked = Pattern-Checked $element
-    policy_tier = Control-Policy-Tier $element
-    policy_category = Control-Policy-Category $element
+    invoke_pattern_available = $invokePatternAvailable
+    range_value_pattern_available = $rangeValuePatternAvailable
+    checked = $checked
+    policy_tier = Control-Policy-Tier-From-Facts $policyFacts
+    policy_category = Control-Policy-Category-From-Facts $policyFacts
     children = $children
   }
 }
@@ -137,17 +239,14 @@ function Is-Common-Save-Label([string]$value) {
 function Has-Authentication-Secret-Marker([System.Windows.Automation.AutomationElement]$element) {
   try {
     $current = $element.Current
-    $normalized = ((([string]$current.Name) + " " + ([string]$current.AutomationId) + " " + ([string]$current.ClassName)) -replace '[^A-Za-z0-9]+', ' ').Trim().ToLowerInvariant()
-    foreach ($phrase in @("password", "credential", "authentication code", "auth code", "verification code", "one time code", "passcode")) {
-      if ($normalized.Contains($phrase)) { return $true }
-    }
-    foreach ($token in ($normalized -split ' ')) {
-      if ($token -in @("otp", "mfa", "2fa")) { return $true }
+    return Has-Authentication-Secret-Marker-From-Facts @{
+      name = [string]$current.Name
+      automation_id = [string]$current.AutomationId
+      class_name = [string]$current.ClassName
     }
   } catch {
     return $true
   }
-  return $false
 }
 
 function Control-Policy-Category-From-Facts($facts) {
@@ -770,6 +869,7 @@ function Invoke-UiaRequest($requestPayload) {
     $script:scopeError = $null
     $script:rootTraversalStarted = $false
     $script:nodeCount = 0
+    $script:snapshotCached = $false
     $root = Find-Scoped-Root
     if ($null -eq $root) {
       $scopeErrorCode = if ($null -eq $script:scopeError) { "missing_window" } else { "invalid_target" }
@@ -848,7 +948,18 @@ function Invoke-UiaRequest($requestPayload) {
       }
     }
     $script:rootTraversalStarted = $true
-    $rawRoot = Element-Raw $root 0 "0"
+    $rawRoot = $null
+    $snapshotCache = $SnapshotCacheRequest.Activate()
+    try {
+      $script:snapshotCached = $true
+      $cachedRoot = $root.GetUpdatedCache($SnapshotCacheRequest)
+      $rawRoot = Element-Raw $cachedRoot 0 "0"
+    } finally {
+      $script:snapshotCached = $false
+      if ($null -ne $snapshotCache -and $snapshotCache -is [System.IDisposable]) {
+        $snapshotCache.Dispose()
+      }
+    }
     return @{
       ok = $true
       root = $rawRoot
