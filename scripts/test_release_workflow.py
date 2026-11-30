@@ -46,7 +46,7 @@ RELEASE_PLEASE_ACTION = (
     "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
 )
 CI_EXECUTABLE_SURFACE_SHA256 = (
-    "d9a811a64dfbd3f41a817974e9d94bd685fd4e1c697aee006e988c4e920d516e"
+    "e9576d8fa28dcf3637fe141601108b409b2dd55faeaffd37d1c9d7a493dec03c"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
 
@@ -1306,6 +1306,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
         root_manifest = json.loads(ROOT_PLUGIN.read_text(encoding="utf-8"))
         self.assertEqual(MARKETPLACE_PLUGIN.name, manifest["name"])
         self.assertEqual(manifest["version"], root_manifest["version"])
+        self.assertGreater(
+            tuple(int(component) for component in manifest["version"].split(".")),
+            (0, 9, 0),
+        )
         self.assertEqual(manifest["mcpServers"], "./.mcp.json")
         skills = MARKETPLACE_PLUGIN / manifest["skills"]
         self.assertEqual(skills.resolve(), (MARKETPLACE_PLUGIN / "skills").resolve())
