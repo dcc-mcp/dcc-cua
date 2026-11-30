@@ -392,6 +392,41 @@ fn queued_restore_is_deduplicated_across_watcher_capture_and_guard_owners() {
 }
 
 #[rstest]
+fn cleanup_waits_for_visible_cursor_restoration_acknowledgement() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    setup(std::process::id());
+    DEFER_ASYNC_RESTORE.store(true, Ordering::Release);
+    drop(capture_exclusion::begin_input_cursor(&ACTIVE).unwrap());
+    assert!(!visible(55));
+
+    let releaser = std::thread::spawn(|| {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        flush_queued_restores();
+    });
+    capture_exclusion::wait_for_cursor_restorations(std::time::Duration::from_secs(1))
+        .expect("visible restoration acknowledgement settles cleanup");
+    releaser.join().unwrap();
+    assert!(visible(55));
+}
+
+#[rstest]
+fn cleanup_timeout_retains_unacknowledged_restore_ownership() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    setup(std::process::id());
+    DEFER_ASYNC_RESTORE.store(true, Ordering::Release);
+    drop(capture_exclusion::begin_input_cursor(&ACTIVE).unwrap());
+
+    let result = capture_exclusion::wait_for_cursor_restorations(
+        std::time::Duration::from_millis(10),
+    );
+    assert!(matches!(result, Err(IndicatorError::CaptureExclusion(_))));
+    assert!(!visible(55));
+    assert_eq!(state().cursor_gate.lock().unwrap().pending.len(), 1);
+    assert_eq!(QUEUED_RESTORES.lock().unwrap().len(), 1);
+    flush_queued_restores();
+}
+
+#[rstest]
 fn presenter_ack_waits_for_queued_cursor_restore_without_resuming_surfaces() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     setup(std::process::id());

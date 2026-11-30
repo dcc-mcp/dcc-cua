@@ -23,13 +23,14 @@ use crate::{
 pub(crate) struct LocalSessionCleanup {
     pub(super) recorder_pending: bool,
     pub(super) source_pending: bool,
+    pub(super) cursor_pending: bool,
     pub(super) issues: Vec<ComputerUseCleanupIssue>,
     pub(super) last_source: Option<Value>,
 }
 
 impl LocalSessionCleanup {
     pub(super) fn pending(&self) -> bool {
-        self.recorder_pending || self.source_pending
+        self.recorder_pending || self.source_pending || self.cursor_pending
     }
 
     pub(super) fn stop_issues(&self) -> Vec<ComputerUseCleanupIssue> {
@@ -43,6 +44,7 @@ impl LocalSessionCleanup {
                 self.source_pending,
                 ComputerUseCleanupPhase::LiveObservationStop,
             ),
+            (self.cursor_pending, ComputerUseCleanupPhase::CursorRestore),
         ] {
             if pending && !issues.iter().any(|issue| issue.phase == phase) {
                 issues.push(ComputerUseCleanupIssue::from_error(

@@ -31,6 +31,28 @@ mod unix_pixels;
 mod window_restore;
 use error_contracts::*;
 
+#[cfg(windows)]
+async fn await_blocking_cursor_restore(
+    wait: impl FnOnce() -> Result<(), dcc_cua_indicator::IndicatorError> + Send + 'static,
+) -> ComputerUseResult<()> {
+    tokio::task::spawn_blocking(wait)
+        .await
+        .map_err(|error| {
+            ComputerUseError::new(
+                ComputerUseErrorCode::CompletionUnknown,
+                format!("cursor restoration wait worker failed: {error}"),
+            )
+        })?
+        .map_err(|error| {
+            ComputerUseError::new(
+                ComputerUseErrorCode::CompletionUnknown,
+                format!(
+                    "owned cursor restoration was not acknowledged before session cleanup: {error}"
+                ),
+            )
+        })
+}
+
 impl std::fmt::Debug for ComputerUseSession {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -1519,6 +1541,26 @@ impl ComputerUseSession {
             let _ = self.finalize_owned_recording_video(None).await;
         }
         self.stop_live_observation().await;
+        self.settle_owned_cursor_restorations().await;
+    }
+
+    async fn settle_owned_cursor_restorations(&mut self) {
+        #[cfg(windows)]
+        {
+            // The pixels-only route can hide the registered driver cursor
+            // through capture exclusion without owning a live observation.
+            // Publish the obligation before waiting so cancellation cannot
+            // make a later stop report success while restoration is pending.
+            self.local_cleanup.cursor_pending = true;
+            if let Err(error) =
+                await_blocking_cursor_restore(dcc_cua_indicator::wait_for_cursor_restorations).await
+            {
+                self.local_cleanup
+                    .remember(ComputerUseCleanupPhase::CursorRestore, error);
+            } else {
+                self.local_cleanup.cursor_pending = false;
+            }
+        }
     }
 
     fn local_stop_result(&self) -> ComputerUseSessionStopResult {

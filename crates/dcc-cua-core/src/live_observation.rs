@@ -1003,12 +1003,15 @@ impl LiveObservation {
         let joined = (&mut self.task).await;
         let mut state = self.receiver.borrow().as_json(false, self.fps);
         state["stream_id"] = json!(self.stream_id);
-        state["cleanup_complete"] = json!(joined.is_ok());
-        state["cleanup_pending"] = json!(joined.is_err());
         if let Err(error) = joined {
+            state["cleanup_complete"] = json!(false);
+            state["cleanup_pending"] = json!(true);
             state["cleanup_error"] = json!(format!(
                 "live observation worker did not acknowledge shutdown: {error}"
             ));
+        } else {
+            state["cleanup_complete"] = json!(true);
+            state["cleanup_pending"] = json!(false);
         }
         state
     }
