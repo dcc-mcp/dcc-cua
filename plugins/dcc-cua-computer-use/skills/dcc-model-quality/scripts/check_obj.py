@@ -12,9 +12,16 @@ import sys
 from collections import Counter
 from pathlib import Path
 
-import numpy as np
-import shapely
-from shapely import STRtree
+try:
+    import numpy as np
+    import shapely
+    from shapely import STRtree
+except ImportError as error:
+    print(
+        f"Audit dependencies unavailable ({error}). Run with uv run --script.",
+        file=sys.stderr,
+    )
+    raise SystemExit(2) from None
 
 
 def obj_index(value, count):
