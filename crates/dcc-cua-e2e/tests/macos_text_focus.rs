@@ -95,7 +95,7 @@ async fn text_focus_round_trip() {
     let window_id = windows[0]["window_id"].as_u64().expect("window id");
     let title = windows[0]["title"].as_str().expect("window title");
     eprintln!(
-        "provider=dcc-cua runtime={} sdk=0.68.1 target_pid={pid} target_hwnd={window_id}",
+        "provider=dcc-cua runtime={} sdk=0.69.0 target_pid={pid} target_hwnd={window_id}",
         env!("CARGO_PKG_VERSION")
     );
     let mut session = driver
