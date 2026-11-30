@@ -172,7 +172,9 @@ def _durable_replace(source, destination, *, replace_existing=True):
 
 def _create_checkpoint_directory(path):
     if path.is_dir():
-        if os.name != "nt":
+        # A completed program.json proves the directory entry survived its
+        # creation sync. Recovery from an interrupted mkdir still needs one.
+        if os.name != "nt" and not (path / "program.json").is_file():
             _sync_directory(path.parent)
         return
     if path == path.parent:

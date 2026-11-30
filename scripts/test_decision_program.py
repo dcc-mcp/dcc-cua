@@ -1,13 +1,13 @@
 """Decision-driven program recovery and package consistency."""
 
 import json
-import os
 from pathlib import Path
 import subprocess
 import sys
 import textwrap
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPTS = ROOT / "skills/cua-cli/scripts"
@@ -419,20 +419,36 @@ class ProgramTests(unittest.TestCase):
                         "resume dispatched only the pending suffix", successful.stdout
                     )
 
-    def test_existing_checkpoint_directory_syncs_its_parent_on_posix(self):
+    def test_existing_checkpoint_directory_syncs_its_parent_after_interrupted_creation(self):
         with TemporaryDirectory() as directory:
             root = Path(directory)
             synced = []
-            original = checkpoint_plan._sync_directory
 
             def record(path):
                 synced.append(path)
-                original(path)
 
-            self.addCleanup(setattr, checkpoint_plan, "_sync_directory", original)
-            checkpoint_plan._sync_directory = record
-            checkpoint_plan._create_checkpoint_directory(root)
-            self.assertEqual(synced, [] if os.name == "nt" else [root.parent])
+            with (patch.object(checkpoint_plan, "_sync_directory", record),
+                  patch.object(checkpoint_plan.os, "name", "posix")):
+                checkpoint_plan._create_checkpoint_directory(root)
+                self.assertEqual(synced, [root.parent])
+
+                synced.clear()
+                (root / "program.json").touch()
+                checkpoint_plan._create_checkpoint_directory(root)
+                self.assertEqual(synced, [])
+
+    def test_existing_checkpoint_directory_does_not_sync_parent_on_windows(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            synced = []
+
+            def record(path):
+                synced.append(path)
+
+            with (patch.object(checkpoint_plan, "_sync_directory", record),
+                  patch.object(checkpoint_plan.os, "name", "nt")):
+                checkpoint_plan._create_checkpoint_directory(root)
+                self.assertEqual(synced, [])
 
     def test_reuses_post_batch_facts_for_next_decision(self):
         reads = []
