@@ -425,10 +425,10 @@ async fn windows_cli_and_host_preserve_document_argument_boundaries() {
             document.display()
         );
         terminate_owned_fixture(pid);
+        guard.disarm();
         wait_for_window_cleanup(&mut host, pid).await;
         let status = host.shutdown().await.expect("stop Host process");
         assert!(status.success(), "Host exited unsuccessfully: {status}");
-        guard.disarm();
     }
 }
 
