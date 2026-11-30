@@ -199,7 +199,7 @@ dcc-cua profile --id maya --pid $pid --window-id $hwnd --surface home --query ne
 
 发布包还包含两个独立 Agent Skill：
 
-- [`cua-cli`](skills/cua-cli/SKILL.md)：CLI 控制循环、验证、安全策略和长任务恢复；
+- [`cua-cli`](skills/cua-cli/SKILL.md)：默认通用 dcc-cua 路由。复杂 DCC、浏览器、表单和后台控制任务会自动使用有界决策程序，隔离任务可并行执行，共享原生焦点的任务串行执行，并保留验证证据和可恢复检查点。
 - `skills/cua-profile-authoring`：官方及用户自定义 Profile 的编写规范。
 
 ## 常用 CLI

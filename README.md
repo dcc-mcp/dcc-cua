@@ -250,17 +250,21 @@ application-rendered panel.
 
 The repository also ships standalone Agent Skills under `skills/`:
 
-- [`cua-cli`](skills/cua-cli/SKILL.md): the standalone CLI control loop, verification, safety, and long-task recovery;
+- [`cua-cli`](skills/cua-cli/SKILL.md): the default general dcc-cua route with automatic decision programs for complex DCC, browser, form, and background-control workflows, isolated parallel execution, shared-native-focus serialization, verification, and resumable checkpoints.
 - `cua-profile-authoring`: official and user-authored semantic profile guidance.
 
 They use the released `dcc-cua` CLI and are included in release archives, so
 another agent can install a single Skill without coupling to the Rust workspace.
 
 Multiple agents may keep independent exact PID/HWND sessions open for different
-applications. Semantic, UIA, and browser operations remain parallel; actions
-that consume the single OS keyboard/mouse stream use one fair Host-wide FIFO and
-release it before post-action capture. Run one Host process per interactive OS
-seat so the shared Escape broadcast and raw-input ordering have one owner.
+applications. For complex work, `cua-cli` automatically selects a bounded
+decision program and can assign isolated browser DOM, form, UIA, or background
+work to parallel workers. Workers that share native focus, an active tab, a
+modal chain, a selection, or application-global transaction state are
+serialized. Raw actions that consume the single OS keyboard/mouse stream use one
+fair Host-wide FIFO and release it before post-action capture. Run one Host
+process per interactive OS seat so the shared Escape broadcast and raw-input
+ordering have one owner.
 Public `session_id` values are connection-scoped: Host mints a private CUA
 runtime identity for every opened window or desktop session and rewrites it at
 the IPC boundary. Two agents may therefore both use `session-1` without sharing

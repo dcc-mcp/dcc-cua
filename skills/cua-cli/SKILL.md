@@ -1,24 +1,30 @@
 ---
 name: cua-cli
 description: >-
-  Operate the standalone dcc-cua CLI for exact-window discovery, scoped
-  snapshots, semantic or visual actions, post-action verification, and bounded
-  long-running UI tasks. Use this project skill instead of generic Computer Use
-  or a DCC-specific MCP sidecar.
+  Default general dcc-cua control skill for exact-window DCC, browser, form,
+  and independent background UI work. Automatically use bounded decision
+  programs for complex or dependent workflows, parallelize isolated targets
+  when safe, serialize shared native focus, and retain evidence for resume.
+  Use this project skill instead of generic Computer Use or a DCC-specific MCP
+  sidecar.
 license: MIT-0
 metadata:
   dcc-mcp:
     dcc: computer-use
     layer: infrastructure
     compatibility: dcc-cua 0.2+ on Windows, macOS, or Linux.
-    version: "0.5.0"
-    search-hint: "dcc-cua CLI exact window multilingual profile localized aliases snapshot act verify UIA visual control banner long task recovery"
+    version: "0.5.1"
+    search-hint: "default general dcc-cua complex workflow automatic bounded long decision programs parallel isolated browser DOM form independent background controls shared native focus serialized checkpoint evidence resume UIA visual control banner"
     tags: "computer-use, ui-control, infrastructure, read-only"
 ---
 
 # Standalone dcc-cua CLI
 
-Use the [decision-driven program interface](references/decision-programs.md) to turn observed application state into bounded batches, pause for visual decisions and resume verified work.
+Use the [decision-driven program interface](references/decision-programs.md) by
+default for complex application work. This includes long dependent sequences,
+browser DOM and form workflows, and coordination across independent windows or
+background controls. Turn observed state into bounded batches, pause at visual
+decisions, and resume only from verified application evidence.
 
 This project is an independent CUA control plane. It does not depend on Maya
 MCP, a DCC adapter, `dcc-mcp-cli`, or generic Computer Use. Use the released
@@ -32,6 +38,46 @@ For the three-backpack showcase in Blender, Maya or 3ds Max, use the
 It includes the recipe, DCC-specific scripts and instructions for checking the
 saved scene. Use the native batch route for an editable artifact. When a task
 also requires a recording or UI timing, collect exact-window evidence separately.
+
+## Default complex-task routing
+
+Treat a workflow as complex when its next actions depend on repeated
+observations, it spans multiple targets or documents, or it coordinates several
+application routes. Select this skill as the general dcc-cua route for DCC UI,
+browser, form, and background-control work. The user does not need to request a
+script, decision program, or parallel workers.
+
+1. Discover the typed DCC-MCP route, exact application target, and available
+   capabilities. Use an owning typed tool or an explicit application gesture
+   adapter when it directly expresses the operation. Verify its typed result.
+2. Decompose the remaining work into focus domains. A focus domain includes one
+   interactive desktop, its foreground keyboard and pointer stream, active
+   controls, modal chains, and any application state changed by those inputs.
+3. Run isolated work in parallel when each worker has its own exact PID/HWND or
+   browser tab binding, persistent connection, checkpoint, and application
+   state. Independent browser DOM discovery, non-focus form operations, and
+   Windows background UIA controls may use separate workers only when the Host
+   advertises the required concurrency and the operations share no focus,
+   document, transaction, or application-global state.
+4. Serialize every worker that shares a native focus domain. Foreground
+   gestures, held keys, active-tab changes, focused form entry, modal flows, and
+   dependent background controls run one step at a time in one persistent
+   session. Keep a selection and its commit on the same worker.
+5. Automatically use a bounded decision program for the long portion of the
+   workflow. Declare finite batches of at most 64 named actions, choose the next
+   batch from a fresh readback, and stop at visual or creative decisions. When
+   an isolated target can advance independently, assign it to another worker and
+   domain rather than interleaving it through the shared-focus worker.
+6. Persist the plan, exact binding, epoch, decision facts, and evidence before
+   dispatch. Require a fresh readback after delivery and record verified,
+   not-applied, unknown, or in-flight proofs. Resume the same checkpoint after a
+   reconnect or interruption only after revalidating the binding and proof. An
+   unknown or in-flight input blocks replay until the application establishes a
+   settled outcome.
+
+This routing policy applies to browser pages and forms, native DCC interfaces,
+and independent background controls. The [resumable code plans](#resumable-code-plans)
+section defines the checkpoint implementation and callback contract.
 
 For resident-Host commands (`ping`, `host-call`, `host-batch`), a
 `host_not_running` error means the selected local endpoint was missing or
@@ -75,8 +121,10 @@ For a visual-only task, select `observation_mode: "pixels_only"` at startup
 to avoid unnecessary accessibility traversal. Keep capture diagnostics off
 except while measuring; their hashes and histograms add work.
 
-Prefer a short script for complex work once the next actions and their targets
-are known. Keep the existing task connection. Use a single guarded key
+For complex work, automatically select the decision-program route once the task
+has been decomposed and the next batch and targets are known. Use a short script
+for a finite batch after that routing decision. Keep the existing task
+connection. Use a single guarded key
 sequence for adjacent chords and a bounded [action sequence](scripts/action_sequence.py)
 for mixed moves, clicks, drags or key batches. Save the declared steps and
 their execution journal together. Record coordinates relative to the observed

@@ -46,6 +46,13 @@ configuration and the [backpack modeling skill](../plugins/dcc-cua-computer-use/
 The skill resolves its recipes and scripts inside the installed package. The
 root `cua-cli` skill points to that same copy in the checkout and release archive.
 
+[`cua-cli`](../skills/cua-cli/SKILL.md) is the default general route for DCC,
+browser, form, and independent background UI work. For complex workflows it
+automatically selects a bounded decision program, uses an explicit application
+gesture adapter when one owns the operation, runs isolated targets in parallel
+when the Host advertises that concurrency, serializes shared native focus, and
+retains checkpoint evidence for resume.
+
 ## Installation
 
 Install the matching released `dcc-cua` binary on `PATH`, install or point the
@@ -504,8 +511,11 @@ requires a separate Agent Host report. See the
 
 Hosts that support `.codex-plugin/plugin.json` can load the checkout directly.
 Hosts that only support an `SKILL.md` directory can load the individual
-directories under `skills/`; `skills/cua-cli` is the base contract and
-`skills/game-cua-acceptance` adds the packaged-game workflow.
+directories under `skills/`. `skills/cua-cli` is the base contract and
+`skills/game-cua-acceptance` adds the packaged-game workflow. The base contract
+selects decision programs automatically for complex browser, form, DCC, and
+background-control work, parallelizes isolated workers, serializes shared
+native focus, and verifies evidence before resume or completion.
 
 The game workflow keeps the Host session alive so the user-facing ControlBanner
 remains visible. It uses bounded `keypress` actions with `duration_ms` for held
