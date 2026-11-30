@@ -135,7 +135,9 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         let snapshot = client_request(client, "accessibility_snapshot", request).await;
         assert_eq!(snapshot.value["root"]["backend"], "windows_uia");
         let mut find = scope.clone();
-        find["query"] = json!({"text": "txt-input", "max_results": 1});
+        // The fixture's DeferredValueTextBox accepts ValuePattern writes without
+        // focusing the element, isolating the measured behavior to DCC-CUA.
+        find["query"] = json!({"text": "txt-deferred-input", "max_results": 1});
         let found = client_request(client, "find", find).await;
         let input = &found.value["matches"][0];
         assert_eq!(
@@ -237,7 +239,7 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
             "background receipt bound another process: {evidence}"
         );
         assert_eq!(
-            evidence["control"]["automation_id"], "txt-input",
+            evidence["control"]["automation_id"], "txt-deferred-input",
             "background receipt bound another control: {evidence}"
         );
         for field in [
@@ -267,7 +269,7 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
                 "session_id": session_id,
                 "task_grant_id": grant_id,
                 "window_capability": capability,
-                "query": {"text": "txt-input", "max_results": 1}
+                "query": {"text": "txt-deferred-input", "max_results": 1}
             }),
         )
         .await;
@@ -278,7 +280,7 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         );
         wait_for_fixture_file(
             &fixture_state_dirs[index].path().join("state.json"),
-            "txt-input",
+            "txt-deferred-input",
             &edits[index].2,
         );
     }
