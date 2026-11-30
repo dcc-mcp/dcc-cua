@@ -1,5 +1,55 @@
 # Changelog
 
+## [1.23.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.22.0...v1.23.0) (2026-11-30)
+
+
+### Features
+
+* accelerate and measure guarded DCC workflows ([df2b4f9](https://github.com/dcc-mcp/dcc-cua/commit/df2b4f914ce752f9c0e02e4311bd6be408d8ec35))
+* add adaptive native UI decision programs ([1a997c9](https://github.com/dcc-mcp/dcc-cua/commit/1a997c9ed067a938bad4e1be6160be397bbd0811))
+* add Linux dual-display Blender agent benchmark ([867b995](https://github.com/dcc-mcp/dcc-cua/commit/867b995e5312a49666c665302cd200dd956e559d))
+* expose CUA task tools to terminal scripts ([#455](https://github.com/dcc-mcp/dcc-cua/issues/455)) ([b639b30](https://github.com/dcc-mcp/dcc-cua/commit/b639b304459852a00c624257000c5866253008dc))
+* project CLI and MCP image results on demand ([#453](https://github.com/dcc-mcp/dcc-cua/issues/453)) ([c554cab](https://github.com/dcc-mcp/dcc-cua/commit/c554cab2e0f61b2a626aa5a1579135344591a403))
+* resume checkpointed Blender workflows ([#443](https://github.com/dcc-mcp/dcc-cua/issues/443)) ([8963c4d](https://github.com/dcc-mcp/dcc-cua/commit/8963c4dc963c4533d261ef76f41001ae9a91e6a4))
+* support signed decimal modeling inputs ([#447](https://github.com/dcc-mcp/dcc-cua/issues/447)) ([1f5da3a](https://github.com/dcc-mcp/dcc-cua/commit/1f5da3a55440e74b4669b0d612c437cd1ebd8982))
+* verify hard-surface modeling techniques on a shared fixture ([#445](https://github.com/dcc-mcp/dcc-cua/issues/445)) ([4e676cb](https://github.com/dcc-mcp/dcc-cua/commit/4e676cb1c606fe680f769f6f3fb262eec7afc5f6))
+
+
+### Bug Fixes
+
+* accept bounded GTK descendant X11 focus ([cbe10d8](https://github.com/dcc-mcp/dcc-cua/commit/cbe10d8e5c37b2d5c4d35b9cb0bf9b0ae145ae99))
+* allow busy DCC windows to acknowledge activation ([#442](https://github.com/dcc-mcp/dcc-cua/issues/442)) ([0f8f8fa](https://github.com/dcc-mcp/dcc-cua/commit/0f8f8fa1acb81f31e4abec90551fda03ba4322bc))
+* allow cross-screen pointer return and recheck chord keys ([7767a36](https://github.com/dcc-mcp/dcc-cua/commit/7767a3628a1370ab62f842f80f486d8f991dcf4c))
+* **ci:** retry delayed artifact visibility ([ee86885](https://github.com/dcc-mcp/dcc-cua/commit/ee868858107b05d59729fcdb1bb29a2cc8b45e90))
+* **cli:** validate task actions and banner startup ([8b8b5cf](https://github.com/dcc-mcp/dcc-cua/commit/8b8b5cfc141d80298a4fa7da8af16f47dc536bca))
+* deliver X11 input to exact focused child ([#452](https://github.com/dcc-mcp/dcc-cua/issues/452)) ([1df2707](https://github.com/dcc-mcp/dcc-cua/commit/1df2707ddfb531c2a08c75b1e009e3980cbfdbf1))
+* diagnose Windows activation probes ([5fb5086](https://github.com/dcc-mcp/dcc-cua/commit/5fb50866802abeaa157c077981e8394de9ac3e65))
+* distinguish X11 grab transitions from focus loss ([5be86c0](https://github.com/dcc-mcp/dcc-cua/commit/5be86c0019a2ede12ffd6d6a50af55a2f749c7f5))
+* enforce Qt readiness and harden task startup ([480d657](https://github.com/dcc-mcp/dcc-cua/commit/480d657be0bd3e5444dcf7c03ea90f161da8401a))
+* fence X11 focus reads and check pointer before movement ([f787c42](https://github.com/dcc-mcp/dcc-cua/commit/f787c4251e0803cb8dd30c772595f5608f6c7204))
+* harden guarded X11 focus and dispatch checks ([a710471](https://github.com/dcc-mcp/dcc-cua/commit/a7104714d43f6979cd8e7404cbc0d238560d2c62))
+* **indicator:** keep startup diagnostics within layout limit ([0ea4649](https://github.com/dcc-mcp/dcc-cua/commit/0ea46496ec30652af2b632ced2ea89a8ed792839))
+* journal mixed program batches atomically ([#457](https://github.com/dcc-mcp/dcc-cua/issues/457)) ([d54db1b](https://github.com/dcc-mcp/dcc-cua/commit/d54db1bed5837c6926cf7b80e0d83bce8ac7724e))
+* narrow X11 observation fences and verify receiver selection ([60ceee4](https://github.com/dcc-mcp/dcc-cua/commit/60ceee49d001dfd598a2bc8f041bfdd11412071e))
+* preserve X11 interruption and capture deadlines ([84d3e66](https://github.com/dcc-mcp/dcc-cua/commit/84d3e666b326aeb4f50d95506bdac4beed6c0d94))
+* propagate X11 fence release errors ([44e62b1](https://github.com/dcc-mcp/dcc-cua/commit/44e62b11adcf064a734152c6eeeae7cd183cab39))
+* read complete Xvfb display number line ([b41954d](https://github.com/dcc-mcp/dcc-cua/commit/b41954d11fc47c7f2fc8a141c2f1716a8e5f8e41))
+* redact credential values in UIA snapshots ([73545e8](https://github.com/dcc-mcp/dcc-cua/commit/73545e8dc400fd55d0899bb7893af6113877a36a))
+* refresh X11 key map at every pointer sample ([6afb0ef](https://github.com/dcc-mcp/dcc-cua/commit/6afb0ef27dd18c8766eae1e1661b04859844a7a8))
+* retain focus lifecycle through guarded X11 actions ([67353e8](https://github.com/dcc-mcp/dcc-cua/commit/67353e84673ad899cc87e6e4fc78bc71dfb2a49a))
+* retain X11 focus evidence and recheck keyboard state ([6ec733e](https://github.com/dcc-mcp/dcc-cua/commit/6ec733e999a5a04a914a75778d00b1d27876d713))
+* **sdk:** adopt Try CUA Driver 0.60.0 ([8bd6fe9](https://github.com/dcc-mcp/dcc-cua/commit/8bd6fe93061ac751072599caedd9eddb9a3f740d))
+* stop X11 drags when a Lock key is held ([1209286](https://github.com/dcc-mcp/dcc-cua/commit/12092867015eee0dc7a68d74b0ad8b327d93ed0a))
+* track guarded X11 focus receiver lifecycle ([eed0355](https://github.com/dcc-mcp/dcc-cua/commit/eed0355354b228cea16ed45061743f6a666ecfc7))
+
+
+### Performance Improvements
+
+* cache Windows UIA snapshot properties ([daab00a](https://github.com/dcc-mcp/dcc-cua/commit/daab00a6a5ad82f91ec5966fe4fa980ec4311e2a))
+* cache Windows UIA snapshot properties ([daab00a](https://github.com/dcc-mcp/dcc-cua/commit/daab00a6a5ad82f91ec5966fe4fa980ec4311e2a))
+* cache Windows UIA snapshot properties ([b058e39](https://github.com/dcc-mcp/dcc-cua/commit/b058e39c56ec3744a697cdd0679cd6c78a6ebfd4))
+* reuse final observations between window plans ([#441](https://github.com/dcc-mcp/dcc-cua/issues/441)) ([b374d75](https://github.com/dcc-mcp/dcc-cua/commit/b374d7535df9379b81938911c36f4853da2a4ec9))
+
 ## [1.22.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.21.0...v1.22.0) (2026-11-24)
 
 

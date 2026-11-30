@@ -35,3 +35,20 @@ dcc-cua profile context --id blender --knowledge-root index-v1/blender --identit
 A matching context supplies a plan candidate. Recheck the actual document, selection and focused control before issuing input. A cache miss calls for a fresh observation. For a new application family, install its matching semantic profile package before querying the local knowledge root.
 
 The reader limits a context response to 2 MiB, including matched documents and provenance. Keep notes compact. For a large library, compile a separate knowledge root per task family and query the relevant root.
+
+### Run the Task JSONL modeling and recovery example
+
+From a DCC-CUA source checkout with Blender installed, build the runtime with
+`cargo build --release --locked -p dcc-cua-cli`. Run the example using a new
+output directory and the executable from Cargo's release target directory.
+
+```sh
+python plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/scripts/task_jsonl_modeling.py --repo . --binary /path/to/dcc-cua --blender /path/to/blender --output ./task-jsonl-results
+```
+
+The script uses the checkout's native Blender fixtures and writes
+`modeling.json` and `resume.json`. Each fixture launches its own Blender
+document. The first verifies modeling and bone edits. The second interrupts
+the coordinator after a verified prefix and checks that a fresh Task JSONL
+connection applies only missing edits. Inspect `checkpoint.final` in
+`resume.json` for the four verified edits.

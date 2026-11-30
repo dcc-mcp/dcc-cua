@@ -14,8 +14,9 @@ tooth should retain its own joint or object boundary.
 3. Check evaluated geometry and editability. For repetition, change the count
    after reopening and check that the sleeve stays fixed. For a continuous
    surface, check seam location, connected components, boundary edges, face
-   winding and adjacent face normals. A deliberate crease has its own target
-   angle.
+   winding and adjacent face normals. For a full shell and UV handoff, apply
+   the [topology and UV audit](topology-uv.md). A deliberate crease has its own
+   target angle.
 4. Keep a rule in the production skill when its predicted change appears in
    the single-variable test. Record host version, inputs and counterexamples.
    Measure host startup, native edits and visible frame updates separately.
