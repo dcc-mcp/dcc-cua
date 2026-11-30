@@ -152,10 +152,15 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
     assert_eq!((edits[0].0, edits[1].0), (0, 1));
     // Reject setup drift before issuing work. Once both calls are in flight,
     // retain any drift and their receipts instead of dropping requests on panic.
-    if foreground_window() != guard_window {
+    let guard_binding = windows_activation::foreground_window_binding()
+        .expect("foreground binding must be readable before dispatch");
+    if guard_binding
+        .as_ref()
+        .map(|binding| binding.window_handle)
+        != Some(guard_window)
+    {
         eprintln!(
-            "skipping parallel background UIA isolation: guard lost foreground before dispatch: expected={guard_window:#x} actual={:#x}",
-            foreground_window()
+            "skipping parallel background UIA isolation: guard lost foreground before dispatch: expected={guard_window:#x} actual={guard_binding:?}"
         );
         drop(guard_reaper);
         for (client_index, session_id, ..) in &sessions {
