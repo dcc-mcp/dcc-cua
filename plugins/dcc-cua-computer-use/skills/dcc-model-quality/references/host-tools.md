@@ -10,6 +10,12 @@
 
 On another polygon modeler, discover tools by their effects and confirm the active UV set or channel. Record the subdivision scheme, level and face-varying boundary interpolation if the same asset must match in another DCC. Equal level numbers or equally named smoothing commands can produce different shapes and UV boundaries.
 
+### Subdivision and texture coordinates
+
+Smooth a working copy of one panel first. Record geometry subdivision and face-corner UV interpolation separately. Compare the base cage, viewport evaluation and render evaluation against the same directional checker. In the backpack example, a valid 974-island atlas gained positive-area overlaps after subdivision. Preserving its linear UV interpolation restored the viewport atlas. The higher render level still needed a separate check. Choose each setting against the delivered texture and visible shape. [Blender subdivision controls](https://docs.blender.org/manual/en/latest/modeling/modifiers/generate/subdivision_surface.html) and [Maya UV boundary options](https://help.autodesk.com/cloudhelp/2025/ENU/Maya-Modeling/files/GUID-071B78B2-ACAF-473D-9B5E-4256C4857B96.htm).
+
+If two hosts disagree on a face, compare the actual triangles and face-corner UVs. A concave UV quad can flip under a different diagonal. In an exchange copy, preserve the source diagonal on the affected face, retain the editable source cage, and verify the receiving host after reopening.
+
 ## Portable check for unique atlases
 
 Export a **temporary triangulated OBJ** with geometry and face-corner UVs for one texture set. Keep the native cage and object scale for judging edge flow. A triangulated exchange file describes the evaluated surface, so its edge count cannot describe the original cage. Keep distinct overlapping material atlases in separate exports. Check that the exporter kept the expected triangle count, object scope and UV coordinates, including UDIM offsets.
