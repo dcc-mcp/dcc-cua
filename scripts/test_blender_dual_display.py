@@ -12,6 +12,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blender_dual_display as dual
+import test_blender_workflows as workflows
 from blender_dual_display_worker import verify_events, wait_pointer_events
 
 
@@ -24,6 +25,61 @@ def phase(mode):
         target=BINDINGS[worker], started=100 + index * (200 if mode == "serial" else 1),
         ended=200 + index * (200 if mode == "serial" else 1), status="passed",
         objects=sorted(dual.expected_inventory(worker, 0))) for index, worker in enumerate(dual.WORKERS)])
+
+
+class SceneReadbackTests(unittest.TestCase):
+    def setUp(self):
+        self.directory = mock.MagicMock()
+        self.scene = self.directory.__truediv__.return_value
+        self.scene.is_file.return_value = True
+
+    def test_access_denial_retries_until_native_predicate_is_verified(self):
+        self.scene.read_text.side_effect = [
+            PermissionError("sharing violation"),
+            '{"ready": false}',
+            '{"ready": true}',
+        ]
+        predicate = mock.Mock(side_effect=lambda state: state["ready"])
+        with mock.patch.object(workflows.time, "monotonic", side_effect=[10, 10, 11, 12]), \
+                mock.patch.object(workflows.time, "sleep") as sleep:
+            result = workflows.wait_scene(self.directory, predicate)
+        self.assertEqual(result, {"ready": True})
+        self.assertEqual(predicate.call_count, 2)
+        self.assertEqual(self.scene.read_text.call_count, 3)
+        self.assertEqual(sleep.call_args_list, [mock.call(0.03), mock.call(0.03)])
+
+    def test_persistent_access_denial_stops_at_original_deadline(self):
+        failure = PermissionError("sharing violation")
+        self.scene.read_text.side_effect = failure
+        predicate = mock.Mock()
+        with mock.patch.object(workflows.time, "monotonic", side_effect=[10, 10, 18]), \
+                mock.patch.object(workflows.time, "sleep") as sleep:
+            with self.assertRaisesRegex(RuntimeError, "did not confirm") as caught:
+                workflows.wait_scene(self.directory, predicate)
+        self.assertIs(caught.exception.__cause__, failure)
+        self.scene.read_text.assert_called_once_with(encoding="utf-8")
+        predicate.assert_not_called()
+        sleep.assert_called_once_with(0.03)
+
+    def test_recovered_read_does_not_accept_unverified_native_state(self):
+        self.scene.read_text.side_effect = [PermissionError(), '{"ready": false}']
+        predicate = mock.Mock(return_value=False)
+        with mock.patch.object(workflows.time, "monotonic", side_effect=[10, 10, 11, 18]), \
+                mock.patch.object(workflows.time, "sleep"):
+            with self.assertRaisesRegex(RuntimeError, "did not confirm") as caught:
+                workflows.wait_scene(self.directory, predicate)
+        self.assertIsNone(caught.exception.__cause__)
+        predicate.assert_called_once_with({"ready": False})
+
+    def test_other_read_failures_are_not_retried(self):
+        for failure in (FileNotFoundError(), OSError("disk error")):
+            with self.subTest(failure=type(failure).__name__):
+                self.scene.read_text.side_effect = failure
+                with mock.patch.object(workflows.time, "monotonic", return_value=10), \
+                        mock.patch.object(workflows.time, "sleep") as sleep:
+                    with self.assertRaises(type(failure)):
+                        workflows.wait_scene(self.directory, mock.Mock())
+                sleep.assert_not_called()
 
 
 class ContractTests(unittest.TestCase):

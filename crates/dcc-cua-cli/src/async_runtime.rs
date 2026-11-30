@@ -5,7 +5,10 @@ pub(crate) enum Flavor {
 }
 
 pub(crate) fn flavor(arguments: &[String]) -> Flavor {
-    if arguments.first().is_some_and(|value| value == "mcp-server") {
+    if arguments
+        .first()
+        .is_some_and(|value| matches!(value.as_str(), "mcp-server" | "task-jsonl"))
+    {
         Flavor::CurrentThread
     } else {
         Flavor::MultiThread

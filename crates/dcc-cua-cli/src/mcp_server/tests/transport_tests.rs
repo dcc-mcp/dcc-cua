@@ -43,7 +43,7 @@ async fn consecutive_eof_and_failed_requests_finish_cleanup_without_new_processe
         let mut output = Vec::new();
         tokio::time::timeout(
             Duration::from_secs(1),
-            run_connection(server, &mut input, &mut output),
+            run_connection(server, &mut input, &mut output, Framing::Mcp),
         )
         .await
         .unwrap()
@@ -72,7 +72,7 @@ async fn dropped_response_transport_reports_output_error_and_finishes_cleanup() 
     let mut writer = writer;
     let mut input = BufReader::new(&b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n"[..]);
     assert!(
-        run_connection(server, &mut input, &mut writer)
+        run_connection(server, &mut input, &mut writer, Framing::Mcp)
             .await
             .is_err()
     );
@@ -90,7 +90,7 @@ async fn client_timeout_preserves_open_connection_until_explicit_disconnect() {
     let (mut client, stream) = tokio::io::duplex(256);
     let mut input = BufReader::new(stream);
     let mut output = Vec::new();
-    let future = run_connection(server, &mut input, &mut output);
+    let future = run_connection(server, &mut input, &mut output, Framing::Mcp);
     tokio::pin!(future);
     assert!(
         tokio::time::timeout(Duration::from_millis(10), &mut future)
@@ -118,7 +118,7 @@ async fn cancelling_server_future_does_not_fabricate_cleanup_completion() {
     assert!(
         tokio::time::timeout(
             Duration::from_millis(10),
-            run_connection(server, &mut input, &mut output)
+            run_connection(server, &mut input, &mut output, Framing::Mcp)
         )
         .await
         .is_err()
@@ -146,11 +146,79 @@ async fn eof_with_unknown_owned_host_cleanup_cannot_report_success() {
     let mut input = BufReader::new(&b""[..]);
     let mut output = Vec::new();
     assert!(
-        run_connection(server, &mut input, &mut output)
+        run_connection(server, &mut input, &mut output, Framing::Mcp)
             .await
             .is_err()
     );
     let record = published(&path);
     assert_eq!(record["shutdown"]["cleanup_status"], "failed");
     assert_eq!(record["shutdown"]["failed_tasks"], 1);
+}
+
+#[rstest]
+#[tokio::test]
+async fn terminal_lines_share_tool_dispatch_metrics_and_cleanup() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap().join("connections");
+    let server = isolated_server(&path);
+    let input = concat!(
+        "{bad json\n",
+        "{\"id\":7,\"method\":\"tools/call\",\"params\":{}}\n",
+        "{\"id\":\"metrics\",\"name\":\"dcc_cua_metrics\",\"arguments\":{}}\n",
+        "{\"id\":9,\"name\":\"unknown_tool\",\"arguments\":{}}\n"
+    );
+    let mut output = Vec::new();
+    run_connection(
+        server,
+        &mut BufReader::new(input.as_bytes()),
+        &mut output,
+        Framing::Terminal,
+    )
+    .await
+    .unwrap();
+    let replies: Vec<Value> = std::str::from_utf8(&output)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    assert_eq!(replies.len(), 4);
+    assert!(replies.iter().all(|reply| reply.get("jsonrpc").is_none()));
+    assert_eq!(replies[0]["error"]["code"], -32700);
+    assert_eq!(replies[1]["id"], 7);
+    assert_eq!(replies[1]["error"]["code"], -32600);
+    assert_eq!(replies[2]["id"], "metrics");
+    assert!(replies[2]["result"]["structuredContent"]["transport"].is_object());
+    assert_eq!(replies[3]["id"], 9);
+    assert!(replies[3]["error"].is_object() || replies[3]["result"]["isError"] == true);
+    assert_eq!(published(&path)["shutdown"]["cleanup_status"], "completed");
+}
+
+#[rstest]
+#[tokio::test]
+async fn terminal_initializes_connection_identity_before_the_first_tool_call() {
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().canonicalize().unwrap().join("connections");
+    let server = isolated_server(&path);
+    let (mut client, stream) = tokio::io::duplex(256);
+    let mut input = BufReader::new(stream);
+    let mut output = Vec::new();
+    let future = run_connection(server, &mut input, &mut output, Framing::Terminal);
+    tokio::pin!(future);
+    assert!(
+        tokio::time::timeout(Duration::from_millis(10), &mut future)
+            .await
+            .is_err()
+    );
+    let record = published(&path);
+    assert_eq!(record["state"], "initialized");
+    assert_eq!(record["client_info"]["name"], "dcc-cua-task-jsonl");
+    let registry = crate::connection_diagnostics::list_connections(Some(path.clone()));
+    assert!(
+        crate::extension_transport::candidate_records(registry)
+            .unwrap()
+            .is_empty()
+    );
+    client.shutdown().await.unwrap();
+    future.await.unwrap();
+    assert_eq!(published(&path)["shutdown"]["cleanup_status"], "completed");
 }

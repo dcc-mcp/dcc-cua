@@ -6,20 +6,22 @@ import subprocess
 import sys
 import time
 
-from test_owned_workflow_e2e import attest, client, structured
+from test_owned_workflow_e2e import attest, client
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "skills/cua-cli/scripts"))
 from action_sequence import window_sequence
 
 
-def benchmark_pointer(binary, pid, hwnd, directory, report):
-    from test_blender_workflows import checked_result, initial_snapshot, wait_scene
+def benchmark_pointer(binary, pid, hwnd, directory, report, *, entry="mcp-server", response_projection=None):
+    from test_blender_workflows import (NO_CONSOLE, checked_result, initial_snapshot,
+                                       measured_task_call, record_connection_metrics, wait_scene)
 
-    version = json.loads(subprocess.check_output([binary, "manifest"], text=True))["version"]
+    report.update(entry=entry, response_projection=response_projection or "full")
+    version = json.loads(subprocess.check_output([binary, "manifest"], text=True, creationflags=NO_CONSOLE))["version"]
     print(f"provider=dcc-cua runtime={version} pid={pid} hwnd={hwnd}", flush=True)
-    report.update(provider="dcc-cua", runtime=version, pid=pid, hwnd=hwnd, journal=[])
-    with client(binary, os.environ.copy(), None) as mcp:
+    report.update(provider="dcc-cua", runtime=version, pid=pid, hwnd=hwnd, window_handle=hwnd, journal=[])
+    with client(binary, os.environ.copy(), None, entry=entry) as mcp:
         opened = checked_result(mcp.tool("start_task", {
             "application_label": "Disposable Blender pointer benchmark", "surface": "window",
             "observation_mode": "semantic" if os.name == "nt" else "pixels_only",
@@ -34,25 +36,22 @@ def benchmark_pointer(binary, pid, hwnd, directory, report):
         (directory / "bound").touch()
 
         def call(method, params):
-            start = time.perf_counter()
             if sys.platform.startswith("linux") and method == "execute_action" and params.get("capture_after"):
                 # Let X11 process frame teardown and the Blender pointer redraw
                 # before the Host takes a new guarded capture. A failed X11
                 # capture can permanently invalidate its retained window lease.
                 params = dict(params, post_snapshot_delay_ms=120)
-            response = mcp.call(task, method, params)
-            entry = {"method": method, "roundtrip_ms": round((time.perf_counter()-start)*1000)}
-            report["calls"].append(entry)
-            receipt = checked_result(response, method, report)
+            receipt = measured_task_call(mcp, task, method, params, report, response_projection=response_projection)
+            call_metrics = report["calls"][-1]
             post = receipt.get("post_snapshot") or {}
             if post.get("success") is False:
-                entry["post_snapshot_error"] = post.get("code")
+                call_metrics["post_snapshot_error"] = post.get("code")
                 if post.get("message") in {
                     "X11 window properties or stacking changed during capture",
                     "the exact X11 target changed during capture",
                     "the exact X11 target is occluded; pixels were discarded",
                 }:
-                    entry["post_snapshot_reason"] = post["message"]
+                    call_metrics["post_snapshot_reason"] = post["message"]
             return receipt
 
         snapshot = initial_snapshot(call, pid, hwnd, report)
@@ -97,5 +96,5 @@ def benchmark_pointer(binary, pid, hwnd, directory, report):
         boundary = window_sequence(call, (pid, hwnd), snapshot, steps[:2], report["journal"], verify,
                                    capture_final=True)
         window_sequence(call, (pid, hwnd), boundary, steps[2:], report["journal"], verify)
-        report["metrics"] = structured(mcp.tool("dcc_cua_metrics", {}))
+        record_connection_metrics(mcp, report)
         mcp.stop(task)

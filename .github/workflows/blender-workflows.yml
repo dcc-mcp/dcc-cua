@@ -72,6 +72,7 @@ jobs:
             ${{ runner.temp }}/blender-pointer.json
             ${{ runner.temp }}/blender-checkpoint.json
             ${{ runner.temp }}/blender-projection-*.json
+            ${{ runner.temp }}/blender-terminal-*.json
             ${{ runner.temp }}/blender-backpacks/result.json
             ${{ runner.temp }}/blender-sleeve/verified.json
             ${{ runner.temp }}/blender-dual-display.json

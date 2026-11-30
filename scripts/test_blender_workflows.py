@@ -114,14 +114,21 @@ def verified(case, state, before):
 
 def wait_scene(directory, predicate):
     deadline = time.monotonic() + 8
+    last_read_error = None
     while time.monotonic() < deadline:
         file = directory / "scene.json"
         if file.is_file():
-            state = json.loads(file.read_text(encoding="utf-8"))
-            if predicate(state):
-                return state
+            try:
+                state = json.loads(file.read_text(encoding="utf-8"))
+            except PermissionError as error:
+                # Atomic replacement can briefly deny a Windows reader access.
+                last_read_error = error
+            else:
+                last_read_error = None
+                if predicate(state):
+                    return state
         time.sleep(0.03)
-    raise RuntimeError("Blender scene readback did not confirm the expected state")
+    raise RuntimeError("Blender scene readback did not confirm the expected state") from last_read_error
 
 
 def checked_result(response, method, report):
@@ -212,8 +219,45 @@ def initial_snapshot(call, pid, window, report):
     return snapshot
 
 
+def measured_task_call(mcp, task, method, params, report, *, response_projection=None):
+    begin = time.perf_counter()
+    arguments = {"task_id": task, "method": method, "params": params}
+    if response_projection is not None and method in {"snapshot", "execute_action"}:
+        arguments["response_projection"] = response_projection
+    result = mcp.tool("dcc_cua_task_call", arguments)
+    metrics = {"method": method, "roundtrip_ms": round((time.perf_counter() - begin) * 1000),
+               ("mcp_response_bytes" if mcp.entry == "mcp-server" else "terminal_response_bytes"): mcp.last_response_bytes,
+               "image_blocks": sum(v["type"] == "image" for v in result.get("content", [])),
+               "image_base64_bytes": sum(len(v["data"]) for v in result.get("content", []) if v["type"] == "image")}
+    report.setdefault("calls", []).append(metrics)
+    receipt = checked_result(result, method, report)
+    if receipt.get("success") is False:
+        raise RuntimeError(f"{method} failed: {receipt.get('reason', 'unknown')}")
+    captured = receipt.get("observation") or (receipt.get("post_snapshot") or {}).get("observation", {})
+    if captured:
+        if (captured["process_id"], captured["window_handle"]) != (report["pid"], report["window_handle"]):
+            raise RuntimeError("projected observation changed the bound Blender target")
+        observation_id = receipt.get("observation_id") or receipt["post_snapshot"]["observation_id"]
+        if captured["observation_id"] != observation_id:
+            raise RuntimeError("projected observation ID differs from its capture")
+        metrics["observation_id"] = observation_id
+    visibility = captured.get("capture_provenance", {}).get("visibility", {})
+    if "redacted_rectangles" in visibility:
+        metrics["redacted_rectangles"] = visibility["redacted_rectangles"][:16]
+    return receipt
+
+
+def record_connection_metrics(mcp, report):
+    byte_counter = "measured_mcp_output_bytes" if mcp.entry == "mcp-server" else "measured_terminal_output_bytes"
+    report[byte_counter] = mcp.output_bytes_total
+    report["metrics"] = structured(mcp.tool("dcc_cua_metrics", {}))
+    if report["metrics"]["transport"]["output_bytes_total"] != report[byte_counter]:
+        raise RuntimeError(f"{mcp.entry} byte counter differs from received UTF-8 JSONL bytes")
+
+
 @contextmanager
-def guarded_blender_task(binary, pid, window, directory, report, *, click=False, response_projection=None):
+def guarded_blender_task(binary, pid, window, directory, report, *, click=False, response_projection=None, entry="mcp-server"):
+    report.update(entry=entry, response_projection=response_projection or "full")
     manifest = json.loads(subprocess.check_output([binary, "manifest"], text=True, creationflags=NO_CONSOLE))
     version = manifest["version"]
     print(f"provider=dcc-cua runtime={version} pid={pid} hwnd={window}", flush=True)
@@ -230,7 +274,7 @@ def guarded_blender_task(binary, pid, window, directory, report, *, click=False,
     if os.name == "nt":
         methods.append("change_window_state")
     start = time.perf_counter()
-    with client(binary, os.environ.copy(), None) as mcp:
+    with client(binary, os.environ.copy(), None, entry=entry) as mcp:
         report["initialize_ms"] = round((time.perf_counter() - start) * 1000)
         start = time.perf_counter()
         response = mcp.tool("start_task", {
@@ -247,31 +291,7 @@ def guarded_blender_task(binary, pid, window, directory, report, *, click=False,
         (directory / "bound").touch()
 
         def call(method, params):
-            begin = time.perf_counter()
-            arguments = {"task_id": task, "method": method, "params": params}
-            if response_projection is not None and method in {"snapshot", "execute_action"}:
-                arguments["response_projection"] = response_projection
-            result = mcp.tool("dcc_cua_task_call", arguments)
-            metrics = {"method": method, "roundtrip_ms": round((time.perf_counter() - begin) * 1000),
-                       "mcp_response_bytes": mcp.last_response_bytes,
-                       "image_blocks": sum(v["type"] == "image" for v in result.get("content", [])),
-                       "image_base64_bytes": sum(len(v["data"]) for v in result.get("content", []) if v["type"] == "image")}
-            report["calls"].append(metrics)
-            receipt = checked_result(result, method, report)
-            if receipt.get("success") is False:
-                raise RuntimeError(f"{method} failed: {receipt.get('reason', 'unknown')}")
-            captured = receipt.get("observation") or (receipt.get("post_snapshot") or {}).get("observation", {})
-            if captured:
-                if (captured["process_id"], captured["window_handle"]) != (pid, window):
-                    raise RuntimeError("projected observation changed the bound Blender target")
-                observation_id = receipt.get("observation_id") or receipt["post_snapshot"]["observation_id"]
-                if captured["observation_id"] != observation_id:
-                    raise RuntimeError("projected observation ID differs from its capture")
-                metrics["observation_id"] = observation_id
-            visibility = captured.get("capture_provenance", {}).get("visibility", {})
-            if "redacted_rectangles" in visibility:
-                metrics["redacted_rectangles"] = visibility["redacted_rectangles"][:16]
-            return receipt
+            return measured_task_call(mcp, task, method, params, report, response_projection=response_projection)
 
         if os.name == "nt" or sys.platform.startswith("linux"):
             native_state = call("get_window_state", {})["state"]
@@ -314,9 +334,9 @@ def guarded_blender_task(binary, pid, window, directory, report, *, click=False,
         mcp.stop(task)
 
 
-def benchmark(binary, pid, window, directory, report, terminal_snapshot, response_projection=None):
+def benchmark(binary, pid, window, directory, report, terminal_snapshot, response_projection=None, *, entry="mcp-server"):
     with guarded_blender_task(binary, pid, window, directory, report, click=True,
-                              response_projection=response_projection) as (mcp, call, snapshot):
+                              response_projection=response_projection, entry=entry) as (mcp, call, snapshot):
         def next_observation(receipt):
             post = receipt["post_snapshot"]
             if receipt.get("status") != "succeeded":
@@ -375,10 +395,7 @@ def benchmark(binary, pid, window, directory, report, terminal_snapshot, respons
                 state = wait_scene(directory, lambda s: s.get("name") == name and s.get("location") == [-0.25, 0, 0])
                 report["signed_translation"] = {"name": name, "location": state["location"]}
                 observation_id = next_observation(moved)
-        report["measured_mcp_output_bytes"] = mcp.output_bytes_total
-        report["metrics"] = structured(mcp.tool("dcc_cua_metrics", {}))
-        if report["metrics"]["transport"]["output_bytes_total"] != report["measured_mcp_output_bytes"]:
-            raise RuntimeError("MCP byte counter differs from received UTF-8 JSONL bytes")
+        record_connection_metrics(mcp, report)
 
 
 def confirmed_sequence(result, action):
@@ -400,15 +417,15 @@ def main():
     case.add_argument("--checkpoint-resume", action="store_true", help="verify a partial batch across coordinator exit")
     parser.add_argument("--terminal-snapshot", action="store_true",
                         help="include the terminal screenshot when comparing image transport")
+    parser.add_argument("--entry", choices=("mcp-server", "task-jsonl"), default="mcp-server",
+                        help="public entry point for model, rig, pointer and checkpoint workflows")
     parser.add_argument("--response-projection", choices=("full", "structured_only"),
                         help="opt in to the MCP response projection for observations and actions")
     parser.add_argument("--window-geometry", type=int, nargs=4, metavar=("X", "Y", "WIDTH", "HEIGHT"),
                         default=(40, 64, 700, 420), help="placement of the disposable Blender window")
     args = parser.parse_args()
-    if args.response_projection and (args.pointer_sequence or args.checkpoint_resume):
-        parser.error("--response-projection is measured by the model and rig benchmark")
     start = time.perf_counter()
-    report = {"platform": sys.platform, "calls": [], "cases": [], "success": False,
+    report = {"platform": sys.platform, "entry": args.entry, "calls": [], "cases": [], "success": False,
               "response_projection": args.response_projection or "full"}
     try:
         with tempfile.TemporaryDirectory() as folder:
@@ -436,14 +453,16 @@ def main():
                 try:
                     if args.pointer_sequence:
                         from test_pointer_workflows import benchmark_pointer
-                        benchmark_pointer(args.binary.resolve(), pid, window, directory, report)
+                        benchmark_pointer(args.binary.resolve(), pid, window, directory, report,
+                                          entry=args.entry, response_projection=args.response_projection)
                     elif args.checkpoint_resume:
                         from blender_checkpoint_workflow import benchmark_checkpoint
-                        benchmark_checkpoint(args.binary.resolve(), pid, window, directory, report)
+                        benchmark_checkpoint(args.binary.resolve(), pid, window, directory, report,
+                                             entry=args.entry, response_projection=args.response_projection)
                     else:
                         benchmark(args.binary.resolve(), pid, window, directory, report,
-                                  args.terminal_snapshot, args.response_projection)
-                        if args.response_projection == "structured_only":
+                                  args.terminal_snapshot, args.response_projection, entry=args.entry)
+                        if args.entry == "mcp-server" and args.response_projection == "structured_only":
                             from blender_cli_projection import verify_cli_projection
                             report["cli_projection"] = verify_cli_projection(args.binary, pid, window)
                 except Exception:

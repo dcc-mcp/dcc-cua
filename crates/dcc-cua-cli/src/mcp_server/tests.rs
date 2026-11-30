@@ -13,6 +13,7 @@ mod interaction_recovery_tests;
 mod lifetime_tests;
 mod native_menu_tests;
 mod response_projection_tests;
+mod task_outcome_tests;
 mod transport_tests;
 
 #[rstest]

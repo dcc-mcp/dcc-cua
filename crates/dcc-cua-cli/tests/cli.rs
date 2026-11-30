@@ -472,6 +472,7 @@ fn mcp_server_exposes_the_same_automation_surface_to_every_agent_host(#[case] cl
             "task_status",
             "stop_task",
             "dcc_cua_metrics",
+            "dcc_cua_record_task_outcome",
             "dcc_cua_record_model_usage",
             "dcc_cua_task_call"
         ]

@@ -18,7 +18,7 @@ def projected_reply_bytes(report):
     return total
 
 
-def compare(full, projected):
+def compare(full, projected, terminal=None):
     for report, projection in ((full, "full"), (projected, "structured_only")):
         if not report["success"] or report["response_projection"] != projection:
             raise ValueError("both Blender projection workflows must succeed")
@@ -43,6 +43,19 @@ def compare(full, projected):
         raise ValueError("projection changed the actual Blender scene effects")
     if full["metrics"]["observations"] != projected["metrics"]["observations"]:
         raise ValueError("projection comparison requires the same observation workload")
+    if terminal is not None:
+        if (not terminal["success"] or terminal["entry"] != "task-jsonl"
+                or terminal["response_projection"] != "structured_only"
+                or terminal["measured_terminal_output_bytes"] <= 0
+                or terminal["metrics"]["transport"]["output_bytes_total"] != terminal["measured_terminal_output_bytes"]):
+            raise ValueError("terminal task did not produce a verified structured run")
+        if any(terminal[key] != projected[key] for key in ("provider", "platform", "runtime", "signed_translation")):
+            raise ValueError("terminal task binding or signed translation differs from MCP")
+        effects = [(case["case"], case["scene"]) for case in terminal["cases"] if case["verified"]]
+        if effects != projected_effects or len(effects) != len(terminal["cases"]):
+            raise ValueError("terminal task changed Blender scene effects")
+        if any(call["image_blocks"] or call["image_base64_bytes"] for call in terminal["calls"]):
+            raise ValueError("terminal structured run unexpectedly emitted an image")
     full_bytes = projected_reply_bytes(full)
     projected_bytes = projected_reply_bytes(projected)
     first, second = full["metrics"]["transport"], projected["metrics"]["transport"]
@@ -98,6 +111,21 @@ class ProjectionComparisonTests(unittest.TestCase):
         self.assertEqual(result["full_mcp_transport_bytes"], 1900)
         self.assertEqual(result["structured_only_mcp_transport_bytes"], 800)
         self.assertFalse(result["host_binary_transport_savings_measured"])
+
+    def test_terminal_scene_and_compact_reply_must_match(self):
+        full = self.report("full")
+        projected = self.report("structured_only")
+        terminal = dict(self.report("structured_only"), entry="task-jsonl",
+                        measured_terminal_output_bytes=projected["metrics"]["transport"]["output_bytes_total"],
+                        calls=[{"image_blocks": 0, "image_base64_bytes": 0}])
+        compare(full, projected, terminal)
+        terminal["cases"][0]["scene"]["vertices"] = 9
+        with self.assertRaisesRegex(ValueError, "scene effects"):
+            compare(full, projected, terminal)
+        terminal["cases"] = projected["cases"]
+        terminal["calls"][0]["image_blocks"] = 1
+        with self.assertRaisesRegex(ValueError, "emitted an image"):
+            compare(full, projected, terminal)
 
     def test_foreground_polling_does_not_change_projection_savings(self):
         full, projected = self.report("full"), self.report("structured_only")
@@ -156,8 +184,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--full", type=Path, required=True)
     parser.add_argument("--projected", type=Path, required=True)
+    parser.add_argument("--terminal", type=Path, help="structured run through the terminal task entry")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args()
-    result = compare(json.loads(args.full.read_text()), json.loads(args.projected.read_text()))
+    result = compare(json.loads(args.full.read_text()), json.loads(args.projected.read_text()),
+                     json.loads(args.terminal.read_text()) if args.terminal else None)
+    if args.terminal:
+        result["terminal_scene_effects_match"] = True
     args.report.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(result))
