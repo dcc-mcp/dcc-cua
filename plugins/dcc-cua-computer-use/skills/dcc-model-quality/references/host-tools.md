@@ -26,7 +26,7 @@ Run the [portable audit](../scripts/check_obj.py) from the installed skill direc
 uv run --script scripts/check_obj.py model-triangles.obj --resolution 2048 --padding-pixels 8 > uv-report.json
 ```
 
-The example gutter applies to this example atlas. Choose the resolution and clearance for the texture being delivered. The report measures area-weighted triangle stretch, missing or inverted UVs, tile crossings, positive-area overlaps and clearance. For deliberately mirrored or stacked UVs, interpret those findings against the documented material contract. Inspect shading, seam placement, directional texture and the final renderer independently.
+The example gutter applies to this example atlas. Choose the resolution and clearance for the texture being delivered. The report measures area-weighted triangle stretch, missing or inverted UVs, tile crossings, positive-area overlaps and clearance. Review the largest intersecting triangle pair in square pixels at the requested resolution when deciding how a defect affects the delivered texture. For deliberately mirrored or stacked UVs, interpret those findings against the documented material contract. Inspect shading, seam placement, directional texture and the final renderer independently.
 
 If a native atlas passes and its exported copy misses the target by a fraction of a pixel, read the reported minimum distances before editing the mesh. In a three-host test, the default text writers produced minima of 7.9995 and 7.9872 pixels from an 8-pixel source. Preserving full native face-corner precision through the same imports recovered the original margins. Verify the precision of the final delivery format or pack with enough headroom for its quantization.
 

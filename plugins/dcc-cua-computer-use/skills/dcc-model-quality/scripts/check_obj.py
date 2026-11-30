@@ -91,9 +91,10 @@ def shell_ids(faces, corners):
     return np.asarray([root(i) for i in range(len(faces))])
 
 
-def overlap(polygons, lines):
+def overlap(polygons, lines, resolution):
     tree = STRtree(polygons)
     count, samples = 0, []
+    largest_px2 = 0.0
     for start in range(0, len(polygons), 256):
         a, b = tree.query(polygons[start : start + 256], predicate="intersects")
         a = a + start
@@ -102,9 +103,12 @@ def overlap(polygons, lines):
         inside = shapely.relate_pattern(polygons[a], polygons[b], "T********")
         a, b = a[inside], b[inside]
         count += len(a)
+        if len(a):
+            areas = shapely.area(shapely.intersection(polygons[a], polygons[b]))
+            largest_px2 = max(largest_px2, float(areas.max()) * resolution**2)
         for left, right in zip(a[: 8 - len(samples)], b[: 8 - len(samples)]):
             samples.append([int(lines[left]), int(lines[right])])
-    return count, samples
+    return count, samples, largest_px2
 
 
 def percentile95(values, weights):
@@ -145,7 +149,7 @@ def inspect(path, resolution, padding):
     if not np.all(np.isfinite(singular)) or np.any(singular[:, 1] <= 0):
         raise ValueError("surface-to-UV derivative exceeds numeric range")
     polygons = shapely.polygons(tri)
-    overlaps, samples = overlap(polygons, lines[indices])
+    overlaps, samples, largest_overlap = overlap(polygons, lines[indices], resolution)
     islands = shell_ids(faces[indices], corners[indices])
     # Tiles are assigned by the triangle interior, allowing exact border contact.
     tile_origins = np.floor(tri.mean(axis=1))
@@ -206,6 +210,7 @@ def inspect(path, resolution, padding):
         "minimum_tile_margin_px": float(margins.min()) if len(margins) else None,
         "minimum_chart_gap_px": min(shortest_gaps, default=None),
         "overlap_obj_lines": samples,
+        "largest_pair_overlap_px2": largest_overlap,
         "findings": problems,
         "unique_atlas_passed": not any(problems.values()),
     }

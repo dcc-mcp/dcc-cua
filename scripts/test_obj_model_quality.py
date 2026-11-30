@@ -52,11 +52,15 @@ class AtlasTests(unittest.TestCase):
             (2, 1, 4), (report["triangles"], report["charts"], report["boundary_edges"])
         )
         self.assertAlmostEqual(report["stretch_area_weighted_p95"], 1)
+        self.assertEqual(report["largest_pair_overlap_px2"], 0)
 
     def test_coincident_faces_and_negative_orientation(self):
         report = self.check(SQUARE + "f 3/3 2/2 1/1\n", 1)
         self.assertEqual(1, report["findings"]["uv_overlap_pairs"])
         self.assertEqual(1, report["findings"]["reversed_uv_faces"])
+        self.assertAlmostEqual(
+            report["largest_pair_overlap_px2"], 0.5 * (0.6 * 512) ** 2
+        )
 
     def test_missing_uvs_and_zero_area_stay_visible(self):
         report = self.check("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", 1)
