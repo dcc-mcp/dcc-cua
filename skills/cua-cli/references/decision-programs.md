@@ -33,9 +33,10 @@ after revalidating the exact binding and settled proofs. An unknown or in-flight
 input blocks replay.
 
 `run_program` accepts at most 64 generated batches, with at most 64 named actions
-per batch. If the task needs more, finish the current verified boundary, stop the
-program, and start a new program from a fresh readback without replaying actions
-whose effects are already verified.
+per batch. A request for a 65th batch raises `CheckpointBlocked`. Catch only that
+declared budget outcome, confirm the last verified checkpoint and readback, then
+start a new program from that evidence without replaying actions whose effects
+are already verified.
 
 A form submission or navigation that replaces the document ends the current
 program. Verify the submission result, bind the new document ID, and start a new
