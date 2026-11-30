@@ -20,6 +20,7 @@ from checkpoint_plan import (
     Binding,
     CheckpointBlocked,
     CheckpointError,
+    ProgramBatchBudgetExhausted,
     Proof,
     Readback,
     run_program,
@@ -328,8 +329,9 @@ class ProgramTests(unittest.TestCase):
         self.assertEqual(self.calls, ["right", "renamed"])
 
     def test_budget_and_duplicate_ids_stop_before_new_dispatch(self):
-        with self.assertRaises(CheckpointBlocked):
+        with self.assertRaises(ProgramBatchBudgetExhausted) as blocked:
             self.execute(max_batches=1)
+        self.assertEqual(str(blocked.exception), "program reached its declared batch budget")
         first = tuple(self.calls)
         with self.assertRaises(ValueError):
             self.execute(

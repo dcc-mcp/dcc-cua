@@ -33,10 +33,13 @@ after revalidating the exact binding and settled proofs. An unknown or in-flight
 input blocks replay.
 
 `run_program` accepts at most 64 generated batches, with at most 64 named actions
-per batch. A request for a 65th batch raises `CheckpointBlocked`. Catch only that
-declared budget outcome, confirm the last verified checkpoint and readback, then
-start a new program from that evidence without replaying actions whose effects
-are already verified.
+per batch. A request for a 65th batch raises `ProgramBatchBudgetExhausted`, a
+`CheckpointBlocked` subclass. Catch only that exception and propagate every other
+blocked proof. Confirm the last verified checkpoint, then start a new program
+with a new program ID and a new checkpoint directory. Carry all prior program
+IDs and verified completed batch IDs in the fresh readback facts seen by
+`decide`, or merge them into `completed_batches` with a wrapper. The new program
+must not replay actions whose effects are already verified.
 
 A form submission or navigation that replaces the document ends the current
 program. Verify the submission result, bind the new document ID, and start a new
@@ -44,7 +47,9 @@ program with a new checkpoint identity. Every `dispatch` and `readback` in a
 program must retain its original binding, so the replaced document cannot
 continue the old program.
 
-Import `Action`, `Batch`, `AskPlanner` and `run_program` from the installed skill's `scripts/checkpoint_plan.py`. Provide these application-specific callbacks.
+Import `Action`, `Batch`, `AskPlanner`, `ProgramBatchBudgetExhausted` and
+`run_program` from the installed skill's `scripts/checkpoint_plan.py`. Provide
+these application-specific callbacks.
 
 | Callback | Contract |
 | --- | --- |

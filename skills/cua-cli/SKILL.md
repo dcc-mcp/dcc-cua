@@ -67,11 +67,14 @@ script, decision program, or parallel workers.
    workflow. Declare finite batches of at most 64 named actions, choose the next
    batch from a fresh readback, and stop at visual or creative decisions. A
    program may generate at most 64 batches. A request for a 65th batch raises
-   `CheckpointBlocked`. Catch only that declared budget outcome, confirm the last
-   verified checkpoint, and start a new program from a fresh readback without
-   replaying completed actions. When an isolated target can advance
-   independently, assign it to another worker and domain rather than
-   interleaving it through the shared-focus worker.
+   `ProgramBatchBudgetExhausted`. Catch only that exception, confirm the last
+   verified checkpoint, and start a new program with a new program ID and
+   checkpoint directory from a fresh readback. Propagate every other
+   `CheckpointBlocked` outcome. Carry the prior verified batch IDs in the
+   readback facts used by the next decision so rollover does not replay or
+   forget completed work. When an isolated target can advance independently,
+   assign it to another worker and domain rather than interleaving it through
+   the shared-focus worker.
 6. Persist the plan, exact binding, epoch, decision facts, and evidence before
    dispatch. Require a fresh readback after delivery and record verified,
    not-applied, unknown, or in-flight proofs. Resume the same checkpoint after a
