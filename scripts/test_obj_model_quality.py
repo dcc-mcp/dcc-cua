@@ -74,6 +74,15 @@ class AtlasTests(unittest.TestCase):
         self.assertGreater(self.check(near, 1)["findings"]["tile_margin_faces"], 0)
         crossing = SQUARE.replace("vt .8 .8", "vt 1.1 .8")
         self.assertGreater(self.check(crossing, 1)["findings"]["cross_tile_faces"], 0)
+        outside_row = (
+            SQUARE.replace("vt .2 .2", "vt .2 100.2")
+            .replace("vt .8 .2", "vt .8 100.2")
+            .replace("vt .8 .8", "vt .8 100.8")
+            .replace("vt .2 .8", "vt .2 100.8")
+        )
+        self.assertGreater(
+            self.check(outside_row, 1)["findings"]["invalid_udim_faces"], 0
+        )
 
     def test_distinct_islands_need_clearance(self):
         obj = (

@@ -163,7 +163,10 @@ def inspect(path, resolution, padding):
     local = tri - tile_origins[:, None, :]
     crossed = np.any((local < 0) | (local > 1), axis=(1, 2))
     outside = (
-        (tile_origins[:, 0] < 0) | (tile_origins[:, 0] >= 10) | (tile_origins[:, 1] < 0)
+        (tile_origins[:, 0] < 0)
+        | (tile_origins[:, 0] >= 10)
+        | (tile_origins[:, 1] < 0)
+        | (tile_origins[:, 1] >= 100)
     )
     margins = (
         np.minimum(local.min(axis=(1, 2)), 1 - local.max(axis=(1, 2))) * resolution
