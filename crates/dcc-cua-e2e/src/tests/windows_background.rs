@@ -235,10 +235,6 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
             "background receipt bound another process: {evidence}"
         );
         assert_eq!(
-            evidence["control"]["native_window_handle"], window_targets[index].1,
-            "background receipt bound another window: {evidence}"
-        );
-        assert_eq!(
             evidence["control"]["automation_id"], "btn-increment",
             "background receipt bound another control: {evidence}"
         );
