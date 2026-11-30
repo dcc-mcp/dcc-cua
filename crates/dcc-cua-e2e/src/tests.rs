@@ -1526,6 +1526,245 @@ async fn controlled_native_menu_round_trip() {
 }
 
 #[cfg(all(feature = "gui-e2e", windows))]
+fn launch_wpf_fixture(
+    path: &std::path::Path,
+    reaper: &mut ChildReaper,
+) -> (u32, tempfile::TempDir) {
+    let directory = tempfile::tempdir().expect("create WPF fixture state directory");
+    let state = directory.path().join("state.json");
+    let child = spawn_in_job(
+        Command::new(path)
+            .env("CUA_E2E_FIXTURE_STATE_PATH", &state)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit()),
+    )
+    .expect("launch official CUA WPF fixture");
+    let pid = child.id();
+    reaper.push(child);
+    wait_for_fixture_file(&state, "page-marker", "WPF_HARNESS_MARKER_v1");
+    (pid, directory)
+}
+
+#[cfg(all(feature = "gui-e2e", windows))]
+#[rstest]
+#[tokio::test]
+async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_input() {
+    let binary = std::env::var_os("DCC_CUA_E2E_BINARY")
+        .map(PathBuf::from)
+        .expect("DCC_CUA_E2E_BINARY must point to dcc-cua");
+    let fixture_path = wpf_fixture();
+    assert!(
+        fixture_path.is_file(),
+        "official CUA WPF fixture is missing: {}",
+        fixture_path.display()
+    );
+
+    let mut fixture_reaper = ChildReaper::new();
+    let mut fixture_pids = Vec::new();
+    let mut fixture_state_dirs = Vec::new();
+    for _ in 0..2 {
+        let (pid, state_dir) = launch_wpf_fixture(&fixture_path, &mut fixture_reaper);
+        fixture_pids.push(pid);
+        fixture_state_dirs.push(state_dir);
+    }
+
+    let (mut clients, endpoint_directory) = start_endpoint_clients(
+        &binary,
+        &mut fixture_reaper,
+        "windows-background-uia-parallel-e2e",
+    )
+    .await;
+    let mut window_targets = Vec::new();
+    for (index, pid) in fixture_pids.into_iter().enumerate() {
+        let ready = client_request(
+            &mut clients[index],
+            "wait_for_window",
+            json!({
+                "query": {"process_id": pid, "on_screen_only": true},
+                "timeout_ms": 30_000,
+                "interval_ms": 100
+            }),
+        )
+        .await;
+        let window = first_window(&ready.value);
+        let window_handle = window["window_id"].as_u64().expect("window id");
+        eprintln!(
+            "provider=dcc-cua runtime={} target_pid={pid} target_hwnd={window_handle}",
+            env!("CARGO_PKG_VERSION")
+        );
+        window_targets.push((
+            pid,
+            window_handle,
+            window["title"].as_str().expect("window title").to_owned(),
+            window["app_name"]
+                .as_str()
+                .expect("window application")
+                .to_owned(),
+        ));
+    }
+
+    let mut sessions = Vec::new();
+    for (index, (pid, window_handle, window_title, _)) in window_targets.iter().enumerate() {
+        let session_id = "parallel-windows-background-session".to_owned();
+        let grant_id = format!("windows-background-uia-grant-{index}");
+        let opened = client_request(
+            &mut clients[index],
+            "open_session",
+            json!({
+                "session_id": session_id,
+                "grant": {
+                    "task_grant_id": grant_id,
+                    "application_label": "WPF",
+                    "process_id": pid,
+                    "window_handle": window_handle,
+                    "window_title": window_title,
+                    "allow_raw_input": false,
+                    "allow_session_escalation": false
+                }
+            }),
+        )
+        .await;
+        windows_fixture_layout::assert_banner_visible(&opened.value);
+        sessions.push((
+            index,
+            session_id,
+            grant_id,
+            opened.value["window_capability"]
+                .as_str()
+                .expect("window capability")
+                .to_owned(),
+            *window_handle,
+        ));
+    }
+    // Keep a third
+    // disposable fixture foreground while both background clients issue edits.
+    let mut guard_reaper = ChildReaper::new();
+    let (guard_pid, _guard_dir) = launch_wpf_fixture(&fixture_path, &mut guard_reaper);
+    let ready = client_request(
+        &mut clients[0],
+        "wait_for_window",
+        json!({"query": {"process_id": guard_pid, "on_screen_only": true}, "timeout_ms": 30_000}),
+    )
+    .await;
+    let guard_window = first_window(&ready.value)["window_id"].as_u64().unwrap();
+    assert!(
+        window_targets
+            .iter()
+            .all(|(pid, hwnd, ..)| *pid != guard_pid && *hwnd != guard_window)
+    );
+    let cursor_position = || {
+        use windows_sys::Win32::Foundation::POINT;
+        use windows_sys::Win32::UI::WindowsAndMessaging::GetCursorPos;
+        let mut point = POINT::default();
+        assert_ne!(unsafe { GetCursorPos(&mut point) }, 0);
+        (point.x, point.y)
+    };
+    windows_activation::assert_exact_foreground_window(guard_pid, guard_window);
+    let cursor_before = cursor_position();
+    let mut edits = Vec::new();
+    for (index, (client_index, session_id, grant_id, capability, _)) in sessions.iter().enumerate()
+    {
+        let scope = json!({
+            "session_id": session_id,
+            "task_grant_id": grant_id,
+            "window_capability": capability,
+        });
+        let client = &mut clients[*client_index];
+        let mut request = scope.clone();
+        request["max_nodes"] = json!(1_000);
+        request["max_depth"] = json!(20);
+        let snapshot = client_request(client, "accessibility_snapshot", request).await;
+        assert_eq!(snapshot.value["root"]["backend"], "windows_uia");
+        let mut find = scope.clone();
+        find["query"] = json!({"text": "txt-input", "max_results": 1});
+        let found = client_request(client, "find", find).await;
+        let input = &found.value["matches"][0];
+        assert!(input.is_object(), "missing scoped WPF input");
+        let marker = format!("parallel-background-{index}");
+        let mut action = semantic_locator(input);
+        action["action"] = json!("set_text");
+        action["input_kind"] = json!("semantic");
+        action["intent"] = json!("ordinary_edit");
+        action["delivery_mode"] = json!("background");
+        action["text"] = json!(marker);
+        let mut request = scope;
+        request["observation_id"] = snapshot.value["observation_id"].clone();
+        request["accessibility_state_id"] = snapshot.value["accessibility_state_id"].clone();
+        request["action"] = action;
+        request["capture_after"] = json!(false);
+        edits.push((*client_index, request, marker));
+    }
+    assert_eq!((edits[0].0, edits[1].0), (0, 1));
+    let (left, right) = clients.split_at_mut(1);
+    let actions = async {
+        tokio::join!(
+            client_request(&mut left[0], "execute_action", edits[0].1.clone()),
+            client_request(&mut right[0], "execute_action", edits[1].1.clone()),
+        )
+    };
+    let (first, second) = tokio::select! {
+        results = actions => results,
+        _ = async {
+            loop {
+                windows_activation::assert_exact_foreground_window(guard_pid, guard_window);
+                assert_eq!(cursor_position(), cursor_before, "background actions moved the cursor");
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        } => unreachable!(),
+    };
+    for receipt in [first, second] {
+        assert_eq!(receipt.value["success"], true, "{}", receipt.value);
+        let evidence = &receipt.value["windows_uia"];
+        assert_eq!(evidence["delivery_mode"], "background", "{evidence}");
+        for field in [
+            "focus_mutation_attempted",
+            "foreground_changed",
+            "cursor_moved",
+        ] {
+            assert_eq!(evidence[field], false, "{evidence}");
+        }
+    }
+    for (index, (client_index, session_id, grant_id, capability, _)) in sessions.iter().enumerate()
+    {
+        let snapshot = client_request(
+            &mut clients[*client_index],
+            "accessibility_snapshot",
+            json!({
+                "session_id": session_id,
+                "task_grant_id": grant_id,
+                "window_capability": capability,
+                "max_nodes": 1_000,
+                "max_depth": 20,
+            }),
+        )
+        .await;
+        let state = snapshot.value["root"].to_string();
+        assert!(
+            state.contains(&edits[index].2),
+            "missing own background edit"
+        );
+        assert!(
+            !state.contains(&edits[1 - index].2),
+            "cross-target background edit"
+        );
+    }
+    windows_activation::assert_exact_foreground_window(guard_pid, guard_window);
+    assert_eq!(cursor_position(), cursor_before);
+    drop(guard_reaper);
+    for (client_index, session_id, ..) in &sessions {
+        client_request(
+            &mut clients[*client_index],
+            "stop_session",
+            json!({"session_id": session_id}),
+        )
+        .await;
+    }
+    drop(clients);
+    drop(fixture_reaper);
+    drop(endpoint_directory);
+}
+
+#[cfg(all(feature = "gui-e2e", windows))]
 #[rstest]
 #[tokio::test]
 async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_input() {
@@ -1542,18 +1781,9 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
     let mut fixture_reaper = ChildReaper::new();
     let mut fixture_pids = Vec::new();
     let mut fixture_state_dirs = Vec::new();
-    for index in 0..2 {
-        let state_dir = tempfile::tempdir().expect("create WPF fixture state directory");
-        let state_path = state_dir.path().join(format!("state-{index}.json"));
-        let mut command = Command::new(&fixture_path);
-        command
-            .env("CUA_E2E_FIXTURE_STATE_PATH", &state_path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit());
-        let child = spawn_in_job(&mut command).expect("launch official CUA WPF fixture");
-        fixture_pids.push(child.id());
-        fixture_reaper.push(child);
-        wait_for_fixture_file(&state_path, "page-marker", "WPF_HARNESS_MARKER_v1");
+    for _ in 0..2 {
+        let (pid, state_dir) = launch_wpf_fixture(&fixture_path, &mut fixture_reaper);
+        fixture_pids.push(pid);
         fixture_state_dirs.push(state_dir);
     }
 
@@ -1735,6 +1965,7 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
             updated.value
         );
     }
+
     let (active_client, first_session_id, first_grant_id, first_capability, window_handle) =
         sessions
             .iter()
