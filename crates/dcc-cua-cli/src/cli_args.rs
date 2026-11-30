@@ -275,7 +275,16 @@ fn local_doctor_mode_requested(
 ) -> Result<bool, String> {
     let supplied =
         |argument: &str| argument.split_once('=').map_or(argument, |(name, _)| name) == option;
-    if !supplied(command) && !flags.iter().any(|argument| supplied(argument)) {
+    let flag_indices = if command == "launch" {
+        launch_flag_indices(flags)
+    } else {
+        (0..flags.len()).collect()
+    };
+    if !supplied(command)
+        && !flag_indices
+            .into_iter()
+            .any(|index| supplied(&flags[index]))
+    {
         return Ok(false);
     }
     if command != "doctor" {

@@ -9,6 +9,17 @@ fn context_only_short_circuits_before_platform_startup() {
 }
 
 #[rstest]
+#[case(vec!["launch", "--path", "fixture.exe", "--arg", "--context-only"])]
+#[case(vec!["launch", "--path", "fixture.exe", "--arg", "--diagnostics-only"])]
+#[case(vec!["launch", "--path", "--context-only"])]
+#[case(vec!["launch", "--path", "--diagnostics-only"])]
+fn launch_values_do_not_trigger_doctor_preflight(#[case] arguments: Vec<&str>) {
+    let arguments = arguments.into_iter().map(str::to_owned).collect::<Vec<_>>();
+
+    assert!(!crate::local_doctor_report(&arguments).unwrap());
+}
+
+#[rstest]
 #[case(vec!["doctor", "--context-only", "--diagnostics-only"])]
 #[case(vec!["doctor", "--context-only", "--pid", "42"])]
 #[case(vec!["doctor", "--context-only=false"])]
