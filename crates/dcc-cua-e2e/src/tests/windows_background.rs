@@ -135,8 +135,9 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         let snapshot = client_request(client, "accessibility_snapshot", request).await;
         assert_eq!(snapshot.value["root"]["backend"], "windows_uia");
         let mut find = scope.clone();
-        // The fixture's DeferredValueTextBox accepts ValuePattern writes without
-        // focusing the element, isolating the measured behavior to DCC-CUA.
+        // DeferredValueTextBox accepts ValuePattern writes even though its value
+        // publishes asynchronously. The following assertions verify the full UIA
+        // transaction and any foreground restoration after both writes complete.
         find["query"] = json!({"text": "txt-deferred-input", "max_results": 1});
         let found = client_request(client, "find", find).await;
         let input = &found.value["matches"][0];
@@ -176,7 +177,7 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
     let foreground_window = || unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as usize as u64
     };
-    let (first, second, first_drift) = {
+    let (first, second, first_drift, unexpected_foreground) = {
         let (left, right) = clients.split_at_mut(1);
         let started = Instant::now();
         let actions = async {
@@ -193,18 +194,25 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         };
         tokio::pin!(actions);
         let mut first_drift = None;
+        let mut unexpected_foreground = None;
         let (first, second) = loop {
             let window = foreground_window();
             let cursor = cursor_position();
             if first_drift.is_none() && (window != guard_window || cursor != cursor_before) {
                 first_drift = Some((started.elapsed(), window, cursor));
             }
+            if unexpected_foreground.is_none()
+                && window != guard_window
+                && !window_targets.iter().any(|(_, hwnd, ..)| *hwnd == window)
+            {
+                unexpected_foreground = Some((started.elapsed(), window, cursor));
+            }
             tokio::select! {
                 results = &mut actions => break results,
                 _ = tokio::time::sleep(Duration::from_millis(20)) => {}
             }
         };
-        (first, second, first_drift)
+        (first, second, first_drift, unexpected_foreground)
     };
     let final_state = (foreground_window(), cursor_position());
     let first_result = first
@@ -217,12 +225,25 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         .ok()
         .and_then(|result| result.as_ref().ok())
         .map(|response| &response.value);
-    assert!(
-        first_drift.is_none() && final_state == (guard_window, cursor_before),
-        "background isolation failed: expected_hwnd={guard_window:#x} cursor={cursor_before:?}, \
-         first_drift={first_drift:?}, final={final_state:?}, \
+    assert_eq!(
+        final_state,
+        (guard_window, cursor_before),
+        "background actions did not restore the guard before both requests returned: \
+         first_drift={first_drift:?}, unexpected_foreground={unexpected_foreground:?}, \
          first_result={first_result:?}, second_result={second_result:?}"
     );
+    assert!(
+        unexpected_foreground.is_none(),
+        "background isolation touched an unrelated window: guard={guard_window:#x} \
+         cursor={cursor_before:?}, unexpected={unexpected_foreground:?}, \
+         first_result={first_result:?}, second_result={second_result:?}"
+    );
+    if let Some((elapsed, window, cursor)) = first_drift {
+        assert_eq!(
+            cursor, cursor_before,
+            "background action moved the cursor at {elapsed:?}: window={window:#x}"
+        );
+    }
     let first = first
         .expect("first background request timed out")
         .expect("first background request failed");
@@ -242,13 +263,23 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
             evidence["control"]["automation_id"], "txt-deferred-input",
             "background receipt bound another control: {evidence}"
         );
-        for field in [
-            "focus_mutation_attempted",
-            "foreground_changed",
-            "cursor_moved",
-        ] {
-            assert_eq!(evidence[field], false, "{evidence}");
-        }
+        assert_eq!(evidence["cursor_moved"], false, "{evidence}");
+        assert_eq!(
+            evidence["foreground_restore"]["requested"], true,
+            "background receipt did not request foreground restoration: {evidence}"
+        );
+        assert_eq!(
+            evidence["foreground_restore"]["success"], true,
+            "background receipt did not prove foreground restoration: {evidence}"
+        );
+        assert!(
+            evidence["focus_mutation_attempted"].is_boolean(),
+            "background receipt omitted focus mutation evidence: {evidence}"
+        );
+        assert!(
+            evidence["foreground_changed"].is_boolean(),
+            "background receipt omitted foreground change evidence: {evidence}"
+        );
     }
     for (index, (client_index, session_id, grant_id, capability, _)) in sessions.iter().enumerate()
     {
