@@ -44,9 +44,19 @@ case "$RUNNER_OS" in
     unset WAYLAND_DISPLAY
     runner=(xvfb-run -a --server-args="-screen 0 1600x1100x24 -nolisten tcp -noreset" dbus-run-session -- \
       bash -ec 'openbox >/dev/null 2>&1 &
-        for _ in {1..100}; do wmctrl -m >/dev/null 2>&1 && break; sleep 0.05; done
-        wmctrl -m >/dev/null
-        exec "$@"' -- "${runner[@]}")
+        manager=$!
+        for _ in {1..200}; do
+          if ! kill -0 "$manager" 2>/dev/null; then
+            echo "Openbox exited before becoming ready" >&2
+            exit 1
+          fi
+          if wmctrl -m >/dev/null 2>&1; then
+            exec "$@"
+          fi
+          sleep 0.1
+        done
+        echo "Openbox did not become ready within 20 seconds" >&2
+        exit 1' -- "${runner[@]}")
     blender="$scratch/${file%.tar.xz}/blender"
     ;;
   macOS)
