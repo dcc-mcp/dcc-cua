@@ -91,6 +91,8 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
             *window_handle,
         ));
     }
+    windows_fixture_layout::arrange_wpf_frames(&mut clients, &sessions, &window_targets).await;
+
     // Keep a third
     // disposable fixture foreground while both background clients issue edits.
     let mut guard_reaper = ChildReaper::new();
@@ -114,8 +116,6 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         assert_ne!(unsafe { GetCursorPos(&mut point) }, 0);
         (point.x, point.y)
     };
-    windows_activation::assert_exact_foreground_window(guard_pid, guard_window);
-    let cursor_before = cursor_position();
     let mut edits = Vec::new();
     for (index, (client_index, session_id, grant_id, capability, _)) in sessions.iter().enumerate()
     {
@@ -150,32 +150,19 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         edits.push((*client_index, request, marker));
     }
     assert_eq!((edits[0].0, edits[1].0), (0, 1));
-    // Reject setup drift before issuing work. Once both calls are in flight,
-    // retain any drift and their receipts instead of dropping requests on panic.
+    // Focus the disposable guard only after every target observation is ready.
+    // This removes fixture startup defocus from the measured concurrent window.
+    windows_activation::physically_focus_exact_window(guard_pid, guard_window);
     let guard_binding = windows_activation::foreground_window_binding()
         .expect("foreground binding must be readable before dispatch");
-    if guard_binding
-        .as_ref()
-        .map(|binding| binding.window_handle)
-        != Some(guard_window)
-    {
-        eprintln!(
-            "skipping parallel background UIA isolation: guard lost foreground before dispatch: expected={guard_window:#x} actual={guard_binding:?}"
-        );
-        drop(guard_reaper);
-        for (client_index, session_id, ..) in &sessions {
-            client_request(
-                &mut clients[*client_index],
-                "stop_session",
-                json!({"session_id": session_id}),
-            )
-            .await;
-        }
-        drop(clients);
-        drop(fixture_reaper);
-        drop(endpoint_directory);
-        return;
-    }
+    assert_eq!(
+        guard_binding
+            .as_ref()
+            .map(|binding| (binding.process_id, binding.window_handle)),
+        Some((guard_pid, guard_window)),
+        "isolated foreground fixture precondition is not established"
+    );
+    let cursor_before = cursor_position();
     assert_eq!(cursor_position(), cursor_before, "setup moved the cursor");
     let foreground_window = || unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as usize as u64

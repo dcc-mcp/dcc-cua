@@ -6,8 +6,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN,
 
 use super::{client_request, windows_activation};
 
-type Session = (usize, String, String, String, u64);
-type WindowTarget = (u32, u64, String, String);
+pub(super) type Session = (usize, String, String, String, u64);
+pub(super) type WindowTarget = (u32, u64, String, String);
 
 fn rectangles_intersect(left: [i32; 4], right: [i32; 4]) -> bool {
     let [left_x, left_y, left_width, left_height] = left;
@@ -254,7 +254,7 @@ where
     ))
 }
 
-pub(super) async fn arrange_and_assert_cross_host_pixels(
+pub(super) async fn arrange_wpf_frames(
     clients: &mut [HostClient],
     sessions: &[Session],
     window_targets: &[WindowTarget],
@@ -319,6 +319,14 @@ pub(super) async fn arrange_and_assert_cross_host_pixels(
         !rectangles_intersect(confirmed_frames[0], confirmed_frames[1]),
         "controlled exact-window pixel fixtures still overlap after DCC-CUA confirmation: {confirmed_frames:?}"
     );
+}
+
+pub(super) async fn arrange_and_assert_cross_host_pixels(
+    clients: &mut [HostClient],
+    sessions: &[Session],
+    window_targets: &[WindowTarget],
+) {
+    arrange_wpf_frames(clients, sessions, window_targets).await;
     assert_cross_host_exact_pixels(clients, sessions, window_targets).await;
 }
 
