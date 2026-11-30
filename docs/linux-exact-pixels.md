@@ -7,10 +7,42 @@ The one-shot snapshot is read-only. A connected Agent Host can separately grant
 `execute_action` with foreground `raw_input` scopes for `move`, `click`,
 `drag` and `key_sequence` on a retained session. Click and drag use the
 unmodified primary button. Each pointer sample and chord requires the same focused, unobscured
-window, a live lease and a visible exterior execution frame. Escape interrupts
-the sequence. Each pointer sample checks the destination before and after
+window, a live lease and a visible exterior execution frame. Escape checks run
+throughout the sequence. Each pointer sample checks the destination before and after
 moving the cursor. A drag stays on the bound client window for its entire
 path. Applications must accept exact-window X11 events.
+Keyboard focus may be on the bound top-level or a viewable descendant within
+32 ancestry links, with every descendant owned by the same X11 client.
+Each guarded action selects the eligible receiver focused when the action
+starts. The screenshot binds the top-level pixel surface. A switch between
+eligible children before action start is accepted. The action subscribes to
+the selected receiver's lifecycle under the same server fence that reads focus,
+retains that exact receiver, and revalidates it under every chord's fence.
+Keys are delivered to that receiver. A focus change during the action,
+receiver destruction and XID reuse, sibling, foreign-client child, or over-depth
+ancestry refuses further delivery. When a held gesture is interrupted, the
+runtime attempts a balancing pointer release only after acquiring the server
+fence and verifying the original top-level survives. This best-effort release
+can fail if the original receiver is unreachable.
+The pinned focus must survive through post-delivery validation and cleanup.
+A click that changes focus on release can return an uncertain-completion error
+after delivery, requiring a fresh observation before any further action.
+Capture compares the resolved eligible XID before and after encoding and retries
+one changed frame before rejecting an unstable capture. The published
+`focus_window` is zero when neither the bound window nor an eligible descendant
+has focus. Focus moving between unrelated windows therefore leaves both resolved
+samples at zero and does not itself trigger a retry.
+
+Input-state checks use the core X11 logical keyboard and button state.
+The button mask covers buttons 1 through 5. Synchronous device grabs can delay
+logical state updates relative to physical input. Multi-master keyboard focus
+tracking and extended button state require device-specific XInput2 support.
+An active asynchronous keyboard grab can receive an entire Escape tap between
+polls while focus stays fixed and the queried key state has returned to released.
+That tap can be missed by this core-X11 route.
+The pre-warp button check is best effort because a button can be pressed before
+the subsequent WarpPointer request. A failed landing check is reported as an
+attempted move and requires a fresh observation.
 Activation, live capture, capture preparation and recording are unavailable
 on this route. Wayland/XWayland, remote X11, shaped windows,
 composited desktops and other pixel formats fail closed. These limits are also

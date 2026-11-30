@@ -10,7 +10,7 @@ use x11rb::protocol::Event;
 use x11rb::protocol::shape::ConnectionExt as _;
 use x11rb::protocol::xproto::{
     AtomEnum, ChangeWindowAttributesAux, ConnectionExt as _, EventMask, ImageFormat, ImageOrder,
-    MapState, VisualClass, WindowClass,
+    MapState, NotifyMode, VisualClass, Window, WindowClass,
 };
 mod execution_frame;
 mod input;
@@ -19,6 +19,72 @@ use transport::Connection;
 
 const MAX_WINDOWS: usize = 4096;
 const MAX_PIXELS: usize = 16_777_216;
+const MAX_FOCUS_ANCESTORS: usize = 32;
+
+/// GTK and similar toolkits can place X11 keyboard focus on an owned
+/// descendant of the bound top-level. Synthetic key events must use the exact
+/// focused window: XSendEvent does not follow the server's focus propagation.
+fn focus_window(
+    connection: &Connection,
+    bound: Window,
+    _fence: &input::DispatchFence,
+) -> ComputerUseResult<Window> {
+    let focused = connection
+        .get_input_focus()
+        .map_err(native)?
+        .reply()
+        .map_err(native)?
+        .focus;
+    if focused == bound {
+        return Ok(bound);
+    }
+    // XIDs from the same client share the high bits outside the server's
+    // resource ID mask. A foreign client cannot borrow this ancestry.
+    let client_bits = !connection.setup().resource_id_mask;
+    let owner = bound & client_bits;
+    if owner == 0 || focused & client_bits != owner {
+        return Ok(0);
+    }
+    let mut child = focused;
+    for _ in 0..MAX_FOCUS_ANCESTORS {
+        if child & client_bits != owner {
+            break;
+        }
+        let attributes = match connection
+            .get_window_attributes(child)
+            .map_err(native)?
+            .reply()
+        {
+            Ok(attributes) => attributes,
+            Err(x11rb::errors::ReplyError::X11Error(error))
+                if error.error_kind == x11rb::protocol::ErrorKind::Window =>
+            {
+                return Ok(0);
+            }
+            Err(error) => return Err(native(error)),
+        };
+        if attributes.map_state != MapState::VIEWABLE {
+            break;
+        }
+        let tree = match connection.query_tree(child).map_err(native)?.reply() {
+            Ok(tree) => tree,
+            Err(x11rb::errors::ReplyError::X11Error(error))
+                if error.error_kind == x11rb::protocol::ErrorKind::Window =>
+            {
+                return Ok(0);
+            }
+            Err(error) => return Err(native(error)),
+        };
+        if tree.parent == bound {
+            return Ok(focused);
+        }
+        if tree.parent == 0 || tree.parent == child {
+            break;
+        }
+        child = tree.parent;
+    }
+    Ok(0)
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct ProcessIdentity {
@@ -31,6 +97,7 @@ struct Evidence {
     target: WindowTarget,
     process: ProcessIdentity,
     visual: u32,
+    focus: Window,
 }
 
 pub(super) struct LinuxPixels {
@@ -48,6 +115,7 @@ pub(super) struct LinuxPixels {
     usable: bool,
     native_task_authorization: Option<(String, Arc<crate::NativeTaskAuthorization>)>,
     pub(super) input_lease: Option<Arc<crate::RecordingAuthorization>>,
+    focus_lifecycle: Option<input::FocusLifecycle>,
 }
 
 use super::unix_pixels::Handle;
@@ -168,6 +236,7 @@ impl LinuxPixels {
             usable: true,
             native_task_authorization,
             input_lease: None,
+            focus_lifecycle: None,
         };
         let evidence = bound.evidence()?;
         bound.drain_events(false)?;
@@ -190,6 +259,21 @@ impl LinuxPixels {
             let Some(event) = self.connection.poll_for_event().map_err(native)? else {
                 return Ok(());
             };
+            if let Event::DestroyNotify(event) = &event
+                && let Some(focus) = &mut self.focus_lifecycle
+                && event.window == focus.window
+            {
+                focus.destroyed = true;
+            }
+            if let Event::FocusOut(event) = &event
+                && let Some(focus) = &mut self.focus_lifecycle
+                && event.event == focus.window
+                && matches!(event.mode, NotifyMode::NORMAL | NotifyMode::WHILE_GRABBED)
+            {
+                // Grab/Ungrab events describe a keyboard grab as a virtual
+                // focus change. The pinned receiver remains the real focus.
+                focus.focus_lost = true;
+            }
             let identity_lost = matches!(&event, Event::DestroyNotify(event) if event.window == self.window)
                 || matches!(&event, Event::PropertyNotify(event) if event.window == self.window && event.atom == self.pid_atom);
             if identity_lost {
@@ -212,6 +296,13 @@ impl LinuxPixels {
     }
 
     fn evidence(&self) -> ComputerUseResult<Evidence> {
+        self.evidence_with_fence(None)
+    }
+
+    fn evidence_with_fence(
+        &self,
+        fence: Option<&input::DispatchFence>,
+    ) -> ComputerUseResult<Evidence> {
         if self
             .connection
             .get_selection_owner(self.compositor_atom)
@@ -341,6 +432,14 @@ impl LinuxPixels {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
+        let focus = if let Some(fence) = fence {
+            focus_window(&self.connection, self.window, fence)?
+        } else {
+            // Read-only scans retain their before/after evidence and event
+            // checks. Only focus ancestry needs this short atomic fence.
+            let fence = input::DispatchFence::acquire(&self.connection)?;
+            focus_window(&self.connection, self.window, &fence)?
+        };
         Ok(Evidence {
             target: WindowTarget {
                 pid: self.pid,
@@ -351,17 +450,11 @@ impl LinuxPixels {
                 is_on_screen: true,
                 is_minimized: false,
                 z_index: None,
-                is_foreground: self
-                    .connection
-                    .get_input_focus()
-                    .map_err(native)?
-                    .reply()
-                    .map_err(native)?
-                    .focus
-                    == self.window,
+                is_foreground: focus != 0,
             },
             process,
             visual: attributes.visual,
+            focus,
         })
     }
 
@@ -555,9 +648,16 @@ impl LinuxPixels {
     }
 
     pub(super) fn target(&mut self) -> ComputerUseResult<WindowTarget> {
+        self.target_with_fence(None)
+    }
+
+    fn target_with_fence(
+        &mut self,
+        fence: Option<&input::DispatchFence>,
+    ) -> ComputerUseResult<WindowTarget> {
         self.begin()?;
         self.drain_events(false)?;
-        let target = self.evidence()?.target;
+        let target = self.evidence_with_fence(fence)?.target;
         self.drain_events(false)?;
         Ok(target)
     }
@@ -676,6 +776,7 @@ impl LinuxPixels {
             "accessibility_available":false, "degraded":false, "whole_desktop_capture":false,
             "fallback":null, "process_id":self.pid, "window_handle":self.window,
             "native_window_bounds":after.target.bounds, "capture_generation":self.generation,
+            "focus_window":after.focus,
             "process_start_ticks":self.process.start_ticks, "identity_source":"local_proc_and_x11_owner_metadata",
             "window_lifecycle_subscription":true, "occlusion_checked":true, "coordinate_units":"x11_pixels"});
         Ok((png, after.target, provenance))

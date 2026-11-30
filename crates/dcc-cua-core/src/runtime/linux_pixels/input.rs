@@ -119,40 +119,165 @@ struct InputGuard<'a> {
     generation: u64,
     cancelled: &'a AtomicBool,
     observation: &'a ComputerUseObservation,
+    /// The exact X11 receiver, revalidated under every dispatch fence.
+    /// A GUI toolkit may focus an owned descendant of the bound top-level.
+    focus: u32,
 }
 
-// Fence only a single press/release group. Delays, Escape polling on its
-// own client, and application state readback run outside the server grab.
-struct DispatchFence(Arc<Connection>);
+pub(super) struct FocusLifecycle {
+    pub(super) window: Window,
+    pub(super) destroyed: bool,
+    pub(super) focus_lost: bool,
+    previous_mask: EventMask,
+}
+
+enum FocusOutcome {
+    Stable,
+    Lost,
+    Destroyed,
+}
+
+// Fence bounded native evidence reads and individual press/release groups.
+// Delays, Escape polling on its own client, and application state readback
+// run outside the server grab.
+pub(super) struct DispatchFence {
+    connection: Arc<Connection>,
+    released: bool,
+}
 
 impl DispatchFence {
-    fn acquire(connection: &Arc<Connection>) -> ComputerUseResult<Self> {
+    pub(super) fn acquire(connection: &Arc<Connection>) -> ComputerUseResult<Self> {
         let cookie = connection.grab_server().map_err(|error| {
             connection.stream().disconnect();
             native(error)
         })?;
         // The server can already own the grab while its acknowledgement is pending.
-        let fence = Self(Arc::clone(connection));
+        let fence = Self {
+            connection: Arc::clone(connection),
+            released: false,
+        };
         cookie.check().map_err(native)?;
         Ok(fence)
+    }
+    fn release(mut self) -> ComputerUseResult<()> {
+        let released = self.ungrab();
+        self.released = released.is_ok();
+        released
+    }
+
+    fn ungrab(&self) -> ComputerUseResult<()> {
+        // Cleanup gets its own bounded allowance without extending capture
+        // or dispatch reads that continue on this retained connection.
+        let deadline = self
+            .connection
+            .stream()
+            .replace_deadline(Instant::now() + transport::OPERATION_TIMEOUT);
+        let result = self
+            .connection
+            .ungrab_server()
+            .map_err(native)
+            .and_then(|cookie| cookie.check().map_err(native));
+        self.connection.stream().replace_deadline(deadline);
+        result
     }
 }
 
 impl Drop for DispatchFence {
     fn drop(&mut self) {
-        self.0.stream().renew();
-        if !self
-            .0
-            .ungrab_server()
-            .is_ok_and(|cookie| cookie.check().is_ok())
-        {
+        if self.released {
+            return;
+        }
+        if self.ungrab().is_err() {
             // X11 releases a client's grabs when its transport disconnects.
-            self.0.stream().disconnect();
+            self.connection.stream().disconnect();
         }
     }
 }
 
 impl LinuxPixels {
+    fn require_unmodified_keyboard(&self, map: &Keymap) -> ComputerUseResult<()> {
+        let state = self
+            .connection
+            .query_keymap()
+            .map_err(native)?
+            .reply()
+            .map_err(native)?;
+        let held = map
+            .modifiers
+            .iter()
+            .copied()
+            .filter(|&key| key != 0)
+            .any(|key| state.keys[usize::from(key / 8)] & (1 << (key % 8)) != 0);
+        if held {
+            // A latched Lock bit is allowed only when its key is released.
+            return Err(invalid(
+                "X11 input requires an unmodified keyboard on the same display",
+            ));
+        }
+        Ok(())
+    }
+
+    // The caller holds the server fence while reading focus and subscribing,
+    // so the receiver cannot be destroyed and replaced between those steps.
+    fn pin_focus_lifecycle(&mut self, focus: Window) -> ComputerUseResult<()> {
+        if focus == 0 {
+            return Ok(());
+        }
+        let previous_mask = self
+            .connection
+            .get_window_attributes(focus)
+            .map_err(native)?
+            .reply()
+            .map_err(native)?
+            .your_event_mask;
+        self.connection
+            .change_window_attributes(
+                focus,
+                &ChangeWindowAttributesAux::new().event_mask(
+                    previous_mask | EventMask::STRUCTURE_NOTIFY | EventMask::FOCUS_CHANGE,
+                ),
+            )
+            .map_err(native)?
+            .check()
+            .map_err(native)?;
+        self.focus_lifecycle = Some(FocusLifecycle {
+            window: focus,
+            destroyed: false,
+            focus_lost: false,
+            previous_mask,
+        });
+        Ok(())
+    }
+
+    fn clear_focus_lifecycle(&mut self) -> ComputerUseResult<FocusOutcome> {
+        if self.focus_lifecycle.is_none() {
+            return Ok(FocusOutcome::Stable);
+        }
+        self.connection.stream().renew();
+        let fence = DispatchFence::acquire(&self.connection)?;
+        self.drain_events(false)?;
+        let focus = self.focus_lifecycle.take().expect("active focus lifecycle");
+        // Never alter the event mask of a replacement with the same XID.
+        if !focus.destroyed {
+            self.connection
+                .change_window_attributes(
+                    focus.window,
+                    &ChangeWindowAttributesAux::new().event_mask(focus.previous_mask),
+                )
+                .map_err(native)?
+                .check()
+                .map_err(native)?;
+        }
+        fence.release()?;
+        Ok(if focus.destroyed {
+            FocusOutcome::Destroyed
+        } else if focus.focus_lost {
+            FocusOutcome::Lost
+        } else {
+            FocusOutcome::Stable
+        })
+    }
+
     fn dispatch_fence(
         &mut self,
         frame: &ExecutionFrame,
@@ -160,7 +285,7 @@ impl LinuxPixels {
     ) -> ComputerUseResult<DispatchFence> {
         frame.check_escape()?;
         let fence = DispatchFence::acquire(&self.connection)?;
-        self.validate_input(guard)?;
+        self.validate_input_with_fence(guard, &fence)?;
         frame.require_exposed(self)?;
         Ok(fence)
     }
@@ -224,7 +349,37 @@ impl LinuxPixels {
 
     fn validate_input(&mut self, guard: &InputGuard<'_>) -> ComputerUseResult<()> {
         drop(self.admit_input(guard)?);
-        let target = self.target()?;
+        let fence = DispatchFence::acquire(&self.connection)?;
+        self.validate_input_with_fence(guard, &fence)
+    }
+
+    fn validate_input_with_fence(
+        &mut self,
+        guard: &InputGuard<'_>,
+        fence: &DispatchFence,
+    ) -> ComputerUseResult<()> {
+        drop(self.admit_input(guard)?);
+        let target = self.target_with_fence(Some(fence))?;
+        if self
+            .focus_lifecycle
+            .as_ref()
+            .is_some_and(|focus| focus.destroyed)
+        {
+            return Err(refused(
+                ComputerUseErrorCode::InvalidTarget,
+                "the focused X11 receiver was destroyed during this action; observe again before continuing",
+            ));
+        }
+        if self
+            .focus_lifecycle
+            .as_ref()
+            .is_some_and(|focus| focus.focus_lost)
+        {
+            return Err(refused(
+                ComputerUseErrorCode::TargetUnavailable,
+                "the pinned X11 receiver lost focus during this action",
+            ));
+        }
         if target.bounds != guard.observation.source_rect
             || target.pid != guard.observation.process_id
             || target.window_id != guard.observation.window_handle
@@ -251,6 +406,13 @@ impl LinuxPixels {
                 "the exact X11 window lacks keyboard focus",
             ));
         }
+        let focus = focus_window(&self.connection, self.window, fence)?;
+        if focus == 0 || focus != guard.focus {
+            return Err(refused(
+                ComputerUseErrorCode::TargetUnavailable,
+                "the exact X11 window lacks keyboard focus",
+            ));
+        }
         Ok(())
     }
 
@@ -262,117 +424,70 @@ impl LinuxPixels {
         generation: u64,
         cancelled: Arc<AtomicBool>,
     ) -> ComputerUseResult<ComputerUseToolResult> {
-        let guard = InputGuard {
-            deadline,
-            generation,
-            cancelled: &cancelled,
-            observation: &observation,
-        };
-        self.validate_input(&guard)?;
-        let map = Keymap::read(self)?;
-        let steps = action
-            .keys
-            .iter()
-            .map(|s| map.chord(s))
-            .collect::<ComputerUseResult<Vec<_>>>()?;
-        let mut attempted = false;
-        let mut wait_ms = 0;
-        let start = Instant::now();
-        let dispatch = (|| {
-            let frame = ExecutionFrame::show(self, observation.source_rect, map.code(0xff1b)?)?;
-            self.validate_input(&guard)?;
-            let pointer = self
-                .connection
-                .query_pointer(self.window)
-                .map_err(native)?
-                .reply()
-                .map_err(native)?;
-            let key_state = self
-                .connection
-                .query_keymap()
-                .map_err(native)?
-                .reply()
-                .map_err(native)?;
-            let held_modifier = map
-                .modifiers
-                .iter()
-                .copied()
-                .filter(|&key| key != 0)
-                .any(|key| key_state.keys[usize::from(key / 8)] & (1 << (key % 8)) != 0);
-            // A latched core Lock modifier does not imply a physically held key.
-            if !pointer.same_screen || u16::from(pointer.mask) & !2 != 0 || held_modifier {
-                return Err(invalid(
-                    "X11 input requires an unmodified pointer on the same display",
-                ));
-            }
-            let coords = (pointer.win_x, pointer.win_y);
-            let [x, y, _, _] = observation.source_rect;
-            let base = KeyPressEvent {
-                time: frame.timestamp(),
-                event: self.window,
-                root: self.root,
-                child: 0,
-                event_x: coords.0,
-                event_y: coords.1,
-                root_x: i16::try_from(x + i32::from(coords.0)).map_err(native)?,
-                root_y: i16::try_from(y + i32::from(coords.1)).map_err(native)?,
-                same_screen: true,
-                ..Default::default()
+        let outcome = (|| {
+            self.begin()?;
+            let setup = InputGuard {
+                deadline,
+                generation,
+                cancelled: &cancelled,
+                observation: &observation,
+                focus: 0,
             };
-            if matches!(action.action.as_str(), "move" | "click" | "drag") {
-                self.pointer_action(&action, base, &guard, &frame, &mut attempted)?;
-            } else {
-                for (index, chord) in steps.iter().enumerate() {
-                    if index != 0 {
-                        let before = Instant::now();
-                        let until = before + Duration::from_millis(action.delay_ms.unwrap_or(0));
-                        while let Some(remaining) = until.checked_duration_since(Instant::now()) {
-                            std::thread::sleep(remaining.min(Duration::from_millis(8)));
-                            drop(self.admit_input(&guard)?);
-                            frame.check_escape()?;
-                        }
-                        wait_ms += before.elapsed().as_millis() as u64;
-                    }
-                    let _fence = self.dispatch_fence(&frame, &guard)?;
-                    if Keymap::read(self)? != map {
-                        return Err(invalid(
-                            "the X11 keyboard mapping changed during the sequence",
-                        ));
-                    }
-                    let mut state = 0;
-                    let _admission = self.admit_input(&guard)?;
-                    attempted = true;
-                    for &(code, mask) in chord {
-                        self.send_event(
-                            KeyPressEvent {
-                                time: frame.timestamp(),
-                                ..base
-                            },
-                            KEY_PRESS_EVENT,
-                            code,
-                            state,
-                        )?;
-                        state |= mask;
-                    }
-                    for &(code, mask) in chord.iter().rev() {
-                        self.send_event(
-                            KeyPressEvent {
-                                time: frame.timestamp(),
-                                ..base
-                            },
-                            KEY_RELEASE_EVENT,
-                            code,
-                            state,
-                        )?;
-                        state &= !mask;
-                    }
-                }
-            }
-            self.validate_input(&guard)?;
-            frame.validate(self)
+            drop(self.admit_input(&setup)?);
+            let fence = DispatchFence::acquire(&self.connection)?;
+            self.drain_events(false)?;
+            let focus = focus_window(&self.connection, self.window, &fence)?;
+            self.pin_focus_lifecycle(focus)?;
+            drop(fence);
+            let guard = InputGuard {
+                deadline,
+                generation,
+                cancelled: &cancelled,
+                observation: &observation,
+                focus,
+            };
+            self.guarded_dispatch_inner(&action, &guard)
         })();
-        if let Err(error) = dispatch {
-            return Err(error.with_details(ComputerUseErrorDetails {
+        let attempted = match &outcome {
+            Ok(_) => true,
+            Err(error) => error
+                .details
+                .as_ref()
+                .and_then(|details| details.action_attempted)
+                .unwrap_or(false),
+        };
+        let cleanup = self.clear_focus_lifecycle();
+        if cleanup.is_err() {
+            self.usable = false;
+        }
+        let result = match (outcome, cleanup) {
+            (Ok(result), Ok(FocusOutcome::Stable)) => Ok(result),
+            (Ok(_), Ok(FocusOutcome::Lost)) => Err(refused(
+                ComputerUseErrorCode::TargetUnavailable,
+                "the pinned X11 receiver lost focus during this action; observe again before continuing",
+            )),
+            (Ok(_), Ok(FocusOutcome::Destroyed)) => Err(refused(
+                ComputerUseErrorCode::InvalidTarget,
+                "the focused X11 receiver was destroyed during this action; observe again before continuing",
+            )),
+            (Ok(_), Err(error)) => Err(error),
+            (Err(mut error), Err(cleanup)) => {
+                error.message = format!(
+                    "{}. X11 lifecycle cleanup also failed: {}",
+                    error.message, cleanup.message
+                );
+                Err(error)
+            }
+            (Err(error), _) => Err(error),
+        };
+        result.map_err(|error| {
+            let details = error.details.as_deref().cloned().unwrap_or_default();
+            error.with_details(ComputerUseErrorDetails {
+                phase: Some(if attempted {
+                    ComputerUseErrorPhase::ActionDispatch
+                } else {
+                    ComputerUseErrorPhase::PreDispatch
+                }),
                 action_attempted: Some(attempted),
                 input_sent: Some(if attempted {
                     ComputerUseInputState::Unknown
@@ -387,7 +502,133 @@ impl LinuxPixels {
                 effect_unknown: Some(attempted),
                 blind_retry: Some(false),
                 fresh_observation_required: Some(true),
+                ..details
+            })
+        })
+    }
+
+    fn guarded_dispatch_inner(
+        &mut self,
+        action: &ComputerUseAction,
+        guard: &InputGuard<'_>,
+    ) -> ComputerUseResult<ComputerUseToolResult> {
+        self.validate_input(guard)?;
+        let map = Keymap::read(self)?;
+        let steps = action
+            .keys
+            .iter()
+            .map(|s| map.chord(s))
+            .collect::<ComputerUseResult<Vec<_>>>()?;
+        let mut attempted = false;
+        let mut wait_ms = 0;
+        let start = Instant::now();
+        let dispatch = (|| {
+            let frame =
+                ExecutionFrame::show(self, guard.observation.source_rect, map.code(0xff1b)?)?;
+            self.validate_input(guard)?;
+            self.require_unmodified_keyboard(&map)?;
+            let base = KeyPressEvent {
+                time: frame.timestamp(),
+                event: guard.focus,
+                root: self.root,
+                child: 0,
+                same_screen: true,
                 ..Default::default()
+            };
+            if matches!(action.action.as_str(), "move" | "click" | "drag") {
+                self.pointer_action(action, base, guard, &frame, &map, &mut attempted)?;
+            } else {
+                for (index, chord) in steps.iter().enumerate() {
+                    if index != 0 {
+                        let before = Instant::now();
+                        let until = before + Duration::from_millis(action.delay_ms.unwrap_or(0));
+                        while let Some(remaining) = until.checked_duration_since(Instant::now()) {
+                            std::thread::sleep(remaining.min(Duration::from_millis(8)));
+                            drop(self.admit_input(guard)?);
+                            frame.check_escape()?;
+                        }
+                        wait_ms += before.elapsed().as_millis() as u64;
+                    }
+                    let _fence = self.dispatch_fence(&frame, guard)?;
+                    if Keymap::read(self)? != map {
+                        return Err(invalid(
+                            "the X11 keyboard mapping changed during the sequence",
+                        ));
+                    }
+                    self.require_unmodified_keyboard(&map)?;
+                    let pointer = self
+                        .connection
+                        .query_pointer(guard.focus)
+                        .map_err(native)?
+                        .reply()
+                        .map_err(native)?;
+                    if !pointer.same_screen || u16::from(pointer.mask) & !2 != 0 {
+                        return Err(invalid(
+                            "X11 chord requires an unmodified pointer on the target screen",
+                        ));
+                    }
+                    let chord_base = KeyPressEvent {
+                        event_x: pointer.win_x,
+                        event_y: pointer.win_y,
+                        root_x: pointer.root_x,
+                        root_y: pointer.root_y,
+                        ..base
+                    };
+                    let mut state = 0;
+                    let _admission = self.admit_input(guard)?;
+                    attempted = true;
+                    for &(code, mask) in chord {
+                        self.send_event(
+                            KeyPressEvent {
+                                time: frame.timestamp(),
+                                ..chord_base
+                            },
+                            KEY_PRESS_EVENT,
+                            code,
+                            state,
+                        )?;
+                        state |= mask;
+                    }
+                    for &(code, mask) in chord.iter().rev() {
+                        self.send_event(
+                            KeyPressEvent {
+                                time: frame.timestamp(),
+                                ..chord_base
+                            },
+                            KEY_RELEASE_EVENT,
+                            code,
+                            state,
+                        )?;
+                        state &= !mask;
+                    }
+                }
+            }
+            self.validate_input(guard)?;
+            frame.validate(self)
+        })();
+        if let Err(error) = dispatch {
+            let details = error.details.as_deref().cloned().unwrap_or_default();
+            return Err(error.with_details(ComputerUseErrorDetails {
+                phase: Some(if attempted {
+                    ComputerUseErrorPhase::ActionDispatch
+                } else {
+                    ComputerUseErrorPhase::PreDispatch
+                }),
+                action_attempted: Some(attempted),
+                input_sent: Some(if attempted {
+                    ComputerUseInputState::Unknown
+                } else {
+                    ComputerUseInputState::NotSent
+                }),
+                completion: Some(if attempted {
+                    ComputerUseCompletionState::Unknown
+                } else {
+                    ComputerUseCompletionState::Known
+                }),
+                effect_unknown: Some(attempted),
+                blind_retry: Some(false),
+                fresh_observation_required: Some(true),
+                ..details
             }));
         }
         Ok(ComputerUseToolResult {

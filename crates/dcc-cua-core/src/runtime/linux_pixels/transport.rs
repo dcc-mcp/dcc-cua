@@ -21,7 +21,14 @@ pub(super) struct DeadlineStream {
 
 impl DeadlineStream {
     pub(super) fn renew(&self) {
-        *self.deadline.lock().expect("X11 deadline mutex") = Instant::now() + OPERATION_TIMEOUT;
+        self.replace_deadline(Instant::now() + OPERATION_TIMEOUT);
+    }
+
+    pub(super) fn replace_deadline(&self, deadline: Instant) -> Instant {
+        std::mem::replace(
+            &mut *self.deadline.lock().expect("X11 deadline mutex"),
+            deadline,
+        )
     }
 
     pub(super) fn disconnect(&self) {

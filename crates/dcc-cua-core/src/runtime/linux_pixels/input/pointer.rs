@@ -8,6 +8,7 @@ impl LinuxPixels {
         base: KeyPressEvent,
         guard: &InputGuard<'_>,
         frame: &ExecutionFrame,
+        map: &Keymap,
         attempted: &mut bool,
     ) -> ComputerUseResult<()> {
         if !action.modifiers.is_empty() || action.button.as_deref().is_some_and(|b| b != "left") {
@@ -74,6 +75,25 @@ impl LinuxPixels {
                 let _fence = self.dispatch_fence(frame, guard)?;
                 if self.pointer_destination(event.root_x, event.root_y)? != destination {
                     return Err(invalid("X11 pointer destination changed"));
+                }
+                if &Keymap::read(self)? != map {
+                    return Err(invalid(
+                        "the X11 keyboard mapping changed during the gesture",
+                    ));
+                }
+                self.require_unmodified_keyboard(map)?;
+                let pointer = self
+                    .connection
+                    .query_pointer(self.window)
+                    .map_err(native)?
+                    .reply()
+                    .map_err(native)?;
+                // WarpPointer can return an idle pointer from another screen.
+                // Landing below requires same_screen after the move.
+                if u16::from(pointer.mask) & !2 != 0 {
+                    return Err(invalid(
+                        "X11 input requires an unmodified pointer on the same display",
+                    ));
                 }
                 let admission = self.admit_input(guard)?;
                 *attempted = true;
