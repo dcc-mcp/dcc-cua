@@ -15,24 +15,32 @@ adapter when that route proves the intended effect. Use DCC-CUA decision
 programs for the remaining UI behavior. The default applies to DCC windows,
 browser DOM and form workflows, and independent background controls.
 
-Partition work by exact target and native focus domain. Workers may run in
-parallel when each has a separate PID/HWND or browser tab binding, persistent
-connection, checkpoint, and application state. This can include independent
-browser DOM discovery, non-focus form operations, and Windows background UIA
-controls when the runtime advertises the required concurrency.
+Before considering a launch, reuse any still-live target recorded in the local
+task journal. Compare its instance/process launch identity, PID/HWND and document
+against current discovery. Renew the lease or open a newly authorized task for
+that same live window, then require a fresh readback. An existing exact window
+remains eligible when the runtime session registry reports zero matching
+sessions. Do not treat registry zero as proof that the window is gone and do
+not launch a replacement unless the requested task explicitly authorizes that
+separate decision.
 
-Preserve each worker's process and document across related decisions. Record
-whether the runtime attached to an existing target or created a runtime-owned
-instance, then retain that exact PID/HWND on the worker. Retries and checkpoint
-resume use the live binding and fresh readback. Retrying does not launch another
-GUI. Launching a new target is a new decision boundary and must be explicitly
-within the requested task scope.
+Record whether the runtime attached to an external existing target or created a
+runtime-owned instance. For a launch, disclose the selector actually used and
+retain the returned instance identity and PID/HWND. A native journal and
+checkpoint may carry this identity across task connections, but task IDs and
+observation IDs cannot cross connections. Reconnect with a fresh authorization
+and observation against the same live process and document.
 
-Serialize every worker that consumes the same native keyboard, pointer, focus,
-active tab, selection, modal chain, or application-global transaction. Keep
+Workers may plan in parallel when each has a separate PID/HWND or browser tab
+binding, persistent connection, checkpoint, and application state. Serialize
+every UI step that consumes the same live document, native keyboard, pointer,
+focus, active tab, selection, modal chain, or application-global transaction.
+This includes background controls that can mutate shared document state. Keep
 browser form entry and submit on one worker when focus or field dependencies are
-shared. Keep a native gesture and its commit on one worker. If concurrency
-readiness is ambiguous, serialize that focus domain.
+shared. Keep a native gesture and its commit on one worker. Explicit isolation
+is a separate decision that must bind a distinct document and verify that no
+shared focus or transaction remains. If concurrency readiness is ambiguous,
+serialize that focus domain.
 
 Persist each decision and its evidence before dispatch. After delivery, require
 a fresh application readback for every action. Resume only the same checkpoint

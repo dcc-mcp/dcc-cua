@@ -3,8 +3,9 @@ name: cua-cli
 description: >-
   Default general dcc-cua control skill for exact-window DCC, browser, form,
   and independent background UI work. Automatically use bounded decision
-  programs for complex or dependent workflows, parallelize isolated targets
-  when safe, serialize shared native focus, and retain evidence for resume.
+  programs for complex or dependent workflows, reuse exact live process and
+  document targets across related steps, parallelize isolated targets when
+  safe, serialize shared native focus, and retain evidence for resume.
   Use this project skill instead of generic Computer Use or a DCC-specific MCP
   sidecar.
 license: MIT-0
@@ -14,7 +15,7 @@ metadata:
     layer: infrastructure
     compatibility: dcc-cua 0.2+ on Windows, macOS, or Linux.
     version: "0.5.1"
-    search-hint: "default general dcc-cua complex workflow automatic bounded long decision programs parallel isolated browser DOM form independent background controls shared native focus serialized checkpoint evidence resume UIA visual control banner"
+    search-hint: "default general dcc-cua complex workflow automatic bounded long decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA visual control banner"
     tags: "computer-use, ui-control, infrastructure, read-only"
 ---
 
@@ -50,10 +51,21 @@ script, decision program, or parallel workers.
 1. Discover the typed DCC-MCP route, exact application target, and available
    capabilities. Use an owning typed tool or an explicit application gesture
    adapter when it directly expresses the operation. Verify its typed result.
-   Keep the same DCC PID/HWND and open document across related steps. Before the
-   first UI operation, identify whether the runtime attached to an existing
-   target or created a runtime-owned instance. For a created instance, carry the
-   returned PID/HWND through the rest of the task. A failed step or resumed
+   Before considering a launch, check the local task journal and discover the
+   existing application target. If the journal identifies a still-live
+   instance/process launch identity with matching PID/HWND and document, reuse
+   that target first. Renew the task lease, or create a newly authorized task
+   for the same live window, and take a fresh observation before acting. An
+   existing exact window remains eligible even when the CUA session registry
+   reports zero matching sessions. Registry zero does not prove that the window
+   is absent and must not cause a replacement launch.
+
+   Classify and record the binding source. An application already started
+   outside CUA is an attached existing target. A launch requested through CUA
+   creates a runtime-owned instance and returns the process identity and
+   PID/HWND to carry forward. Report the launch selector actually used and the
+   returned instance identity when a launch was authorized. Keep the same DCC
+   PID/HWND and open document across related steps. A failed step or resumed
    checkpoint requires a fresh observation or a typed blocker against that same
    live target. Retrying does not launch another GUI. Launching a new target is
    a new decision boundary and must be explicitly within the requested task
@@ -61,12 +73,16 @@ script, decision program, or parallel workers.
 2. Decompose the remaining work into focus domains. A focus domain includes one
    interactive desktop, its foreground keyboard and pointer stream, active
    controls, modal chains, and any application state changed by those inputs.
-3. Run isolated work in parallel when each worker has its own exact PID/HWND or
-   browser tab binding, persistent connection, checkpoint, and application
-   state. Independent browser DOM discovery, non-focus form operations, and
-   Windows background UIA controls may use separate workers only when the Host
-   advertises the required concurrency and the operations share no focus,
-   document, transaction, or application-global state.
+3. Workers may plan concurrently. Run isolated UI work in parallel only when
+   each worker has its own exact PID/HWND or browser tab binding, persistent
+   connection, checkpoint, and application state. Independent browser DOM
+   discovery, non-focus form operations, and Windows background UIA controls
+   may use separate workers only when the Host advertises the required
+   concurrency and the operations share no focus, document, transaction, or
+   application-global state. Serialize every UI step that targets the same live
+   document, including background controls that can mutate shared application
+   state. Explicit isolation is a separate decision that must bind a distinct
+   document and verify that no shared focus or transaction remains.
 4. Serialize every worker that shares a native focus domain. Foreground
    gestures, held keys, active-tab changes, focused form entry, modal flows, and
    dependent background controls run one step at a time in one persistent
@@ -116,6 +132,10 @@ that MCP connection; opaque observation/element/browser/window-state refs
 belong to their owning session and must still be current. No cross-connection
 resume is supported. After disconnect, expiry or stop, start a new authorized
 task and take a fresh observation. Inspect `manifest.connection_lifetime`.
+The local task journal may preserve the native process, instance, PID/HWND and
+document identity for recovery, but task IDs and observation IDs cannot cross
+connections. Reconnect to that same live target unless explicit isolation is a
+separate authorized decision.
 
 Each one-shot CLI invocation creates a new session, even with the same
 `--session` label. Do not copy opaque element tokens from `snapshot` to a later
