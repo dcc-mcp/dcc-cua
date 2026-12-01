@@ -26,6 +26,8 @@ mod cli_exact_window;
 #[cfg(all(feature = "gui-e2e", windows))]
 mod windows_activation;
 #[cfg(all(feature = "gui-e2e", windows))]
+mod windows_background;
+#[cfg(all(feature = "gui-e2e", windows))]
 mod windows_fixture_layout;
 #[cfg(feature = "gui-e2e")]
 use browser_refresh::{
@@ -1526,6 +1528,26 @@ async fn controlled_native_menu_round_trip() {
 }
 
 #[cfg(all(feature = "gui-e2e", windows))]
+fn launch_wpf_fixture(
+    path: &std::path::Path,
+    reaper: &mut ChildReaper,
+) -> (u32, tempfile::TempDir) {
+    let directory = tempfile::tempdir().expect("create WPF fixture state directory");
+    let state = directory.path().join("state.json");
+    let child = spawn_in_job(
+        Command::new(path)
+            .env("CUA_E2E_FIXTURE_STATE_PATH", &state)
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit()),
+    )
+    .expect("launch official CUA WPF fixture");
+    let pid = child.id();
+    reaper.push(child);
+    wait_for_fixture_file(&state, "page-marker", "WPF_HARNESS_MARKER_v1");
+    (pid, directory)
+}
+
+#[cfg(all(feature = "gui-e2e", windows))]
 #[rstest]
 #[tokio::test]
 async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_input() {
@@ -1542,18 +1564,9 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
     let mut fixture_reaper = ChildReaper::new();
     let mut fixture_pids = Vec::new();
     let mut fixture_state_dirs = Vec::new();
-    for index in 0..2 {
-        let state_dir = tempfile::tempdir().expect("create WPF fixture state directory");
-        let state_path = state_dir.path().join(format!("state-{index}.json"));
-        let mut command = Command::new(&fixture_path);
-        command
-            .env("CUA_E2E_FIXTURE_STATE_PATH", &state_path)
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit());
-        let child = spawn_in_job(&mut command).expect("launch official CUA WPF fixture");
-        fixture_pids.push(child.id());
-        fixture_reaper.push(child);
-        wait_for_fixture_file(&state_path, "page-marker", "WPF_HARNESS_MARKER_v1");
+    for _ in 0..2 {
+        let (pid, state_dir) = launch_wpf_fixture(&fixture_path, &mut fixture_reaper);
+        fixture_pids.push(pid);
         fixture_state_dirs.push(state_dir);
     }
 
@@ -1735,6 +1748,7 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
             updated.value
         );
     }
+
     let (active_client, first_session_id, first_grant_id, first_capability, window_handle) =
         sessions
             .iter()

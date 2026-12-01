@@ -73,6 +73,7 @@ class RefreshReleasePleasePrsTests(unittest.TestCase):
             """#!/usr/bin/env python3
 import json
 import os
+import subprocess
 import sys
 
 with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as log:
@@ -80,6 +81,29 @@ with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as log:
 
 if sys.argv[1:3] == ["pr", "list"]:
     print(os.environ["FAKE_GH_PULL_REQUESTS"])
+    raise SystemExit(0)
+if sys.argv[1] == "api":
+    query = dict(arg.split("=", 1) for arg in sys.argv[2:] if "=" in arg)
+    mode = os.environ["FAKE_GH_CI_MODE"]
+    run = {"id": 123, "event": "pull_request", "pull_requests": [{"number": 210}], "head_branch": query["branch"],
+           "head_sha": query["head_sha"], "head_repository": {"full_name": "dcc-mcp/dcc-cua"}}
+    with open(os.environ["FAKE_GH_LOG"], encoding="utf-8") as log:
+        calls = sum(json.loads(line)[0] == "api" for line in log)
+    if mode == "moved":
+        subprocess.run(["git", "--git-dir", os.environ["FAKE_GH_ORIGIN"], "update-ref",
+                        "refs/heads/" + query["branch"], os.environ["GITHUB_SHA"]], check=True)
+        raise SystemExit(1)
+    if mode == "unavailable":
+        raise SystemExit(1)
+    if mode == "dispatch":
+        runs = [dict(run, event="workflow_dispatch", pull_requests=[])]
+    elif mode == "delayed" and calls >= 2:
+        runs = [run]
+    else:
+        runs = [dict(run, head_sha="0" * 40), dict(run, head_branch="main"),
+                dict(run, event="push"), dict(run, pull_requests=[{"number": 211}]),
+                dict(run, head_repository={"full_name": "fork/dcc-cua"})]
+    print(json.dumps({"workflow_runs": runs}))
     raise SystemExit(0)
 if sys.argv[1:3] == ["workflow", "run"]:
     raise SystemExit(0)
@@ -181,13 +205,14 @@ raise SystemExit(64)
         environment = os.environ.copy()
         environment["PATH"] = f"{self.fake_bin}{os.pathsep}{environment['PATH']}"
         environment["FAKE_GH_LOG"] = str(self.gh_log)
+        environment["FAKE_GH_ORIGIN"] = str(self.origin)
         environment["FAKE_GH_PULL_REQUESTS"] = json.dumps(pull_requests)
         environment["GITHUB_SHA"] = self.base_commit
         environment["GIT_TRACE2_EVENT"] = str(self.git_trace)
         return environment
 
     def _run_refresh(
-        self, pull_requests: list[dict[str, object]]
+        self, pull_requests: list[dict[str, object]], *, ci_mode: str = "absent"
     ) -> subprocess.CompletedProcess[str]:
         pwsh = shutil.which("pwsh")
         self.assertIsNotNone(
@@ -201,7 +226,7 @@ raise SystemExit(64)
             "-Repository",
             "dcc-mcp/dcc-cua",
             cwd=self.checkout,
-            env=self._environment(pull_requests),
+            env={**self._environment(pull_requests), "FAKE_GH_CI_MODE": ci_mode},
             check=False,
         )
 
@@ -251,11 +276,16 @@ raise SystemExit(64)
             refreshed_manifest,
             {".": "1.5.6", "browser-extension/chrome": "0.2.1"},
         )
+        calls = [json.loads(line) for line in self.gh_log.read_text().splitlines()]
+        expected_query = [
+            "api", "--method", "GET",
+            "repos/dcc-mcp/dcc-cua/actions/workflows/ci-checks.yml/runs",
+            "-f", f"branch={EXTENSION_BRANCH}", "-f", f"head_sha={refreshed_head}",
+            "-f", "per_page=100",
+        ]
+        self.assertEqual([call for call in calls if call[0] == "api"], [expected_query] * 3)
         self.assertEqual(
-            [
-                json.loads(line)
-                for line in self.gh_log.read_text(encoding="utf-8").splitlines()
-            ],
+            [call for call in calls if call[0] != "api"],
             [
                 [
                     "pr",
@@ -280,6 +310,36 @@ raise SystemExit(64)
                 ],
             ],
         )
+
+    def test_delayed_pr_run_prevents_duplicate_dispatch(self) -> None:
+        self._shallow_detached_checkout(self.base_commit)
+        result = self._run_refresh(self._release_pull_request(), ci_mode="delayed")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [json.loads(line) for line in self.gh_log.read_text().splitlines()]
+        self.assertEqual([call[0] for call in calls], ["pr", "api", "api"])
+        self.assertIn(f"CI run 123 already covers {EXTENSION_BRANCH}", result.stdout)
+
+    def test_inventory_error_preserves_ci_dispatch(self) -> None:
+        self._shallow_detached_checkout(self.base_commit)
+        result = self._run_refresh(self._release_pull_request(), ci_mode="unavailable")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [json.loads(line) for line in self.gh_log.read_text().splitlines()]
+        self.assertEqual([call[0] for call in calls], ["pr", "api", "workflow"])
+
+    def test_existing_dispatch_prevents_duplicate_dispatch(self) -> None:
+        self._shallow_detached_checkout(self.base_commit)
+        result = self._run_refresh(self._release_pull_request(), ci_mode="dispatch")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        calls = [json.loads(line) for line in self.gh_log.read_text().splitlines()]
+        self.assertEqual([call[0] for call in calls], ["pr", "api"])
+
+    def test_fallback_skips_a_replaced_branch_head(self) -> None:
+        self._shallow_detached_checkout(self.base_commit)
+        result = self._run_refresh(self._release_pull_request(), ci_mode="moved")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._remote_release_head(), self.base_commit)
+        calls = [json.loads(line) for line in self.gh_log.read_text().splitlines()]
+        self.assertEqual([call[0] for call in calls], ["pr", "api"])
 
     def test_no_release_pr_is_a_noop_without_fetch_or_push(self) -> None:
         self._shallow_detached_checkout(self.base_commit)

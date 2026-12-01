@@ -1,7 +1,7 @@
 {
   "name": "dcc-cua-computer-use",
-  "version": "0.10.0",
-  "description": "Exact-window DCC-CUA skills with an automation-first Agent Host bridge.",
+  "version": "0.10.1",
+  "description": "Default general DCC-CUA routing for complex DCC, browser, form, and background UI work, plus workflow-specific skills.",
   "author": {
     "name": "loonghao",
     "email": "hal.long@outlook.com",

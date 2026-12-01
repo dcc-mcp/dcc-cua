@@ -36,15 +36,24 @@ A matching context supplies a plan candidate. Recheck the actual document, selec
 
 The reader limits a context response to 2 MiB, including matched documents and provenance. Keep notes compact. For a large library, compile a separate knowledge root per task family and query the relevant root.
 
-### Run the Task JSONL modeling and recovery example
+### Run the isolated Task JSONL acceptance fixture
 
-From a DCC-CUA source checkout with Blender installed, build the runtime with
+The following command is an independent acceptance fixture. It launches new
+Blender documents and is not production continuation guidance. From a DCC-CUA
+source checkout with Blender installed, build the runtime with
 `cargo build --release --locked -p dcc-cua-cli`. Run the example using a new
 output directory and the executable from Cargo's release target directory.
 
 ```sh
 python plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/scripts/task_jsonl_modeling.py --repo . --binary /path/to/dcc-cua --blender /path/to/blender --output ./task-jsonl-results
 ```
+
+For production continuation, do not run `task_jsonl_modeling.py`, `run.py`, or
+another modeling test launcher. Bind the existing application PID/HWND and
+original document. On the same `task-jsonl` or `mcp-server` connection, call
+`start_task`, then `get_window_state`, take a fresh observation, and execute the
+bounded plan. A new document is a separate decision for explicitly isolated
+acceptance work, not a retry of the existing modeling task.
 
 The script uses the checkout's native Blender fixtures and writes
 `modeling.json` and `resume.json`. Each fixture launches its own Blender

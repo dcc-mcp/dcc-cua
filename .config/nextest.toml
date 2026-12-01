@@ -16,3 +16,8 @@ threads-required = "num-cpus"
 [[profile.default.overrides]]
 filter = 'package(dcc-cua-e2e) & test(exact_macos_text_click_focuses_each_field)'
 threads-required = "num-cpus"
+
+# The third fixture's foreground state is shared by the concurrent calls.
+[[profile.default.overrides]]
+filter = 'package(dcc-cua-e2e) & test(windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_input)'
+threads-required = "num-cpus"
