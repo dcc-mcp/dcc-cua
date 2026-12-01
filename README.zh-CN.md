@@ -449,7 +449,7 @@ CI 在 Windows、Linux 和 macOS 上检查代码布局、格式、工作区测�
 | --- | --- | --- |
 | Windows x64 | `x86_64-pc-windows-msvc` | `windows-latest` |
 | Linux x64 | `x86_64-unknown-linux-gnu` | `ubuntu-latest` |
-| macOS Apple silicon | `aarch64-apple-darwin` | `macos-26` |
+| macOS Apple silicon | `aarch64-apple-darwin` | `macos-15` |
 | macOS Intel | `x86_64-apple-darwin` | `macos-26-intel` |
 
 新建 tag、该 tag 解析到的 commit、构建 HEAD 和 GitHub Release target 必须绑定同一
@@ -463,9 +463,10 @@ Latest 身份没有被扩展 release 污染。
 只有四个 target 的归档、checksum、manifest 和聚合 provenance 全部匹配时，上传 job
 才会继续。当前原生可执行文件没有平台代码签名；公开验证契约仅证明 SHA-256 checksum，
 并在 provenance 中明确记录 signing `not_performed`，不会声称二进制已签名。
-官方 `macos-26-intel` runner 可用期间，Intel macOS 仍是公开支持目标。两个 macOS
-发布目标统一选择 Xcode 26.6，并在 runner 架构或 macOS 26 SDK 不匹配时 fail closed；
-若该托管镜像或固定工具链退役，必须同时调整 runner 和发布契约。
+官方 `macos-26-intel` runner 可用期间，Intel macOS 仍是公开支持目标。ARM 发布目标
+在 `macos-15` 上选择 Xcode 26.3，Intel 发布目标在 `macos-26-intel` 上选择
+Xcode 26.6，并在 runner 架构或 macOS 26 SDK 不匹配时 fail closed；若任一托管镜像
+或固定工具链退役，必须同时调整 runner 和发布契约。
 
 发布门槛在产品验收前保持关闭；不要提前设置
 `DCC_CUA_RELEASE_READY=true`。Release Please 负责版本和变更日志，不发布 crates。

@@ -69,6 +69,16 @@ class ResumeTests(unittest.TestCase):
     def validate_producer(self):
         return resume.validate_producer(self.run, self.jobs, self.request, self.repository, 123)
 
+    def test_build_job_names_pin_hosted_macos_runner_and_architecture(self):
+        self.assertIn(
+            "build (macos-15, macos-aarch64, aarch64-apple-darwin, tar.gz, arm64)",
+            resume.BUILD_JOBS,
+        )
+        self.assertIn(
+            "build (macos-26-intel, macos-x86_64, x86_64-apple-darwin, tar.gz, x86_64)",
+            resume.BUILD_JOBS,
+        )
+
     def test_failed_producer_and_new_execution_are_distinct(self):
         env = {key.upper(): str(value) for key, value in self.request.items()}
         env.update(GITHUB_EVENT_NAME="workflow_dispatch", GITHUB_REF="refs/heads/main",

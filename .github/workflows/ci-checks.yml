@@ -180,7 +180,7 @@ jobs:
           - os: ubuntu-latest
             platform: linux-x86_64
             verify_job_minutes: 45
-          - os: macos-26
+          - os: macos-15
             platform: macos-aarch64
             arch: arm64
             verify_job_minutes: 45
@@ -233,6 +233,7 @@ jobs:
       - if: startsWith(matrix.os, 'macos-')
         uses: ./.github/actions/select-macos-toolchain
         with:
+          expected-runner: ${{ matrix.os }}
           expected-arch: ${{ matrix.arch }}
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -365,7 +366,7 @@ jobs:
             platform: windows-x86_64
           - os: ubuntu-latest
             platform: linux-x86_64
-          - os: macos-26
+          - os: macos-15
             platform: macos-aarch64
             arch: arm64
           - os: macos-26-intel
@@ -415,6 +416,7 @@ jobs:
       - if: startsWith(matrix.os, 'macos-')
         uses: ./.github/actions/select-macos-toolchain
         with:
+          expected-runner: ${{ matrix.os }}
           expected-arch: ${{ matrix.arch }}
       - uses: dtolnay/rust-toolchain@stable
         with:

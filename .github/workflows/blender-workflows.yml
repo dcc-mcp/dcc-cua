@@ -38,7 +38,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, ubuntu-latest, macos-26]
+        include:
+          - os: windows-latest
+          - os: ubuntu-latest
+          - os: macos-15
+            arch: arm64
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -46,6 +50,11 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
+      - if: runner.os == 'macOS'
+        uses: ./.github/actions/select-macos-toolchain
+        with:
+          expected-runner: ${{ matrix.os }}
+          expected-arch: ${{ matrix.arch }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0

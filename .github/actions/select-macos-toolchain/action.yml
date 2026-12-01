@@ -2,6 +2,9 @@ name: Select supported macOS toolchain
 description: Fail closed unless the pinned Xcode, SDK, and runner architecture match.
 
 inputs:
+  expected-runner:
+    description: Exact hosted runner label selected by the workflow matrix.
+    required: true
   expected-arch:
     description: Expected uname machine architecture.
     required: true
@@ -9,18 +12,42 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Select and validate Xcode 26.6
+    - name: Select and validate hosted macOS toolchain
       shell: bash
       env:
+        EXPECTED_RUNNER: ${{ inputs.expected-runner }}
         EXPECTED_ARCH: ${{ inputs.expected-arch }}
-        PINNED_DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
       run: |
         set -euo pipefail
-        if [ ! -d "$PINNED_DEVELOPER_DIR" ]; then
-          echo "pinned Xcode is not installed: $PINNED_DEVELOPER_DIR" >&2
+        case "$EXPECTED_RUNNER" in
+          macos-15)
+            expected_os_major="15"
+            expected_xcode="26.3"
+            ;;
+          macos-26-intel)
+            expected_os_major="26"
+            expected_xcode="26.6"
+            ;;
+          *)
+            echo "unsupported hosted macOS runner: $EXPECTED_RUNNER" >&2
+            exit 1
+            ;;
+        esac
+
+        case "$EXPECTED_RUNNER:$EXPECTED_ARCH" in
+          macos-15:arm64|macos-26-intel:x86_64) ;;
+          *)
+            echo "runner $EXPECTED_RUNNER cannot satisfy architecture $EXPECTED_ARCH" >&2
+            exit 1
+            ;;
+        esac
+
+        pinned_developer_dir="/Applications/Xcode_${expected_xcode}.app/Contents/Developer"
+        if [ ! -d "$pinned_developer_dir" ]; then
+          echo "pinned Xcode is not installed: $pinned_developer_dir" >&2
           exit 1
         fi
-        export DEVELOPER_DIR="$PINNED_DEVELOPER_DIR"
+        export DEVELOPER_DIR="$pinned_developer_dir"
         echo "DEVELOPER_DIR=$DEVELOPER_DIR" >> "$GITHUB_ENV"
 
         actual_arch="$(uname -m)"
@@ -29,9 +56,18 @@ runs:
           exit 1
         fi
 
+        os_version="$(sw_vers -productVersion)"
+        case "$os_version" in
+          "$expected_os_major".*) ;;
+          *)
+            echo "runner OS $os_version does not match $EXPECTED_RUNNER" >&2
+            exit 1
+            ;;
+        esac
+
         xcode_version="$(xcodebuild -version | sed -n 's/^Xcode //p')"
-        if [ "$xcode_version" != "26.6" ]; then
-          echo "Xcode $xcode_version does not match pinned version 26.6" >&2
+        if [ "$xcode_version" != "$expected_xcode" ]; then
+          echo "Xcode $xcode_version does not match pinned version $expected_xcode" >&2
           exit 1
         fi
 
