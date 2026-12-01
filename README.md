@@ -1520,6 +1520,12 @@ published source. After create-only upload, the workflow reads the release back
 and requires the exact target commit, asset names, sizes, digests, no extras,
 and an unchanged native Latest release.
 
+Before building or attaching any release assets, both normal release and native
+publication recovery poll the exact source SHA for successful `CI`, three-platform
+`Blender workflows`, and `VX + just toolchain` runs. Missing, queued, canceled,
+or failed runs fail closed. A release source therefore remains a draft until the
+complete checks for that immutable commit succeed.
+
 The native release contract contains one archive, SHA-256 sidecar, and install
 manifest for each supported Rust target:
 

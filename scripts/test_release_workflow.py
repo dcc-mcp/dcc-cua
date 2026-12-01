@@ -13,6 +13,12 @@ from pathlib import Path
 from scripts.ci_job_budget import remaining_minutes
 
 WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "release-please.yml"
+RESUME_WORKFLOW = (
+    Path(__file__).parent.parent
+    / ".github"
+    / "workflows"
+    / "resume-native-publication.yml"
+)
 CI_WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "ci-checks.yml"
 MACOS_TOOLCHAIN_ACTION = (
     Path(__file__).parent.parent
@@ -54,7 +60,7 @@ RELEASE_PLEASE_ACTION = (
     "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
 )
 CI_EXECUTABLE_SURFACE_SHA256 = (
-    "e9576d8fa28dcf3637fe141601108b409b2dd55faeaffd37d1c9d7a493dec03c"
+    "b2302564816037cc3047c055c75f326bdb81f6192e1f1c790f9591b993844a8e"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
 
@@ -1544,6 +1550,49 @@ class ReleaseWorkflowTests(unittest.TestCase):
         )
         self.assertEqual(workflow.count('--workflow-head-sha "$GITHUB_SHA"'), 4)
         self.assertEqual(workflow.count("path: .release-tools"), 3)
+
+    def test_release_requires_exact_source_ci_before_build_or_attachment(self):
+        workflow = WORKFLOW.read_text(encoding="utf-8")
+        parsed = _RestrictedWorkflowYamlParser(workflow).parse()
+        jobs = parsed["jobs"]
+        gate = jobs["verify-source-ci"]
+
+        self.assertEqual(gate["needs"], "release-please")
+        self.assertIn("release_created == 'true'", gate["if"])
+        self.assertIn("extension_release_created == 'true'", gate["if"])
+        self.assertEqual(gate["permissions"]["actions"], "read")
+        verify_step = next(
+            step
+            for step in gate["steps"]
+            if step.get("name")
+            == "Require successful CI and three-platform Blender workflows"
+        )
+        script = verify_step["run"]["text"]
+        self.assertIn("scripts/verify_release_ci.py", script)
+        self.assertIn('--source-sha "$1"', script)
+        self.assertIn('verify_source "$NATIVE_SOURCE"', script)
+        self.assertIn('verify_source "$EXTENSION_SOURCE"', script)
+        self.assertIn("--timeout-seconds 14400", script)
+
+        for job in ("build", "package-browser-extension"):
+            self.assertIn("verify-source-ci", jobs[job]["needs"])
+        self.assertIn("scripts.test_verify_release_ci", workflow)
+
+    def test_native_publication_recovery_requires_the_source_ci_gate(self):
+        workflow = RESUME_WORKFLOW.read_text(encoding="utf-8")
+        verify = workflow.index("Verify source CI before publication recovery")
+        publish = workflow.index("Resume original native artifact publication")
+
+        self.assertLess(verify, publish)
+        section = workflow[verify:publish]
+        self.assertIn('SOURCE_SHA: ${{ inputs.source_sha }}', section)
+        self.assertIn("scripts/verify_release_ci.py", section)
+        self.assertIn("--timeout-seconds 14400", section)
+        self.assertIn("timeout-minutes: 250", workflow)
+        self.assertIn("scripts.test_verify_release_ci", workflow)
+        self.assertIn(
+            "scripts.test_verify_release_ci", CI_WORKFLOW.read_text(encoding="utf-8")
+        )
 
     def test_only_verified_public_assets_can_become_stable_latest(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")

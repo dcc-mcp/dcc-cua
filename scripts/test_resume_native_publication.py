@@ -20,7 +20,7 @@ from scripts.test_publish_verified_release import FakeGitHub
 
 ROOT = Path(__file__).resolve().parent.parent
 WORKFLOW = ROOT / ".github/workflows/resume-native-publication.yml"
-SURFACE_SHA256 = "bdd8f1816b3e42e1f0990ed1f73abebaca57f8e3d91a4326f3a981644655ea5a"
+SURFACE_SHA256 = "da79a0f25151bb9554f1ef003b9833a59d1cbd98b55c292d57bf299af300318c"
 
 
 def workflow_surface(text):

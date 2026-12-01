@@ -46,7 +46,7 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && vars.DCC_CUA_RELEASE_READY == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 250
     permissions:
       actions: read
       contents: write
@@ -62,8 +62,21 @@ jobs:
           set -euo pipefail
           git show "$GITHUB_SHA:scripts/verify_ci_source_integrity.py" |
             python -B - --repository . --expected "$GITHUB_SHA"
+      - name: Verify source CI before publication recovery
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+        run: |
+          set -euo pipefail
+          git show "$GITHUB_SHA:scripts/verify_release_ci.py" |
+            python -B - \
+              --repository "$GITHUB_REPOSITORY" \
+              --source-sha "$SOURCE_SHA" \
+              --timeout-seconds 14400 \
+              --poll-seconds 30
       - name: Validate publication resume contracts
-        run: python -B -m unittest scripts.test_resume_native_publication scripts.test_publish_verified_release
+        run: python -B -m unittest scripts.test_resume_native_publication scripts.test_publish_verified_release scripts.test_verify_release_ci
       - name: Resume original native artifact publication
         shell: bash
         env:
