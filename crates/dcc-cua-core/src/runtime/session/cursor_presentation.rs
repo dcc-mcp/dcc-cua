@@ -1,11 +1,26 @@
 use super::*;
 
+fn safe_cursor_label_char(character: char) -> bool {
+    !character.is_control()
+        && !matches!(
+            character,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
 pub(super) fn validate_cursor_presentation_label(label: Option<&str>) -> ComputerUseResult<()> {
     if label.is_some_and(|label| {
         label.trim() != label
             || label.is_empty()
             || label.chars().count() > 48
-            || label.chars().any(char::is_control)
+            || label
+                .chars()
+                .any(|character| !safe_cursor_label_char(character))
     }) {
         return Err(ComputerUseError::new(
             ComputerUseErrorCode::InvalidAction,

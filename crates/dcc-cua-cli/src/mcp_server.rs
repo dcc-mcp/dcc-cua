@@ -63,16 +63,26 @@ const TASK_STARTUP_TIMEOUT_MS: u64 = 15_000;
 const MAX_ALLOWED_METHODS: usize = 32;
 const CUA_RUNTIME_SESSION_PREFIX: &str = "__cua_runtime_";
 
+fn safe_visual_label_char(character: char) -> bool {
+    !character.is_control()
+        && !matches!(
+            character,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{200e}'
+                | '\u{200f}'
+                | '\u{202a}'..='\u{202e}'
+                | '\u{2066}'..='\u{2069}'
+        )
+}
+
 /// Self-reported presentation metadata; never used to authorize a task.
 fn client_display_name(params: &Value) -> String {
     for field in ["title", "name"] {
         if let Some(value) = params["clientInfo"][field].as_str() {
             let label: String = value
                 .chars()
-                .filter(|ch| {
-                    !ch.is_control()
-                        && !matches!(*ch, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
-                })
+                .filter(|character| safe_visual_label_char(*character))
                 .take(80)
                 .collect();
             let label = label.trim();
@@ -1304,7 +1314,9 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
                         label.trim() != label
                             || label.is_empty()
                             || label.chars().count() > 48
-                            || label.chars().any(char::is_control)
+                            || label
+                                .chars()
+                                .any(|character| !safe_visual_label_char(character))
                     })
                 }) {
                     return Err(

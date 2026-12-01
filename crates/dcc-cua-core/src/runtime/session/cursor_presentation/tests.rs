@@ -21,6 +21,7 @@ fn cursor_presentation_maps_normalized_object_rect_to_screen_space() {
     assert!(validate_cursor_presentation_label(Some("Mika · 物体 > 平滑")).is_ok());
     assert!(validate_cursor_presentation_label(Some(" padded ")).is_err());
     assert!(validate_cursor_presentation_label(Some("line\nbreak")).is_err());
+    assert!(validate_cursor_presentation_label(Some("spoof\u{202e}label")).is_err());
 }
 
 #[rstest]

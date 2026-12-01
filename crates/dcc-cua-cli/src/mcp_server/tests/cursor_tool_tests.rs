@@ -39,6 +39,16 @@ fn task_cursor_tool_exposes_only_read_only_cursor_state() {
             "tool": "move_agent_cursor_presentation",
             "arguments": {"x": 0.0, "y": 0.0, "width": 0.2, "height": 0.2, "session": "other"}
         }),
+        json!({
+            "tool": "move_agent_cursor_presentation",
+            "arguments": {
+                "x": 0.0,
+                "y": 0.0,
+                "width": 0.2,
+                "height": 0.2,
+                "label": "spoof\u{202e}label"
+            }
+        }),
     ] {
         assert!(validate_task_method_params("cursor_tool", &invalid).is_err());
     }
