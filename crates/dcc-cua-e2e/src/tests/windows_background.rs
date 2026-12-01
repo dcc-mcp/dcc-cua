@@ -221,7 +221,14 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
     let foreground_window = || unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as usize as u64
     };
-    let (first, second, first_drift, cleared_foreground, unexpected_foreground) = {
+    let (
+        first,
+        second,
+        first_foreground_drift,
+        first_cursor_drift,
+        cleared_foreground,
+        unexpected_foreground,
+    ) = {
         let (left, right) = clients.split_at_mut(1);
         let started = Instant::now();
         let actions = async {
@@ -237,14 +244,18 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
             )
         };
         tokio::pin!(actions);
-        let mut first_drift = None;
+        let mut first_foreground_drift = None;
+        let mut first_cursor_drift = None;
         let mut cleared_foreground = None;
         let mut unexpected_foreground = None;
         let (first, second) = loop {
             let window = foreground_window();
             let cursor = cursor_position();
-            if first_drift.is_none() && (window != guard_window || cursor != cursor_before) {
-                first_drift = Some((started.elapsed(), window, cursor));
+            if first_foreground_drift.is_none() && window != guard_window {
+                first_foreground_drift = Some((started.elapsed(), window, cursor));
+            }
+            if first_cursor_drift.is_none() && cursor != cursor_before {
+                first_cursor_drift = Some((started.elapsed(), window, cursor));
             }
             match classify_foreground(guard_window, &target_handles, window) {
                 ForegroundProbe::Cleared if cleared_foreground.is_none() => {
@@ -263,7 +274,8 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         (
             first,
             second,
-            first_drift,
+            first_foreground_drift,
+            first_cursor_drift,
             cleared_foreground,
             unexpected_foreground,
         )
@@ -283,7 +295,8 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         final_state,
         (guard_window, cursor_before),
         "background actions did not restore the guard before both requests returned: \
-         first_drift={first_drift:?}, cleared_foreground={cleared_foreground:?}, \
+         first_foreground_drift={first_foreground_drift:?}, \
+         first_cursor_drift={first_cursor_drift:?}, cleared_foreground={cleared_foreground:?}, \
          unexpected_foreground={unexpected_foreground:?}, \
          first_result={first_result:?}, second_result={second_result:?}"
     );
@@ -294,12 +307,13 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
          unexpected={unexpected_foreground:?}, \
          first_result={first_result:?}, second_result={second_result:?}"
     );
-    if let Some((elapsed, window, cursor)) = first_drift {
-        assert_eq!(
-            cursor, cursor_before,
-            "background action moved the cursor at {elapsed:?}: window={window:#x}"
-        );
-    }
+    assert!(
+        first_cursor_drift.is_none(),
+        "background action moved the cursor before completion: \
+         cursor={cursor_before:?}, first_cursor_drift={first_cursor_drift:?}, \
+         first_foreground_drift={first_foreground_drift:?}, cleared={cleared_foreground:?}, \
+         first_result={first_result:?}, second_result={second_result:?}"
+    );
     let first = first
         .expect("first background request timed out")
         .expect("first background request failed");
