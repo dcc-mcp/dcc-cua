@@ -40,3 +40,10 @@ fn cursor_state_exposes_the_last_presentation_for_the_owning_agent() {
     attach_cursor_presentation_state(&mut empty, "Lin", "session-3", None);
     assert_eq!(empty["presentation"], Value::Null);
 }
+
+#[rstest]
+fn disabled_agent_cursor_cannot_claim_a_successful_presentation() {
+    let error = ensure_cursor_presentation_enabled(false).unwrap_err();
+    assert_eq!(error.code, ComputerUseErrorCode::BackendUnavailable);
+    assert!(ensure_cursor_presentation_enabled(true).is_ok());
+}

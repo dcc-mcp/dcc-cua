@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -111,11 +112,29 @@ class TaskConnection:
         )
 
     def close(self) -> None:
-        if self.task_id and self.process.stdin is not None:
-            self.tool("stop_task", {"task_id": self.task_id})
-        if self.process.stdin is not None:
-            self.process.stdin.close()
-        self.process.wait(timeout=30)
+        stop_error: Exception | None = None
+        try:
+            if self.task_id and self.process.stdin is not None:
+                self.tool("stop_task", {"task_id": self.task_id})
+        except Exception as error:
+            stop_error = error
+        finally:
+            if self.process.stdin is not None:
+                self.process.stdin.close()
+            try:
+                self.process.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                self.process.terminate()
+                try:
+                    self.process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    self.process.kill()
+                    self.process.wait(timeout=10)
+            for pipe in (self.process.stdout, self.process.stderr):
+                if pipe is not None:
+                    pipe.close()
+        if stop_error is not None:
+            raise stop_error
 
 
 def main() -> int:
@@ -167,7 +186,9 @@ def main() -> int:
                 or last_presentation.get("sequence") != expected.get("sequence")
                 or last_presentation.get("cursor") != expected.get("cursor")
                 or last_presentation.get("highlight", {}).get("kind")
-                != "target_glow"
+                != ("target_glow" if os.name == "nt" else "none")
+                or last_presentation.get("display_label_updated")
+                is not (os.name == "nt")
             ):
                 raise RuntimeError(
                     "cursor state did not retain the owning agent's visual presentation: "

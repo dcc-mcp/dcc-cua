@@ -823,6 +823,8 @@ pub enum WindowsOverlayCommand {
     },
     ShowKeyCombo(Vec<String>),
     SetSessionLabel(String),
+    BeginKeyAction,
+    EndKeyAction,
 }
 
 pub fn send_overlay_command(session_id: String, command: WindowsOverlayCommand) {
@@ -858,6 +860,14 @@ fn upstream_overlay_command(command: WindowsOverlayCommand) -> cursor_overlay::O
         }
         WindowsOverlayCommand::SetSessionLabel(label) => {
             cursor_overlay::OverlayCommand::SetSessionLabel(label)
+        }
+        WindowsOverlayCommand::BeginKeyAction => cursor_overlay::OverlayCommand::BeginAction {
+            action: cursor_overlay::CursorAction::Key,
+            delivery: None,
+            target: None,
+        },
+        WindowsOverlayCommand::EndKeyAction => {
+            cursor_overlay::OverlayCommand::EndAction(cursor_overlay::CursorAction::Key)
         }
     }
 }

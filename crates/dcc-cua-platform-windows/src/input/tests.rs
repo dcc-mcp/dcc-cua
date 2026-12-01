@@ -54,6 +54,18 @@ fn nonmovement_overlay_commands_keep_their_payloads() {
         panic!("key feedback must remain a ShowKeyCombo command");
     };
     assert_eq!(pressed, keys);
+    assert!(matches!(
+        upstream_overlay_command(WindowsOverlayCommand::BeginKeyAction),
+        cursor_overlay::OverlayCommand::BeginAction {
+            action: cursor_overlay::CursorAction::Key,
+            delivery: None,
+            target: None
+        }
+    ));
+    assert!(matches!(
+        upstream_overlay_command(WindowsOverlayCommand::EndKeyAction),
+        cursor_overlay::OverlayCommand::EndAction(cursor_overlay::CursorAction::Key)
+    ));
     for label in ["Mika · 物体 > 平滑", "Lin · 挤出"] {
         let cursor_overlay::OverlayCommand::SetSessionLabel(actual) =
             upstream_overlay_command(WindowsOverlayCommand::SetSessionLabel(label.into()))

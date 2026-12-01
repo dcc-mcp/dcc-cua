@@ -15,6 +15,16 @@ pub(super) fn validate_cursor_presentation_label(label: Option<&str>) -> Compute
     Ok(())
 }
 
+pub(super) fn ensure_cursor_presentation_enabled(visible: bool) -> ComputerUseResult<()> {
+    if visible {
+        return Ok(());
+    }
+    Err(ComputerUseError::new(
+        ComputerUseErrorCode::BackendUnavailable,
+        "agent cursor is disabled for this exact session",
+    ))
+}
+
 pub(super) fn cursor_presentation_screen_rect(
     target_bounds: [i32; 4],
     x: f64,
@@ -101,6 +111,7 @@ impl ComputerUseSession {
     ) -> ComputerUseResult<Value> {
         validate_cursor_presentation_label(action_label)?;
         self.ensure_active()?;
+        ensure_cursor_presentation_enabled(self.marker.visible)?;
         let target = self.revalidate_observed_target().await?;
         #[cfg(not(windows))]
         let target_width = target.bounds[2];
@@ -111,6 +122,7 @@ impl ComputerUseSession {
         let cursor_y = screen_rect[1] + screen_rect[3] / 2.0;
         let label = self.cursor_presentation_label(action_label);
         let highlight = cursor_presentation_highlight(screen_rect);
+        let animation_timed_out;
         #[cfg(windows)]
         {
             dcc_cua_platform_windows::send_overlay_command(
@@ -121,13 +133,27 @@ impl ComputerUseSession {
                 self.session_id.clone(),
                 dcc_cua_platform_windows::WindowsOverlayCommand::SetSessionLabel(label.clone()),
             );
-            dcc_cua_platform_windows::animate_cursor_to_target(
-                self.session_id.clone(),
-                cursor_x,
-                cursor_y,
-                Some(screen_rect),
+            let animated = tokio::time::timeout(
+                std::time::Duration::from_millis(CURSOR_GLIDE_MS + 70),
+                dcc_cua_platform_windows::animate_cursor_to_target(
+                    self.session_id.clone(),
+                    cursor_x,
+                    cursor_y,
+                    Some(screen_rect),
+                ),
             )
             .await;
+            if animated.is_err() {
+                dcc_cua_platform_windows::send_overlay_command(
+                    self.session_id.clone(),
+                    dcc_cua_platform_windows::WindowsOverlayCommand::SnapTo {
+                        x: cursor_x,
+                        y: cursor_y,
+                        heading: std::f64::consts::FRAC_PI_4,
+                    },
+                );
+            }
+            animation_timed_out = animated.is_err();
         }
         #[cfg(not(windows))]
         {
@@ -145,7 +171,10 @@ impl ComputerUseSession {
             )
             .await?;
         }
-        self.marker.visible = true;
+        #[cfg(not(windows))]
+        {
+            animation_timed_out = false;
+        }
         self.cursor_presentation_sequence = self.cursor_presentation_sequence.saturating_add(1);
         let presentation = json!({
             "sequence": self.cursor_presentation_sequence,
@@ -156,6 +185,7 @@ impl ComputerUseSession {
             "target_rect": screen_rect,
             "label": label,
             "display_label_updated": cfg!(windows),
+            "animation_timed_out": animation_timed_out,
             "highlight": highlight,
             "physical_input_sent": false
         });

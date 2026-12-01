@@ -1412,6 +1412,18 @@ pub(crate) fn centered_target_rect(x: i32, y: i32, size: f64) -> [f64; 4] {
     [f64::from(x) - half, f64::from(y) - half, size, size]
 }
 
+pub(crate) fn key_feedback_sequence(
+    action: &str,
+    modifiers: &[String],
+    keys: &[String],
+) -> Vec<String> {
+    if action == "keyboard_shortcut" || modifiers.is_empty() {
+        keys.to_vec()
+    } else {
+        modifiers.iter().chain(keys).cloned().collect::<Vec<_>>()
+    }
+}
+
 #[cfg(windows)]
 pub(crate) async fn perform_windows_foreground_fast_action(
     action: &ComputerUseAction,
@@ -1476,6 +1488,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
         } else {
             action.modifiers.clone()
         };
+        let display_keys = key_feedback_sequence(&action.action, &modifiers, &keys);
         let (key_x, key_y) = action
             .x
             .zip(action.y)
@@ -1504,7 +1517,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
             process_id: target.pid,
             window_handle: target.window_id,
         };
-        let dispatch_keys = keys.clone();
+        let dispatch_keys = display_keys.clone();
         {
             let _input_activity = control_banner.map(|banner| {
                 banner.begin_activity(banner_activity_for_action_phase(
@@ -1550,7 +1563,15 @@ pub(crate) async fn perform_windows_foreground_fast_action(
         }
         dcc_cua_platform_windows::send_overlay_command(
             session_id.to_owned(),
-            dcc_cua_platform_windows::WindowsOverlayCommand::ShowKeyCombo(keys.clone()),
+            dcc_cua_platform_windows::WindowsOverlayCommand::BeginKeyAction,
+        );
+        dcc_cua_platform_windows::send_overlay_command(
+            session_id.to_owned(),
+            dcc_cua_platform_windows::WindowsOverlayCommand::ShowKeyCombo(display_keys),
+        );
+        dcc_cua_platform_windows::send_overlay_command(
+            session_id.to_owned(),
+            dcc_cua_platform_windows::WindowsOverlayCommand::EndKeyAction,
         );
         action.duration_ms.map_or_else(
             || "Sent scoped Windows keypress.".to_owned(),

@@ -374,6 +374,21 @@ fn pointer_target_highlight_is_centred_on_the_action_point() {
     );
 }
 
+#[cfg(windows)]
+#[rstest]
+fn held_key_feedback_includes_the_explicit_modifiers() {
+    let modifiers = vec!["ctrl".to_owned(), "shift".to_owned()];
+    let keys = vec!["S".to_owned()];
+    assert_eq!(
+        crate::runtime::key_feedback_sequence("keypress", &modifiers, &keys),
+        ["ctrl", "shift", "S"]
+    );
+    assert_eq!(
+        crate::runtime::key_feedback_sequence("keyboard_shortcut", &modifiers, &keys),
+        ["S"]
+    );
+}
+
 #[rstest]
 fn cursor_motion_start_policy_uses_native_timing_instead_of_a_slow_floor() {
     let motion = crate::runtime::cursor_motion_start_config();
