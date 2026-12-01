@@ -510,20 +510,27 @@ def inspect(path, resolution, padding, allowed_mirrored_uv_lines=()):
             [shapely.union_all(polygons[group]) for group in groups.values()]
         )
         tree = STRtree(shells)
-        _, nearest = tree.query_nearest(shells, exclusive=True, return_distance=True)
-        if len(nearest):
-            shortest_gaps.append(float(nearest.min()) * resolution_float)
-        left, right = tree.query(
-            shells, predicate="dwithin", distance=padding / resolution_float
-        )
-        unique = left < right
-        gap = (
-            shapely.distance(shells[left[unique]], shells[right[unique]])
-            * resolution_float
-        )
-        if len(gap):
-            shortest_gaps.append(float(gap.min()))
-        narrow_gaps += int(np.count_nonzero(gap < padding))
+        batch_size = max(1, 250_000 // len(shells))
+        for start in range(0, len(shells), batch_size):
+            stop = min(start + batch_size, len(shells))
+            batch = shells[start:stop]
+            _, nearest = tree.query_nearest(
+                batch, exclusive=True, return_distance=True
+            )
+            if len(nearest):
+                shortest_gaps.append(float(nearest.min()) * resolution_float)
+            left, right = tree.query(
+                batch, predicate="dwithin", distance=padding / resolution_float
+            )
+            right = right + start
+            unique = left < right
+            gap = (
+                shapely.distance(shells[left[unique]], shells[right[unique]])
+                * resolution_float
+            )
+            if len(gap):
+                shortest_gaps.append(float(gap.min()))
+            narrow_gaps += int(np.count_nonzero(gap < padding))
     normal_report = normal_evidence(normals, faces, normal_corners, owners)
     mirrored_uv_faces = int((signed_area < 0).sum())
     mirrored_uv_lines = set(
