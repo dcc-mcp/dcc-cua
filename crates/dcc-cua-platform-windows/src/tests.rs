@@ -1443,7 +1443,7 @@ fn windows_uia_reuses_only_scoped_path_hints_and_invalidates_on_stale_state() {
     assert!(backend.contains("Find-By-Path"));
     assert!(backend.contains("$script:controlPathCache.Remove($cacheKey)"));
     assert!(backend.contains("Matches-Expected-Fence"));
-    assert!(backend.contains("candidateProcessId"));
+    assert!(backend.contains("$currentProcessId -ne $targetProcessId"));
     assert!(backend.contains("Verify-Embedded-WebView-Child"));
 }
 
