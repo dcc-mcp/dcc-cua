@@ -251,9 +251,13 @@ def first_click_with_readiness_retry(
         except RuntimeError:
             failure = report.get("tool_failure") or {}
             retryable = (
-                failure.get("code") == "target_unavailable"
+                sys.platform == "darwin"
+                and failure.get("code") == "target_unavailable"
                 and failure.get("reason") == "the exact macOS window lacks AX focus"
-                and failure.get("input_sent") is not True
+                # The initial focus check has no dispatch receipt. Once dispatch
+                # starts, the runtime reports not_sent or unknown explicitly.
+                and failure.get("input_sent") in (None, "not_sent", False)
+                and failure.get("action_attempted") is not True
             )
             if not retryable or attempt == 3:
                 raise
