@@ -133,8 +133,8 @@ def edge_incidence(faces):
     return owners, forward
 
 
-def nonmanifold_vertex_count(faces, owners):
-    """Count indexed bow-tie vertices and vertices touching non-manifold edges."""
+def nonmanifold_vertex_ids(faces, owners):
+    """Return indexed bow-tie vertices and vertices touching non-manifold edges."""
     vertex_faces = {}
     vertex_edges = {}
     for face_index, face in enumerate(faces.tolist()):
@@ -146,11 +146,11 @@ def nonmanifold_vertex_count(faces, owners):
             vertex_edges.setdefault(start, set()).add(edge)
             vertex_edges.setdefault(end, set()).add(edge)
 
-    nonmanifold = 0
+    nonmanifold = set()
     for vertex, incident_faces in vertex_faces.items():
         incident_edges = vertex_edges.get(vertex, ())
         if any(len(owners[edge]) > 2 for edge in incident_edges):
-            nonmanifold += 1
+            nonmanifold.add(vertex)
             continue
 
         parent = {face: face for face in incident_faces}
@@ -167,7 +167,7 @@ def nonmanifold_vertex_count(faces, owners):
                 left, right = edge_faces
                 parent[root(left)] = root(right)
         if len({root(face) for face in incident_faces}) != 1:
-            nonmanifold += 1
+            nonmanifold.add(vertex)
     return nonmanifold
 
 
@@ -189,6 +189,23 @@ def face_components(faces, owners):
     for face in range(len(faces)):
         components.setdefault(root(face), []).append(face)
     return list(components.values())
+
+
+def component_volume(points):
+    """Return translation-invariant signed volume and relative zero tolerance."""
+    reference = points[0, 0]
+    relative = points - reference
+    volume = float(
+        np.einsum(
+            "ij,ij->i",
+            relative[:, 0],
+            np.cross(relative[:, 1], relative[:, 2]),
+        ).sum()
+        / 6.0
+    )
+    extents = np.ptp(points.reshape(-1, 3), axis=0)
+    tolerance = max(float(np.prod(extents)) * 1e-12, np.finfo(float).tiny)
+    return volume, tolerance
 
 
 def normal_evidence(normals, faces, normal_corners, owners):
@@ -283,44 +300,105 @@ def inspect(path, resolution, padding, allow_mirrored_uvs=False):
         len(edge_faces) == 2 and forward[edge][0] == forward[edge][1]
         for edge, edge_faces in owners.items()
     )
-    nonmanifold_vertices = nonmanifold_vertex_count(faces, owners)
+    nonmanifold_vertex_set = nonmanifold_vertex_ids(faces, owners)
+    nonmanifold_vertices = len(nonmanifold_vertex_set)
     components = face_components(faces, owners)
+    component_by_face = np.empty(len(faces), dtype=np.int64)
+    component_stats = [
+        {
+            "boundary_edges": 0,
+            "nonmanifold_edges": 0,
+            "nonmanifold_vertices": set(),
+            "inconsistent_winding_edges": 0,
+            "degenerate_faces": 0,
+            "closed_manifold": False,
+        }
+        for _ in components
+    ]
+    for component_index, component in enumerate(components):
+        component_by_face[np.asarray(component)] = component_index
     missing = np.any(corners < 0, axis=1)
     points = vertices[faces]
     a = points[:, 1] - points[:, 0]
     b = points[:, 2] - points[:, 0]
     double_area = np.linalg.norm(np.cross(a, b), axis=1)
     degenerate_3d_faces = int(np.count_nonzero(double_area <= 0))
-    closed_manifold = (
-        boundary_edges == 0
-        and nonmanifold_edges == 0
-        and nonmanifold_vertices == 0
-        and degenerate_3d_faces == 0
-    )
-    shell_volumes = None
-    normal_orientation = "unavailable_open_or_nonmanifold"
-    if closed_manifold and inconsistent_winding:
-        normal_orientation = "inconsistent_winding"
-    elif closed_manifold:
-        shell_volumes = []
-        for component in components:
-            component_points = points[np.asarray(component)]
-            shell_volumes.append(
-                float(
-                    np.einsum(
-                        "ij,ij->i",
-                        component_points[:, 0],
-                        np.cross(component_points[:, 1], component_points[:, 2]),
-                    ).sum()
-                    / 6.0
-                )
-            )
-        if any(volume < -1e-12 for volume in shell_volumes):
-            normal_orientation = "inward"
-        elif any(abs(volume) <= 1e-12 for volume in shell_volumes):
-            normal_orientation = "zero_volume"
+    for face_index, component_index in enumerate(component_by_face):
+        component_stats[component_index]["degenerate_faces"] += int(
+            double_area[face_index] <= 0
+        )
+    for edge, edge_faces in owners.items():
+        edge_components = {int(component_by_face[face]) for face in edge_faces}
+        if len(edge_faces) == 1:
+            component_stats[edge_components.pop()]["boundary_edges"] += 1
+        elif len(edge_faces) == 2:
+            first, second = edge_faces
+            if component_by_face[first] == component_by_face[second] and (
+                forward[edge][0] == forward[edge][1]
+            ):
+                component_stats[component_by_face[first]][
+                    "inconsistent_winding_edges"
+                ] += 1
         else:
-            normal_orientation = "outward"
+            for component_index in edge_components:
+                component_stats[component_index]["nonmanifold_edges"] += 1
+    for face_index, face in enumerate(faces.tolist()):
+        component_index = component_by_face[face_index]
+        for vertex in face:
+            if vertex in nonmanifold_vertex_set:
+                component_stats[component_index]["nonmanifold_vertices"].add(vertex)
+
+    shell_volumes = []
+    for component_index, component in enumerate(components):
+        stats = component_stats[component_index]
+        stats["closed_manifold"] = not (
+            stats["boundary_edges"]
+            or stats["nonmanifold_edges"]
+            or stats["nonmanifold_vertices"]
+            or stats["degenerate_faces"]
+        )
+        if not stats["closed_manifold"]:
+            stats["face_normal_orientation"] = "unavailable_open_or_nonmanifold"
+        elif stats["inconsistent_winding_edges"]:
+            stats["face_normal_orientation"] = "inconsistent_winding"
+        else:
+            volume, tolerance = component_volume(points[np.asarray(component)])
+            shell_volumes.append(volume)
+            if volume < -tolerance:
+                stats["face_normal_orientation"] = "inward"
+            elif abs(volume) <= tolerance:
+                stats["face_normal_orientation"] = "zero_volume"
+            else:
+                stats["face_normal_orientation"] = "outward"
+        stats["nonmanifold_vertices"] = len(stats["nonmanifold_vertices"])
+
+    closed_components = sum(stats["closed_manifold"] for stats in component_stats)
+    open_components = sum(stats["boundary_edges"] > 0 for stats in component_stats)
+    nonmanifold_components = sum(
+        bool(stats["nonmanifold_edges"] or stats["nonmanifold_vertices"])
+        for stats in component_stats
+    )
+    closed_manifold = bool(components) and closed_components == len(components)
+    closed_orientation = [
+        stats["face_normal_orientation"]
+        for stats in component_stats
+        if stats["closed_manifold"]
+    ]
+    if "inconsistent_winding" in closed_orientation:
+        normal_orientation = "inconsistent_winding"
+    elif "inward" in closed_orientation:
+        normal_orientation = "inward"
+    elif "zero_volume" in closed_orientation:
+        normal_orientation = "zero_volume"
+    elif "outward" in closed_orientation:
+        normal_orientation = "outward"
+    elif nonmanifold_components:
+        normal_orientation = "unavailable_nonmanifold_components"
+    else:
+        normal_orientation = "unavailable_open_components"
+    orientation_failures = sum(
+        status in {"inward", "zero_volume"} for status in closed_orientation
+    )
     valid = ~missing & (double_area > 0)
     tri = uvs[corners[valid]]
     delta = tri[:, 1:] - tri[:, :1]
@@ -385,9 +463,7 @@ def inspect(path, resolution, padding, allow_mirrored_uvs=False):
         "nonmanifold_edges": nonmanifold_edges,
         "nonmanifold_vertices": nonmanifold_vertices,
         "inconsistent_winding_edges": inconsistent_winding,
-        "inward_or_zero_volume_shells": int(
-            normal_orientation in {"inward", "zero_volume"}
-        ),
+        "inward_or_zero_volume_shells": orientation_failures,
         "zero_area_uv_faces": int((~mapped).sum()),
         "reversed_uv_faces": mirrored_uv_faces,
         "uv_mirrored_faces": mirrored_uv_faces,
@@ -432,14 +508,17 @@ def inspect(path, resolution, padding, allow_mirrored_uvs=False):
         "topology": {
             "closed_manifold": closed_manifold,
             "connected_components": len(components),
+            "closed_manifold_components": closed_components,
+            "open_components": open_components,
+            "nonmanifold_components": nonmanifold_components,
             "nonmanifold_edges": nonmanifold_edges,
             "nonmanifold_vertices": nonmanifold_vertices,
             "inconsistent_winding_edges": inconsistent_winding,
         },
         "face_normal_orientation": {
             "status": normal_orientation,
-            "shell_signed_volumes": shell_volumes,
-            "method": "triangle winding and per-component signed volume for closed indexed shells",
+            "shell_signed_volumes": shell_volumes or None,
+            "method": "triangle winding and scale-relative signed volume independently per closed indexed component",
         },
         "exchange_corner_normals": normal_report,
         "uv_mirror_policy": "allowed" if allow_mirrored_uvs else "rejected",

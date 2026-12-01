@@ -43,6 +43,20 @@ f 1/4 2/5 4/6
 f 2/7 3/8 4/9
 f 1/10 4/11 3/12
 """
+INWARD_TETRA = (
+    TETRA.replace("f 1/1 3/2 2/3", "f 1/1 2/3 3/2")
+    .replace("f 1/4 2/5 4/6", "f 1/4 4/6 2/5")
+    .replace("f 2/7 3/8 4/9", "f 2/7 4/9 3/8")
+    .replace("f 1/10 4/11 3/12", "f 1/10 3/12 4/11")
+)
+OPEN_TRIANGLE = """v 3 0 0
+v 4 0 0
+v 3 1 0
+vt .8 .8
+vt .95 .8
+vt .8 .95
+f 5/13 6/14 7/15
+"""
 
 
 class AtlasTests(unittest.TestCase):
@@ -179,15 +193,27 @@ f 1/4 4/5 5/6
             report["face_normal_orientation"]["status"],
         )
 
-        inward = (
-            TETRA.replace("f 1/1 3/2 2/3", "f 1/1 2/3 3/2")
-            .replace("f 1/4 2/5 4/6", "f 1/4 4/6 2/5")
-            .replace("f 2/7 3/8 4/9", "f 2/7 4/9 3/8")
-            .replace("f 1/10 4/11 3/12", "f 1/10 3/12 4/11")
-        )
-        report = self.check(inward, 1, padding="0")
+        report = self.check(INWARD_TETRA, 1, padding="0")
         self.assertEqual("inward", report["face_normal_orientation"]["status"])
         self.assertLess(report["face_normal_orientation"]["shell_signed_volumes"][0], 0)
+
+    def test_orientation_is_independent_per_component_and_relative_to_scale(self):
+        report = self.check(INWARD_TETRA + OPEN_TRIANGLE, 1, padding="0")
+        self.assertEqual(1, report["topology"]["closed_manifold_components"])
+        self.assertEqual(1, report["topology"]["open_components"])
+        self.assertEqual("inward", report["face_normal_orientation"]["status"])
+        self.assertEqual(1, report["findings"]["inward_or_zero_volume_shells"])
+
+        tiny_tetra = (
+            TETRA.replace("v 1 0 0", "v 1e-7 0 0")
+            .replace("v 0 1 0", "v 0 1e-7 0")
+            .replace("v 0 0 1", "v 0 0 1e-7")
+        )
+        report = self.check(tiny_tetra, 0, padding="0")
+        self.assertEqual("outward", report["face_normal_orientation"]["status"])
+        self.assertGreater(
+            report["face_normal_orientation"]["shell_signed_volumes"][0], 0
+        )
 
     def test_uv_mirrors_require_explicit_material_contract(self):
         mirrored = (

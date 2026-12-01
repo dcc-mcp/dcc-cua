@@ -334,7 +334,11 @@ impl ComputerUseSession {
         // The pixels-only route can hide the registered driver cursor through
         // capture exclusion without owning a live observation. Publish the
         // obligation before waiting so cancellation cannot make a later stop
-        // report success while restoration is pending.
+        // report success while restoration is pending. Restoration is
+        // process-wide because capture exclusion owns the local cursor renderer,
+        // not one logical session. The private worker serializes channel calls,
+        // so no other session can be inside an input action while this final
+        // settlement drains every pending native restoration obligation.
         self.local_cleanup.cursor_pending = true;
         if let Err(error) =
             await_blocking_cursor_restore(dcc_cua_indicator::wait_for_cursor_restorations).await
