@@ -1519,6 +1519,8 @@ impl ComputerUseSession {
             let _ = self.finalize_owned_recording_video(None).await;
         }
         self.stop_live_observation().await;
+        #[cfg(windows)]
+        self.settle_owned_cursor_restorations().await;
     }
 
     fn local_stop_result(&self) -> ComputerUseSessionStopResult {

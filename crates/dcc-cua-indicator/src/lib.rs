@@ -32,6 +32,13 @@ pub fn register_cursor_renderer_id(id: String) -> String {
     platform::capture_exclusion::ensure_cursor_watcher();
     id
 }
+
+/// Wait for every owned cursor window to receive a visible restoration ACK.
+/// Call this before reporting a successful session cleanup receipt.
+#[cfg(windows)]
+pub fn wait_for_cursor_restorations() -> Result<(), IndicatorError> {
+    platform::wait_for_cursor_restorations()
+}
 /// Nominal target-frame thickness in device-independent pixels.
 ///
 /// Windows scales this value using the exact target window's current monitor

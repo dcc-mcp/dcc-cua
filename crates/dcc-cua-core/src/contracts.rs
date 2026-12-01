@@ -966,6 +966,7 @@ pub struct ComputerUseMarker {
 pub enum ComputerUseCleanupPhase {
     RecordingStop,
     LiveObservationStop,
+    CursorRestore,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

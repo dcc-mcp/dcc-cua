@@ -6,6 +6,52 @@ use rstest::rstest;
 use super::*;
 
 #[rstest]
+fn unacknowledged_cursor_restore_blocks_local_cleanup_reuse() {
+    let cleanup = LocalSessionCleanup {
+        cursor_pending: true,
+        ..Default::default()
+    };
+
+    assert!(cleanup.pending());
+    assert_eq!(cleanup.stop_issues().len(), 1);
+    assert_eq!(
+        cleanup.stop_issues()[0].phase,
+        ComputerUseCleanupPhase::CursorRestore
+    );
+}
+
+#[cfg(windows)]
+#[rstest]
+#[tokio::test(flavor = "current_thread")]
+async fn cursor_restore_wait_allows_another_task_to_progress() {
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let restore = crate::runtime::recording::await_blocking_cursor_restore(move || {
+        let _ = entered_tx.send(());
+        release_rx
+            .recv()
+            .expect("release the simulated blocking restore");
+        Ok(())
+    });
+    tokio::pin!(restore);
+    let progressed = tokio::spawn(async move {
+        entered_rx.await.expect("blocking restore entered");
+        true
+    });
+
+    tokio::time::timeout(std::time::Duration::from_secs(1), async {
+        tokio::select! {
+            result = &mut restore => panic!("restore completed before release: {result:?}"),
+            progressed = progressed => assert!(progressed.expect("progress task joined")),
+        }
+    })
+    .await
+    .expect("the current-thread runtime remains responsive");
+    release_tx.send(()).expect("release blocking restore");
+    restore.await.expect("restoration acknowledgement settles");
+}
+
+#[rstest]
 #[case(true)]
 #[case(false)]
 #[tokio::test]

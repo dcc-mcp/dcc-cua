@@ -17,19 +17,42 @@ use crate::{
     ComputerUseRecordingCleanupOutcome, ComputerUseRecordingSidecarOutcome, ComputerUseResult,
 };
 
+#[cfg(windows)]
+pub(super) async fn await_blocking_cursor_restore(
+    wait: impl FnOnce() -> Result<(), dcc_cua_indicator::IndicatorError> + Send + 'static,
+) -> ComputerUseResult<()> {
+    tokio::task::spawn_blocking(wait)
+        .await
+        .map_err(|error| {
+            ComputerUseError::new(
+                ComputerUseErrorCode::CompletionUnknown,
+                format!("cursor restoration wait worker failed: {error}"),
+            )
+        })?
+        .map_err(|error| {
+            ComputerUseError::new(
+                ComputerUseErrorCode::CompletionUnknown,
+                format!(
+                    "owned cursor restoration was not acknowledged before session cleanup: {error}"
+                ),
+            )
+        })
+}
+
 /// A consumed owner is not proof of cleanup. Pending bits are set before an
 /// awaited drain so cancellation cannot make a subsequent stop look successful.
 #[derive(Default)]
 pub(crate) struct LocalSessionCleanup {
     pub(super) recorder_pending: bool,
     pub(super) source_pending: bool,
+    pub(super) cursor_pending: bool,
     pub(super) issues: Vec<ComputerUseCleanupIssue>,
     pub(super) last_source: Option<Value>,
 }
 
 impl LocalSessionCleanup {
     pub(super) fn pending(&self) -> bool {
-        self.recorder_pending || self.source_pending
+        self.recorder_pending || self.source_pending || self.cursor_pending
     }
 
     pub(super) fn stop_issues(&self) -> Vec<ComputerUseCleanupIssue> {
@@ -43,6 +66,7 @@ impl LocalSessionCleanup {
                 self.source_pending,
                 ComputerUseCleanupPhase::LiveObservationStop,
             ),
+            (self.cursor_pending, ComputerUseCleanupPhase::CursorRestore),
         ] {
             if pending && !issues.iter().any(|issue| issue.phase == phase) {
                 issues.push(ComputerUseCleanupIssue::from_error(
@@ -305,6 +329,27 @@ impl Drop for RecordingKeepalive {
 }
 
 impl ComputerUseSession {
+    #[cfg(windows)]
+    pub(super) async fn settle_owned_cursor_restorations(&mut self) {
+        // The pixels-only route can hide the registered driver cursor through
+        // capture exclusion without owning a live observation. Publish the
+        // obligation before waiting so cancellation cannot make a later stop
+        // report success while restoration is pending. Restoration is
+        // process-wide because capture exclusion owns the local cursor renderer,
+        // not one logical session. The private worker serializes channel calls,
+        // so no other session can be inside an input action while this final
+        // settlement drains every pending native restoration obligation.
+        self.local_cleanup.cursor_pending = true;
+        if let Err(error) =
+            await_blocking_cursor_restore(dcc_cua_indicator::wait_for_cursor_restorations).await
+        {
+            self.local_cleanup
+                .remember(ComputerUseCleanupPhase::CursorRestore, error);
+        } else {
+            self.local_cleanup.cursor_pending = false;
+        }
+    }
+
     pub(super) fn start_recording_keepalive(&mut self, expected_video: bool, trajectory: &Value) {
         debug_assert!(self.recording_keepalive.is_none());
         let health = RecordingHealth::new(self.session_id.as_str());

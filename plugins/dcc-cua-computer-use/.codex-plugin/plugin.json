@@ -1,6 +1,6 @@
 {
   "name": "dcc-cua-computer-use",
-  "version": "0.10.1",
+  "version": "0.11.0",
   "description": "Default general exact-window DCC-CUA routing for complex DCC, browser, form, and background UI work, with editable modeling recipes.",
   "author": {
     "name": "loonghao",

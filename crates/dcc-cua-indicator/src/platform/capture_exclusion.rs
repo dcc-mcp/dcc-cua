@@ -554,6 +554,31 @@ fn restore_cursors(windows: &mut Vec<OwnedCursorWindow>) {
     restore_cursors_locked(windows, &mut pending_restores);
 }
 
+/// Wait until every owned asynchronous cursor restore has a visible native ACK.
+/// This is the settlement boundary for a successful session cleanup receipt.
+pub(crate) fn wait_for_cursor_restorations(timeout: Duration) -> Result<(), IndicatorError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let settled = {
+            let mut restores = state()
+                .cursor_gate
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            restore_cursors_locked(&mut Vec::new(), &mut restores);
+            restores.pending.is_empty() && restores.deferred.is_empty()
+        };
+        if settled {
+            return Ok(());
+        }
+        if Instant::now() >= deadline {
+            return Err(IndicatorError::CaptureExclusion(
+                "owned cursor restoration was not acknowledged before cleanup".into(),
+            ));
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn cursor_restores_acknowledged(pending_restores: &mut Vec<OwnedCursorWindow>) -> bool {
     pending_restores.retain(|owned| {
         let window = HWND(owned.raw as *mut _);

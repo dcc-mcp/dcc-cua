@@ -183,6 +183,10 @@ impl PlatformCaptureExclusionSource {
     }
 }
 
+pub(super) fn wait_for_cursor_restorations() -> Result<(), IndicatorError> {
+    capture_exclusion::wait_for_cursor_restorations(capture_exclusion::CAPTURE_EXCLUSION_TIMEOUT)
+}
+
 /// This capability comes only from one PlatformBanner, never from an HWND or
 /// request field. It neither enumerates nor suppresses another renderer/cursor.
 #[derive(Clone)]
