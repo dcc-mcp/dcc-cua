@@ -20,6 +20,20 @@ fn overlay_move_preserves_coordinates_and_optional_target_bounds() {
     };
     assert_eq!((x, y, end_heading_radians), (-20.5, 42.0, 0.75));
     assert_eq!(target, Some([10.0, 20.0, 30.0, 40.0]));
+
+    let cursor_overlay::OverlayCommand::SnapTo {
+        x,
+        y,
+        heading_radians,
+    } = upstream_overlay_command(WindowsOverlayCommand::SnapTo {
+        x: 18.0,
+        y: 29.0,
+        heading: 0.25,
+    })
+    else {
+        panic!("immediate feedback must remain a SnapTo command");
+    };
+    assert_eq!((x, y, heading_radians), (18.0, 29.0, Some(0.25)));
 }
 
 #[rstest]

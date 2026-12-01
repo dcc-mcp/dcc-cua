@@ -1488,7 +1488,18 @@ pub(crate) async fn perform_windows_foreground_fast_action(
                     top.saturating_add(height / 2),
                 )
             });
-        let _ = animate_to(key_x, key_y, Some(centered_target_rect(key_x, key_y, 48.0))).await;
+        dcc_cua_platform_windows::send_overlay_command(
+            session_id.to_owned(),
+            dcc_cua_platform_windows::WindowsOverlayCommand::PinAbove(target.window_id),
+        );
+        dcc_cua_platform_windows::send_overlay_command(
+            session_id.to_owned(),
+            dcc_cua_platform_windows::WindowsOverlayCommand::SnapTo {
+                x: f64::from(key_x),
+                y: f64::from(key_y),
+                heading: std::f64::consts::FRAC_PI_4,
+            },
+        );
         let key_target = dcc_cua_platform_windows::UiaTarget {
             process_id: target.pid,
             window_handle: target.window_id,

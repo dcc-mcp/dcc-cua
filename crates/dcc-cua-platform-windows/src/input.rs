@@ -816,6 +816,11 @@ pub enum WindowsOverlayCommand {
         heading: f64,
         target: Option<[f64; 4]>,
     },
+    SnapTo {
+        x: f64,
+        y: f64,
+        heading: f64,
+    },
     ShowKeyCombo(Vec<String>),
     SetSessionLabel(String),
 }
@@ -842,6 +847,11 @@ fn upstream_overlay_command(command: WindowsOverlayCommand) -> cursor_overlay::O
             y,
             end_heading_radians: heading,
             target,
+        },
+        WindowsOverlayCommand::SnapTo { x, y, heading } => cursor_overlay::OverlayCommand::SnapTo {
+            x,
+            y,
+            heading_radians: Some(heading),
         },
         WindowsOverlayCommand::ShowKeyCombo(keys) => {
             cursor_overlay::OverlayCommand::ShowKeyCombo(keys)
