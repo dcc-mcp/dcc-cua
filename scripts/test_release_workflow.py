@@ -63,7 +63,7 @@ RELEASE_PLEASE_ACTION = (
     "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
 )
 CI_EXECUTABLE_SURFACE_SHA256 = (
-    "b2302564816037cc3047c055c75f326bdb81f6192e1f1c790f9591b993844a8e"
+    "aab22d76d8faa5e75ccceec2041b24498bc047a8902b3bcf92cd3141e1dc68ab"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
 
@@ -551,7 +551,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         expected_jobs = (
             ("windows-latest", "windows-x86_64", "x86_64-pc-windows-msvc"),
             ("ubuntu-latest", "linux-x86_64", "x86_64-unknown-linux-gnu"),
-            ("macos-26", "macos-aarch64", "aarch64-apple-darwin"),
+            ("macos-15", "macos-aarch64", "aarch64-apple-darwin"),
             ("macos-26-intel", "macos-x86_64", "x86_64-apple-darwin"),
         )
         build_matrix = workflow[
@@ -620,6 +620,64 @@ class ReleaseWorkflowTests(unittest.TestCase):
         )
         self.assertNotIn("if: matrix.os == 'macos-latest'", workflow)
 
+    def test_hosted_macos_runner_labels_and_architectures_are_explicit(self):
+        ci = _RestrictedWorkflowYamlParser(
+            CI_WORKFLOW.read_text(encoding="utf-8")
+        ).parse()
+        blender = _RestrictedWorkflowYamlParser(
+            BLENDER_WORKFLOW.read_text(encoding="utf-8")
+        ).parse()
+        release = _RestrictedWorkflowYamlParser(
+            WORKFLOW.read_text(encoding="utf-8")
+        ).parse()
+
+        expected_ci = {
+            "verify": {
+                "os": "macos-15",
+                "platform": "macos-aarch64",
+                "arch": "arm64",
+                "verify_job_minutes": "45",
+            },
+            "e2e": {
+                "os": "macos-15",
+                "platform": "macos-aarch64",
+                "arch": "arm64",
+            },
+        }
+        for job, expected_arm in expected_ci.items():
+            lanes = ci["jobs"][job]["strategy"]["matrix"]["include"]
+            self.assertEqual(
+                [lane for lane in lanes if lane.get("platform") == "macos-aarch64"],
+                [expected_arm],
+            )
+
+        blender_lanes = blender["jobs"]["verify"]["strategy"]["matrix"]["include"]
+        self.assertEqual(
+            [lane for lane in blender_lanes if lane.get("os", "").startswith("macos-")],
+            [{"os": "macos-15", "arch": "arm64"}],
+        )
+
+        release_lanes = release["jobs"]["build"]["strategy"]["matrix"]["include"]
+        self.assertEqual(
+            [lane for lane in release_lanes if lane.get("os", "").startswith("macos-")],
+            [
+                {
+                    "os": "macos-15",
+                    "platform": "macos-aarch64",
+                    "target": "aarch64-apple-darwin",
+                    "archive": "tar.gz",
+                    "arch": "arm64",
+                },
+                {
+                    "os": "macos-26-intel",
+                    "platform": "macos-x86_64",
+                    "target": "x86_64-apple-darwin",
+                    "archive": "tar.gz",
+                    "arch": "x86_64",
+                },
+            ],
+        )
+
     def test_macos_gui_fixture_is_rebuilt_for_the_exact_runner_architecture(self):
         script = GUI_E2E_SCRIPT.read_text(encoding="utf-8")
 
@@ -633,14 +691,19 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_macos_builds_share_a_pinned_supported_xcode_and_sdk_contract(self):
         release = WORKFLOW.read_text(encoding="utf-8")
         ci = CI_WORKFLOW.read_text(encoding="utf-8")
+        blender = BLENDER_WORKFLOW.read_text(encoding="utf-8")
         action = MACOS_TOOLCHAIN_ACTION.read_text(encoding="utf-8")
 
-        for workflow in (release, ci):
-            self.assertIn("macos-26-intel", workflow)
+        for workflow in (release, ci, blender):
+            self.assertIn("macos-15", workflow)
             self.assertNotIn("macos-15-intel", workflow)
             self.assertIn("./.github/actions/select-macos-toolchain", workflow)
+            self.assertIn("expected-runner: ${{ matrix.os }}", workflow)
+        for workflow in (release, ci):
+            self.assertIn("macos-26-intel", workflow)
         self.assertEqual(release.count("./.github/actions/select-macos-toolchain"), 1)
         self.assertEqual(ci.count("./.github/actions/select-macos-toolchain"), 2)
+        self.assertEqual(blender.count("./.github/actions/select-macos-toolchain"), 1)
         release_build = release[
             release.index("  build:") : release.index("  attach-assets:")
         ]
@@ -652,11 +715,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
             release_build.index("./.github/actions/select-macos-toolchain"),
             release_build.index("cargo build --release --locked"),
         )
-        self.assertIn("/Applications/Xcode_26.6.app/Contents/Developer", action)
+        self.assertIn("macos-15:arm64|macos-26-intel:x86_64", action)
+        self.assertIn(
+            "/Applications/Xcode_${expected_xcode}.app/Contents/Developer", action
+        )
+        self.assertIn('expected_xcode="26.3"', action)
+        self.assertIn('expected_xcode="26.6"', action)
         self.assertIn('actual_arch="$(uname -m)"', action)
         self.assertIn('if [ "$actual_arch" != "$EXPECTED_ARCH" ]; then', action)
         self.assertIn('xcode_version="$(xcodebuild -version', action)
-        self.assertIn('if [ "$xcode_version" != "26.6" ]; then', action)
+        self.assertIn('if [ "$xcode_version" != "$expected_xcode" ]; then', action)
         self.assertIn('sdk_version="$(xcrun --sdk macosx --show-sdk-version)"', action)
         self.assertIn('if [[ "$sdk_version" != 26.* ]]; then', action)
 
@@ -1041,8 +1109,13 @@ class ReleaseWorkflowTests(unittest.TestCase):
         ):
             self.assertIn(target, english)
             self.assertIn(target, chinese)
-        self.assertIn("macos-26-intel", english)
-        self.assertIn("macos-26-intel", chinese)
+        for runner in ("macos-15", "macos-26-intel"):
+            self.assertIn(runner, english)
+            self.assertIn(runner, chinese)
+        self.assertIn("Xcode 26.3", english)
+        self.assertIn("Xcode 26.6", english)
+        self.assertIn("Xcode 26.3", chinese)
+        self.assertIn("Xcode 26.6", chinese)
         self.assertNotIn("current signed `dcc-cua` binary", english)
         self.assertIn("not currently platform-signed", english)
         self.assertIn("当前原生可执行文件没有平台代码签名", chinese)

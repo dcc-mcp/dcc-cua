@@ -26,7 +26,7 @@ except ModuleNotFoundError:
 BUILD_JOBS = (
     "build (windows-latest, windows-x86_64, x86_64-pc-windows-msvc, zip)",
     "build (ubuntu-latest, linux-x86_64, x86_64-unknown-linux-gnu, tar.gz)",
-    "build (macos-26, macos-aarch64, aarch64-apple-darwin, tar.gz, arm64)",
+    "build (macos-15, macos-aarch64, aarch64-apple-darwin, tar.gz, arm64)",
     "build (macos-26-intel, macos-x86_64, x86_64-apple-darwin, tar.gz, x86_64)",
 )
 JOB_CONCLUSIONS = {
