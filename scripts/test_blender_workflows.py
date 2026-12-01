@@ -255,6 +255,26 @@ def record_connection_metrics(mcp, report):
         raise RuntimeError(f"{mcp.entry} byte counter differs from received UTF-8 JSONL bytes")
 
 
+def activate_window_with_retry(call, operation, report):
+    """Retry only a pre-input Windows foreground handoff refusal."""
+    refusals = []
+    for attempt in range(1, 4):
+        try:
+            receipt = call("change_window_state", {"operation": operation})
+        except RuntimeError:
+            failure = report.get("tool_failure") or {}
+            if failure.get("code") != "foreground_activation_refused" or attempt == 3:
+                raise
+            refusals.append(dict(failure, attempt=attempt))
+            report.pop("tool_failure", None)
+            time.sleep(0.25 * attempt)
+            continue
+        report["activation_attempts"] = attempt
+        if refusals:
+            report["activation_refusals"] = refusals
+        return receipt
+
+
 @contextmanager
 def guarded_blender_task(binary, pid, window, directory, report, *, click=False, response_projection=None, entry="mcp-server"):
     report.update(entry=entry, response_projection=response_projection or "full")
@@ -314,7 +334,7 @@ def guarded_blender_task(binary, pid, window, directory, report, *, click=False,
                     operation = None
                 if operation is not None:
                     report["activation_operation"] = operation
-                    call("change_window_state", {"operation": operation})
+                    activate_window_with_retry(call, operation, report)
                     native_state = call("get_window_state", {})["state"]
                 if native_state["minimized"] or not native_state["visible"]:
                     raise RuntimeError("the bound Blender window is not available for foreground input")
