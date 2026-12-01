@@ -102,7 +102,7 @@ the old task or opaque references resumable.
 ## Bound the decision program
 
 The packaged executable coordinator is
-[checkpoint_plan.py](../dcc-backpack-modeling/scripts/checkpoint_plan.py).
+[checkpoint_plan.py](scripts/checkpoint_plan.py).
 Import its `Binding`, `Action`, `Batch`, `Readback`, and `run_program` contracts
 from the installed bundle. The caller supplies readback, decision, and dispatch
 callbacks for the current task. Do not copy the helper into a task document.
@@ -125,10 +125,11 @@ A navigation or submission that replaces the document ends the current
 program. Verify the destination, bind the new document identity, and start a
 new program. Do not continue dispatching against the old document.
 
-For Blender, the explicit fresh-fixture demo is the
-[isolated Task JSONL acceptance fixture](../dcc-backpack-modeling/references/native-ui.md#run-the-isolated-task-jsonl-acceptance-fixture).
-It launches new Blender documents for an isolated test. It is not production
-continuation guidance and must not be run to retry work in an existing scene.
+The explicit fresh-fixture demo for Blender is documented in the installed
+`dcc-backpack-modeling` skill's `references/native-ui.md` under "Run the
+isolated Task JSONL acceptance fixture". It launches new Blender documents for
+an isolated test. It is not production continuation guidance and must not be
+run to retry work in an existing scene.
 
 ## Parallelize only isolated domains
 

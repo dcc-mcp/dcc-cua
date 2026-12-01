@@ -1527,12 +1527,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             selection_text = " ".join(metadata.group(1).lower().split())
 
             links = re.findall(r"\[[^]]+\]\(([^)]+)\)", router)
-            self.assertTrue(
-                {
-                    "../dcc-backpack-modeling/scripts/checkpoint_plan.py",
-                    "../dcc-backpack-modeling/references/native-ui.md#run-the-isolated-task-jsonl-acceptance-fixture",
-                }.issubset(links)
-            )
+            self.assertEqual(links, ["scripts/checkpoint_plan.py"])
             for target in links:
                 relative = target.split("#", 1)[0]
                 if not relative or "://" in relative:
@@ -1545,12 +1540,23 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
             checkpoint = (
                 skills_root
-                / "dcc-backpack-modeling"
+                / "cua-cli"
                 / "scripts"
                 / "checkpoint_plan.py"
             ).read_text(encoding="utf-8")
             self.assertIn("class Binding", checkpoint)
             self.assertIn("def run_program", checkpoint)
+            self.assertEqual(
+                (skills_root / "cua-cli" / "scripts" / "checkpoint_plan.py").read_bytes(),
+                (ROOT / "skills" / "cua-cli" / "scripts" / "checkpoint_plan.py").read_bytes(),
+            )
+
+            standalone = Path(directory) / "standalone" / "cua-cli"
+            shutil.copytree(skills_root / "cua-cli", standalone)
+            self.assertTrue((standalone / "scripts" / "checkpoint_plan.py").is_file())
+            self.assertIn(
+                "`dcc-backpack-modeling` skill's `references/native-ui.md`", router
+            )
 
         for trigger in (
             "default general dcc-cua",
@@ -1862,8 +1868,6 @@ class ReleaseWorkflowTests(unittest.TestCase):
         )
         self.assertNotIn("cargo metadata --format-version 1 --no-deps", script)
         self.assertLess(refresh, locked_validation)
-
-
 
 class DraftSourceBindingTests(unittest.TestCase):
     def environment(self):
