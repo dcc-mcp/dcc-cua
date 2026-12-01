@@ -7,6 +7,27 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
+function Find-ReleaseCiRun([string]$Branch, [string]$Head, [int]$PullNumber) {
+    # A PAT push normally triggers PR CI, but the Actions inventory can lag the push.
+    foreach ($delay in 0, 5, 10) {
+        if ($delay) { Start-Sleep -Seconds $delay }
+        try {
+            $json = gh api --method GET "repos/$Repository/actions/workflows/ci-checks.yml/runs" -f "branch=$Branch" -f "head_sha=$Head" -f 'per_page=100'
+            if ($LASTEXITCODE -ne 0) { throw "gh exited with $LASTEXITCODE" }
+            $runs = ($json | ConvertFrom-Json).workflow_runs
+            foreach ($run in $runs) {
+                if ($run.head_branch -cne $Branch -or $run.head_sha -cne $Head -or
+                    $null -eq $run.head_repository -or $run.head_repository.full_name -ne $Repository) { continue }
+                if ($run.event -eq 'workflow_dispatch') { return $run.id }
+                if ($run.event -eq 'pull_request' -and ($run.pull_requests | Where-Object number -eq $PullNumber)) { return $run.id }
+            }
+        } catch {
+            Write-Warning "CI inventory unavailable for $Branch at $Head. Keeping the fallback dispatch."
+            break
+        }
+    }
+}
+
 $components = @(
     [pscustomobject]@{
         Name = 'dcc-cua'
@@ -134,6 +155,19 @@ foreach ($component in $components) {
     $lease = "refs/heads/${branch}:${releaseHead}"
     git push "--force-with-lease=$lease" origin "HEAD:refs/heads/$branch"
     if ($LASTEXITCODE -ne 0) { throw "$branch update failed with code $LASTEXITCODE" }
+    $pushedHead = (git rev-parse --verify 'HEAD^{commit}').Trim()
+    if ($LASTEXITCODE -ne 0) { throw "$branch pushed head resolution failed" }
+    $existingRun = Find-ReleaseCiRun $branch $pushedHead $pullRequest.number
+    if ($null -ne $existingRun) {
+        Write-Host "CI run $existingRun already covers $branch at $pushedHead."
+        continue
+    }
+    $remoteRef = git ls-remote --refs origin "refs/heads/$branch"
+    if ($LASTEXITCODE -ne 0) { throw "$branch remote head lookup failed" }
+    if (-not $remoteRef -or ($remoteRef -split '\s+')[0] -cne $pushedHead) {
+        Write-Host "$branch moved since refresh. Skipping CI dispatch for $pushedHead."
+        continue
+    }
     gh workflow run ci-checks.yml --repo $Repository --ref $branch
     if ($LASTEXITCODE -ne 0) { throw "$branch CI dispatch failed with code $LASTEXITCODE" }
 }
