@@ -15,6 +15,7 @@ on:
       - 'scripts/test_obj_model_quality.py'
       - 'skills/dcc-model-quality/**'
       - 'plugins/dcc-cua-computer-use/skills/dcc-model-quality/**'
+      - 'plugins/dcc-cua-computer-use/skills/cua-cli/**'
       - 'scripts/fixtures/*dual_display*'
       - 'skills/cua-cli/scripts/action_sequence.py'
       - 'skills/cua-cli/scripts/checkpoint_plan.py'

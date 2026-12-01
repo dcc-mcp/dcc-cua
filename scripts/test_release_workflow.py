@@ -1557,6 +1557,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertIn(
                 "`dcc-backpack-modeling` skill's `references/native-ui.md`", router
             )
+            self.assertIn(
+                "plugins/dcc-cua-computer-use/skills/cua-cli/**",
+                BLENDER_WORKFLOW.read_text(encoding="utf-8"),
+            )
 
         for trigger in (
             "default general dcc-cua",
