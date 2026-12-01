@@ -1325,6 +1325,17 @@ pipe instead of being written to a same-user-writable temporary file or using
 `ExecutionPolicy Bypass`. Readiness, requests, and responses carry a checked
 protocol version, and the PowerShell policy-tier, sensitive-target, and stale
 fence decisions have fixture-driven behavioral tests.
+
+On Windows, background semantic UIA actions also accept a UIA descendant that
+belongs to a different renderer process only when that descendant is inside the
+exact selected window's native child hierarchy. The process image must be
+`msedgewebview2.exe`, the renderer HWND must still be visible and rooted under
+the selected top-level HWND, and the element must be on-screen with valid
+bounds. The observed process ID and native HWND are part of the element fence,
+so a stale or reparented element is rejected. This is narrow WebView2 support,
+not a blanket cross-process exception; detached windows, foreign renderers,
+overlays, raw-coordinate fallback, and unverified DPI or bounds remain
+unsupported.
 If the upstream Windows session start itself times out, Host reports
 `upstream_session.state: "visual_only"` and never re-enters that unresponsive
 driver session. Exact local WGC/UIA observation remains available only after

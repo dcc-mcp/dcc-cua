@@ -6,6 +6,7 @@ using System.Text;
 public static class DccMcpNativeUi {
   private const uint GuiInMenuMode = 0x00000004;
   private const uint GetWindowOwner = 4;
+  private const uint GetWindowRoot = 2;
 
   [StructLayout(LayoutKind.Sequential)]
   private struct NativeRect {
@@ -34,6 +35,10 @@ public static class DccMcpNativeUi {
   [DllImport("user32.dll")]
   public static extern IntPtr GetWindow(IntPtr hWnd, uint command);
 
+  [DllImport("user32.dll")]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  public static extern bool IsChild(IntPtr hWndParent, IntPtr hWnd);
+
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   public static extern int GetClassName(IntPtr hWnd, StringBuilder className, int maxCount);
 
@@ -47,6 +52,20 @@ public static class DccMcpNativeUi {
   [DllImport("user32.dll")]
   [return: MarshalAs(UnmanagedType.Bool)]
   public static extern bool IsIconic(IntPtr hWnd);
+
+  [DllImport("user32.dll")]
+  public static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+
+  public static bool IsVerifiedChildWindow(IntPtr root, IntPtr child, uint childProcessId) {
+    if (root == IntPtr.Zero || child == IntPtr.Zero || root == child) {
+      return false;
+    }
+    uint processId;
+    if (GetWindowThreadProcessId(child, out processId) == 0 || processId != childProcessId) {
+      return false;
+    }
+    return GetAncestor(child, GetWindowRoot) == root && IsChild(root, child) && IsWindowVisible(child);
+  }
 
   [DllImport("user32.dll")]
   [return: MarshalAs(UnmanagedType.Bool)]

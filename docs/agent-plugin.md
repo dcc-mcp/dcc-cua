@@ -224,6 +224,14 @@ inherit this UIA capability. Physical input retains its separate foreground,
 visibility and authorization checks. A refused activation does not authorize
 switching task modes to bypass the refusal.
 
+Windows WebView2 descendants are supported only by the semantic UIA path. The
+runtime revalidates that the target's UIA ancestry reaches the exact selected
+window, the foreign renderer is `msedgewebview2.exe`, and its native HWND is a
+visible descendant rooted under that same window. The element fence also binds
+the observed process ID and native HWND. Detached or reparented windows,
+unrelated processes, unowned overlays, offscreen elements, invalid bounds, and
+coordinate-based fallback remain refused.
+
 If the requested operation requires restoring the exact PID/HWND target,
 declare `change_window_state` in `start_task.allowed_methods` and call it
 through the same task. A maximized window does not require restoration merely

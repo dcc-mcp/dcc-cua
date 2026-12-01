@@ -1,0 +1,158 @@
+use rstest::rstest;
+use serde_json::json;
+
+use crate::windows::UiaWorker;
+
+use super::{evaluate_policy_fixture, policy_fixture_test_guard};
+
+#[rstest]
+fn embedded_webview_child_proof_is_narrow_and_fails_closed() {
+    let _guard = policy_fixture_test_guard();
+    let mut worker = UiaWorker::start().expect("start webview ownership fixture worker");
+    let baseline = json!({
+        "root_process_id": 42,
+        "ancestor_process_id": 900,
+        "target_process_id": 900,
+        "process_name": "msedgewebview2",
+        "native_child_verified": true,
+        "offscreen": false,
+        "bounds": {"x": 10, "y": 20, "width": 120, "height": 40},
+    });
+    let mut evaluate = |facts: serde_json::Value| {
+        evaluate_policy_fixture(
+            &mut worker,
+            json!({"operation":"verify_embedded_webview_child","facts":facts}),
+        )
+        .expect("webview ownership fixture response")["result"]
+            .as_bool()
+            .expect("boolean ownership result")
+    };
+
+    assert!(
+        evaluate(baseline.clone()),
+        "verified WebView2 child must be allowed"
+    );
+
+    let mut foreign_process = baseline.clone();
+    foreign_process["process_name"] = json!("unknown_embedded_process");
+    assert!(
+        !evaluate(foreign_process),
+        "unrelated renderer process must be rejected"
+    );
+
+    let mut detached = baseline.clone();
+    detached["native_child_verified"] = json!(false);
+    assert!(
+        !evaluate(detached),
+        "detached or reparented HWND must be rejected"
+    );
+
+    let mut changed_process = baseline.clone();
+    changed_process["target_process_id"] = json!(901);
+    assert!(!evaluate(changed_process), "ancestor and target must agree");
+
+    let mut offscreen = baseline.clone();
+    offscreen["offscreen"] = json!(true);
+    assert!(!evaluate(offscreen), "offscreen ancestor must be rejected");
+
+    let mut invalid_bounds = baseline.clone();
+    invalid_bounds["bounds"]["width"] = json!(0);
+    assert!(
+        !evaluate(invalid_bounds),
+        "unverifiable bounds must be rejected"
+    );
+}
+
+#[rstest]
+fn action_ancestry_requires_scope_ownership_and_target_geometry() {
+    let _guard = policy_fixture_test_guard();
+    let mut worker = UiaWorker::start().expect("start action ancestry fixture worker");
+    let visible_bounds = json!({"x": -240, "y": 32, "width": 120, "height": 40});
+    for (root_reached, cross_process, webview_proven, target_offscreen, bounds, denied) in [
+        (true, false, false, true, json!(null), false),
+        (true, true, true, false, visible_bounds.clone(), false),
+        (false, true, true, false, visible_bounds.clone(), true),
+        (true, true, false, false, visible_bounds.clone(), true),
+        (true, true, true, true, visible_bounds, true),
+        (true, true, true, false, json!(null), true),
+        (
+            true,
+            true,
+            true,
+            false,
+            json!({"x": 8, "y": 8, "width": 0, "height": 40}),
+            true,
+        ),
+    ] {
+        let response = evaluate_policy_fixture(
+            &mut worker,
+            json!({"operation": "denied_action_ancestry_reason", "facts": {
+                "root_reached": root_reached,
+                "cross_process": cross_process,
+                "webview_proven": webview_proven,
+                "target_offscreen": target_offscreen,
+                "target_bounds": bounds,
+            }}),
+        )
+        .expect("action ancestry fixture response");
+        assert_eq!(response["ok"], true);
+        assert!(response.get("result").is_some());
+        assert_eq!(response["result"].is_string(), denied, "{response}");
+    }
+}
+
+#[rstest]
+fn semantic_root_activation_backend_checks_root_identity_and_focusability() {
+    let _guard = policy_fixture_test_guard();
+    let mut worker = UiaWorker::start().expect("start existing policy fixture worker");
+    for (field, value, expected) in [
+        ("ready", json!(true), true),
+        ("process_id", json!(43), false),
+        ("window_handle", json!(78), false),
+        ("control_type", json!("ControlType.Pane"), false),
+        ("keyboard_focusable", json!(false), false),
+        ("enabled", json!(false), false),
+        ("visible", json!(false), false),
+        ("offscreen", json!(true), false),
+        ("minimized", json!(true), false),
+        ("same_root", json!(false), false),
+    ] {
+        let mut facts = json!({
+            "ready":true,"expected_process_id":42,"expected_window_handle":77,
+            "process_id":42,"window_handle":77,"control_type":"ControlType.Window",
+            "keyboard_focusable":true,"enabled":true,"visible":true,
+            "offscreen":false,"minimized":false,"same_root":true
+        });
+        facts[field] = value;
+        let response = evaluate_policy_fixture(
+            &mut worker,
+            json!({"operation":"exact_root_focus_allowed", "facts":facts}),
+        )
+        .expect("exact-root focus guard fixture response");
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["result"], expected, "guard field {field}");
+    }
+}
+
+#[rstest]
+fn semantic_root_activation_high_bit_uia_handle_matches_only_its_native_low_bits() {
+    let _guard = policy_fixture_test_guard();
+    let mut worker = UiaWorker::start().expect("start existing policy fixture worker");
+    let native_handle = 0x8000_0001_i64;
+    let signed_uia_handle = i64::from(i32::MIN + 1);
+    for (uia_handle, expected) in [(signed_uia_handle, true), (signed_uia_handle + 1, false)] {
+        let facts = json!({
+            "ready":true,"expected_process_id":42,"expected_window_handle":native_handle,
+            "process_id":42,"window_handle":uia_handle,"control_type":"ControlType.Window",
+            "keyboard_focusable":true,"enabled":true,"visible":true,
+            "offscreen":false,"minimized":false,"same_root":true
+        });
+        let response = evaluate_policy_fixture(
+            &mut worker,
+            json!({"operation":"exact_root_focus_allowed", "facts":facts}),
+        )
+        .expect("signed UIA HWND fixture response");
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["result"], expected, "UIA HWND {uia_handle}");
+    }
+}

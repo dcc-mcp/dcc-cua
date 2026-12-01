@@ -3,6 +3,8 @@ use rstest::rstest;
 #[cfg(windows)]
 mod coordinate_scope;
 mod uia_cache_request;
+#[cfg(windows)]
+mod uia_policy_fixture;
 
 #[cfg(windows)]
 use crate::wgc::{
@@ -125,6 +127,8 @@ fn test_element_fence(name: &str) -> crate::snapshot::ElementFence {
         class_name: "Edit".into(),
         policy_tier: "task_grant".into(),
         policy_category: "content_change".into(),
+        process_id: 42,
+        native_window_handle: 77,
     }
 }
 
@@ -1380,6 +1384,8 @@ fn snapshot_normalization_emits_flat_agent_friendly_elements() {
     assert_eq!(fence.class_name, "QAction");
     assert_eq!(fence.policy_tier, "task_grant");
     assert_eq!(fence.policy_category, "publishing");
+    assert_eq!(fence.process_id, 0);
+    assert_eq!(fence.native_window_handle, 0);
 }
 
 #[rstest]
@@ -1437,6 +1443,8 @@ fn windows_uia_reuses_only_scoped_path_hints_and_invalidates_on_stale_state() {
     assert!(backend.contains("Find-By-Path"));
     assert!(backend.contains("$script:controlPathCache.Remove($cacheKey)"));
     assert!(backend.contains("Matches-Expected-Fence"));
+    assert!(backend.contains("$currentProcessId -ne $targetProcessId"));
+    assert!(backend.contains("Verify-Embedded-WebView-Child"));
 }
 
 #[cfg(windows)]
@@ -1667,6 +1675,8 @@ fn powershell_fence_and_sensitive_target_policies_are_behaviorally_fixture_teste
         "class_name": "Button",
         "policy_tier": "action_confirmation",
         "policy_category": "destructive_write",
+        "process_id": 42,
+        "native_window_handle": 77,
     });
     let facts = json!({
         "identity": "42.7",
@@ -1676,6 +1686,8 @@ fn powershell_fence_and_sensitive_target_policies_are_behaviorally_fixture_teste
         "class_name": "Button",
         "policy_tier": "action_confirmation",
         "policy_category": "destructive_write",
+        "process_id": 42,
+        "native_window_handle": 77,
     });
     let matching = evaluate_policy_fixture(
         &mut worker,
@@ -1701,15 +1713,35 @@ fn powershell_fence_and_sensitive_target_policies_are_behaviorally_fixture_teste
                 "class_name": "Button",
                 "policy_tier": "action_confirmation",
                 "policy_category": "destructive_write",
+                "process_id": 42,
+                "native_window_handle": 77,
             },
         }),
     )
     .expect("case-changed fence fixture");
     assert_eq!(changed_case["result"], false);
 
+    let mut changed_process = expected.clone();
+    changed_process["process_id"] = json!(999);
+    let changed_process = evaluate_policy_fixture(
+        &mut worker,
+        json!({"operation":"matches_expected_fence","facts":facts.clone(),"expected":changed_process}),
+    )
+    .expect("process-changed fence fixture");
+    assert_eq!(changed_process["result"], false);
+
+    let mut reparented = expected.clone();
+    reparented["native_window_handle"] = json!(78);
+    let reparented = evaluate_policy_fixture(
+        &mut worker,
+        json!({"operation":"matches_expected_fence","facts":facts.clone(),"expected":reparented}),
+    )
+    .expect("reparented fence fixture");
+    assert_eq!(reparented["result"], false);
+
     let stale = evaluate_policy_fixture(&mut worker, json!({
         "operation": "matches_expected_fence",
-        "facts": {"identity": "changed", "is_password": false, "name": "Save", "automation_id": "SaveButton", "class_name": "Button", "policy_tier": "action_confirmation", "policy_category": "destructive_write"},
+        "facts": {"identity": "changed", "is_password": false, "name": "Save", "automation_id": "SaveButton", "class_name": "Button", "policy_tier": "action_confirmation", "policy_category": "destructive_write", "process_id": 42, "native_window_handle": 77},
         "expected": expected,
     }))
     .expect("stale fence fixture");
@@ -2083,64 +2115,6 @@ fn foreground_activation_platform_fixture() -> crate::WindowsForegroundActivatio
             {"phase":"restore_target_frame","api_return":1}],
         "foreground_poll_count":20
     })).unwrap()
-}
-
-#[cfg(windows)]
-#[rstest]
-fn semantic_root_activation_backend_checks_root_identity_and_focusability() {
-    let _guard = policy_fixture_test_guard();
-    let mut worker = UiaWorker::start().expect("start existing policy fixture worker");
-    for (field, value, expected) in [
-        ("ready", json!(true), true),
-        ("process_id", json!(43), false),
-        ("window_handle", json!(78), false),
-        ("control_type", json!("ControlType.Pane"), false),
-        ("keyboard_focusable", json!(false), false),
-        ("enabled", json!(false), false),
-        ("visible", json!(false), false),
-        ("offscreen", json!(true), false),
-        ("minimized", json!(true), false),
-        ("same_root", json!(false), false),
-    ] {
-        let mut facts = json!({
-            "ready":true,"expected_process_id":42,"expected_window_handle":77,
-            "process_id":42,"window_handle":77,"control_type":"ControlType.Window",
-            "keyboard_focusable":true,"enabled":true,"visible":true,
-            "offscreen":false,"minimized":false,"same_root":true
-        });
-        facts[field] = value;
-        let response = evaluate_policy_fixture(
-            &mut worker,
-            json!({"operation":"exact_root_focus_allowed", "facts":facts}),
-        )
-        .expect("exact-root focus guard fixture response");
-        assert_eq!(response["ok"], true);
-        assert_eq!(response["result"], expected, "guard field {field}");
-    }
-}
-
-#[cfg(windows)]
-#[rstest]
-fn semantic_root_activation_high_bit_uia_handle_matches_only_its_native_low_bits() {
-    let _guard = policy_fixture_test_guard();
-    let mut worker = UiaWorker::start().expect("start existing policy fixture worker");
-    let native_handle = 0x8000_0001_i64;
-    let signed_uia_handle = i64::from(i32::MIN + 1);
-    for (uia_handle, expected) in [(signed_uia_handle, true), (signed_uia_handle + 1, false)] {
-        let facts = json!({
-            "ready":true,"expected_process_id":42,"expected_window_handle":native_handle,
-            "process_id":42,"window_handle":uia_handle,"control_type":"ControlType.Window",
-            "keyboard_focusable":true,"enabled":true,"visible":true,
-            "offscreen":false,"minimized":false,"same_root":true
-        });
-        let response = evaluate_policy_fixture(
-            &mut worker,
-            json!({"operation":"exact_root_focus_allowed", "facts":facts}),
-        )
-        .expect("signed UIA HWND fixture response");
-        assert_eq!(response["ok"], true);
-        assert_eq!(response["result"], expected, "UIA HWND {uia_handle}");
-    }
 }
 
 #[rstest]
