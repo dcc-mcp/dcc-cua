@@ -6,6 +6,7 @@
 
 import argparse
 import hashlib
+import itertools
 import json
 import math
 import sys
@@ -28,6 +29,14 @@ def obj_index(value, count):
     if index == 0 or not -count <= index <= count:
         raise ValueError("OBJ index outside the defined array")
     return index - 1 if index > 0 else count + index
+
+
+def union_find_root(parent, item):
+    """Return an item's component root while compressing the parent path."""
+    while parent[item] != item:
+        parent[item] = parent[parent[item]]
+        item = parent[item]
+    return item
 
 
 def read_obj(path):
@@ -104,20 +113,16 @@ def shell_ids(faces, corners):
     """Join only faces sharing a complete geometric edge and both UV indices."""
     parent = list(range(len(faces)))
 
-    def root(index):
-        while parent[index] != index:
-            parent[index] = parent[parent[index]]
-            index = parent[index]
-        return index
-
     owners = {}
     for idx, (face, uv) in enumerate(zip(faces.tolist(), corners.tolist())):
         loop = list(zip(face, uv))
         for start, end in zip(loop, loop[1:] + loop[:1]):
             key = (start, end) if start < end else (end, start)
             previous = owners.setdefault(key, idx)
-            parent[root(idx)] = root(previous)
-    return np.asarray([root(i) for i in range(len(faces))])
+            current_root = union_find_root(parent, idx)
+            previous_root = union_find_root(parent, previous)
+            parent[current_root] = previous_root
+    return np.asarray([union_find_root(parent, index) for index in range(len(faces))])
 
 
 def edge_incidence(faces):
@@ -126,7 +131,7 @@ def edge_incidence(faces):
     forward = {}
     for face_index, face in enumerate(faces.tolist()):
         loop = face + face[:1]
-        for start, end in zip(loop, loop[1:]):
+        for start, end in itertools.pairwise(loop):
             edge = (start, end) if start < end else (end, start)
             owners.setdefault(edge, []).append(face_index)
             forward.setdefault(edge, []).append(start < end)
@@ -141,7 +146,7 @@ def nonmanifold_vertex_ids(faces, owners):
         for vertex in face:
             vertex_faces.setdefault(vertex, set()).add(face_index)
         loop = face + face[:1]
-        for start, end in zip(loop, loop[1:]):
+        for start, end in itertools.pairwise(loop):
             edge = (start, end) if start < end else (end, start)
             vertex_edges.setdefault(start, set()).add(edge)
             vertex_edges.setdefault(end, set()).add(edge)
@@ -155,18 +160,14 @@ def nonmanifold_vertex_ids(faces, owners):
 
         parent = {face: face for face in incident_faces}
 
-        def root(face):
-            while parent[face] != face:
-                parent[face] = parent[parent[face]]
-                face = parent[face]
-            return face
-
         for edge in incident_edges:
             edge_faces = owners[edge]
             if len(edge_faces) == 2:
                 left, right = edge_faces
-                parent[root(left)] = root(right)
-        if len({root(face) for face in incident_faces}) != 1:
+                left_root = union_find_root(parent, left)
+                right_root = union_find_root(parent, right)
+                parent[left_root] = right_root
+        if len({union_find_root(parent, face) for face in incident_faces}) != 1:
             nonmanifold.add(vertex)
     return nonmanifold
 
@@ -175,19 +176,15 @@ def face_components(faces, owners):
     """Partition faces through edges shared by exactly two indexed faces."""
     parent = list(range(len(faces)))
 
-    def root(face):
-        while parent[face] != face:
-            parent[face] = parent[parent[face]]
-            face = parent[face]
-        return face
-
     for edge_faces in owners.values():
         if len(edge_faces) == 2:
             left, right = edge_faces
-            parent[root(left)] = root(right)
+            left_root = union_find_root(parent, left)
+            right_root = union_find_root(parent, right)
+            parent[left_root] = right_root
     components = {}
     for face in range(len(faces)):
-        components.setdefault(root(face), []).append(face)
+        components.setdefault(union_find_root(parent, face), []).append(face)
     return list(components.values())
 
 
