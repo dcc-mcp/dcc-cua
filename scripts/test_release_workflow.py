@@ -56,6 +56,10 @@ MARKETPLACE_CUA_SKILL = (
     / "cua-cli"
     / "SKILL.md"
 )
+ROOT_MODEL_QUALITY = ROOT / "skills" / "dcc-model-quality"
+MARKETPLACE_MODEL_QUALITY = (
+    MARKETPLACE_PLUGIN / "skills" / "dcc-model-quality"
+)
 CHECKOUT_ACTION = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 DOWNLOAD_ACTION = "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093"
 UPLOAD_ACTION = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
@@ -537,7 +541,9 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 "/README.md text eol=lf",
                 "/README.zh-CN.md text eol=lf",
                 "/skills/cua-cli/SKILL.md text eol=lf",
+                "/skills/dcc-model-quality/** text eol=lf",
                 "/plugins/dcc-cua-computer-use/skills/cua-cli/SKILL.md text eol=lf",
+                "/plugins/dcc-cua-computer-use/skills/dcc-model-quality/** text eol=lf",
             }.issubset(attributes)
         )
         self.assertNotIn(b"\r", README.read_bytes())
@@ -1416,6 +1422,25 @@ class ReleaseWorkflowTests(unittest.TestCase):
             {path.name for path in MARKETPLACE_PLUGIN.iterdir()},
             {".codex-plugin", ".mcp.json", "skills"},
         )
+
+    def test_model_quality_standalone_and_marketplace_entries_are_identical(self):
+        expected = {
+            "SKILL.md",
+            "references/host-tools.md",
+            "scripts/check_obj.py",
+        }
+
+        def bundle(root: Path) -> dict[str, bytes]:
+            return {
+                path.relative_to(root).as_posix(): path.read_bytes()
+                for path in root.rglob("*")
+                if path.is_file()
+            }
+
+        standalone = bundle(ROOT_MODEL_QUALITY)
+        marketplace = bundle(MARKETPLACE_MODEL_QUALITY)
+        self.assertEqual(set(standalone), expected)
+        self.assertEqual(standalone, marketplace)
 
     def test_installed_marketplace_bundle_discovers_general_cua_router(self):
         marketplace = json.loads(MARKETPLACE.read_text(encoding="utf-8"))

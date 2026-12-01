@@ -120,7 +120,7 @@ def _write_extension_assets(directory: Path, version: str) -> None:
 
 
 def _write_native_archive(path: Path, source: Path) -> None:
-    members = ("README.md", "README.zh-CN.md", "skills/cua-cli/SKILL.md")
+    members = MODULE._NATIVE_DOCUMENTATION_MEMBERS
     if path.suffix == ".zip":
         with zipfile.ZipFile(path, "w") as archive:
             for member in members:
@@ -152,9 +152,14 @@ class ReleaseIntegrityTests(unittest.TestCase):
                 "README.md": b"English fixed stderr contract\n",
                 "README.zh-CN.md": b"Chinese fixed stderr contract\n",
                 "skills/cua-cli/SKILL.md": b"Skill fixed stderr contract\n",
+                "skills/dcc-model-quality/SKILL.md": b"Model skill\n",
+                "skills/dcc-model-quality/references/host-tools.md": b"Host tools\n",
+                "skills/dcc-model-quality/scripts/check_obj.py": b"portable audit\n",
             }
             for member, content in expected.items():
-                (source / member).write_bytes(content)
+                target = source / member
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(content)
 
             for name in ("dcc-cua.zip", "dcc-cua.tar.gz"):
                 with self.subTest(name=name):
