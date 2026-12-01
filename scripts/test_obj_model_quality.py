@@ -185,6 +185,31 @@ f 1/4 4/5 5/6
             report["face_normal_orientation"]["shell_signed_volumes"][0], 0
         )
 
+        translated_tetra = (
+            TETRA.replace(
+                "v 0 0 0",
+                "v -1073741824 -1073741824 -1073741824",
+            )
+            .replace(
+                "v 1 0 0",
+                "v -1073741823 -1073741824 -1073741824",
+            )
+            .replace(
+                "v 0 1 0",
+                "v -1073741824 -1073741823 -1073741824",
+            )
+            .replace(
+                "v 0 0 1",
+                "v -1073741824 -1073741824 -1073741823",
+            )
+        )
+        report = self.check(translated_tetra, 0, padding="0")
+        self.assertEqual("outward", report["face_normal_orientation"]["status"])
+        self.assertAlmostEqual(
+            1 / 6,
+            report["face_normal_orientation"]["shell_signed_volumes"][0],
+        )
+
         reversed_face = TETRA.replace("f 1/1 3/2 2/3", "f 1/1 2/3 3/2")
         report = self.check(reversed_face, 1, padding="0")
         self.assertEqual(3, report["topology"]["inconsistent_winding_edges"])
