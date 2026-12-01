@@ -50,7 +50,7 @@ jobs:
         with:
           toolchain: 1.95.0
       - run: cargo metadata --locked --no-deps --format-version 1
-      - run: python -B -m unittest scripts.test_release_workflow scripts.test_release_integrity scripts.test_verify_release_assets scripts.test_verify_final_archive scripts.test_verify_uploaded_artifact scripts.test_download_uploaded_artifact scripts.test_select_ci_source_sha scripts.test_refresh_release_please_prs scripts.test_resolve_release_recovery scripts.test_publish_verified_release scripts.test_release_identity_preflight
+      - run: python -B -m unittest scripts.test_release_workflow scripts.test_release_integrity scripts.test_verify_release_assets scripts.test_verify_final_archive scripts.test_verify_uploaded_artifact scripts.test_download_uploaded_artifact scripts.test_select_ci_source_sha scripts.test_refresh_release_please_prs scripts.test_resolve_release_recovery scripts.test_publish_verified_release scripts.test_release_identity_preflight scripts.test_verify_release_ci
 
   release-please:
     needs: validate
@@ -203,8 +203,56 @@ jobs:
           EXTENSION_SOURCE: ${{ steps.release.outputs['browser-extension/chrome--sha'] || steps.existing_release.outputs.extension_source_sha || steps.recovery.outputs.extension_source_sha }}
         run: python -B scripts/read_release_source_bindings.py
 
-  build:
+  verify-source-ci:
     needs: release-please
+    if: needs.release-please.outputs.release_created == 'true' || needs.release-please.outputs.extension_release_created == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 250
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require successful CI and three-platform Blender workflows
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NATIVE_CREATED: ${{ needs.release-please.outputs.release_created == 'true' }}
+          NATIVE_SOURCE: ${{ needs.release-please.outputs.source_sha }}
+          EXTENSION_CREATED: ${{ needs.release-please.outputs.extension_release_created == 'true' }}
+          EXTENSION_SOURCE: ${{ needs.release-please.outputs.extension_source_sha }}
+        run: |
+          set -euo pipefail
+          verify_source() {
+            git show "$GITHUB_SHA:scripts/verify_release_ci.py" |
+              python -B - \
+                --repository "$GITHUB_REPOSITORY" \
+                --source-sha "$1" \
+                --timeout-seconds 14400 \
+                --poll-seconds 30
+          }
+          checked=false
+          if [ "$NATIVE_CREATED" = true ]; then
+            verify_source "$NATIVE_SOURCE"
+            checked=true
+          fi
+          if [ "$EXTENSION_CREATED" = true ]; then
+            if [ "$NATIVE_CREATED" != true ] || [ "$EXTENSION_SOURCE" != "$NATIVE_SOURCE" ]; then
+              verify_source "$EXTENSION_SOURCE"
+              checked=true
+            fi
+          fi
+          if [ "$checked" != true ]; then
+            echo "release did not produce a source-bound artifact set" >&2
+            exit 1
+          fi
+
+  build:
+    needs: [release-please, verify-source-ci]
     if: needs.release-please.outputs.release_created == 'true'
     strategy:
       fail-fast: false
@@ -584,7 +632,7 @@ jobs:
           retention-days: 7
 
   package-browser-extension:
-    needs: release-please
+    needs: [release-please, verify-source-ci]
     if: needs.release-please.outputs.extension_release_created == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10

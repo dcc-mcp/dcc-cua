@@ -35,6 +35,7 @@ JOB_CONCLUSIONS = {
     **dict.fromkeys(("package-browser-extension", "attach-browser-extension-assets",
                      "publish-edge-addons", "publish-chrome-web-store", "publish-firefox-addons"), "skipped"),
 }
+GATED_JOB_CONCLUSIONS = {**JOB_CONCLUSIONS, "verify-source-ci": "success"}
 
 
 def positive_id(value):
@@ -82,12 +83,18 @@ def validate_producer(run, jobs, request, repository, repository_id):
                 or run.get(key, {}).get("full_name") != repository):
             raise ValueError("producer repository identity mismatch")
     rows = jobs.get("jobs", [])
-    if jobs.get("total_count") != len(rows) or len(rows) != len(JOB_CONCLUSIONS):
+    if jobs.get("total_count") != len(rows):
         raise ValueError("producer job listing is incomplete")
     by_name = {row["name"]: row for row in rows}
-    if len(by_name) != len(rows) or set(by_name) != set(JOB_CONCLUSIONS):
+    expected_graphs = (JOB_CONCLUSIONS, GATED_JOB_CONCLUSIONS)
+    expected = next(
+        (graph for graph in expected_graphs if set(by_name) == set(graph)), None
+    )
+    if len(by_name) != len(rows) or expected is None:
         raise ValueError("producer native job graph differs from the reviewed graph")
-    for name, conclusion in JOB_CONCLUSIONS.items():
+    if jobs.get("total_count") != len(expected):
+        raise ValueError("producer job listing is incomplete")
+    for name, conclusion in expected.items():
         row = by_name[name]
         positive_id(row.get("id"))
         if (row.get("run_id") != request["producer_run_id"] or row.get("run_attempt") != 1
