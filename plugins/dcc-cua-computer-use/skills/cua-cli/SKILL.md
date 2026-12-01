@@ -1,0 +1,167 @@
+---
+name: cua-cli
+description: >-
+  Default general dcc-cua control skill for exact-window DCC, browser, form,
+  native application, and independent background UI tasks. Automatically route
+  complex or dependent workflows through bounded decision programs, reuse an
+  existing live process, window, and document, serialize work on the same
+  document, parallelize explicitly isolated targets, and preserve evidence for
+  resume. Use for arbitrary dcc-cua tasks and for continuing an existing
+  application window.
+license: MIT-0
+metadata:
+  dcc-mcp:
+    dcc: computer-use
+    layer: infrastructure
+    compatibility: dcc-cua 0.2+ on Windows, macOS, or Linux.
+    version: "0.5.1"
+    search-hint: "default general dcc-cua arbitrary complex workflow automatic bounded decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA visual control banner"
+    tags: "computer-use, ui-control, infrastructure"
+---
+
+# General DCC-CUA router
+
+Use this installed skill as the default entry point for general application UI
+work. It applies to DCC interfaces, browsers, forms, native applications, and
+independent background controls. Workflow-specific skills add guidance only
+after this routing policy has selected the exact target and operating mode.
+
+Use the project-owned DCC-CUA path whenever the task requires UI control. Use
+an available typed DCC-MCP tool or an explicit application gesture adapter when
+it directly expresses the operation, then verify the typed result. Do not fall
+back to generic Computer Use or a browser-side control skill.
+
+For a task that explicitly asks for native UI modeling or hand-built artifact
+work, native UI is the required path. A typed geometry operation may support
+inspection or an explicitly requested scripted or batch route, but it must not
+replace the requested UI gestures or their evidence.
+
+Before the first observation or input, report
+`provider=dcc-cua runtime=<version> pid=<pid> hwnd=<hwnd>` for the bound target.
+
+## Recognize complex work
+
+Use a bounded decision program automatically when the next actions depend on
+repeated observations, the task spans targets or documents, or several UI and
+typed routes must be coordinated. The user does not need to request a program,
+parallel worker, or checkpoint.
+
+The following are ordinary DCC-CUA tasks for this skill, not exceptions that
+require a modeling-specific workflow:
+
+- Browser navigation, DOM inspection, and form entry.
+- Native DCC menus, dialogs, viewport gestures, and numeric controls.
+- Independent Windows background UIA edits or non-focus browser controls when
+  the Host advertises the required concurrency.
+- Continuation of a live application window and its current document.
+
+## Reuse the live target
+
+1. Inspect the local task journal and discover the current application target
+   before considering a launch. Match the recorded instance or process launch
+   identity, PID, HWND, and open document against live application state.
+2. Reuse the existing exact window. Renew its task lease or create a newly
+   authorized task for that same live window, then take a fresh observation.
+3. Treat a CUA session registry count of zero as insufficient evidence that a
+   window is absent. An existing exact window with a matching journal entry
+   remains eligible and must not trigger a replacement launch.
+4. Distinguish an attached application from a runtime-created instance. A CUA
+   launch returns a runtime-owned process identity, PID, and HWND. Carry that
+   identity and the current document forward through related steps.
+5. Do not open another GUI to retry a failed step. A different instance or
+   document is a new decision boundary and must be explicitly within scope.
+
+Use `start_task`, then `get_window_state`, then a bounded observation and action
+plan against that exact target. For same-document production continuation, do
+not run a new-document test fixture or modeling launcher.
+
+## Keep one task connection
+
+Agents use `dcc-cua mcp-server`. A terminal script may use
+`dcc-cua task-jsonl` only when the installed runtime advertises it. Inspect
+`dcc-cua manifest` and the command help before selecting the terminal path. A
+compatibility version in this skill does not prove that `task-jsonl` exists. If
+the runtime does not advertise it, use `mcp-server` or update the runtime.
+
+Keep one `mcp-server` or `task-jsonl` process open from `start_task` through all
+observations, actions, readbacks, and `stop_task`. Task IDs and observation,
+element, browser, and window-state references are connection-scoped. They
+cannot cross a disconnect or be reused by another connection.
+
+For `task-jsonl`, send one `{id,name,arguments}` object per line. Match every
+reply to its request ID and check protocol errors plus `result.isError` before
+reading `result.structuredContent`. Both surfaces expose the same
+`start_task`, `get_window_state`, bounded task calls, and `stop_task` lifecycle
+on their original connection.
+
+After a reconnect, create a new authorized task for the same verified live
+process, window, and document, then obtain a fresh observation. The local task
+journal can preserve native target identity across connections. It cannot make
+the old task or opaque references resumable.
+
+## Bound the decision program
+
+The packaged executable coordinator is
+[checkpoint_plan.py](../dcc-backpack-modeling/scripts/checkpoint_plan.py).
+Import its `Binding`, `Action`, `Batch`, `Readback`, and `run_program` contracts
+from the installed bundle. The caller supplies readback, decision, and dispatch
+callbacks for the current task. Do not copy the helper into a task document.
+
+- Declare at most 64 named actions in one batch and at most 64 batches in one
+  program.
+- Derive each next batch from a fresh application readback. Stop at visual,
+  creative, destructive, or otherwise unresolvable decisions.
+- Journal the binding, epoch, decision facts, declared actions, and planned
+  evidence before dispatch.
+- Require application readback after delivery. Record each action as verified,
+  not applied, in flight, or unknown.
+- If the 64-batch ceiling is reached, confirm the last verified checkpoint,
+  take a fresh readback, and start a new program with a new ID and checkpoint
+  directory while carrying forward completed batch identities.
+- Do not replay an in-flight or unknown action. Reconcile its actual effect on
+  the same target before deciding whether more input is authorized.
+
+A navigation or submission that replaces the document ends the current
+program. Verify the destination, bind the new document identity, and start a
+new program. Do not continue dispatching against the old document.
+
+For Blender, the explicit fresh-fixture demo is the
+[isolated Task JSONL acceptance fixture](../dcc-backpack-modeling/references/native-ui.md#run-the-isolated-task-jsonl-acceptance-fixture).
+It launches new Blender documents for an isolated test. It is not production
+continuation guidance and must not be run to retry work in an existing scene.
+
+## Parallelize only isolated domains
+
+Workers may plan concurrently. They may execute UI work concurrently only when
+each worker has its own exact PID or window and browser-tab binding, persistent
+connection, checkpoint, and isolated application state. The Host must advertise
+the required concurrency.
+
+Serialize every UI step that targets the same live document, including
+independent background controls that can mutate shared application state.
+Foreground gestures, held keys, active-tab changes, focused form entry, modal
+flows, and a dependent background operation run in order in one persistent
+session. Keep a selection and its commit on the same worker.
+
+Treat explicit isolation as a separate decision. It must bind a distinct
+document or desktop and verify that no shared focus, transaction, or
+application-global state remains.
+
+## Preserve evidence for resume
+
+Persist enough evidence to resume without guessing. Required evidence includes
+the target provider, runtime, PID, HWND, document identity, connection lifetime,
+batch ID, action receipt, and independent application proof.
+
+On resume, revalidate the same live binding and compare the recorded facts with
+a fresh readback before dispatch. Verified work remains completed. Not-applied
+work may be reconsidered. Unknown or in-flight work blocks replay until the
+application establishes a settled result.
+
+## Hand off workflow-specific work
+
+Use the installed `dcc-backpack-modeling` skill only when the request actually
+asks to rebuild or audit the three showcase backpacks. Use a model-quality skill
+only when the request asks to assess an existing model's quality. These skills
+add domain techniques. They do not replace this general router's target reuse,
+connection, concurrency, and evidence rules.
