@@ -221,6 +221,54 @@ def initial_snapshot(call, pid, window, report):
     return snapshot
 
 
+def first_click_with_readiness_retry(
+    call, pid, window, snapshot, viewport_fraction, report
+):
+    """Retry only a pre-input macOS focus race with a fresh exact-window capture."""
+    failures = []
+    for attempt in range(1, 4):
+        if attempt > 1:
+            snapshot = initial_snapshot(call, pid, window, report)
+        observation = snapshot["observation"]
+        x, y = viewport_fraction
+        click = {
+            "action": "click",
+            "input_kind": "raw_input",
+            "intent": "navigate",
+            "delivery_mode": "foreground",
+            "x": round(x * observation["width"]),
+            "y": round(y * observation["height"]),
+        }
+        try:
+            result = call(
+                "execute_action",
+                {
+                    "observation_id": snapshot["observation_id"],
+                    "action": click,
+                    "capture_after": True,
+                },
+            )
+        except RuntimeError:
+            failure = report.get("tool_failure") or {}
+            retryable = (
+                failure.get("code") == "target_unavailable"
+                and failure.get("reason") == "the exact macOS window lacks AX focus"
+                and failure.get("input_sent") is not True
+            )
+            if not retryable or attempt == 3:
+                raise
+            failures.append(dict(failure, attempt=attempt))
+            report["input_readiness_failures"] = failures
+            report.pop("tool_failure", None)
+            time.sleep(0.25 * attempt)
+            continue
+        report["input_readiness_attempts"] = attempt
+        if failures:
+            report["input_readiness_failures"] = failures
+        return result
+    raise AssertionError("unreachable")
+
+
 def measured_task_call(mcp, task, method, params, report, *, response_projection=None):
     begin = time.perf_counter()
     arguments = {"task_id": task, "method": method, "params": params}
@@ -398,10 +446,12 @@ def benchmark(binary, pid, window, directory, report, terminal_snapshot, respons
 
         observation = snapshot["observation"]
         state = wait_scene(directory, lambda s: "viewport_fraction" in s)
-        x, y = state["viewport_fraction"]
-        click = {"action": "click", "input_kind": "raw_input", "intent": "navigate", "delivery_mode": "foreground",
-                 "x": round(x * observation["width"]), "y": round(y * observation["height"])}
-        result = call("execute_action", {"observation_id": snapshot["observation_id"], "action": click, "capture_after": True})
+        if sys.platform == "darwin":
+            snapshot = initial_snapshot(call, pid, window, report)
+            observation = snapshot["observation"]
+        result = first_click_with_readiness_retry(
+            call, pid, window, snapshot, state["viewport_fraction"], report
+        )
         observation_id = next_observation(result)
         for case, example in CASES:
             before = set(state["objects"])
