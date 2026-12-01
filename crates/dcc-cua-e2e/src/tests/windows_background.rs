@@ -21,7 +21,7 @@ fn classify_foreground(guard: u64, targets: &[u64], observed: u64) -> Foreground
     }
 }
 
-#[test]
+#[rstest]
 fn foreground_probe_distinguishes_cleared_from_unrelated_windows() {
     assert_eq!(
         ForegroundProbe::Guard,
