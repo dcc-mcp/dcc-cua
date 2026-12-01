@@ -2159,7 +2159,32 @@ async fn handle_request_inner(
                     .await?;
             let result = {
                 let _input_turn = RAW_INPUT_QUEUE.lock().await;
-                let result = host.session.cursor_tool(&tool, arguments).await;
+                let result = if tool == "move_agent_cursor_presentation" {
+                    let object = arguments.as_object().ok_or_else(|| {
+                        HostError::Protocol(
+                            "move_agent_cursor_presentation arguments must be an object".into(),
+                        )
+                    })?;
+                    let coordinate = |name: &str| {
+                        object.get(name).and_then(Value::as_f64).ok_or_else(|| {
+                            HostError::Protocol(format!(
+                                "move_agent_cursor_presentation requires numeric {name}"
+                            ))
+                        })
+                    };
+                    let label = object.get("label").and_then(Value::as_str);
+                    host.session
+                        .cursor_presentation(
+                            coordinate("x")?,
+                            coordinate("y")?,
+                            coordinate("width")?,
+                            coordinate("height")?,
+                            label,
+                        )
+                        .await
+                } else {
+                    host.session.cursor_tool(&tool, arguments).await
+                };
                 host.finish_observation_sensitive_attempt(result)?
             };
             let marker = host.session.status()["marker"].clone();

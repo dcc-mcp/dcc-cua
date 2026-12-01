@@ -803,11 +803,21 @@ pub fn move_cursor_desktop(x: i32, y: i32) -> Result<(), String> {
     platform_windows::input::mouse::move_cursor_desktop(x, y).map_err(|error| error.to_string())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum WindowsOverlayCommand {
     PinAbove(u64),
-    ClickPulse { x: f64, y: f64 },
-    MoveTo { x: f64, y: f64, heading: f64 },
+    ClickPulse {
+        x: f64,
+        y: f64,
+    },
+    MoveTo {
+        x: f64,
+        y: f64,
+        heading: f64,
+        target: Option<[f64; 4]>,
+    },
+    ShowKeyCombo(Vec<String>),
+    SetSessionLabel(String),
 }
 
 pub fn send_overlay_command(session_id: String, command: WindowsOverlayCommand) {
@@ -822,18 +832,37 @@ fn upstream_overlay_command(command: WindowsOverlayCommand) -> cursor_overlay::O
         WindowsOverlayCommand::ClickPulse { x, y } => {
             cursor_overlay::OverlayCommand::ClickPulse { x, y }
         }
-        WindowsOverlayCommand::MoveTo { x, y, heading } => cursor_overlay::OverlayCommand::MoveTo {
+        WindowsOverlayCommand::MoveTo {
+            x,
+            y,
+            heading,
+            target,
+        } => cursor_overlay::OverlayCommand::MoveTo {
             x,
             y,
             end_heading_radians: heading,
-            // DCC's point-only overlay request does not carry element bounds.
-            target: None,
+            target,
         },
+        WindowsOverlayCommand::ShowKeyCombo(keys) => {
+            cursor_overlay::OverlayCommand::ShowKeyCombo(keys)
+        }
+        WindowsOverlayCommand::SetSessionLabel(label) => {
+            cursor_overlay::OverlayCommand::SetSessionLabel(label)
+        }
     }
 }
 
 pub async fn animate_cursor_to(session_id: String, x: f64, y: f64) {
     platform_windows::overlay::animate_cursor_to(session_id, x, y).await;
+}
+
+pub async fn animate_cursor_to_target(
+    session_id: String,
+    x: f64,
+    y: f64,
+    target: Option<[f64; 4]>,
+) {
+    platform_windows::overlay::animate_cursor_to_target(session_id, x, y, target).await;
 }
 
 #[derive(Debug, thiserror::Error)]

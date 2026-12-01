@@ -1406,6 +1406,12 @@ pub(crate) fn windows_input_dispatch_unknown(error: ComputerUseError) -> Compute
     )
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn centered_target_rect(x: i32, y: i32, size: f64) -> [f64; 4] {
+    let half = size / 2.0;
+    [f64::from(x) - half, f64::from(y) - half, size, size]
+}
+
 #[cfg(windows)]
 pub(crate) async fn perform_windows_foreground_fast_action(
     action: &ComputerUseAction,
@@ -1441,17 +1447,18 @@ pub(crate) async fn perform_windows_foreground_fast_action(
     let [left, top, _, _] = target.bounds;
     let screen_point =
         |point: ComputerUsePoint| (left + point.x.round() as i32, top + point.y.round() as i32);
-    let animate_to = |x: i32, y: i32| {
+    let animate_to = |x: i32, y: i32, target_rect: Option<[f64; 4]>| {
         dcc_cua_platform_windows::send_overlay_command(
             session_id.to_owned(),
             dcc_cua_platform_windows::WindowsOverlayCommand::PinAbove(target.window_id),
         );
         tokio::time::timeout(
             Duration::from_millis(CURSOR_GLIDE_MS + 70),
-            dcc_cua_platform_windows::animate_cursor_to(
+            dcc_cua_platform_windows::animate_cursor_to_target(
                 session_id.to_owned(),
                 f64::from(x),
                 f64::from(y),
+                target_rect,
             ),
         )
     };
@@ -1469,10 +1476,24 @@ pub(crate) async fn perform_windows_foreground_fast_action(
         } else {
             action.modifiers.clone()
         };
+        let (key_x, key_y) = action
+            .x
+            .zip(action.y)
+            .map(|(x, y)| ComputerUsePoint { x, y })
+            .map(screen_point)
+            .unwrap_or_else(|| {
+                let [left, top, width, height] = target.bounds;
+                (
+                    left.saturating_add(width / 2),
+                    top.saturating_add(height / 2),
+                )
+            });
+        let _ = animate_to(key_x, key_y, Some(centered_target_rect(key_x, key_y, 48.0))).await;
         let key_target = dcc_cua_platform_windows::UiaTarget {
             process_id: target.pid,
             window_handle: target.window_id,
         };
+        let dispatch_keys = keys.clone();
         {
             let _input_activity = control_banner.map(|banner| {
                 banner.begin_activity(banner_activity_for_action_phase(
@@ -1492,7 +1513,11 @@ pub(crate) async fn perform_windows_foreground_fast_action(
                     )
                 })?;
                 if let Some(duration_ms) = hold_duration_ms {
-                    super::windows_held_key::send_windows_key_holds(window_id, &keys, duration_ms)
+                    super::windows_held_key::send_windows_key_holds(
+                        window_id,
+                        &dispatch_keys,
+                        duration_ms,
+                    )
                 } else {
                     let modifiers: Vec<&str> = modifiers.iter().map(String::as_str).collect();
                     dcc_cua_platform_windows::send_key_synthesized(window_id, &key, &modifiers)
@@ -1512,6 +1537,10 @@ pub(crate) async fn perform_windows_foreground_fast_action(
                 )
             })??;
         }
+        dcc_cua_platform_windows::send_overlay_command(
+            session_id.to_owned(),
+            dcc_cua_platform_windows::WindowsOverlayCommand::ShowKeyCombo(keys.clone()),
+        );
         action.duration_ms.map_or_else(
             || "Sent scoped Windows keypress.".to_owned(),
             |duration_ms| format!("Sent scoped Windows held keypress for {duration_ms} ms."),
@@ -1531,7 +1560,12 @@ pub(crate) async fn perform_windows_foreground_fast_action(
                 .map(|point| screen_point(*point))
                 .collect::<Vec<_>>()
         });
-        let _ = animate_to(from_x, from_y).await;
+        let _ = animate_to(
+            from_x,
+            from_y,
+            Some(centered_target_rect(from_x, from_y, 48.0)),
+        )
+        .await;
         dcc_cua_platform_windows::send_overlay_command(
             session_id.to_owned(),
             dcc_cua_platform_windows::WindowsOverlayCommand::ClickPulse {
@@ -1545,6 +1579,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
                 x: f64::from(to_x),
                 y: f64::from(to_y),
                 heading: std::f64::consts::FRAC_PI_4,
+                target: Some(centered_target_rect(to_x, to_y, 48.0)),
             },
         );
         let duration_ms = action.duration_ms.unwrap_or(500);
@@ -1729,7 +1764,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
             x: action.x.unwrap_or_default(),
             y: action.y.unwrap_or_default(),
         });
-        let _ = animate_to(x, y).await;
+        let _ = animate_to(x, y, Some(centered_target_rect(x, y, 48.0))).await;
         dcc_cua_platform_windows::send_overlay_command(
             session_id.to_owned(),
             dcc_cua_platform_windows::WindowsOverlayCommand::ClickPulse {

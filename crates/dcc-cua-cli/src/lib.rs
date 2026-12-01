@@ -322,7 +322,12 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         } else {
             mcp_server::Framing::Mcp
         };
-        mcp_server::run(diagnostics_directory(&flags)?, framing).await?;
+        mcp_server::run(
+            diagnostics_directory(&flags)?,
+            framing,
+            flag_value(&flags, "--agent-name"),
+        )
+        .await?;
         return Ok(());
     }
     if command == "connections" {

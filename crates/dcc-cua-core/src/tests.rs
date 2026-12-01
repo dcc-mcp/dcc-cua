@@ -366,6 +366,14 @@ fn windows_local_route_includes_foreground_cursor_move() {
     }));
 }
 
+#[test]
+fn pointer_target_highlight_is_centred_on_the_action_point() {
+    assert_eq!(
+        centered_target_rect(100, 200, 48.0),
+        [76.0, 176.0, 48.0, 48.0]
+    );
+}
+
 #[rstest]
 fn windows_click_dispatch_failure_is_typed_without_parsing_upstream_prose() {
     let error = windows_input_dispatch_unknown(ComputerUseError::new(

@@ -1202,6 +1202,12 @@ async fn launch_owned_browser_target(
             "session": session_id,
             "capture_scope": "window",
             "cursor_theme": {"theme_id": MOUSE_CURSOR_THEME, "reduced_motion": "auto"},
+            "cursor_motion": {
+                "style": "magnetic",
+                "timing": "steady",
+                "effects": {"magnet": true, "ripple": true}
+            },
+            "cursor_badge": {"show_session_label": true},
             "_public_session_label": label,
         })
         .to_string(),
@@ -1626,6 +1632,8 @@ pub struct ComputerUseSession {
     agent_name: String,
     session_id: String,
     marker: ComputerUseMarker,
+    last_cursor_presentation: Option<serde_json::Value>,
+    cursor_presentation_sequence: u64,
     control_banner: Option<ControlBanner>,
     target: Option<WindowTarget>,
     pub(crate) observation: Option<ComputerUseObservation>,
@@ -1708,6 +1716,8 @@ impl ComputerUseSession {
         request: &ComputerUseSessionStartRequest,
         activation: Option<Value>,
     ) -> ComputerUseResult<Value> {
+        self.last_cursor_presentation = None;
+        self.cursor_presentation_sequence = 0;
         #[cfg(windows)]
         {
             self.native_frame_metadata = None;
@@ -1824,6 +1834,12 @@ impl ComputerUseDesktopSession {
                 "session": self.session_id,
                 "capture_scope": "desktop",
                 "cursor_theme": {"theme_id": MOUSE_CURSOR_THEME, "reduced_motion": "auto"},
+                "cursor_motion": {
+                    "style": "magnetic",
+                    "timing": "steady",
+                    "effects": {"magnet": true, "ripple": true}
+                },
+                "cursor_badge": {"show_session_label": true},
                 "_public_session_label": self.marker.label,
             })
             .to_string(),

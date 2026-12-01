@@ -87,6 +87,19 @@ fn client_display_name(params: &Value) -> String {
     "Agent".into()
 }
 
+fn terminal_client_info(agent_name: Option<&str>) -> Value {
+    let (name, title) = agent_name
+        .filter(|name| !name.trim().is_empty())
+        .map_or(("dcc-cua-task-jsonl", "DCC-CUA CLI"), |name| (name, name));
+    json!({
+        "clientInfo": {
+            "name": name,
+            "title": title,
+            "version": env!("CARGO_PKG_VERSION")
+        }
+    })
+}
+
 struct TaskBrowserPrepareAuthorizationHost {
     expected_public_session: String,
     bound_driver_session: Mutex<Option<BoundDriverSession>>,
@@ -1199,6 +1212,7 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
             | "get_input_state"
             | "session_health"
             | "poll_session_events"
+            | "cursor_tool"
             | "clipboard_capture_secret"
             | "live_observation_start"
             | "live_observation_state"
@@ -1240,6 +1254,74 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
     capture_popup::validate_params(method, params)?;
     if method == "execute_action" {
         validate_execute_action_params(params)?;
+    }
+    if method == "cursor_tool" {
+        let object = params
+            .as_object()
+            .ok_or_else(|| "cursor_tool params must be an object".to_owned())?;
+        let tool = object.get("tool").and_then(Value::as_str);
+        let arguments = object
+            .get("arguments")
+            .and_then(Value::as_object)
+            .ok_or_else(|| "task cursor_tool arguments must be an object".to_owned())?;
+        if object.len() != 2 {
+            return Err("task cursor_tool accepts only tool and arguments".into());
+        }
+        match tool {
+            Some("get_agent_cursor_state") if arguments.is_empty() => {}
+            Some("move_agent_cursor_presentation") => {
+                if arguments
+                    .keys()
+                    .any(|key| !matches!(key.as_str(), "x" | "y" | "width" | "height" | "label"))
+                {
+                    return Err(
+                        "cursor presentation accepts only normalized x/y/width/height and optional label"
+                            .into(),
+                    );
+                }
+                let value = |name: &str| {
+                    arguments
+                        .get(name)
+                        .and_then(Value::as_f64)
+                        .ok_or_else(|| format!("cursor presentation requires numeric {name}"))
+                };
+                let (x, y, width, height) =
+                    (value("x")?, value("y")?, value("width")?, value("height")?);
+                if ![x, y, width, height].iter().all(|value| value.is_finite())
+                    || x < 0.0
+                    || y < 0.0
+                    || width <= 0.0
+                    || height <= 0.0
+                    || x + width > 1.000_001
+                    || y + height > 1.000_001
+                {
+                    return Err(
+                        "cursor presentation rect must be normalized inside the target".into(),
+                    );
+                }
+                if arguments.get("label").is_some_and(|label| {
+                    label.as_str().is_none_or(|label| {
+                        label.trim() != label
+                            || label.is_empty()
+                            || label.chars().count() > 48
+                            || label.chars().any(char::is_control)
+                    })
+                }) {
+                    return Err(
+                        "cursor presentation label must be 1..48 printable characters".into(),
+                    );
+                }
+            }
+            Some("get_agent_cursor_state") => {
+                return Err("task get_agent_cursor_state arguments must be an empty object".into());
+            }
+            Some(other) => {
+                return Err(format!(
+                    "task cursor_tool permits only get_agent_cursor_state or move_agent_cursor_presentation, got {other:?}"
+                ));
+            }
+            None => return Err("task cursor_tool requires a tool name".into()),
+        }
     }
     if method == "browser_extension_call"
         && !matches!(
@@ -1823,10 +1905,16 @@ fn runtime_build() -> RuntimeBuildIdentity {
 pub(crate) async fn run(
     diagnostics_dir: Option<std::path::PathBuf>,
     framing: Framing,
+    terminal_agent_name: Option<String>,
 ) -> Result<(), Box<dyn Error>> {
     let mut server = TaskAuthorizationServer::automatic();
     server.workflows = workflows::startup_policy()?;
     server.diagnostics = Some(ConnectionDiagnostics::new(runtime_build(), diagnostics_dir));
+    if framing == Framing::Terminal
+        && let Some(agent_name) = terminal_agent_name.as_deref()
+    {
+        server.initialize_client(&terminal_client_info(Some(agent_name)));
+    }
     let mut input = BufReader::new(tokio::io::stdin());
     let mut output = BufWriter::new(tokio::io::stdout());
     run_connection(server, &mut input, &mut output, framing).await
@@ -1840,9 +1928,7 @@ async fn run_connection<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
 ) -> Result<(), Box<dyn Error>> {
     let mut reason = CloseReason::InputError;
     if framing == Framing::Terminal {
-        server.initialize_client(&json!({"clientInfo": {
-            "name": "dcc-cua-task-jsonl", "title": "DCC-CUA CLI", "version": env!("CARGO_PKG_VERSION")
-        }}));
+        server.initialize_client(&terminal_client_info(None));
     }
     let result = run_transport(&mut server, input, output, &mut reason, framing).await;
     // Preserve the last observed task/Host associations at disconnect. Dropping

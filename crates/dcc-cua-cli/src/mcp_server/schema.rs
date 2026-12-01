@@ -1,5 +1,69 @@
 use super::*;
 
+const PIXELS_ONLY_TASK_METHODS: &[&str] = &[
+    "get_window_state",
+    "change_window_state",
+    "minimize_window",
+    "set_window_frame",
+    "snapshot",
+    "execute_action",
+    "get_session_state",
+    "get_input_state",
+    "session_health",
+    "poll_session_events",
+    "cursor_tool",
+    "live_observation_start",
+    "live_observation_state",
+    "live_observation_stop",
+    "recording_start",
+    "recording_state",
+    "recording_stop",
+    "capture_preparation_begin",
+    "capture_preparation_state",
+    "capture_preparation_stop",
+    "capture_preparation_snapshot",
+];
+
+const ALL_TASK_METHODS: &[&str] = &[
+    "get_window_state",
+    "change_window_state",
+    "minimize_window",
+    "set_window_frame",
+    "snapshot",
+    "accessibility_snapshot",
+    "verify_state",
+    "capture_preparation_begin",
+    "capture_preparation_state",
+    "capture_preparation_stop",
+    "capture_preparation_snapshot",
+    "find",
+    "wait_for",
+    "execute_action",
+    "get_session_state",
+    "get_input_state",
+    "session_health",
+    "poll_session_events",
+    "cursor_tool",
+    "clipboard_capture_secret",
+    "browser_snapshot",
+    "browser_prepare",
+    "browser_navigate",
+    "browser_click",
+    "browser_type",
+    "browser_pointer",
+    "browser_set_input_files",
+    "browser_download",
+    "browser_dialog",
+    "browser_extension_status",
+    "browser_extension_call",
+    "live_observation_start",
+    "live_observation_state",
+    "live_observation_stop",
+    "recording_start",
+    "recording_state",
+    "recording_stop",
+];
+
 fn native_minimize_scope_schema() -> Value {
     json!({
         "title": "Observation-bound native window minimize",
@@ -192,13 +256,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "properties": {
                             "surface": {"const": "window"},
                             "allowed_browser_origins": {"maxItems": 0},
-                            "allowed_methods": {"items": {"enum": [
-                                "get_window_state", "change_window_state", "minimize_window", "set_window_frame", "snapshot",
-                                "execute_action", "get_session_state", "get_input_state", "session_health", "poll_session_events",
-                                "live_observation_start", "live_observation_state", "live_observation_stop",
-                                "recording_start", "recording_state", "recording_stop"
-                                ,"capture_preparation_begin", "capture_preparation_state", "capture_preparation_stop", "capture_preparation_snapshot"
-                            ]}},
+                            "allowed_methods": {"items": {"enum": PIXELS_ONLY_TASK_METHODS}},
                             "allowed_actions": {"items": pixels_action_scope_schema()}
                         }
                     }
@@ -273,18 +331,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "minItems": 1,
                         "maxItems": MAX_ALLOWED_METHODS,
                         "uniqueItems": true,
-                        "items": {"type": "string", "enum": [
-                            "get_window_state", "change_window_state", "minimize_window", "set_window_frame", "snapshot", "accessibility_snapshot", "verify_state",
-                            "capture_preparation_begin", "capture_preparation_state", "capture_preparation_stop", "capture_preparation_snapshot",
-                            "find", "wait_for", "execute_action", "get_session_state",
-                            "get_input_state", "session_health", "poll_session_events",
-                            "clipboard_capture_secret", "browser_snapshot", "browser_prepare",
-                            "browser_navigate", "browser_click", "browser_type", "browser_pointer",
-                            "browser_set_input_files", "browser_download", "browser_dialog",
-                            "browser_extension_status", "browser_extension_call",
-                            "live_observation_start", "live_observation_state", "live_observation_stop",
-                            "recording_start", "recording_state", "recording_stop"
-                        ]}
+                        "items": {"type": "string", "enum": ALL_TASK_METHODS}
                     },
                     "allowed_actions": {
                         "type": "array",

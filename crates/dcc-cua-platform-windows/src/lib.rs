@@ -87,7 +87,7 @@ pub use input::{
     RelativeMoveInjection, WindowsForegroundClickError, WindowsForegroundClickOutcome,
     WindowsForegroundClickPreflightFailure, WindowsForegroundClickPreflightReason,
     WindowsHeldKeyError, WindowsInputCount, WindowsOverlayCommand, WindowsPostButtonUpSnapshot,
-    animate_cursor_to, cursor_position, inject_absolute_mouse_move,
+    animate_cursor_to, animate_cursor_to_target, cursor_position, inject_absolute_mouse_move,
     inject_combined_source_move_and_left_down, inject_consumable_mouse_move, inject_drag_screen,
     inject_mouse_button, inject_relative_mouse_move, move_cursor_desktop,
     post_message_blocked_by_uipi, send_click_exact_foreground_mods,

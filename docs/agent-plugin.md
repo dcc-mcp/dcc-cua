@@ -514,6 +514,48 @@ display. It measures action intervals and independently reopens both saved
 scenes. Its FIFO scheduler serializes workers assigned to one display and
 admits independent display queues concurrently.
 
+Parallel terminal agents should set `dcc-cua task-jsonl --agent-name <name>`.
+The name is display metadata, not identity or authority. Each live task keeps
+its own upstream cursor, derived from the runtime session id, so multiple
+workers retain distinct colors and labels while sharing one desktop. Pointer
+and keyboard actions move the owning cursor before dispatch and the Windows
+fast path reports key combinations plus a bounded target glow. Keep each
+`task-jsonl` connection open from `start_task` through `stop_task`; do not use
+the cursor label as evidence that an application mutation succeeded.
+
+For visual object focus without physical input, a task can call `cursor_tool`
+with `move_agent_cursor_presentation`. The request carries a normalized target
+rectangle and optional action label inside the exact bound window. The method
+moves only the synthetic observer cursor, emits a target glow on Windows, and
+always reports `physical_input_sent=false`. `get_agent_cursor_state` remains a
+read-only diagnostic under the same task. Its response adds `agent_name`,
+`session_id`, and the last presentation receipt, including a per-session
+monotonic `sequence`, resolved screen-space rectangle, and `target_glow`
+highlight. The glow is transient presentation feedback. Do not infer object
+selection, completed input, or application mutation from it. Windows applies
+the dynamic label and target glow. macOS and Linux return
+`highlight.kind="none"` and `display_label_updated=false` because their current
+upstream cursor-move contract carries only a point; callers must not present
+that as equivalent visual highlighting.
+
+The repository includes a two-worker smoke test for this contract:
+
+```bash
+python -B scripts/test_parallel_agent_cursors.py \
+  --binary ./dcc-cua \
+  --pid <exact-pid> \
+  --window-id <exact-hwnd> \
+  --agent Mika \
+  --agent Lin \
+  --report parallel-cursors.json
+```
+
+Both workers open bounded `cursor_tool`-only tasks against the same exact target.
+The report fails unless each state names its own agent, retains its own
+monotonic presentation, and resolves to a different visual target. Use a
+disposable or idle exact window and keep its foreground/visibility stable for
+the short run.
+
 Startup, action and reopening clocks are separate. The native benchmark runs
 on Linux. The existing Windows and macOS Blender acceptance remains in place.
 Agents on one foreground desktop share its native pointer. Host-model usage

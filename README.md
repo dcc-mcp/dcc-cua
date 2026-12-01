@@ -822,6 +822,21 @@ Keep the process open and send one `{id,name,arguments}` object per line. It
 runs the same task service as `dcc-cua mcp-server` and initializes its
 connection as `dcc-cua-task-jsonl` for diagnostics and browser-provider discovery. The tool names,
 arguments, scoped task IDs and results follow the MCP task contract.
+Parallel workers can pass `--agent-name NAME` to give each connection a stable
+visible cursor label. Distinct runtime sessions keep distinct cursor colors;
+pointer and keyboard actions move the matching cursor before dispatch.
+`cursor_tool` also exposes a physical-input-free
+`move_agent_cursor_presentation` operation for normalized object focus
+rectangles and short action labels. Its receipt carries a
+per-session monotonic `sequence`, the resolved target rectangle, and a
+`target_glow` highlight. `get_agent_cursor_state` retains that last
+presentation and adds the owning agent and session identifiers so parallel
+workers can be inspected independently. Windows currently provides the
+dynamic action label and target glow. macOS and Linux retain distinct named
+agent cursors and expose their movement through the same diagnostic contract;
+their upstream cursor-move input still accepts only a point, so the response
+explicitly reports `highlight.kind="none"` there instead of claiming an
+unsupported visual.
 Each reply carries the matching ID and either a tool result or a protocol error.
 Check `result.isError` before consuming `result.structuredContent`. Use
 `start_task` once with the exact target and bounded actions, reuse its task ID
@@ -830,7 +845,7 @@ in `dcc_cua_task_call`, then call `stop_task` on the same connection.
 A terminal-only example reads connection metrics without targeting a window:
 
 ```bash
-echo '{"id":1,"name":"dcc_cua_metrics","arguments":{}}' | dcc-cua task-jsonl
+echo '{"id":1,"name":"dcc_cua_metrics","arguments":{}}' | dcc-cua task-jsonl --agent-name "Mika"
 ```
 
 For a complete native-input example, run the Blender benchmark from a checkout.
