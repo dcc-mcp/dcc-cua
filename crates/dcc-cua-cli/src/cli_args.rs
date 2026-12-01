@@ -175,8 +175,18 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "-h",
 ];
 
-pub(super) fn reject_unknown_flags(flags: &[String]) -> Result<(), String> {
-    for argument in flags {
+const LAUNCH_VALUE_FLAG_NAMES: &[&str] = &[
+    "--aumid",
+    "--bundle-id",
+    "--launch-path",
+    "--name",
+    "--path",
+    "--url",
+];
+
+pub(super) fn reject_unknown_flags(command: &str, flags: &[String]) -> Result<(), String> {
+    for index in flag_indices_for_command(command, flags) {
+        let argument = &flags[index];
         let Some(name) = (argument.starts_with("--") || argument == "-h").then(|| {
             argument
                 .split_once('=')
@@ -187,8 +197,67 @@ pub(super) fn reject_unknown_flags(flags: &[String]) -> Result<(), String> {
         if !KNOWN_FLAG_NAMES.contains(&name) {
             return Err("unknown option; use `help` to list supported options".into());
         }
+        if command == "launch" && argument == "--arg" && index + 1 == flags.len() {
+            return Err("--arg requires a value".into());
+        }
     }
     Ok(())
+}
+
+fn flag_indices(flags: &[String]) -> Vec<usize> {
+    flag_indices_with_consumed_values(flags, &[], false)
+}
+
+fn launch_flag_indices(flags: &[String]) -> Vec<usize> {
+    flag_indices_with_consumed_values(flags, LAUNCH_VALUE_FLAG_NAMES, true)
+}
+
+fn flag_indices_for_command(command: &str, flags: &[String]) -> Vec<usize> {
+    if command == "launch" {
+        launch_flag_indices(flags)
+    } else {
+        flag_indices(flags)
+    }
+}
+
+fn flag_indices_with_consumed_values(
+    flags: &[String],
+    value_flag_names: &[&str],
+    opaque_launch_arguments: bool,
+) -> Vec<usize> {
+    let mut indices = Vec::new();
+    let mut index = 0;
+    while index < flags.len() {
+        if is_flag_token(&flags[index]) {
+            indices.push(index);
+            // A typed launch argument is opaque even when it begins with `--`.
+            let name = flag_name(&flags[index]);
+            let has_inline_value = flags[index].contains('=');
+            let next_is_consumed_value = !has_inline_value
+                && flags.get(index + 1).is_some_and(|next| {
+                    value_flag_names.contains(&name)
+                        && (!is_flag_token(next) || is_known_flag_token(next))
+                });
+            let consumes_next =
+                (opaque_launch_arguments && flags[index] == "--arg") || next_is_consumed_value;
+            index += if consumes_next { 2 } else { 1 };
+        } else {
+            index += 1;
+        }
+    }
+    indices
+}
+
+fn is_flag_token(argument: &str) -> bool {
+    argument.starts_with("--") || argument == "-h"
+}
+
+fn is_known_flag_token(argument: &str) -> bool {
+    is_flag_token(argument) && KNOWN_FLAG_NAMES.contains(&flag_name(argument))
+}
+
+fn flag_name(argument: &str) -> &str {
+    argument.split_once('=').map_or(argument, |(name, _)| name)
 }
 
 pub(super) fn diagnostics_only_requested(command: &str, flags: &[String]) -> Result<bool, String> {
@@ -206,7 +275,16 @@ fn local_doctor_mode_requested(
 ) -> Result<bool, String> {
     let supplied =
         |argument: &str| argument.split_once('=').map_or(argument, |(name, _)| name) == option;
-    if !supplied(command) && !flags.iter().any(|argument| supplied(argument)) {
+    let flag_indices = if command == "launch" {
+        launch_flag_indices(flags)
+    } else {
+        (0..flags.len()).collect()
+    };
+    if !supplied(command)
+        && !flag_indices
+            .into_iter()
+            .any(|index| supplied(&flags[index]))
+    {
         return Ok(false);
     }
     if command != "doctor" {
@@ -221,7 +299,16 @@ fn local_doctor_mode_requested(
 }
 
 pub(super) fn flag_value(flags: &[String], name: &str) -> Option<String> {
-    flags.iter().enumerate().find_map(|(index, flag)| {
+    flag_value_from_indices(flags, flag_indices(flags), name)
+}
+
+pub(super) fn launch_flag_value(flags: &[String], name: &str) -> Option<String> {
+    flag_value_from_indices(flags, launch_flag_indices(flags), name)
+}
+
+fn flag_value_from_indices(flags: &[String], indices: Vec<usize>, name: &str) -> Option<String> {
+    indices.into_iter().find_map(|index| {
+        let flag = &flags[index];
         if flag == name {
             flags.get(index + 1).cloned()
         } else {
@@ -237,10 +324,18 @@ pub(super) fn application_label(flags: &[String]) -> String {
 }
 
 pub(super) fn flag_values(flags: &[String], name: &str) -> Vec<String> {
-    flags
-        .iter()
-        .enumerate()
-        .filter_map(|(index, flag)| {
+    flag_values_from_indices(flags, flag_indices(flags), name)
+}
+
+pub(super) fn launch_flag_values(flags: &[String], name: &str) -> Vec<String> {
+    flag_values_from_indices(flags, launch_flag_indices(flags), name)
+}
+
+fn flag_values_from_indices(flags: &[String], indices: Vec<usize>, name: &str) -> Vec<String> {
+    indices
+        .into_iter()
+        .filter_map(|index| {
+            let flag = &flags[index];
             if flag == name {
                 flags.get(index + 1).cloned()
             } else {
@@ -252,7 +347,8 @@ pub(super) fn flag_values(flags: &[String], name: &str) -> Vec<String> {
 
 pub(super) fn checked_flag_values(flags: &[String], name: &str) -> Result<Vec<String>, String> {
     let mut values = Vec::new();
-    for (index, flag) in flags.iter().enumerate() {
+    for index in flag_indices(flags) {
+        let flag = &flags[index];
         let value = if flag == name {
             let value = flags
                 .get(index + 1)
@@ -314,15 +410,23 @@ pub(super) fn bounded_u32(
 }
 
 pub(super) fn has_flag(flags: &[String], name: &str) -> bool {
-    flags
-        .iter()
-        .any(|flag| flag == name || inline_flag_value(flag, name).is_some())
+    has_flag_from_indices(flags, flag_indices(flags), name)
+}
+
+pub(super) fn launch_has_flag(flags: &[String], name: &str) -> bool {
+    has_flag_from_indices(flags, launch_flag_indices(flags), name)
+}
+
+fn has_flag_from_indices(flags: &[String], indices: Vec<usize>, name: &str) -> bool {
+    indices
+        .into_iter()
+        .any(|index| flags[index] == name || inline_flag_value(&flags[index], name).is_some())
 }
 
 pub(super) fn is_help_request(command: &str, flags: &[String]) -> bool {
     matches!(command, "help" | "--help" | "-h")
-        || has_flag(flags, "--help")
-        || has_flag(flags, "-h")
+        || has_flag_from_indices(flags, flag_indices_for_command(command, flags), "--help")
+        || has_flag_from_indices(flags, flag_indices_for_command(command, flags), "-h")
 }
 
 pub(super) fn print_help() -> std::io::Result<()> {

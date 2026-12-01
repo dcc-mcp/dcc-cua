@@ -155,6 +155,24 @@ async fn launch_mapping_matches_the_actual_native_sdk_schema() {
 }
 
 #[rstest]
+#[case(r"C:\fixtures\plain.ma")]
+#[case(r"C:\multi component folder\scene alpha.ma")]
+fn launch_arguments_preserve_typed_document_boundaries(#[case] scene: &str) {
+    let request = ComputerUseLaunchRequest {
+        path: Some(r"C:\fixtures\CuaTestHarness.Wpf.exe".into()),
+        additional_arguments: vec!["--file".into(), scene.into()],
+        ..Default::default()
+    };
+
+    let arguments = launch_arguments(&request, None).expect("launch arguments");
+
+    assert_eq!(
+        arguments["additional_arguments"],
+        serde_json::json!(["--file", scene])
+    );
+}
+
+#[rstest]
 #[case("creates_new_application_instance", cfg!(any(windows, target_os = "macos")))]
 #[case("start_minimized", cfg!(windows))]
 fn launch_never_discards_an_explicit_unsupported_option(

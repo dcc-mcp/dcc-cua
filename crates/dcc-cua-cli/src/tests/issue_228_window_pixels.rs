@@ -16,13 +16,10 @@ fn only_explicit_linux_pixels_snapshots_select_the_read_only_runtime() {
 
 #[rstest]
 fn snapshot_pixels_only_is_an_explicit_cli_contract() {
-    reject_unknown_flags(&strings([
-        "--pid",
-        "42",
-        "--window-id",
-        "77",
-        "--pixels-only",
-    ]))
+    reject_unknown_flags(
+        "snapshot",
+        &strings(["--pid", "42", "--window-id", "77", "--pixels-only"]),
+    )
     .expect("the published CLI accepts its documented pixels-only flag");
     assert_eq!(
         snapshot_mode(&strings([

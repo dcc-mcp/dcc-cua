@@ -225,6 +225,78 @@ fn wait_for_cli_window(binary: &std::path::Path, pid: u32) -> u64 {
     }
 }
 
+#[cfg(all(feature = "gui-e2e", windows))]
+fn document_fixtures() -> (tempfile::TempDir, Vec<PathBuf>) {
+    let root = tempfile::tempdir().expect("create document fixture root");
+    let spaced_directory = root.path().join("multi component folder");
+    std::fs::create_dir_all(&spaced_directory).expect("create spaced document directory");
+    let plain = root.path().join("plain.ma");
+    let spaced = spaced_directory.join("scene alpha.ma");
+    std::fs::write(&plain, b"benign plain scene fixture").expect("write plain document fixture");
+    std::fs::write(&spaced, b"benign spaced scene fixture").expect("write spaced document fixture");
+    (root, vec![plain, spaced])
+}
+
+#[cfg(all(feature = "gui-e2e", windows))]
+fn launch_pid(value: &Value) -> u32 {
+    value["pid"]
+        .as_u64()
+        .or_else(|| value["structuredContent"]["pid"].as_u64())
+        .and_then(|pid| u32::try_from(pid).ok())
+        .filter(|pid| *pid != 0)
+        .unwrap_or_else(|| panic!("launch omitted a valid pid: {value}"))
+}
+
+#[cfg(all(feature = "gui-e2e", windows))]
+fn wait_for_document_window(binary: &std::path::Path, pid: u32, expected_title: &str) -> u64 {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    loop {
+        let ready = run_cli(
+            binary,
+            &[
+                "wait-window".into(),
+                "--pid".into(),
+                pid.to_string(),
+                "--timeout-ms".into(),
+                "30000".into(),
+                "--poll-ms".into(),
+                "100".into(),
+            ],
+        );
+        assert!(
+            ready.status.success(),
+            "wait-window failed: stdout={} stderr={}",
+            String::from_utf8_lossy(&ready.stdout),
+            String::from_utf8_lossy(&ready.stderr)
+        );
+        let ready: Value = serde_json::from_slice(&ready.stdout).expect("parse wait-window output");
+        if let Some(window_id) = ready["windows"].as_array().and_then(|windows| {
+            windows
+                .iter()
+                .find(|window| window["title"].as_str() == Some(expected_title))
+                .and_then(|window| window["window_id"].as_u64())
+        }) {
+            return window_id;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "pid {pid} never reported document title {expected_title:?}: {ready}"
+        );
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(all(feature = "gui-e2e", windows))]
+fn terminate_owned_fixture(pid: u32) {
+    let status = Command::new("taskkill")
+        .args(["/PID", &pid.to_string(), "/T", "/F"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .expect("terminate owned WPF fixture");
+    assert!(status.success(), "taskkill failed for owned pid {pid}");
+}
+
 #[cfg(feature = "gui-e2e")]
 async fn wait_for_process_exit(child: &mut std::process::Child) {
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -238,6 +310,125 @@ async fn wait_for_process_exit(child: &mut std::process::Child) {
             child.id()
         );
         tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[cfg(all(feature = "gui-e2e", windows))]
+#[rstest]
+#[tokio::test]
+async fn windows_cli_and_host_preserve_document_argument_boundaries() {
+    let binary = std::env::var_os("DCC_CUA_E2E_BINARY")
+        .map(PathBuf::from)
+        .expect("DCC_CUA_E2E_BINARY must point to dcc-cua");
+    let executable = harness_app("harness-wpf", "CuaTestHarness.Wpf.exe");
+    assert!(
+        executable.is_file(),
+        "WPF document fixture is missing: {}",
+        executable.display()
+    );
+    let (_documents_root, documents) = document_fixtures();
+
+    for document in &documents {
+        let response = run_cli(
+            &binary,
+            &[
+                "launch".into(),
+                "--path".into(),
+                executable.to_string_lossy().into_owned(),
+                "--arg".into(),
+                "--file".into(),
+                "--arg".into(),
+                document.to_string_lossy().into_owned(),
+            ],
+        );
+        assert!(
+            response.status.success(),
+            "CLI launch failed for {}: stdout={} stderr={}",
+            document.display(),
+            String::from_utf8_lossy(&response.stdout),
+            String::from_utf8_lossy(&response.stderr)
+        );
+        let launched: Value = serde_json::from_slice(&response.stdout).expect("parse CLI launch");
+        let pid = launch_pid(&launched);
+        let mut guard = ExactProcessGuard::new(pid);
+        standard_user_token::assert_standard_user(pid);
+        let expected_title = format!(
+            "CuaTestHarness WPF [active_document={}]",
+            document.display()
+        );
+        let window_id = wait_for_document_window(&binary, pid, &expected_title);
+        eprintln!(
+            "provider=dcc-cua runtime={} target_pid={pid} target_hwnd={window_id} active_document={}",
+            env!("CARGO_PKG_VERSION"),
+            document.display()
+        );
+        terminate_owned_fixture(pid);
+        guard.disarm();
+    }
+
+    for (index, document) in documents.iter().enumerate() {
+        let session_id = format!("windows-document-host-{index}");
+        let grant_id = format!("windows-document-host-grant-{index}");
+        let mut host = HostProcess::spawn(&binary, &session_id, SnapshotTransport::BinaryFrame)
+            .await
+            .expect("launch dcc-cua Host");
+        let launched = host_request(
+            &mut host,
+            "launch_app",
+            json!({
+                "session_id": session_id,
+                "grant": {
+                    "task_grant_id": grant_id,
+                    "application_label": "WPF Test Harness",
+                    "allow_app_launch": true
+                },
+                "launch": {
+                    "path": executable.to_string_lossy(),
+                    "additional_arguments": ["--file", document.to_string_lossy()]
+                }
+            }),
+        )
+        .await;
+        assert_eq!(launched.value["type"], "app_launched", "{}", launched.value);
+        let pid = launched.value["result"]["structuredContent"]["pid"]
+            .as_u64()
+            .and_then(|pid| u32::try_from(pid).ok())
+            .unwrap_or_else(|| panic!("Host launch omitted a valid pid: {}", launched.value));
+        let mut guard = ExactProcessGuard::new(pid);
+        standard_user_token::assert_standard_user(pid);
+        let expected_title = format!(
+            "CuaTestHarness WPF [active_document={}]",
+            document.display()
+        );
+        let ready = host_request(
+            &mut host,
+            "wait_for_window",
+            json!({
+                "query": {"process_id": pid, "on_screen_only": true},
+                "timeout_ms": 30_000,
+                "interval_ms": 100
+            }),
+        )
+        .await;
+        let window = ready.value["result"]["windows"]
+            .as_array()
+            .and_then(|windows| {
+                windows
+                    .iter()
+                    .find(|window| window["title"].as_str() == Some(&expected_title))
+            })
+            .unwrap_or_else(|| panic!("Host launch lost document title: {}", ready.value));
+        let window_id = window["window_id"].as_u64().expect("window id");
+        eprintln!(
+            "provider=dcc-cua runtime={} target_pid={pid} target_hwnd={window_id} active_document={}",
+            env!("CARGO_PKG_VERSION"),
+            document.display()
+        );
+        terminate_owned_fixture(pid);
+        guard.disarm();
+        wait_for_window_cleanup(&mut host, pid).await;
+        let status = host.shutdown().await.expect("stop Host process");
+        assert!(status.success(), "Host exited unsuccessfully: {status}");
     }
 }
 

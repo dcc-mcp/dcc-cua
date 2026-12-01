@@ -163,6 +163,28 @@ fn launch_parser_preserves_an_explicit_browser_target_and_url(
 }
 
 #[rstest]
+#[case(r"C:\fixtures\plain.ma")]
+#[case(r"C:\multi component folder\scene alpha.ma")]
+fn launch_parser_preserves_typed_file_argument_boundaries(#[case] scene: &str) {
+    let flags = strings([
+        "--path",
+        r"C:\fixtures\CuaTestHarness.Wpf.exe",
+        "--arg",
+        "--file",
+        "--arg",
+        scene,
+    ]);
+
+    let request = launch_request(&flags);
+
+    assert_eq!(
+        request.path.as_deref(),
+        Some(r"C:\fixtures\CuaTestHarness.Wpf.exe")
+    );
+    assert_eq!(request.additional_arguments, ["--file", scene]);
+}
+
+#[rstest]
 #[case("full", true)]
 #[case("visual", true)]
 #[case("semantic", false)]
@@ -333,7 +355,7 @@ fn ordinary_subcommands_are_not_help_requests() {
 
 #[rstest]
 fn unknown_cli_flags_fail_closed_before_dispatch() {
-    let error = reject_unknown_flags(&["--hwnd".into(), "123".into()]).unwrap_err();
+    let error = reject_unknown_flags("snapshot", &["--hwnd".into(), "123".into()]).unwrap_err();
     assert_eq!(
         error,
         "unknown option; use `help` to list supported options"
@@ -341,21 +363,107 @@ fn unknown_cli_flags_fail_closed_before_dispatch() {
 }
 
 #[rstest]
+#[case("--file")]
+#[case("--path")]
+fn typed_launch_argument_values_are_opaque(#[case] value: &str) {
+    let flags = strings(["--arg", value]);
+
+    reject_unknown_flags("launch", &flags).unwrap();
+    assert_eq!(launch_flag_values(&flags, "--arg"), [value]);
+}
+
+#[rstest]
+fn typed_launch_help_and_arg_tokens_remain_argument_values() {
+    let flags = strings(["--arg", "--arg", "--arg", "--help"]);
+
+    reject_unknown_flags("launch", &flags).unwrap();
+    assert_eq!(launch_flag_values(&flags, "--arg"), ["--arg", "--help"]);
+    assert!(!is_help_request("launch", &flags));
+    assert!(is_help_request(
+        "launch",
+        &strings(["--new-instance", "--help"])
+    ));
+}
+
+#[rstest]
+fn token_consumed_by_another_launch_option_is_not_a_typed_argument_option() {
+    let flags = strings(["--path", "--arg", "--arg", "scene alpha.ma"]);
+
+    reject_unknown_flags("launch", &flags).unwrap();
+    let request = launch_request(&flags);
+    assert_eq!(request.path.as_deref(), Some("--arg"));
+    assert_eq!(request.additional_arguments, ["scene alpha.ma"]);
+}
+
+#[rstest]
+fn inline_launch_values_do_not_consume_the_following_token() {
+    let flags = strings(["--arg=--help", "--help"]);
+
+    reject_unknown_flags("launch", &flags).unwrap();
+    assert!(is_help_request("launch", &flags));
+    assert_eq!(launch_flag_values(&flags, "--arg"), ["--help"]);
+}
+
+#[rstest]
+fn generic_flags_remain_visible_after_a_flag_shaped_value() {
+    let flags = strings(["--arg", "--pid", "42"]);
+
+    assert_eq!(checked_flag_values(&flags, "--pid").unwrap(), ["42"]);
+}
+
+#[rstest]
+fn unknown_cli_flag_after_a_typed_launch_argument_still_fails_closed() {
+    let error = reject_unknown_flags(
+        "launch",
+        &[
+            "--arg".into(),
+            "--file".into(),
+            "--arg".into(),
+            "scene alpha.ma".into(),
+            "--hwnd".into(),
+            "123".into(),
+        ],
+    )
+    .unwrap_err();
+
+    assert_eq!(
+        error,
+        "unknown option; use `help` to list supported options"
+    );
+}
+
+#[rstest]
+fn missing_typed_launch_argument_value_fails_closed() {
+    let error = reject_unknown_flags(
+        "launch",
+        &["--path".into(), "fixture.exe".into(), "--arg".into()],
+    )
+    .unwrap_err();
+
+    assert_eq!(error, "--arg requires a value");
+    reject_unknown_flags("snapshot", &["--text".into(), "--arg".into()])
+        .expect("non-launch values may be flag-shaped");
+}
+
+#[rstest]
 fn known_cli_flags_and_private_worker_equals_form_are_accepted() {
-    reject_unknown_flags(&[
-        "--allow-external".into(),
-        "--window-id".into(),
-        "123".into(),
-        "--generation=worker-1".into(),
-        "-h".into(),
-    ])
+    reject_unknown_flags(
+        "__private-worker",
+        &[
+            "--allow-external".into(),
+            "--window-id".into(),
+            "123".into(),
+            "--generation=worker-1".into(),
+            "-h".into(),
+        ],
+    )
     .unwrap();
 }
 
 #[rstest]
 fn update_apply_is_a_known_non_interactive_mode() {
     let flags = strings(["--apply"]);
-    reject_unknown_flags(&flags).unwrap();
+    reject_unknown_flags("update", &flags).unwrap();
     assert_eq!(
         update::update_mode(&flags).unwrap(),
         update::UpdateMode::Apply
@@ -384,7 +492,7 @@ fn accepted_equals_form_flags_are_consumed_by_every_parser() {
         "--observation-height=600",
     ]);
 
-    reject_unknown_flags(&flags).unwrap();
+    reject_unknown_flags("snapshot", &flags).unwrap();
     assert_eq!(flag_value(&flags, "--json").as_deref(), Some("{\"x\":1}"));
     assert_eq!(flag_values(&flags, "--modifier"), ["CTRL", "SHIFT"]);
     assert!(has_flag(&flags, "--activate"));
@@ -396,12 +504,12 @@ fn accepted_equals_form_flags_are_consumed_by_every_parser() {
 
 #[rstest]
 fn unknown_flag_cannot_be_hidden_as_a_missing_option_value() {
-    let error = reject_unknown_flags(&["--pid".into(), "--hwnd".into()]).unwrap_err();
+    let error = reject_unknown_flags("snapshot", &["--pid".into(), "--hwnd".into()]).unwrap_err();
     assert_eq!(
         error,
         "unknown option; use `help` to list supported options"
     );
-    reject_unknown_flags(&["--x".into(), "-12".into()]).unwrap();
+    reject_unknown_flags("snapshot", &["--x".into(), "-12".into()]).unwrap();
 }
 
 #[rstest]
