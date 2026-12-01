@@ -113,14 +113,18 @@ class TaskConnection:
 
     def close(self) -> None:
         stop_error: Exception | None = None
+        pipe_error: Exception | None = None
         try:
             if self.task_id and self.process.stdin is not None:
                 self.tool("stop_task", {"task_id": self.task_id})
         except Exception as error:
             stop_error = error
         finally:
-            if self.process.stdin is not None:
-                self.process.stdin.close()
+            try:
+                if self.process.stdin is not None:
+                    self.process.stdin.close()
+            except Exception as error:
+                pipe_error = error
             try:
                 self.process.wait(timeout=30)
             except subprocess.TimeoutExpired:
@@ -135,6 +139,8 @@ class TaskConnection:
                     pipe.close()
         if stop_error is not None:
             raise stop_error
+        if pipe_error is not None:
+            raise pipe_error
 
 
 def main() -> int:
