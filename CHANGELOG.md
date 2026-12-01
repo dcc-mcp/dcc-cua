@@ -1,5 +1,41 @@
 # Changelog
 
+## [1.24.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.23.0...v1.24.0) (2026-12-01)
+
+
+### Features
+
+* add cross-DCC model quality skill ([5aac5d3](https://github.com/dcc-mcp/dcc-cua/commit/5aac5d3b6166797f22a080c1cce416ad83aa8e84))
+* expand cross-DCC model quality acceptance ([4efa196](https://github.com/dcc-mcp/dcc-cua/commit/4efa19649181593fef8a6ba2d6c003a725a188d1))
+* expand cross-DCC quality acceptance ([7b70e75](https://github.com/dcc-mcp/dcc-cua/commit/7b70e755b645784486db7c55c6ab7cba69ee2d0c))
+* expose OBJ winding contract ([44ea0ad](https://github.com/dcc-mcp/dcc-cua/commit/44ea0ad41ccd090111826e27d75e9d072e5feea5))
+* measure UV overlap at texture resolution ([23c5a02](https://github.com/dcc-mcp/dcc-cua/commit/23c5a0293c57308d8cfb62bff24b89ad93f384a0))
+* package default CUA router ([#467](https://github.com/dcc-mcp/dcc-cua/issues/467)) ([2c42438](https://github.com/dcc-mcp/dcc-cua/commit/2c42438178ce78ee5326870415e3123990811f90))
+* route complex CUA workflows ([9913d3e](https://github.com/dcc-mcp/dcc-cua/commit/9913d3e7039e0574091334a61bdee5f6dcf39cfb))
+* route complex CUA workflows ([ccf8fbf](https://github.com/dcc-mcp/dcc-cua/commit/ccf8fbfb37733feed1d5939c00ab44fd61d2b75e))
+
+
+### Bug Fixes
+
+* audit orientation per mesh component ([d2c014a](https://github.com/dcc-mcp/dcc-cua/commit/d2c014a3728c780676ffebd1633046a3f037eb85))
+* await cursor restoration before cleanup ([f72e56a](https://github.com/dcc-mcp/dcc-cua/commit/f72e56a46e7d0f9a0b07b801fcde2f27a25ff71d))
+* clarify raw input capture serialization ([eed2eb3](https://github.com/dcc-mcp/dcc-cua/commit/eed2eb3ba655171e9308fa4cdf62673a4a42387b))
+* declare model quality workflow metadata ([5a54f1f](https://github.com/dcc-mcp/dcc-cua/commit/5a54f1f5dd08d9e5991b6070ac7b9fdbd8ffcbd7))
+* describe decision batch exhaustion ([fb3ba0f](https://github.com/dcc-mcp/dcc-cua/commit/fb3ba0ff28d5cc740405bea2c602c9a4a551ef65))
+* distinguish cleared foreground in GUI E2E ([f7004a5](https://github.com/dcc-mcp/dcc-cua/commit/f7004a56b2e158addbedf8bfbc08352ef2607fe1))
+* distinguish decision batch exhaustion ([793dc0a](https://github.com/dcc-mcp/dcc-cua/commit/793dc0a38fcc27f3e91d5a874e02c98ea1d4e6da))
+* distinguish unavailable UV audit dependencies ([dfb9ed2](https://github.com/dcc-mcp/dcc-cua/commit/dfb9ed2b07069125abb30a15c85517d4c80d20df))
+* document decision program boundaries ([402db47](https://github.com/dcc-mcp/dcc-cua/commit/402db47af3cda6def177172fc5815147b76b79c6))
+* keep launch values out of doctor preflight ([886a25a](https://github.com/dcc-mcp/dcc-cua/commit/886a25a9099df014f9a49fd8c5fa06689a7cd2c7))
+* match UV charts by coordinate ([1bab312](https://github.com/dcc-mcp/dcc-cua/commit/1bab31262736e036bf8c1ba910a2d7ff03dbebef))
+* preserve launch option token boundaries ([c6cd341](https://github.com/dcc-mcp/dcc-cua/commit/c6cd3418ccf7cf67418f9e13298ddaf51d8f2eec))
+* preserve Windows launch scene arguments ([53a4560](https://github.com/dcc-mcp/dcc-cua/commit/53a45603786eb8e05672e3482621170ff18a42ac))
+* reject out-of-range UDIM rows ([99c993c](https://github.com/dcc-mcp/dcc-cua/commit/99c993cf90b199da0739eb59ad19cc401e2ef858))
+* reuse CI runs for refreshed release PRs ([#468](https://github.com/dcc-mcp/dcc-cua/issues/468)) ([227e941](https://github.com/dcc-mcp/dcc-cua/commit/227e9412d37cf4e02149a1a331a19356bc9122ff))
+* track cursor drift independently ([ef46f48](https://github.com/dcc-mcp/dcc-cua/commit/ef46f4850f54057a03cdabe686af81d0974654dd))
+* use rstest for GUI foreground probe ([cba7272](https://github.com/dcc-mcp/dcc-cua/commit/cba7272efcb64b4459a1100ab8fcec0d777940ce))
+* wait for Blender X11 manager readiness ([35251eb](https://github.com/dcc-mcp/dcc-cua/commit/35251eb190e4c2c6686d96364c42a4c71ce9713a))
+
 ## [1.23.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.22.0...v1.23.0) (2026-11-30)
 
 
