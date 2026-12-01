@@ -23,9 +23,11 @@ when all of the following are proven at action time:
 
 - the UIA walk from the target reaches the exact scoped root;
 - the process image is `msedgewebview2.exe`;
-- the nearest native WebView ancestor has a non-zero HWND that is alive,
-  visible, and has the selected top-level HWND as its native root;
-- the element is on-screen and has finite, positive bounds;
+- the nearest native WebView ancestor has a visible child HWND whose native
+  process ID matches the target renderer and whose native root is the selected
+  top-level HWND;
+- the target element and the native WebView ancestor each report on-screen
+  status and finite bounds with positive dimensions;
 - the observed renderer process ID and native HWND still match the element
   fence from the current observation.
 
