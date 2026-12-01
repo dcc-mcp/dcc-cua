@@ -14,8 +14,16 @@ from action_sequence import window_sequence
 
 
 def benchmark_pointer(binary, pid, hwnd, directory, report, *, entry="mcp-server", response_projection=None):
-    from test_blender_workflows import (NO_CONSOLE, checked_result, initial_snapshot,
-                                       measured_task_call, record_connection_metrics, wait_scene)
+    from test_blender_workflows import (
+        NO_CONSOLE,
+        WINDOWS_ACTIVATION_ATTEMPTS,
+        WINDOWS_ACTIVATION_RETRY_SECONDS,
+        checked_result,
+        initial_snapshot,
+        measured_task_call,
+        record_connection_metrics,
+        wait_scene,
+    )
 
     report.update(entry=entry, response_projection=response_projection or "full")
     version = json.loads(subprocess.check_output([binary, "manifest"], text=True, creationflags=NO_CONSOLE))["version"]
@@ -41,7 +49,55 @@ def benchmark_pointer(binary, pid, hwnd, directory, report, *, entry="mcp-server
                 # before the Host takes a new guarded capture. A failed X11
                 # capture can permanently invalidate its retained window lease.
                 params = dict(params, post_snapshot_delay_ms=120)
-            receipt = measured_task_call(mcp, task, method, params, report, response_projection=response_projection)
+            refusals = []
+            for attempt in range(1, WINDOWS_ACTIVATION_ATTEMPTS + 1):
+                try:
+                    receipt = measured_task_call(
+                        mcp,
+                        task,
+                        method,
+                        params,
+                        report,
+                        response_projection=response_projection,
+                    )
+                except RuntimeError:
+                    failure = report.get("tool_failure") or {}
+                    retryable = (
+                        os.name == "nt"
+                        and method == "execute_action"
+                        and failure.get("code") == "foreground_activation_refused"
+                        and failure.get("phase") == "activation_dispatch"
+                        and failure.get("action_attempted") is False
+                        and failure.get("input_sent") == "not_sent"
+                        and failure.get("completion") == "known"
+                    )
+                    if not retryable or attempt == WINDOWS_ACTIVATION_ATTEMPTS:
+                        raise
+                    refusals.append(dict(failure, attempt=attempt))
+                    report["foreground_action_attempts"] = attempt
+                    report["foreground_action_refusals"] = refusals
+                    report.pop("tool_failure", None)
+                    time.sleep(WINDOWS_ACTIVATION_RETRY_SECONDS)
+                    refreshed = measured_task_call(
+                        mcp,
+                        task,
+                        "snapshot",
+                        {},
+                        report,
+                        response_projection=response_projection,
+                    )
+                    observation = refreshed["observation"]
+                    if (observation["process_id"], observation["window_handle"]) != (
+                        pid,
+                        hwnd,
+                    ):
+                        raise RuntimeError("pointer retry target changed")
+                    params = dict(params, observation_id=refreshed["observation_id"])
+                    continue
+                report["foreground_action_attempts"] = attempt
+                if refusals:
+                    report["foreground_action_refusals"] = refusals
+                break
             call_metrics = report["calls"][-1]
             post = receipt.get("post_snapshot") or {}
             if post.get("success") is False:
