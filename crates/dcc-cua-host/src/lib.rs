@@ -166,6 +166,7 @@ pub const HOST_CAPABILITIES: &[&str] = &[
     "cursor_controls",
     "uia_snapshot_and_actions",
     "windows_background_uia_fallback",
+    "windows_webview2_descendant_uia_v1",
     "zoomed_window_observation",
     "semantic_value_actions",
     "semantic_profile_extensions",
@@ -244,6 +245,7 @@ pub fn host_capabilities(cursor_controls_available: bool) -> Vec<&'static str> {
             (!matches!(*capability, "cursor_controls" | "cua_cursor_marker")
                 || cursor_controls_available)
                 && (*capability != "windows_background_uia_fallback" || cfg!(windows))
+                && (*capability != "windows_webview2_descendant_uia_v1" || cfg!(windows))
                 && (*capability != "exact_window_restore_activate" || cfg!(windows))
                 && (*capability != "guarded_key_sequence_v1"
                     || cfg!(any(windows, target_os = "linux", target_os = "macos")))
@@ -520,8 +522,10 @@ enum Request {
         #[allow(dead_code)]
         window_capability: String,
         #[allow(dead_code)]
+        #[serde(default = "default_accessibility_snapshot_max_depth")]
         max_depth: u32,
         #[allow(dead_code)]
+        #[serde(default = "default_accessibility_snapshot_max_nodes")]
         max_nodes: u32,
     },
     VerifyState {
@@ -1562,6 +1566,14 @@ const fn default_browser_extension_poll_timeout_ms() -> u64 {
 
 const fn default_browser_extension_call_timeout_ms() -> u64 {
     10_000
+}
+
+const fn default_accessibility_snapshot_max_depth() -> u32 {
+    32
+}
+
+const fn default_accessibility_snapshot_max_nodes() -> u32 {
+    5_000
 }
 
 fn default_json_object() -> Value {

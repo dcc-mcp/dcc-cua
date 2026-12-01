@@ -294,6 +294,13 @@ starting another Host or borrowing a different connection's capability.
    actual post-action state. Physical input retains foreground and visibility
    checks. Do not switch task modes merely to bypass refused activation.
 
+   A Windows WebView2 renderer descendant may be clicked, toggled, or edited
+   through fresh semantic UIA references only after the runtime proves that its
+   native child HWND belongs to the exact selected top-level window and that the
+   process image is `msedgewebview2.exe`. The observed renderer PID and HWND are
+   part of the freshness fence. Do not try to widen this with raw coordinates,
+   detached windows, arbitrary embedded processes, or another task target.
+
    Prefer an accessibility element token within the same persistent task. A
    one-shot element index is resolved again against its new snapshot. Use coordinates only for a
    custom-drawn surface after a fresh pixel snapshot. A semantic action gets a

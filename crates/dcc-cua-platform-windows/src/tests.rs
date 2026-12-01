@@ -125,6 +125,8 @@ fn test_element_fence(name: &str) -> crate::snapshot::ElementFence {
         class_name: "Edit".into(),
         policy_tier: "task_grant".into(),
         policy_category: "content_change".into(),
+        process_id: 42,
+        native_window_handle: 77,
     }
 }
 
@@ -1380,6 +1382,8 @@ fn snapshot_normalization_emits_flat_agent_friendly_elements() {
     assert_eq!(fence.class_name, "QAction");
     assert_eq!(fence.policy_tier, "task_grant");
     assert_eq!(fence.policy_category, "publishing");
+    assert_eq!(fence.process_id, 0);
+    assert_eq!(fence.native_window_handle, 0);
 }
 
 #[rstest]
@@ -1437,6 +1441,8 @@ fn windows_uia_reuses_only_scoped_path_hints_and_invalidates_on_stale_state() {
     assert!(backend.contains("Find-By-Path"));
     assert!(backend.contains("$script:controlPathCache.Remove($cacheKey)"));
     assert!(backend.contains("Matches-Expected-Fence"));
+    assert!(backend.contains("candidateProcessId"));
+    assert!(backend.contains("Verify-Embedded-WebView-Child"));
 }
 
 #[cfg(windows)]
@@ -1667,6 +1673,8 @@ fn powershell_fence_and_sensitive_target_policies_are_behaviorally_fixture_teste
         "class_name": "Button",
         "policy_tier": "action_confirmation",
         "policy_category": "destructive_write",
+        "process_id": 42,
+        "native_window_handle": 77,
     });
     let facts = json!({
         "identity": "42.7",
@@ -1676,6 +1684,8 @@ fn powershell_fence_and_sensitive_target_policies_are_behaviorally_fixture_teste
         "class_name": "Button",
         "policy_tier": "action_confirmation",
         "policy_category": "destructive_write",
+        "process_id": 42,
+        "native_window_handle": 77,
     });
     let matching = evaluate_policy_fixture(
         &mut worker,
@@ -1701,15 +1711,35 @@ fn powershell_fence_and_sensitive_target_policies_are_behaviorally_fixture_teste
                 "class_name": "Button",
                 "policy_tier": "action_confirmation",
                 "policy_category": "destructive_write",
+                "process_id": 42,
+                "native_window_handle": 77,
             },
         }),
     )
     .expect("case-changed fence fixture");
     assert_eq!(changed_case["result"], false);
 
+    let mut changed_process = expected.clone();
+    changed_process["process_id"] = json!(999);
+    let changed_process = evaluate_policy_fixture(
+        &mut worker,
+        json!({"operation":"matches_expected_fence","facts":facts.clone(),"expected":changed_process}),
+    )
+    .expect("process-changed fence fixture");
+    assert_eq!(changed_process["result"], false);
+
+    let mut reparented = expected.clone();
+    reparented["native_window_handle"] = json!(78);
+    let reparented = evaluate_policy_fixture(
+        &mut worker,
+        json!({"operation":"matches_expected_fence","facts":facts.clone(),"expected":reparented}),
+    )
+    .expect("reparented fence fixture");
+    assert_eq!(reparented["result"], false);
+
     let stale = evaluate_policy_fixture(&mut worker, json!({
         "operation": "matches_expected_fence",
-        "facts": {"identity": "changed", "is_password": false, "name": "Save", "automation_id": "SaveButton", "class_name": "Button", "policy_tier": "action_confirmation", "policy_category": "destructive_write"},
+        "facts": {"identity": "changed", "is_password": false, "name": "Save", "automation_id": "SaveButton", "class_name": "Button", "policy_tier": "action_confirmation", "policy_category": "destructive_write", "process_id": 42, "native_window_handle": 77},
         "expected": expected,
     }))
     .expect("stale fence fixture");
@@ -2083,6 +2113,57 @@ fn foreground_activation_platform_fixture() -> crate::WindowsForegroundActivatio
             {"phase":"restore_target_frame","api_return":1}],
         "foreground_poll_count":20
     })).unwrap()
+}
+
+#[cfg(windows)]
+#[rstest]
+fn embedded_webview_child_proof_is_narrow_and_fails_closed() {
+    let _guard = policy_fixture_test_guard();
+    let mut worker = UiaWorker::start().expect("start webview ownership fixture worker");
+    let baseline = json!({
+        "root_process_id": 42,
+        "root_window_handle": 100,
+        "ancestor_process_id": 900,
+        "ancestor_window_handle": 200,
+        "process_id": 900,
+        "window_handle": 200,
+        "process_name": "msedgewebview2",
+        "native_root_matches": true,
+        "native_is_child": true,
+        "native_window_visible": true,
+        "offscreen": false,
+        "bounds_x": 10,
+        "bounds_y": 20,
+        "bounds_width": 120,
+        "bounds_height": 40,
+    });
+    let mut evaluate = |facts: serde_json::Value| {
+        evaluate_policy_fixture(
+            &mut worker,
+            json!({"operation":"verify_embedded_webview_child","facts":facts}),
+        )
+        .expect("webview ownership fixture response")["result"]
+            .as_bool()
+            .expect("boolean ownership result")
+    };
+
+    assert!(evaluate(baseline.clone()), "verified WebView2 child must be allowed");
+
+    let mut foreign_process = baseline.clone();
+    foreign_process["process_name"] = json!("unknown_embedded_process");
+    assert!(!evaluate(foreign_process), "unrelated renderer process must be rejected");
+
+    let mut detached = baseline.clone();
+    detached["native_root_matches"] = json!(false);
+    assert!(!evaluate(detached), "detached or reparented HWND must be rejected");
+
+    let mut offscreen = baseline.clone();
+    offscreen["offscreen"] = json!(true);
+    assert!(!evaluate(offscreen), "offscreen target must be rejected");
+
+    let mut invalid_bounds = baseline.clone();
+    invalid_bounds["bounds_width"] = json!(0);
+    assert!(!evaluate(invalid_bounds), "unverifiable bounds must be rejected");
 }
 
 #[cfg(windows)]

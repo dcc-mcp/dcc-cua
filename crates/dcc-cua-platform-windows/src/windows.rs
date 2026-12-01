@@ -1266,6 +1266,8 @@ fn fence_value(fence: &ElementFence) -> Value {
         "class_name": fence.class_name,
         "policy_tier": fence.policy_tier,
         "policy_category": fence.policy_category,
+        "process_id": fence.process_id,
+        "native_window_handle": fence.native_window_handle,
     })
 }
 

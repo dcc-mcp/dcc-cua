@@ -15,6 +15,8 @@ pub(crate) struct ElementFence {
     pub class_name: String,
     pub policy_tier: String,
     pub policy_category: String,
+    pub process_id: i64,
+    pub native_window_handle: i64,
 }
 
 #[derive(Debug)]
@@ -71,6 +73,8 @@ fn flatten(
     let class_name = string(node, "class_name");
     let policy_tier = string(node, "policy_tier");
     let policy_category = string(node, "policy_category");
+    let process_id = node["process_id"].as_i64().unwrap_or(0);
+    let native_window_handle = node["native_window_handle"].as_i64().unwrap_or(0);
     fences.push(ElementFence {
         control_id,
         identity,
@@ -80,6 +84,8 @@ fn flatten(
         class_name: class_name.clone(),
         policy_tier: policy_tier.clone(),
         policy_category: policy_category.clone(),
+        process_id,
+        native_window_handle,
     });
 
     let mut element = Map::new();
@@ -116,6 +122,8 @@ fn flatten(
     element.insert("depth".into(), json!(depth));
     element.insert("automation_id".into(), json!(automation_id));
     element.insert("class_name".into(), json!(class_name));
+    element.insert("process_id".into(), json!(process_id));
+    element.insert("native_window_handle".into(), json!(native_window_handle));
     element.insert("is_password".into(), node["is_password"].clone());
     element.insert("offscreen".into(), node["offscreen"].clone());
     element.insert("focused".into(), node["focused"].clone());

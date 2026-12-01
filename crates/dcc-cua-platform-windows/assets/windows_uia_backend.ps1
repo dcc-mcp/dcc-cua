@@ -333,7 +333,9 @@ function Matches-Expected-Fence-From-Facts($facts, $expected) {
       ([string]$facts.automation_id) -ceq ([string]$expected.automation_id) -and
       ([string]$facts.class_name) -ceq ([string]$expected.class_name) -and
       ([string]$facts.policy_tier) -ceq ([string]$expected.policy_tier) -and
-      ([string]$facts.policy_category) -ceq ([string]$expected.policy_category)
+      ([string]$facts.policy_category) -ceq ([string]$expected.policy_category) -and
+      ([long]$facts.process_id) -eq ([long]$expected.process_id) -and
+      ([long]$facts.native_window_handle) -eq ([long]$expected.native_window_handle)
   } catch { return $false }
 }
 
@@ -357,7 +359,74 @@ function Matches-Expected-Fence([System.Windows.Automation.AutomationElement]$el
       class_name = [string]$current.ClassName
       policy_tier = Control-Policy-Tier $element
       policy_category = Control-Policy-Category $element
+      process_id = [long]$current.ProcessId
+      native_window_handle = [long]$current.NativeWindowHandle
     } $expected
+  } catch {
+    return $false
+  }
+}
+
+function Bounds-Are-Valid([long]$x, [long]$y, [long]$width, [long]$height) {
+  return $width -gt 0 -and $height -gt 0 -and
+    $x -ge ([long]::MinValue + 1) -and $x -le ([long]::MaxValue - 1) -and
+    $y -ge ([long]::MinValue + 1) -and $y -le ([long]::MaxValue - 1) -and
+    $width -le ([long]::MaxValue - 1) -and $height -le ([long]::MaxValue - 1)
+}
+
+function Verify-Embedded-WebView-Child-From-Facts(
+  [long]$rootProcessId,
+  [long]$expectedRootHandle,
+  [long]$ancestorProcessId,
+  [long]$ancestorWindowHandle,
+  [long]$processId,
+  [long]$windowHandle,
+  [string]$processName,
+  [bool]$nativeRootMatches,
+  [bool]$nativeIsChild,
+  [bool]$nativeWindowVisible,
+  [bool]$offscreen,
+  [long]$boundsX,
+  [long]$boundsY,
+  [long]$boundsWidth,
+  [long]$boundsHeight
+) {
+  if ($rootProcessId -le 0 -or $expectedRootHandle -le 0 -or
+      $processId -le 0 -or $processId -eq $rootProcessId -or
+      $ancestorProcessId -ne $processId -or
+      $windowHandle -le 0 -or $ancestorWindowHandle -ne $windowHandle -or
+      $processName.Trim().ToLowerInvariant() -cne "msedgewebview2" -or
+      -not $nativeRootMatches -or -not $nativeIsChild -or -not $nativeWindowVisible -or
+      $offscreen -or -not (Bounds-Are-Valid $boundsX $boundsY $boundsWidth $boundsHeight)) {
+    return $false
+  }
+  return $true
+}
+
+function Verify-Embedded-WebView-Child(
+  [System.Windows.Automation.AutomationElement]$root,
+  [System.Windows.Automation.AutomationElement]$ancestor,
+  [long]$expectedRootHandle
+) {
+  try {
+    $ancestorInfo = $ancestor.Current
+    $processId = [long]$ancestorInfo.ProcessId
+    $processName = [string](Get-Process -Id ([int]$processId) -ErrorAction Stop).ProcessName
+    $windowHandle = [long]$ancestorInfo.NativeWindowHandle
+    $bounds = $ancestorInfo.BoundingRectangle
+    $nativeHandle = [IntPtr]::new($windowHandle)
+    $rootHandle = [IntPtr]::new($expectedRootHandle)
+    $nativeRoot = [DccMcpNativeUi]::GetAncestor($nativeHandle, 2)
+    $nativeRootMatches = $nativeRoot -eq $rootHandle
+    $nativeIsChild = [DccMcpNativeUi]::IsChild($rootHandle, $nativeHandle)
+    $nativeWindowVisible = [DccMcpNativeUi]::IsWindowVisible($nativeHandle)
+    $offscreen = [bool]$ancestorInfo.IsOffscreen
+    return Verify-Embedded-WebView-Child-From-Facts `
+      ([long]$root.Current.ProcessId) $expectedRootHandle $processId $windowHandle `
+      $processId $windowHandle $processName `
+      $nativeRootMatches $nativeIsChild $nativeWindowVisible $offscreen `
+      ([long][math]::Floor($bounds.X)) ([long][math]::Floor($bounds.Y)) `
+      ([long][math]::Floor($bounds.Width)) ([long][math]::Floor($bounds.Height))
   } catch {
     return $false
   }
@@ -513,12 +582,22 @@ function Denied-Action-Target-Reason(
     }
     $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
     $current = $target
+    $candidateProcessId = 0
+    $webViewProof = $false
+    $webViewProcessId = 0
+      for ($depth = 0; $depth -lt 512 -and $null -ne $current; $depth++) {
+        $currentInfo = $current.Current
+        if ([int]$currentInfo.ProcessId -ne $rootProcessId) {
+          $candidateProcessId = [int]$currentInfo.ProcessId
+          break
+        }
+        if ([System.Windows.Automation.Automation]::Compare($current, $root)) { break }
+        $current = $walker.GetParent($current)
+      }
+      $current = $target
     for ($depth = 0; $depth -lt 512 -and $null -ne $current; $depth++) {
       $currentInfo = $current.Current
       $currentProcessId = [int]$currentInfo.ProcessId
-      if ($currentProcessId -ne $rootProcessId) {
-        return "Cross-process descendant controls are not allowed mutation targets."
-      }
       if ([bool]$currentInfo.IsPassword) {
         return "Password controls are not allowed mutation targets."
       }
@@ -527,8 +606,22 @@ function Denied-Action-Target-Reason(
       }
       $deniedReason = Denied-Target-Reason $current
       if ($null -ne $deniedReason) { return $deniedReason }
+      if ($currentProcessId -ne $rootProcessId -and -not $webViewProof) {
+        $nativeHandle = [long]$currentInfo.NativeWindowHandle
+        if ($nativeHandle -gt 0 -and [int]$currentInfo.ProcessId -eq $currentProcessId) {
+          $requestedRootHandle = [long](As-Array $payload.scope.window_handles)[0]
+          $anchorProof = Verify-Embedded-WebView-Child $root $current $requestedRootHandle
+          if ($anchorProof) {
+            $webViewProof = $true
+          }
+          $webViewProcessId = $currentProcessId
+        }
+      }
       if ([System.Windows.Automation.Automation]::Compare($current, $root)) { return $null }
       $current = $walker.GetParent($current)
+    }
+    if ($candidateProcessId -ne 0 -and (-not $webViewProof -or $candidateProcessId -ne $webViewProcessId)) {
+      return "Cross-process descendant controls are not allowed mutation targets."
     }
   } catch {
     return "The mutation target security boundary could not be verified."
@@ -847,6 +940,25 @@ function Invoke-UiaRequest($requestPayload) {
         }
         "matches_expected_fence" {
           return @{ok = $true; result = Matches-Expected-Fence-From-Facts $requestPayload.facts $requestPayload.expected}
+        }
+        "verify_embedded_webview_child" {
+          $result = Verify-Embedded-WebView-Child-From-Facts `
+            ([long]$requestPayload.facts.root_process_id) `
+            ([long]$requestPayload.facts.root_window_handle) `
+            ([long]$requestPayload.facts.ancestor_process_id) `
+            ([long]$requestPayload.facts.ancestor_window_handle) `
+            ([long]$requestPayload.facts.process_id) `
+            ([long]$requestPayload.facts.window_handle) `
+            ([string]$requestPayload.facts.process_name) `
+            ([bool]$requestPayload.facts.native_root_matches) `
+            ([bool]$requestPayload.facts.native_is_child) `
+            ([bool]$requestPayload.facts.native_window_visible) `
+            ([bool]$requestPayload.facts.offscreen) `
+            ([long]$requestPayload.facts.bounds_x) `
+            ([long]$requestPayload.facts.bounds_y) `
+            ([long]$requestPayload.facts.bounds_width) `
+            ([long]$requestPayload.facts.bounds_height)
+          return @{ok = $true; result = $result}
         }
         "denied_target_reason" {
           return @{ok = $true; result = Denied-Target-Reason-From-Facts $requestPayload.facts}

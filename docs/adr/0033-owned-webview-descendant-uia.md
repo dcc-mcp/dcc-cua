@@ -1,0 +1,60 @@
+# ADR 0033: Owned WebView Descendant UIA Actions
+
+## Status
+
+Accepted
+
+## Context
+
+Tauri and other WebView2-based desktop applications expose Web content through
+a renderer process that owns native child windows inside the selected
+top-level window. Windows UI Automation correctly reports those controls as
+descendants during observation, but the action guard rejected every ancestor
+whose process ID differed from the selected root process. That made the
+observed model menus and tool cards impossible to click through the semantic
+route. A blanket cross-process exception would also admit detached windows,
+unrelated embedded processes, and unowned overlays.
+
+## Decision
+
+The Windows UIA backend keeps a single exact PID/HWND authorization scope. A
+foreign-process descendant is admitted for background semantic actions only
+when all of the following are proven at action time:
+
+- the UIA walk from the target reaches the exact scoped root;
+- the process image is `msedgewebview2.exe`;
+- the nearest native WebView ancestor has a non-zero HWND that is alive,
+  visible, and has the selected top-level HWND as its native root;
+- the element is on-screen and has finite, positive bounds;
+- the observed renderer process ID and native HWND still match the element
+  fence from the current observation.
+
+The existing password, authentication, sensitive-target, and bounded-walk
+guards continue to apply. Raw coordinate input, detached or reparented
+windows, arbitrary renderer processes, overlays, and unverifiable geometry
+remain refused.
+
+## Consequences
+
+- WebView2 controls hosted by the explicitly selected window can be operated
+  through fresh semantic UIA references without raw input or foreground
+  activation.
+- A stale observation cannot authorize an action after a renderer process or
+  native HWND changes.
+- No PID-wide or desktop-wide cross-process permission is introduced.
+
+## Validation
+
+PowerShell worker fixtures cover the verified WebView2 case, an unrelated
+process, a detached HWND, an offscreen element, invalid bounds, and changed
+process/HWND fences. A direct local-runtime validation against the official
+WebView2 harness bound the exact top-level PID/HWND, observed the renderer
+control in the fresh semantic tree, clicked `Increment` in background delivery
+mode, and verified the DOM counter changed from `counter=0` to `counter=1`.
+
+An attempted automated `dcc-cua-e2e` GUI test was not retained because the
+Host-level `accessibility_snapshot` used by that harness truncates the WebView2
+tree at 185 nodes before reaching `btn-increment`, so the target cannot be
+selected there. The direct validation used the same runtime and UIA backend
+with a 300-node semantic snapshot and completed successfully. Do not treat the
+automated harness limitation as evidence that the action guard failed.
