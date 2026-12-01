@@ -550,6 +550,14 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertNotIn(b"\r", README_ZH.read_bytes())
         self.assertNotIn(b"\r", CLI_SKILL.read_bytes())
         self.assertNotIn(b"\r", MARKETPLACE_CUA_SKILL.read_bytes())
+        model_quality_files = (
+            "SKILL.md",
+            "references/host-tools.md",
+            "scripts/check_obj.py",
+        )
+        for bundle in (ROOT_MODEL_QUALITY, MARKETPLACE_MODEL_QUALITY):
+            for relative in model_quality_files:
+                self.assertNotIn(b"\r", (bundle / relative).read_bytes())
 
     def test_release_matrix_builds_every_supported_native_target(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")

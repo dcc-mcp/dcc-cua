@@ -234,7 +234,20 @@ def measured_task_call(mcp, task, method, params, report, *, response_projection
     report.setdefault("calls", []).append(metrics)
     receipt = checked_result(result, method, report)
     if receipt.get("success") is False:
-        raise RuntimeError(f"{method} failed: {receipt.get('reason', 'unknown')}")
+        diagnostic = {
+            "method": method,
+            "code": receipt.get("code") or receipt.get("error_code"),
+            "reason": (
+                receipt.get("reason")
+                or receipt.get("message")
+                or receipt.get("error")
+                or "structured failure"
+            ),
+        }
+        report["tool_failure"] = diagnostic
+        raise RuntimeError(
+            f"{method} failed: {diagnostic.get('code')} ({diagnostic.get('reason')})"
+        )
     captured = receipt.get("observation") or (receipt.get("post_snapshot") or {}).get("observation", {})
     if captured:
         if (captured["process_id"], captured["window_handle"]) != (report["pid"], report["window_handle"]):

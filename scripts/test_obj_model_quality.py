@@ -1,5 +1,6 @@
 """Regression cases for a unique-atlas audit on independent OBJ exports."""
 
+import importlib.util
 import json
 import subprocess
 import sys
@@ -60,7 +61,7 @@ f 5/13 6/14 7/15
 
 
 class AtlasTests(unittest.TestCase):
-    def check(self, text, status, padding="8", extra_args=()):
+    def check(self, text, status, padding="8", extra_args=(), resolution="512"):
         with tempfile.TemporaryDirectory() as tmp:
             obj = Path(tmp) / "sample model.obj"
             obj.write_text(text, encoding="utf-8")
@@ -70,7 +71,7 @@ class AtlasTests(unittest.TestCase):
                     str(SCRIPT),
                     str(obj),
                     "--resolution",
-                    "512",
+                    resolution,
                     "--padding-pixels",
                     padding,
                     *extra_args,
@@ -110,12 +111,23 @@ f 1/5 3/7 4/8
         self.assertEqual(1, report["charts"])
         self.assertEqual(0, report["findings"]["short_chart_gaps"])
 
+        mismatched_endpoint = split_indices.replace(
+            "vt .8 .8\nvt .2 .8\nf 1/1",
+            "vt .81 .8\nvt .2 .8\nf 1/1",
+        )
+        report = self.check(mismatched_endpoint, 1)
+        self.assertEqual(2, report["charts"])
+
     def test_coincident_faces_and_negative_orientation(self):
         report = self.check(SQUARE + "f 3/3 2/2 1/1\n", 1)
         self.assertEqual(1, report["findings"]["uv_overlap_pairs"])
         self.assertEqual(1, report["findings"]["reversed_uv_faces"])
         self.assertAlmostEqual(
             report["largest_pair_overlap_px2"], 0.5 * (0.6 * 512) ** 2
+        )
+        self.assertIn(
+            sorted(report["largest_pair_overlap_obj_lines"]),
+            ([10, 11], [9, 11]),
         )
 
     def test_missing_uvs_and_zero_area_stay_visible(self):
@@ -154,6 +166,10 @@ f 1/5 3/7 4/8
         self.assertIn("index", self.check(SQUARE + "f 0/1 2/2 3/3\n", 2))
         self.assertIn(
             "non-finite", self.check(SQUARE.replace("v 0 0 0", "v nan 0 0"), 2)
+        )
+        self.assertIn(
+            "supported numeric range",
+            self.check(SQUARE, 2, resolution=str(10**200)),
         )
 
     def test_nonmanifold_edges_and_bow_tie_vertices(self):
@@ -260,7 +276,23 @@ f 1/4 4/5 5/6
             report["face_normal_orientation"]["shell_signed_volumes"][0], 0
         )
 
-    def test_uv_mirrors_require_explicit_material_contract(self):
+    def test_volume_tolerance_is_relative_to_the_calculation(self):
+        spec = importlib.util.spec_from_file_location("model_quality_audit", SCRIPT)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        import numpy as np
+
+        points = np.asarray(
+            [
+                [[0.0, 0.0, 0.0], [1e9, 0.0, 0.0], [0.0, 1e9, 0.0]],
+                [[1e9, 1e9, 0.0], [0.0, 1e9, 0.0], [1e9, 0.0, 0.0]],
+            ]
+        )
+        volume, tolerance = module.component_volume(points)
+        self.assertEqual(0.0, volume)
+        self.assertLess(tolerance, 1e-6)
+
+    def test_uv_mirrors_require_explicit_face_contract(self):
         mirrored = (
             SQUARE
             + "v 2 0 0\nv 3 0 0\nv 2 1 0\n"
@@ -269,16 +301,28 @@ f 1/4 4/5 5/6
         )
         report = self.check(mirrored, 1, padding="0")
         self.assertEqual(1, report["findings"]["uv_mirrored_faces"])
+        self.assertEqual(1, report["findings"]["unexpected_uv_mirrored_faces"])
         self.assertEqual("rejected", report["uv_mirror_policy"])
 
+        mirror_line = len(mirrored.splitlines())
         report = self.check(
             mirrored,
             0,
             padding="0",
-            extra_args=("--allow-mirrored-uvs",),
+            extra_args=("--allowed-mirrored-uv-lines", str(mirror_line)),
         )
-        self.assertEqual("allowed", report["uv_mirror_policy"])
+        self.assertEqual("explicit_allowed_lines", report["uv_mirror_policy"])
+        self.assertEqual(0, report["findings"]["unexpected_uv_mirrored_faces"])
         self.assertTrue(report["passed"])
+
+        report = self.check(
+            mirrored,
+            1,
+            padding="0",
+            extra_args=("--allowed-mirrored-uv-lines", "1"),
+        )
+        self.assertEqual(1, report["findings"]["invalid_allowed_mirror_lines"])
+        self.assertEqual(1, report["findings"]["unexpected_uv_mirrored_faces"])
 
     def test_exchange_normals_and_native_checks_are_explicit(self):
         report = self.check(SQUARE, 0)
@@ -310,6 +354,7 @@ vn 0 0 1
 vn 0 0 -1
 f 1/1/1 2/2/1 3/3/1
 f 1/1/2 3/3/2 4/4/2
+vn 0 0 0
 """
         report = self.check(split, 0)
         self.assertEqual("complete", report["exchange_corner_normals"]["status"])

@@ -27,6 +27,21 @@ except ImportError as error:
 UV_COORDINATE_TOLERANCE = 1e-9
 
 
+def positive_obj_line_set(value):
+    """Parse a comma-separated set of one-based OBJ face lines."""
+    try:
+        lines = {int(item) for item in value.split(",") if item}
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(
+            "use comma-separated positive OBJ line numbers"
+        ) from error
+    if not lines or min(lines) < 1:
+        raise argparse.ArgumentTypeError(
+            "use comma-separated positive OBJ line numbers"
+        )
+    return frozenset(lines)
+
+
 def obj_index(value, count):
     index = int(value)
     if index == 0 or not -count <= index <= count:
@@ -222,16 +237,20 @@ def component_volume(points):
     """Return translation-invariant signed volume and relative zero tolerance."""
     reference = points[0, 0]
     relative = points - reference
-    volume = float(
+    contributions = (
         np.einsum(
             "ij,ij->i",
             relative[:, 0],
             np.cross(relative[:, 1], relative[:, 2]),
-        ).sum()
+        )
         / 6.0
     )
-    extents = np.ptp(points.reshape(-1, 3), axis=0)
-    tolerance = max(float(np.prod(extents)) * 1e-12, np.finfo(float).tiny)
+    volume = math.fsum(float(value) for value in contributions)
+    accumulated = math.fsum(abs(float(value)) for value in contributions)
+    tolerance = max(
+        accumulated * np.finfo(float).eps * (len(contributions) + 2),
+        np.finfo(float).tiny,
+    )
     return volume, tolerance
 
 
@@ -251,7 +270,8 @@ def normal_evidence(normals, faces, normal_corners, owners):
     if not len(normals) or missing:
         return evidence
 
-    lengths = np.linalg.norm(normals, axis=1)
+    referenced = np.unique(normal_corners.reshape(-1))
+    lengths = np.linalg.norm(normals[referenced], axis=1)
     zero_length = int(np.count_nonzero(lengths <= 0))
     if zero_length:
         evidence.update(
@@ -260,7 +280,8 @@ def normal_evidence(normals, faces, normal_corners, owners):
             zero_length_normals=zero_length,
         )
         return evidence
-    unit_normals = normals / lengths[:, None]
+    unit_normals = np.zeros_like(normals)
+    unit_normals[referenced] = normals[referenced] / lengths[:, None]
     face_normals = []
     for face, normal_ids in zip(faces.tolist(), normal_corners.tolist()):
         face_normals.append(dict(zip(face, unit_normals[normal_ids])))
@@ -290,10 +311,11 @@ def normal_evidence(normals, faces, normal_corners, owners):
     return evidence
 
 
-def overlap(polygons, lines, resolution):
+def overlap(polygons, lines, resolution_squared):
     tree = STRtree(polygons)
     count, samples = 0, []
     largest_px2 = 0.0
+    largest_pair = None
     for start in range(0, len(polygons), 256):
         a, b = tree.query(polygons[start : start + 256], predicate="intersects")
         a = a + start
@@ -304,10 +326,14 @@ def overlap(polygons, lines, resolution):
         count += len(a)
         if len(a):
             areas = shapely.area(shapely.intersection(polygons[a], polygons[b]))
-            largest_px2 = max(largest_px2, float(areas.max()) * resolution**2)
+            maximum = int(np.argmax(areas))
+            area_px2 = float(areas[maximum]) * resolution_squared
+            if area_px2 > largest_px2:
+                largest_px2 = area_px2
+                largest_pair = [int(lines[a[maximum]]), int(lines[b[maximum]])]
         for left, right in zip(a[: 8 - len(samples)], b[: 8 - len(samples)]):
             samples.append([int(lines[left]), int(lines[right])])
-    return count, samples, largest_px2
+    return count, samples, largest_px2, largest_pair
 
 
 def percentile95(values, weights):
@@ -318,7 +344,17 @@ def percentile95(values, weights):
     return float(values[order[np.searchsorted(cumulative, cumulative[-1] * 0.95)]])
 
 
-def inspect(path, resolution, padding, allow_mirrored_uvs=False):
+def inspect(path, resolution, padding, allowed_mirrored_uv_lines=()):
+    try:
+        resolution_float = float(resolution)
+    except OverflowError as error:
+        raise ValueError("resolution exceeds the supported numeric range") from error
+    if not math.isfinite(resolution_float) or resolution_float < 1:
+        raise ValueError("resolution must be finite and positive")
+    if resolution_float > math.sqrt(np.finfo(float).max):
+        raise ValueError("resolution exceeds the supported numeric range")
+    resolution_squared = resolution_float**2
+    allowed_mirrored_uv_lines = frozenset(allowed_mirrored_uv_lines)
     sha, vertices, uvs, normals, faces, corners, normal_corners, lines = read_obj(path)
     owners, forward = edge_incidence(faces)
     nonmanifold_edges = sum(len(edge_faces) > 2 for edge_faces in owners.values())
@@ -444,7 +480,9 @@ def inspect(path, resolution, padding, allow_mirrored_uvs=False):
     if not np.all(np.isfinite(singular)) or np.any(singular[:, 1] <= 0):
         raise ValueError("surface-to-UV derivative exceeds numeric range")
     polygons = shapely.polygons(tri)
-    overlaps, samples, largest_overlap = overlap(polygons, lines[indices], resolution)
+    overlaps, samples, largest_overlap, largest_overlap_pair = overlap(
+        polygons, lines[indices], resolution_squared
+    )
     islands = shell_ids(faces[indices], corners[indices], uvs)
     # Tiles are assigned by the triangle interior, allowing exact border contact.
     tile_origins = np.floor(tri.mean(axis=1))
@@ -457,7 +495,8 @@ def inspect(path, resolution, padding, allow_mirrored_uvs=False):
         | (tile_origins[:, 1] >= 100)
     )
     margins = (
-        np.minimum(local.min(axis=(1, 2)), 1 - local.max(axis=(1, 2))) * resolution
+        np.minimum(local.min(axis=(1, 2)), 1 - local.max(axis=(1, 2)))
+        * resolution_float
     )
     bad_margin = margins < padding
     shortest_gaps = []
@@ -473,17 +512,25 @@ def inspect(path, resolution, padding, allow_mirrored_uvs=False):
         tree = STRtree(shells)
         _, nearest = tree.query_nearest(shells, exclusive=True, return_distance=True)
         if len(nearest):
-            shortest_gaps.append(float(nearest.min()) * resolution)
+            shortest_gaps.append(float(nearest.min()) * resolution_float)
         left, right = tree.query(
-            shells, predicate="dwithin", distance=padding / resolution
+            shells, predicate="dwithin", distance=padding / resolution_float
         )
         unique = left < right
-        gap = shapely.distance(shells[left[unique]], shells[right[unique]]) * resolution
+        gap = (
+            shapely.distance(shells[left[unique]], shells[right[unique]])
+            * resolution_float
+        )
         if len(gap):
             shortest_gaps.append(float(gap.min()))
         narrow_gaps += int(np.count_nonzero(gap < padding))
     normal_report = normal_evidence(normals, faces, normal_corners, owners)
     mirrored_uv_faces = int((signed_area < 0).sum())
+    mirrored_uv_lines = set(
+        lines[np.flatnonzero(valid)[signed_area < 0]].tolist()
+    )
+    unexpected_mirrored_lines = mirrored_uv_lines - allowed_mirrored_uv_lines
+    unmatched_allowed_lines = allowed_mirrored_uv_lines - mirrored_uv_lines
     problems = {
         "missing_uv_faces": int(missing.sum()),
         "degenerate_3d_faces": degenerate_3d_faces,
@@ -499,6 +546,8 @@ def inspect(path, resolution, padding, allow_mirrored_uvs=False):
         "tile_margin_faces": int(bad_margin.sum()),
         "short_chart_gaps": narrow_gaps,
         "uv_overlap_pairs": overlaps,
+        "unexpected_uv_mirrored_faces": len(unexpected_mirrored_lines),
+        "invalid_allowed_mirror_lines": len(unmatched_allowed_lines),
     }
     geometry_keys = (
         "degenerate_3d_faces",
@@ -515,9 +564,9 @@ def inspect(path, resolution, padding, allow_mirrored_uvs=False):
         "tile_margin_faces",
         "short_chart_gaps",
         "uv_overlap_pairs",
+        "unexpected_uv_mirrored_faces",
+        "invalid_allowed_mirror_lines",
     ]
-    if not allow_mirrored_uvs:
-        uv_keys.append("uv_mirrored_faces")
     geometry_passed = not any(problems[key] for key in geometry_keys)
     uv_passed = not any(problems[key] for key in uv_keys)
     return {
@@ -555,7 +604,12 @@ def inspect(path, resolution, padding, allow_mirrored_uvs=False):
             "method": "triangle winding and scale-relative signed volume independently per closed indexed component",
         },
         "exchange_corner_normals": normal_report,
-        "uv_mirror_policy": "allowed" if allow_mirrored_uvs else "rejected",
+        "uv_mirror_policy": (
+            "explicit_allowed_lines" if allowed_mirrored_uv_lines else "rejected"
+        ),
+        "allowed_uv_mirror_lines": sorted(allowed_mirrored_uv_lines),
+        "unexpected_uv_mirror_lines": sorted(unexpected_mirrored_lines),
+        "invalid_allowed_uv_mirror_lines": sorted(unmatched_allowed_lines),
         "tangent_space_normal_map": {
             "status": "unavailable",
             "reason": "an OBJ does not carry tangent basis, texture channel convention, or shader bindings",
@@ -579,6 +633,7 @@ def inspect(path, resolution, padding, allow_mirrored_uvs=False):
         "minimum_chart_gap_px": min(shortest_gaps, default=None),
         "overlap_obj_lines": samples,
         "largest_pair_overlap_px2": largest_overlap,
+        "largest_pair_overlap_obj_lines": largest_overlap_pair,
         "findings": problems,
         "geometry_passed": geometry_passed,
         "unique_atlas_passed": uv_passed,
@@ -592,9 +647,13 @@ def main():
     parser.add_argument("--resolution", required=True, type=int)
     parser.add_argument("--padding-pixels", required=True, type=float)
     parser.add_argument(
-        "--allow-mirrored-uvs",
-        action="store_true",
-        help="Accept reversed UV orientation only when the material contract documents intentional mirroring",
+        "--allowed-mirrored-uv-lines",
+        type=positive_obj_line_set,
+        default=frozenset(),
+        help=(
+            "Explicit OBJ face-line allowlist for reversed UVs documented "
+            "as intentional by the material contract"
+        ),
     )
     args = parser.parse_args()
     if (
@@ -608,7 +667,7 @@ def main():
             args.obj,
             args.resolution,
             args.padding_pixels,
-            args.allow_mirrored_uvs,
+            args.allowed_mirrored_uv_lines,
         )
         print(json.dumps(report, indent=2, allow_nan=False))
     except (
