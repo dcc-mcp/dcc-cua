@@ -90,6 +90,26 @@ class AtlasTests(unittest.TestCase):
         self.assertAlmostEqual(report["stretch_area_weighted_p95"], 1)
         self.assertEqual(report["largest_pair_overlap_px2"], 0)
 
+    def test_uv_chart_connectivity_uses_matching_coordinates_across_vt_indices(self):
+        split_indices = """v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+vt .2 .2
+vt .8 .2
+vt .8 .8
+vt .2 .8
+vt .2 .2
+vt .8 .2
+vt .8 .8
+vt .2 .8
+f 1/1 2/2 3/3
+f 1/5 3/7 4/8
+"""
+        report = self.check(split_indices, 0)
+        self.assertEqual(1, report["charts"])
+        self.assertEqual(0, report["findings"]["short_chart_gaps"])
+
     def test_coincident_faces_and_negative_orientation(self):
         report = self.check(SQUARE + "f 3/3 2/2 1/1\n", 1)
         self.assertEqual(1, report["findings"]["uv_overlap_pairs"])

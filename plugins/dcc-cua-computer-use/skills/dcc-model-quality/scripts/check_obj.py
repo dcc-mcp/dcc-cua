@@ -24,6 +24,9 @@ except ImportError as error:
     raise SystemExit(2) from None
 
 
+UV_COORDINATE_TOLERANCE = 1e-9
+
+
 def obj_index(value, count):
     index = int(value)
     if index == 0 or not -count <= index <= count:
@@ -109,14 +112,41 @@ def read_obj(path):
     )
 
 
-def shell_ids(faces, corners):
-    """Join only faces sharing a complete geometric edge and both UV indices."""
+def shell_ids(faces, corners, uvs):
+    """Join faces across edges with matching vertices and UV coordinates.
+
+    UV coordinate equality uses an absolute tolerance of
+    ``UV_COORDINATE_TOLERANCE``. Distinct ``vt`` indices that contain equal
+    coordinates therefore remain one chart, while matching coordinates at
+    different geometric vertices remain separate.
+    """
     parent = list(range(len(faces)))
+    representatives = {}
+    canonical = {}
+
+    for face_index, (face, uv_indices) in enumerate(
+        zip(faces.tolist(), corners.tolist())
+    ):
+        for position, (vertex, uv_index) in enumerate(zip(face, uv_indices)):
+            coordinate = tuple(uvs[uv_index])
+            vertex_representatives = representatives.setdefault(vertex, [])
+            canonical_id = None
+            for candidate_id, representative in vertex_representatives:
+                if all(
+                    abs(value - expected) <= UV_COORDINATE_TOLERANCE
+                    for value, expected in zip(coordinate, representative)
+                ):
+                    canonical_id = candidate_id
+                    break
+            if canonical_id is None:
+                canonical_id = len(vertex_representatives)
+                vertex_representatives.append((canonical_id, coordinate))
+            canonical[face_index, position] = (vertex, canonical_id)
 
     owners = {}
-    for idx, (face, uv) in enumerate(zip(faces.tolist(), corners.tolist())):
-        loop = list(zip(face, uv))
-        for start, end in zip(loop, loop[1:] + loop[:1]):
+    for idx, face in enumerate(faces.tolist()):
+        loop = [canonical[idx, position] for position in range(len(face))]
+        for start, end in itertools.pairwise(loop + loop[:1]):
             key = (start, end) if start < end else (end, start)
             previous = owners.setdefault(key, idx)
             current_root = union_find_root(parent, idx)
@@ -415,7 +445,7 @@ def inspect(path, resolution, padding, allow_mirrored_uvs=False):
         raise ValueError("surface-to-UV derivative exceeds numeric range")
     polygons = shapely.polygons(tri)
     overlaps, samples, largest_overlap = overlap(polygons, lines[indices], resolution)
-    islands = shell_ids(faces[indices], corners[indices])
+    islands = shell_ids(faces[indices], corners[indices], uvs)
     # Tiles are assigned by the triangle interior, allowing exact border contact.
     tile_origins = np.floor(tri.mean(axis=1))
     local = tri - tile_origins[:, None, :]
