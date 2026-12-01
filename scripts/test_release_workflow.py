@@ -20,6 +20,9 @@ RESUME_WORKFLOW = (
     / "resume-native-publication.yml"
 )
 CI_WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "ci-checks.yml"
+BLENDER_WORKFLOW = (
+    Path(__file__).parent.parent / ".github" / "workflows" / "blender-workflows.yml"
+)
 MACOS_TOOLCHAIN_ACTION = (
     Path(__file__).parent.parent
     / ".github"
@@ -1572,11 +1575,25 @@ class ReleaseWorkflowTests(unittest.TestCase):
         self.assertIn('--source-sha "$1"', script)
         self.assertIn('verify_source "$NATIVE_SOURCE"', script)
         self.assertIn('verify_source "$EXTENSION_SOURCE"', script)
+        self.assertIn(
+            'if [ "$NATIVE_CREATED" != true ] || [ "$EXTENSION_SOURCE" != "$NATIVE_SOURCE" ]',
+            script,
+        )
         self.assertIn("--timeout-seconds 14400", script)
 
         for job in ("build", "package-browser-extension"):
             self.assertIn("verify-source-ci", jobs[job]["needs"])
         self.assertIn("scripts.test_verify_release_ci", workflow)
+
+    def test_every_main_release_source_gets_a_non_path_filtered_blender_run(self):
+        workflow = BLENDER_WORKFLOW.read_text(encoding="utf-8")
+        parsed = _RestrictedWorkflowYamlParser(workflow).parse()
+
+        self.assertEqual(parsed["on"]["push"], {"branches": ["main"]})
+        self.assertEqual(
+            parsed["concurrency"]["group"],
+            "blender-workflows-${{ github.event.pull_request.number || github.sha }}",
+        )
 
     def test_native_publication_recovery_requires_the_source_ci_gate(self):
         workflow = RESUME_WORKFLOW.read_text(encoding="utf-8")

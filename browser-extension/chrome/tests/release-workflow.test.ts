@@ -254,7 +254,7 @@ const RUN_STATEMENT_DIGESTS: Record<string, string> = {
   "release-please|Reuse already published release identities": "66451b7afa5be4d35678a7462e2a9ec5d98d4f055efa2ebad407e30c94285a00",
   "release-please|Refresh independent release PRs from current main": "2be98e30902d17319ab0347ce92c886e80573c2a50ce9d52f1aec56e213f8652",
   "release-please|Read active release source bindings": "8e12d4ace21c0f9b422a107e617d73b6e2195d36513d5a075fa2adbbba63bbd7",
-  "verify-source-ci|Require successful CI and three-platform Blender workflows": "127ca68c1a97d5c44370d1c21f282f318c91ea341f27d217fef64f504ea40e81",
+  "verify-source-ci|Require successful CI and three-platform Blender workflows": "2c825089ec9eec79d87c391ca4ee276f2e42638160c7dca4a635adc38cf68eb7",
   "build|Verify native release source binding": "f5b22c310112a3262860d60370d8ee7bc73f1b6c86dfd79453715bf51183fa27",
   "build|#4": "697a9090807f6cb7ad4f9f73dd38d52160f1fce829b3be137f7117148a37e9b5",
   "build|#5": "4e76b39a502964fdbcae32ff23ab3ad042dda3cd73ac0a7852d44dda0605b231",
@@ -624,6 +624,12 @@ function validateReleaseWorkflow(source: string): void {
   assert.match(sourceCiStep.run ?? "", /scripts\/verify_release_ci\.py/);
   assert.match(sourceCiStep.run ?? "", /verify_source "\$NATIVE_SOURCE"/);
   assert.match(sourceCiStep.run ?? "", /verify_source "\$EXTENSION_SOURCE"/);
+  assert.ok(
+    (sourceCiStep.run ?? "").includes(
+      'if [ "$NATIVE_CREATED" != true ] || [ "$EXTENSION_SOURCE" != "$NATIVE_SOURCE" ]; then',
+    ),
+    "extension-only reruns must verify their own source",
+  );
   assert.match(sourceCiStep.run ?? "", /--timeout-seconds 14400/);
 
   const build = requiredJob(jobs, "build");

@@ -82,7 +82,7 @@ class ResumeTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 resume.request_from_environment({**env, key: value})
 
-    def test_complete_original_native_job_graph_is_required(self):
+    def test_complete_original_or_gated_native_job_graph_is_required(self):
         self.assertEqual(len(self.validate_producer()), 13)
         original_run, original_jobs = copy.deepcopy(self.run), copy.deepcopy(self.jobs)
         for key, value in (("conclusion", "success"), ("event", "pull_request"),
@@ -101,6 +101,24 @@ class ResumeTests(unittest.TestCase):
             change(self.jobs["jobs"])
             with self.assertRaises(ValueError):
                 self.validate_producer()
+
+        self.jobs = copy.deepcopy(original_jobs)
+        self.jobs["jobs"].append(dict(
+            id=200, name="verify-source-ci", run_id=RUN_ID, run_attempt=1,
+            head_sha=SOURCE_SHA, status="completed", conclusion="success",
+        ))
+        self.jobs["total_count"] = 14
+        self.assertEqual(len(self.validate_producer()), 14)
+        for conclusion in ("failure", "cancelled", "skipped"):
+            self.jobs["jobs"][-1]["conclusion"] = conclusion
+            with self.subTest(gate_conclusion=conclusion), self.assertRaises(ValueError):
+                self.validate_producer()
+
+        self.jobs["jobs"][-1].update(
+            name="unexpected-review-job", conclusion="success"
+        )
+        with self.assertRaises(ValueError):
+            self.validate_producer()
 
     def test_aggregate_is_separate_from_exact_four_original_builds(self):
         self.assertEqual(self.validate_bundle(), self.provenance)

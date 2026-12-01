@@ -1526,6 +1526,13 @@ publication recovery poll the exact source SHA for successful `CI`, three-platfo
 or failed runs fail closed. A release source therefore remains a draft until the
 complete checks for that immutable commit succeed.
 
+The Blender workflow runs for every push to `main`, so a release source also has
+an exact-SHA three-platform run when it is a merge commit. This release gate
+cannot prevent a pull request from merging because merge enforcement is
+repository configuration. Administrators must require the CI, Blender, and
+toolchain checks on `main` for pre-merge enforcement as well as this in-workflow
+post-merge publication gate.
+
 The native release contract contains one archive, SHA-256 sidecar, and install
 manifest for each supported Rust target:
 

@@ -21,13 +21,16 @@ on:
       - 'scripts/fixtures/blender_scene_readback.py'
       - 'scripts/fixtures/blender_macos.swift'
       - '.github/workflows/blender-workflows.yml'
+  push:
+    branches:
+      - main
   workflow_dispatch:
 
 permissions:
   contents: read
 
 concurrency:
-  group: blender-workflows-${{ github.event.pull_request.number || github.ref }}
+  group: blender-workflows-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:

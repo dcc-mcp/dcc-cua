@@ -240,9 +240,11 @@ jobs:
             verify_source "$NATIVE_SOURCE"
             checked=true
           fi
-          if [ "$EXTENSION_CREATED" = true ] && [ "$EXTENSION_SOURCE" != "$NATIVE_SOURCE" ]; then
-            verify_source "$EXTENSION_SOURCE"
-            checked=true
+          if [ "$EXTENSION_CREATED" = true ]; then
+            if [ "$NATIVE_CREATED" != true ] || [ "$EXTENSION_SOURCE" != "$NATIVE_SOURCE" ]; then
+              verify_source "$EXTENSION_SOURCE"
+              checked=true
+            fi
           fi
           if [ "$checked" != true ]; then
             echo "release did not produce a source-bound artifact set" >&2
