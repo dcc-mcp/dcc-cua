@@ -1412,6 +1412,7 @@ pub(crate) fn centered_target_rect(x: i32, y: i32, size: f64) -> [f64; 4] {
     [f64::from(x) - half, f64::from(y) - half, size, size]
 }
 
+#[cfg(windows)]
 pub(crate) fn key_feedback_sequence(
     action: &str,
     modifiers: &[String],
