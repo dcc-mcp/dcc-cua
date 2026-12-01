@@ -162,14 +162,15 @@ def main() -> int:
             connection.start(args.pid, args.window_id)
         presentations: list[dict[str, Any]] = []
         for index, connection in enumerate(connections):
+            slot_width = 0.9 / len(connections)
             presentation = connection.task_call(
                 "cursor_tool",
                 {
                     "tool": "move_agent_cursor_presentation",
                     "arguments": {
-                        "x": 0.08 if index == 0 else 0.58,
+                        "x": 0.05 + index * slot_width,
                         "y": 0.20,
-                        "width": 0.25,
+                        "width": min(0.25, slot_width * 0.85),
                         "height": 0.55,
                         "label": "Parallel target A" if index == 0 else "Parallel target B",
                     },
@@ -218,7 +219,7 @@ def main() -> int:
                     f"cursor presentation omitted a visual position for {worker['agent_name']}: {presentation}"
                 )
             positions.append((position["x"], position["y"]))
-        if positions[0] == positions[1]:
+        if len(set(positions)) != len(positions):
             raise RuntimeError(f"parallel cursors collapsed to one position: {positions}")
         report["positions"] = positions
         success = True
