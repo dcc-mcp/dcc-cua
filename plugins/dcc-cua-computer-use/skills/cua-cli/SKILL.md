@@ -114,7 +114,16 @@ callbacks for the current task. Do not copy the helper into a task document.
 - Journal the binding, epoch, decision facts, declared actions, and planned
   evidence before dispatch.
 - Require application readback after delivery. Record each action as verified,
-  not applied, in flight, or unknown.
+  not applied, in flight, or unknown. Report queued or otherwise unsettled
+  delivery as in flight or unknown. Report not applied only after delivery has
+  settled and application evidence confirms that the action had no effect.
+- Revalidate the action's stable target or selection identity immediately
+  before delivery. Process, window and document identity alone cannot prevent
+  a pending action from being applied to a newly selected object.
+- If a planned batch no longer matches its frozen facts, stop without
+  dispatching or silently regenerating that batch. Reconcile the settled
+  proofs, preserve completed batch identities, and start a new program when
+  the result requires a new decision.
 - If the 64-batch ceiling is reached, confirm the last verified checkpoint,
   take a fresh readback, and start a new program with a new ID and checkpoint
   directory while carrying forward completed batch identities.

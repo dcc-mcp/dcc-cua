@@ -68,9 +68,9 @@ these application-specific callbacks.
 
 | Callback | Contract |
 | --- | --- |
-| `readback(binding, actions)` | Read the exact process, window and document. Return a `Readback` containing the observed binding, one `Proof` for every requested action ID, and current JSON facts in `state`. Applied and not-applied proofs require evidence. An outstanding input or uncertain effect is reported as in-flight or unknown. |
+| `readback(binding, actions)` | Read the exact process, window and document. Return a `Readback` containing the observed binding, one `Proof` for every requested action ID, and current JSON facts in `state`. Applied and not-applied proofs require evidence. Report queued or otherwise outstanding input as in-flight or unknown. Report not-applied only after delivery has settled and application evidence confirms no effect. |
 | `decide(state, completed_batches)` | Use the observed shape, selection, mode or field values to produce a `Batch` of up to 64 named actions. Return `AskPlanner(reason)` at a visual or creative choice. Return `None` when the application evidence meets the task's completion condition. |
-| `dispatch(binding, batch_id, actions)` | Translate the declared payloads into already granted calls on the attested DCC-CUA session. Verify their application effects and return a `Readback`. Limit this adapter to the commands required by the task. |
+| `dispatch(binding, batch_id, actions)` | Translate the declared payloads into already granted calls on the attested DCC-CUA session. Revalidate each action's stable target or selection identity immediately before delivery and refuse if it changed. Process, window and document checks alone are insufficient. Verify their application effects and return a `Readback`. Limit this adapter to the commands required by the task. |
 | Optional `state_after(decision_state, applied_actions)` | Predict the decision facts after the application has already applied these actions. The applied subset can span lanes, and retry order is checked independently for each lane. Preserve the expected selection, document mode and other prerequisites unless the verified edits themselves change them. Use stable facts that the adapter can independently read back. |
 
 For a duplication task, a planner can express both the numeric operation and the point where it needs another observation.

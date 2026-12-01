@@ -504,7 +504,7 @@ class ProgramTests(unittest.TestCase):
                 checkpoint_plan._create_checkpoint_directory(root)
                 self.assertEqual(synced, [])
 
-    def test_reuses_post_batch_facts_for_next_decision(self):
+    def test_refreshes_post_batch_facts_before_next_decision(self):
         reads = []
 
         def inspect(binding, actions):
@@ -519,6 +519,8 @@ class ProgramTests(unittest.TestCase):
                 ("left", "right"),
                 ("left", "right"),
                 ("left", "right"),
+                ("left", "right"),
+                ("left", "right", "renamed"),
                 ("left", "right", "renamed"),
                 ("left", "right", "renamed"),
                 ("left", "right", "renamed"),

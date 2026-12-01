@@ -515,9 +515,8 @@ def run_program(program_id, binding, lanes, directory, *, decide, dispatch, read
         observed = None
         while True:
             if cursor == len(batches):
-                if observed is None:
-                    observed = readback(binding, deepcopy(history))
-                    _require_applied(history, _proofs(observed, binding, history))
+                observed = readback(binding, deepcopy(history))
+                _require_applied(history, _proofs(observed, binding, history))
                 if not _evidence_valid(observed.state, required=False):
                     raise CheckpointBlocked("program decisions require current application facts")
                 ids = tuple(batch.id for batch in batches)
