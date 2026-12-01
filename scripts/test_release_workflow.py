@@ -1324,6 +1324,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         skills = MARKETPLACE_PLUGIN / manifest["skills"]
         self.assertEqual(skills.resolve(), (MARKETPLACE_PLUGIN / "skills").resolve())
         self.assertTrue((skills / "dcc-backpack-modeling" / "SKILL.md").is_file())
+        self.assertTrue((skills / "dcc-model-quality" / "SKILL.md").is_file())
+        self.assertTrue((skills / "cua-cli" / "SKILL.md").is_file())
         self.assertEqual(
             json.loads((MARKETPLACE_PLUGIN / ".mcp.json").read_text(encoding="utf-8")),
             json.loads((ROOT / ".mcp.json").read_text(encoding="utf-8")),

@@ -9,7 +9,6 @@ import hashlib
 import json
 import math
 import sys
-from collections import Counter
 from pathlib import Path
 
 try:
@@ -32,7 +31,15 @@ def obj_index(value, count):
 
 
 def read_obj(path):
-    vertices, uvs, faces, corners, lines = [], [], [], [], []
+    vertices, uvs, normals, faces, corners, normal_corners, lines = (
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+        [],
+    )
     digest = hashlib.sha256()
     with path.open("rb") as stream:
         for number, raw in enumerate(stream, 1):
@@ -42,12 +49,17 @@ def read_obj(path):
                 continue
             kind, *values = words
             try:
-                if kind in (b"v", b"vt"):
-                    width = 3 if kind == b"v" else 2
+                if kind in (b"v", b"vt", b"vn"):
+                    width = 2 if kind == b"vt" else 3
                     point = tuple(float(x) for x in values[:width])
                     if len(point) != width or not all(map(math.isfinite, point)):
                         raise ValueError("incomplete or non-finite coordinate")
-                    (vertices if kind == b"v" else uvs).append(point)
+                    if kind == b"v":
+                        vertices.append(point)
+                    elif kind == b"vt":
+                        uvs.append(point)
+                    else:
+                        normals.append(point)
                 elif kind == b"f":
                     if len(values) != 3:
                         raise ValueError(
@@ -63,6 +75,14 @@ def read_obj(path):
                             for item in items
                         ]
                     )
+                    normal_corners.append(
+                        [
+                            obj_index(item[2], len(normals))
+                            if len(item) >= 3 and item[2]
+                            else -1
+                            for item in items
+                        ]
+                    )
                     lines.append(number)
             except ValueError as error:
                 raise ValueError(f"line {number}: {error}") from error
@@ -72,8 +92,10 @@ def read_obj(path):
         digest.hexdigest(),
         np.asarray(vertices),
         np.asarray(uvs).reshape(-1, 2),
+        np.asarray(normals).reshape(-1, 3),
         np.asarray(faces),
         np.asarray(corners),
+        np.asarray(normal_corners),
         np.asarray(lines),
     )
 
@@ -96,6 +118,132 @@ def shell_ids(faces, corners):
             previous = owners.setdefault(key, idx)
             parent[root(idx)] = root(previous)
     return np.asarray([root(i) for i in range(len(faces))])
+
+
+def edge_incidence(faces):
+    """Return face owners and each owner's canonical-edge direction."""
+    owners = {}
+    forward = {}
+    for face_index, face in enumerate(faces.tolist()):
+        loop = face + face[:1]
+        for start, end in zip(loop, loop[1:]):
+            edge = (start, end) if start < end else (end, start)
+            owners.setdefault(edge, []).append(face_index)
+            forward.setdefault(edge, []).append(start < end)
+    return owners, forward
+
+
+def nonmanifold_vertex_count(faces, owners):
+    """Count indexed bow-tie vertices and vertices touching non-manifold edges."""
+    vertex_faces = {}
+    vertex_edges = {}
+    for face_index, face in enumerate(faces.tolist()):
+        for vertex in face:
+            vertex_faces.setdefault(vertex, set()).add(face_index)
+        loop = face + face[:1]
+        for start, end in zip(loop, loop[1:]):
+            edge = (start, end) if start < end else (end, start)
+            vertex_edges.setdefault(start, set()).add(edge)
+            vertex_edges.setdefault(end, set()).add(edge)
+
+    nonmanifold = 0
+    for vertex, incident_faces in vertex_faces.items():
+        incident_edges = vertex_edges.get(vertex, ())
+        if any(len(owners[edge]) > 2 for edge in incident_edges):
+            nonmanifold += 1
+            continue
+
+        parent = {face: face for face in incident_faces}
+
+        def root(face):
+            while parent[face] != face:
+                parent[face] = parent[parent[face]]
+                face = parent[face]
+            return face
+
+        for edge in incident_edges:
+            edge_faces = owners[edge]
+            if len(edge_faces) == 2:
+                left, right = edge_faces
+                parent[root(left)] = root(right)
+        if len({root(face) for face in incident_faces}) != 1:
+            nonmanifold += 1
+    return nonmanifold
+
+
+def face_components(faces, owners):
+    """Partition faces through edges shared by exactly two indexed faces."""
+    parent = list(range(len(faces)))
+
+    def root(face):
+        while parent[face] != face:
+            parent[face] = parent[parent[face]]
+            face = parent[face]
+        return face
+
+    for edge_faces in owners.values():
+        if len(edge_faces) == 2:
+            left, right = edge_faces
+            parent[root(left)] = root(right)
+    components = {}
+    for face in range(len(faces)):
+        components.setdefault(root(face), []).append(face)
+    return list(components.values())
+
+
+def normal_evidence(normals, faces, normal_corners, owners):
+    """Report exchange corner normals without claiming native hard/soft edges."""
+    missing = int(np.count_nonzero(normal_corners < 0))
+    evidence = {
+        "status": "unavailable",
+        "reason": "complete corner normals were not present in the OBJ",
+        "complete_corner_normals": bool(len(normals)) and missing == 0,
+        "missing_corners": missing,
+        "zero_length_normals": 0,
+        "split_edges": None,
+        "smooth_manifold_edges": None,
+        "native_hard_soft_edges": "unavailable",
+    }
+    if not len(normals) or missing:
+        return evidence
+
+    lengths = np.linalg.norm(normals, axis=1)
+    zero_length = int(np.count_nonzero(lengths <= 0))
+    if zero_length:
+        evidence.update(
+            status="unavailable",
+            reason="exchange normals include zero-length vectors",
+            zero_length_normals=zero_length,
+        )
+        return evidence
+    unit_normals = normals / lengths[:, None]
+    face_normals = []
+    for face, normal_ids in zip(faces.tolist(), normal_corners.tolist()):
+        face_normals.append(dict(zip(face, unit_normals[normal_ids])))
+
+    split = 0
+    for edge, edge_faces in owners.items():
+        if len(edge_faces) != 2:
+            continue
+        first, second = edge_faces
+        endpoint_normals_match = all(
+            np.allclose(
+                face_normals[first][vertex],
+                face_normals[second][vertex],
+                atol=1e-5,
+                rtol=0,
+            )
+            for vertex in edge
+        )
+        split += int(not endpoint_normals_match)
+    manifold_edges = sum(len(edge_faces) == 2 for edge_faces in owners.values())
+    evidence.update(
+        status="complete",
+        reason="OBJ corner normals are complete; native hard/soft edge state still requires a host receipt",
+        split_edges=split,
+        smooth_manifold_edges=manifold_edges - split,
+    )
+    return evidence
 
 
 def overlap(polygons, lines, resolution):
@@ -126,18 +274,53 @@ def percentile95(values, weights):
     return float(values[order[np.searchsorted(cumulative, cumulative[-1] * 0.95)]])
 
 
-def inspect(path, resolution, padding):
-    sha, vertices, uvs, faces, corners, lines = read_obj(path)
-    edges = Counter(
-        tuple(sorted((a, b)))
-        for face in faces.tolist()
-        for a, b in zip(face, face[1:] + face[:1])
+def inspect(path, resolution, padding, allow_mirrored_uvs=False):
+    sha, vertices, uvs, normals, faces, corners, normal_corners, lines = read_obj(path)
+    owners, forward = edge_incidence(faces)
+    nonmanifold_edges = sum(len(edge_faces) > 2 for edge_faces in owners.values())
+    boundary_edges = sum(len(edge_faces) == 1 for edge_faces in owners.values())
+    inconsistent_winding = sum(
+        len(edge_faces) == 2 and forward[edge][0] == forward[edge][1]
+        for edge, edge_faces in owners.items()
     )
+    nonmanifold_vertices = nonmanifold_vertex_count(faces, owners)
+    components = face_components(faces, owners)
     missing = np.any(corners < 0, axis=1)
     points = vertices[faces]
     a = points[:, 1] - points[:, 0]
     b = points[:, 2] - points[:, 0]
     double_area = np.linalg.norm(np.cross(a, b), axis=1)
+    degenerate_3d_faces = int(np.count_nonzero(double_area <= 0))
+    closed_manifold = (
+        boundary_edges == 0
+        and nonmanifold_edges == 0
+        and nonmanifold_vertices == 0
+        and degenerate_3d_faces == 0
+    )
+    shell_volumes = None
+    normal_orientation = "unavailable_open_or_nonmanifold"
+    if closed_manifold and inconsistent_winding:
+        normal_orientation = "inconsistent_winding"
+    elif closed_manifold:
+        shell_volumes = []
+        for component in components:
+            component_points = points[np.asarray(component)]
+            shell_volumes.append(
+                float(
+                    np.einsum(
+                        "ij,ij->i",
+                        component_points[:, 0],
+                        np.cross(component_points[:, 1], component_points[:, 2]),
+                    ).sum()
+                    / 6.0
+                )
+            )
+        if any(volume < -1e-12 for volume in shell_volumes):
+            normal_orientation = "inward"
+        elif any(abs(volume) <= 1e-12 for volume in shell_volumes):
+            normal_orientation = "zero_volume"
+        else:
+            normal_orientation = "outward"
     valid = ~missing & (double_area > 0)
     tri = uvs[corners[valid]]
     delta = tri[:, 1:] - tri[:, :1]
@@ -194,26 +377,88 @@ def inspect(path, resolution, padding):
         if len(gap):
             shortest_gaps.append(float(gap.min()))
         narrow_gaps += int(np.count_nonzero(gap < padding))
+    normal_report = normal_evidence(normals, faces, normal_corners, owners)
+    mirrored_uv_faces = int((signed_area < 0).sum())
     problems = {
         "missing_uv_faces": int(missing.sum()),
-        "degenerate_3d_faces": int((double_area == 0).sum()),
+        "degenerate_3d_faces": degenerate_3d_faces,
+        "nonmanifold_edges": nonmanifold_edges,
+        "nonmanifold_vertices": nonmanifold_vertices,
+        "inconsistent_winding_edges": inconsistent_winding,
+        "inward_or_zero_volume_shells": int(
+            normal_orientation in {"inward", "zero_volume"}
+        ),
         "zero_area_uv_faces": int((~mapped).sum()),
-        "reversed_uv_faces": int((signed_area < 0).sum()),
+        "reversed_uv_faces": mirrored_uv_faces,
+        "uv_mirrored_faces": mirrored_uv_faces,
         "cross_tile_faces": int(crossed.sum()),
         "invalid_udim_faces": int(outside.sum()),
         "tile_margin_faces": int(bad_margin.sum()),
         "short_chart_gaps": narrow_gaps,
         "uv_overlap_pairs": overlaps,
     }
+    geometry_keys = (
+        "degenerate_3d_faces",
+        "nonmanifold_edges",
+        "nonmanifold_vertices",
+        "inconsistent_winding_edges",
+        "inward_or_zero_volume_shells",
+    )
+    uv_keys = [
+        "missing_uv_faces",
+        "zero_area_uv_faces",
+        "cross_tile_faces",
+        "invalid_udim_faces",
+        "tile_margin_faces",
+        "short_chart_gaps",
+        "uv_overlap_pairs",
+    ]
+    if not allow_mirrored_uvs:
+        uv_keys.append("uv_mirrored_faces")
+    geometry_passed = not any(problems[key] for key in geometry_keys)
+    uv_passed = not any(problems[key] for key in uv_keys)
     return {
-        "scope": "evaluated triangles in one unique UDIM atlas",
+        "scope": (
+            "indexed exchange topology, corner normals, and one unique UDIM atlas; "
+            "native shading, lighting and triangle intersections require host evidence"
+        ),
         "sha256": sha,
         "resolution": resolution,
         "padding_pixels": padding,
         "triangles": len(faces),
         "charts": len(set(islands)),
-        "boundary_edges": sum(n == 1 for n in edges.values()),
-        "edges_over_two_faces": sum(n > 2 for n in edges.values()),
+        "boundary_edges": boundary_edges,
+        "edges_over_two_faces": nonmanifold_edges,
+        "topology": {
+            "closed_manifold": closed_manifold,
+            "connected_components": len(components),
+            "nonmanifold_edges": nonmanifold_edges,
+            "nonmanifold_vertices": nonmanifold_vertices,
+            "inconsistent_winding_edges": inconsistent_winding,
+        },
+        "face_normal_orientation": {
+            "status": normal_orientation,
+            "shell_signed_volumes": shell_volumes,
+            "method": "triangle winding and per-component signed volume for closed indexed shells",
+        },
+        "exchange_corner_normals": normal_report,
+        "uv_mirror_policy": "allowed" if allow_mirrored_uvs else "rejected",
+        "tangent_space_normal_map": {
+            "status": "unavailable",
+            "reason": "an OBJ does not carry tangent basis, texture channel convention, or shader bindings",
+        },
+        "material_shader": {
+            "status": "unavailable",
+            "reason": "require native shader graph and texture-binding evidence",
+        },
+        "controlled_lighting": {
+            "status": "unavailable",
+            "reason": "require a native render receipt with fixed environment, lights, camera, color management, and output",
+        },
+        "triangle_intersections": {
+            "status": "unavailable",
+            "reason": "use the native host intersection analysis and retain its receipt",
+        },
         "stretch_area_weighted_p95": percentile95(
             singular[:, 0] / singular[:, 1], double_area[indices]
         ),
@@ -222,7 +467,9 @@ def inspect(path, resolution, padding):
         "overlap_obj_lines": samples,
         "largest_pair_overlap_px2": largest_overlap,
         "findings": problems,
-        "unique_atlas_passed": not any(problems.values()),
+        "geometry_passed": geometry_passed,
+        "unique_atlas_passed": uv_passed,
+        "passed": geometry_passed and uv_passed,
     }
 
 
@@ -231,6 +478,11 @@ def main():
     parser.add_argument("obj", type=Path)
     parser.add_argument("--resolution", required=True, type=int)
     parser.add_argument("--padding-pixels", required=True, type=float)
+    parser.add_argument(
+        "--allow-mirrored-uvs",
+        action="store_true",
+        help="Accept reversed UV orientation only when the material contract documents intentional mirroring",
+    )
     args = parser.parse_args()
     if (
         args.resolution < 1
@@ -239,7 +491,12 @@ def main():
     ):
         parser.error("use a positive resolution and a finite nonnegative padding")
     try:
-        report = inspect(args.obj, args.resolution, args.padding_pixels)
+        report = inspect(
+            args.obj,
+            args.resolution,
+            args.padding_pixels,
+            args.allow_mirrored_uvs,
+        )
         print(json.dumps(report, indent=2, allow_nan=False))
     except (
         ValueError,
@@ -248,7 +505,7 @@ def main():
         shapely.errors.GEOSException,
     ) as error:
         parser.exit(2, f"audit failed: {error}\n")
-    return 0 if report["unique_atlas_passed"] else 1
+    return 0 if report["passed"] else 1
 
 
 if __name__ == "__main__":

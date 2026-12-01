@@ -1,14 +1,31 @@
 # Tool choices and evidence
 
-| Intent | Maya | Blender | 3ds Max |
-| --- | --- | --- | --- |
-| Compare editable cage and smooth surface | Smooth Mesh Preview, then compare cage and preview at an explicit level | Subdivision Surface modifier with specified viewport and render levels | OpenSubdiv or TurboSmooth above Editable Poly |
-| Control the highlight on an edge | Multi-Cut support loop, Bevel or Crease Tool | Loop Cut, Bevel or edge crease | Connect, Chamfer or CreaseSet with OpenSubdiv |
-| Distinguish shading from the silhouette | Soften/Harden Edges | Smooth shading and sharp edges | Smoothing groups or Edit Normals |
-| Inspect UVs in context | UV Editor checker, Unfold, Orient Shell to Edges | UV Editor stretch display, Average Islands Scale and Pack Islands | Unwrap UVW, Edit UVWs, checker and Pack |
-| Show what survived saving | Reopen native scene, compare UV set and preview attributes | Reopen .blend, compare mesh UV layer and modifier stack | Reopen .max, compare map channel and modifier stack |
+| Intent | Maya | Blender | 3ds Max | Houdini |
+| --- | --- | --- | --- | --- |
+| Compare editable cage and smooth surface | Smooth Mesh Preview at an explicit level | Subdivision Surface modifier with explicit viewport and render levels | OpenSubdiv or TurboSmooth above Editable Poly | Subdivision SOP with matching scheme and levels |
+| Find open or non-manifold topology and inconsistent winding | Mesh Cleanup, face/vertex normals display, Reverse | Select All by Trait: Non Manifold, then Recalculate Outside | Editable Poly checks, STL Check or XView | Clean SOP plus Geometry Spreadsheet inspection |
+| Control and inspect the highlight on an edge | Multi-Cut, Bevel, Crease or Soften/Harden Edges | Loop Cut, Bevel, crease or Smooth by Angle | Connect, Chamfer, Smoothing Groups or Edit Normals | Edge Cusp, crease attributes or Normal SOP cusp angle |
+| Inspect UVs and mirror direction | UV Editor checker, Orient Shell to Edges and active UV set | UV Editor stretch display, checker and Average Islands Scale | Unwrap UVW, checker and active map channel | UV Flatten, UV Layout and UV viewport diagnostics |
+| Pair shader, textures and tangent space | Hypershade or Attribute Editor, texture color spaces and renderer tangent settings | Shader Editor, Image Texture color space and Normal Map space | Slate Material Editor and renderer material/tangent settings | MaterialX/Karma material inputs and geometry tangent evidence |
+| Find unintended intersections | Native intersection tool or plugin on a discarded copy | Native Boolean Exact or an intersection analysis on a discarded copy | XView and native intersection checks on a discarded copy | Intersection Analysis SOP |
+| Compare the controlled lit result | Fixed camera, Arnold or chosen renderer, lights, exposure and output | Fixed camera, Eevee or Cycles, world, lights and color management | Fixed camera, renderer, lights, exposure and output | Fixed Karma/OpenGL camera, environment, lights and render |
+| Show what survived saving | Reopen the native scene and compare UV set, normals and render state | Reopen .blend and compare UV layer, normals and modifier stack | Reopen .max and compare channel, normals and render state | Reopen .hip/.hiplc and compare attributes, materials and render state |
 
 On another polygon modeler, discover tools by their effects and confirm the active UV set or channel. Record the subdivision scheme, level and face-varying boundary interpolation if the same asset must match in another DCC. Equal level numbers or equally named smoothing commands can produce different shapes and UV boundaries.
+
+## Native acceptance receipt
+
+Record the application and renderer versions, exact document identity, active UV set and UDIM scope, material set, camera, environment, light transforms, color management and output dimensions. Also record the expected open/closed topology. Treat the following as separate evidence because one successful check cannot establish the others.
+
+- **Cage and normals:** indexed non-manifold count, bow-tie vertices, degenerate faces, connected components, winding consistency and outward direction for every closed component. Open meshes need an expected-boundary statement rather than a false watertight pass.
+- **Hard and soft edges:** native edge/crease or smoothing-group state plus the evaluated split normals at a grazing view. An OBJ `vn` array can show exchanged corner normals, but it cannot prove the source edge property.
+- **UV contract:** active set, positive-area overlaps within and between meshes, cross-island and tile-margin clearance in pixels, texel density, UDIM range, and the exact set of intentional mirrors or stacks. Directional letters must remain readable on all nonmirrored islands.
+- **Shader and normal map:** material-to-face assignment, missing-texture count, base-color and data-texture color spaces, tangent basis and normal-map convention. Record OpenGL (+Y), DirectX (-Y), or the renderer's named equivalent. Test asymmetric directional detail so a green-channel error remains visible.
+- **Clipping:** self-intersections and unintended intersections between parts separately from intentional contact. Keep the native analysis result and an unobstructed close-up from the delivered camera.
+- **Lighting:** the same camera, lens, world or dome light, key/rim lights, exposure, color management, renderer and output size before and after the edit. Inspect a broad grazing highlight, the opposite silhouette and attachment close-ups.
+- **Reopen:** repeat the material, normal, UV and lighting checks after saving and reopening. A viewport-only checker or a successful file write is insufficient.
+
+In a Houdini 22.0.368 headless fixture created through dcc-mcp-houdini 0.45.0, a box followed by UV Project and Normal SOPs reopened from a saved HIP in a separate hython process with complete native point and face-vertex `uv`/`N` attributes, 8 points, 6 quadrilateral faces, 24 face vertices, 0 boundary or non-manifold edges, and 24 outward normals. The default UV Project result still had 4 degenerate faces and 1 positive-area overlap. A separate default UV Unwrap fixture had 0 degenerate faces and 0 positive-area pairs in its native readback, but did not test packing, padding, shader or tangent-space, intersections, lighting, or texture appearance. These results cover a headless cube fixture only, not CUA GUI interaction or a production backpack. They establish that present `uv`/`N` attributes do not establish production readiness and that projection output needs an explicit degeneration and overlap audit.
 
 ### Subdivision and texture coordinates
 
@@ -16,17 +33,21 @@ Smooth a working copy of one panel first. Record geometry subdivision and face-c
 
 If two hosts disagree on a face, compare the actual triangles and face-corner UVs. A concave UV quad can flip under a different diagonal. In an exchange copy, preserve the source diagonal on the affected face, retain the editable source cage, and verify the receiving host after reopening.
 
-## Portable check for unique atlases
+## Portable geometry, normal evidence and UV gate
 
 Export a **temporary triangulated OBJ** with geometry and face-corner UVs for one texture set. Keep the native cage and object scale for judging edge flow. A triangulated exchange file describes the evaluated surface, so its edge count cannot describe the original cage. Keep distinct overlapping material atlases in separate exports. Check that the exporter kept the expected triangle count, object scope and UV coordinates, including UDIM offsets.
 
-Run the [portable audit](../scripts/check_obj.py) from the installed skill directory. The script declares its NumPy and Shapely dependencies for uv. A Python 3.10+ environment with NumPy, Shapely 2 and GEOS 3.10+ can run the same file directly. The report goes to standard output. Exit status 1 means the unique-atlas checks found a defect and 2 means the input or options could not be audited.
+Run the [portable audit](../scripts/check_obj.py) from the installed skill directory. The script declares its NumPy and Shapely dependencies for the audit. A Python 3.10+ environment with NumPy, Shapely 2 and GEOS 3.10+ can run the same file directly. The report goes to standard output. Exit status 1 means a geometry or UV check found a defect and 2 means the input or options could not be audited.
 
 ```sh
 uv run --script scripts/check_obj.py model-triangles.obj --resolution 2048 --padding-pixels 8 > uv-report.json
 ```
 
-The example gutter applies to this example atlas. Choose the resolution and clearance for the texture being delivered. The report measures area-weighted triangle stretch, missing or inverted UVs, tile crossings, positive-area overlaps and clearance. Review the largest intersecting triangle pair in square pixels at the requested resolution when deciding how a defect affects the delivered texture. For deliberately mirrored or stacked UVs, interpret those findings against the documented material contract. Inspect shading, seam placement, directional texture and the final renderer independently.
+When the material contract explicitly permits directional mirroring, add `--allow-mirrored-uvs`. The report still counts `uv_mirrored_faces`; the option changes acceptance policy rather than hiding the result. Stacked UVs and material-specific exceptions still require the declared native contract and cannot be inferred from the OBJ.
+
+The example gutter applies to this example atlas. Choose the resolution and clearance for the texture being delivered. The portable report machine-checks indexed edge and vertex manifoldness, winding inconsistencies, per-component outward orientation for closed shells, complete OBJ corner normals and split-normal counts, plus area-weighted triangle stretch, missing or inverted UVs, tile crossings, positive-area overlaps and pixel clearance. `passed` requires both the geometry and UV groups to pass. `unique_atlas_passed` remains the UV-only result. Review the largest intersecting triangle pair in square pixels at the requested resolution.
+
+The same report deliberately marks these native checks `unavailable`: the original DCC hard/soft edge state, tangent basis and normal-map convention, shader graph or material bindings, controlled lighting and triangle-level intersections. Split normal indices in an OBJ are exchange evidence only. The portable check also cannot see unshared coincident coordinates as a non-manifold join after an exporter has split the vertex indices.
 
 If a native atlas passes and its exported copy misses the target by a fraction of a pixel, read the reported minimum distances before editing the mesh. In a three-host test, the default text writers produced minima of 7.9995 and 7.9872 pixels from an 8-pixel source. Preserving full native face-corner precision through the same imports recovered the original margins. Verify the precision of the final delivery format or pack with enough headroom for its quantization.
 
@@ -37,3 +58,5 @@ If a native atlas passes and its exported copy misses the target by a fraction o
 - The [Maya preview controls](https://help.autodesk.com/cloudhelp/2024/ENU/Maya-Modeling/files/GUID-B2DD900C-ACD4-4498-8F35-0D7E4E1CA123.htm) and [3ds Max OpenSubdiv modifiers](https://help.autodesk.com/cloudhelp/2026/ENU/3DSMax-Modeling/files/GUID-1831D8DD-FB85-4B17-AC11-6091B72507E6.htm) identify the native operations.
 - [Maya UV Editor tools](https://help.autodesk.com/cloudhelp/2026/ENU/Maya-Modeling/files/GUID-D60FE3EC-401D-4E83-B309-D53D9ED9BD14.htm) include orienting a shell to selected edges. Choose a construction seam or weave direction as the alignment reference.
 - The [prop production skill collection](https://github.com/arjun988/blender-skills/blob/main/SKILLS_GUIDE.md) connects reference matching, prop modeling, UVs and look development. The [hard-surface skill](https://github.com/EL4CTEO/blender-skills/blob/main/skills/blender-hardsurface-modeling/SKILL.md) describes editable bevel and subdivision workflows.
+- The SideFX [Normal SOP](https://www.sidefx.com/docs/houdini/nodes/sop/normal.html) documents cusp-angle and weighted normal generation. [UV Flatten](https://www.sidefx.com/docs/houdini/nodes/sop/uvflatten.html) distinguishes seam cutting, flattening and packing.
+- The SideFX [UV Project SOP](https://www.sidefx.com/docs/houdini/nodes/sop/uvproject.html) creates projected vertex UVs that still require quality checks. [UV Unwrap](https://www.sidefx.com/docs/houdini/nodes/sop/uvunwrap.html) documents non-overlapping regional layouts and spacing controls, and the [Intersection Analysis SOP](https://www.sidefx.com/docs/houdini/nodes/sop/intersectionanalysis.html) finds self-intersections with one input. The [Geometry Spreadsheet](https://www.sidefx.com/docs/houdini/ref/panes/geosheet.html) exposes the underlying topology and attributes used for the native receipt.

@@ -22,10 +22,31 @@ vt .2 .8
 f 1/1 2/2 3/3
 f -4/-4 -2/-2 -1/-1
 """
+TETRA = """v 0 0 0
+v 1 0 0
+v 0 1 0
+v 0 0 1
+vt .1 .1
+vt .3 .1
+vt .2 .3
+vt .5 .1
+vt .7 .1
+vt .6 .3
+vt .1 .5
+vt .3 .5
+vt .2 .7
+vt .5 .5
+vt .7 .5
+vt .6 .7
+f 1/1 3/2 2/3
+f 1/4 2/5 4/6
+f 2/7 3/8 4/9
+f 1/10 4/11 3/12
+"""
 
 
 class AtlasTests(unittest.TestCase):
-    def check(self, text, status, padding="8"):
+    def check(self, text, status, padding="8", extra_args=()):
         with tempfile.TemporaryDirectory() as tmp:
             obj = Path(tmp) / "sample model.obj"
             obj.write_text(text, encoding="utf-8")
@@ -38,6 +59,7 @@ class AtlasTests(unittest.TestCase):
                     "512",
                     "--padding-pixels",
                     padding,
+                    *extra_args,
                 ],
                 capture_output=True,
                 text=True,
@@ -98,6 +120,122 @@ class AtlasTests(unittest.TestCase):
         self.assertIn("index", self.check(SQUARE + "f 0/1 2/2 3/3\n", 2))
         self.assertIn(
             "non-finite", self.check(SQUARE.replace("v 0 0 0", "v nan 0 0"), 2)
+        )
+
+    def test_nonmanifold_edges_and_bow_tie_vertices(self):
+        shared_edge = """v 0 0 0
+v 1 0 0
+v 0 1 0
+v 0 -1 0
+v 0 0 1
+vt .1 .1
+vt .3 .1
+vt .2 .3
+vt .5 .5
+vt .7 .5
+vt .6 .7
+vt .5 .1
+vt .7 .1
+vt .6 .3
+f 1/1 2/2 3/3
+f 2/4 1/5 4/6
+f 1/7 2/8 5/9
+"""
+        report = self.check(shared_edge, 1, padding="0")
+        self.assertEqual(1, report["topology"]["nonmanifold_edges"])
+        self.assertGreater(report["topology"]["nonmanifold_vertices"], 0)
+
+        bow_tie = """v 0 0 0
+v 1 0 0
+v 1 1 0
+v 2 0 0
+v 2 1 0
+vt .1 .1
+vt .3 .1
+vt .2 .3
+vt .5 .1
+vt .7 .1
+vt .6 .3
+f 1/1 2/2 3/3
+f 1/4 4/5 5/6
+"""
+        report = self.check(bow_tie, 1, padding="0")
+        self.assertEqual(0, report["topology"]["nonmanifold_edges"])
+        self.assertEqual(1, report["topology"]["nonmanifold_vertices"])
+
+    def test_closed_winding_and_outward_normals(self):
+        report = self.check(TETRA, 0, padding="0")
+        self.assertTrue(report["topology"]["closed_manifold"])
+        self.assertEqual("outward", report["face_normal_orientation"]["status"])
+        self.assertGreater(
+            report["face_normal_orientation"]["shell_signed_volumes"][0], 0
+        )
+
+        reversed_face = TETRA.replace("f 1/1 3/2 2/3", "f 1/1 2/3 3/2")
+        report = self.check(reversed_face, 1, padding="0")
+        self.assertEqual(3, report["topology"]["inconsistent_winding_edges"])
+        self.assertEqual(
+            "inconsistent_winding",
+            report["face_normal_orientation"]["status"],
+        )
+
+        inward = (
+            TETRA.replace("f 1/1 3/2 2/3", "f 1/1 2/3 3/2")
+            .replace("f 1/4 2/5 4/6", "f 1/4 4/6 2/5")
+            .replace("f 2/7 3/8 4/9", "f 2/7 4/9 3/8")
+            .replace("f 1/10 4/11 3/12", "f 1/10 3/12 4/11")
+        )
+        report = self.check(inward, 1, padding="0")
+        self.assertEqual("inward", report["face_normal_orientation"]["status"])
+        self.assertLess(report["face_normal_orientation"]["shell_signed_volumes"][0], 0)
+
+    def test_uv_mirrors_require_explicit_material_contract(self):
+        mirrored = (
+            SQUARE
+            + "v 2 0 0\nv 3 0 0\nv 2 1 0\n"
+            + "vt .85 .9\nvt .95 .9\nvt .85 .8\n"
+            + "f 5/5 6/6 7/7\n"
+        )
+        report = self.check(mirrored, 1, padding="0")
+        self.assertEqual(1, report["findings"]["uv_mirrored_faces"])
+        self.assertEqual("rejected", report["uv_mirror_policy"])
+
+        report = self.check(
+            mirrored,
+            0,
+            padding="0",
+            extra_args=("--allow-mirrored-uvs",),
+        )
+        self.assertEqual("allowed", report["uv_mirror_policy"])
+        self.assertTrue(report["passed"])
+
+    def test_exchange_normals_and_native_checks_are_explicit(self):
+        report = self.check(SQUARE, 0)
+        self.assertEqual("unavailable", report["exchange_corner_normals"]["status"])
+        self.assertEqual("unavailable", report["tangent_space_normal_map"]["status"])
+        self.assertEqual("unavailable", report["material_shader"]["status"])
+        self.assertEqual("unavailable", report["controlled_lighting"]["status"])
+        self.assertEqual("unavailable", report["triangle_intersections"]["status"])
+
+        split = """v 0 0 0
+v 1 0 0
+v 1 1 0
+v 0 1 0
+vt .2 .2
+vt .8 .2
+vt .8 .8
+vt .2 .8
+vn 0 0 1
+vn 0 0 -1
+f 1/1/1 2/2/1 3/3/1
+f 1/1/2 3/3/2 4/4/2
+"""
+        report = self.check(split, 0)
+        self.assertEqual("complete", report["exchange_corner_normals"]["status"])
+        self.assertEqual(1, report["exchange_corner_normals"]["split_edges"])
+        self.assertEqual(
+            "unavailable",
+            report["exchange_corner_normals"]["native_hard_soft_edges"],
         )
 
 
