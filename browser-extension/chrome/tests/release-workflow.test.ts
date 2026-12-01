@@ -52,7 +52,7 @@ const STEP_ALLOWLIST: Record<string, string[]> = {
     "name:Validate release configuration",
     "uses:dtolnay/rust-toolchain",
     "run:cargo metadata --locked --no-deps --format-version 1",
-    "run:python -B -m unittest scripts.test_release_workflow scripts.test_release_integrity scripts.test_verify_release_assets scripts.test_verify_final_archive scripts.test_verify_uploaded_artifact scripts.test_download_uploaded_artifact scripts.test_select_ci_source_sha scripts.test_refresh_release_please_prs scripts.test_resolve_release_recovery scripts.test_publish_verified_release scripts.test_release_identity_preflight",
+    "run:python -B -m unittest scripts.test_release_workflow scripts.test_release_integrity scripts.test_verify_release_assets scripts.test_verify_final_archive scripts.test_verify_uploaded_artifact scripts.test_download_uploaded_artifact scripts.test_select_ci_source_sha scripts.test_refresh_release_please_prs scripts.test_resolve_release_recovery scripts.test_publish_verified_release scripts.test_release_identity_preflight scripts.test_verify_release_ci",
   ],
   "release-please": [
     "uses:actions/checkout",
@@ -62,6 +62,10 @@ const STEP_ALLOWLIST: Record<string, string[]> = {
     "uses:googleapis/release-please-action",
     "name:Refresh independent release PRs from current main",
     "name:Read active release source bindings",
+  ],
+  "verify-source-ci": [
+    "uses:actions/checkout",
+    "name:Require successful CI and three-platform Blender workflows",
   ],
   build: [
     "uses:actions/checkout",
@@ -244,12 +248,13 @@ const EXTENSION_PUBLICATION_STATEMENTS = [
 const RUN_STATEMENT_DIGESTS: Record<string, string> = {
   "validate|Validate release configuration": "419959fd2026fb048c91ad40765ae62a41c27b43bd08ea0733e5af5facc74a5e",
   "validate|#3": "007b41ff968a7d8b2e96752351831db1ab9ff3248cf5215b5fa2e6b19ed1234e",
-  "validate|#4": "caf85c5e10307da4fbc6cae0086c222bb51081c5b81b64f8400b15ac173bf0c8",
+  "validate|#4": "ce5ddbb1b237a03a5028b67f7ac67b6d255855f58213cabae6927c525c7de84e",
   "release-please|Resolve immutable release recovery": "3f6abfb9d7ee8be152c7c8c89f0b4af58126dd4d57eafbb635b78c6ffb9a9650",
   "release-please|Refuse pre-existing release identities": "a35d677f61b0df0e0489e4e5fe46b5f7caeed812bbe4273b280567e8f2ec2eb9",
   "release-please|Reuse already published release identities": "66451b7afa5be4d35678a7462e2a9ec5d98d4f055efa2ebad407e30c94285a00",
   "release-please|Refresh independent release PRs from current main": "2be98e30902d17319ab0347ce92c886e80573c2a50ce9d52f1aec56e213f8652",
   "release-please|Read active release source bindings": "8e12d4ace21c0f9b422a107e617d73b6e2195d36513d5a075fa2adbbba63bbd7",
+  "verify-source-ci|Require successful CI and three-platform Blender workflows": "127ca68c1a97d5c44370d1c21f282f318c91ea341f27d217fef64f504ea40e81",
   "build|Verify native release source binding": "f5b22c310112a3262860d60370d8ee7bc73f1b6c86dfd79453715bf51183fa27",
   "build|#4": "697a9090807f6cb7ad4f9f73dd38d52160f1fce829b3be137f7117148a37e9b5",
   "build|#5": "4e76b39a502964fdbcae32ff23ab3ad042dda3cd73ac0a7852d44dda0605b231",
@@ -437,6 +442,7 @@ function validateReleaseWorkflow(source: string): void {
     "publish-firefox-addons",
     "release-please",
     "validate",
+    "verify-source-ci",
   ]);
 
   const expectedPermissions: Record<string, Record<string, string>> = {
@@ -447,6 +453,7 @@ function validateReleaseWorkflow(source: string): void {
       "pull-requests": "write",
     },
     build: { actions: "read", contents: "read" },
+    "verify-source-ci": { actions: "read", contents: "read" },
     "consolidate-native": { actions: "read", contents: "read" },
     "attach-assets": { actions: "read", contents: "write" },
     "package-browser-extension": { contents: "read" },
@@ -466,10 +473,11 @@ function validateReleaseWorkflow(source: string): void {
     const permissions = expectedPermissions[jobName];
     assert.ok(permissions, `unexpected ${jobName} job`);
     assert.deepEqual(job.permissions, permissions);
+    const maximumTimeout = jobName === "verify-source-ci" ? 250 : 45;
     assert.ok(
       Number.isInteger(job["timeout-minutes"]) &&
         (job["timeout-minutes"] ?? 0) > 0 &&
-        (job["timeout-minutes"] ?? 0) <= 45,
+        (job["timeout-minutes"] ?? 0) <= maximumTimeout,
       `${jobName} must have a bounded timeout`,
     );
     assert.deepEqual(
@@ -596,8 +604,30 @@ function validateReleaseWorkflow(source: string): void {
     "${{ steps.source_binding.outputs.extension_release_target }}",
   );
 
+  const sourceCi = requiredJob(jobs, "verify-source-ci");
+  assertNeeds(sourceCi, ["release-please"]);
+  assert.equal(
+    sourceCi.if,
+    "needs.release-please.outputs.release_created == 'true' || needs.release-please.outputs.extension_release_created == 'true'",
+  );
+  const sourceCiStep = namedStep(
+    sourceCi,
+    "Require successful CI and three-platform Blender workflows",
+  );
+  assert.deepEqual(sourceCiStep.env, {
+    GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}",
+    NATIVE_CREATED: "${{ needs.release-please.outputs.release_created == 'true' }}",
+    NATIVE_SOURCE: "${{ needs.release-please.outputs.source_sha }}",
+    EXTENSION_CREATED: "${{ needs.release-please.outputs.extension_release_created == 'true' }}",
+    EXTENSION_SOURCE: "${{ needs.release-please.outputs.extension_source_sha }}",
+  });
+  assert.match(sourceCiStep.run ?? "", /scripts\/verify_release_ci\.py/);
+  assert.match(sourceCiStep.run ?? "", /verify_source "\$NATIVE_SOURCE"/);
+  assert.match(sourceCiStep.run ?? "", /verify_source "\$EXTENSION_SOURCE"/);
+  assert.match(sourceCiStep.run ?? "", /--timeout-seconds 14400/);
+
   const build = requiredJob(jobs, "build");
-  assertNeeds(build, ["release-please"]);
+  assertNeeds(build, ["release-please", "verify-source-ci"]);
   assert.equal(
     actionStep(build, "actions/checkout").with?.ref,
     "${{ needs.release-please.outputs.source_sha }}",
@@ -746,7 +776,7 @@ function validateReleaseWorkflow(source: string): void {
   assert.equal(nativeEvidence.with?.["if-no-files-found"], "ignore");
 
   const extension = requiredJob(jobs, "package-browser-extension");
-  assertNeeds(extension, ["release-please"]);
+  assertNeeds(extension, ["release-please", "verify-source-ci"]);
   assert.equal(
     actionStep(extension, "actions/checkout").with?.ref,
     "${{ needs.release-please.outputs.extension_source_sha }}",
