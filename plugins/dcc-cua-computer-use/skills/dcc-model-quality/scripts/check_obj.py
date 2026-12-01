@@ -2,7 +2,7 @@
 # requires-python = ">=3.10"
 # dependencies = ["numpy>=1.24,<3", "shapely>=2.0,<3"]
 # ///
-"""Inspect a triangulated OBJ snapshot of one unique UV atlas."""
+"""Inspect a triangulated OBJ exchange snapshot of one unique UV atlas."""
 
 import argparse
 import hashlib
@@ -495,6 +495,13 @@ def inspect(path, resolution, padding, allow_mirrored_uvs=False):
             "indexed exchange topology, corner normals, and one unique UDIM atlas; "
             "native shading, lighting and triangle intersections require host evidence"
         ),
+        "face_winding_contract": {
+            "exchange_format": "OBJ",
+            "host_conversion": "required before outward orientation acceptance",
+            "native_host_point_order": (
+                "consistency-only without a host winding and handedness receipt"
+            ),
+        },
         "sha256": sha,
         "resolution": resolution,
         "padding_pixels": padding,

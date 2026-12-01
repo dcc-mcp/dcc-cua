@@ -262,6 +262,16 @@ f 1/4 4/5 5/6
 
     def test_exchange_normals_and_native_checks_are_explicit(self):
         report = self.check(SQUARE, 0)
+        self.assertEqual(
+            {
+                "exchange_format": "OBJ",
+                "host_conversion": "required before outward orientation acceptance",
+                "native_host_point_order": (
+                    "consistency-only without a host winding and handedness receipt"
+                ),
+            },
+            report["face_winding_contract"],
+        )
         self.assertEqual("unavailable", report["exchange_corner_normals"]["status"])
         self.assertEqual("unavailable", report["tangent_space_normal_map"]["status"])
         self.assertEqual("unavailable", report["material_shader"]["status"])
