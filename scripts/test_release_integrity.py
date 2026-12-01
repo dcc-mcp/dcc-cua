@@ -156,6 +156,7 @@ class ReleaseIntegrityTests(unittest.TestCase):
                 "skills/dcc-model-quality/references/host-tools.md": b"Host tools\n",
                 "skills/dcc-model-quality/scripts/check_obj.py": b"portable audit\n",
             }
+            self.assertEqual(set(MODULE._NATIVE_DOCUMENTATION_MEMBERS), set(expected))
             for member, content in expected.items():
                 target = source / member
                 target.parent.mkdir(parents=True, exist_ok=True)

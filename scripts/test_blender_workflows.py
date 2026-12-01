@@ -17,6 +17,8 @@ from test_owned_workflow_e2e import attest, client, structured
 ROOT = Path(__file__).resolve().parents[1]
 CASES = [("model", "blender-extrude-column.json"), ("rig", "blender-rig-keyframes.json")]
 NO_CONSOLE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+WINDOWS_ACTIVATION_ATTEMPTS = 8
+WINDOWS_ACTIVATION_RETRY_SECONDS = 1.0
 
 
 def windows_main_handles(pid):
@@ -256,18 +258,27 @@ def record_connection_metrics(mcp, report):
 
 
 def activate_window_with_retry(call, operation, report):
-    """Retry only a pre-input Windows foreground handoff refusal."""
+    """Retry a pre-input refusal after checking the exact target remains usable."""
     refusals = []
-    for attempt in range(1, 4):
+    for attempt in range(1, WINDOWS_ACTIVATION_ATTEMPTS + 1):
         try:
             receipt = call("change_window_state", {"operation": operation})
         except RuntimeError:
             failure = report.get("tool_failure") or {}
-            if failure.get("code") != "foreground_activation_refused" or attempt == 3:
+            if failure.get("code") != "foreground_activation_refused":
                 raise
             refusals.append(dict(failure, attempt=attempt))
+            report["activation_attempts"] = attempt
+            report["activation_refusals"] = refusals
+            if attempt == WINDOWS_ACTIVATION_ATTEMPTS:
+                raise
             report.pop("tool_failure", None)
-            time.sleep(0.25 * attempt)
+            state = call("get_window_state", {})["state"]
+            if not state["visible"] or (
+                state["minimized"] and operation != "restore_activate"
+            ):
+                raise RuntimeError("the exact Blender target became unavailable")
+            time.sleep(WINDOWS_ACTIVATION_RETRY_SECONDS)
             continue
         report["activation_attempts"] = attempt
         if refusals:
