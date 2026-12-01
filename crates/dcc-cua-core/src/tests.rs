@@ -375,6 +375,15 @@ fn pointer_target_highlight_is_centred_on_the_action_point() {
 }
 
 #[rstest]
+fn cursor_motion_start_policy_uses_native_timing_instead_of_a_slow_floor() {
+    let motion = crate::runtime::cursor_motion_start_config();
+    assert_eq!(motion["style"], "magnetic");
+    assert_eq!(motion["timing"], "native");
+    assert_eq!(motion["effects"]["magnet"], true);
+    assert_eq!(motion["effects"]["ripple"], true);
+}
+
+#[rstest]
 fn windows_click_dispatch_failure_is_typed_without_parsing_upstream_prose() {
     let error = windows_input_dispatch_unknown(ComputerUseError::new(
         ComputerUseErrorCode::InputFailed,

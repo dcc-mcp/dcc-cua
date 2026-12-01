@@ -304,11 +304,7 @@ impl ComputerUseSession {
                 "session": self.session_id,
                 "capture_scope": "window",
                 "cursor_theme": {"theme_id": MOUSE_CURSOR_THEME, "reduced_motion": "auto"},
-                "cursor_motion": {
-                    "style": "magnetic",
-                    "timing": "steady",
-                    "effects": {"magnet": true, "ripple": true}
-                },
+                "cursor_motion": cursor_motion_start_config(),
                 "cursor_badge": {"show_session_label": true},
                 "_public_session_label": self.marker.label,
             })
