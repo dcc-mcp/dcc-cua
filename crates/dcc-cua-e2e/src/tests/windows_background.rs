@@ -1,6 +1,46 @@
 use super::*;
 use rstest::rstest;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ForegroundProbe {
+    Guard,
+    Target,
+    Cleared,
+    Unrelated,
+}
+
+fn classify_foreground(guard: u64, targets: &[u64], observed: u64) -> ForegroundProbe {
+    if observed == 0 {
+        ForegroundProbe::Cleared
+    } else if observed == guard {
+        ForegroundProbe::Guard
+    } else if targets.contains(&observed) {
+        ForegroundProbe::Target
+    } else {
+        ForegroundProbe::Unrelated
+    }
+}
+
+#[test]
+fn foreground_probe_distinguishes_cleared_from_unrelated_windows() {
+    assert_eq!(
+        ForegroundProbe::Guard,
+        classify_foreground(0x10, &[0x20], 0x10)
+    );
+    assert_eq!(
+        ForegroundProbe::Target,
+        classify_foreground(0x10, &[0x20], 0x20)
+    );
+    assert_eq!(
+        ForegroundProbe::Cleared,
+        classify_foreground(0x10, &[0x20], 0)
+    );
+    assert_eq!(
+        ForegroundProbe::Unrelated,
+        classify_foreground(0x10, &[0x20], 0x30)
+    );
+}
+
 #[rstest]
 #[tokio::test]
 async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_input() {
@@ -105,6 +145,10 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
     )
     .await;
     let guard_window = first_window(&ready.value)["window_id"].as_u64().unwrap();
+    let target_handles = window_targets
+        .iter()
+        .map(|(_, window_handle, ..)| *window_handle)
+        .collect::<Vec<_>>();
     assert!(
         window_targets
             .iter()
@@ -177,7 +221,7 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
     let foreground_window = || unsafe {
         windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() as usize as u64
     };
-    let (first, second, first_drift, unexpected_foreground) = {
+    let (first, second, first_drift, cleared_foreground, unexpected_foreground) = {
         let (left, right) = clients.split_at_mut(1);
         let started = Instant::now();
         let actions = async {
@@ -194,6 +238,7 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         };
         tokio::pin!(actions);
         let mut first_drift = None;
+        let mut cleared_foreground = None;
         let mut unexpected_foreground = None;
         let (first, second) = loop {
             let window = foreground_window();
@@ -201,18 +246,27 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
             if first_drift.is_none() && (window != guard_window || cursor != cursor_before) {
                 first_drift = Some((started.elapsed(), window, cursor));
             }
-            if unexpected_foreground.is_none()
-                && window != guard_window
-                && !window_targets.iter().any(|(_, hwnd, ..)| *hwnd == window)
-            {
-                unexpected_foreground = Some((started.elapsed(), window, cursor));
+            match classify_foreground(guard_window, &target_handles, window) {
+                ForegroundProbe::Cleared if cleared_foreground.is_none() => {
+                    cleared_foreground = Some((started.elapsed(), cursor));
+                }
+                ForegroundProbe::Unrelated if unexpected_foreground.is_none() => {
+                    unexpected_foreground = Some((started.elapsed(), window, cursor));
+                }
+                _ => {}
             }
             tokio::select! {
                 results = &mut actions => break results,
                 _ = tokio::time::sleep(Duration::from_millis(20)) => {}
             }
         };
-        (first, second, first_drift, unexpected_foreground)
+        (
+            first,
+            second,
+            first_drift,
+            cleared_foreground,
+            unexpected_foreground,
+        )
     };
     let final_state = (foreground_window(), cursor_position());
     let first_result = first
@@ -229,13 +283,15 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         final_state,
         (guard_window, cursor_before),
         "background actions did not restore the guard before both requests returned: \
-         first_drift={first_drift:?}, unexpected_foreground={unexpected_foreground:?}, \
+         first_drift={first_drift:?}, cleared_foreground={cleared_foreground:?}, \
+         unexpected_foreground={unexpected_foreground:?}, \
          first_result={first_result:?}, second_result={second_result:?}"
     );
     assert!(
         unexpected_foreground.is_none(),
         "background isolation touched an unrelated window: guard={guard_window:#x} \
-         cursor={cursor_before:?}, unexpected={unexpected_foreground:?}, \
+         cursor={cursor_before:?}, cleared={cleared_foreground:?}, \
+         unexpected={unexpected_foreground:?}, \
          first_result={first_result:?}, second_result={second_result:?}"
     );
     if let Some((elapsed, window, cursor)) = first_drift {
