@@ -2157,36 +2157,7 @@ async fn handle_request_inner(
             let host =
                 authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
                     .await?;
-            let result = {
-                let _input_turn = RAW_INPUT_QUEUE.lock().await;
-                let result = if tool == "move_agent_cursor_presentation" {
-                    let object = arguments.as_object().ok_or_else(|| {
-                        HostError::Protocol(
-                            "move_agent_cursor_presentation arguments must be an object".into(),
-                        )
-                    })?;
-                    let coordinate = |name: &str| {
-                        object.get(name).and_then(Value::as_f64).ok_or_else(|| {
-                            HostError::Protocol(format!(
-                                "move_agent_cursor_presentation requires numeric {name}"
-                            ))
-                        })
-                    };
-                    let label = object.get("label").and_then(Value::as_str);
-                    host.session
-                        .cursor_presentation(
-                            coordinate("x")?,
-                            coordinate("y")?,
-                            coordinate("width")?,
-                            coordinate("height")?,
-                            label,
-                        )
-                        .await
-                } else {
-                    host.session.cursor_tool(&tool, arguments).await
-                };
-                host.finish_observation_sensitive_attempt(result)?
-            };
+            let result = cursor_tool_request(host, &tool, arguments).await?;
             let marker = host.session.status()["marker"].clone();
             Ok((
                 json!({"type":"cursor_tool_result", "session_id":session_id, "tool":tool, "result":result, "marker":marker}),

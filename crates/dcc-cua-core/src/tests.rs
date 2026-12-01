@@ -366,7 +366,7 @@ fn windows_local_route_includes_foreground_cursor_move() {
     }));
 }
 
-#[test]
+#[rstest]
 fn pointer_target_highlight_is_centred_on_the_action_point() {
     assert_eq!(
         centered_target_rect(100, 200, 48.0),

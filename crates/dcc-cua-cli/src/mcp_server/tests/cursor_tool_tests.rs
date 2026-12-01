@@ -1,6 +1,7 @@
 use super::*;
+use rstest::rstest;
 
-#[test]
+#[rstest]
 fn task_cursor_tool_exposes_only_read_only_cursor_state() {
     assert!(method_allowed(TaskSurface::Window, "cursor_tool"));
     assert!(

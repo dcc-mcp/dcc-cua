@@ -1,5 +1,38 @@
 use super::*;
 
+pub(crate) async fn cursor_tool_request(
+    host: &mut HostSession,
+    tool: &str,
+    arguments: Value,
+) -> Result<Value, HostError> {
+    let _input_turn = RAW_INPUT_QUEUE.lock().await;
+    let result = if tool == "move_agent_cursor_presentation" {
+        let object = arguments.as_object().ok_or_else(|| {
+            HostError::Protocol("move_agent_cursor_presentation arguments must be an object".into())
+        })?;
+        let coordinate = |name: &str| {
+            object.get(name).and_then(Value::as_f64).ok_or_else(|| {
+                HostError::Protocol(format!(
+                    "move_agent_cursor_presentation requires numeric {name}"
+                ))
+            })
+        };
+        let label = object.get("label").and_then(Value::as_str);
+        host.session
+            .cursor_presentation(
+                coordinate("x")?,
+                coordinate("y")?,
+                coordinate("width")?,
+                coordinate("height")?,
+                label,
+            )
+            .await
+    } else {
+        host.session.cursor_tool(tool, arguments).await
+    };
+    Ok(host.finish_observation_sensitive_attempt(result)?)
+}
+
 pub(crate) fn exact_http_origin(value: &str) -> Result<String, HostError> {
     let url = url::Url::parse(value)
         .map_err(|_| HostError::Protocol("browser URL must be absolute".into()))?;
