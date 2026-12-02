@@ -177,7 +177,7 @@ fn navigation_receipt_requires_the_exact_requested_url_for_success_and_failure()
 }
 
 #[rstest]
-fn official_sdk_minimal_navigation_success_is_enriched_without_unproven_readback() {
+fn official_sdk_minimal_navigation_does_not_prove_foreground_tab_activation() {
     let receipt = json!({
         "structuredContent": {
             "status": "ok",
@@ -198,6 +198,21 @@ fn official_sdk_minimal_navigation_success_is_enriched_without_unproven_readback
         .unwrap()
     );
 
+    let background = BrowserResult::from_value(receipt.clone())
+        .unwrap()
+        .into_public_navigation_receipt(
+            true,
+            "background",
+            false,
+            "target-1",
+            "tab-1",
+            "https://example.test/next",
+        )
+        .unwrap();
+    assert_eq!(background.value["isError"], false);
+    assert_eq!(background.value["structuredContent"]["dispatched"], true);
+    assert_eq!(background.value["structuredContent"]["activated"], false);
+
     let public = BrowserResult::from_value(receipt)
         .unwrap()
         .into_public_navigation_receipt(
@@ -210,12 +225,57 @@ fn official_sdk_minimal_navigation_success_is_enriched_without_unproven_readback
         )
         .unwrap();
     let structured = &public.value["structuredContent"];
-    assert_eq!(structured["delivery_mode"], "foreground");
+    assert_eq!(public.value["isError"], true);
+    assert_eq!(structured["status"], "error");
     assert_eq!(structured["dispatched"], true);
-    assert_eq!(structured["activated"], true);
-    assert_eq!(structured["activation_state"], "succeeded");
+    assert_eq!(structured["activated"], false);
+    assert_eq!(structured["activation_state"], "unverified");
+    assert_eq!(structured["window_activated"], true);
     assert_eq!(structured["readback_state"], "not_provided");
-    assert!(structured["current_url"].is_null());
+    assert_eq!(structured["refs_invalidated"], true);
+    assert_eq!(structured["blind_retry"], false);
+    assert_eq!(structured["fresh_observation_required"], true);
+    assert_eq!(
+        structured["error_code"],
+        "foreground_tab_activation_unverified"
+    );
+}
+
+#[rstest]
+fn legacy_window_activation_failure_preserves_only_bounded_diagnostics() {
+    let error = ComputerUseError::new(
+        ComputerUseErrorCode::ForegroundActivationRefused,
+        "private fixture detail",
+    );
+    let receipt = navigation_activation_failure_receipt(
+        "target-1",
+        "tab-1",
+        "https://example.test/next",
+        "foreground",
+        &error,
+    );
+    let structured = &receipt.value["structuredContent"];
+    assert_eq!(structured["dispatched"], true);
+    assert_eq!(structured["activated"], false);
+    assert_eq!(
+        structured["window_activation_error_code"],
+        "foreground_activation_refused"
+    );
+    assert_eq!(structured["blind_retry"], false);
+    assert_eq!(structured["fresh_observation_required"], true);
+    assert!(!receipt.value.to_string().contains("private fixture detail"));
+}
+
+#[rstest]
+fn activation_with_unverified_window_state_requires_a_fresh_observation() {
+    let receipt = unverified_tab_activation_receipt("target-1", "tab-1");
+    let value = &receipt.value["structuredContent"];
+    assert_eq!(receipt.value["isError"], true);
+    assert_eq!(value["target_id"], "target-1");
+    assert_eq!(value["tab_id"], "tab-1");
+    assert_eq!(value["activation_state"], "unknown");
+    assert_eq!(value["blind_retry"], false);
+    assert_eq!(value["fresh_observation_required"], true);
 }
 
 #[rstest]

@@ -60,6 +60,14 @@ impl TrustedTaskAuthorizationBrowserScope {
 }
 
 impl TrustedTaskActionScope {
+    pub(crate) fn allows_browser_tab_activation(&self, origin: Option<&str>) -> bool {
+        self.action == "browser_activate_tab"
+            && self.input_kind == "browser"
+            && !self.secret_input
+            && self.authorization_category == "external_effect"
+            && self.browser_origin.as_deref() == origin
+            && origin.is_some_and(valid_browser_origin)
+    }
     /// Independent secondary-observation ceiling; grants no keyboard action.
     pub fn is_native_capture_popup_keyboard(&self) -> bool {
         self.action == "native_capture_popup_keyboard"
@@ -193,6 +201,9 @@ impl TrustedTaskActionScope {
                     && self.secret_input
                     && self.authorization_category == "credential"
                     || self.action == "browser_extension_navigate"
+                        && !self.secret_input
+                        && self.authorization_category == "external_effect"
+                    || self.action == "browser_activate_tab"
                         && !self.secret_input
                         && self.authorization_category == "external_effect")
                     && self

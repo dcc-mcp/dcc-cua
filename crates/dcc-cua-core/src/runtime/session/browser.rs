@@ -114,7 +114,7 @@ impl ComputerUseSession {
             }
         };
         let result = self.finish_observation_sensitive_attempt(result)?;
-        if name == "browser_navigate" && result.is_error {
+        if matches!(name, "browser_navigate" | "browser_activate_tab") && result.is_error {
             return Ok(result);
         }
         self.finish_observed_tool_attempt(&context, Ok(result))

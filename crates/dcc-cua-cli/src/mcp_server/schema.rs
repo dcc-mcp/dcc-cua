@@ -93,6 +93,17 @@ pub(super) fn task_action_scope_schema() -> Value {
                 }
             },
             {
+                "title": "Exact-origin browser tab activation",
+                "type": "object", "additionalProperties": false,
+                "required": ["action", "input_kind", "secret_input", "authorization_category", "browser_origin"],
+                "properties": {
+                    "action": {"const": "browser_activate_tab"},
+                    "input_kind": {"const": "browser"}, "secret_input": {"const": false},
+                    "authorization_category": {"const": "external_effect"},
+                    "browser_origin": {"type":"string", "minLength":1, "maxLength":2048, "pattern":"^https?://[^/?#@]+$"}
+                }
+            },
+            {
                 "title": "Semantic exact-window input",
                 "type": "object",
                 "additionalProperties": false,
@@ -159,6 +170,45 @@ pub(super) fn task_action_scope_schema() -> Value {
 
 pub(super) fn tool_definitions() -> Vec<Value> {
     let action_scope = task_action_scope_schema();
+    let task_methods: &[&str] = &[
+        "get_window_state",
+        "change_window_state",
+        "minimize_window",
+        "set_window_frame",
+        "snapshot",
+        "accessibility_snapshot",
+        "verify_state",
+        "capture_preparation_begin",
+        "capture_preparation_state",
+        "capture_preparation_stop",
+        "capture_preparation_snapshot",
+        "find",
+        "wait_for",
+        "execute_action",
+        "get_session_state",
+        "get_input_state",
+        "session_health",
+        "poll_session_events",
+        "clipboard_capture_secret",
+        "browser_snapshot",
+        "browser_prepare",
+        "browser_navigate",
+        "browser_activate_tab",
+        "browser_click",
+        "browser_type",
+        "browser_pointer",
+        "browser_set_input_files",
+        "browser_download",
+        "browser_dialog",
+        "browser_extension_status",
+        "browser_extension_call",
+        "live_observation_start",
+        "live_observation_state",
+        "live_observation_stop",
+        "recording_start",
+        "recording_state",
+        "recording_stop",
+    ];
     let mut tools = vec![
         json!({
             "name": "start_task",
@@ -273,18 +323,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "minItems": 1,
                         "maxItems": MAX_ALLOWED_METHODS,
                         "uniqueItems": true,
-                        "items": {"type": "string", "enum": [
-                            "get_window_state", "change_window_state", "minimize_window", "set_window_frame", "snapshot", "accessibility_snapshot", "verify_state",
-                            "capture_preparation_begin", "capture_preparation_state", "capture_preparation_stop", "capture_preparation_snapshot",
-                            "find", "wait_for", "execute_action", "get_session_state",
-                            "get_input_state", "session_health", "poll_session_events",
-                            "clipboard_capture_secret", "browser_snapshot", "browser_prepare",
-                            "browser_navigate", "browser_click", "browser_type", "browser_pointer",
-                            "browser_set_input_files", "browser_download", "browser_dialog",
-                            "browser_extension_status", "browser_extension_call",
-                            "live_observation_start", "live_observation_state", "live_observation_stop",
-                            "recording_start", "recording_state", "recording_stop"
-                        ]}
+                        "items": {"type": "string", "enum": task_methods}
                     },
                     "allowed_actions": {
                         "type": "array",

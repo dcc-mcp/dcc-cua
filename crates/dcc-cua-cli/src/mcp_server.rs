@@ -1205,6 +1205,7 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
                     | "browser_extension_call"
                     | "browser_prepare"
                     | "browser_navigate"
+                    | "browser_activate_tab"
                     | "browser_click"
                     | "browser_type"
                     | "browser_pointer"
