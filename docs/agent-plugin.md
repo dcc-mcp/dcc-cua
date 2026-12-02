@@ -522,11 +522,12 @@ requires a separate Agent Host report. See the
 
 Hosts that support `.codex-plugin/plugin.json` can load the checkout directly.
 Hosts that only support an `SKILL.md` directory can load the individual
-directories under `skills/`. `skills/cua-cli` is the base contract and
-`skills/game-cua-acceptance` adds the packaged-game workflow. The base contract
-selects decision programs automatically for complex browser, form, DCC, and
-background-control work, parallelizes isolated workers, serializes shared
-native focus, and verifies evidence before resume or completion.
+directories under `skills/`. `skills/cua-cli` is the base contract,
+`skills/dcc-model-quality` adds cross-DCC model acceptance, and
+`skills/game-cua-acceptance` adds the packaged-game workflow. The base
+contract selects decision programs automatically for complex browser, form,
+DCC, and background-control work, parallelizes isolated workers, serializes
+shared native focus, and verifies evidence before resume or completion.
 
 The game workflow keeps the Host session alive so the user-facing ControlBanner
 remains visible. It uses bounded `keypress` actions with `duration_ms` for held

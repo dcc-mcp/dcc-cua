@@ -17,6 +17,8 @@ from test_owned_workflow_e2e import attest, client, structured
 ROOT = Path(__file__).resolve().parents[1]
 CASES = [("model", "blender-extrude-column.json"), ("rig", "blender-rig-keyframes.json")]
 NO_CONSOLE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+WINDOWS_ACTIVATION_ATTEMPTS = 8
+WINDOWS_ACTIVATION_RETRY_SECONDS = 1.0
 
 
 def windows_main_handles(pid):
@@ -219,6 +221,58 @@ def initial_snapshot(call, pid, window, report):
     return snapshot
 
 
+def first_click_with_readiness_retry(
+    call, pid, window, snapshot, viewport_fraction, report
+):
+    """Retry only a pre-input macOS focus race with a fresh exact-window capture."""
+    failures = []
+    for attempt in range(1, 4):
+        if attempt > 1:
+            snapshot = initial_snapshot(call, pid, window, report)
+        observation = snapshot["observation"]
+        x, y = viewport_fraction
+        click = {
+            "action": "click",
+            "input_kind": "raw_input",
+            "intent": "navigate",
+            "delivery_mode": "foreground",
+            "x": round(x * observation["width"]),
+            "y": round(y * observation["height"]),
+        }
+        try:
+            result = call(
+                "execute_action",
+                {
+                    "observation_id": snapshot["observation_id"],
+                    "action": click,
+                    "capture_after": True,
+                },
+            )
+        except RuntimeError:
+            failure = report.get("tool_failure") or {}
+            retryable = (
+                sys.platform == "darwin"
+                and failure.get("code") == "target_unavailable"
+                and failure.get("reason") == "the exact macOS window lacks AX focus"
+                # The initial focus check has no dispatch receipt. Once dispatch
+                # starts, the runtime reports not_sent or unknown explicitly.
+                and failure.get("input_sent") in (None, "not_sent", False)
+                and failure.get("action_attempted") is not True
+            )
+            if not retryable or attempt == 3:
+                raise
+            failures.append(dict(failure, attempt=attempt))
+            report["input_readiness_failures"] = failures
+            report.pop("tool_failure", None)
+            time.sleep(0.25 * attempt)
+            continue
+        report["input_readiness_attempts"] = attempt
+        if failures:
+            report["input_readiness_failures"] = failures
+        return result
+    raise AssertionError("unreachable")
+
+
 def measured_task_call(mcp, task, method, params, report, *, response_projection=None):
     begin = time.perf_counter()
     arguments = {"task_id": task, "method": method, "params": params}
@@ -232,7 +286,20 @@ def measured_task_call(mcp, task, method, params, report, *, response_projection
     report.setdefault("calls", []).append(metrics)
     receipt = checked_result(result, method, report)
     if receipt.get("success") is False:
-        raise RuntimeError(f"{method} failed: {receipt.get('reason', 'unknown')}")
+        diagnostic = {
+            "method": method,
+            "code": receipt.get("code") or receipt.get("error_code"),
+            "reason": (
+                receipt.get("reason")
+                or receipt.get("message")
+                or receipt.get("error")
+                or "structured failure"
+            ),
+        }
+        report["tool_failure"] = diagnostic
+        raise RuntimeError(
+            f"{method} failed: {diagnostic.get('code')} ({diagnostic.get('reason')})"
+        )
     captured = receipt.get("observation") or (receipt.get("post_snapshot") or {}).get("observation", {})
     if captured:
         if (captured["process_id"], captured["window_handle"]) != (report["pid"], report["window_handle"]):
@@ -253,6 +320,35 @@ def record_connection_metrics(mcp, report):
     report["metrics"] = structured(mcp.tool("dcc_cua_metrics", {}))
     if report["metrics"]["transport"]["output_bytes_total"] != report[byte_counter]:
         raise RuntimeError(f"{mcp.entry} byte counter differs from received UTF-8 JSONL bytes")
+
+
+def activate_window_with_retry(call, operation, report):
+    """Retry a pre-input refusal after checking the exact target remains usable."""
+    refusals = []
+    for attempt in range(1, WINDOWS_ACTIVATION_ATTEMPTS + 1):
+        try:
+            receipt = call("change_window_state", {"operation": operation})
+        except RuntimeError:
+            failure = report.get("tool_failure") or {}
+            if failure.get("code") != "foreground_activation_refused":
+                raise
+            refusals.append(dict(failure, attempt=attempt))
+            report["activation_attempts"] = attempt
+            report["activation_refusals"] = refusals
+            if attempt == WINDOWS_ACTIVATION_ATTEMPTS:
+                raise
+            report.pop("tool_failure", None)
+            state = call("get_window_state", {})["state"]
+            if not state["visible"] or (
+                state["minimized"] and operation != "restore_activate"
+            ):
+                raise RuntimeError("the exact Blender target became unavailable")
+            time.sleep(WINDOWS_ACTIVATION_RETRY_SECONDS)
+            continue
+        report["activation_attempts"] = attempt
+        if refusals:
+            report["activation_refusals"] = refusals
+        return receipt
 
 
 @contextmanager
@@ -314,7 +410,7 @@ def guarded_blender_task(binary, pid, window, directory, report, *, click=False,
                     operation = None
                 if operation is not None:
                     report["activation_operation"] = operation
-                    call("change_window_state", {"operation": operation})
+                    activate_window_with_retry(call, operation, report)
                     native_state = call("get_window_state", {})["state"]
                 if native_state["minimized"] or not native_state["visible"]:
                     raise RuntimeError("the bound Blender window is not available for foreground input")
@@ -354,10 +450,12 @@ def benchmark(binary, pid, window, directory, report, terminal_snapshot, respons
 
         observation = snapshot["observation"]
         state = wait_scene(directory, lambda s: "viewport_fraction" in s)
-        x, y = state["viewport_fraction"]
-        click = {"action": "click", "input_kind": "raw_input", "intent": "navigate", "delivery_mode": "foreground",
-                 "x": round(x * observation["width"]), "y": round(y * observation["height"])}
-        result = call("execute_action", {"observation_id": snapshot["observation_id"], "action": click, "capture_after": True})
+        if sys.platform == "darwin":
+            snapshot = initial_snapshot(call, pid, window, report)
+            observation = snapshot["observation"]
+        result = first_click_with_readiness_retry(
+            call, pid, window, snapshot, state["viewport_fraction"], report
+        )
         observation_id = next_observation(result)
         for case, example in CASES:
             before = set(state["objects"])
