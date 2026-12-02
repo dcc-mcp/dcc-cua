@@ -465,6 +465,26 @@ For a terminal-controlled plan, keep one `dcc-cua task-jsonl` process open.
 Send one `{id,name,arguments}` per line and check the matching ID, protocol
 errors and `result.isError`. Use the same `start_task → dcc_cua_task_call →
 stop_task` lifecycle and exact target as an agent using `dcc-cua mcp-server`.
+For parallel workers, give each terminal process a stable visible identity:
+`dcc-cua task-jsonl --agent-name "Mika"`. The Host derives a distinct native
+cursor color from each runtime session and, when two or more cursors are
+visible, shows the bounded agent name beside each pointer. Keep the identity
+stable for the whole task. Pointer and keyboard actions move the owning cursor
+to the exact target before dispatch; keyboard fast paths show the pressed key
+combo and pointer actions show a short target glow. The cursor is presentation
+feedback, not authorization or success evidence.
+For object-level visual focus without a physical click, call `cursor_tool`
+with `tool: "move_agent_cursor_presentation"` and a normalized target
+rectangle `{x,y,width,height}` plus a short `label`. The Host validates that
+the rectangle stays inside the exact bound window, moves only the synthetic
+cursor, draws its target glow on Windows, and reports
+`physical_input_sent=false`. Query `get_agent_cursor_state` through the same
+task for the current badge and motion facts plus the owning `agent_name`,
+`session_id`, and last presentation `sequence`, rectangle, and `target_glow`.
+The glow is short visual feedback, not selection or mutation evidence. Current
+macOS/Linux cursor moves expose only the point, so their receipt returns
+`highlight.kind="none"` and `display_label_updated=false`; keep the named
+per-agent cursor but do not claim object highlighting there.
 Report the verified outcome once with `dcc_cua_record_task_outcome` and the
 task's measured `elapsed_ms`. Both entries expose the same connection metrics.
 The lower-level `host-jsonl` bridge serves embedders that own their Host

@@ -31,6 +31,7 @@ impl TaskObservationMode {
                     | "get_input_state"
                     | "session_health"
                     | "poll_session_events"
+                    | "cursor_tool"
                     | "live_observation_start"
                     | "live_observation_state"
                     | "live_observation_stop"

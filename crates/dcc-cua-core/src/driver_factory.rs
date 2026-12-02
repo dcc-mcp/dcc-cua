@@ -171,6 +171,7 @@ pub(crate) fn create_authorized(
 }
 
 pub(crate) fn driver_host_options() -> DriverHostOptions {
+    cursor_overlay::badge_mode::set_active(cursor_overlay::BadgeMode::Verbose);
     // Upstream's native renderer is a process-lifetime singleton. Its opaque
     // title token lets our presenter adopt only this configured local instance.
     #[cfg(windows)]

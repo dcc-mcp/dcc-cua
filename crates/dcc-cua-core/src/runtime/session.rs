@@ -16,6 +16,7 @@ mod banner;
 mod browser;
 pub(super) use browser::BROWSER_TOOL_CALL_TIMEOUT;
 mod capture_preparation;
+mod cursor_presentation;
 mod error_contracts;
 mod native_recording;
 #[cfg(any(windows, test))]
@@ -29,6 +30,7 @@ mod tests;
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod unix_pixels;
 mod window_restore;
+use cursor_presentation::attach_cursor_presentation_state;
 use error_contracts::*;
 
 impl std::fmt::Debug for ComputerUseSession {
@@ -113,6 +115,8 @@ impl ComputerUseSession {
                 label,
                 backend: "cua-driver-sdk",
             },
+            last_cursor_presentation: None,
+            cursor_presentation_sequence: 0,
             control_banner: None,
             target: None,
             observation: None,
@@ -300,6 +304,8 @@ impl ComputerUseSession {
                 "session": self.session_id,
                 "capture_scope": "window",
                 "cursor_theme": {"theme_id": MOUSE_CURSOR_THEME, "reduced_motion": "auto"},
+                "cursor_motion": cursor_motion_start_config(),
+                "cursor_badge": {"show_session_label": true},
                 "_public_session_label": self.marker.label,
             })
             .to_string(),
@@ -1506,6 +1512,8 @@ impl ComputerUseSession {
         self.pixel_observation_route = None;
         self.last_upstream_session_refresh = None;
         self.marker.visible = false;
+        self.last_cursor_presentation = None;
+        self.cursor_presentation_sequence = 0;
         self.target = None;
         self.invalidate_action_observations();
         self.post_action_live_sequence_fence = None;
@@ -1647,7 +1655,7 @@ impl ComputerUseSession {
                 if moves_cursor {
                     map_window_cursor_move(&mut object, &target)?;
                 }
-                let result = if moves_cursor {
+                let mut result = if moves_cursor {
                     let result = self
                         .call_mutating_bound_tool_without_refresh(name, Value::Object(object))
                         .await;
@@ -1666,6 +1674,14 @@ impl ComputerUseSession {
                 };
                 if let Some(enabled) = enabled {
                     self.marker.visible = enabled;
+                }
+                if !moves_cursor && name == "get_agent_cursor_state" {
+                    attach_cursor_presentation_state(
+                        &mut result,
+                        &self.agent_name,
+                        &self.session_id,
+                        self.last_cursor_presentation.as_ref(),
+                    );
                 }
                 self.set_banner_activity(BannerActivity::Ready);
                 Ok(result)

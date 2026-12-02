@@ -9,6 +9,7 @@ mod action_contract_tests;
 mod activation_probe_projection_tests;
 mod capture_popup_tests;
 mod capture_preparation_tests;
+mod cursor_tool_tests;
 mod interaction_recovery_tests;
 mod lifetime_tests;
 mod native_menu_tests;
@@ -32,6 +33,20 @@ fn connection_identity_uses_bounded_readable_client_metadata(
             .chars()
             .count(),
         80
+    );
+}
+
+#[rstest]
+#[case(None, "DCC-CUA CLI")]
+#[case(Some("Mika"), "Mika")]
+#[case(Some("  Lin  "), "Lin")]
+fn terminal_task_jsonl_identifies_each_parallel_agent(
+    #[case] configured: Option<&str>,
+    #[case] expected: &str,
+) {
+    assert_eq!(
+        client_display_name(&terminal_client_info(configured)),
+        expected
     );
 }
 

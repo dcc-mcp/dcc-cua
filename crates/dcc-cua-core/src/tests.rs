@@ -367,6 +367,38 @@ fn windows_local_route_includes_foreground_cursor_move() {
 }
 
 #[rstest]
+fn pointer_target_highlight_is_centred_on_the_action_point() {
+    assert_eq!(
+        centered_target_rect(100, 200, 48.0),
+        [76.0, 176.0, 48.0, 48.0]
+    );
+}
+
+#[cfg(windows)]
+#[rstest]
+fn held_key_feedback_includes_the_explicit_modifiers() {
+    let modifiers = vec!["ctrl".to_owned(), "shift".to_owned()];
+    let keys = vec!["S".to_owned()];
+    assert_eq!(
+        crate::runtime::key_feedback_sequence("keypress", &modifiers, &keys),
+        ["ctrl", "shift", "S"]
+    );
+    assert_eq!(
+        crate::runtime::key_feedback_sequence("keyboard_shortcut", &modifiers, &keys),
+        ["S"]
+    );
+}
+
+#[rstest]
+fn cursor_motion_start_policy_uses_native_timing_instead_of_a_slow_floor() {
+    let motion = crate::runtime::cursor_motion_start_config();
+    assert_eq!(motion["style"], "magnetic");
+    assert_eq!(motion["timing"], "native");
+    assert_eq!(motion["effects"]["magnet"], true);
+    assert_eq!(motion["effects"]["ripple"], true);
+}
+
+#[rstest]
 fn windows_click_dispatch_failure_is_typed_without_parsing_upstream_prose() {
     let error = windows_input_dispatch_unknown(ComputerUseError::new(
         ComputerUseErrorCode::InputFailed,

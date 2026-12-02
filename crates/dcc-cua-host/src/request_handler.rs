@@ -2157,11 +2157,7 @@ async fn handle_request_inner(
             let host =
                 authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
                     .await?;
-            let result = {
-                let _input_turn = RAW_INPUT_QUEUE.lock().await;
-                let result = host.session.cursor_tool(&tool, arguments).await;
-                host.finish_observation_sensitive_attempt(result)?
-            };
+            let result = cursor_tool_request(host, &tool, arguments).await?;
             let marker = host.session.status()["marker"].clone();
             Ok((
                 json!({"type":"cursor_tool_result", "session_id":session_id, "tool":tool, "result":result, "marker":marker}),
