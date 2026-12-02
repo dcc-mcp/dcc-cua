@@ -53,3 +53,40 @@ uncertain action is replayed automatically.
 Semantic snapshots preserve accessibility `invalid` state when the browser
 reports it. A page that communicates validation only with CSS color can still
 omit that signal; verify its visible error or another independent page state.
+
+## Release-candidate acceptance and authorization
+
+An isolated Windows Chromium test of the pinned release build confirmed native
+minimize and restore, exact activation of a previously hidden tab, preservation
+of its existing form value and accessibility `invalid` state, entry of a test
+value, and a click. A fresh page snapshot and a separate local server readback
+confirmed the result. The input and click receipts themselves reported
+`unverifiable`, so they were not treated as proof of effect or replayed.
+
+One navigation returned `foreground_tab_activation_unverified` after dispatch;
+a fresh binding and server readback confirmed that the requested page loaded.
+The pinned SDK provided a minimal navigation receipt, so the adapter cannot
+infer foreground tab activation from successful window activation. This is a
+conservative compatibility response, not evidence of a navigation failure.
+An explicit tab activation with a fresh tab snapshot later confirmed the exact
+tab and its visibility. Consumers should observe rather than replay an
+uncertain navigation.
+
+The MCP task route reports `confirmation_required=false` and
+`native_action_popups=false`: the Agent Host owns the user authorization and
+a matching active task lease covers its specified target, origins and actions.
+The 30-second upstream session refresh is a separate evidence freshness fence,
+not a request for another user confirmation. In the acceptance test it refused
+activation before dispatch with `action_attempted=false` and `input_sent=not_sent`;
+after a fresh exact-tab snapshot, the requested activation succeeded. Automatic
+recovery must require those typed pre-dispatch guarantees and fresh evidence;
+unknown completion must never be replayed.
+
+Escape while an indicator is active and a Host-wide stop share a process-local
+interrupt generation. The in-flight error does not distinguish those causes;
+foreground refusal and authorization revocation have separate error paths. A
+prior interrupted snapshot has insufficient evidence to identify its trigger,
+and must not be classified as a false alarm. The current route does not expose
+a documented switch to disable the stop or target/authorization fences. A longer
+bounded task TTL can reduce lease renewal, but does not disable the independent
+session freshness check or change the granted scope.
