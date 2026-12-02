@@ -25,13 +25,9 @@ not be blindly retried. Obtain a fresh exact-target observation, then decide
 whether a new authorized action is needed. Browser navigation remains a
 separate operation; it must never be used merely to switch tabs.
 
-This candidate also requires the matching Driver-side `browser_activate_tab`
-implementation. Local path patches are suitable only for isolated testing;
-shipping requires a reviewed, immutable Driver revision and a matching
-workspace dependency lock before building the release artifact.
-
-The existing workspace Driver pin predates this method. Do not ship a build
-from the ordinary workspace dependency configuration until the matching Driver
-revision is available to consumers and the pin and lockfile have been updated
-together. The isolated development build used an explicit local path override;
-that override and its generated lockfile are not a portable release contract.
+This candidate requires the matching Driver-side `browser_activate_tab`
+implementation. The workspace manifests and lockfile pin the candidate Driver
+commit `93ff69c3c09375a5586bc597d8ce527d60c9c644`; its integration is under
+review at <https://github.com/loonghao/cua/pull/21>. Release remains contingent
+on Driver integration, the exact DCC-CUA candidate's checks, and isolated
+end-to-end acceptance. A local path override is not a portable release contract.
