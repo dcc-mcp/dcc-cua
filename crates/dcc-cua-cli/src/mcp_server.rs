@@ -467,6 +467,30 @@ impl TaskAuthorizationServer {
             .unwrap_or_else(|| json!({}));
         let started = Instant::now();
         let mut metric_name = name;
+        let task_method = (name == "dcc_cua_task_call").then(|| {
+            let method = arguments
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if method_allowed(TaskSurface::Browser, method)
+                || method_allowed(TaskSurface::Window, method)
+            {
+                if method == "browser_snapshot"
+                    && arguments
+                        .pointer("/params/request")
+                        .is_some_and(Value::is_object)
+                    && arguments
+                        .pointer("/params/request/target_id")
+                        .is_none_or(Value::is_null)
+                {
+                    "browser_bind".to_owned()
+                } else {
+                    method.to_owned()
+                }
+            } else {
+                "other".to_owned()
+            }
+        });
         let mut result = if name == "dcc_cua_task_call" {
             match self.task_call(arguments).await {
                 Ok(result) => result,
@@ -491,6 +515,9 @@ impl TaskAuthorizationServer {
         };
         let elapsed = started.elapsed();
         self.performance.record_tool_call(metric_name, elapsed);
+        if let Some(method) = task_method {
+            self.performance.record_task_method(&method, elapsed);
+        }
         if include_metrics {
             self.performance
                 .annotate_call_result(&mut result, metric_name, elapsed);
