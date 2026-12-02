@@ -161,6 +161,32 @@ f 1/5 3/7 4/8
         self.assertEqual(1, report["findings"]["short_chart_gaps"])
         self.assertEqual(0, report["findings"]["uv_overlap_pairs"])
 
+    def test_chart_gap_query_offsets_batched_islands(self):
+        positions = [
+            (0.04 + (index % 16) * 0.024, 0.04 + (index // 16) * 0.024)
+            for index in range(256)
+        ]
+        positions.extend(((0.7, 0.7), (0.707, 0.7)))
+        obj = []
+        for index, (x, y) in enumerate(positions, 1):
+            obj.extend(
+                (
+                    f"v {x} {y} 0",
+                    f"v {x + 0.005} {y} 0",
+                    f"v {x} {y + 0.005} 0",
+                    f"vt {x} {y}",
+                    f"vt {x + 0.005} {y}",
+                    f"vt {x} {y + 0.005}",
+                    f"f {index * 3 - 2}/{index * 3 - 2} "
+                    f"{index * 3 - 1}/{index * 3 - 1} {index * 3}/{index * 3}",
+                )
+            )
+
+        report = self.check("\n".join(obj) + "\n", 1, padding="8")
+        self.assertEqual(258, report["charts"])
+        self.assertEqual(1, report["findings"]["short_chart_gaps"])
+        self.assertLess(report["minimum_chart_gap_px"], 2)
+
     def test_incomplete_export_is_an_input_error(self):
         self.assertIn("triangles", self.check(SQUARE + "f 1/1 2/2 3/3 4/4\n", 2))
         self.assertIn("index", self.check(SQUARE + "f 0/1 2/2 3/3\n", 2))

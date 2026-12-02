@@ -522,7 +522,7 @@ def inspect(path, resolution, padding, allowed_mirrored_uv_lines=()):
             left, right = tree.query(
                 batch, predicate="dwithin", distance=padding / resolution_float
             )
-            right = right + start
+            left = left + start
             unique = left < right
             gap = (
                 shapely.distance(shells[left[unique]], shells[right[unique]])
