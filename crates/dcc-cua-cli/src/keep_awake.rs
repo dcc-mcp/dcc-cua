@@ -6,6 +6,7 @@
 
 #[derive(Debug)]
 pub(crate) struct KeepAwakeGuard {
+    #[cfg_attr(not(windows), allow(dead_code))]
     active: bool,
 }
 
@@ -42,11 +43,8 @@ impl KeepAwakeGuard {
 
 impl Drop for KeepAwakeGuard {
     fn drop(&mut self) {
-        if !self.active {
-            return;
-        }
         #[cfg(windows)]
-        {
+        if self.active {
             const ES_CONTINUOUS: u32 = 0x8000_0000;
             #[link(name = "kernel32")]
             unsafe extern "system" {
