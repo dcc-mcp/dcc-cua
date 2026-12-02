@@ -1550,6 +1550,15 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 (skills_root / "cua-cli" / "scripts" / "checkpoint_plan.py").read_bytes(),
                 (ROOT / "skills" / "cua-cli" / "scripts" / "checkpoint_plan.py").read_bytes(),
             )
+            self.assertEqual(
+                (
+                    skills_root
+                    / "dcc-backpack-modeling"
+                    / "scripts"
+                    / "checkpoint_plan.py"
+                ).read_bytes(),
+                (ROOT / "skills" / "cua-cli" / "scripts" / "checkpoint_plan.py").read_bytes(),
+            )
 
             standalone = Path(directory) / "standalone" / "cua-cli"
             shutil.copytree(skills_root / "cua-cli", standalone)
