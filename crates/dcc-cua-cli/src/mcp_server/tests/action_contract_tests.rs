@@ -1,6 +1,17 @@
 use super::*;
 use rstest::rstest;
 
+#[test]
+fn tab_activation_is_a_browser_only_explicit_method() {
+    assert!(method_allowed(TaskSurface::Browser, "browser_activate_tab"));
+    assert!(!method_allowed(TaskSurface::Window, "browser_activate_tab"));
+    let start = tool_definitions()
+        .into_iter()
+        .find(|tool| tool["name"] == "start_task")
+        .unwrap();
+    assert!(start.to_string().contains("browser_activate_tab"));
+}
+
 #[rstest]
 fn action_schema_exposes_required_fields_and_coordinate_contract() {
     let call = tool_definitions()

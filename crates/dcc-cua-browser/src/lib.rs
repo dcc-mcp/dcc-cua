@@ -154,6 +154,13 @@ pub struct BrowserNavigateRequest {
 }
 
 #[derive(Debug, Deserialize)]
+pub struct BrowserActivateTabRequest {
+    pub target_id: String,
+    pub tab_id: String,
+    pub snapshot_id: String,
+}
+
+#[derive(Debug, Deserialize)]
 pub struct BrowserClickRequest {
     pub target_id: String,
     pub tab_id: String,
@@ -538,12 +545,13 @@ impl BrowserSession {
         {
             match native.activate().await {
                 Ok(_) => true,
-                Err(_) => {
+                Err(error) => {
                     return Ok(navigation_activation_failure_receipt(
                         &request.target_id,
                         &request.tab_id,
                         &request.url,
                         delivery_mode,
+                        &error,
                     ));
                 }
             }
@@ -558,6 +566,77 @@ impl BrowserSession {
             &request.tab_id,
             &request.url,
         )
+    }
+
+    /// Select an exact tab without navigating or changing its document.
+    pub async fn activate_tab(
+        &mut self,
+        native: &mut ComputerUseSession,
+        request: BrowserActivateTabRequest,
+    ) -> ComputerUseResult<BrowserResult> {
+        self.require_mutation_target(&request.target_id, &request.tab_id, &request.snapshot_id)?;
+        let before = native.window_state().await?;
+        if before["foreground"] != true || before["visible"] != true || before["minimized"] != false
+        {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::ForegroundActivationRefused,
+                "restore and activate the exact browser window, then take a fresh snapshot",
+            ));
+        }
+        self.begin_snapshot_sensitive_native_attempt();
+        let value = native.call_browser_tool("browser_activate_tab", json!({
+            "target_id":request.target_id, "tab_id":request.tab_id, "snapshot_id":request.snapshot_id
+        })).await?;
+        let result = BrowserResult::from_value(value)?;
+        let structured = structured_content(&result.value)?;
+        if structured["target_id"] != request.target_id || structured["tab_id"] != request.tab_id {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::BackendUnavailable,
+                "browser activation returned an inconsistent target or tab",
+            ));
+        }
+        if structured["status"] == "error"
+            && structured["error_code"] == "tab_activation_unverified"
+            && result.value["isError"] == true
+            && structured["refs_invalidated"] == true
+            && structured["blind_retry"] == false
+            && structured["fresh_observation_required"] == true
+        {
+            return Ok(result);
+        }
+        if result.value["isError"] == true
+            || structured["status"] != "ok"
+            || structured["activated"] != true
+            || structured["visibility_state"] != "visible"
+            || structured["refs_invalidated"] != true
+            || structured["fresh_observation_required"] != true
+        {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::BackendUnavailable,
+                "browser activation omitted exact-tab visibility evidence",
+            ));
+        }
+        let after = match native.window_state().await {
+            Ok(after) => after,
+            Err(_) => {
+                return Ok(unverified_tab_activation_receipt(
+                    &request.target_id,
+                    &request.tab_id,
+                ));
+            }
+        };
+        if after["process_id"] != before["process_id"]
+            || after["window_handle"] != before["window_handle"]
+            || after["foreground"] != true
+            || after["visible"] != true
+            || after["minimized"] != false
+        {
+            return Ok(unverified_tab_activation_receipt(
+                &request.target_id,
+                &request.tab_id,
+            ));
+        }
+        Ok(result)
     }
 
     pub async fn click(
@@ -907,6 +986,18 @@ impl BrowserSession {
     }
 }
 
+fn unverified_tab_activation_receipt(target_id: &str, tab_id: &str) -> BrowserResult {
+    BrowserResult {
+        value: json!({"isError":true, "structuredContent":{
+            "status":"error", "target_id":target_id, "tab_id":tab_id,
+            "error_code":"tab_activation_unverified", "activation_state":"unknown",
+            "refs_invalidated":true, "blind_retry":false, "fresh_observation_required":true,
+            "error":"tab activation could not be verified; take a fresh observation"
+        }}),
+        images: Vec::new(),
+    }
+}
+
 impl BrowserResult {
     fn from_prepare_value(mut value: Value) -> ComputerUseResult<Self> {
         // Translate SDK guidance at the public adapter boundary, not its tool
@@ -985,6 +1076,33 @@ impl BrowserResult {
     ) -> ComputerUseResult<Self> {
         let structured = structured_content(&self.value)?;
         let upstream_receipt_is_minimal = structured["delivery_mode"].is_null();
+        if upstream_receipt_is_minimal && succeeded && requested_delivery_mode == "foreground" {
+            // A native window activation cannot establish which browser tab is
+            // active. The SDK's minimal receipt proves navigation dispatch only.
+            return Ok(Self {
+                value: json!({
+                    "structuredContent": {
+                        "status": "error",
+                        "target_id": expected_target_id,
+                        "tab_id": expected_tab_id,
+                        "url": expected_url,
+                        "delivery_mode": requested_delivery_mode,
+                        "dispatched": true,
+                        "activated": false,
+                        "activation_state": "unverified",
+                        "window_activated": activated,
+                        "readback_state": "not_provided",
+                        "refs_invalidated": true,
+                        "blind_retry": false,
+                        "fresh_observation_required": true,
+                        "error_code": "foreground_tab_activation_unverified",
+                        "error": "browser navigation was dispatched but foreground tab activation was not verified"
+                    },
+                    "isError": true,
+                }),
+                images: Vec::new(),
+            });
+        }
         let mut public = json!({
             "status": structured["status"],
             "target_id": structured["target_id"],
@@ -1079,6 +1197,7 @@ fn navigation_activation_failure_receipt(
     tab_id: &str,
     url: &str,
     delivery_mode: &str,
+    activation_error: &ComputerUseError,
 ) -> BrowserResult {
     BrowserResult {
         value: json!({
@@ -1093,6 +1212,9 @@ fn navigation_activation_failure_receipt(
                 "activation_state": "failed",
                 "readback_state": "not_started",
                 "refs_invalidated": true,
+                "blind_retry": false,
+                "fresh_observation_required": true,
+                "window_activation_error_code": activation_error.code,
                 "error_code": "target_activation_failed",
                 "error": "foreground target activation failed"
             },
