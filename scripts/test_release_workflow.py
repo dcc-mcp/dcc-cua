@@ -70,6 +70,7 @@ CI_EXECUTABLE_SURFACE_SHA256 = (
     "aab22d76d8faa5e75ccceec2041b24498bc047a8902b3bcf92cd3141e1dc68ab"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
+PYTHON_BYTECODE_SUFFIXES = {".pyc", ".pyo"}
 
 
 _YAML_META_TOKEN = re.compile(r"(?:^|[\s\[{:,-])[&*][A-Za-z_][\w.-]*")
@@ -98,6 +99,16 @@ def _strip_yaml_comment(value: str) -> str:
     if quote is not None:
         raise AssertionError("unterminated quoted YAML scalar")
     return value.rstrip()
+
+
+def _bundle_source_files(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+        and "__pycache__" not in path.parts
+        and path.suffix not in PYTHON_BYTECODE_SUFFIXES
+    }
 
 
 def _split_yaml_mapping_entry(value: str) -> tuple[str, str]:
@@ -1437,18 +1448,21 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "references/host-tools.md",
             "scripts/check_obj.py",
         }
-
-        def bundle(root: Path) -> dict[str, bytes]:
-            return {
-                path.relative_to(root).as_posix(): path.read_bytes()
-                for path in root.rglob("*")
-                if path.is_file()
-            }
-
-        standalone = bundle(ROOT_MODEL_QUALITY)
-        marketplace = bundle(MARKETPLACE_MODEL_QUALITY)
+        standalone = _bundle_source_files(ROOT_MODEL_QUALITY)
+        marketplace = _bundle_source_files(MARKETPLACE_MODEL_QUALITY)
         self.assertEqual(set(standalone), expected)
         self.assertEqual(standalone, marketplace)
+
+    def test_bundle_source_comparison_ignores_python_bytecode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "SKILL.md").write_text("source\n", encoding="utf-8")
+            cache = root / "scripts" / "__pycache__"
+            cache.mkdir(parents=True)
+            (cache / "check_obj.cpython-313.pyc").write_bytes(b"bytecode")
+            (root / "scripts" / "check_obj.pyo").write_bytes(b"optimized")
+
+            self.assertEqual({"SKILL.md"}, set(_bundle_source_files(root)))
 
     def test_installed_marketplace_bundle_discovers_general_cua_router(self):
         marketplace = json.loads(MARKETPLACE.read_text(encoding="utf-8"))
