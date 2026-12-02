@@ -697,22 +697,43 @@ class ReleaseWorkflowTests(unittest.TestCase):
         for workflow in (release, ci, blender):
             self.assertIn("macos-15", workflow)
             self.assertNotIn("macos-15-intel", workflow)
-            self.assertIn("./.github/actions/select-macos-toolchain", workflow)
             self.assertIn("expected-runner: ${{ matrix.os }}", workflow)
+        for workflow in (ci, blender):
+            self.assertIn("./.github/actions/select-macos-toolchain", workflow)
+        self.assertIn(
+            "uses: ./.release-tools/.github/actions/select-macos-toolchain",
+            release,
+        )
         for workflow in (release, ci):
             self.assertIn("macos-26-intel", workflow)
-        self.assertEqual(release.count("./.github/actions/select-macos-toolchain"), 1)
+        self.assertEqual(
+            release.count("uses: ./.release-tools/.github/actions/select-macos-toolchain"),
+            1,
+        )
         self.assertEqual(ci.count("./.github/actions/select-macos-toolchain"), 2)
         self.assertEqual(blender.count("./.github/actions/select-macos-toolchain"), 1)
         release_build = release[
             release.index("  build:") : release.index("  attach-assets:")
         ]
+        reviewed_tooling = (
+            "      - name: Checkout reviewed release toolchain\n"
+            "        uses: " + CHECKOUT_ACTION + " # v7\n"
+            "        with:\n"
+            "          ref: ${{ github.sha }}\n"
+            "          path: .release-tools\n"
+            "          persist-credentials: false\n"
+        )
+        self.assertIn(reviewed_tooling, release_build)
         self.assertLess(
             release_build.index(CHECKOUT_ACTION),
-            release_build.index("./.github/actions/select-macos-toolchain"),
+            release_build.index("Checkout reviewed release toolchain"),
         )
         self.assertLess(
-            release_build.index("./.github/actions/select-macos-toolchain"),
+            release_build.index("Checkout reviewed release toolchain"),
+            release_build.index("uses: ./.release-tools/.github/actions/select-macos-toolchain"),
+        )
+        self.assertLess(
+            release_build.index("uses: ./.release-tools/.github/actions/select-macos-toolchain"),
             release_build.index("cargo build --release --locked"),
         )
         self.assertIn("macos-15:arm64|macos-26-intel:x86_64", action)
@@ -1625,7 +1646,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "ref: ${{ needs.release-please.outputs.extension_source_sha }}", workflow
         )
         self.assertEqual(workflow.count('--workflow-head-sha "$GITHUB_SHA"'), 4)
-        self.assertEqual(workflow.count("path: .release-tools"), 3)
+        self.assertEqual(workflow.count("path: .release-tools"), 4)
 
     def test_release_requires_exact_source_ci_before_build_or_attachment(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
