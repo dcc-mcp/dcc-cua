@@ -33,15 +33,14 @@ rstest = "0.26.1"
 
 # Keep the SDK, platform adapters, cursor renderer and testkit on one revision.
 #
-# Use one immutable Try CUA upstream revision for the runtime, platform
-# adapters, cursor rendering and testkit. DCC-specific contracts must be
-# verified against each upstream revision before adoption.
+# Use one immutable CUA revision for the runtime, platform adapters, cursor
+# rendering and testkit. The candidate fork contains the exact-tab contract.
 #
 # The revision is pinned explicitly instead of following a moving branch.
 # See docs/design/sdk-dependency-maintenance.md for migration and acceptance.
-cua-driver-contract = { git = "https://github.com/trycua/cua.git", rev = "cb4f8dbe279c9f815efdef888ec938fb89bab8d6" }
-cua-driver-sdk = { git = "https://github.com/trycua/cua.git", rev = "cb4f8dbe279c9f815efdef888ec938fb89bab8d6" }
-cua-driver-testkit = { git = "https://github.com/trycua/cua.git", rev = "cb4f8dbe279c9f815efdef888ec938fb89bab8d6" }
-cursor-overlay = { git = "https://github.com/trycua/cua.git", rev = "cb4f8dbe279c9f815efdef888ec938fb89bab8d6" }
-platform-macos = { git = "https://github.com/trycua/cua.git", rev = "cb4f8dbe279c9f815efdef888ec938fb89bab8d6" }
-platform-windows = { git = "https://github.com/trycua/cua.git", rev = "cb4f8dbe279c9f815efdef888ec938fb89bab8d6" }
+cua-driver-contract = { git = "https://github.com/loonghao/cua.git", rev = "971ad1d36f5b10bcbe95e292aa77a6c004e81361" }
+cua-driver-sdk = { git = "https://github.com/loonghao/cua.git", rev = "971ad1d36f5b10bcbe95e292aa77a6c004e81361" }
+cua-driver-testkit = { git = "https://github.com/loonghao/cua.git", rev = "971ad1d36f5b10bcbe95e292aa77a6c004e81361" }
+cursor-overlay = { git = "https://github.com/loonghao/cua.git", rev = "971ad1d36f5b10bcbe95e292aa77a6c004e81361" }
+platform-macos = { git = "https://github.com/loonghao/cua.git", rev = "971ad1d36f5b10bcbe95e292aa77a6c004e81361" }
+platform-windows = { git = "https://github.com/loonghao/cua.git", rev = "971ad1d36f5b10bcbe95e292aa77a6c004e81361" }
