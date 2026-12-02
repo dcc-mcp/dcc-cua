@@ -108,6 +108,15 @@ impl AssociatedHost {
             process: process_identity::current_process(),
         }
     }
+
+    #[must_use]
+    pub fn resident_host(connection_id: Option<String>) -> Self {
+        Self {
+            kind: "resident_host".into(),
+            connection_id,
+            process: process_identity::current_process(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

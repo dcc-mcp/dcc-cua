@@ -826,3 +826,111 @@ fn list_does_not_create_runtime_windows() {
         "read-only inventory must not create cursor or other runtime windows: {windows:?}"
     );
 }
+
+#[rstest]
+#[case(&["list", "--via", "bad"], 1)]
+#[case(&["list", "--via"], 1)]
+#[case(&["list", "--via", "local", "--endpoint", "pipe"], 1)]
+#[case(&["apps", "--via", "invalid"], 1)]
+fn via_flag_validation_rejects_invalid_values(#[case] args: &[&str], #[case] code: i32) {
+    let output = Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
+        .args(args)
+        .output()
+        .expect("dcc-cua should start");
+    assert_eq!(output.status.code(), Some(code));
+    assert!(output.stderr.is_empty());
+}
+
+#[rstest]
+fn resident_host_routing_supports_list_apps_doctor_and_task_jsonl() {
+    struct KillOnDrop(std::process::Child);
+    impl Drop for KillOnDrop {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    let _dir = tempfile::tempdir().expect("temp dir");
+    #[cfg(windows)]
+    let endpoint = format!(r"\\.\pipe\dcc-cua-test-{}", uuid::Uuid::new_v4());
+    #[cfg(not(windows))]
+    let endpoint = _dir.path().join("dcc-cua-host.sock").display().to_string();
+
+    let host_cmd = Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
+        .args(["host", "--endpoint", &endpoint])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn test host");
+    let _guard = KillOnDrop(host_cmd);
+
+    let mut ready = false;
+    for _ in 0..40 {
+        let probe = Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
+            .args(["ping", "--endpoint", &endpoint])
+            .output()
+            .expect("run ping");
+        if probe.status.success() {
+            ready = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert!(ready, "test Host did not respond on {endpoint}");
+
+    let list_out = Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
+        .args(["list", "--via", "host", "--endpoint", &endpoint])
+        .output()
+        .expect("list --via host");
+    if list_out.status.success() {
+        let _windows: Vec<serde_json::Value> = serde_json::from_slice(&list_out.stdout).unwrap();
+    } else {
+        // Inside a non-interactive test desktop, routing to an in-sandbox Host reaches it and
+        // returns a remote desktop-discovery error rather than a local routing or CLI syntax failure.
+        let envelope = parse_single_json_envelope(&list_out.stdout);
+        assert_eq!(envelope["error"]["code"], "host_remote_failed");
+    }
+
+    let doc_out = Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
+        .args(["doctor", "--via", "host", "--endpoint", &endpoint])
+        .output()
+        .expect("doctor --via host");
+    let doc: serde_json::Value = serde_json::from_slice(&doc_out.stdout).unwrap();
+    assert_eq!(doc["type"], "diagnostics");
+
+    let apps_out = Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
+        .args(["apps", "--via", "host", "--endpoint", &endpoint])
+        .output()
+        .expect("apps --via host");
+    assert!(
+        apps_out.status.success(),
+        "apps --via host failed: {}",
+        String::from_utf8_lossy(&apps_out.stdout)
+    );
+    let _apps: serde_json::Value = serde_json::from_slice(&apps_out.stdout).unwrap();
+
+    let mut task_child = Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
+        .args(["task-jsonl", "--via", "host", "--endpoint", &endpoint])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn task-jsonl --via host");
+    {
+        let mut stdin = task_child.stdin.take().unwrap();
+        writeln!(
+            stdin,
+            "{}",
+            serde_json::json!({"id": 1, "name": "dcc_cua_metrics", "arguments": {}})
+        )
+        .unwrap();
+    }
+    let task_out = task_child.wait_with_output().unwrap();
+    assert!(task_out.status.success());
+    let line: serde_json::Value =
+        serde_json::from_str(String::from_utf8(task_out.stdout).unwrap().trim()).unwrap();
+    assert_eq!(line["id"], 1);
+    assert!(line["result"]["isError"] != true);
+}

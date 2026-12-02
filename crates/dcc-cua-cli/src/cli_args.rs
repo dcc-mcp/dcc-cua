@@ -163,6 +163,7 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--to-y",
     "--url",
     "--value",
+    "--via",
     "--watch",
     "--width",
     "--window-id",
@@ -296,6 +297,47 @@ fn local_doctor_mode_requested(
         ));
     }
     Ok(true)
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum HostRouteMode {
+    #[default]
+    Auto,
+    Host,
+    Local,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct HostRouteConfig {
+    pub(crate) via: HostRouteMode,
+    pub(crate) endpoint: Option<String>,
+}
+
+pub(crate) fn parse_host_route_config(flags: &[String]) -> Result<HostRouteConfig, String> {
+    let via = if has_flag(flags, "--via") {
+        let raw = flag_value(flags, "--via")
+            .ok_or_else(|| "--via requires a value: auto, host, or local".to_owned())?;
+        match raw.as_str() {
+            "auto" => HostRouteMode::Auto,
+            "host" => HostRouteMode::Host,
+            "local" => HostRouteMode::Local,
+            _ => return Err("--via must be auto, host, or local".to_owned()),
+        }
+    } else {
+        HostRouteMode::Auto
+    };
+    let endpoint = if has_flag(flags, "--endpoint") {
+        let value = flag_value(flags, "--endpoint")
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| "--endpoint requires a non-empty value".to_owned())?;
+        Some(value)
+    } else {
+        None
+    };
+    if via == HostRouteMode::Local && endpoint.is_some() {
+        return Err("--via local cannot be combined with --endpoint".to_owned());
+    }
+    Ok(HostRouteConfig { via, endpoint })
 }
 
 pub(super) fn flag_value(flags: &[String], name: &str) -> Option<String> {
@@ -434,9 +476,9 @@ pub(super) fn print_help() -> std::io::Result<()> {
         r#"dcc-cua
 
   version | --version | -V
-  list [--app APP] [--pid PID] [--window-id ID] [--title TITLE] [--on-screen]
+  list [--app APP] [--pid PID] [--window-id ID] [--title TITLE] [--on-screen] [--via auto|host|local] [--endpoint PATH]
   wait-window --app APP|--pid PID|--window-id ID|--title TITLE [--on-screen] [--timeout-ms N] [--poll-ms N]
-  apps
+  apps [--via auto|host|local] [--endpoint PATH]
   tools
   call --tool NAME [--json JSON|--json-file PATH] [--app APP|--pid PID --window-id ID] [--output FILE]
   ping [--endpoint PATH|--spawn BINARY] [--agent-name NAME]
@@ -444,8 +486,10 @@ pub(super) fn print_help() -> std::io::Result<()> {
   host-call --method NAME [--json JSON|--json-file PATH] [--endpoint PATH|--spawn BINARY] [--agent-name NAME] [--snapshot-transport binary_frame|shared_memory] [--output FILE]
   host-batch --json JSON_ARRAY [--endpoint PATH|--spawn BINARY] [--agent-name NAME] [--snapshot-transport binary_frame|shared_memory] [--output-dir DIR]
   host-jsonl [--endpoint PATH|--spawn BINARY] [--agent-name NAME] [--parallel-discovery] [--showcase] [--showcase-dir DIR] [--snapshot-transport binary_frame|shared_memory] [--response-format host|mcp] [--output-dir DIR] [--metrics-output FILE]
-  task-jsonl                       # one terminal task service connection; send id, name and arguments per line
-  mcp-server                       # automation-first stdio MCP bridge owned by the connected Agent Host
+  task-jsonl [--diagnostics-dir PATH] [--via auto|host|local] [--endpoint PATH]
+                                   # one terminal task service connection; send id, name and arguments per line
+  mcp-server [--diagnostics-dir PATH] [--via auto|host|local] [--endpoint PATH]
+                                   # automation-first stdio MCP bridge; auto-routes to Resident Host on non-interactive desktops
   connections [--diagnostics-dir PATH] # read-only local MCP connection records; no Host/UI startup
   host-ensure [--endpoint PATH] [--grant existing-profile]
   browser-extension plan|status|install-native-host --browser chrome|edge|firefox --extension-id PUBLISHED_ID [--cdp-state available|unavailable]
@@ -476,7 +520,7 @@ pub(super) fn print_help() -> std::io::Result<()> {
   desktop-act --action-json JSON [--session ID] [--output FILE]
   clipboard-read --app APP|--pid PID|--window-id ID|--title TITLE [--include-text]
   clipboard-write --app APP|--pid PID|--window-id ID|--title TITLE --text TEXT|--image-path FILE|--file-path FILE
-  doctor [--route full|visual|semantic] [--endpoint PATH|--spawn BINARY]
+  doctor [--route full|visual|semantic] [--via auto|host|local] [--endpoint PATH|--spawn BINARY]
   doctor --context-only            # borrowed current-executor metadata; no input-desktop/cursor/foreground queries
   doctor --diagnostics-only        # local diagnostics including cursor probes; no SDK startup
   host [--stdio|--endpoint PATH] [--grant existing-profile]

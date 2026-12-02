@@ -304,9 +304,15 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         host_interrupt_all(&flags).await?;
         return Ok(());
     }
-    if command == "doctor" && (has_flag(&flags, "--spawn") || has_flag(&flags, "--endpoint")) {
-        host_doctor(&flags).await?;
-        return Ok(());
+    if command == "doctor" {
+        let route_config = parse_host_route_config(&flags)?;
+        if has_flag(&flags, "--spawn")
+            || has_flag(&flags, "--endpoint")
+            || route_config.via == HostRouteMode::Host
+        {
+            host_doctor(&flags).await?;
+            return Ok(());
+        }
     }
     if command == "host-batch" {
         host_batch(&flags).await?;
@@ -317,12 +323,13 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         return Ok(());
     }
     if matches!(command.as_str(), "mcp-server" | "task-jsonl") {
+        let route_config = parse_host_route_config(&flags)?;
         let framing = if command == "task-jsonl" {
             mcp_server::Framing::Terminal
         } else {
             mcp_server::Framing::Mcp
         };
-        mcp_server::run(diagnostics_directory(&flags)?, framing).await?;
+        mcp_server::run(diagnostics_directory(&flags)?, framing, route_config).await?;
         return Ok(());
     }
     if command == "connections" {
@@ -381,13 +388,25 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         return Ok(());
     }
     if command == "list" {
+        let route_config = parse_host_route_config(&flags)?;
         let query = window_selector_query_from_flags(&flags)?;
         query.validate_selectors()?;
+        if let Some(endpoint) = resolve_host_endpoint(&route_config).await {
+            host_list_windows(&endpoint, &query).await?;
+            return Ok(());
+        }
         if let Some(windows) =
             dcc_cua_core::native_window_inventory(query.process_id, query.on_screen_only)
         {
             let windows = query.filter_inventory(windows?)?;
             stdoutln!("{}", serde_json::to_string_pretty(&windows)?);
+            return Ok(());
+        }
+    }
+    if command == "apps" {
+        let route_config = parse_host_route_config(&flags)?;
+        if let Some(endpoint) = resolve_host_endpoint(&route_config).await {
+            host_list_apps(&endpoint).await?;
             return Ok(());
         }
     }
@@ -1956,13 +1975,133 @@ async fn window_state(
     Ok(())
 }
 
+pub(crate) fn desktop_context_non_interactive() -> bool {
+    #[cfg(windows)]
+    {
+        let report = dcc_cua_core::context_only_diagnostics();
+        let data = &report["checks"]["execution_context"]["data"];
+        if data["thread_desktop"]["receives_input"] == false {
+            return true;
+        }
+        data["thread_desktop"]["name"]
+            .as_str()
+            .is_some_and(|name| !name.eq_ignore_ascii_case("default"))
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+pub(crate) async fn resolve_host_endpoint(route: &HostRouteConfig) -> Option<String> {
+    match route.via {
+        HostRouteMode::Local => None,
+        HostRouteMode::Host => Some(
+            route
+                .endpoint
+                .clone()
+                .unwrap_or_else(HostClient::default_endpoint),
+        ),
+        HostRouteMode::Auto => {
+            if let Some(endpoint) = route.endpoint.as_ref() {
+                return Some(endpoint.clone());
+            }
+            if !desktop_context_non_interactive() {
+                return None;
+            }
+            let endpoint = HostClient::default_endpoint();
+            let probe = tokio::time::timeout(std::time::Duration::from_millis(1500), async {
+                let mut client = HostClient::connect_with_transport(
+                    &endpoint,
+                    "dcc-cua-route-probe",
+                    SnapshotTransport::BinaryFrame,
+                )
+                .await?;
+                client.ping().await
+            })
+            .await;
+            matches!(probe, Ok(Ok(_))).then_some(endpoint)
+        }
+    }
+}
+
+async fn host_list_windows(
+    endpoint: &str,
+    query: &ComputerUseWindowQuery,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let mut client =
+        HostClient::connect_with_transport(endpoint, "dcc-cua-cli", SnapshotTransport::BinaryFrame)
+            .await?;
+    let params = json!({
+        "app": query.app,
+        "pid": query.process_id,
+        "window_id": query.window_handle,
+        "window_title": query.window_title,
+        "on_screen_only": query.on_screen_only,
+    });
+    let response = client.request("list_windows", params).await?;
+    let rows = response.value["windows"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let windows = query.filter_inventory(rows)?;
+    stdoutln!("{}", serde_json::to_string_pretty(&windows)?);
+    Ok(())
+}
+
+async fn host_list_apps(endpoint: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let mut client =
+        HostClient::connect_with_transport(endpoint, "dcc-cua-cli", SnapshotTransport::BinaryFrame)
+            .await?;
+    let response = client.request("list_apps", json!({})).await?;
+    stdoutln!("{}", serde_json::to_string_pretty(&response.value["apps"])?);
+    Ok(())
+}
+
 async fn doctor(
     driver: &ComputerUseDriver,
     flags: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let report = driver.diagnostics().await;
-    stdoutln!("{}", serde_json::to_string_pretty(&report)?);
+    let mut report = driver.diagnostics().await;
     let route = doctor_route(flags)?;
+    let route_config = parse_host_route_config(flags)?;
+    if !diagnostic_route_ready(&report, route)
+        && route_config.via != HostRouteMode::Local
+        && desktop_context_non_interactive()
+    {
+        let endpoint = HostClient::default_endpoint();
+        let probe = tokio::time::timeout(std::time::Duration::from_millis(5000), async {
+            let mut client = HostClient::connect_with_transport(
+                &endpoint,
+                "dcc-cua-doctor-probe",
+                SnapshotTransport::BinaryFrame,
+            )
+            .await?;
+            client.doctor().await
+        })
+        .await;
+        if let Ok(Ok(host_resp)) = probe {
+            let host_rep = &host_resp.value;
+            report["resident_host"] = json!({
+                "endpoint": endpoint,
+                "reachable": true,
+                "ready": host_rep["ready"],
+                "routes": host_rep["routes"],
+                "driver": host_rep["checks"]["driver"]["result"],
+            });
+            if diagnostic_route_ready(host_rep, route) {
+                report["route_selected"] = json!("resident_host");
+                report["ready"] = host_rep["ready"].clone();
+                report["routes"] = host_rep["routes"].clone();
+            }
+        } else {
+            report["resident_host"] = json!({
+                "endpoint": endpoint,
+                "reachable": false,
+            });
+        }
+    }
+    stdoutln!("{}", serde_json::to_string_pretty(&report)?);
     if !diagnostic_route_ready(&report, route) {
         return Err(format!("CUA {route} diagnostics are not ready").into());
     }
