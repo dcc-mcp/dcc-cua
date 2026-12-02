@@ -9,7 +9,7 @@ this contract with `scripts/test_sdk_dependency_contract.py`.
 
 The workspace tracks the upstream Try CUA Driver source tag `cua-driver-rs-v0.69.2`.
 DCC CUA pins the immutable compatibility commit
-`loonghao/cua@e6bcf513d8494cf40016126b2a3c4d0d6db64fb5` across the runtime,
+`loonghao/cua@4b432fa95b4344f695f32538346f14138999168c` across the runtime,
 platform adapters, cursor renderer, testkit and generated workspace-hack
 manifest. The compatibility commit preserves typed Windows launch argument
 boundaries; upstream `v0.69.0`, `v0.69.1`, `v0.69.2` and the inspected `main` snapshot
