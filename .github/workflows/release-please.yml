@@ -303,8 +303,14 @@ jobs:
             --tag-sha "$tag_sha" \
             --release-target "$release_target" \
             --expected-sha "$EXPECTED_SHA"
+      - name: Checkout reviewed release toolchain
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          persist-credentials: false
       - if: contains(matrix.target, 'apple-darwin')
-        uses: ./.github/actions/select-macos-toolchain
+        uses: ./.release-tools/.github/actions/select-macos-toolchain
         with:
           expected-runner: ${{ matrix.os }}
           expected-arch: ${{ matrix.arch }}
