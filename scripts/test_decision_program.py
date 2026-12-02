@@ -250,6 +250,18 @@ class SkillContractTests(unittest.TestCase):
             with self.subTest(reference_requirement=requirement):
                 self.assertIn(requirement, reference)
 
+    def test_duplication_example_freezes_selection_for_dispatch(self):
+        reference = " ".join(
+            DECISION_PROGRAMS.read_text(encoding="utf-8").lower().split()
+        )
+        for requirement in (
+            '"expected_selection": list(state["selected_meshes"])',
+            "immediately before sending the keys",
+            "changed selection is refused",
+        ):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, reference)
+
     def test_task_jsonl_fixture_is_not_production_resume(self):
         reference = " ".join(BACKPACK_NATIVE_UI.read_text(encoding="utf-8").split())
         reference = reference.lower()
@@ -634,6 +646,9 @@ class ProgramTests(unittest.TestCase):
         with self.assertRaisesRegex(CheckpointBlocked, "frozen decision"):
             self.execute()
         self.assertEqual(self.calls, ["left"])
+        entries = json.loads((self.root / "batch-0000.json").read_text())["entries"]
+        self.assertEqual(entries["left"]["status"], "verified")
+        self.assertEqual(entries["right"]["status"], "not_applied")
 
     def test_lost_confirmed_delivery_remains_blocked_on_resume(self):
         def lose_delivered_edit(binding, batch_id, actions):

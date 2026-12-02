@@ -88,6 +88,7 @@ def decide(state, completed):
     action = Action("panels.lift", "viewport", {
         "action": "key_sequence", "input_kind": "raw_input",
         "intent": "ordinary_edit", "delivery_mode": "foreground",
+        "expected_selection": list(state["selected_meshes"]),
         "keys": ["SHIFT+D", "Z", "3", ".", "2", "5", "ENTER"],
     })
     return Batch("lift-selected-panels", (action,))
@@ -96,7 +97,7 @@ result = run_program("duplicate-panels", binding, ("viewport",), checkpoint_dire
                      decide=decide, dispatch=guarded_dispatch, readback=inspect_scene)
 ```
 
-In this example, the adapter verifies the source identities, expected copy identities and the world-space Z offset. Choose a new scoped directory for each task and document. The coordinator saves each batch and the facts that justified it before input. It compares those facts with a fresh readback before input and again immediately before each dispatch. On resume, it atomically journals the applied proofs as `verified` and the remaining actions as `in_flight` before dispatch, so an interrupted mixed batch is complete on disk. It verifies the applied effects and compares the projected state before sending the remaining actions. Applied actions do not need to form a prefix of the whole batch; retry order is checked separately per lane. Without a projection the original decision facts must still match. After delivery it reads the effects of the whole batch, including previously applied actions. A contradictory readback for a verified action stops the run without replaying that action. An uncertain effect or an unexplained state change stops the run.
+In this example, `guarded_dispatch` reads the current selection immediately before sending the keys and compares it with `expected_selection`; an unchanged selection is allowed, while a changed selection is refused. The adapter also verifies the source identities, expected copy identities and the world-space Z offset. Choose a new scoped directory for each task and document. The coordinator saves each batch and the facts that justified it before input. It compares those facts with a fresh readback before input and again immediately before each dispatch. On resume, it atomically journals the applied proofs as `verified` and the remaining actions as `in_flight` before dispatch, so an interrupted mixed batch is complete on disk. When settled effects no longer match the frozen state, it persists those proofs before blocking. It verifies the applied effects and compares the projected state before sending the remaining actions. Applied actions do not need to form a prefix of the whole batch; retry order is checked separately per lane. Without a projection the original decision facts must still match. After delivery it reads the effects of the whole batch, including previously applied actions. A contradictory readback for a verified action stops the run without replaying that action. An uncertain effect or an unexplained state change stops the run.
 
 For concurrent agents, give each worker its own persistent connection and
 checkpoint directory. Workers can plan concurrently. Serialize foreground

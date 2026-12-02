@@ -407,6 +407,10 @@ def _run_program_batch(plan, history, path, decision_state, state_after, dispatc
             if applied and state_after is not None:
                 expected = state_after(expected, deepcopy(applied))
             if not _state_matches(expected, observed):
+                # A resumed batch can have settled app effects without matching
+                # the frozen state. Preserve them before blocking so a later
+                # run cannot replay an action whose effect was already observed.
+                _record(path, journal, batch.actions, proofs)
                 raise CheckpointBlocked("application state no longer matches the frozen decision")
             # Applied proofs and pending dispatch markers share one durable
             # write. A crash between separate writes would leave a partial
