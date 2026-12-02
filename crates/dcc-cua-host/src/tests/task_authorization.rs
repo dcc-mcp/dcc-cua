@@ -5,6 +5,7 @@ use dcc_cua_core::{ComputerUseTargetAvailability, ComputerUseTargetStatus};
 use rstest::rstest;
 
 use super::*;
+mod browser_activation_tests;
 mod capture_popup_tests;
 mod native_menu_tests;
 mod native_target_tests;
@@ -14,32 +15,6 @@ use crate::task_authorization::{
     TaskAuthorizationBinding, TaskAuthorizationOutcome, authorize_task_scoped_action,
     issue_task_authorization,
 };
-
-#[test]
-fn browser_tab_activation_requires_an_exact_origin_action_scope() {
-    let valid = json!({"action":"browser_activate_tab", "input_kind":"browser",
-        "secret_input":false, "authorization_category":"external_effect",
-        "browser_origin":"https://example.test"});
-    let scope: TrustedTaskActionScope = serde_json::from_value(valid.clone()).unwrap();
-    assert!(scope.validate());
-    assert!(scope.allows_browser_tab_activation(Some("https://example.test")));
-    assert!(!scope.allows_browser_tab_activation(Some("https://other.test")));
-    assert!(!scope.allows_browser_tab_activation(None));
-    for (key, value) in [
-        ("browser_origin", Value::Null),
-        ("browser_origin", json!("https://example.test/path")),
-        ("secret_input", json!(true)),
-        ("authorization_category", json!("credential")),
-    ] {
-        let mut invalid = valid.clone();
-        invalid[key] = value;
-        let scope: TrustedTaskActionScope = serde_json::from_value(invalid).unwrap();
-        assert!(!scope.validate());
-    }
-    assert!(
-        crate::task_authorization_scope::is_task_authorizable_host_method("browser_activate_tab")
-    );
-}
 
 // This channel cannot reach a desktop or native driver. Even a regression that
 // crosses a Host authorization boundary records a failure rather than input.

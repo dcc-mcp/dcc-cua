@@ -1,7 +1,7 @@
 use super::*;
 use rstest::rstest;
 
-#[test]
+#[rstest]
 fn tab_activation_is_a_browser_only_explicit_method() {
     assert!(method_allowed(TaskSurface::Browser, "browser_activate_tab"));
     assert!(!method_allowed(TaskSurface::Window, "browser_activate_tab"));

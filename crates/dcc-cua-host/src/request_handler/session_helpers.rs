@@ -1,5 +1,55 @@
 use super::*;
 
+pub(super) async fn desktop_snapshot(
+    driver: &ComputerUseDriver,
+    mode: SnapshotTransport,
+    desktop_shared_image: &mut Option<SharedImage>,
+) -> Result<(Value, Option<Vec<u8>>), HostError> {
+    let snapshot = driver.desktop_snapshot().await?;
+    let (image, attachment) = match mode {
+        SnapshotTransport::SharedMemory => {
+            let shared = SharedImage::from_bytes(&snapshot.data, "image/png")
+                .map_err(|error| HostError::Protocol(error.to_string()))?;
+            let mut descriptor = serde_json::to_value(shared.descriptor())
+                .map_err(|error| HostError::Protocol(error.to_string()))?;
+            descriptor["encoding"] = Value::String("shared_memory".into());
+            *desktop_shared_image = Some(shared);
+            (descriptor, None)
+        }
+        SnapshotTransport::BinaryFrame => (
+            json!({
+                "name": "", "id": format!("desktop-{}", Uuid::new_v4()),
+                "length": snapshot.data.len(), "mime_type": "image/png",
+                "encoding": "binary_frame",
+            }),
+            Some(snapshot.data),
+        ),
+    };
+    Ok((
+        json!({"type":"desktop_snapshot", "state":snapshot.state, "image":image}),
+        attachment,
+    ))
+}
+
+pub(super) async fn interrupt_all(
+    driver: &ComputerUseDriver,
+    sessions: &mut HashMap<String, HostSession>,
+    desktop_sessions: &mut HashMap<String, HostDesktopSession>,
+    launch_sessions: &mut HashMap<String, HostLaunchSession>,
+) -> Value {
+    let generation = broadcast_interrupt();
+    let (window_sessions, desktop_sessions, launch_sessions) =
+        stop_sessions(driver, sessions, desktop_sessions, launch_sessions).await;
+    json!({
+        "type": "interrupt_broadcast",
+        "scope": "host_process",
+        "generation": generation,
+        "stopped_window_sessions": window_sessions,
+        "stopped_desktop_sessions": desktop_sessions,
+        "stopped_launch_sessions": launch_sessions,
+    })
+}
+
 pub(crate) fn exact_http_origin(value: &str) -> Result<String, HostError> {
     let url = url::Url::parse(value)
         .map_err(|_| HostError::Protocol("browser URL must be absolute".into()))?;

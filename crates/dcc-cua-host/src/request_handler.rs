@@ -1,4 +1,5 @@
 mod action_sequence;
+mod browser_activation;
 mod capture_popup;
 use super::*;
 use crate::request_contract::*;
@@ -85,22 +86,11 @@ async fn handle_request_inner(
         | Request::BrowserExtensionStatus { .. }
         | Request::BrowserExtensionCall { .. }
         | Request::BrowserExtensionPair { .. } => unreachable!("extension request was routed"),
-        Request::InterruptAll {} => {
-            let generation = broadcast_interrupt();
-            let (window_sessions, desktop_sessions, launch_sessions) =
-                stop_sessions(driver, sessions, desktop_sessions, launch_sessions).await;
-            Ok((
-                json!({
-                    "type": "interrupt_broadcast",
-                    "scope": "host_process",
-                    "generation": generation,
-                    "stopped_window_sessions": window_sessions,
-                    "stopped_desktop_sessions": desktop_sessions,
-                    "stopped_launch_sessions": launch_sessions,
-                }),
-                None,
-            ))
-        }
+        Request::InterruptAll {} => Ok((
+            session_helpers::interrupt_all(driver, sessions, desktop_sessions, launch_sessions)
+                .await,
+            None,
+        )),
         Request::Cancel {
             session_id,
             task_grant_id,
@@ -148,32 +138,7 @@ async fn handle_request_inner(
             None,
         )),
         Request::DesktopSnapshot {} => {
-            let snapshot = driver.desktop_snapshot().await?;
-            let (image, attachment) = match mode {
-                SnapshotTransport::SharedMemory => {
-                    let shared = SharedImage::from_bytes(&snapshot.data, "image/png")
-                        .map_err(|error| HostError::Protocol(error.to_string()))?;
-                    let mut descriptor = serde_json::to_value(shared.descriptor())
-                        .map_err(|error| HostError::Protocol(error.to_string()))?;
-                    descriptor["encoding"] = Value::String("shared_memory".into());
-                    *desktop_shared_image = Some(shared);
-                    (descriptor, None)
-                }
-                SnapshotTransport::BinaryFrame => (
-                    json!({
-                        "name": "",
-                        "id": format!("desktop-{}", Uuid::new_v4()),
-                        "length": snapshot.data.len(),
-                        "mime_type": "image/png",
-                        "encoding": "binary_frame",
-                    }),
-                    Some(snapshot.data),
-                ),
-            };
-            Ok((
-                json!({"type":"desktop_snapshot", "state":snapshot.state, "image":image}),
-                attachment,
-            ))
+            session_helpers::desktop_snapshot(driver, mode, desktop_shared_image).await
         }
         Request::ScreenSize {} => Ok((
             json!({"type":"screen_size", "result":driver.screen_size().await?}),
@@ -1442,39 +1407,15 @@ async fn handle_request_inner(
             window_capability,
             request,
         } => {
-            let host =
-                authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
-                    .await?;
-            if !host.allow_browser_input {
-                return Err(denied(
-                    HostProtocolErrorCode::BrowserInputNotGranted,
-                    "browser tab activation",
-                ));
-            }
-            host.require_current_browser_evidence_epoch()?;
-            host.require_current_allowed_browser_origin()?;
-            if let Some(authorization) = host.task_authorization.as_ref() {
-                let origin = host.browser.latest_origin();
-                if !authorization
-                    .allowed_actions
-                    .iter()
-                    .any(|scope| scope.allows_browser_tab_activation(origin))
-                {
-                    return Err(denied(
-                        HostProtocolErrorCode::TaskAuthorizationDenied,
-                        "browser tab activation requires its exact-origin task action scope",
-                    ));
-                }
-            }
-            let result = host.browser.activate_tab(&mut host.session, request).await;
-            let result = host.finish_observation_sensitive_attempt(result)?;
-            browser_response(
-                "browser_tab_activated",
+            browser_activation::activate_tab(
+                sessions,
                 session_id,
-                result,
+                task_grant_id,
+                window_capability,
+                request,
                 mode,
-                &mut host.latest_shared_image,
             )
+            .await
         }
         Request::BrowserClick {
             session_id,
