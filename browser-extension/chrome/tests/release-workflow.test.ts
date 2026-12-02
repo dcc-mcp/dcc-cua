@@ -70,7 +70,8 @@ const STEP_ALLOWLIST: Record<string, string[]> = {
   build: [
     "uses:actions/checkout",
     "name:Verify native release source binding",
-    "uses:./.github/actions/select-macos-toolchain",
+    "name:Checkout reviewed release toolchain",
+    "uses:./.release-tools/.github/actions/select-macos-toolchain",
     "uses:dtolnay/rust-toolchain",
     "run:sudo apt-get update && sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev libxtst-dev libxkbcommon-dev",
     'run:swiftc_path="$(xcrun --find swiftc)"',
@@ -256,9 +257,9 @@ const RUN_STATEMENT_DIGESTS: Record<string, string> = {
   "release-please|Read active release source bindings": "8e12d4ace21c0f9b422a107e617d73b6e2195d36513d5a075fa2adbbba63bbd7",
   "verify-source-ci|Require successful CI and three-platform Blender workflows": "2c825089ec9eec79d87c391ca4ee276f2e42638160c7dca4a635adc38cf68eb7",
   "build|Verify native release source binding": "f5b22c310112a3262860d60370d8ee7bc73f1b6c86dfd79453715bf51183fa27",
-  "build|#4": "697a9090807f6cb7ad4f9f73dd38d52160f1fce829b3be137f7117148a37e9b5",
-  "build|#5": "4e76b39a502964fdbcae32ff23ab3ad042dda3cd73ac0a7852d44dda0605b231",
-  "build|#6": "b90711ea4af19f26b51ca5d7ca11dcbf2c9597d75e26d06658253999a73567e8",
+  "build|#5": "697a9090807f6cb7ad4f9f73dd38d52160f1fce829b3be137f7117148a37e9b5",
+  "build|#6": "4e76b39a502964fdbcae32ff23ab3ad042dda3cd73ac0a7852d44dda0605b231",
+  "build|#7": "b90711ea4af19f26b51ca5d7ca11dcbf2c9597d75e26d06658253999a73567e8",
   "build|Package dcc-cua": "d0be86de777d9e05f0503cf14ef50ece1bc92bc6d69a52a9a4cfb6edcece0d25",
   "build|Download exact native artifact by ID": "d40f6e023fc4abbe98b497cd076ec4b0b6c7d455cf6bee9f655b9d5862d4c89c",
   "build|Verify downloaded immutable native artifact": "e9d378c66d4f3241118c5c5a2b4d6bbf49bd86befa724e65c4142291c8ce0805",
@@ -634,10 +635,17 @@ function validateReleaseWorkflow(source: string): void {
 
   const build = requiredJob(jobs, "build");
   assertNeeds(build, ["release-please", "verify-source-ci"]);
+  const sourceCheckout = steps(build)[0]!;
+  assert.equal(sourceCheckout.uses?.split("@", 1)[0], "actions/checkout");
   assert.equal(
-    actionStep(build, "actions/checkout").with?.ref,
+    sourceCheckout.with?.ref,
     "${{ needs.release-please.outputs.source_sha }}",
   );
+  assert.deepEqual(namedStep(build, "Checkout reviewed release toolchain").with, {
+    ref: "${{ github.sha }}",
+    path: ".release-tools",
+    "persist-credentials": false,
+  });
   const nativeSource = namedStep(build, "Verify native release source binding");
   assert.match(nativeSource.run ?? "", /git rev-parse HEAD/);
   assert.match(nativeSource.run ?? "", /\$\{TAG_NAME\}\^\{commit\}/);
@@ -958,6 +966,19 @@ function assertAdversarialMutations(source: string): void {
       namedStep(requiredJob(workflow.jobs ?? {}, jobName!), stepName!).env!.GH_TOKEN = "${{ secrets.PERSONAL_ACCESS_TOKEN }}";
     });
     assert.throws(() => validateReleaseWorkflow(exposedWriteToken));
+  }
+  for (const [field, value] of [
+    ["ref", "${{ needs.release-please.outputs.source_sha }}"],
+    ["path", "release-tools"],
+    ["persist-credentials", true],
+  ] as const) {
+    const unreviewedToolchainCheckout = mutateWorkflow(source, (workflow) => {
+      namedStep(
+        requiredJob(workflow.jobs ?? {}, "build"),
+        "Checkout reviewed release toolchain",
+      ).with![field] = value;
+    });
+    assert.throws(() => validateReleaseWorkflow(unreviewedToolchainCheckout));
   }
   const bypassedBindingOutput = mutateWorkflow(source, (workflow) => {
     requiredJob(workflow.jobs ?? {}, "release-please").outputs!.native_release_target = "${{ github.sha }}";
