@@ -413,6 +413,9 @@ class ProgramTests(unittest.TestCase):
         with self.assertRaises(CheckpointBlocked):
             self.execute()
         self.assertEqual(self.calls, [])
+        entries = json.loads((self.root / "batch-0000.json").read_text())["entries"]
+        self.assertEqual(entries["left"]["status"], "unknown")
+        self.assertEqual(entries["right"]["status"], "not_applied")
 
     def test_installed_copy_matches_the_cli_skill(self):
         self.assertEqual(
@@ -620,6 +623,29 @@ class ProgramTests(unittest.TestCase):
         with self.assertRaisesRegex(CheckpointBlocked, "frozen decision|after journaling"):
             self.execute(readback=readback)
         self.assertEqual(self.calls, [])
+        entries = json.loads((self.root / "batch-0000.json").read_text())["entries"]
+        self.assertEqual(entries["left"]["status"], "not_applied")
+        self.assertEqual(entries["right"]["status"], "not_applied")
+
+    def test_pending_change_after_journaling_preserves_applied_proof(self):
+        reads = [0]
+
+        def readback(binding, actions):
+            reads[0] += 1
+            result = self.observe(binding, actions)
+            if reads[0] == 3 and actions and actions[0].id == "left":
+                proofs = dict(result.proofs)
+                proofs["left"] = Proof("applied", {"app_action_id": "left"})
+                self.effects["left"] = "applied"
+                return Readback(binding, proofs, result.state)
+            return result
+
+        with self.assertRaisesRegex(CheckpointBlocked, "after journaling"):
+            self.execute(readback=readback)
+        self.assertEqual(self.calls, [])
+        entries = json.loads((self.root / "batch-0000.json").read_text())["entries"]
+        self.assertEqual(entries["left"]["status"], "verified")
+        self.assertEqual(entries["right"]["status"], "not_applied")
 
     def test_contradictory_readback_preserves_applied_proof(self):
         self.effects["left"] = "applied"

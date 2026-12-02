@@ -398,6 +398,7 @@ def _run_program_batch(plan, history, path, decision_state, state_after, dispatc
         _require_applied((action for action in batch.actions
                           if entries.get(action.id, {}).get("status") == "verified"), proofs)
         if any(proof.status in ("unknown", "in_flight") for proof in proofs.values()):
+            _record(path, journal, batch.actions, proofs)
             raise CheckpointBlocked("pending program action requires reconciliation")
         pending = tuple(action for action in batch.actions if proofs[action.id].status == "not_applied")
         _check_retry_order(batch, pending)
@@ -428,12 +429,15 @@ def _run_program_batch(plan, history, path, decision_state, state_after, dispatc
             _require_applied(history, saved_proofs)
             if any(saved_proofs[action.id].status in ("unknown", "in_flight")
                    for action in batch.actions):
+                _record(path, journal, batch.actions, saved_proofs)
                 raise CheckpointBlocked("pending program action requires reconciliation")
             saved_pending = tuple(action for action in batch.actions
                                   if saved_proofs[action.id].status == "not_applied")
             if saved_pending != pending:
+                _record(path, journal, batch.actions, saved_proofs)
                 raise CheckpointBlocked("pending actions changed after journaling")
             if not _state_matches(expected, saved):
+                _record(path, journal, batch.actions, saved_proofs)
                 raise CheckpointBlocked("application state changed after journaling")
             receipt = dispatch(plan.binding, batch.id, deepcopy(pending))
             delivered = _proofs(receipt, plan.binding, pending)
