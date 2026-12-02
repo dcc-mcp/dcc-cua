@@ -851,23 +851,37 @@ fn resident_host_routing_supports_list_apps_doctor_and_task_jsonl() {
         }
     }
 
+    #[cfg(unix)]
+    let _dir = {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::Builder::new()
+            .prefix("cua-")
+            .tempdir_in("/tmp")
+            .expect("temp dir in /tmp");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700))
+            .expect("chmod 0700 temp dir");
+        dir
+    };
+    #[cfg(not(unix))]
     let _dir = tempfile::tempdir().expect("temp dir");
     #[cfg(windows)]
     let endpoint = format!(r"\\.\pipe\dcc-cua-test-{}", uuid::Uuid::new_v4());
     #[cfg(not(windows))]
     let endpoint = _dir.path().join("dcc-cua-host.sock").display().to_string();
 
-    let host_cmd = Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
+    let mut host_cmd = Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
         .args(["host", "--endpoint", &endpoint])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .expect("spawn test host");
-    let _guard = KillOnDrop(host_cmd);
+    let _host_stderr = host_cmd.stderr.take();
+    let mut _guard = KillOnDrop(host_cmd);
 
     let mut ready = false;
-    for _ in 0..40 {
+    let mut last_probe_out = String::new();
+    for _ in 0..100 {
         let probe = Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
             .args(["ping", "--endpoint", &endpoint])
             .output()
@@ -876,9 +890,25 @@ fn resident_host_routing_supports_list_apps_doctor_and_task_jsonl() {
             ready = true;
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
+        last_probe_out = format!(
+            "stdout={} stderr={}",
+            String::from_utf8_lossy(&probe.stdout),
+            String::from_utf8_lossy(&probe.stderr)
+        );
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    assert!(ready, "test Host did not respond on {endpoint}");
+    if !ready {
+        let _ = _guard.0.kill();
+        let _ = _guard.0.wait();
+        let mut stderr_text = String::new();
+        if let Some(mut stderr) = _host_stderr {
+            use std::io::Read;
+            let _ = stderr.read_to_string(&mut stderr_text);
+        }
+        panic!(
+            "test Host did not respond on {endpoint}; probe=({last_probe_out}) host_stderr={stderr_text}"
+        );
+    }
 
     let list_out = Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
         .args(["list", "--via", "host", "--endpoint", &endpoint])
@@ -899,6 +929,15 @@ fn resident_host_routing_supports_list_apps_doctor_and_task_jsonl() {
         .expect("doctor --via host");
     let doc: serde_json::Value = serde_json::from_slice(&doc_out.stdout).unwrap();
     assert_eq!(doc["type"], "diagnostics");
+    assert_eq!(
+        doc["execution_guidance"]["non_mouse_stealing_preferred"],
+        true
+    );
+    assert!(
+        doc["execution_guidance"]["recommended_tiers"]
+            .as_array()
+            .is_some_and(|tiers| !tiers.is_empty())
+    );
 
     let apps_out = Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
         .args(["apps", "--via", "host", "--endpoint", &endpoint])
@@ -933,4 +972,33 @@ fn resident_host_routing_supports_list_apps_doctor_and_task_jsonl() {
         serde_json::from_str(String::from_utf8(task_out.stdout).unwrap().trim()).unwrap();
     assert_eq!(line["id"], 1);
     assert!(line["result"]["isError"] != true);
+
+    let script_payload = serde_json::json!({
+        "version": 1,
+        "steps": [
+            { "id": "metrics", "tool": "dcc_cua_metrics", "arguments": {}, "expect_contains": ["tool_calls"] },
+            { "id": "wait", "sleep_ms": 10 }
+        ]
+    });
+    let script_out = Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
+        .args([
+            "task-script",
+            "--via",
+            "host",
+            "--endpoint",
+            &endpoint,
+            "--json",
+            &script_payload.to_string(),
+        ])
+        .output()
+        .expect("run task-script --via host");
+    assert!(
+        script_out.status.success(),
+        "task-script --via host failed: stdout={} stderr={}",
+        String::from_utf8_lossy(&script_out.stdout),
+        String::from_utf8_lossy(&script_out.stderr)
+    );
+    let script_json: serde_json::Value = serde_json::from_slice(&script_out.stdout).unwrap();
+    assert_eq!(script_json["ok"], true);
+    assert_eq!(script_json["steps_completed"], 2);
 }

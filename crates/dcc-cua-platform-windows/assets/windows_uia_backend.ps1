@@ -869,12 +869,23 @@ function Invoke-Action($element) {
     return @{ok = $true; message = "focused control"}
   }
   if ($action -eq "set_text") {
+    $textValue = [string]$payload.action.text
     $pattern = $null
     if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
-      $pattern.SetValue([string]$payload.action.text)
-      return @{ok = $true; message = "set text"}
+      try {
+        $pattern.SetValue($textValue)
+        return @{ok = $true; message = "set text"}
+      } catch {
+        if (Invoke-NativeEditSetText $element $textValue) {
+          return @{ok = $true; message = "set native edit text"}
+        }
+        throw
+      }
     }
-    return @{ok = $false; error = "unsupported_action"; message = "set_text requires ValuePattern"}
+    if (Invoke-NativeEditSetText $element $textValue) {
+      return @{ok = $true; message = "set native edit text"}
+    }
+    return @{ok = $false; error = "unsupported_action"; message = "set_text requires ValuePattern or a native editable Edit handle"}
   }
   if ($action -eq "toggle" -or $action -eq "set_checked") {
     $pattern = $null
@@ -978,6 +989,9 @@ function Invoke-UiaRequest($requestPayload) {
         }
         "accessibility_failure_code" {
           return @{ok = $true; result = Accessibility-Failure-Code-From-Facts $requestPayload.facts}
+        }
+        "native_edit_set_text_allowed" {
+          return @{ok = $true; result = Native-Edit-SetText-Allowed-From-Facts $requestPayload.facts}
         }
         default {
           return @{ok = $false; error = "unsupported_action"; message = "Unknown policy fixture operation."}

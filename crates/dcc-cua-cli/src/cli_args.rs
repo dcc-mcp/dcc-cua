@@ -112,6 +112,7 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--include-text",
     "--json",
     "--json-file",
+    "--keep-awake",
     "--key",
     "--knowledge-root",
     "--launch-path",
@@ -488,6 +489,8 @@ pub(super) fn print_help() -> std::io::Result<()> {
   host-jsonl [--endpoint PATH|--spawn BINARY] [--agent-name NAME] [--parallel-discovery] [--showcase] [--showcase-dir DIR] [--snapshot-transport binary_frame|shared_memory] [--response-format host|mcp] [--output-dir DIR] [--metrics-output FILE]
   task-jsonl [--diagnostics-dir PATH] [--via auto|host|local] [--endpoint PATH]
                                    # one terminal task service connection; send id, name and arguments per line
+  task-script (--json JSON|--json-file PATH) [--diagnostics-dir PATH] [--via auto|host|local] [--endpoint PATH]
+                                   # declarative deterministic step macro over one bounded task session
   mcp-server [--diagnostics-dir PATH] [--via auto|host|local] [--endpoint PATH]
                                    # automation-first stdio MCP bridge; auto-routes to Resident Host on non-interactive desktops
   connections [--diagnostics-dir PATH] # read-only local MCP connection records; no Host/UI startup
@@ -523,7 +526,7 @@ pub(super) fn print_help() -> std::io::Result<()> {
   doctor [--route full|visual|semantic] [--via auto|host|local] [--endpoint PATH|--spawn BINARY]
   doctor --context-only            # borrowed current-executor metadata; no input-desktop/cursor/foreground queries
   doctor --diagnostics-only        # local diagnostics including cursor probes; no SDK startup
-  host [--stdio|--endpoint PATH] [--grant existing-profile]
+  host [--stdio|--endpoint PATH] [--grant existing-profile] [--keep-awake]
 
 Connection lifetime: keep one mcp-server stdio connection open from start_task through stop_task. Task IDs and opaque observation refs cannot resume after reconnecting. Separate CLI/host-call invocations do not share sessions; host-ensure does not issue task grants. See manifest.connection_lifetime.
 

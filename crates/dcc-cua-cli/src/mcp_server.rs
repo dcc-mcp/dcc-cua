@@ -1947,5 +1947,44 @@ async fn run_connection<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     }
 }
 
+pub(crate) struct ScriptServerSession {
+    server: TaskAuthorizationServer,
+}
+
+impl ScriptServerSession {
+    pub(crate) fn new(
+        diagnostics_dir: Option<std::path::PathBuf>,
+        host_route: crate::cli_args::HostRouteConfig,
+    ) -> Result<Self, Box<dyn Error>> {
+        let mut server = TaskAuthorizationServer::automatic();
+        server.host_route = host_route;
+        server.workflows = workflows::startup_policy()?;
+        server.diagnostics = Some(ConnectionDiagnostics::new(runtime_build(), diagnostics_dir));
+        server.initialize_client(&json!({"clientInfo": {
+            "name": "dcc-cua-task-script",
+            "title": "DCC-CUA Task Script",
+            "version": env!("CARGO_PKG_VERSION")
+        }}));
+        Ok(Self { server })
+    }
+
+    pub(crate) async fn call_tool(
+        &mut self,
+        name: &str,
+        arguments: Value,
+    ) -> Result<Value, String> {
+        self.server
+            .call_tool(json!({"name": name, "arguments": arguments}))
+            .await
+    }
+
+    pub(crate) async fn shutdown(mut self) -> Vec<Value> {
+        let cleanup_failures = self.server.shutdown_tasks().await;
+        let _ = self.server.workflows.stop_all();
+        self.server.proposals.clear();
+        cleanup_failures
+    }
+}
+
 #[cfg(test)]
 mod tests;
