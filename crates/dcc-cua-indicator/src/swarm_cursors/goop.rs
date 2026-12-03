@@ -1468,9 +1468,12 @@ fn draw_companion_particles(
         }
     }
 
-    // 1. Clean, cohesive celebration effect on Happy/Done (monochrome-accented, no rainbow soup!)
+    // 1. Clean, cohesive celebration effect on Happy/Done (honors custom celebrate_count & celebrate_colors!)
     if c.mood == SwarmGoopMood::Happy {
         let succ = skin.success_rgb();
+        let count = usize::from(skin.effects.celebrate_count.min(12));
+        let palette = skin.celebrate_palette_rgb(c.rgb);
+        let use_custom_palette = !skin.effects.celebrate_colors.is_empty();
         match skin.motion.celebrate_animation {
             SwarmCelebrateAnimation::None => {}
             SwarmCelebrateAnimation::ConfettiHop | SwarmCelebrateAnimation::RingBurst => {
@@ -1482,18 +1485,28 @@ fn draw_companion_particles(
                     1.8 * scale,
                     Rgba::new(succ.0, succ.1, succ.2, ((1.0 - ring_t) * 180.0 * op) as u8),
                 );
-                for i in 0..4usize {
-                    let ang = phase * 0.55 + (i as f32) * std::f32::consts::FRAC_PI_2 + 0.4;
+                for i in 0..count {
+                    let ang = phase * 0.55
+                        + (i as f32 / count.max(1) as f32) * std::f32::consts::TAU
+                        + 0.4;
                     let orbit_r = r * 1.48;
                     let ox = node.cx + ang.cos() * orbit_r;
                     let oy = node.cy + ang.sin() * orbit_r * 0.78 - r * 0.14;
-                    let sr = (r * 0.17).max(3.2 * scale);
-                    let col = if i % 2 == 0 {
-                        Rgba::new(succ.0, succ.1, succ.2, (230.0 * op) as u8)
+                    let sr = (r * 0.16).max(3.0 * scale);
+                    let (pr, pg, pb) = if use_custom_palette {
+                        palette[i % palette.len()]
+                    } else if i % 2 == 0 {
+                        succ
                     } else {
-                        Rgba::new(ice.0, ice.1, ice.2, (220.0 * op) as u8)
+                        ice
                     };
-                    canvas.draw_four_point_star(ox, oy, sr, 1.3 * scale, col);
+                    canvas.draw_four_point_star(
+                        ox,
+                        oy,
+                        sr,
+                        1.3 * scale,
+                        Rgba::new(pr, pg, pb, (228.0 * op) as u8),
+                    );
                 }
             }
             SwarmCelebrateAnimation::HaloSpin => {
@@ -1507,19 +1520,24 @@ fn draw_companion_particles(
                 );
             }
             SwarmCelebrateAnimation::SparkleRise => {
-                for i in 0..4usize {
-                    let u = ((c.celebrate_age * 0.85) + (i as f32) * 0.25) % 1.0;
-                    let spread = (i as f32 - 1.5) * 0.45;
-                    let sx = node.cx + spread * r * 1.6;
+                for i in 0..count {
+                    let u = ((c.celebrate_age * 0.85) + (i as f32 / count.max(1) as f32)) % 1.0;
+                    let spread = (i as f32 - (count as f32 - 1.0) * 0.5) * 0.36;
+                    let sx = node.cx + spread * r * 1.45;
                     let sy = node.cy + r * 0.2 - u * r * 2.1;
                     let fade = (1.0 - u).clamp(0.0, 1.0);
-                    let sr = (r * 0.19).max(3.0 * scale);
+                    let sr = (r * 0.18).max(3.0 * scale);
+                    let (pr, pg, pb) = if use_custom_palette {
+                        palette[i % palette.len()]
+                    } else {
+                        succ
+                    };
                     canvas.draw_four_point_star(
                         sx,
                         sy,
                         sr,
                         1.3 * scale,
-                        Rgba::new(succ.0, succ.1, succ.2, (235.0 * fade * op) as u8),
+                        Rgba::new(pr, pg, pb, (235.0 * fade * op) as u8),
                     );
                 }
             }

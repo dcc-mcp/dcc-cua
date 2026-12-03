@@ -308,6 +308,11 @@ fn draw_press_hold_charge_fx(
     let op = node.opacity;
     let dist_from_body = (hx - node.cx).hypot(hy - node.cy);
     let centered_on_body = dist_from_body < node.r * 0.85;
+    let [ax, ay] = if centered_on_body {
+        [node.cx, node.cy]
+    } else {
+        [hx, hy]
+    };
     // Surround the companion cleanly when no distant target is set so the ring NEVER crosses the face!
     let radius = if centered_on_body {
         node.r * (1.46 + 0.08 * progress)
@@ -315,15 +320,15 @@ fn draw_press_hold_charge_fx(
         (17.0 + 2.5 * progress) * scale
     };
     canvas.stroke_circle(
-        hx,
-        hy,
+        ax,
+        ay,
         radius,
         5.2 * scale,
         Rgba::new(10, 16, 30, (210.0 * op) as u8),
     );
     canvas.stroke_circle(
-        hx,
-        hy,
+        ax,
+        ay,
         radius,
         2.2 * scale,
         Rgba::new(r, g, b, (70.0 * op) as u8),
@@ -335,24 +340,24 @@ fn draw_press_hold_charge_fx(
         let a0 = -PI * 0.5 + (i as f32 / steps as f32) * total_angle;
         let a1 = -PI * 0.5 + ((i + 1) as f32 / steps as f32) * total_angle;
         canvas.draw_line(
-            hx + a0.cos() * radius,
-            hy + a0.sin() * radius,
-            hx + a1.cos() * radius,
-            hy + a1.sin() * radius,
+            ax + a0.cos() * radius,
+            ay + a0.sin() * radius,
+            ax + a1.cos() * radius,
+            ay + a1.sin() * radius,
             3.2 * scale,
             Rgba::new(r, g, b, (248.0 * op) as u8),
         );
     }
     if !centered_on_body {
         canvas.fill_circle(
-            hx,
-            hy,
+            ax,
+            ay,
             4.2 * scale,
             Rgba::new(10, 16, 30, (215.0 * op) as u8),
         );
         canvas.fill_circle(
-            hx,
-            hy,
+            ax,
+            ay,
             2.6 * scale,
             Rgba::new(255, 255, 255, (248.0 * op) as u8),
         );

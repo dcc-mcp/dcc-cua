@@ -1050,7 +1050,11 @@ export class BrowserSwarmOverlay {
       .frame-border{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity 320ms cubic-bezier(.2,.8,.3,1);border:2px solid color-mix(in srgb,var(--skin-primary,#16B9E6) 72%,transparent);box-shadow:inset 0 0 28px color-mix(in srgb,var(--skin-primary,#16B9E6) 36%,transparent);}
       .frame-border[data-visible="true"]{opacity:1;animation:frameBreathe 2.4s ease-in-out infinite;}
       @keyframes frameBreathe{0%,100%{opacity:.58}50%{opacity:.95}}
-      .wait-dots{display:none;}
+      .wait-dots{position:absolute;top:-10px;left:50%;transform:translateX(-50%);pointer-events:none;display:none;}
+      .wait-dots[data-active="true"]{display:flex;gap:4px;}
+      .wait-dots span{width:4px;height:4px;border-radius:999px;background:var(--c);animation:holdPulse .9s ease-in-out infinite alternate;}
+      .wait-dots span:nth-child(2){animation-delay:.25s;}
+      .wait-dots span:nth-child(3){animation-delay:.5s;}
       .hud{position:fixed;top:14px;right:18px;display:none;align-items:center;gap:8px;padding:calc(5px * var(--font-scale,1)) calc(13px * var(--font-scale,1));border-radius:999px;background:rgba(8,13,24,0.90);backdrop-filter:blur(8px);border:1px solid color-mix(in srgb,var(--skin-primary,#16B9E6) 62%,rgba(255,255,255,0.16));box-shadow:0 4px 14px rgba(4,8,18,0.42);color:#EFF7FC;font-size:calc(11.5px * var(--font-scale,1));font-weight:600;letter-spacing:.02em;}
       .hud-dot{width:7px;height:7px;border-radius:999px;background:var(--skin-primary,#16B9E6);box-shadow:0 0 6px var(--skin-primary,#16B9E6);}
       .cursor{position:fixed;left:0;top:0;will-change:transform,opacity;pointer-events:none;}
@@ -1089,7 +1093,7 @@ export class BrowserSwarmOverlay {
       .pill-dot{width:6px;height:6px;border-radius:999px;background:var(--c);flex-shrink:0;}
       .bar{position:absolute;left:12px;right:12px;bottom:2px;height:2px;border-radius:2px;background:rgba(255,255,255,.14);overflow:hidden;display:none;}
       .bar-fill{height:100%;background:var(--c);border-radius:2px;width:0%;}
-      .detail{position:absolute;left:50%;bottom:36px;transform:translateX(-50%);padding:3px 10px;border-radius:999px;background:rgba(8,13,24,0.92);backdrop-filter:blur(8px);border:1px solid color-mix(in srgb,var(--c) 56%,rgba(255,255,255,0.15));box-shadow:0 4px 12px rgba(4,8,18,0.42);color:#EFF7FC;font-size:calc(10.5px * var(--font-scale,1));font-weight:500;white-space:nowrap;display:none;}
+      .detail{position:absolute;left:50%;top:-38px;transform:translate(-50%,-100%);padding:3px 10px;border-radius:999px;background:rgba(8,13,24,0.92);backdrop-filter:blur(8px);border:1px solid color-mix(in srgb,var(--c) 56%,rgba(255,255,255,0.15));box-shadow:0 4px 12px rgba(4,8,18,0.42);color:#EFF7FC;font-size:calc(10.5px * var(--font-scale,1));font-weight:500;white-space:nowrap;display:none;}
       .highlight{position:fixed;border-radius:8px;pointer-events:none;display:none;transition:all 80ms ease-out;}
       .voxel-burst{position:fixed;width:7px;height:7px;border-radius:2px;background:var(--c);pointer-events:none;animation:voxelPop .48s cubic-bezier(.2,.8,.3,1) forwards;}
       .voxel-burst[data-kind="rings"]{width:16px;height:16px;border-radius:999px;background:transparent;border:2px solid var(--c);animation:ringPop .52s ease-out forwards;}
@@ -1317,7 +1321,12 @@ export class BrowserSwarmOverlay {
     const isHappy = state.mood === "happy" || imp === "done";
     const isWarn = state.mood === "warn" || imp === "warn" || imp === "permission" || imp === "glitch";
     const isSleep = imp === "sleep" || imp === "wait" || state.lifecycle === "waiting";
-    const isFocus = state.mood === "work" && !isHappy && !isWarn && !isSleep;
+    const isFocus =
+      state.mood === "work" &&
+      this.skin.motion?.focused_brows !== false &&
+      !isHappy &&
+      !isWarn &&
+      !isSleep;
     if (state.eyesGroup) state.eyesGroup.style.display = !isHappy && !isWarn && !isSleep ? "block" : "none";
     if (state.focusLidsGroup) state.focusLidsGroup.style.display = isFocus ? "block" : "none";
     if (state.happyEyesGroup) state.happyEyesGroup.style.display = isHappy ? "block" : "none";
@@ -1507,7 +1516,7 @@ export class BrowserSwarmOverlay {
       <div class="voxy-wrap">
         <svg class="custom-fx-layer custom-fx-bg" viewBox="-90 -90 180 180" fill="none"></svg>
         <div class="aura"></div>
-        <div class="wait-dots"></div>
+        <div class="wait-dots"><span></span><span></span><span></span></div>
         ${bodyHtml}
         <svg class="custom-fx-layer custom-fx-fg" viewBox="-90 -90 180 180" fill="none"></svg>
         <div class="done-badge"></div>
@@ -1987,6 +1996,7 @@ export class BrowserSwarmOverlay {
         c.vy = (c.vy - omega * (c.vy + omega * dy) * dt) * exp;
 
         // Lifecycle state machine: Entering -> Active <-> Waiting -> Completing -> Exiting
+        const prevLifecycle = c.lifecycle;
         const idle = now - c.lastEventAt;
         if (c.lifecycle !== "exiting" && idle > c.ttlMs) {
           c.lifecycle = "exiting";
@@ -2013,6 +2023,9 @@ export class BrowserSwarmOverlay {
           ) {
             c.lifecycle = "waiting";
           }
+        }
+        if (c.lifecycle !== prevLifecycle) {
+          this.applyVisualSignal(c);
         }
 
         let lifecycleScale = 1.0;
@@ -2107,7 +2120,9 @@ export class BrowserSwarmOverlay {
         }
         this.renderCustomFxForCursor(c, now / 1000, dynCfg.vfx_scale);
 
-        c.waitDotsEl.dataset.active = c.lifecycle === "waiting" ? "true" : "false";
+        // Only show minimal wait-dots on custom PNG sprites that lack SVG sleepy eyes & atlas wait rows
+        const needsSpriteWaitCue = c.lifecycle === "waiting" && !c.eyesGroup && !c.atlasEl;
+        c.waitDotsEl.dataset.active = needsSpriteWaitCue ? "true" : "false";
         if (
           c.lifecycle === "waiting" &&
           !c.auraEl.dataset.mode &&
@@ -2221,16 +2236,20 @@ export class BrowserSwarmOverlay {
           c.atlasEl.style.backgroundPosition = `${bx.toFixed(2)}% ${by.toFixed(2)}%`;
           c.atlasEl.style.transform = flip ? "scaleX(-1)" : "scaleX(1)";
         }
+        const maxTotalX = this.skin.body_shape === "diamond_prism" ? 2.4 : 4.2;
+        const maxTotalY = this.skin.body_shape === "diamond_prism" ? 1.8 : 2.8;
+        const totalGazeX = Math.max(-maxTotalX, Math.min(maxTotalX, c.lookDx * 3.4 * gazeStr));
+        const totalGazeY = Math.max(-maxTotalY, Math.min(maxTotalY, c.lookDy * 2.6 * gazeStr));
         if (c.eyesGroup) {
           c.eyesGroup.setAttribute(
             "transform",
-            `translate(${(c.lookDx * 2.1 * gazeStr).toFixed(2)}, ${(c.lookDy * 1.7 * gazeStr).toFixed(2)})`,
+            `translate(${(totalGazeX * 0.55).toFixed(2)}, ${(totalGazeY * 0.55).toFixed(2)})`,
           );
         }
         if (c.pupilsGroup) {
           c.pupilsGroup.setAttribute(
             "transform",
-            `translate(${(c.lookDx * 1.6 * gazeStr).toFixed(2)}, ${(c.lookDy * 1.3 * gazeStr).toFixed(2)})`,
+            `translate(${(totalGazeX * 0.45).toFixed(2)}, ${(totalGazeY * 0.45).toFixed(2)})`,
           );
         }
 
