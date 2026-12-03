@@ -11,6 +11,20 @@ use serde_json::{Value, json};
 
 pub(crate) fn document() -> Value {
     let mut document = document_for_platform(cfg!(windows));
+    if cfg!(windows) {
+        let readiness = std::env::current_exe()
+            .ok()
+            .map(|exe| dcc_cua_uia::launcher::probe_worker_readiness(&exe));
+        document["runtime"]["windows_uiaccess_worker"] = json!({
+            "binary": dcc_cua_uia::client::WORKER_BINARY_NAME,
+            "protocol_version": dcc_cua_uia::protocol::WORKER_PROTOCOL_VERSION,
+            "launch_mechanism": "ShellExecuteExW",
+            "sibling_installed": readiness.as_ref().is_some_and(|item| item.sibling_installed),
+            "secure_install_location": readiness.as_ref().is_some_and(|item| item.secure_install_location),
+            "ready_for_uiaccess": readiness.as_ref().is_some_and(|item| item.ready_for_uiaccess),
+            "authenticode_required_by_os": true,
+        });
+    }
     if cfg!(target_os = "linux") {
         document["runtime"]["exact_window_pixels"] = linux_exact_window_pixels();
     }

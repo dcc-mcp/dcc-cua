@@ -1,5 +1,6 @@
 pub mod auth;
 pub mod client;
+pub mod launcher;
 pub mod protocol;
 
 #[cfg(windows)]

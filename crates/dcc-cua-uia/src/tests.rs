@@ -10,6 +10,9 @@ use crate::auth::{
     validate_windows_sid,
 };
 use crate::client::{UiaWorkerChannel, UiaWorkerLaunchSpec, discover_sibling_worker};
+use crate::launcher::{
+    format_windows_command_line, is_path_under_any_root, probe_worker_readiness,
+};
 use crate::protocol::{
     ProtocolError, WORKER_PROTOCOL_VERSION, WorkerErrorCode, WorkerRequest, WorkerResponse,
     read_bounded_line, write_json_line,
@@ -241,4 +244,47 @@ fn release_manifest_declares_uiaccess_and_per_monitor_dpi() {
     assert!(manifest.contains("permonitorv2"));
     let debug_manifest = include_str!("../windows.debug.manifest");
     assert!(debug_manifest.contains(r#"level="asInvoker" uiAccess="false""#));
+}
+
+#[rstest]
+#[case(&["--authorized-parent-pid", "4242"], "--authorized-parent-pid 4242")]
+#[case(&["--pipe", r"\\.\pipe\dcc-cua-uia-4242-n1"], r"--pipe \\.\pipe\dcc-cua-uia-4242-n1")]
+#[case(&["arg with spaces", r#"has "quote""#], r#""arg with spaces" "has \"quote\"""#)]
+#[case(&[r"C:\Program Files\dcc-cua\"], r#""C:\Program Files\dcc-cua\\""#)]
+#[case(&[""], r#""""#)]
+fn windows_command_line_quoting_matches_argv_rules(#[case] input: &[&str], #[case] expected: &str) {
+    let args: Vec<String> = input.iter().map(|s| (*s).to_owned()).collect();
+    assert_eq!(format_windows_command_line(&args), expected);
+}
+
+#[rstest]
+#[case(r"C:\Program Files\dcc-cua\dcc-cua-uia.exe", true)]
+#[case(r"c:\program files (x86)\dcc-cua\dcc-cua-uia.exe", true)]
+#[case(r"\\?\C:\Windows\System32\dcc-cua-uia.exe", true)]
+#[case(r"C:\Program Files Evil\dcc-cua-uia.exe", false)]
+#[case(r"C:\Users\alice\Downloads\dcc-cua-uia.exe", false)]
+fn trusted_install_root_check_enforces_path_boundary(
+    #[case] candidate: &str,
+    #[case] expected: bool,
+) {
+    let roots = vec![
+        r"C:\Program Files".to_owned(),
+        r"C:\Program Files (x86)".to_owned(),
+        r"C:\Windows\System32".to_owned(),
+    ];
+    assert_eq!(
+        is_path_under_any_root(std::path::Path::new(candidate), &roots),
+        expected
+    );
+}
+
+#[rstest]
+fn probe_worker_readiness_reports_missing_sibling_without_launching() {
+    let missing = PathBuf::from("C:/nonexistent-dir-for-dcc-cua-uia/dcc-cua.exe");
+    let readiness = probe_worker_readiness(&missing);
+    assert!(!readiness.sibling_installed);
+    assert!(!readiness.secure_install_location);
+    assert!(!readiness.ready_for_uiaccess);
+    assert!(readiness.authenticode_required_by_os);
+    assert_eq!(readiness.executable_path, None);
 }
