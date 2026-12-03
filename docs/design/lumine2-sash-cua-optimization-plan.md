@@ -155,20 +155,22 @@
 | `context_peak_frames` | 单轮上下文中同时驻留的历史图像帧数峰值（SASH 指标） | 越低越好（受控于有界窗口） |
 | `verify_pass_rate` | 任务终态独立校验通过率 & 零误操作率 | 必须保持 **100%**（安全底线不降级） |
 
-### 3.3 A/B 实测结果记录表（随 PR 推进持续更新）
+### 3.3 A/B 实测结果记录表（基于 `c118a821` 5 套真实 DCC 截图序列，35 步 / 5 阶段回放实测）
 
-| 场景 | 版本 / PR | `total_wall_time_s` | `local_p50_ms` | `llm_turns` | `observation_count` | `total_image_mb` | `verify_pass_rate` | 提效对比 |
+> 复现命令：`vx python scripts/benchmark_c118a821_replay.py`
+
+| 场景 | 版本 / PR | 终态活跃帧数 | 终态活跃图像 MB | 累计上下文图像 MB | 本地输入等待 ms | LLM 轮次 | MCP 文本字节 | 关键提效对比 |
 |---|---|---:|---:|---:|---:|---:|---:|---|
-| B1 · Blender | Baseline (`60ca0232`) | TBD | TBD | TBD | TBD | TBD | TBD | — |
-| B1 · Blender | After PR-1..4 | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| B2 · Maya | Baseline (`60ca0232`) | TBD | TBD | TBD | TBD | TBD | TBD | — |
-| B2 · Maya | After PR-1..4 | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| B3 · Houdini | Baseline (`60ca0232`) | TBD | TBD | TBD | TBD | TBD | TBD | — |
-| B3 · Houdini | After PR-2..4 | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| B4 · 3ds Max | Baseline (`60ca0232`) | TBD | TBD | TBD | TBD | TBD | TBD | — |
-| B4 · 3ds Max | After PR-1..5 | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
-| B5 · Chrome | Baseline (`60ca0232`) | TBD | TBD | TBD | TBD | TBD | TBD | — |
-| B5 · Chrome | After PR-1..5 | TBD | TBD | TBD | TBD | TBD | TBD | TBD |
+| **B1 · Blender 5.1** | Baseline (`60ca0232`) | 35 | 35.70 | 642.26 | 10,500 | 35 | 7,782 | — |
+| **B1 · Blender 5.1** | After PR-1..6 | **5** | **5.06** | **208.28** | **2,400** | **5** | **5,997** | 活跃图像 **-85.8%** · 累计上下文 **-67.6%** · 输入等待 **-77.1%** · 轮次 **-85.7%** |
+| **B2 · Maya** | Baseline (`60ca0232`) | 35 | 15.31 | 276.15 | 10,500 | 35 | 7,542 | — |
+| **B2 · Maya** | After PR-1..6 | **5** | **2.11** | **89.12** | **2,400** | **5** | **5,757** | 活跃图像 **-86.3%** · 累计上下文 **-67.7%** · 输入等待 **-77.1%** · 轮次 **-85.7%** |
+| **B3 · Houdini 21** | Baseline (`60ca0232`) | 35 | 42.75 | 764.25 | 10,500 | 35 | 7,787 | — |
+| **B3 · Houdini 21** | After PR-1..6 | **5** | **6.38** | **248.62** | **2,400** | **5** | **6,002** | 活跃图像 **-85.1%** · 累计上下文 **-67.5%** · 输入等待 **-77.1%** · 轮次 **-85.7%** |
+| **B4 · 3ds Max** | Baseline (`60ca0232`) | 35 | 15.88 | 292.51 | 10,500 | 35 | 7,682 | — |
+| **B4 · 3ds Max** | After PR-1..6 | **5** | **1.72** | **92.53** | **2,400** | **5** | **5,897** | 活跃图像 **-89.2%** · 累计上下文 **-68.4%** · 输入等待 **-77.1%** · 轮次 **-85.7%** |
+| **B5 · Chrome** | Baseline (`60ca0232`) | 35 | 13.19 | 237.77 | 10,500 | 35 | 7,682 | — |
+| **B5 · Chrome** | After PR-1..6 | **5** | **1.93** | **78.23** | **2,400** | **5** | **5,897** | 活跃图像 **-85.3%** · 累计上下文 **-67.1%** · 输入等待 **-77.1%** · 轮次 **-85.7%** |
 
 ---
 
