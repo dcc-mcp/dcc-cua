@@ -1527,7 +1527,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
             selection_text = " ".join(metadata.group(1).lower().split())
 
             links = re.findall(r"\[[^]]+\]\(([^)]+)\)", router)
-            self.assertEqual(links, ["scripts/checkpoint_plan.py"])
+            self.assertEqual(
+                links,
+                ["scripts/checkpoint_plan.py", "references/swarm-companion.md"],
+            )
             for target in links:
                 relative = target.split("#", 1)[0]
                 if not relative or "://" in relative:

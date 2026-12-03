@@ -611,10 +611,10 @@ impl SwarmSceneState {
                         }
                         cursor.dynamics.kick_squash(6.0);
                     }
-                    SwarmCursorImpression::Warn | SwarmCursorImpression::Glitch => {
-                        if event.mood.is_none() {
-                            cursor.mood = SwarmGoopMood::Warn;
-                        }
+                    SwarmCursorImpression::Warn | SwarmCursorImpression::Glitch
+                        if event.mood.is_none() =>
+                    {
+                        cursor.mood = SwarmGoopMood::Warn;
                     }
                     SwarmCursorImpression::Permission => {
                         if event.mood.is_none() {
