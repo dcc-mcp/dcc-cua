@@ -147,6 +147,14 @@ pub(crate) async fn prepare_granted_session_recording(
     Ok(showcase)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictPolicy {
+    #[default]
+    Queue,
+    RejectInFlight,
+}
+
 pub(crate) async fn acquire_raw_input_turn(
     enabled: bool,
 ) -> Option<tokio::sync::MutexGuard<'static, ()>> {
@@ -154,6 +162,24 @@ pub(crate) async fn acquire_raw_input_turn(
         Some(timed(Phase::RawInputQueue, RAW_INPUT_QUEUE.lock()).await)
     } else {
         None
+    }
+}
+
+pub(crate) async fn acquire_raw_input_turn_with_policy(
+    enabled: bool,
+    policy: ConflictPolicy,
+) -> Result<Option<tokio::sync::MutexGuard<'static, ()>>, HostError> {
+    if !enabled {
+        return Ok(None);
+    }
+    match policy {
+        ConflictPolicy::Queue => Ok(acquire_raw_input_turn(true).await),
+        ConflictPolicy::RejectInFlight => RAW_INPUT_QUEUE.try_lock().map(Some).map_err(|_| {
+            HostError::coded_protocol(
+                HostProtocolErrorCode::RequestInProgress,
+                "raw input queue is busy; reject_in_flight refused queuing a stale action",
+            )
+        }),
     }
 }
 

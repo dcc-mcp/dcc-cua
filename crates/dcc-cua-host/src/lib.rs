@@ -636,6 +636,8 @@ enum Request {
         post_snapshot_max_nodes: u32,
         #[serde(default)]
         post_snapshot_mode: PostSnapshotMode,
+        #[serde(default)]
+        conflict_policy: request_handler::ConflictPolicy,
     },
     ResumeSession {
         session_id: String,
@@ -1331,8 +1333,9 @@ where
             let mut interrupt_poll =
                 tokio::time::interval(std::time::Duration::from_millis(50));
             interrupt_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut pending_frame = Box::pin(read_frame(&mut reader, MAX_JSON_FRAME_BYTES));
             loop {
-                tokio::select! {
+                let frame_result = tokio::select! {
                     result = &mut operation => {
                         let (mut response, attachment) = match result {
                             Ok(result) => result,
@@ -1366,105 +1369,108 @@ where
                             .await?;
                             break;
                         }
+                        continue;
                     }
-                    frame = read_frame(&mut reader, MAX_JSON_FRAME_BYTES) => {
-                        let Some(frame) = frame? else {
-                            drop(operation);
-                            return Ok(());
-                        };
-                        let (cancel_id, next_request) = match parse_request_frame(&frame) {
-                            Ok(request) => request,
-                            Err((cancel_id, error)) => {
-                                write_json_locked(
-                                    &writer,
-                                    with_request_id(error_response("invalid_request", error), cancel_id.as_deref()),
-                                ).await?;
-                                continue;
-                            }
-                        };
-                        if matches!(&next_request, Request::InterruptAll {}) {
-                            drop(operation);
-                            let (mut response, attachment) =
-                                match handle_request_with_security_services(
-                                    &driver,
-                                    &security_services,
-                                    &mut sessions,
-                                    &mut snapshot_transport,
-                                    &mut desktop_shared_image,
-                                    &cancellation_registry,
-                                    Request::InterruptAll {},
-                                )
-                                .await
-                                {
-                                    Ok(result) => result,
-                                    Err(error) => (host_error_response(&error), None),
-                                };
-                            observed_interrupt_generation = interrupt_generation();
-                            rewrite_runtime_session_ids(&mut response, &sessions);
-                            write_response_locked(
-                                &writer,
-                                with_request_id(response, cancel_id.as_deref()),
-                                attachment.as_deref(),
-                            )
-                            .await?;
-                            write_json_locked(
-                                &writer,
-                                with_request_id(
-                                    host_error_response(&HostError::ComputerUse(ComputerUseError::new(
-                                        ComputerUseErrorCode::UserInterrupted,
-                                        "the shared Host stop interrupted the in-flight request",
-                                    ))),
-                                    request_id.as_deref(),
-                                ),
-                            )
-                            .await?;
-                            break;
-                        } else if let Request::CancelWindowWait { wait_id } = next_request {
-                            let response = match cancel_window_wait(&cancellation_registry, &wait_id) {
-                                Ok(response) => response,
-                                Err(error) => host_error_response(&error),
-                            };
-                            let cancelled = response["type"] == "window_wait_cancel_requested";
-                            write_json_locked(&writer, with_request_id(response, cancel_id.as_deref())).await?;
-                            if is_window_wait && cancelled {
-                                drop(operation);
-                                write_json_locked(
-                                    &writer,
-                                    with_request_id(
-                                        json!({
-                                            "type": "window_wait_cancelled",
-                                            "success": false,
-                                            "wait_id": wait_id,
-                                            "error_code": "cancelled",
-                                        }),
-                                        request_id.as_deref(),
-                                    ),
-                                )
-                                .await?;
-                                break;
-                            }
-                        } else if let Request::Cancel { session_id, task_grant_id, window_capability } = next_request {
-                            let response = match cancel_wait(
-                                &cancellation_registry,
-                                &session_id,
-                                &task_grant_id,
-                                &window_capability,
-                            ) {
-                                Ok(response) => response,
-                                Err(error) => host_error_response(&error),
-                            };
-                            write_json_locked(&writer, with_request_id(response, cancel_id.as_deref())).await?;
-                        } else {
-                            write_json_locked(
-                                &writer,
-                                with_request_id(
-                                    error_response("request_in_progress", "an interruptible wait or event poll is still running; cancel or interrupt it before sending another request"),
-                                    cancel_id.as_deref(),
-                                ),
-                            ).await?;
-                        }
+                    frame = &mut pending_frame => frame,
+                };
+                drop(pending_frame);
+                let Some(frame) = frame_result? else {
+                    drop(operation);
+                    return Ok(());
+                };
+                let (cancel_id, next_request) = match parse_request_frame(&frame) {
+                    Ok(request) => request,
+                    Err((cancel_id, error)) => {
+                        write_json_locked(
+                            &writer,
+                            with_request_id(error_response("invalid_request", error), cancel_id.as_deref()),
+                        ).await?;
+                        pending_frame = Box::pin(read_frame(&mut reader, MAX_JSON_FRAME_BYTES));
+                        continue;
                     }
+                };
+                if matches!(&next_request, Request::InterruptAll {}) {
+                    drop(operation);
+                    let (mut response, attachment) =
+                        match handle_request_with_security_services(
+                            &driver,
+                            &security_services,
+                            &mut sessions,
+                            &mut snapshot_transport,
+                            &mut desktop_shared_image,
+                            &cancellation_registry,
+                            Request::InterruptAll {},
+                        )
+                        .await
+                        {
+                            Ok(result) => result,
+                            Err(error) => (host_error_response(&error), None),
+                        };
+                    observed_interrupt_generation = interrupt_generation();
+                    rewrite_runtime_session_ids(&mut response, &sessions);
+                    write_response_locked(
+                        &writer,
+                        with_request_id(response, cancel_id.as_deref()),
+                        attachment.as_deref(),
+                    )
+                    .await?;
+                    write_json_locked(
+                        &writer,
+                        with_request_id(
+                            host_error_response(&HostError::ComputerUse(ComputerUseError::new(
+                                ComputerUseErrorCode::UserInterrupted,
+                                "the shared Host stop interrupted the in-flight request",
+                            ))),
+                            request_id.as_deref(),
+                        ),
+                    )
+                    .await?;
+                    break;
+                } else if let Request::CancelWindowWait { wait_id } = next_request {
+                    let response = match cancel_window_wait(&cancellation_registry, &wait_id) {
+                        Ok(response) => response,
+                        Err(error) => host_error_response(&error),
+                    };
+                    let cancelled = response["type"] == "window_wait_cancel_requested";
+                    write_json_locked(&writer, with_request_id(response, cancel_id.as_deref())).await?;
+                    if is_window_wait && cancelled {
+                        drop(operation);
+                        write_json_locked(
+                            &writer,
+                            with_request_id(
+                                json!({
+                                    "type": "window_wait_cancelled",
+                                    "success": false,
+                                    "wait_id": wait_id,
+                                    "error_code": "cancelled",
+                                }),
+                                request_id.as_deref(),
+                            ),
+                        )
+                        .await?;
+                        break;
+                    }
+                } else if let Request::Cancel { session_id, task_grant_id, window_capability } = next_request {
+                    let response = match cancel_wait(
+                        &cancellation_registry,
+                        &session_id,
+                        &task_grant_id,
+                        &window_capability,
+                    ) {
+                        Ok(response) => response,
+                        Err(error) => host_error_response(&error),
+                    };
+                    write_json_locked(&writer, with_request_id(response, cancel_id.as_deref())).await?;
+                } else {
+                    write_json_locked(
+                        &writer,
+                        with_request_id(
+                            error_response("request_in_progress", "an interruptible wait or event poll is still running; cancel or interrupt it before sending another request"),
+                            cancel_id.as_deref(),
+                        ),
+                    ).await?;
                 }
+                pending_frame = Box::pin(read_frame(&mut reader, MAX_JSON_FRAME_BYTES));
             }
             drop(window_wait_guard);
         } else if is_parallel_request(&request) {

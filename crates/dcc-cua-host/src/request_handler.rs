@@ -1678,6 +1678,7 @@ async fn handle_request_inner(
             post_snapshot_max_depth,
             post_snapshot_max_nodes,
             post_snapshot_mode,
+            conflict_policy,
         } => {
             let post_snapshot_delay = post_snapshot_delay(capture_after, post_snapshot_delay_ms)?;
             validate_post_snapshot_mode(capture_after, post_snapshot_mode)?;
@@ -1812,7 +1813,7 @@ async fn handle_request_inner(
             }
             let raw_input = action.input_kind == "raw_input" || action.uses_physical_keyboard();
             let mut action = action.into_computer_use(observation_id)?;
-            let input_turn = acquire_raw_input_turn(raw_input).await;
+            let input_turn = acquire_raw_input_turn_with_policy(raw_input, conflict_policy).await?;
             revalidate_queued_action(host, &mut action).await?;
             let deadline = if action.action == "key_sequence"
                 || (cfg!(any(target_os = "linux", target_os = "macos"))

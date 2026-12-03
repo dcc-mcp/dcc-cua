@@ -661,13 +661,27 @@ fn dispatch_click_exact_foreground(
             }
         }
     }
-    sleep(Duration::from_millis(120));
+    let post_settle = click_post_settle_delay();
+    if !post_settle.is_zero() {
+        sleep(post_settle);
+    }
     finish_click_outcome_foreground(&mut outcome);
     if outcome.accepted() {
         ForegroundDispatch::Completed(outcome)
     } else {
         ForegroundDispatch::Attempted(outcome)
     }
+}
+
+fn click_post_settle_delay() -> Duration {
+    const DEFAULT_MS: u64 = 20;
+    const MAX_MS: u64 = 500;
+    let ms = std::env::var("DCC_CUA_CLICK_SETTLE_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|value| value.min(MAX_MS))
+        .unwrap_or(DEFAULT_MS);
+    Duration::from_millis(ms)
 }
 
 pub(crate) fn click_input_batch(point: (i32, i32), button: &str) -> [INPUT; 3] {
