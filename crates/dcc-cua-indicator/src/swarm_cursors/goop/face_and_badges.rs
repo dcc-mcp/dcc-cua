@@ -17,221 +17,323 @@ pub(super) fn draw_companion_face_and_crown(
     let r = node.r;
     let op = node.opacity;
     let gaze_mul = node.gaze_strength;
-    // Dynamic 2.5D head-turn bias: front face + eyes shift unmistakably toward `look_at`!
     let front_bias = if node.body_shape == SwarmBodyShape::VoxySubd && !node.use_custom_sprite {
-        r * (node.bevel_depth * 0.48 + c.look_dx * 0.22 * gaze_mul)
+        r * (node.bevel_depth * 0.44 + c.look_dx * 0.16 * gaze_mul)
     } else {
         0.0
     };
-    let gaze_x = node.cx + front_bias + c.look_dx * r * 0.16 * gaze_mul;
-    let gaze_y = node.cy + c.look_dy * r * 0.19 * gaze_mul + r * 0.02;
+    let gaze_x = node.cx + front_bias + c.look_dx * r * 0.14 * gaze_mul;
+    let gaze_y = node.cy + r * 0.03 + c.look_dy * r * 0.14 * gaze_mul;
 
     let eye_rgb = skin.eye_rgb();
-    let pupil_rgb = skin.pupil_rgb();
     let blush_rgb = skin.blush_rgb();
     let succ_rgb = skin.success_rgb();
-    let eye_col = Rgba::new(eye_rgb.0, eye_rgb.1, eye_rgb.2, (252.0 * op) as u8);
-    let pupil_col = Rgba::new(pupil_rgb.0, pupil_rgb.1, pupil_rgb.2, (252.0 * op) as u8);
+    let warn_rgb = skin.warn_rgb();
+    let imp = c.signal.as_ref().map(|s| s.impression);
+    let is_permission = imp == Some(SwarmCursorImpression::Permission);
+    let is_alert = c.mood == SwarmGoopMood::Warn
+        || matches!(
+            imp,
+            Some(
+                SwarmCursorImpression::Warn
+                    | SwarmCursorImpression::Permission
+                    | SwarmCursorImpression::Glitch
+            )
+        );
+    let is_sleepy = matches!(
+        imp,
+        Some(SwarmCursorImpression::Wait | SwarmCursorImpression::Sleep)
+    ) || c.lifecycle == super::CursorLifecycle::Waiting;
 
-    // Subtle luminous gaze-lock focus ticks when actively looking at a reference/controller!
-    if skin.motion.gaze_ticks
-        && c.look_at.is_some()
-        && matches!(c.mood, SwarmGoopMood::Look | SwarmGoopMood::Work)
-    {
-        let len = c.look_dx.hypot(c.look_dy);
-        if len > 0.25 {
-            let ux = c.look_dx / len;
-            let uy = c.look_dy / len;
-            let pulse = 0.65 + 0.35 * (c.anim_phase * 2.1).sin();
-            for (k, dist_mul) in [(0usize, 1.38f32), (1usize, 1.66f32)] {
-                let tx = node.cx + ux * r * dist_mul;
-                let ty = node.cy + uy * r * dist_mul;
-                let sz = (r * (0.14 - 0.03 * k as f32)).max(2.4 * scale);
-                let alpha = ((if k == 0 { 220.0 } else { 140.0 }) * pulse * op) as u8;
-                canvas.fill_round_rect(
-                    tx - sz * 0.5,
-                    ty - sz * 0.5,
-                    sz,
-                    sz,
-                    sz * 0.3,
-                    Rgba::new(eye_rgb.0, eye_rgb.1, eye_rgb.2, alpha),
-                );
-            }
-        }
-    }
+    // Luminous emissive eye tint inside the dark obsidian glass visor
+    let glow_rgb = if is_permission {
+        (255u8, 107u8, 107u8)
+    } else if is_alert {
+        warn_rgb
+    } else if c.mood == SwarmGoopMood::Happy {
+        (167u8, 243u8, 208u8)
+    } else {
+        (
+            c.rgb
+                .0
+                .saturating_add(((u16::from(255 - c.rgb.0) * 3) / 4) as u8),
+            c.rgb
+                .1
+                .saturating_add(((u16::from(255 - c.rgb.1) * 3) / 4) as u8),
+            c.rgb
+                .2
+                .saturating_add(((u16::from(255 - c.rgb.2) * 3) / 4) as u8),
+        )
+    };
+    let eye_col = Rgba::new(eye_rgb.0, eye_rgb.1, eye_rgb.2, (254.0 * op) as u8);
+    let eye_bloom = Rgba::new(glow_rgb.0, glow_rgb.1, glow_rgb.2, (88.0 * op) as u8);
+    let visor_bg = Rgba::new(10, 16, 30, (250.0 * op) as u8);
 
-    // Completion badge for Happy/Done mood (rendered for both parametric & custom_sprite agents!)
+    // Completion badge for Happy/Done mood
     if c.mood == SwarmGoopMood::Happy {
         draw_done_badge(canvas, node, succ_rgb, op, skin.effects.done_badge, scale);
     }
 
-    // Custom PNG sprites bring their own face artwork; skip parametric blush/eyes.
+    // Custom PNG sprites bring their own face artwork; skip parametric visor eyes.
     if !node.use_custom_sprite {
-        // Optional soft cheek blush (Happy / Shy)
+        let blink_iv = skin.motion.blink_interval_secs;
+        let natural_blink = blink_iv > 0.25
+            && c.blink_timer > (blink_iv - 0.16)
+            && c.blink_timer < (blink_iv - 0.04);
+        let eye_spacing = r * 0.27;
+        let is_focused = skin.motion.focused_brows
+            && (c.mood == SwarmGoopMood::Work
+                || matches!(
+                    imp,
+                    Some(
+                        SwarmCursorImpression::Grab
+                            | SwarmCursorImpression::Drag
+                            | SwarmCursorImpression::Hold
+                            | SwarmCursorImpression::Sculpt
+                            | SwarmCursorImpression::Rig
+                            | SwarmCursorImpression::Render
+                            | SwarmCursorImpression::Sim
+                            | SwarmCursorImpression::Extrude
+                    )
+                ));
+
+        // Subtle warm cheek glow inside lower visor corners when Happy or Shy
         if matches!(c.mood, SwarmGoopMood::Happy | SwarmGoopMood::Shy) {
-            let blush_a = if c.mood == SwarmGoopMood::Shy {
-                0.55
-            } else {
-                0.40
-            };
-            let blush = Rgba::new(
-                blush_rgb.0,
-                blush_rgb.1,
-                blush_rgb.2,
-                (255.0 * blush_a * op) as u8,
-            );
+            let blush = Rgba::new(blush_rgb.0, blush_rgb.1, blush_rgb.2, (105.0 * op) as u8);
             for side in [-1.0f32, 1.0] {
                 canvas.fill_round_rect(
-                    gaze_x + side * r * 0.44 - r * 0.16,
-                    gaze_y + r * 0.22 - r * 0.09,
-                    r * 0.32,
-                    r * 0.18,
-                    r * 0.09,
+                    gaze_x + side * r * 0.42 - r * 0.11,
+                    gaze_y + r * 0.20 - r * 0.05,
+                    r * 0.22,
+                    r * 0.10,
+                    r * 0.05,
                     blush,
                 );
             }
         }
 
-        let blink_iv = skin.motion.blink_interval_secs;
-        let natural_blink = blink_iv > 0.25
-            && c.blink_timer > (blink_iv - 0.16)
-            && c.blink_timer < (blink_iv - 0.04);
-        let eye_spacing = r * 0.28;
-        let is_focused_grab = skin.motion.focused_brows
-            && matches!(
-                c.signal.as_ref().map(|s| s.impression),
-                Some(
-                    SwarmCursorImpression::Grab
-                        | SwarmCursorImpression::Sculpt
-                        | SwarmCursorImpression::Rig
-                        | SwarmCursorImpression::Extrude
-                )
-            );
         if c.mood == SwarmGoopMood::Happy {
-            let arc_w = r * 0.21;
-            let arc_h = r * 0.14;
-            let thick = (r * 0.11).max(1.8 * scale);
+            // Crisp glowing upward joy arcs `◠ ◠` inside the dark glass visor
+            let arc_w = r * 0.18;
+            let arc_h = r * 0.13;
+            let thick = (r * 0.11).max(2.2 * scale);
             for side in [-1.0f32, 1.0] {
                 let ex = gaze_x + side * eye_spacing;
-                let ey = gaze_y + r * 0.04;
+                let ey = gaze_y + r * 0.03;
                 canvas.draw_line(
                     ex - arc_w,
                     ey + arc_h * 0.4,
                     ex,
-                    ey - arc_h * 0.6,
+                    ey - arc_h * 0.65,
+                    thick + 2.4 * scale,
+                    eye_bloom,
+                );
+                canvas.draw_line(
+                    ex,
+                    ey - arc_h * 0.65,
+                    ex + arc_w,
+                    ey + arc_h * 0.4,
+                    thick + 2.4 * scale,
+                    eye_bloom,
+                );
+                canvas.draw_line(
+                    ex - arc_w,
+                    ey + arc_h * 0.4,
+                    ex,
+                    ey - arc_h * 0.65,
                     thick,
                     eye_col,
                 );
                 canvas.draw_line(
                     ex,
-                    ey - arc_h * 0.6,
+                    ey - arc_h * 0.65,
                     ex + arc_w,
                     ey + arc_h * 0.4,
                     thick,
                     eye_col,
                 );
             }
+        } else if is_alert {
+            // Expressive crisp `> <` alert/blocked emissive eyes in amber/crimson!
+            let aw = r * 0.16;
+            let ah = r * 0.14;
+            let thick = (r * 0.10).max(2.0 * scale);
+            let alert_col = Rgba::new(glow_rgb.0, glow_rgb.1, glow_rgb.2, (252.0 * op) as u8);
+            for side in [-1.0f32, 1.0] {
+                let ex = gaze_x + side * eye_spacing;
+                let tip_x = ex - side * aw * 0.55;
+                let outer_x = ex + side * aw * 0.85;
+                canvas.draw_line(
+                    outer_x,
+                    gaze_y - ah,
+                    tip_x,
+                    gaze_y,
+                    thick + 2.2 * scale,
+                    eye_bloom,
+                );
+                canvas.draw_line(
+                    tip_x,
+                    gaze_y,
+                    outer_x,
+                    gaze_y + ah,
+                    thick + 2.2 * scale,
+                    eye_bloom,
+                );
+                canvas.draw_line(outer_x, gaze_y - ah, tip_x, gaze_y, thick, alert_col);
+                canvas.draw_line(tip_x, gaze_y, outer_x, gaze_y + ah, thick, alert_col);
+            }
         } else if c.mood == SwarmGoopMood::Blink || natural_blink {
-            let ew = r * 0.26;
-            let thick = (r * 0.10).max(1.7 * scale);
+            let ew = r * 0.24;
+            let thick = (r * 0.09).max(1.8 * scale);
             for side in [-1.0f32, 1.0] {
                 let ex = gaze_x + side * eye_spacing;
                 canvas.draw_line(ex - ew * 0.5, gaze_y, ex + ew * 0.5, gaze_y, thick, eye_col);
             }
+        } else if is_sleepy {
+            // Calm half-lidded waiting/sleepy emissive eyes (cozy, clear!)
+            let ew = (r * 0.27).max(4.4 * scale);
+            let eh = (r * 0.18).max(3.0 * scale);
+            for side in [-1.0f32, 1.0] {
+                let ex = gaze_x + side * eye_spacing;
+                let ey = gaze_y + r * 0.05;
+                canvas.fill_round_rect(
+                    ex - ew * 0.5 - 1.5 * scale,
+                    ey - eh * 0.5 - 1.5 * scale,
+                    ew + 3.0 * scale,
+                    eh + 3.0 * scale,
+                    (eh + 3.0 * scale) * 0.5,
+                    eye_bloom,
+                );
+                canvas.fill_round_rect(ex - ew * 0.5, ey - eh * 0.5, ew, eh, eh * 0.5, eye_col);
+            }
         } else {
-            match skin.geometry.eye_style {
-                SwarmEyeStyle::VoxelSquare => {
-                    // Approved B · Voxy signature eyes: crisp rounded-square sockets + expressive dark pupils + catchlight!
-                    let sw = (r * 0.35).max(4.5 * scale);
-                    let sh = (r * if is_focused_grab { 0.37 } else { 0.44 }).max(5.2 * scale);
-                    let pw = sw * 0.50;
-                    let ph = sh * 0.54;
-                    let p_off_x = c.look_dx * sw * 0.29 * gaze_mul;
-                    let p_off_y = c.look_dy * sh * 0.24 * gaze_mul;
-                    let glint = (pw * 0.28).max(1.2 * scale);
-                    let glint_col = Rgba::new(255, 255, 255, (238.0 * op) as u8);
-                    for side in [-1.0f32, 1.0] {
-                        let ex = gaze_x + side * (r * 0.29);
-                        canvas.fill_round_rect(
-                            ex - sw * 0.5,
-                            gaze_y - sh * 0.5,
-                            sw,
-                            sh,
-                            sw * 0.34,
-                            eye_col,
-                        );
-                        let px = ex + p_off_x;
-                        let py = gaze_y + p_off_y;
-                        canvas.fill_round_rect(
-                            px - pw * 0.5,
-                            py - ph * 0.5,
-                            pw,
-                            ph,
-                            pw * 0.38,
-                            pupil_col,
-                        );
-                        if skin.motion.eye_catchlight {
-                            canvas.fill_circle(px - pw * 0.18, py - ph * 0.22, glint, glint_col);
-                        }
-                        if is_focused_grab {
-                            canvas.draw_line(
-                                ex - sw * 0.44,
-                                gaze_y - sh * 0.62 - side * r * 0.04,
-                                ex + sw * 0.44,
-                                gaze_y - sh * 0.62 + side * r * 0.04,
-                                (r * 0.075).max(1.4 * scale),
-                                pupil_col,
-                            );
-                        }
-                    }
-                }
-                SwarmEyeStyle::Pill => {
-                    let ew = (r * 0.24).max(2.6 * scale);
-                    let eh = (r * 0.48).max(5.5 * scale);
-                    for side in [-1.0f32, 1.0] {
-                        let ex = gaze_x + side * eye_spacing;
-                        canvas.fill_round_rect(
-                            ex - ew * 0.5,
-                            gaze_y - eh * 0.5,
-                            ew,
-                            eh,
-                            ew * 0.5,
-                            eye_col,
-                        );
-                    }
-                }
-                SwarmEyeStyle::Visor => {
-                    // Dual-tone glowing capsules inside dark visor + gaze tracking
-                    let ew = (r * 0.23).max(2.6 * scale);
-                    let eh = (r * if is_focused_grab { 0.38 } else { 0.47 }).max(5.2 * scale);
-                    let left_ex = gaze_x - eye_spacing;
-                    let right_ex = gaze_x + eye_spacing;
-                    let acc = skin.accent_rgb();
-                    canvas.fill_round_rect(
-                        left_ex - ew * 0.5,
-                        gaze_y - eh * 0.5,
-                        ew,
-                        eh,
-                        ew * 0.5,
-                        eye_col,
+            // Flagship Studio Emissive LED Eyes inside the recessed dark obsidian visor!
+            let (ew, eh) = match skin.geometry.eye_style {
+                SwarmEyeStyle::VoxelSquare => (
+                    (r * 0.25).max(4.5 * scale),
+                    (r * if is_focused { 0.34 } else { 0.40 }).max(6.0 * scale),
+                ),
+                SwarmEyeStyle::Pill => ((r * 0.21).max(3.8 * scale), (r * 0.42).max(6.4 * scale)),
+                SwarmEyeStyle::Visor => (
+                    (r * 0.24).max(4.2 * scale),
+                    (r * if is_focused { 0.30 } else { 0.36 }).max(5.5 * scale),
+                ),
+            };
+            let acc = skin.accent_rgb();
+            let look_x = c.look_dx * r * 0.08 * gaze_mul;
+            let look_y = c.look_dy * r * 0.07 * gaze_mul;
+            for (idx, side) in [-1.0f32, 1.0].iter().enumerate() {
+                let ex = gaze_x + side * eye_spacing + look_x;
+                let ey = gaze_y + look_y;
+                let primary_eye = if skin.geometry.eye_style == SwarmEyeStyle::Visor && idx == 1 {
+                    Rgba::new(
+                        acc.0
+                            .saturating_add(((u16::from(255 - acc.0) * 2) / 3) as u8),
+                        acc.1
+                            .saturating_add(((u16::from(255 - acc.1) * 2) / 3) as u8),
+                        acc.2
+                            .saturating_add(((u16::from(255 - acc.2) * 2) / 3) as u8),
+                        (254.0 * op) as u8,
+                    )
+                } else {
+                    eye_col
+                };
+                // Soft emissive halo on the dark glass behind each eye
+                canvas.fill_round_rect(
+                    ex - ew * 0.5 - 2.0 * scale,
+                    ey - eh * 0.5 - 2.0 * scale,
+                    ew + 4.0 * scale,
+                    eh + 4.0 * scale,
+                    (ew + 4.0 * scale) * 0.48,
+                    eye_bloom,
+                );
+                // Crisp luminous eye capsule
+                canvas.fill_round_rect(
+                    ex - ew * 0.5,
+                    ey - eh * 0.5,
+                    ew,
+                    eh,
+                    ew * 0.46,
+                    primary_eye,
+                );
+                // Bright studio catchlight dot at top-left of each emissive eye
+                if skin.motion.eye_catchlight {
+                    let glint_r = (ew * 0.24).max(1.2 * scale);
+                    canvas.fill_circle(
+                        ex - ew * 0.16,
+                        ey - eh * 0.20,
+                        glint_r,
+                        Rgba::new(255, 255, 255, (250.0 * op) as u8),
                     );
-                    canvas.fill_round_rect(
-                        right_ex - ew * 0.5,
-                        gaze_y - eh * 0.5,
-                        ew,
-                        eh,
-                        ew * 0.5,
-                        Rgba::new(acc.0, acc.1, acc.2, (252.0 * op) as u8),
+                }
+                // Sleek confident focused eyelid bevel cut when actively working (`╲ ╱`)
+                if is_focused {
+                    let cut_y = ey - eh * 0.48;
+                    canvas.draw_line(
+                        ex - ew * 0.56,
+                        cut_y + side * r * 0.042,
+                        ex + ew * 0.56,
+                        cut_y - side * r * 0.042,
+                        (r * 0.095).max(2.0 * scale),
+                        visor_bg,
                     );
                 }
             }
         }
     }
 
-    // Minimal geometric DCC Crown badge perched cleanly above the top edge
-    let crown_x = node.cx + front_bias;
-    let crown_y = node.cy - r * 1.12;
+    // Minimal precision status antenna pip on studio cube/hex silhouettes (omit on Nody/Prism/Orb so their crowns stay unobstructed)
+    let crown_x = node.cx + front_bias * 0.65;
+    let crown_y = node.cy - r * 1.16;
+    let supports_antenna_pip = matches!(
+        node.body_shape,
+        SwarmBodyShape::VoxySubd | SwarmBodyShape::HexieProtocol | SwarmBodyShape::ClassicPointer
+    );
     match c.crown {
+        SwarmGoopCrown::None
+            if supports_antenna_pip && !node.use_custom_sprite && c.dynamics.melt_amount < 0.15 =>
+        {
+            let pip_rgb = if is_permission {
+                (239u8, 68u8, 68u8)
+            } else if is_alert {
+                warn_rgb
+            } else if c.mood == SwarmGoopMood::Happy {
+                succ_rgb
+            } else if is_sleepy {
+                (148u8, 163u8, 184u8)
+            } else {
+                c.rgb
+            };
+            let stem_top = node.cy - r * 1.24;
+            let stem_bot = node.cy - r * 0.94;
+            let orb_r = (r * 0.145).max(3.2 * scale);
+            canvas.draw_line(
+                crown_x,
+                stem_bot,
+                crown_x,
+                stem_top,
+                1.8 * scale,
+                Rgba::new(10, 16, 30, (235.0 * op) as u8),
+            );
+            canvas.fill_circle(
+                crown_x,
+                stem_top,
+                orb_r + 1.3 * scale,
+                Rgba::new(10, 16, 30, (235.0 * op) as u8),
+            );
+            canvas.fill_circle(
+                crown_x,
+                stem_top,
+                orb_r,
+                Rgba::new(pip_rgb.0, pip_rgb.1, pip_rgb.2, (250.0 * op) as u8),
+            );
+            canvas.fill_circle(
+                crown_x - orb_r * 0.28,
+                stem_top - orb_r * 0.28,
+                (orb_r * 0.36).max(1.0),
+                Rgba::new(255, 255, 255, (235.0 * op) as u8),
+            );
+        }
         SwarmGoopCrown::None => {}
         SwarmGoopCrown::Joint => {
             let cr = (r * 0.22).max(3.5 * scale);

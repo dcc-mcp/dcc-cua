@@ -374,6 +374,7 @@ export function resolvePresetSkin(name: string): SwarmSkinSpec | null {
           eye: "#ECFDF5",
           pupil: "#064E3B",
           blush: "#6EE7B7",
+          swarm_palette: ["#10B981", "#34D399", "#14B8A6", "#059669", "#38BDF8"],
         },
         particles: { kind: "voxels", count: 3, orbit_speed: 3.8 },
       };
@@ -393,6 +394,7 @@ export function resolvePresetSkin(name: string): SwarmSkinSpec | null {
           eye: "#FFF7ED",
           pupil: "#2A1208",
           blush: "#FB7185",
+          swarm_palette: ["#F97316", "#FB923C", "#F59E0B", "#EA580C", "#F43F5E"],
         },
         particles: { kind: "voxels", count: 4, orbit_speed: 4.8 },
         dynamics: {
@@ -409,10 +411,10 @@ export function resolvePresetSkin(name: string): SwarmSkinSpec | null {
               motion: "rise",
               layer: "foreground",
               color: "#FACC15",
-              radius_ratio: 1.35,
-              speed: 2.6,
-              count: 4,
-              opacity: 0.85,
+              radius_ratio: 1.44,
+              speed: 2.1,
+              count: 2,
+              opacity: 0.72,
             },
           },
         ],
@@ -503,6 +505,7 @@ export function resolvePresetSkin(name: string): SwarmSkinSpec | null {
           navy: "#0F172A",
           eye: "#F0F9FF",
           pupil: "#0F172A",
+          swarm_palette: ["#38BDF8", "#0EA5E9", "#6366F1", "#22D3EE", "#818CF8"],
         },
         geometry: { ...VOXY_DEFAULT_SKIN.geometry, eye_style: "visor" },
         particles: { kind: "vertex_node", count: 2, orbit_speed: 4.0 },
@@ -529,6 +532,7 @@ export function resolvePresetSkin(name: string): SwarmSkinSpec | null {
           navy: "#1E103C",
           eye: "#FAF5FF",
           pupil: "#1E103C",
+          swarm_palette: ["#A855F7", "#8B5CF6", "#38BDF8", "#C084FC", "#EC4899"],
         },
         geometry: { ...VOXY_DEFAULT_SKIN.geometry, eye_style: "voxel_square" },
         particles: { kind: "voxels", count: 3, orbit_speed: 3.6 },
@@ -541,10 +545,10 @@ export function resolvePresetSkin(name: string): SwarmSkinSpec | null {
               motion: "orbit",
               layer: "foreground",
               color: "#38BDF8",
-              radius_ratio: 1.55,
-              speed: 1.9,
-              count: 3,
-              opacity: 0.82,
+              radius_ratio: 1.56,
+              speed: 1.4,
+              count: 2,
+              opacity: 0.72,
             },
           },
         ],
@@ -832,7 +836,11 @@ interface CursorState {
   sideRect: SVGRectElement | null;
   eyesGroup: SVGGElement | null;
   pupilsGroup: SVGGElement | null;
+  focusLidsGroup: SVGGElement | null;
   happyEyesGroup: SVGGElement | null;
+  warnEyesGroup: SVGGElement | null;
+  sleepEyesGroup: SVGGElement | null;
+  antennaOrb: SVGCircleElement | null;
   doneBadgeEl: HTMLDivElement;
   auraEl: HTMLDivElement;
   fxBgSvg: SVGSVGElement;
@@ -1039,58 +1047,53 @@ export class BrowserSwarmOverlay {
     style.textContent = `
       .stage{position:fixed;inset:0;pointer-events:none;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;}
       .svg-layer{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;}
-      .frame-border{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity 320ms cubic-bezier(.2,.8,.3,1);border:2px solid color-mix(in srgb,var(--skin-primary,#16B9E6) 78%,transparent);box-shadow:inset 0 0 38px color-mix(in srgb,var(--skin-primary,#16B9E6) 52%,transparent),inset 0 0 14px color-mix(in srgb,var(--skin-secondary,#0A74DA) 46%,transparent);}
-      .frame-border[data-visible="true"]{opacity:1;animation:frameBreathe 1.8s ease-in-out infinite;}
-      @keyframes frameBreathe{0%,100%{opacity:.52}50%{opacity:1}}
-      .wait-dots{position:absolute;inset:-10px;pointer-events:none;display:none;animation:auraSpin 2.2s linear infinite;}
-      .wait-dots[data-active="true"]{display:block;}
-      .wait-dots span{position:absolute;width:4.5px;height:4.5px;border-radius:999px;background:var(--c);box-shadow:0 0 6px var(--c);animation:waitPulse 1.2s ease-in-out infinite;}
-      .wait-dots span:nth-child(1){top:0;left:50%;transform:translateX(-50%);}
-      .wait-dots span:nth-child(2){bottom:5px;left:4px;animation-delay:.4s;}
-      .wait-dots span:nth-child(3){bottom:5px;right:4px;animation-delay:.8s;}
-      @keyframes waitPulse{0%,100%{opacity:.35;scale:.75}50%{opacity:1;scale:1.25}}
-      .hud{position:fixed;top:14px;right:18px;display:none;align-items:center;gap:8px;padding:calc(6px * var(--font-scale,1)) calc(14px * var(--font-scale,1));border-radius:999px;background:rgba(11,31,69,0.90);border:1.5px solid var(--skin-primary,#16B9E6);color:#E9F6FB;font-size:calc(11.5px * var(--font-scale,1));font-weight:600;letter-spacing:.03em;}
-      .hud-dot{width:8px;height:8px;border-radius:3px;background:var(--skin-primary,#16B9E6);}
+      .frame-border{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity 320ms cubic-bezier(.2,.8,.3,1);border:2px solid color-mix(in srgb,var(--skin-primary,#16B9E6) 72%,transparent);box-shadow:inset 0 0 28px color-mix(in srgb,var(--skin-primary,#16B9E6) 36%,transparent);}
+      .frame-border[data-visible="true"]{opacity:1;animation:frameBreathe 2.4s ease-in-out infinite;}
+      @keyframes frameBreathe{0%,100%{opacity:.58}50%{opacity:.95}}
+      .wait-dots{position:absolute;top:-10px;left:50%;transform:translateX(-50%);pointer-events:none;display:none;}
+      .wait-dots[data-active="true"]{display:flex;gap:4px;}
+      .wait-dots span{width:4px;height:4px;border-radius:999px;background:var(--c);animation:holdPulse .9s ease-in-out infinite alternate;}
+      .wait-dots span:nth-child(2){animation-delay:.25s;}
+      .wait-dots span:nth-child(3){animation-delay:.5s;}
+      .hud{position:fixed;top:14px;right:18px;display:none;align-items:center;gap:8px;padding:calc(5px * var(--font-scale,1)) calc(13px * var(--font-scale,1));border-radius:999px;background:rgba(8,13,24,0.90);backdrop-filter:blur(8px);border:1px solid color-mix(in srgb,var(--skin-primary,#16B9E6) 62%,rgba(255,255,255,0.16));box-shadow:0 4px 14px rgba(4,8,18,0.42);color:#EFF7FC;font-size:calc(11.5px * var(--font-scale,1));font-weight:600;letter-spacing:.02em;}
+      .hud-dot{width:7px;height:7px;border-radius:999px;background:var(--skin-primary,#16B9E6);box-shadow:0 0 6px var(--skin-primary,#16B9E6);}
       .cursor{position:fixed;left:0;top:0;will-change:transform,opacity;pointer-events:none;}
       .voxy-wrap{position:relative;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;}
       .custom-fx-layer{position:absolute;left:50%;top:50%;width:180px;height:180px;transform:translate(-50%,-50%);overflow:visible;pointer-events:none;}
-      .voxy-svg{width:46px;height:46px;overflow:visible;}
-      .custom-sprite{width:48px;height:48px;object-fit:contain;pointer-events:none;user-select:none;transition:transform 120ms ease-out;}
-      .atlas-sprite{background-repeat:no-repeat;pointer-events:none;user-select:none;image-rendering:auto;}
-      .sprite-ring{position:absolute;inset:-4px;border-radius:999px;border:2px solid var(--c);opacity:.72;pointer-events:none;}
-      .done-badge{position:absolute;top:-5px;right:-5px;width:14px;height:14px;border-radius:999px;display:none;align-items:center;justify-content:center;font-size:9px;font-weight:800;color:#fff;pointer-events:none;}
-      .done-badge[data-badge="check_orb"]{display:flex;background:#34D399;box-shadow:0 0 0 2px rgba(52,211,153,.35);}
-      .done-badge[data-badge="star_orb"]{display:flex;background:#F59E0B;box-shadow:0 0 0 2px rgba(250,204,21,.35);}
-      .done-badge[data-badge="halo_ring"]{display:block;inset:-7px;width:auto;height:auto;background:transparent;border:2px solid #34D399;}
-      .voxy-px{animation:voxyBob 2.2s ease-in-out infinite;}
-      .voxy-px-2{animation:voxyBob 2.8s ease-in-out infinite reverse;}
-      @keyframes voxyBob{0%,100%{transform:translateY(0)}50%{transform:translateY(-2.5px)}}
-      .aura{position:absolute;inset:-6px;border-radius:14px;pointer-events:none;display:none;}
-      .aura[data-mode="type"]{display:block;border-right:2.5px solid #E9F6FB;inset:4px -8px 4px 0;border-radius:0;animation:voxyCaret .8s steps(2) infinite;}
-      .aura[data-mode="scan"]{display:block;border-top:2px solid #E9F6FB;animation:voxyScan 1.1s linear infinite;}
-      .aura[data-mode="wire"]{display:block;border:1.5px dashed rgba(233,246,251,0.85);}
+      .voxy-svg{width:54px;height:54px;overflow:visible;filter:drop-shadow(0 5px 7px rgba(4,8,18,0.48));}
+      .custom-sprite{width:52px;height:52px;object-fit:contain;pointer-events:none;user-select:none;transition:transform 120ms ease-out;filter:drop-shadow(0 4px 6px rgba(4,8,18,0.42));}
+      .atlas-sprite{background-repeat:no-repeat;pointer-events:none;user-select:none;image-rendering:auto;filter:drop-shadow(0 4px 6px rgba(4,8,18,0.40));}
+      .sprite-ring{position:absolute;inset:-4px;border-radius:999px;border:1.5px solid var(--c);opacity:.62;pointer-events:none;}
+      .done-badge{position:absolute;top:-3px;right:-3px;width:15px;height:15px;border-radius:999px;display:none;align-items:center;justify-content:center;font-size:9.5px;font-weight:800;color:#fff;border:1.5px solid #080D1A;pointer-events:none;}
+      .done-badge[data-badge="check_orb"]{display:flex;background:#10B981;}
+      .done-badge[data-badge="star_orb"]{display:flex;background:#F59E0B;}
+      .done-badge[data-badge="halo_ring"]{display:block;inset:-7px;width:auto;height:auto;background:transparent;border:1.8px solid #34D399;}
+      .aura{position:absolute;inset:-7px;border-radius:16px;pointer-events:none;display:none;}
+      .aura[data-mode="type"]{display:block;border-right:2.5px solid #EFF7FC;inset:6px -9px 6px 0;border-radius:0;animation:voxyCaret .8s steps(2) infinite;}
+      .aura[data-mode="scan"]{display:block;border-top:2px solid #EFF7FC;animation:voxyScan 1.1s linear infinite;}
+      .aura[data-mode="wire"]{display:block;border:1.5px dashed rgba(233,246,251,0.82);}
       .aura[data-mode="mirror"]{display:block;border-right:2px dashed #16B9E6;right:-10px;}
-      .aura[data-mode="ring"]{display:block;border-radius:999px;border:1.8px solid var(--c);opacity:.78;}
-      .aura[data-mode="corners"]{display:block;border:1.6px dashed var(--c);border-radius:6px;}
-      .aura[data-mode="warn"]{display:block;border:2px solid #F59E0B;box-shadow:0 0 10px rgba(245,158,11,.55);}
-      .aura[data-mode="permission"]{display:block;border:2.4px solid #EF4444;border-radius:10px;box-shadow:0 0 16px rgba(239,68,68,.75),inset 0 0 10px rgba(251,146,60,.45);animation:holdPulse .45s ease-in-out infinite alternate;}
-      .aura[data-mode="glitch"]{display:block;border:2px dashed #22D3EE;box-shadow:-4px 0 0 rgba(34,211,238,.7),4px 0 0 rgba(244,63,94,.7);}
-      .aura[data-mode="liquify"]{display:block;inset:auto -14px -10px -14px;height:14px;border-radius:999px;background:color-mix(in srgb,var(--c) 72%,transparent);box-shadow:0 0 14px var(--c);}
-      .aura[data-mode="sim"]{display:block;border-radius:999px;border:2px dashed var(--c);box-shadow:0 0 12px color-mix(in srgb,var(--c) 55%,transparent);animation:auraSpin .75s linear infinite;}
-      .aura[data-mode="wait"]{display:block;border-radius:999px;border:2px solid transparent;border-top-color:var(--c);border-right-color:color-mix(in srgb,var(--c) 45%,transparent);animation:auraSpin .9s linear infinite;}
-      .aura[data-mode="web"]{display:block;border-radius:999px;border:2px solid var(--c);animation:ringPop 1.15s ease-out infinite;}
-      .aura[data-mode="hold"]{display:block;border-radius:999px;border:2.4px solid var(--c);box-shadow:0 0 12px var(--c);animation:holdPulse .55s ease-in-out infinite alternate;}
-      .aura[data-mode="work"]{display:block;border-radius:999px;border:1.8px solid transparent;border-top-color:var(--c);animation:auraSpin 1.35s linear infinite;opacity:.85;}
-      @keyframes holdPulse{from{transform:scale(.92);opacity:.72}to{transform:scale(1.12);opacity:1}}
+      .aura[data-mode="ring"]{display:block;border-radius:999px;border:1.5px solid var(--c);opacity:.68;}
+      .aura[data-mode="corners"]{display:block;border:1.5px dashed var(--c);border-radius:8px;}
+      .aura[data-mode="warn"]{display:block;border:2px solid #F59E0B;box-shadow:0 0 8px rgba(245,158,11,.45);}
+      .aura[data-mode="permission"]{display:block;border:2.2px solid #EF4444;border-radius:12px;background:rgba(10,14,26,0.28);box-shadow:0 0 12px rgba(239,68,68,.55);animation:holdPulse .55s ease-in-out infinite alternate;}
+      .aura[data-mode="glitch"]{display:block;border:1.8px dashed #22D3EE;box-shadow:-3px 0 0 rgba(34,211,238,.65),3px 0 0 rgba(244,63,94,.65);}
+      .aura[data-mode="liquify"]{display:block;inset:auto -14px -8px -14px;height:12px;border-radius:999px;background:color-mix(in srgb,var(--c) 76%,transparent);border:1.2px solid #080D1A;}
+      .aura[data-mode="sim"]{display:block;border-radius:999px;border:1.8px dashed var(--c);animation:auraSpin 1.1s linear infinite;}
+      .aura[data-mode="wait"]{display:block;border-radius:999px;border:1.8px solid transparent;border-top-color:var(--c);border-right-color:color-mix(in srgb,var(--c) 38%,transparent);animation:auraSpin 1.2s linear infinite;}
+      .aura[data-mode="web"]{display:block;border-radius:999px;border:1.8px solid var(--c);animation:ringPop 1.3s ease-out infinite;}
+      .aura[data-mode="hold"]{display:block;border-radius:999px;border:2.2px solid var(--c);animation:holdPulse .6s ease-in-out infinite alternate;}
+      @keyframes holdPulse{from{transform:scale(.94);opacity:.74}to{transform:scale(1.08);opacity:1}}
       @keyframes laserFade{0%{opacity:1}100%{opacity:0}}
-      .laser-beam{animation:laserFade .48s cubic-bezier(.2,.7,.2,1) forwards;}
+      .laser-beam{animation:laserFade .46s cubic-bezier(.2,.7,.2,1) forwards;}
       @keyframes auraSpin{to{transform:rotate(360deg)}}
       @keyframes voxyCaret{50%{opacity:0}}
-      @keyframes voxyScan{0%{transform:translateY(4px)}100%{transform:translateY(34px)}}
-      .pill{position:absolute;left:50%;top:28px;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:calc(3px * var(--font-scale,1)) calc(10px * var(--font-scale,1)) calc(4px * var(--font-scale,1));border-radius:999px;background:var(--pill-bg,rgba(11,22,42,0.92));border:1.25px solid var(--c);color:var(--pill-fg,#E9F6FB);font-size:calc(11.5px * var(--font-scale,1));font-weight:600;white-space:nowrap;}
-      .bar{position:absolute;left:10px;right:10px;bottom:2px;height:2px;border-radius:2px;background:rgba(255,255,255,.16);overflow:hidden;display:none;}
+      @keyframes voxyScan{0%{transform:translateY(4px)}100%{transform:translateY(38px)}}
+      .pill{position:absolute;left:50%;top:32px;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:calc(3.5px * var(--font-scale,1)) calc(10px * var(--font-scale,1)) calc(4.5px * var(--font-scale,1));border-radius:999px;background:var(--pill-bg,rgba(8,13,24,0.90));backdrop-filter:blur(8px);border:1px solid color-mix(in srgb,var(--c) 62%,rgba(255,255,255,0.16));box-shadow:0 4px 12px rgba(4,8,18,0.44);color:var(--pill-fg,#EFF7FC);font-size:calc(11.5px * var(--font-scale,1));font-weight:600;white-space:nowrap;}
+      .pill-dot{width:6px;height:6px;border-radius:999px;background:var(--c);flex-shrink:0;}
+      .bar{position:absolute;left:12px;right:12px;bottom:2px;height:2px;border-radius:2px;background:rgba(255,255,255,.14);overflow:hidden;display:none;}
       .bar-fill{height:100%;background:var(--c);border-radius:2px;width:0%;}
-      .detail{position:absolute;left:50%;top:calc(52px + 4px * var(--font-scale,1));transform:translateX(-50%);padding:2px 8px;border-radius:6px;background:rgba(11,31,69,0.88);border:1px solid color-mix(in srgb,var(--c) 55%,transparent);color:#E9F6FB;font-size:calc(10.5px * var(--font-scale,1));font-weight:500;white-space:nowrap;display:none;}
+      .detail{position:absolute;left:50%;top:-38px;transform:translate(-50%,-100%);padding:3px 10px;border-radius:999px;background:rgba(8,13,24,0.92);backdrop-filter:blur(8px);border:1px solid color-mix(in srgb,var(--c) 56%,rgba(255,255,255,0.15));box-shadow:0 4px 12px rgba(4,8,18,0.42);color:#EFF7FC;font-size:calc(10.5px * var(--font-scale,1));font-weight:500;white-space:nowrap;display:none;}
       .highlight{position:fixed;border-radius:8px;pointer-events:none;display:none;transition:all 80ms ease-out;}
       .voxel-burst{position:fixed;width:7px;height:7px;border-radius:2px;background:var(--c);pointer-events:none;animation:voxelPop .48s cubic-bezier(.2,.8,.3,1) forwards;}
       .voxel-burst[data-kind="rings"]{width:16px;height:16px;border-radius:999px;background:transparent;border:2px solid var(--c);animation:ringPop .52s ease-out forwards;}
@@ -1316,9 +1319,30 @@ export class BrowserSwarmOverlay {
   private applyVisualSignal(state: CursorState): void {
     const imp = state.signal?.impression;
     const isHappy = state.mood === "happy" || imp === "done";
-    if (state.eyesGroup && state.happyEyesGroup) {
-      state.eyesGroup.style.display = isHappy ? "none" : "block";
-      state.happyEyesGroup.style.display = isHappy ? "block" : "none";
+    const isWarn = state.mood === "warn" || imp === "warn" || imp === "permission" || imp === "glitch";
+    const isSleep = imp === "sleep" || imp === "wait" || state.lifecycle === "waiting";
+    const isFocus =
+      state.mood === "work" &&
+      this.skin.motion?.focused_brows !== false &&
+      !isHappy &&
+      !isWarn &&
+      !isSleep;
+    if (state.eyesGroup) state.eyesGroup.style.display = !isHappy && !isWarn && !isSleep ? "block" : "none";
+    if (state.focusLidsGroup) state.focusLidsGroup.style.display = isFocus ? "block" : "none";
+    if (state.happyEyesGroup) state.happyEyesGroup.style.display = isHappy ? "block" : "none";
+    if (state.warnEyesGroup) state.warnEyesGroup.style.display = isWarn && !isHappy ? "block" : "none";
+    if (state.sleepEyesGroup) state.sleepEyesGroup.style.display = isSleep && !isHappy && !isWarn ? "block" : "none";
+    if (state.antennaOrb) {
+      state.antennaOrb.setAttribute(
+        "fill",
+        imp === "permission"
+          ? "#EF4444"
+          : isWarn
+            ? "#F59E0B"
+            : isHappy
+              ? (this.skin.palette.success ?? "#34D399")
+              : "var(--c)",
+      );
     }
     if (state.spriteImg) {
       const nextSrc = spriteForMood(this.skin, state.mood);
@@ -1355,7 +1379,6 @@ export class BrowserSwarmOverlay {
       else if (imp === "extract" || imp === "render") auraMode = "scan";
       else if (state.signal?.wireframe || state.signal?.subd_level === 0) auraMode = "wire";
       else if (state.signal?.symmetry || imp === "mirror") auraMode = "mirror";
-      else if (state.mood === "work") auraMode = "work";
     }
     state.auraEl.dataset.mode = auraMode;
     state.pillEl.style.display = this.skin.effects?.show_label_pill === false ? "none" : "flex";
@@ -1416,56 +1439,74 @@ export class BrowserSwarmOverlay {
       const shapeMarkup =
         shape === "hexie_protocol"
           ? `
-          <polygon points="23,5 39,14 39,32 23,41 7,32 7,14" fill="var(--c)" stroke="${sec}" stroke-width="2" stroke-linejoin="round"/>
-          <circle cx="38" cy="7" r="4" fill="#16B9E6"/><circle cx="38" cy="7" r="1.6" fill="${eye}"/>
+          <polygon points="27,7 44,17 44,37 27,47 10,37 10,17" fill="var(--c)" stroke="#080D1A" stroke-width="1.8" stroke-linejoin="round"/>
+          <polygon points="27,9.5 41.5,18 27,21 12.5,18" fill="#FFFFFF" opacity="0.22"/>
+          <rect x="14.5" y="19.5" width="25" height="15" rx="7" fill="#09101E" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="0.8"/>
+          <circle cx="43" cy="11" r="3.2" fill="var(--c)" stroke="#080D1A" stroke-width="1.3"/>
         `
           : shape === "nody_bezier"
             ? `
-          <path d="M11,10 Q23,2 35,10" fill="none" stroke="#16B9E6" stroke-width="2" stroke-linecap="round"/>
-          <circle cx="11" cy="10" r="3" fill="#0B1F45" stroke="${eye}" stroke-width="1.5"/>
-          <circle cx="35" cy="10" r="3" fill="#0B1F45" stroke="${eye}" stroke-width="1.5"/>
-          <path d="M10,16 Q10,10 17,10 L29,10 Q36,10 36,17 L36,27 Q36,34 29,39 L23,43 L17,39 Q10,34 10,27 Z" fill="var(--c)"/>
-          <rect x="13" y="14" width="20" height="19" rx="8" fill="#0B1F45"/>
+          <path d="M13,13 Q27,4 41,13" fill="none" stroke="var(--c)" stroke-width="1.8" stroke-linecap="round"/>
+          <circle cx="13" cy="13" r="2.8" fill="#09101E" stroke="${eye}" stroke-width="1.4"/>
+          <circle cx="41" cy="13" r="2.8" fill="#09101E" stroke="${eye}" stroke-width="1.4"/>
+          <path d="M11,20 Q11,11 20,11 L34,11 Q43,11 43,20 L43,31 Q43,39 34,44 L27,49 L20,44 Q11,39 11,31 Z" fill="var(--c)" stroke="#080D1A" stroke-width="1.8"/>
+          <rect x="14.5" y="17.5" width="25" height="17" rx="8" fill="#09101E" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="0.8"/>
         `
             : shape === "orb_bot"
               ? `
-          <circle cx="23" cy="23" r="17" fill="var(--c)" stroke="${sec}" stroke-width="1.8"/>
-          <circle cx="17" cy="16" r="6" fill="${acc}" opacity="0.35"/>
-          <rect x="12" y="17" width="22" height="13" rx="6.5" fill="${pupil}" opacity="0.88"/>
+          <circle cx="27" cy="27" r="19" fill="var(--c)" stroke="#080D1A" stroke-width="1.8"/>
+          <ellipse cx="21" cy="17.5" rx="8" ry="4.2" transform="rotate(-24 21 17.5)" fill="#FFFFFF" opacity="0.26"/>
+          <rect x="14" y="19.5" width="26" height="15" rx="7.5" fill="#09101E" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="0.8"/>
         `
               : shape === "diamond_prism"
                 ? `
-          <polygon points="23,4 40,23 23,42 6,23" fill="var(--c)" stroke="${sec}" stroke-width="1.8" stroke-linejoin="round"/>
-          <polygon points="23,4 23,42 6,23" fill="${sec}" opacity="0.42"/>
-          <polygon points="23,4 34,16 23,20" fill="${acc}" opacity="0.35"/>
+          <polygon points="27,5 46,27 27,49 8,27" fill="var(--c)" stroke="#080D1A" stroke-width="1.8" stroke-linejoin="round"/>
+          <polygon points="27,5 27,49 8,27" fill="${sec}" opacity="0.38"/>
+          <polygon points="27,7 41,22 27,20" fill="${acc}" opacity="0.26"/>
+          <rect x="16" y="20" width="22" height="14" rx="6.2" fill="#09101E" stroke="#FFFFFF" stroke-opacity="0.22" stroke-width="0.8"/>
         `
                 : `
-          <!-- Default B · Voxy: 2.5D SubD Default Cube + drifting shoulder pixel-voxels -->
-          <rect class="voxy-px" x="2" y="2" width="7" height="7" rx="2" fill="var(--c)"/>
-          <rect class="voxy-px-2" x="0" y="12" width="5" height="5" rx="1.5" fill="${sec}"/>
-          <rect class="voxy-side" x="7" y="10" width="32" height="30" rx="${initRx}" fill="${sec}"/>
-          <rect class="voxy-body" x="12" y="10" width="29" height="30" rx="${initRx}" fill="var(--c)"/>
-          <rect x="13" y="13" width="4.5" height="4.5" rx="1.3" fill="${eye}" opacity="0.88"/>
+          <!-- Sculpted Studio Voxy: top status pip + beveled 2.5D body + crisp obsidian keyline + recessed dark glass visor -->
+          <line x1="27" y1="6.8" x2="27" y2="11.8" stroke="#080D1A" stroke-width="2.4" stroke-linecap="round"/>
+          <line x1="27" y1="6.8" x2="27" y2="11.8" stroke="#9BB0CC" stroke-width="1.1" stroke-linecap="round"/>
+          <circle class="antenna-orb" cx="27" cy="5.4" r="2.7" fill="var(--c)" stroke="#080D1A" stroke-width="1.3"/>
+          <rect class="voxy-side" x="7" y="11" width="36" height="35" rx="${initRx}" fill="${sec}" stroke="#080D1A" stroke-width="1.8"/>
+          <rect class="voxy-body" x="11" y="11" width="35" height="35" rx="${initRx}" fill="var(--c)" stroke="#080D1A" stroke-width="1.8"/>
+          <path d="M16,14.2 L34,14.2" stroke="#FFFFFF" stroke-opacity="0.38" stroke-width="2.0" stroke-linecap="round"/>
+          <rect x="15.5" y="19.5" width="25.5" height="16.2" rx="7.2" fill="#09101E" stroke="#FFFFFF" stroke-opacity="0.24" stroke-width="0.9"/>
+          <path d="M18.5,22.2 L26.5,22.2" stroke="#FFFFFF" stroke-opacity="0.16" stroke-width="1.8" stroke-linecap="round"/>
         `;
       const showGlint = this.skin.motion?.eye_catchlight !== false;
       const glintMarkup = showGlint
-        ? `<circle cx="20.1" cy="22.3" r="0.9" fill="#FFFFFF"/><circle cx="30.3" cy="22.3" r="0.9" fill="#FFFFFF"/>`
+        ? `<circle cx="22.1" cy="24.9" r="1.0" fill="#FFFFFF"/><circle cx="32.4" cy="24.9" r="1.0" fill="#FFFFFF"/>`
         : "";
       bodyHtml = `
-        <svg class="voxy-svg" viewBox="0 0 46 46" fill="none">
+        <svg class="voxy-svg" viewBox="0 0 54 54" fill="none">
           ${shapeMarkup}
           <g class="eyes-open">
-            <rect x="17" y="19" width="7.2" height="9.2" rx="2.6" fill="${eye}"/>
-            <rect x="27.2" y="19" width="7.2" height="9.2" rx="2.6" fill="${eye}"/>
+            <rect x="20.4" y="23.2" width="4.4" height="8.6" rx="2.2" fill="var(--c)" opacity="0.32"/>
+            <rect x="30.7" y="23.2" width="4.4" height="8.6" rx="2.2" fill="var(--c)" opacity="0.32"/>
             <g class="pupils">
-              <rect x="19" y="21.2" width="3.6" height="5.2" rx="1.4" fill="${pupil}"/>
-              <rect x="29.2" y="21.2" width="3.6" height="5.2" rx="1.4" fill="${pupil}"/>
+              <rect x="21.0" y="23.8" width="3.3" height="7.4" rx="1.65" fill="${eye}"/>
+              <rect x="31.3" y="23.8" width="3.3" height="7.4" rx="1.65" fill="${eye}"/>
               ${glintMarkup}
+            </g>
+            <g class="eyes-focus-lids" style="display:none">
+              <polygon points="19.5,22.5 26.2,24.8 26.2,22.2 19.5,22.2" fill="#09101E"/>
+              <polygon points="36.0,22.5 29.3,24.8 29.3,22.2 36.0,22.2" fill="#09101E"/>
             </g>
           </g>
           <g class="eyes-happy" style="display:none">
-            <path d="M17.5 25 L20.5 21.8 L23.5 25" stroke="${eye}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
-            <path d="M27.8 25 L30.8 21.8 L33.8 25" stroke="${eye}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M20.2 28.4 Q22.8 24.4 25.4 28.4" stroke="${eye}" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+            <path d="M30.5 28.4 Q33.1 24.4 35.7 28.4" stroke="${eye}" stroke-width="2.4" stroke-linecap="round" fill="none"/>
+          </g>
+          <g class="eyes-warn" style="display:none">
+            <path d="M20.2 24.8 L24.8 27.6 L20.2 30.4" stroke="#FBBF24" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+            <path d="M35.7 24.8 L31.1 27.6 L35.7 30.4" stroke="#FBBF24" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+          </g>
+          <g class="eyes-sleep" style="display:none">
+            <line x1="20.4" y1="28.0" x2="25.2" y2="28.0" stroke="${eye}" stroke-opacity="0.88" stroke-width="2.3" stroke-linecap="round"/>
+            <line x1="30.7" y1="28.0" x2="35.5" y2="28.0" stroke="${eye}" stroke-opacity="0.88" stroke-width="2.3" stroke-linecap="round"/>
           </g>
         </svg>
       `;
@@ -1481,6 +1522,7 @@ export class BrowserSwarmOverlay {
         <div class="done-badge"></div>
       </div>
       <div class="pill">
+        <span class="pill-dot"></span>
         <span class="pill-text"></span>
         <div class="bar"><div class="bar-fill"></div></div>
       </div>
@@ -1524,8 +1566,8 @@ export class BrowserSwarmOverlay {
       signal,
       customFx: [],
       subdRx: initRx,
-      radius: 23,
-      targetRadius: 23,
+      radius: 26.5,
+      targetRadius: 26.5,
       lookAt: null,
       lookDx: 0,
       lookDy: 0,
@@ -1550,7 +1592,11 @@ export class BrowserSwarmOverlay {
       sideRect: root.querySelector(".voxy-side"),
       eyesGroup: root.querySelector(".eyes-open"),
       pupilsGroup: root.querySelector(".pupils"),
+      focusLidsGroup: root.querySelector(".eyes-focus-lids"),
       happyEyesGroup: root.querySelector(".eyes-happy"),
+      warnEyesGroup: root.querySelector(".eyes-warn"),
+      sleepEyesGroup: root.querySelector(".eyes-sleep"),
+      antennaOrb: root.querySelector(".antenna-orb"),
       doneBadgeEl: root.querySelector(".done-badge")!,
       auraEl: root.querySelector(".aura")!,
       fxBgSvg: root.querySelector<SVGSVGElement>(".custom-fx-bg")!,
@@ -1583,7 +1629,7 @@ export class BrowserSwarmOverlay {
     const palette =
       this.skin.effects?.celebrate_colors && this.skin.effects.celebrate_colors.length > 0
         ? this.skin.effects.celebrate_colors
-        : [color, this.skin.palette.success ?? "#34D399", "#FACC15", "#38BDF8", "#F43F5E", this.skin.palette.eye];
+        : [color, this.skin.palette.success ?? "#34D399", this.skin.palette.eye];
 
     if (burstKind === "rings") {
       const ring = document.createElement("div");
@@ -1950,6 +1996,7 @@ export class BrowserSwarmOverlay {
         c.vy = (c.vy - omega * (c.vy + omega * dy) * dt) * exp;
 
         // Lifecycle state machine: Entering -> Active <-> Waiting -> Completing -> Exiting
+        const prevLifecycle = c.lifecycle;
         const idle = now - c.lastEventAt;
         if (c.lifecycle !== "exiting" && idle > c.ttlMs) {
           c.lifecycle = "exiting";
@@ -1976,6 +2023,9 @@ export class BrowserSwarmOverlay {
           ) {
             c.lifecycle = "waiting";
           }
+        }
+        if (c.lifecycle !== prevLifecycle) {
+          this.applyVisualSignal(c);
         }
 
         let lifecycleScale = 1.0;
@@ -2070,7 +2120,9 @@ export class BrowserSwarmOverlay {
         }
         this.renderCustomFxForCursor(c, now / 1000, dynCfg.vfx_scale);
 
-        c.waitDotsEl.dataset.active = c.lifecycle === "waiting" ? "true" : "false";
+        // Only show minimal wait-dots on custom PNG sprites that lack SVG sleepy eyes & atlas wait rows
+        const needsSpriteWaitCue = c.lifecycle === "waiting" && !c.eyesGroup && !c.atlasEl;
+        c.waitDotsEl.dataset.active = needsSpriteWaitCue ? "true" : "false";
         if (
           c.lifecycle === "waiting" &&
           !c.auraEl.dataset.mode &&
@@ -2085,7 +2137,7 @@ export class BrowserSwarmOverlay {
         c.radius += (c.targetRadius - c.radius) * Math.min(dt * 10, 1);
         const scaleFactor = Math.max(
           0.12,
-          Math.min(2.8, (c.radius / 23) * adaptive.cursorScale * lifecycleScale),
+          Math.min(2.8, (c.radius / 26.5) * adaptive.cursorScale * lifecycleScale),
         );
         let hoverX = 0;
         let hoverY = 0;
@@ -2184,16 +2236,20 @@ export class BrowserSwarmOverlay {
           c.atlasEl.style.backgroundPosition = `${bx.toFixed(2)}% ${by.toFixed(2)}%`;
           c.atlasEl.style.transform = flip ? "scaleX(-1)" : "scaleX(1)";
         }
+        const maxTotalX = this.skin.body_shape === "diamond_prism" ? 2.4 : 4.2;
+        const maxTotalY = this.skin.body_shape === "diamond_prism" ? 1.8 : 2.8;
+        const totalGazeX = Math.max(-maxTotalX, Math.min(maxTotalX, c.lookDx * 3.4 * gazeStr));
+        const totalGazeY = Math.max(-maxTotalY, Math.min(maxTotalY, c.lookDy * 2.6 * gazeStr));
         if (c.eyesGroup) {
           c.eyesGroup.setAttribute(
             "transform",
-            `translate(${(c.lookDx * 2.1 * gazeStr).toFixed(2)}, ${(c.lookDy * 1.7 * gazeStr).toFixed(2)})`,
+            `translate(${(totalGazeX * 0.55).toFixed(2)}, ${(totalGazeY * 0.55).toFixed(2)})`,
           );
         }
         if (c.pupilsGroup) {
           c.pupilsGroup.setAttribute(
             "transform",
-            `translate(${(c.lookDx * 1.6 * gazeStr).toFixed(2)}, ${(c.lookDy * 1.3 * gazeStr).toFixed(2)})`,
+            `translate(${(totalGazeX * 0.45).toFixed(2)}, ${(totalGazeY * 0.45).toFixed(2)})`,
           );
         }
 

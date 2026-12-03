@@ -1144,7 +1144,9 @@ fn run_overlay_thread(
                 &scene.sprite_cache,
                 cursor_scale,
                 font_scale,
-                &mut |label| text.measure_width(FONT_COMPACT, label),
+                &mut |is_detail, label| {
+                    text.measure_width(if is_detail { FONT_DETAIL } else { FONT_COMPACT }, label)
+                },
             );
         } else {
             for pass_focal in [false, true] {

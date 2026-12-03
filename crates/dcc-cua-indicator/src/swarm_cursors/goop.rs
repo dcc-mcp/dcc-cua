@@ -89,8 +89,8 @@ fn sd_rounded_hexagon(lx: f32, ly: f32, r: f32, corner_r: f32) -> f32 {
 fn sd_rounded_diamond(lx: f32, ly: f32, hx: f32, hy: f32, corner_r: f32) -> f32 {
     let px = lx.abs();
     let py = ly.abs();
-    let ndot = (hx * (px - hx) - hy * (py - hy)) / (hx * hx + hy * hy).max(1e-5);
-    let h = ndot.clamp(-1.0, 1.0);
+    let h = ((hx * (hx - 2.0 * px) - hy * (hy - 2.0 * py)) / (hx * hx + hy * hy).max(1e-5))
+        .clamp(-1.0, 1.0);
     let dx = px - 0.5 * hx * (1.0 - h);
     let dy = py - 0.5 * hy * (1.0 + h);
     let d = dx.hypot(dy) * (px * hy + py * hx - hx * hy).signum();
@@ -351,96 +351,149 @@ impl CompanionNode {
         )
     }
 
-    /// Evaluate body SDF + per-pixel surface shading color (2.5D Voxy bevel / Hexie rim / Nody visor).
+    /// Evaluate body SDF + per-pixel sculpted 3-point studio shading & recessed dark glass visor.
     #[inline]
     fn eval_body(&self, px: f32, py: f32) -> (f32, [f32; 3]) {
         let (lx, ly) = self.to_local(px, py);
         let r = self.r;
+        let inv_r = 1.0 / r.max(1.0);
+        // Normalized studio 3-point lighting terms (top-left key light, bottom-right core shadow)
+        let nx = lx * inv_r;
+        let ny = ly * inv_r;
+        let dome_light = (1.0 - (nx + 0.34).hypot(ny + 0.42) * 0.68).clamp(0.0, 1.0);
+        let core_shadow = ((nx * 0.42 + ny * 0.78 + 0.22) * 0.72).clamp(0.0, 1.0);
+        let top_highlight = mix_rgb(self.rgb, [248.0, 252.0, 255.0], 0.44);
+        let deep_shadow = mix_rgb(
+            [self.rgb[0] * 0.46, self.rgb[1] * 0.50, self.rgb[2] * 0.64],
+            self.side_rgb,
+            0.35,
+        );
+        let base_3pt = mix_rgb(
+            mix_rgb(self.rgb, deep_shadow, core_shadow * 0.52),
+            top_highlight,
+            dome_light * 0.34,
+        );
+
+        // Recessed obsidian glass faceplate helper (clamped strictly inside outer body bevel!)
+        let eval_visor = |vx: f32,
+                          vy: f32,
+                          vhx: f32,
+                          vhy: f32,
+                          vcr: f32,
+                          body_d: f32,
+                          body_col: [f32; 3]|
+         -> [f32; 3] {
+            let d_visor = sd_round_box(lx, ly, vx, vy, vhx, vhy, vcr);
+            // Crisp 1.3px recessed bevel lip around the glass visor, never poking past the outer silhouette
+            if d_visor < 1.35 && body_d < -2.2 {
+                let glass_w = (0.55 - d_visor).clamp(0.0, 1.0);
+                // Deep skin-tinted obsidian glass with subtle diagonal studio reflection
+                let sheen_band = (1.0
+                    - ((lx - vx) * 0.65 + (ly - vy) * 0.85 + vhy * 0.52).abs() / (vhy * 0.46))
+                    .clamp(0.0, 1.0);
+                let obsidian = mix_rgb([9.0, 15.0, 28.0], self.navy_rgb, 0.30);
+                let glass_top = mix_rgb(obsidian, [36.0, 52.0, 78.0], sheen_band * 0.48);
+                let glass_col = mix_rgb(glass_top, self.rgb, 0.06);
+                // Thin bottom-edge catchlight & dark top recess shadow on the bezel rim
+                let rim_col = if ly > vy {
+                    mix_rgb(body_col, [240.0, 248.0, 255.0], 0.38)
+                } else {
+                    mix_rgb(body_col, [6.0, 10.0, 20.0], 0.48)
+                };
+                let rim_w = (1.35 - d_visor.max(0.0)).clamp(0.0, 1.0);
+                let with_rim = mix_rgb(body_col, rim_col, rim_w * 0.72);
+                mix_rgb(with_rim, glass_col, glass_w)
+            } else {
+                body_col
+            }
+        };
 
         let (mut d, col) = match self.body_shape {
             SwarmBodyShape::VoxySubd
             | SwarmBodyShape::ClassicPointer
             | SwarmBodyShape::CustomSprite
             | SwarmBodyShape::SpriteAtlas => {
-                // Living SubD Default Cube: corner radius morphs continuously from SubD-0..SubD-3!
-                let hx = r * 1.02;
+                // Sculpted Studio SubD Cube: smooth beveled cushion + turning 2.5D side + recessed dark glass visor
+                let hx = r * 1.04;
                 let hy = r * 0.96;
-                let corner_r = (r * self.subd_ratio.clamp(0.12, 0.84)).min(hy * 0.92);
+                let corner_r = (r * self.subd_ratio.clamp(0.22, 0.76)).min(hy * 0.88);
                 let d_box = sd_round_box(lx, ly, 0.0, 0.0, hx, hy, corner_r);
 
-                // Crisp 2.5D side-face depth that dynamically turns with `look_dx`!
-                // Looking RIGHT shows more left bevel; looking LEFT turns Voxy's cube face left!
-                let mut shade = self.rgb;
+                let mut shade = base_3pt;
+                let mut front_shift = 0.0f32;
                 if self.bevel_depth > 0.01 {
-                    let front_shift = r
-                        * (self.bevel_depth * 0.72 + self.look_dx * 0.22 * self.gaze_strength)
-                            .clamp(-0.28, 0.34);
+                    front_shift = r
+                        * (self.bevel_depth * 0.62 + self.look_dx * 0.22 * self.gaze_strength)
+                            .clamp(-0.24, 0.28);
                     let d_front = sd_round_box(
                         lx,
                         ly,
                         front_shift,
-                        self.look_dy * r * 0.06 * self.gaze_strength,
-                        (hx - front_shift.abs() * 0.62).max(r * 0.55),
-                        hy,
-                        corner_r,
+                        self.look_dy * r * 0.05 * self.gaze_strength,
+                        (hx - front_shift.abs() * 0.56).max(r * 0.62),
+                        hy * 0.98,
+                        corner_r * 0.94,
                     );
-                    // Smooth 1.2px AA transition between front face & 2.5D side bevel
-                    let side_w = (d_front / 1.4).clamp(0.0, 1.0);
-                    shade = mix_rgb(self.rgb, self.side_rgb, side_w);
+                    let side_w = (d_front / 1.5).clamp(0.0, 1.0);
+                    shade = mix_rgb(base_3pt, deep_shadow, side_w * 0.68);
                 }
+                // Crisp top-left bevel specular rim highlight inside the outer edge
+                if d_box > -4.2 && d_box < -1.1 && (nx * 0.55 + ny * 0.85) < -0.15 {
+                    let spec_w = (1.0 - (d_box + 2.5).abs() / 1.6).clamp(0.0, 1.0);
+                    shade = mix_rgb(shade, [252.0, 254.0, 255.0], spec_w * 0.42);
+                }
+                // Recessed dark glass visor centered on front face
+                let vx = front_shift * 0.75 + self.look_dx * r * 0.10 * self.gaze_strength;
+                let vy = r * 0.03 + self.look_dy * r * 0.09 * self.gaze_strength;
+                let shade = eval_visor(vx, vy, r * 0.66, r * 0.45, r * 0.24, d_box, shade);
                 (d_box, shade)
             }
             SwarmBodyShape::OrbBot => {
-                // Smooth luminous companion orb with crisp radial core highlight & deep crescent rim
+                // Sculpted studio ceramic sphere + sleek recessed dark visor
                 let d_orb = lx.hypot(ly) - r * 0.98;
-                let glow_dist = (lx + r * 0.24 - self.look_dx * r * 0.14 * self.gaze_strength)
-                    .hypot(ly + r * 0.26 - self.look_dy * r * 0.12 * self.gaze_strength);
-                let spec_w = (1.0 - glow_dist / (r * 0.82)).clamp(0.0, 1.0);
-                let rim_w = ((ly - r * 0.15) / (r * 0.95)).clamp(0.0, 1.0);
-                let base = mix_rgb(self.rgb, self.side_rgb, rim_w * 0.52);
-                let shade = mix_rgb(
-                    base,
-                    mix_rgb(self.accent_rgb, [245.0, 252.0, 255.0], 0.45),
-                    spec_w * 0.42,
-                );
+                let mut shade = base_3pt;
+                if d_orb > -4.2 && d_orb < -1.1 && (nx * 0.5 + ny * 0.85) < -0.2 {
+                    let spec_w = (1.0 - (d_orb + 2.4).abs() / 1.6).clamp(0.0, 1.0);
+                    shade = mix_rgb(shade, [252.0, 254.0, 255.0], spec_w * 0.48);
+                }
+                let vx = self.look_dx * r * 0.14 * self.gaze_strength;
+                let vy = r * 0.02 + self.look_dy * r * 0.12 * self.gaze_strength;
+                let shade = eval_visor(vx, vy, r * 0.64, r * 0.40, r * 0.30, d_orb, shade);
                 (d_orb, shade)
             }
             SwarmBodyShape::DiamondPrism => {
-                // Faceted isometric FX crystal with split-plane 2.5D crystal lighting!
-                let cr = r * (0.14 + 0.14 * self.subd_ratio);
-                let d_dia = sd_rounded_diamond(lx, ly, r * 0.98, r * 1.02, cr);
-                let split_x = self.look_dx * r * 0.18 * self.gaze_strength;
-                let left_w = ((split_x - lx) / (r * 0.22 + 1.0)).clamp(0.0, 1.0);
-                let top_w = ((-ly) / (r * 0.65 + 1.0)).clamp(0.0, 1.0);
-                let faceted = mix_rgb(self.rgb, self.side_rgb, left_w * 0.65);
-                let shade = mix_rgb(
-                    faceted,
-                    mix_rgb(self.accent_rgb, [245.0, 248.0, 255.0], 0.35),
-                    top_w * 0.30,
-                );
+                // Faceted isometric crystal with crisp split-plane studio shading & flush inner visor
+                let cr = r * (0.12 + 0.08 * self.subd_ratio);
+                let d_dia = sd_rounded_diamond(lx, ly, r * 0.94, r * 0.98, cr);
+                let split_x = self.look_dx * r * 0.16 * self.gaze_strength;
+                let left_w = ((split_x - lx) / (r * 0.18 + 1.0)).clamp(0.0, 1.0);
+                let top_w = ((-ly) / (r * 0.60 + 1.0)).clamp(0.0, 1.0);
+                let faceted = mix_rgb(base_3pt, deep_shadow, left_w * 0.58);
+                let mut shade = mix_rgb(faceted, top_highlight, top_w * 0.34);
+                let vx = self.look_dx * r * 0.08 * self.gaze_strength;
+                let vy = self.look_dy * r * 0.07 * self.gaze_strength;
+                shade = eval_visor(vx, vy, r * 0.44, r * 0.30, r * 0.16, d_dia, shade);
                 (d_dia, shade)
             }
             SwarmBodyShape::HexieProtocol => {
-                // Softly rounded vertical MCP Protocol Hexagon
-                let cr = r * (0.20 + 0.16 * self.subd_ratio);
-                let d_hex = sd_rounded_hexagon(lx, ly, r * 0.82, cr);
-                // Crisp luminous top-facet cyan highlight rim
-                let rim_w = ((-ly - r * 0.52) / (r * 0.28)).clamp(0.0, 1.0);
-                let shade = mix_rgb(
-                    self.rgb,
-                    mix_rgb(self.rgb, [233.0, 246.0, 251.0], 0.35),
-                    rim_w * 0.55,
-                );
+                // Sculpted MCP Protocol Hexagon + recessed visor
+                let cr = r * (0.20 + 0.14 * self.subd_ratio);
+                let d_hex = sd_rounded_hexagon(lx, ly, r * 0.86, cr);
+                let rim_w = ((-ly - r * 0.48) / (r * 0.28)).clamp(0.0, 1.0);
+                let mut shade = mix_rgb(base_3pt, top_highlight, rim_w * 0.45);
+                let vx = self.look_dx * r * 0.12 * self.gaze_strength;
+                let vy = self.look_dy * r * 0.10 * self.gaze_strength;
+                shade = eval_visor(vx, vy, r * 0.54, r * 0.38, r * 0.21, d_hex, shade);
                 (d_hex, shade)
             }
             SwarmBodyShape::NodyBezier => {
-                // Rounded pointer-drop orb + deep navy inner face visor
+                // Sculpted Bezier pointer-drop + deep recessed glass visor
                 let top_orb = lx.hypot(ly + r * 0.08) - r * 0.92;
                 let tip = sd_capsule(lx, ly, 0.0, r * 0.18, 0.0, r * 0.92, r * 0.34);
                 let d_drop = smin(top_orb, tip, r * 0.38);
-                let d_visor = sd_round_box(lx, ly, 0.0, -r * 0.04, r * 0.66, r * 0.60, r * 0.48);
-                let visor_w = (0.5 - d_visor).clamp(0.0, 1.0);
-                let shade = mix_rgb(self.rgb, self.navy_rgb, visor_w);
+                let vx = self.look_dx * r * 0.12 * self.gaze_strength;
+                let vy = -r * 0.04 + self.look_dy * r * 0.10 * self.gaze_strength;
+                let shade = eval_visor(vx, vy, r * 0.58, r * 0.42, r * 0.30, d_drop, base_3pt);
                 (d_drop, shade)
             }
             SwarmBodyShape::GoopCat => {
@@ -450,7 +503,7 @@ impl CompanionNode {
                 let ear_l =
                     sd_capsule(lx, ly, -0.44 * r, -0.52 * r, -0.54 * r, -0.96 * r, 0.22 * r);
                 let ear_r = sd_capsule(lx, ly, 0.44 * r, -0.52 * r, 0.54 * r, -0.96 * r, 0.22 * r);
-                (smin(d_body, ear_l.min(ear_r), 0.26 * r), self.rgb)
+                (smin(d_body, ear_l.min(ear_r), 0.26 * r), base_3pt)
             }
         };
 
@@ -525,7 +578,7 @@ pub(crate) fn draw_goop_scene(
     sprites: &SpriteCache,
     scale: f32,
     font_scale: f32,
-    measure_text: &mut dyn FnMut(&str) -> i32,
+    measure_text: &mut dyn FnMut(bool, &str) -> i32,
 ) -> Vec<CursorTextLayout> {
     if cursors.is_empty() {
         return Vec::new();
@@ -543,13 +596,19 @@ pub(crate) fn draw_goop_scene(
         })
         .collect();
 
-    // 1. Subtle low-alpha dotted landmark tethers, declarative click bursts, and background signal auras
+    // 1. Subtle landmark tethers, declarative click bursts, and background signal/action/DCC/custom VFX
     for (c, node) in cursors.iter().zip(nodes.iter()) {
         let (r, g, b) = c.rgb;
         let cx = c.x as f32;
         let cy = c.y as f32;
         let op = c.opacity;
-        if let Some([ox, oy]) = c.rubber_band_from {
+        let is_drag = c.signal.as_ref().is_some_and(|s| {
+            matches!(
+                s.impression,
+                SwarmCursorImpression::Drag | SwarmCursorImpression::Grab
+            )
+        });
+        if !is_drag && let Some([ox, oy]) = c.rubber_band_from {
             canvas.draw_dashed_line(
                 ox,
                 oy,
@@ -558,15 +617,9 @@ pub(crate) fn draw_goop_scene(
                 1.5 * scale,
                 4.5 * scale,
                 5.0 * scale,
-                Rgba::new(r, g, b, (125.0 * op) as u8),
+                Rgba::new(r, g, b, (120.0 * op) as u8),
             );
-            canvas.fill_circle(ox, oy, 3.5 * scale, Rgba::new(r, g, b, (205.0 * op) as u8));
-            canvas.fill_circle(
-                ox,
-                oy,
-                1.8 * scale,
-                Rgba::new(233, 246, 251, (235.0 * op) as u8),
-            );
+            canvas.fill_circle(ox, oy, 3.2 * scale, Rgba::new(r, g, b, (195.0 * op) as u8));
         }
         for pulse in &c.pulses {
             draw_click_burst(
@@ -587,24 +640,28 @@ pub(crate) fn draw_goop_scene(
         draw_dcc_background_fx(canvas, c, node, vfx_s);
         draw_expressive_background_fx(canvas, c, node, skin, vfx_s);
         draw_custom_fx_layers(canvas, c, node, skin, scale, SwarmElementLayer::Background);
-        // Background DCC/Browser signal-slot auras (respects `effects.aura_style`)
         draw_signal_background_effects(canvas, c, node, skin, scale);
-        // Smooth orbiting 3-dot waiting halo when in Waiting lifecycle state
-        if c.lifecycle == CursorLifecycle::Waiting && op > 0.05 {
-            let orbit_r = (node.r * 1.48).max(16.0 * scale);
-            let dot_r = (2.6 * scale).max(1.8);
-            for k in 0..3 {
-                let ang = c.elapsed_secs * 2.8 + (k as f32) * (std::f32::consts::TAU / 3.0);
-                let pulse = 0.45 + 0.55 * (c.elapsed_secs * 4.0 + (k as f32) * 1.9).sin().abs();
-                let dx = node.cx + ang.cos() * orbit_r;
-                let dy = node.cy + ang.sin() * orbit_r;
-                canvas.fill_circle(
-                    dx,
-                    dy,
-                    dot_r * (0.8 + 0.35 * pulse),
-                    Rgba::new(c.rgb.0, c.rgb.1, c.rgb.2, (235.0 * op * pulse) as u8),
-                );
-            }
+        // Grounded 3D studio contact shadow under parametric companion (gives crisp depth on any UI!)
+        if !node.use_custom_sprite && op > 0.05 && c.dynamics.melt_amount < 0.05 {
+            let shadow_y = node.cy + node.r * 1.12;
+            let sw = node.r * 1.56;
+            let sh = (node.r * 0.34).max(4.0 * scale);
+            canvas.fill_round_rect(
+                node.cx - sw * 0.5,
+                shadow_y - sh * 0.5,
+                sw,
+                sh,
+                sh * 0.5,
+                Rgba::new(4, 8, 18, (64.0 * op) as u8),
+            );
+            canvas.fill_round_rect(
+                node.cx - sw * 0.34,
+                shadow_y - sh * 0.34,
+                sw * 0.68,
+                sh * 0.68,
+                sh * 0.34,
+                Rgba::new(4, 8, 18, (54.0 * op) as u8),
+            );
         }
     }
 
@@ -733,14 +790,16 @@ pub(crate) fn draw_goop_scene(
                     }
                 }
 
-                // Pure 1-device-pixel antialiased flat matte fill (ZERO dark halo/shadow fringe!)
+                // Sculpted studio fill + crisp 1.45px obsidian outer keyline for sharp readability on any viewport
                 if d_total < 0.75 {
                     let cov = (0.5 - d_total).clamp(0.0, 1.0);
                     if cov > 0.0 {
+                        let rim_w = ((d_total + 1.45) / 1.15).clamp(0.0, 1.0);
+                        let final_rgb = mix_rgb(col_total, [8.0, 13.0, 26.0], rim_w * 0.88);
                         let col = Rgba::new(
-                            col_total[0].clamp(0.0, 255.0) as u8,
-                            col_total[1].clamp(0.0, 255.0) as u8,
-                            col_total[2].clamp(0.0, 255.0) as u8,
+                            final_rgb[0].clamp(0.0, 255.0) as u8,
+                            final_rgb[1].clamp(0.0, 255.0) as u8,
+                            final_rgb[2].clamp(0.0, 255.0) as u8,
                             (255.0 * op_total) as u8,
                         );
                         canvas.blend_pixel(x, y, col, cov);
@@ -918,10 +977,11 @@ pub(crate) fn draw_goop_scene(
             }
             (None, None, None) => c.name.clone(),
         };
-        let tw = measure_text(&label);
-        let chip_w = (tw + pad_x * 2).max((64.0 * fscale) as i32);
+        let tw = measure_text(false, &label);
+        let dot_lead = (12.0 * fscale).round() as i32;
+        let chip_w = (tw + pad_x * 2 + dot_lead).max((68.0 * fscale) as i32);
         let chip_x = (node.cx as i32 - chip_w / 2).clamp(10, (canvas.width - chip_w - 10).max(10));
-        let chip_y = (node.cy as i32 + (node.r * 1.24) as i32 + (7.0 * fscale) as i32)
+        let chip_y = (node.cy as i32 + (node.r * 1.24) as i32 + (9.0 * fscale) as i32)
             .clamp(48, (canvas.height - chip_h - 10).max(48));
         chip_items.push((idx, label, chip_w));
         chip_rects.push([chip_x, chip_y, chip_w, chip_h]);
@@ -936,18 +996,28 @@ pub(crate) fn draw_goop_scene(
     );
 
     let pill_bg = skin.pill_bg_rgb();
+    let dot_lead = (12.0 * fscale).round() as i32;
     let mut layouts = Vec::with_capacity(chip_items.len());
     for ((idx, label, chip_w), [chip_x, chip_y, _, _]) in chip_items.into_iter().zip(chip_rects) {
         let c = cursors[idx];
         let (cr, cg, cb) = c.rgb;
         let op = c.opacity;
+        // Subtle frosted-glass drop shadow + dark studio pill + crisp Agent status dot
+        canvas.fill_round_rect(
+            chip_x as f32,
+            chip_y as f32 + 1.5 * fscale,
+            chip_w as f32,
+            chip_h as f32,
+            (chip_h as f32) * 0.5,
+            Rgba::new(4, 8, 18, (110.0 * op) as u8),
+        );
         canvas.fill_round_rect(
             chip_x as f32,
             chip_y as f32,
             chip_w as f32,
             chip_h as f32,
             (chip_h as f32) * 0.5,
-            Rgba::new(pill_bg.0, pill_bg.1, pill_bg.2, (224.0 * op) as u8),
+            Rgba::new(pill_bg.0, pill_bg.1, pill_bg.2, (236.0 * op) as u8),
         );
         canvas.stroke_round_rect(
             chip_x as f32,
@@ -955,13 +1025,30 @@ pub(crate) fn draw_goop_scene(
             chip_w as f32,
             chip_h as f32,
             (chip_h as f32) * 0.5,
-            1.15 * fscale,
-            Rgba::new(cr, cg, cb, (190.0 * op) as u8),
+            1.1 * fscale,
+            Rgba::new(cr, cg, cb, (150.0 * op) as u8),
+        );
+        // Clean colored Agent status dot on left of nameplate
+        let dot_cx = chip_x as f32 + pad_x as f32 + 3.0 * fscale;
+        let dot_cy = chip_y as f32 + chip_h as f32 * 0.5;
+        canvas.fill_circle(
+            dot_cx,
+            dot_cy,
+            3.2 * fscale,
+            Rgba::new(cr, cg, cb, (245.0 * op) as u8),
         );
         if c.target_progress.is_some() {
-            let bar_x = chip_x as f32 + 10.0 * fscale;
-            let bar_w = (chip_w as f32 - 20.0 * fscale).max(8.0);
+            let bar_x = chip_x as f32 + 11.0 * fscale;
+            let bar_w = (chip_w as f32 - 22.0 * fscale).max(8.0);
             let bar_y = (chip_y + chip_h) as f32 - 3.0 * fscale;
+            canvas.fill_round_rect(
+                bar_x,
+                bar_y,
+                bar_w,
+                2.0 * fscale,
+                1.0 * fscale,
+                Rgba::new(255, 255, 255, (32.0 * op) as u8),
+            );
             canvas.fill_round_rect(
                 bar_x,
                 bar_y,
@@ -980,87 +1067,69 @@ pub(crate) fn draw_goop_scene(
         {
             let dop = op * c.detail_opacity;
             let node = &nodes[idx];
-            let dtw = measure_text(thought);
-            let d_pad = (10.0 * fscale).round() as i32;
-            let bubble_w = (dtw + d_pad * 2).max((54.0 * fscale) as i32);
-            let bubble_h = (22.0 * fscale).round() as i32;
-            // Place above companion when room exists; when latched in top safe zone,
-            // float gracefully to the side so it never clips off the top edge.
-            let above_y = (node.cy - node.r * 1.32) as i32 - bubble_h - (10.0 * fscale) as i32;
+            // Measure with FONT_DETAIL so thought bubble hugs text tightly with zero dead space!
+            let dtw = measure_text(true, thought);
+            let d_pad = (9.0 * fscale).round() as i32;
+            let bubble_w = (dtw + d_pad * 2).max((48.0 * fscale) as i32);
+            let bubble_h = (21.0 * fscale).round() as i32;
+            let above_y = (node.cy - node.r * 1.66) as i32 - bubble_h - (10.0 * fscale) as i32;
             let (bx, by, tail_side) = if above_y >= 12 {
-                let x = (node.cx as i32 + (node.r * 0.25) as i32)
+                let x = (node.cx as i32 - bubble_w / 2)
                     .clamp(12, (canvas.width - bubble_w - 12).max(12));
                 (x, above_y, 0i32)
             } else {
                 let prefer_right =
-                    (node.cx as i32 + (node.r * 1.5) as i32 + bubble_w + 16) < canvas.width;
+                    (node.cx as i32 + (node.r * 1.55) as i32 + bubble_w + 16) < canvas.width;
                 let x = if prefer_right {
-                    (node.cx as i32 + (node.r * 1.45) as i32 + (10.0 * fscale) as i32)
+                    (node.cx as i32 + (node.r * 1.50) as i32 + (10.0 * fscale) as i32)
                         .clamp(12, (canvas.width - bubble_w - 12).max(12))
                 } else {
-                    (node.cx as i32 - (node.r * 1.45) as i32 - bubble_w - (10.0 * fscale) as i32)
+                    (node.cx as i32 - (node.r * 1.50) as i32 - bubble_w - (10.0 * fscale) as i32)
                         .clamp(12, (canvas.width - bubble_w - 12).max(12))
                 };
                 let y = (node.cy as i32 - bubble_h / 2)
                     .clamp(12, (canvas.height - bubble_h - 12).max(12));
                 (x, y, if prefer_right { 1 } else { -1 })
             };
-            // Cartoon thought-cloud connector dots leading from companion to bubble
-            let (d1x, d1y, d2x, d2y) = match tail_side {
-                0 => (
-                    node.cx + node.r * 0.45,
-                    node.cy - node.r * 1.05,
-                    (bx as f32 + 12.0 * fscale).min(node.cx + node.r * 0.85),
-                    by as f32 + bubble_h as f32 + 4.5 * fscale,
-                ),
-                1 => (
-                    node.cx + node.r * 1.08,
-                    node.cy - 2.0 * fscale,
-                    bx as f32 - 5.5 * fscale,
-                    by as f32 + bubble_h as f32 * 0.5,
-                ),
+            // Single sleek minimal pointer dot connecting companion to thought bubble
+            let (dx, dy) = match tail_side {
+                0 => (node.cx, by as f32 + bubble_h as f32 + 4.0 * fscale),
+                1 => (bx as f32 - 5.0 * fscale, by as f32 + bubble_h as f32 * 0.5),
                 _ => (
-                    node.cx - node.r * 1.08,
-                    node.cy - 2.0 * fscale,
-                    bx as f32 + bubble_w as f32 + 5.5 * fscale,
+                    bx as f32 + bubble_w as f32 + 5.0 * fscale,
                     by as f32 + bubble_h as f32 * 0.5,
                 ),
             };
             canvas.fill_circle(
-                d1x,
-                d1y,
-                2.4 * fscale,
-                Rgba::new(cr, cg, cb, (205.0 * dop) as u8),
+                dx,
+                dy,
+                2.2 * fscale,
+                Rgba::new(cr, cg, cb, (195.0 * dop) as u8),
             );
-            canvas.fill_circle(
-                d2x,
-                d2y,
-                3.6 * fscale,
-                Rgba::new(pill_bg.0, pill_bg.1, pill_bg.2, (232.0 * dop) as u8),
-            );
-            canvas.stroke_circle(
-                d2x,
-                d2y,
-                3.6 * fscale,
-                1.1 * fscale,
-                Rgba::new(cr, cg, cb, (205.0 * dop) as u8),
+            canvas.fill_round_rect(
+                bx as f32,
+                by as f32 + 1.0 * fscale,
+                bubble_w as f32,
+                bubble_h as f32,
+                (bubble_h as f32) * 0.45,
+                Rgba::new(4, 8, 18, (95.0 * dop) as u8),
             );
             canvas.fill_round_rect(
                 bx as f32,
                 by as f32,
                 bubble_w as f32,
                 bubble_h as f32,
-                (bubble_h as f32) * 0.48,
-                Rgba::new(pill_bg.0, pill_bg.1, pill_bg.2, (232.0 * dop) as u8),
+                (bubble_h as f32) * 0.45,
+                Rgba::new(pill_bg.0, pill_bg.1, pill_bg.2, (236.0 * dop) as u8),
             );
             canvas.stroke_round_rect(
                 bx as f32,
                 by as f32,
                 bubble_w as f32,
                 bubble_h as f32,
-                (bubble_h as f32) * 0.48,
-                1.2 * fscale,
-                Rgba::new(cr, cg, cb, (200.0 * dop) as u8),
+                (bubble_h as f32) * 0.45,
+                1.0 * fscale,
+                Rgba::new(cr, cg, cb, (140.0 * dop) as u8),
             );
             detail_text = Some(thought.to_owned());
             detail_rect = Some([
@@ -1074,7 +1143,7 @@ pub(crate) fn draw_goop_scene(
         layouts.push(CursorTextLayout {
             title_text: label,
             title_rect: [
-                chip_x + pad_x,
+                chip_x + pad_x + dot_lead,
                 chip_y + (2.0 * fscale) as i32,
                 chip_x + chip_w - pad_x + 4,
                 chip_y + chip_h - (2.0 * fscale) as i32,
@@ -1358,8 +1427,8 @@ fn format_signal_suffix(c: &ActiveSwarmCursor, skin: &SwarmSkinSpec) -> Option<S
     }
 }
 
-/// Draw celebration animations (independent of particle kind) plus signature
-/// companion micro-particles (Voxy drifting pixels, Hexie vertex node, Nody Bezier handles).
+/// Draw restrained companion accents (subtle high-speed slipstream, cohesive
+/// celebration burst, and Hexie/Nody signature geometry — zero idle/work confetti!).
 fn draw_companion_particles(
     canvas: &mut Canvas<'_>,
     c: &ActiveSwarmCursor,
@@ -1370,236 +1439,105 @@ fn draw_companion_particles(
     let r = node.r;
     let op = node.opacity;
     let phase = c.anim_phase * (skin.particles.orbit_speed / 3.0).max(0.2);
-    let vel_lag_x = (-(c.vx as f32) * 0.015).clamp(-r * 0.35, r * 0.35);
-    let vel_lag_y = (-(c.vy as f32) * 0.015).clamp(-r * 0.35, r * 0.35);
-    let sec = skin.secondary_rgb();
+    let vel_lag_x = (-(c.vx as f32) * 0.015).clamp(-r * 0.32, r * 0.32);
+    let vel_lag_y = (-(c.vy as f32) * 0.015).clamp(-r * 0.32, r * 0.32);
     let acc = skin.accent_rgb();
     let ice = skin.eye_rgb();
 
-    // 0. Dynamic velocity wake particles (stardust/voxel motes trailing behind brisk movement!)
+    // 0. Subtle 2-mote slipstream wake only during genuinely fast travel (zero clutter when stationary)
     let vx = c.vx as f32;
     let vy = c.vy as f32;
     let spd = vx.hypot(vy);
-    if spd > 38.0 {
+    if spd > 110.0 {
         let nx = -vx / spd;
         let ny = -vy / spd;
-        let px = -ny;
-        let py = nx;
-        let wake_strength = ((spd - 38.0) / 180.0).clamp(0.25, 1.0);
-        for i in 0..4usize {
+        let wake_strength = ((spd - 110.0) / 220.0).clamp(0.25, 0.85);
+        for i in 0..2usize {
             let fi = (i + 1) as f32;
-            let dist = r * (0.95 + fi * 0.42) * (0.75 + 0.35 * wake_strength);
-            let flutter = ((phase * 3.2 + fi * 1.4).sin()) * r * 0.14;
-            let wx = node.cx + nx * dist + px * flutter;
-            let wy = node.cy + ny * dist + py * flutter;
-            let fade = (1.0 - fi * 0.21).max(0.18) * wake_strength * op;
-            let (wr, wg, wb) = if i % 2 == 0 { c.rgb } else { acc };
-            let sz = (r * (0.20 - fi * 0.03)).max(2.2 * scale);
-            if i % 2 == 0 {
-                canvas.fill_round_rect(
-                    wx - sz * 0.5,
-                    wy - sz * 0.5,
-                    sz,
-                    sz,
-                    sz * 0.32,
-                    Rgba::new(wr, wg, wb, (215.0 * fade) as u8),
-                );
-            } else {
-                canvas.draw_four_point_star(
-                    wx,
-                    wy,
-                    sz * 0.85,
-                    1.1 * scale,
-                    Rgba::new(ice.0, ice.1, ice.2, (205.0 * fade) as u8),
-                );
-            }
-        }
-    }
-
-    // 0b. State-reactive expressive micro-VFX across Wave / Work / Review (all skins + Codex Pets!)
-    if c.mood == SwarmGoopMood::Shy {
-        // Cheerful twin wave sparkles + soft welcoming outer halo
-        let pulse = 0.5 + 0.5 * (phase * 2.4).sin();
-        canvas.stroke_circle(
-            node.cx,
-            node.cy,
-            r * (1.24 + 0.14 * pulse),
-            1.4 * scale,
-            Rgba::new(
-                acc.0,
-                acc.1,
-                acc.2,
-                (115.0 * (1.0 - pulse * 0.4) * op) as u8,
-            ),
-        );
-        for side in [-1.0f32, 1.0] {
-            let sx = node.cx + side * r * 1.15;
-            let sy = node.cy - r * (0.95 + 0.16 * (phase * 2.8 + side).sin());
-            canvas.draw_four_point_star(
-                sx,
-                sy,
-                (r * 0.24).max(3.4 * scale),
-                1.3 * scale,
-                Rgba::new(ice.0, ice.1, ice.2, (235.0 * op) as u8),
-            );
-        }
-    } else if c.mood == SwarmGoopMood::Work && spd <= 38.0 {
-        // Luminous rotating orbital energy comet + active work sparks
-        let comet_r = r * 1.38;
-        for step in 0..5usize {
-            let ang = phase * 1.85 - (step as f32) * 0.24;
-            let ox = node.cx + ang.cos() * comet_r;
-            let oy = node.cy + ang.sin() * comet_r;
-            let fade = (1.0 - step as f32 * 0.18).max(0.18);
-            let dot_r = (r * (0.12 - step as f32 * 0.014)).max(1.6 * scale);
-            let (dr, dg, db) = if step == 0 { ice } else { c.rgb };
+            let dist = r * (1.15 + fi * 0.48);
+            let wx = node.cx + nx * dist;
+            let wy = node.cy + ny * dist;
+            let fade = (1.0 - fi * 0.35).max(0.20) * wake_strength * op;
+            let sz = (r * (0.15 - fi * 0.03)).max(2.2 * scale);
             canvas.fill_circle(
-                ox,
-                oy,
-                dot_r,
-                Rgba::new(dr, dg, db, (215.0 * fade * op) as u8),
+                wx,
+                wy,
+                sz,
+                Rgba::new(c.rgb.0, c.rgb.1, c.rgb.2, (165.0 * fade) as u8),
             );
         }
-    } else if c.mood == SwarmGoopMood::Look && c.look_at.is_some() {
-        // Directional review focus-reticle glint oriented toward `look_at`
-        let len = c.look_dx.hypot(c.look_dy).max(0.001);
-        let dx = c.look_dx / len;
-        let dy = c.look_dy / len;
-        let gx = node.cx + dx * r * 1.42;
-        let gy = node.cy + dy * r * 1.42;
-        let pulse = 0.75 + 0.25 * (phase * 2.0).sin();
-        canvas.stroke_circle(
-            gx,
-            gy,
-            (r * 0.20 * pulse).max(3.2 * scale),
-            1.3 * scale,
-            Rgba::new(ice.0, ice.1, ice.2, (210.0 * op) as u8),
-        );
-        canvas.fill_circle(
-            gx,
-            gy,
-            (r * 0.07).max(1.4 * scale),
-            Rgba::new(acc.0, acc.1, acc.2, (240.0 * op) as u8),
-        );
     }
 
-    // 1. Declarative celebration visual (`motion.celebrate_animation` + `effects.celebrate_colors/count`)
+    // 1. Clean, cohesive celebration effect on Happy/Done (honors custom celebrate_count & celebrate_colors!)
     if c.mood == SwarmGoopMood::Happy {
+        let succ = skin.success_rgb();
+        let count = usize::from(skin.effects.celebrate_count.min(12));
         let palette = skin.celebrate_palette_rgb(c.rgb);
-        let count = usize::from(skin.effects.celebrate_count).max(8);
-        let burst_t = (c.celebrate_age * 1.8).clamp(0.0, 1.0);
-        let burst_eased = 1.0 - (1.0 - burst_t).powi(3);
+        let use_custom_palette = !skin.effects.celebrate_colors.is_empty();
         match skin.motion.celebrate_animation {
             SwarmCelebrateAnimation::None => {}
-            SwarmCelebrateAnimation::ConfettiHop => {
-                // Expanding soft joy halo + ballistic-arc tumbling confetti voxels + rising sparkles!
-                let ring_t = (c.celebrate_age * 1.1) % 1.0;
+            SwarmCelebrateAnimation::ConfettiHop | SwarmCelebrateAnimation::RingBurst => {
+                let ring_t = (c.celebrate_age * 1.05) % 1.0;
                 canvas.stroke_circle(
                     node.cx,
                     node.cy,
-                    r * (1.12 + ring_t * 0.92),
+                    r * (1.12 + ring_t * 0.82),
                     1.8 * scale,
-                    Rgba::new(acc.0, acc.1, acc.2, ((1.0 - ring_t) * 165.0 * op) as u8),
+                    Rgba::new(succ.0, succ.1, succ.2, ((1.0 - ring_t) * 180.0 * op) as u8),
                 );
-                if count > 0 {
-                    for i in 0..count {
-                        let (cr, cg, cb) = palette[i % palette.len()];
-                        let ang =
-                            phase * 0.82 + (i as f32) * (std::f32::consts::TAU / count as f32);
-                        let arc_lift =
-                            ((phase * 1.6 + i as f32 * 0.9).sin() * 0.5 + 0.5) * r * 0.22;
-                        let orbit_r =
-                            r * (1.30 + 0.40 * burst_eased + 0.10 * (phase + i as f32).sin());
-                        let ox = node.cx + ang.cos() * orbit_r;
-                        let oy = node.cy + ang.sin() * orbit_r * 0.80
-                            - r * 0.16 * burst_eased
-                            - arc_lift;
-                        let s = (r * (0.26 - 0.02 * (i % 3) as f32)).max(3.4 * scale);
-                        if i % 3 == 0 {
-                            canvas.draw_four_point_star(
-                                ox,
-                                oy,
-                                s * 0.72,
-                                1.3 * scale,
-                                Rgba::new(cr, cg, cb, (248.0 * op) as u8),
-                            );
-                        } else {
-                            canvas.fill_round_rect(
-                                ox - s * 0.5,
-                                oy - s * 0.5,
-                                s,
-                                s,
-                                s * 0.25,
-                                Rgba::new(cr, cg, cb, (245.0 * op) as u8),
-                            );
-                        }
-                    }
+                for i in 0..count {
+                    let ang = phase * 0.55
+                        + (i as f32 / count.max(1) as f32) * std::f32::consts::TAU
+                        + 0.4;
+                    let orbit_r = r * 1.48;
+                    let ox = node.cx + ang.cos() * orbit_r;
+                    let oy = node.cy + ang.sin() * orbit_r * 0.78 - r * 0.14;
+                    let sr = (r * 0.16).max(3.0 * scale);
+                    let (pr, pg, pb) = if use_custom_palette {
+                        palette[i % palette.len()]
+                    } else if i % 2 == 0 {
+                        succ
+                    } else {
+                        ice
+                    };
+                    canvas.draw_four_point_star(
+                        ox,
+                        oy,
+                        sr,
+                        1.3 * scale,
+                        Rgba::new(pr, pg, pb, (228.0 * op) as u8),
+                    );
                 }
-            }
-            SwarmCelebrateAnimation::RingBurst => {
-                let cycle = (c.celebrate_age * 0.95) % 1.0;
-                let (c0r, c0g, c0b) = palette[0];
-                let (c1r, c1g, c1b) = palette[1 % palette.len()];
-                let rad1 = r * (1.05 + cycle * 0.95);
-                let a1 = ((1.0 - cycle) * 210.0 * op) as u8;
-                canvas.stroke_circle(
-                    node.cx,
-                    node.cy,
-                    rad1,
-                    2.2 * scale,
-                    Rgba::new(c0r, c0g, c0b, a1),
-                );
-                let cycle2 = (cycle + 0.5) % 1.0;
-                let rad2 = r * (1.05 + cycle2 * 0.95);
-                let a2 = ((1.0 - cycle2) * 185.0 * op) as u8;
-                canvas.stroke_circle(
-                    node.cx,
-                    node.cy,
-                    rad2,
-                    1.6 * scale,
-                    Rgba::new(c1r, c1g, c1b, a2),
-                );
             }
             SwarmCelebrateAnimation::HaloSpin => {
                 let halo_r = r * 1.38;
-                let (hr, hg, hb) = palette[1 % palette.len()];
                 canvas.stroke_circle(
                     node.cx,
                     node.cy,
                     halo_r,
-                    1.8 * scale,
-                    Rgba::new(hr, hg, hb, (155.0 * op) as u8),
+                    1.6 * scale,
+                    Rgba::new(succ.0, succ.1, succ.2, (150.0 * op) as u8),
                 );
-                let n = count.clamp(3, 8);
-                for i in 0..n {
-                    let (cr, cg, cb) = palette[i % palette.len()];
-                    let ang = phase * 1.15 + (i as f32) * (std::f32::consts::TAU / n as f32);
-                    let ox = node.cx + ang.cos() * halo_r;
-                    let oy = node.cy + ang.sin() * halo_r;
-                    canvas.fill_circle(
-                        ox,
-                        oy,
-                        (r * 0.14).max(2.6 * scale),
-                        Rgba::new(cr, cg, cb, (245.0 * op) as u8),
-                    );
-                }
             }
             SwarmCelebrateAnimation::SparkleRise => {
-                let n = count.clamp(2, 10);
-                for i in 0..n {
-                    let (cr, cg, cb) = palette[i % palette.len()];
-                    let u = ((c.celebrate_age * 0.85) + (i as f32) / (n as f32)) % 1.0;
-                    let spread = ((i as f32) - (n as f32 - 1.0) * 0.5) / (n as f32).max(1.0);
-                    let sx = node.cx + spread * r * 2.5 + (phase + i as f32).sin() * r * 0.18;
-                    let sy = node.cy + r * 0.35 - u * r * 2.35;
+                for i in 0..count {
+                    let u = ((c.celebrate_age * 0.85) + (i as f32 / count.max(1) as f32)) % 1.0;
+                    let spread = (i as f32 - (count as f32 - 1.0) * 0.5) * 0.36;
+                    let sx = node.cx + spread * r * 1.45;
+                    let sy = node.cy + r * 0.2 - u * r * 2.1;
                     let fade = (1.0 - u).clamp(0.0, 1.0);
-                    let sr = (r * 0.24 * (0.65 + 0.35 * fade)).max(3.2 * scale);
+                    let sr = (r * 0.18).max(3.0 * scale);
+                    let (pr, pg, pb) = if use_custom_palette {
+                        palette[i % palette.len()]
+                    } else {
+                        succ
+                    };
                     canvas.draw_four_point_star(
                         sx,
                         sy,
                         sr,
-                        1.4 * scale,
-                        Rgba::new(cr, cg, cb, (245.0 * fade * op) as u8),
+                        1.3 * scale,
+                        Rgba::new(pr, pg, pb, (235.0 * fade * op) as u8),
                     );
                 }
             }
@@ -1612,140 +1550,48 @@ fn draw_companion_particles(
     }
 
     match skin.particles.kind {
-        SwarmParticleKind::Voxels => {
-            if c.mood == SwarmGoopMood::Idle
-                && skin.motion.idle_animation == SwarmIdleAnimation::OrbitalHover
-            {
-                // 100% original Voxy Free-Hover Idle: inclined orbital halo of 3-4 glowing pixel-voxels!
-                let count = skin.particles.count.clamp(3, 4) as usize;
-                let cols = [c.rgb, sec, acc, ice];
-                for i in 0..count {
-                    let ang = phase * 0.65 + (i as f32) * (std::f32::consts::TAU / count as f32);
-                    let depth = 0.82 + 0.24 * ang.sin();
-                    let ox = node.cx + ang.cos() * r * 1.48;
-                    let oy = node.cy + ang.sin() * r * 0.62 - r * 0.26;
-                    let s = (r * 0.26 * depth).max(3.4 * scale);
-                    let (cr, cg, cb) = cols[i % cols.len()];
-                    canvas.fill_round_rect(
-                        ox - s * 0.5,
-                        oy - s * 0.5,
-                        s,
-                        s,
-                        s * 0.25,
-                        Rgba::new(cr, cg, cb, (235.0 * op) as u8),
-                    );
-                }
-            } else {
-                // Active work/look or non-orbital idle: drifting square pixel-voxels off shoulder
-                let b1 = phase.sin() * r * 0.09;
-                let s1 = (r * 0.34).max(4.5 * scale);
-                let p1x = node.cx - r * 1.18 + vel_lag_x - s1 * 0.5;
-                let p1y = node.cy - r * 1.12 + b1 + vel_lag_y - s1 * 0.5;
-                canvas.fill_round_rect(
-                    p1x,
-                    p1y,
-                    s1,
-                    s1,
-                    s1 * 0.24,
-                    Rgba::new(c.rgb.0, c.rgb.1, c.rgb.2, (245.0 * op) as u8),
-                );
-                if skin.particles.count >= 2 {
-                    let b2 = (phase * 1.25 + 1.1).cos() * r * 0.10;
-                    let s2 = (r * 0.25).max(3.5 * scale);
-                    let p2x = node.cx - r * 1.46 + vel_lag_x * 1.35 - s2 * 0.5;
-                    let p2y = node.cy - r * 0.62 + b2 + vel_lag_y * 1.35 - s2 * 0.5;
-                    canvas.fill_round_rect(
-                        p2x,
-                        p2y,
-                        s2,
-                        s2,
-                        s2 * 0.24,
-                        Rgba::new(sec.0, sec.1, sec.2, (230.0 * op) as u8),
-                    );
-                }
-                if skin.particles.count >= 3 {
-                    let b3 = (phase * 1.55 + 2.3).sin() * r * 0.11;
-                    let s3 = (r * 0.20).max(3.0 * scale);
-                    let p3x = node.cx + r * 1.22 + vel_lag_x * 1.15 - s3 * 0.5;
-                    let p3y = node.cy - r * 0.96 + b3 + vel_lag_y * 1.15 - s3 * 0.5;
-                    canvas.fill_round_rect(
-                        p3x,
-                        p3y,
-                        s3,
-                        s3,
-                        s3 * 0.25,
-                        Rgba::new(acc.0, acc.1, acc.2, (235.0 * op) as u8),
-                    );
-                }
-                if skin.particles.count >= 4 {
-                    let b4 = (phase * 1.85 + 0.7).cos() * r * 0.10;
-                    let s4 = (r * 0.18).max(2.8 * scale);
-                    let p4x = node.cx + r * 1.36 + vel_lag_x * 1.45 - s4 * 0.5;
-                    let p4y = node.cy - r * 0.34 + b4 + vel_lag_y * 1.45 - s4 * 0.5;
-                    canvas.fill_round_rect(
-                        p4x,
-                        p4y,
-                        s4,
-                        s4,
-                        s4 * 0.25,
-                        Rgba::new(ice.0, ice.1, ice.2, (220.0 * op) as u8),
-                    );
-                }
-            }
-            // Tiny crisp ice pixel accent nested inside top-left corner of Voxy (parametric Voxy only!)
-            if node.body_shape == SwarmBodyShape::VoxySubd && !node.use_custom_sprite {
-                let in_s = (r * 0.21).max(3.0 * scale);
-                canvas.fill_round_rect(
-                    node.cx - r * 0.68 + c.look_dx * r * 0.10 * node.gaze_strength - in_s * 0.5,
-                    node.cy - r * 0.60 - in_s * 0.5,
-                    in_s,
-                    in_s,
-                    in_s * 0.24,
-                    Rgba::new(ice.0, ice.1, ice.2, (220.0 * op) as u8),
-                );
-            }
+        SwarmParticleKind::Voxels | SwarmParticleKind::None => {
+            // Precision top-left chassis glint only (replaces noisy 4-cube shoulder scatter!)
         }
         SwarmParticleKind::VertexNode => {
-            // Hexie tethered floating MCP vertex-node orb on top-right facet
-            let bob = phase.sin() * r * 0.08;
-            let nx = node.cx + r * 0.86 + vel_lag_x;
+            let bob = phase.sin() * r * 0.06;
+            let nx = node.cx + r * 0.92 + vel_lag_x;
             let ny = node.cy - r * 1.04 + bob + vel_lag_y;
             canvas.draw_dashed_line(
-                node.cx + r * 0.44,
+                node.cx + r * 0.48,
                 node.cy - r * 0.68,
                 nx,
                 ny,
-                1.4 * scale,
+                1.3 * scale,
                 3.0 * scale,
                 3.0 * scale,
-                Rgba::new(acc.0, acc.1, acc.2, (220.0 * op) as u8),
+                Rgba::new(acc.0, acc.1, acc.2, (195.0 * op) as u8),
             );
             canvas.fill_circle(
                 nx,
                 ny,
-                (r * 0.22).max(3.8 * scale),
-                Rgba::new(22, 185, 230, (250.0 * op) as u8),
+                (r * 0.18).max(3.4 * scale),
+                Rgba::new(c.rgb.0, c.rgb.1, c.rgb.2, (245.0 * op) as u8),
             );
             canvas.fill_circle(
                 nx,
                 ny,
-                (r * 0.09).max(1.6 * scale),
-                Rgba::new(ice.0, ice.1, ice.2, (250.0 * op) as u8),
+                (r * 0.08).max(1.5 * scale),
+                Rgba::new(ice.0, ice.1, ice.2, (245.0 * op) as u8),
             );
         }
         SwarmParticleKind::BezierHandles => {
-            // Nody floating Bezier tangent arc + twin hollow control-vertex rings
-            let sway = phase.sin() * r * 0.06;
-            let lx = node.cx - r * 0.96 + vel_lag_x;
-            let ly = node.cy - r * 0.82 + sway + vel_lag_y;
-            let rx = node.cx + r * 0.96 + vel_lag_x;
-            let ry = node.cy - r * 0.82 - sway + vel_lag_y;
+            let sway = phase.sin() * r * 0.05;
+            let lx = node.cx - r * 0.98 + vel_lag_x;
+            let ly = node.cy - r * 0.84 + sway + vel_lag_y;
+            let rx = node.cx + r * 0.98 + vel_lag_x;
+            let ry = node.cy - r * 0.84 - sway + vel_lag_y;
             let mid_x = node.cx + vel_lag_x * 0.5;
             let mid_y = node.cy - r * 1.24 + vel_lag_y * 0.5;
-            let arc_col = Rgba::new(22, 185, 230, (230.0 * op) as u8);
-            canvas.draw_line(lx, ly, mid_x, mid_y, 1.5 * scale, arc_col);
-            canvas.draw_line(mid_x, mid_y, rx, ry, 1.5 * scale, arc_col);
-            let hr = (r * 0.16).max(3.0 * scale);
+            let arc_col = Rgba::new(c.rgb.0, c.rgb.1, c.rgb.2, (215.0 * op) as u8);
+            canvas.draw_line(lx, ly, mid_x, mid_y, 1.4 * scale, arc_col);
+            canvas.draw_line(mid_x, mid_y, rx, ry, 1.4 * scale, arc_col);
+            let hr = (r * 0.14).max(2.8 * scale);
             let navy = skin.navy_rgb();
             for (hx, hy) in [(lx, ly), (rx, ry)] {
                 canvas.fill_circle(
@@ -1758,12 +1604,11 @@ fn draw_companion_particles(
                     hx,
                     hy,
                     hr,
-                    1.4 * scale,
-                    Rgba::new(ice.0, ice.1, ice.2, (250.0 * op) as u8),
+                    1.3 * scale,
+                    Rgba::new(ice.0, ice.1, ice.2, (245.0 * op) as u8),
                 );
             }
         }
-        SwarmParticleKind::None => {}
     }
 }
 
@@ -1908,48 +1753,22 @@ fn draw_signal_background_effects(
     }
 
     if sig.impression == SwarmCursorImpression::Light {
-        // Warm studio key-light directional rays + shimmering bokeh star glints
         let warm = skin.warn_rgb();
-        let lcol = Rgba::new(warm.0, warm.1, warm.2, (175.0 * op) as u8);
-        for ang in [-0.50f32, 0.0, 0.50] {
-            let x0 = node.cx + r * 1.12 * ang.cos();
-            let y0 = node.cy + r * 1.12 * ang.sin();
-            let x1 = node.cx + r * 1.76 * ang.cos();
-            let y1 = node.cy + r * 1.76 * ang.sin();
-            canvas.draw_line(x0, y0, x1, y1, 1.8 * scale, lcol);
-        }
-        let glint_t = 0.65 + 0.35 * (c.anim_phase * 2.2).sin();
-        canvas.draw_four_point_star(
-            node.cx + r * 1.56,
-            node.cy - r * 0.72,
-            (r * 0.24 * glint_t).max(3.2 * scale),
-            1.2 * scale,
-            Rgba::new(255, 245, 200, (230.0 * op) as u8),
-        );
-    }
-
-    if sig.impression == SwarmCursorImpression::Sim {
-        // Swirling simulation vortex micro-particles
-        let acc = skin.accent_rgb();
-        for i in 0..6usize {
-            let fi = i as f32;
-            let ang = c.anim_phase * 2.1 + fi * (std::f32::consts::TAU / 6.0);
-            let swirl_r = r * (1.15 + 0.32 * ((c.anim_phase + fi * 0.7).sin() * 0.5 + 0.5));
-            let sx = node.cx + ang.cos() * swirl_r;
-            let sy = node.cy + ang.sin() * swirl_r;
-            let (sr, sg, sb) = if i % 2 == 0 { c.rgb } else { acc };
-            canvas.fill_circle(
-                sx,
-                sy,
-                (r * 0.11).max(2.0 * scale),
-                Rgba::new(sr, sg, sb, (210.0 * op) as u8),
-            );
+        let lcol = Rgba::new(warm.0, warm.1, warm.2, (195.0 * op) as u8);
+        for ang in [-0.45f32, 0.0, 0.45] {
+            let x0 = node.cx + r * 1.18 * ang.cos();
+            let y0 = node.cy + r * 1.18 * ang.sin();
+            let x1 = node.cx + r * 1.72 * ang.cos();
+            let y1 = node.cy + r * 1.72 * ang.sin();
+            canvas.draw_line(x0, y0, x1, y1, 2.0 * scale, lcol);
         }
     }
 }
 
-/// Draw crisp foreground DCC/Browser signal-slot indicators (SubD cage brackets,
-/// Bevel chamfers, UV 2x2 checker tile, Boolean cut, Extrude arrow, Type caret, Wait voxels).
+/// Draw crisp foreground modeling-modifier signal indicators (SubD cage brackets,
+/// Bevel chamfers, Boolean cut, Extrude arrow, Warn frame). Dedicated DCC/Action
+/// states (`Rig`, `Render`, `Sim`, `Uv`, `Shader`, `Keyframe`, `Type`, `Wait`) are
+/// rendered exclusively by `dcc_fx.rs` and `action_fx.rs` so layers never pile up!
 fn draw_signal_foreground_effects(
     canvas: &mut Canvas<'_>,
     c: &ActiveSwarmCursor,
@@ -1969,13 +1788,13 @@ fn draw_signal_foreground_effects(
     let warn = skin.warn_rgb();
     let mod_lower = sig.modifier.as_deref().unwrap_or("").to_ascii_lowercase();
 
-    // Wireframe / SubD-0 cage corner ticks framing Voxy's cube!
+    // Wireframe / SubD-0 cage corner ticks framing Voxy's cube
     if sig.wireframe == Some(true) || sig.subd_level == Some(0) {
-        let bx = r * 1.16;
-        let by = r * 1.10;
-        let tick = (r * 0.30).max(4.5 * scale);
-        let col = Rgba::new(ice.0, ice.1, ice.2, (215.0 * op) as u8);
-        let th = 1.4 * scale;
+        let bx = r * 1.20;
+        let by = r * 1.14;
+        let tick = (r * 0.28).max(5.0 * scale);
+        let col = Rgba::new(ice.0, ice.1, ice.2, (220.0 * op) as u8);
+        let th = 1.6 * scale;
         for sx in [-1.0f32, 1.0] {
             for sy in [-1.0f32, 1.0] {
                 let cx = node.cx + sx * bx;
@@ -1987,174 +1806,67 @@ fn draw_signal_foreground_effects(
     }
 
     if sig.impression == SwarmCursorImpression::Bevel || mod_lower.contains("bevel") {
-        // Luminous 45-degree chamfer accent lines on top-right & bottom-left corners
         let col = Rgba::new(ice.0, ice.1, ice.2, (240.0 * op) as u8);
         canvas.draw_line(
-            node.cx + r * 0.56,
-            node.cy - r * 1.06,
-            node.cx + r * 1.10,
-            node.cy - r * 0.52,
-            2.1 * scale,
+            node.cx + r * 0.60,
+            node.cy - r * 1.12,
+            node.cx + r * 1.14,
+            node.cy - r * 0.58,
+            2.2 * scale,
             col,
         );
-        canvas.draw_line(
-            node.cx - r * 1.10,
-            node.cy + r * 0.52,
-            node.cx - r * 0.56,
-            node.cy + r * 1.06,
-            2.1 * scale,
-            col,
-        );
-    }
-
-    if sig.impression == SwarmCursorImpression::Uv || mod_lower.contains("uv") {
-        // Adorable 2x2 cyan/ice UV checkerboard badge at top-right shoulder
-        let cell = (r * 0.24).max(3.5 * scale);
-        let ox = node.cx + r * 0.84;
-        let oy = node.cy - r * 1.08;
-        for row in 0..2 {
-            for col_i in 0..2 {
-                let light = (row + col_i) % 2 == 0;
-                let rgba = if light {
-                    Rgba::new(ice.0, ice.1, ice.2, (245.0 * op) as u8)
-                } else {
-                    Rgba::new(11, 31, 69, (240.0 * op) as u8)
-                };
-                canvas.fill_round_rect(
-                    ox + (col_i as f32) * cell,
-                    oy + (row as f32) * cell,
-                    cell,
-                    cell,
-                    1.0,
-                    rgba,
-                );
-            }
-        }
     }
 
     if sig.impression == SwarmCursorImpression::Extrude || mod_lower.contains("extrude") {
-        let ax0 = node.cx + r * 1.10;
-        let ax1 = node.cx + r * 1.66;
+        let ax0 = node.cx + r * 1.18;
+        let ax1 = node.cx + r * 1.72;
         let col = Rgba::new(ice.0, ice.1, ice.2, (240.0 * op) as u8);
-        canvas.draw_line(ax0, node.cy, ax1, node.cy, 2.0 * scale, col);
+        canvas.draw_line(ax0, node.cy, ax1, node.cy, 2.2 * scale, col);
         canvas.draw_line(
             ax1,
             node.cy,
-            ax1 - r * 0.26,
-            node.cy - r * 0.22,
-            2.0 * scale,
+            ax1 - r * 0.24,
+            node.cy - r * 0.20,
+            2.2 * scale,
             col,
         );
         canvas.draw_line(
             ax1,
             node.cy,
-            ax1 - r * 0.26,
-            node.cy + r * 0.22,
-            2.0 * scale,
+            ax1 - r * 0.24,
+            node.cy + r * 0.20,
+            2.2 * scale,
             col,
         );
     }
 
     if sig.impression == SwarmCursorImpression::Boolean || mod_lower.contains("bool") {
-        let s = r * 0.58;
+        let s = r * 0.62;
         canvas.stroke_round_rect(
-            node.cx + r * 0.52,
-            node.cy - r * 1.12,
+            node.cx + r * 0.58,
+            node.cy - r * 1.16,
             s,
             s,
             s * 0.18,
-            1.6 * scale,
+            1.8 * scale,
             Rgba::new(warn.0, warn.1, warn.2, (235.0 * op) as u8),
         );
-    }
-
-    if sig.impression == SwarmCursorImpression::Render {
-        // Horizontal live scanline sweep across Voxy's face
-        let scan_t = (c.anim_phase * 0.45).sin();
-        let sy = node.cy + scan_t * r * 0.68;
-        canvas.draw_line(
-            node.cx - r * 0.88,
-            sy,
-            node.cx + r * 0.88,
-            sy,
-            1.8 * scale,
-            Rgba::new(ice.0, ice.1, ice.2, (210.0 * op) as u8),
-        );
-    }
-
-    if sig.impression == SwarmCursorImpression::Type {
-        // Pulsing vertical text caret beside Voxy
-        let blink_on = (c.anim_phase * 2.2).sin() > -0.2;
-        if blink_on {
-            let cx = node.cx + r * 1.24;
-            canvas.draw_line(
-                cx,
-                node.cy - r * 0.56,
-                cx,
-                node.cy + r * 0.56,
-                2.2 * scale,
-                Rgba::new(ice.0, ice.1, ice.2, (245.0 * op) as u8),
-            );
-        }
-    }
-
-    if sig.impression == SwarmCursorImpression::Wait {
-        // Smooth 6-dot comet-tail orbiting progress spinner (head-to-tail alpha & radius taper)
-        let acc = skin.accent_rgb();
-        for i in 0..6usize {
-            let tail = i as f32 / 5.0;
-            let ang = c.anim_phase * 2.4 - (i as f32) * 0.48;
-            let ox = node.cx + ang.cos() * r * 1.38;
-            let oy = node.cy + ang.sin() * r * 1.38;
-            let rad = (r * (0.16 - 0.08 * tail)).max(1.8 * scale);
-            let alpha = ((1.0 - tail * 0.72) * 245.0 * op) as u8;
-            let (wr, wg, wb) = if i == 0 {
-                ice
-            } else if i <= 2 {
-                c.rgb
-            } else {
-                acc
-            };
-            canvas.fill_circle(ox, oy, rad, Rgba::new(wr, wg, wb, alpha));
-        }
     }
 
     if sig.impression == SwarmCursorImpression::Warn {
-        let pulse = 0.5 + 0.5 * (c.anim_phase * 3.0).sin();
-        canvas.stroke_round_rect(
-            node.cx - r * 1.10,
-            node.cy - r * 1.04,
-            r * 2.20,
-            r * 2.08,
-            r * 0.52,
-            2.0 * scale,
-            Rgba::new(warn.0, warn.1, warn.2, (235.0 * op) as u8),
-        );
-        // Outer pulsing amber radar halo + top-right alert spark ticks
+        let pulse = 0.5 + 0.5 * (c.anim_phase * 2.8).sin();
         canvas.stroke_circle(
             node.cx,
             node.cy,
-            r * (1.30 + 0.16 * pulse),
-            1.4 * scale,
+            r * (1.28 + 0.12 * pulse),
+            1.8 * scale,
             Rgba::new(
                 warn.0,
                 warn.1,
                 warn.2,
-                ((1.0 - pulse * 0.65) * 170.0 * op) as u8,
+                ((1.0 - pulse * 0.45) * 200.0 * op) as u8,
             ),
         );
-        for side in [-1.0f32, 1.0] {
-            let tx = node.cx + side * r * 1.18;
-            let ty = node.cy - r * 1.06;
-            canvas.draw_line(
-                tx,
-                ty,
-                tx + side * r * 0.24,
-                ty - r * 0.22,
-                1.8 * scale,
-                Rgba::new(warn.0, warn.1, warn.2, (240.0 * op) as u8),
-            );
-        }
     }
 }
 

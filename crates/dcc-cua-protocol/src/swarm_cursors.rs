@@ -439,10 +439,10 @@ pub struct SwarmSplitPolicy {
 }
 
 fn default_mother_radius() -> f32 {
-    23.0
+    26.5
 }
 fn default_sub_agent_radius() -> f32 {
-    18.5
+    21.0
 }
 
 impl Default for SwarmSplitPolicy {
@@ -887,6 +887,13 @@ impl SwarmSkinSpec {
                 eye: "#F0F9FF".to_owned(),
                 pupil: "#0F172A".to_owned(),
                 blush: "#818CF8".to_owned(),
+                swarm_palette: vec![
+                    "#38BDF8".to_owned(),
+                    "#0EA5E9".to_owned(),
+                    "#6366F1".to_owned(),
+                    "#22D3EE".to_owned(),
+                    "#818CF8".to_owned(),
+                ],
                 ..SwarmSkinPalette::default()
             },
             geometry: SwarmSkinGeometry {
@@ -941,6 +948,13 @@ impl SwarmSkinSpec {
                 eye: "#FAF5FF".to_owned(),
                 pupil: "#1E103C".to_owned(),
                 blush: "#F472B6".to_owned(),
+                swarm_palette: vec![
+                    "#A855F7".to_owned(),
+                    "#8B5CF6".to_owned(),
+                    "#38BDF8".to_owned(),
+                    "#C084FC".to_owned(),
+                    "#EC4899".to_owned(),
+                ],
                 ..SwarmSkinPalette::default()
             },
             geometry: SwarmSkinGeometry {
@@ -979,10 +993,10 @@ impl SwarmSkinSpec {
                     motion: SwarmElementMotion::Orbit,
                     layer: SwarmElementLayer::Foreground,
                     color: Some("#38BDF8".to_owned()),
-                    radius_ratio: 1.48,
-                    speed: 1.6,
-                    count: 3,
-                    opacity: 0.85,
+                    radius_ratio: 1.56,
+                    speed: 1.4,
+                    count: 2,
+                    opacity: 0.72,
                     offset: [0.0, 0.0],
                 },
             }],
@@ -1044,6 +1058,13 @@ impl SwarmSkinSpec {
                 eye: "#ECFDF5".to_owned(),
                 pupil: "#064E3B".to_owned(),
                 blush: "#6EE7B7".to_owned(),
+                swarm_palette: vec![
+                    "#10B981".to_owned(),
+                    "#34D399".to_owned(),
+                    "#14B8A6".to_owned(),
+                    "#059669".to_owned(),
+                    "#38BDF8".to_owned(),
+                ],
                 ..SwarmSkinPalette::default()
             },
             geometry: SwarmSkinGeometry {
@@ -1085,6 +1106,13 @@ impl SwarmSkinSpec {
                 eye: "#FFF7ED".to_owned(),
                 pupil: "#2A1208".to_owned(),
                 blush: "#FB7185".to_owned(),
+                swarm_palette: vec![
+                    "#F97316".to_owned(),
+                    "#FB923C".to_owned(),
+                    "#F59E0B".to_owned(),
+                    "#EA580C".to_owned(),
+                    "#F43F5E".to_owned(),
+                ],
                 ..SwarmSkinPalette::default()
             },
             geometry: SwarmSkinGeometry {
@@ -1128,11 +1156,11 @@ impl SwarmSkinSpec {
                     motion: SwarmElementMotion::Rise,
                     layer: SwarmElementLayer::Foreground,
                     color: Some("#FACC15".to_owned()),
-                    radius_ratio: 1.32,
-                    speed: 2.4,
-                    count: 4,
-                    opacity: 0.82,
-                    offset: [0.0, -0.35],
+                    radius_ratio: 1.44,
+                    speed: 2.1,
+                    count: 2,
+                    opacity: 0.72,
+                    offset: [0.0, -0.38],
                 },
             }],
             sprites: None,
@@ -1507,14 +1535,7 @@ impl SwarmSkinSpec {
         if !custom.is_empty() {
             return custom;
         }
-        vec![
-            agent_rgb,
-            self.success_rgb(),
-            (250, 204, 21),
-            (56, 189, 248),
-            (244, 63, 94),
-            self.eye_rgb(),
-        ]
+        vec![agent_rgb, self.success_rgb(), self.eye_rgb()]
     }
 
     /// Look up a declarative per-impression or per-modifier override in `effects.impression_overrides`.

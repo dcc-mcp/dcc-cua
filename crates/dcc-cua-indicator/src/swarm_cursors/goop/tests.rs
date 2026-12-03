@@ -62,7 +62,7 @@ fn renders_orb_prism_and_custom_sprite_agents_cleanly() {
             &scene.sprite_cache,
             1.0,
             1.0,
-            &mut |_| 48,
+            &mut |_, _| 48,
         );
         assert_eq!(layouts.len(), 1);
     }
@@ -100,7 +100,7 @@ fn renders_orb_prism_and_custom_sprite_agents_cleanly() {
             &scene.sprite_cache,
             1.0,
             1.0,
-            &mut |_| 48,
+            &mut |_, _| 48,
         );
         let non_zero = pixels
             .as_chunks::<4>()
