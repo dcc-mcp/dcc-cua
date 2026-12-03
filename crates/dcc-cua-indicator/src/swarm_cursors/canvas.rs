@@ -263,15 +263,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
-    pub fn fill_round_rect(
-        &mut self,
-        x0: f32,
-        y0: f32,
-        w: f32,
-        h: f32,
-        radius: f32,
-        color: Rgba,
-    ) {
+    pub fn fill_round_rect(&mut self, x0: f32, y0: f32, w: f32, h: f32, radius: f32, color: Rgba) {
         if w <= 0.0 || h <= 0.0 || color.a == 0 {
             return;
         }
@@ -532,8 +524,22 @@ impl<'a> Canvas<'a> {
         self.draw_line(cx, cy - radius, cx, cy + radius, thickness, color);
         let diag = radius * 0.48;
         let sub = (thickness * 0.72).max(1.0);
-        self.draw_line(cx - diag, cy - diag, cx + diag, cy + diag, sub, color.with_alpha_scale(0.8));
-        self.draw_line(cx - diag, cy + diag, cx + diag, cy - diag, sub, color.with_alpha_scale(0.8));
+        self.draw_line(
+            cx - diag,
+            cy - diag,
+            cx + diag,
+            cy + diag,
+            sub,
+            color.with_alpha_scale(0.8),
+        );
+        self.draw_line(
+            cx - diag,
+            cy + diag,
+            cx + diag,
+            cy - diag,
+            sub,
+            color.with_alpha_scale(0.8),
+        );
         self.fill_circle(cx, cy, (thickness * 0.85).max(1.4), color);
     }
 
@@ -707,7 +713,14 @@ impl<'a> Canvas<'a> {
             let px = omt * omt * x0 + 2.0 * omt * t * cx + t * t * x1;
             let py = omt * omt * y0 + 2.0 * omt * t * cy + t * t * y1;
             if i % 2 == 1 {
-                self.draw_line(prev.0, prev.1, px, py, 2.0 * scale, color.with_alpha_scale(0.8));
+                self.draw_line(
+                    prev.0,
+                    prev.1,
+                    px,
+                    py,
+                    2.0 * scale,
+                    color.with_alpha_scale(0.8),
+                );
             }
             prev = (px, py);
         }
@@ -778,9 +791,7 @@ impl<'a> Canvas<'a> {
                 for i in 0..n {
                     let (ax, ay) = pts[i];
                     let (bx, by) = pts[(i + 1) % n];
-                    if ((ay > py) != (by > py))
-                        && (px < (bx - ax) * (py - ay) / (by - ay) + ax)
-                    {
+                    if ((ay > py) != (by > py)) && (px < (bx - ax) * (py - ay) / (by - ay) + ax) {
                         inside = !inside;
                     }
                     let ex = bx - ax;
@@ -792,7 +803,11 @@ impl<'a> Canvas<'a> {
                     min_edge_d2 = min_edge_d2.min(dx * dx + dy * dy);
                 }
                 let min_edge_dist = min_edge_d2.sqrt();
-                let signed = if inside { -min_edge_dist } else { min_edge_dist };
+                let signed = if inside {
+                    -min_edge_dist
+                } else {
+                    min_edge_dist
+                };
                 let fill_cov = (0.5 - signed).clamp(0.0, 1.0);
                 if fill_cov > 0.0 {
                     self.blend_pixel(x, y, fill, fill_cov);
@@ -879,11 +894,9 @@ pub(crate) fn compute_desired_pill_rect(
             (36.0 * scale).round() as i32,
         ),
     };
-    let pill_w =
-        (pad_x + avatar_d + gap + measured_title_px + pad_x).max((78.0 * scale) as i32);
-    let show_detail = style == CursorLodStyle::Full
-        && cursor.detail.is_some()
-        && cursor.detail_opacity > 0.02;
+    let pill_w = (pad_x + avatar_d + gap + measured_title_px + pad_x).max((78.0 * scale) as i32);
+    let show_detail =
+        style == CursorLodStyle::Full && cursor.detail.is_some() && cursor.detail_opacity > 0.02;
     let total_h = if show_detail {
         pill_h + (29.0 * scale).round() as i32
     } else {
@@ -1086,15 +1099,28 @@ pub(crate) fn draw_swarm_cursor_chrome(
         pill_w as f32,
         pill_h as f32,
         pill_r,
-        (if style == CursorLodStyle::HiveMini { 1.2 } else { 1.6 }) * scale,
+        (if style == CursorLodStyle::HiveMini {
+            1.2
+        } else {
+            1.6
+        }) * scale,
         Rgba::new(r, g, b, (220.0 * op) as u8),
     );
 
     if cursor.target_progress.is_some() {
         let bar_x = pill_x as f32 + (pad_x + avatar_d + gap) as f32;
         let bar_w = (pill_w - pad_x - avatar_d - gap - pad_x).max(20) as f32;
-        let bar_h = (if style == CursorLodStyle::HiveMini { 2.4 } else { 3.2 }) * scale;
-        let bar_y = (pill_y + pill_h) as f32 - (if style == CursorLodStyle::HiveMini { 4.2 } else { 6.0 }) * scale;
+        let bar_h = (if style == CursorLodStyle::HiveMini {
+            2.4
+        } else {
+            3.2
+        }) * scale;
+        let bar_y = (pill_y + pill_h) as f32
+            - (if style == CursorLodStyle::HiveMini {
+                4.2
+            } else {
+                6.0
+            }) * scale;
         canvas.fill_round_rect(
             bar_x,
             bar_y,
@@ -1132,7 +1158,11 @@ pub(crate) fn draw_swarm_cursor_chrome(
     }
 
     let title_top_offset = if cursor.target_progress.is_some() {
-        (if style == CursorLodStyle::HiveMini { 1.5 } else { 3.0 } * scale) as i32
+        (if style == CursorLodStyle::HiveMini {
+            1.5
+        } else {
+            3.0
+        } * scale) as i32
     } else {
         (5.0 * scale) as i32
     };

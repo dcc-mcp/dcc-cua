@@ -469,8 +469,8 @@ fn browser_process_id() -> Result<u32, io::Error> {
                     .iter()
                     .position(|&ch| ch == 0)
                     .unwrap_or(entry.szExeFile.len());
-                let exe = String::from_utf16_lossy(&entry.szExeFile[..exe_len])
-                    .to_ascii_lowercase();
+                let exe =
+                    String::from_utf16_lossy(&entry.szExeFile[..exe_len]).to_ascii_lowercase();
                 table.insert(entry.th32ProcessID, (entry.th32ParentProcessID, exe));
                 if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
                     break;

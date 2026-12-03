@@ -197,8 +197,7 @@ fn parse_window_handle(raw: &str) -> Result<u64, String> {
         .strip_prefix("0x")
         .or_else(|| trimmed.strip_prefix("0X"))
     {
-        u64::from_str_radix(hex, 16)
-            .map_err(|_| format!("invalid hex --window-id: {raw}"))
+        u64::from_str_radix(hex, 16).map_err(|_| format!("invalid hex --window-id: {raw}"))
     } else {
         trimmed
             .parse::<u64>()

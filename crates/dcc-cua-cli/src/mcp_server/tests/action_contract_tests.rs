@@ -182,7 +182,9 @@ fn task_action_schema_matches_the_closed_runtime_contract() {
     );
     let file_upload = variants
         .iter()
-        .find(|variant| variant["properties"]["action"]["const"] == "browser_extension_set_input_files")
+        .find(|variant| {
+            variant["properties"]["action"]["const"] == "browser_extension_set_input_files"
+        })
         .unwrap();
     assert_eq!(file_upload["additionalProperties"], false);
     assert_eq!(

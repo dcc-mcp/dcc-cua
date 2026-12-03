@@ -374,14 +374,26 @@ async fn extension_set_input_files_authorizes_hidden_file_inputs_with_independen
     host.capability = lease.window_capability.clone();
     host.task_authorization = Some(lease);
     let services = HostSecurityServices::default().with_task_authorization_host(authority);
-    crate::extension_input::authorize(&host, &services, "session-1", action.clone(), "snapshot-upload-1")
-        .await
-        .unwrap();
+    crate::extension_input::authorize(
+        &host,
+        &services,
+        "session-1",
+        action.clone(),
+        "snapshot-upload-1",
+    )
+    .await
+    .unwrap();
     issuer.revoke(&receipt.authorization_id).unwrap();
     assert!(
-        crate::extension_input::authorize(&host, &services, "session-1", action, "snapshot-upload-1")
-            .await
-            .is_err()
+        crate::extension_input::authorize(
+            &host,
+            &services,
+            "session-1",
+            action,
+            "snapshot-upload-1"
+        )
+        .await
+        .is_err()
     );
 }
 

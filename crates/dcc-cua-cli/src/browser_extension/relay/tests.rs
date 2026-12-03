@@ -281,7 +281,10 @@ async fn set_input_files_streams_bounded_chunks_under_1mib_and_strips_internal_p
                 .unwrap();
         }
         assert_eq!(reassembled.len(), expected_len);
-        assert_eq!(format!("{:x}", Sha256::digest(&reassembled)), expected_sha_clone);
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&reassembled)),
+            expected_sha_clone
+        );
 
         let commit = read_native_message(&mut browser).await.unwrap();
         assert_eq!(commit["method"], "set_input_files");

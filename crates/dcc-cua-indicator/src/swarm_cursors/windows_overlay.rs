@@ -35,9 +35,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, KillTimer, MSG, PostMessageW,
     RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_SHOWWINDOW, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage,
-    ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CLOSE,
-    WM_DESTROY, WM_NCHITTEST, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CLOSE, WM_DESTROY,
+    WM_NCHITTEST, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::PCWSTR;
 
@@ -728,8 +728,8 @@ fn run_overlay_thread(
         let font_scale = scales.font_scale;
         let eff_lod = scene.effective_lod();
         let show_frame = active_count > 0 && scene.dock_mode != SwarmDockMode::Off;
-        let show_hud = active_count > 0
-            && matches!(scene.dock_mode, SwarmDockMode::Hud | SwarmDockMode::Feed);
+        let show_hud =
+            active_count > 0 && matches!(scene.dock_mode, SwarmDockMode::Hud | SwarmDockMode::Feed);
         let show_dock = active_count > 0 && scene.dock_mode == SwarmDockMode::Feed && width >= 1100;
         let dock_w = if show_dock {
             (256.0 * scale).round() as i32
@@ -816,10 +816,7 @@ fn run_overlay_thread(
 
         // Pre-measure HUD pill
         let hud_label = if show_hud {
-            let prefix = scene
-                .hud_title
-                .as_deref()
-                .unwrap_or("DCC-CUA SWARM");
+            let prefix = scene.hud_title.as_deref().unwrap_or("DCC-CUA SWARM");
             let lod_tag = match eff_lod {
                 SwarmCursorLod::Hive => "HIVE",
                 SwarmCursorLod::Compact => "COMPACT",
@@ -909,8 +906,18 @@ fn run_overlay_thread(
             );
             let dot_x = hx as f32 + (14.0 * scale);
             let dot_y = hud_y as f32 + (hud_h as f32) * 0.5;
-            canvas.fill_circle(dot_x, dot_y, 6.0 * scale, Rgba::new(skin_pr.0, skin_pr.1, skin_pr.2, 85));
-            canvas.fill_circle(dot_x, dot_y, 3.6 * scale, Rgba::new(skin_pr.0, skin_pr.1, skin_pr.2, 255));
+            canvas.fill_circle(
+                dot_x,
+                dot_y,
+                6.0 * scale,
+                Rgba::new(skin_pr.0, skin_pr.1, skin_pr.2, 85),
+            );
+            canvas.fill_circle(
+                dot_x,
+                dot_y,
+                3.6 * scale,
+                Rgba::new(skin_pr.0, skin_pr.1, skin_pr.2, 255),
+            );
             hud_text_rect = Some([
                 hx + pad_x + dot_space - (4.0 * scale) as i32,
                 hud_y + (2.0 * scale) as i32,
@@ -1092,7 +1099,12 @@ fn run_overlay_thread(
                     FONT_COMPACT,
                     &row.pct,
                     row.pct_rect,
-                    Rgba::new(r.saturating_add(45), g.saturating_add(45), b.saturating_add(45), 240),
+                    Rgba::new(
+                        r.saturating_add(45),
+                        g.saturating_add(45),
+                        b.saturating_add(45),
+                        240,
+                    ),
                 );
             }
         }
@@ -1115,7 +1127,8 @@ fn run_overlay_thread(
                     (250.0 * layout.opacity) as u8,
                 ),
             );
-            if let (Some(detail_text), Some(detail_rect)) = (&layout.detail_text, layout.detail_rect)
+            if let (Some(detail_text), Some(detail_rect)) =
+                (&layout.detail_text, layout.detail_rect)
             {
                 let dop = layout.opacity * layout.detail_opacity;
                 text.draw_into(

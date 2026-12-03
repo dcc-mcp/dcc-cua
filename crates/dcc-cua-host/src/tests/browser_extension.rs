@@ -324,7 +324,14 @@ async fn extension_set_input_files_requires_capability_and_validates_receipt(
     forged["_dcc_upload_files"] = json!([]);
     assert!(
         registry
-            .call(&id, "https://example.com", 42, "set_input_files", &forged, 1000)
+            .call(
+                &id,
+                "https://example.com",
+                42,
+                "set_input_files",
+                &forged,
+                1000
+            )
             .await
             .is_err()
     );
@@ -337,7 +344,11 @@ async fn extension_set_input_files_requires_capability_and_validates_receipt(
             .unwrap()["command"]
             .clone();
         assert_eq!(command["method"], "set_input_files");
-        assert!(command["upload_id"].as_str().is_some_and(|id| !id.is_empty()));
+        assert!(
+            command["upload_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
+        );
         assert_eq!(command["files"][0]["name"], "demo.mp4");
         assert_eq!(command["files"][0]["mime_type"], "video/mp4");
         assert_eq!(command["_dcc_upload_files"][0]["size"], 11);
@@ -365,7 +376,14 @@ async fn extension_set_input_files_requires_capability_and_validates_receipt(
             .unwrap();
     });
     let result = registry
-        .call(&id, "https://example.com", 42, "set_input_files", &params, 1000)
+        .call(
+            &id,
+            "https://example.com",
+            42,
+            "set_input_files",
+            &params,
+            1000,
+        )
         .await;
     assert_eq!(result.is_ok(), valid_receipt);
     worker.await.unwrap();
@@ -714,26 +732,22 @@ fn resident_extension_binding_guard_is_unique_and_cleans_up_on_drop() {
 
     let pid = 77_311;
     let hwnd = 99_422;
-    assert!(unique_resident_extension_binding(pid, hwnd).unwrap().is_none());
-
-    let guard_a = register_resident_extension_binding(
-        "resident-session-a".into(),
-        pid,
-        hwnd,
-        "cap-a".into(),
+    assert!(
+        unique_resident_extension_binding(pid, hwnd)
+            .unwrap()
+            .is_none()
     );
+
+    let guard_a =
+        register_resident_extension_binding("resident-session-a".into(), pid, hwnd, "cap-a".into());
     let matched = unique_resident_extension_binding(pid, hwnd)
         .unwrap()
         .expect("single binding matches");
     assert_eq!(matched.window_capability, "cap-a");
 
     // Duplicate binding for the same browser window fails closed.
-    let guard_b = register_resident_extension_binding(
-        "resident-session-b".into(),
-        pid,
-        hwnd,
-        "cap-b".into(),
-    );
+    let guard_b =
+        register_resident_extension_binding("resident-session-b".into(), pid, hwnd, "cap-b".into());
     assert!(unique_resident_extension_binding(pid, hwnd).is_err());
 
     drop(guard_b);
@@ -743,5 +757,9 @@ fn resident_extension_binding_guard_is_unique_and_cleans_up_on_drop() {
     assert_eq!(matched_after.window_capability, "cap-a");
 
     drop(guard_a);
-    assert!(unique_resident_extension_binding(pid, hwnd).unwrap().is_none());
+    assert!(
+        unique_resident_extension_binding(pid, hwnd)
+            .unwrap()
+            .is_none()
+    );
 }

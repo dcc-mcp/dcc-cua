@@ -234,7 +234,9 @@ async fn unregister(
     // the same endpoint's OS peer and full birth again on a fresh connection.
     tokio::time::timeout(Duration::from_millis(500), async {
         let mut cleanup = match target {
-            RelayTarget::TaskEndpoint(record) => crate::extension_transport::connect(record).await?,
+            RelayTarget::TaskEndpoint(record) => {
+                crate::extension_transport::connect(record).await?
+            }
             RelayTarget::ResidentHost { endpoint } => {
                 HostClient::connect(endpoint, "dcc-cua-extension-native-transport")
                     .await
@@ -512,7 +514,10 @@ async fn dispatch_set_input_files<W: tokio::io::AsyncWrite + Unpin>(
             0
         };
         let actual_sha256 = format!("{:x}", hasher.finalize());
-        if trailing_bytes != 0 || streamed_bytes != expected_size || actual_sha256 != expected_sha256 {
+        if trailing_bytes != 0
+            || streamed_bytes != expected_size
+            || actual_sha256 != expected_sha256
+        {
             let _ = command.reply.send(relay_error_response(
                 &request_id,
                 "upload_digest_mismatch",

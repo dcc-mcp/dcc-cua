@@ -102,9 +102,9 @@ pub(super) fn unique_resident_extension_binding(
     process_id: u32,
     window_handle: u64,
 ) -> Result<Option<ResidentExtensionBinding>, HostError> {
-    let guard = resident_extension_bindings()
-        .lock()
-        .map_err(|_| HostError::Protocol("resident extension binding registry lock poisoned".into()))?;
+    let guard = resident_extension_bindings().lock().map_err(|_| {
+        HostError::Protocol("resident extension binding registry lock poisoned".into())
+    })?;
     let mut matches = guard
         .values()
         .filter(|binding| {
@@ -293,7 +293,9 @@ impl ResidentBrowserExtensionState {
         }
         if method == "reload_extension" {
             self.observation = None;
-            return self.authorize_pair(authorization_host, expected_origin).await;
+            return self
+                .authorize_pair(authorization_host, expected_origin)
+                .await;
         }
         let check = async {
             let observation = self.observation.as_ref().ok_or_else(|| {
@@ -601,7 +603,8 @@ pub(super) async fn route_host_request(
         } => {
             let owner_owned: Option<String>;
             let owner = if let Some(expected) = services.extension_window {
-                if Some(expected) != browser_window_handle.map(|window| (browser_process_id, window))
+                if Some(expected)
+                    != browser_window_handle.map(|window| (browser_process_id, window))
                 {
                     return RoutedBrowserExtensionRequest::Handled(Err(HostError::Protocol(
                         "provider window does not match task endpoint".into(),
@@ -813,9 +816,7 @@ pub(super) async fn route_host_request(
                     )
                     .await;
                 registry.providers.lock().await.remove(&provider_id);
-                return RoutedBrowserExtensionRequest::Handled(
-                    response.map(|value| (value, None)),
-                );
+                return RoutedBrowserExtensionRequest::Handled(response.map(|value| (value, None)));
             }
             let mut validated_upload_files = None;
             if method != "snapshot" {
@@ -844,12 +845,8 @@ pub(super) async fn route_host_request(
                             .await?;
                         (action, Some(files))
                     } else {
-                        let action = observation.action(
-                            &provider_id,
-                            &expected_origin,
-                            &method,
-                            &params,
-                        )?;
+                        let action =
+                            observation.action(&provider_id, &expected_origin, &method, &params)?;
                         (action, None)
                     };
                     let resident_preauthorized = host.task_authorization.is_none()
@@ -1328,7 +1325,9 @@ impl BrowserExtensionRegistry {
                     crate::extension_input::validate_extension_upload_files(&raw_paths)
                 })
                 .await
-                .map_err(|_| HostError::Protocol("upload file validation worker failed".into()))??;
+                .map_err(|_| {
+                    HostError::Protocol("upload file validation worker failed".into())
+                })??;
                 &owned_files
             };
             expected_upload_file_count = files.len();

@@ -79,7 +79,13 @@ async fn resident_host_extension_state_handles_status_and_clears_on_revoke() {
     ]);
     let prepared = server.prepare_task(task).unwrap();
     let task_id = prepared["task_id"].as_str().unwrap().to_owned();
-    let receipt = server.proposals.get(&task_id).unwrap().receipt.clone().unwrap();
+    let receipt = server
+        .proposals
+        .get(&task_id)
+        .unwrap()
+        .receipt
+        .clone()
+        .unwrap();
     let target = server.proposals.get(&task_id).unwrap().registration.target;
     let (process_id, window_handle) = match target {
         TrustedTaskAuthorizationTarget::ExactWindow {
@@ -171,7 +177,13 @@ async fn browser_extension_pair_enforces_origin_scope_param_bounds_and_revocatio
     ]);
     let prepared = server.prepare_task(task).unwrap();
     let task_id = prepared["task_id"].as_str().unwrap().to_owned();
-    let receipt = server.proposals.get(&task_id).unwrap().receipt.clone().unwrap();
+    let receipt = server
+        .proposals
+        .get(&task_id)
+        .unwrap()
+        .receipt
+        .clone()
+        .unwrap();
     let proposal_ref = server.proposals.get(&task_id).unwrap();
     let (process_id, window_handle) = match proposal_ref.registration.target {
         TrustedTaskAuthorizationTarget::ExactWindow {

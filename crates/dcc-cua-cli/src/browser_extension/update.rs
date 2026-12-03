@@ -31,8 +31,13 @@ pub(super) fn managed_extension_dir(browser: BrowserFamily) -> io::Result<PathBu
     {
         let root = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is unavailable"))?;
-        return Ok(root.join("dcc-cua").join("browser-extension").join(browser.name()));
+            .ok_or_else(|| {
+                io::Error::new(io::ErrorKind::NotFound, "LOCALAPPDATA is unavailable")
+            })?;
+        return Ok(root
+            .join("dcc-cua")
+            .join("browser-extension")
+            .join(browser.name()));
     }
     #[cfg(target_os = "macos")]
     {
@@ -50,7 +55,10 @@ pub(super) fn managed_extension_dir(browser: BrowserFamily) -> io::Result<PathBu
             .map(PathBuf::from)
             .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
             .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "HOME is unavailable"))?;
-        return Ok(base.join("dcc-cua").join("browser-extension").join(browser.name()));
+        return Ok(base
+            .join("dcc-cua")
+            .join("browser-extension")
+            .join(browser.name()));
     }
     #[allow(unreachable_code)]
     Err(io::Error::new(
@@ -306,18 +314,19 @@ fn find_latest_extension_release(
 ) -> Option<(String, String, ReleaseAsset, ReleaseAsset)> {
     let mut best: Option<(String, String, ReleaseAsset, ReleaseAsset)> = None;
     for release in releases {
-        let Some(version) = release.version.strip_prefix(EXTENSION_TAG_PREFIX).or_else(|| {
-            release
-                .name
-                .strip_prefix(EXTENSION_TAG_PREFIX)
-                .or_else(|| {
+        let Some(version) = release
+            .version
+            .strip_prefix(EXTENSION_TAG_PREFIX)
+            .or_else(|| {
+                release.name.strip_prefix(EXTENSION_TAG_PREFIX).or_else(|| {
                     // self_update strips leading 'v' or stores raw tag in version depending on tag shape
                     release
                         .version
                         .strip_prefix("dcc-cua-browser-extension-")
                         .and_then(|rest| rest.strip_prefix('v').or(Some(rest)))
                 })
-        }) else {
+            })
+        else {
             continue;
         };
         if !is_valid_semver(version) {
@@ -411,8 +420,12 @@ fn stage_from_source_dir(
     source_dir: &Path,
     staging_parent: &Path,
 ) -> ExtUpdateResult<(self_update::TempDir, PathBuf, StagedExtensionInfo)> {
-    let source_meta = fs::symlink_metadata(source_dir)
-        .map_err(|_| format!("source extension directory not found: {}", source_dir.display()))?;
+    let source_meta = fs::symlink_metadata(source_dir).map_err(|_| {
+        format!(
+            "source extension directory not found: {}",
+            source_dir.display()
+        )
+    })?;
     if source_meta.file_type().is_symlink() || !source_meta.is_dir() {
         return Err("source extension path must be a regular directory".into());
     }
@@ -491,8 +504,14 @@ pub(super) fn apply_staged_extension_dir(
             let _ = clear_directory_contents(target_dir);
             let mut count = 0usize;
             let mut bytes = 0u64;
-            if copy_regular_tree(&backup_prev, &backup_prev, target_dir, &mut count, &mut bytes)
-                .is_err()
+            if copy_regular_tree(
+                &backup_prev,
+                &backup_prev,
+                target_dir,
+                &mut count,
+                &mut bytes,
+            )
+            .is_err()
             {
                 let _ = backup.keep();
             }
@@ -529,8 +548,8 @@ pub(super) fn execute_update(browser: BrowserFamily, flags: &[String]) -> ExtUpd
         fs::create_dir_all(staging_parent)?;
         let (_tx, staged, info) = stage_from_source_dir(&src, staging_parent)?;
         if !do_apply {
-            let ext_id = explicit_extension_id
-                .unwrap_or_else(|| compute_unpacked_extension_id(&target_dir));
+            let ext_id =
+                explicit_extension_id.unwrap_or_else(|| compute_unpacked_extension_id(&target_dir));
             stdoutln!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
@@ -619,8 +638,7 @@ pub(super) fn execute_update(browser: BrowserFamily, flags: &[String]) -> ExtUpd
         .parent()
         .ok_or("target browser extension directory has no parent")?;
     fs::create_dir_all(staging_parent)?;
-    let (_tx, staged, info) =
-        stage_from_github_release(&archive, &checksum, staging_parent)?;
+    let (_tx, staged, info) = stage_from_github_release(&archive, &checksum, staging_parent)?;
     apply_staged_extension_dir(&staged, &target_dir)?;
     let manifest_path = if register_native {
         Some(install_native_host(browser, &ext_id)?)
@@ -686,8 +704,7 @@ pub(crate) fn sync_existing_managed_extensions() -> Vec<String> {
         let Some(parent) = dir.parent() else {
             continue;
         };
-        if let Ok((_tx, staged, info)) =
-            stage_from_github_release(&archive, &checksum, parent)
+        if let Ok((_tx, staged, info)) = stage_from_github_release(&archive, &checksum, parent)
             && apply_staged_extension_dir(&staged, &dir).is_ok()
         {
             notes.push(format!(
@@ -702,102 +719,4 @@ pub(crate) fn sync_existing_managed_extensions() -> Vec<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use tempfile::TempDir;
-
-    fn write_valid_mv3_bundle(dir: &Path, version: &str) {
-        fs::create_dir_all(dir.join("icons")).unwrap();
-        fs::write(
-            dir.join("manifest.json"),
-            serde_json::to_vec_pretty(&json!({
-                "manifest_version": 3,
-                "name": "DCC-CUA Browser Provider",
-                "version": version,
-                "permissions": ["activeTab", "nativeMessaging", "scripting", "storage"],
-                "icons": { "16": "icons/icon-16.png" },
-                "background": { "service_worker": "background.js" }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        fs::write(dir.join("background.js"), b"console.log('ok');").unwrap();
-        fs::write(dir.join("icons/icon-16.png"), b"\x89PNG\r\n\x1a\n").unwrap();
-    }
-
-    #[test]
-    fn staged_validation_accepts_minimal_mv3_and_rejects_blanket_hosts() {
-        let tmp = TempDir::new().unwrap();
-        let valid = tmp.path().join("valid");
-        write_valid_mv3_bundle(&valid, "0.4.2");
-        let info = validate_staged_extension_dir(&valid).unwrap();
-        assert_eq!(info.version, "0.4.2");
-        assert_eq!(info.file_count, 3);
-
-        let bad_hosts = tmp.path().join("bad-hosts");
-        write_valid_mv3_bundle(&bad_hosts, "0.4.2");
-        let mut manifest: Value =
-            serde_json::from_slice(&fs::read(bad_hosts.join("manifest.json")).unwrap()).unwrap();
-        manifest["host_permissions"] = json!(["<all_urls>"]);
-        fs::write(
-            bad_hosts.join("manifest.json"),
-            serde_json::to_vec(&manifest).unwrap(),
-        )
-        .unwrap();
-        assert!(validate_staged_extension_dir(&bad_hosts).is_err());
-
-        let bad_perms = tmp.path().join("bad-perms");
-        write_valid_mv3_bundle(&bad_perms, "0.4.2");
-        let mut manifest: Value =
-            serde_json::from_slice(&fs::read(bad_perms.join("manifest.json")).unwrap()).unwrap();
-        manifest["permissions"] = json!(["activeTab", "nativeMessaging", "scripting", "storage", "cookies"]);
-        fs::write(
-            bad_perms.join("manifest.json"),
-            serde_json::to_vec(&manifest).unwrap(),
-        )
-        .unwrap();
-        assert!(validate_staged_extension_dir(&bad_perms).is_err());
-    }
-
-    #[test]
-    fn atomic_swap_updates_target_dir_preserving_deterministic_extension_id() {
-        let tmp = TempDir::new().unwrap();
-        let src_v1 = tmp.path().join("src-v1");
-        let src_v2 = tmp.path().join("src-v2");
-        let target = tmp.path().join("managed").join("chrome");
-        write_valid_mv3_bundle(&src_v1, "0.4.1");
-        write_valid_mv3_bundle(&src_v2, "0.4.2");
-        fs::write(src_v2.join("tab-bridge.js"), b"// new bridge").unwrap();
-
-        let (_tx1, staged1, _) = stage_from_source_dir(&src_v1, tmp.path()).unwrap();
-        apply_staged_extension_dir(&staged1, &target).unwrap();
-        let id_v1 = compute_unpacked_extension_id(&target);
-        assert_eq!(read_installed_version(&target).as_deref(), Some("0.4.1"));
-
-        let (_tx2, staged2, _) = stage_from_source_dir(&src_v2, tmp.path()).unwrap();
-        apply_staged_extension_dir(&staged2, &target).unwrap();
-        let id_v2 = compute_unpacked_extension_id(&target);
-        assert_eq!(id_v1, id_v2);
-        assert_eq!(read_installed_version(&target).as_deref(), Some("0.4.2"));
-        assert!(target.join("tab-bridge.js").is_file());
-    }
-
-    #[test]
-    fn cli_flag_allowlist_accepts_browser_extension_update_flags() {
-        let flags: Vec<String> = [
-            "update",
-            "--browser",
-            "chrome",
-            "--apply",
-            "--source-dir",
-            "C:\\ext",
-            "--target-dir",
-            "C:\\managed",
-            "--register-native-host",
-        ]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
-        crate::cli_args::reject_unknown_flags("browser-extension", &flags).unwrap();
-    }
-}
+mod tests;

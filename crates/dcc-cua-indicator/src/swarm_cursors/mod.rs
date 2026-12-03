@@ -6,10 +6,14 @@
 //! pulse ripples, motion trails, and rubber-band guides — with zero blocking on
 //! the caller's execution hot path.
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod canvas;
 pub mod config;
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod goop;
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod sprites;
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod state;
 #[cfg(windows)]
 mod windows_overlay;

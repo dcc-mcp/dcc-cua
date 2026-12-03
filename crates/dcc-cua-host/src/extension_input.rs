@@ -251,9 +251,12 @@ impl ExtensionObservation {
                 "file input does not accept multiple files".into(),
             ));
         }
-        let validated = tokio::task::spawn_blocking(move || validate_extension_upload_files(&raw_files))
-            .await
-            .map_err(|_| HostError::Protocol("upload file validation worker failed".into()))??;
+        let validated =
+            tokio::task::spawn_blocking(move || validate_extension_upload_files(&raw_files))
+                .await
+                .map_err(|_| {
+                    HostError::Protocol("upload file validation worker failed".into())
+                })??;
         let total_bytes: u64 = validated.iter().map(|file| file.size).sum();
         let digests: Vec<&str> = validated.iter().map(|file| file.sha256.as_str()).collect();
         let action = json!({
@@ -283,9 +286,7 @@ pub(super) fn validate_extension_upload_files(
     let mut total_bytes: u64 = 0;
     let mut validated = Vec::with_capacity(paths.len());
     for raw in paths {
-        if raw.is_empty()
-            || raw.len() > MAX_UPLOAD_PATH_CHARS
-            || raw.chars().any(char::is_control)
+        if raw.is_empty() || raw.len() > MAX_UPLOAD_PATH_CHARS || raw.chars().any(char::is_control)
         {
             return Err(HostError::Protocol(
                 "extension upload path is invalid".into(),
@@ -338,7 +339,9 @@ pub(super) fn validate_extension_upload_files(
                     && !value.chars().any(char::is_control)
             })
             .ok_or_else(|| {
-                HostError::Protocol("extension upload file name is not a safe UTF-8 basename".into())
+                HostError::Protocol(
+                    "extension upload file name is not a safe UTF-8 basename".into(),
+                )
             })?
             .to_owned();
         let mut file = std::fs::File::open(&canonical).map_err(|_| {
