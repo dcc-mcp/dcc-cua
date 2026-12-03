@@ -155,6 +155,19 @@ pub enum ConflictPolicy {
     RejectInFlight,
 }
 
+pub(crate) fn require_raw_input_grant(
+    action: &HostAction,
+    allow_raw_input: bool,
+) -> Result<(), HostError> {
+    if action.input_kind == "raw_input" && !allow_raw_input {
+        return Err(denied(
+            HostProtocolErrorCode::RawInputNotGranted,
+            "raw input",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) async fn acquire_raw_input_turn(
     enabled: bool,
 ) -> Option<tokio::sync::MutexGuard<'static, ()>> {

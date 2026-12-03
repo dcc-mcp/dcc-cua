@@ -485,3 +485,50 @@ fn compact_action_grammar_schema_exposes_bounded_constrained_decoding_contract()
         action_chunk::MAX_TRAJECTORY_SLICES
     );
 }
+
+#[rstest]
+fn bgra_rgb_digest_ignores_alpha_and_detects_single_pixel_change() {
+    let mut frame_a = vec![10, 20, 30, 255, 40, 50, 60, 255];
+    let frame_alpha_diff = vec![10, 20, 30, 0, 40, 50, 60, 128];
+    assert_eq!(
+        visual_servo::bgra_rgb_digest(&frame_a),
+        visual_servo::bgra_rgb_digest(&frame_alpha_diff)
+    );
+    frame_a[2] = 31;
+    assert_ne!(
+        visual_servo::bgra_rgb_digest(&frame_a),
+        visual_servo::bgra_rgb_digest(&frame_alpha_diff)
+    );
+}
+
+#[rstest]
+fn logical_coordinate_mapper_scales_reversibly_and_bounds_zoom() {
+    let mapper =
+        visual_servo::LogicalCoordinateMapper::for_max_dimension(2560, 1440, 1280).unwrap();
+    assert_eq!((mapper.logical_width, mapper.logical_height), (1280, 720));
+    let (px, py) = mapper.logical_to_physical(640.0, 360.0).unwrap();
+    assert!((px - 1280.0).abs() <= 0.001);
+    assert!((py - 720.0).abs() <= 0.001);
+
+    assert!(mapper.logical_to_physical(-1.0, 10.0).is_err());
+    assert!(mapper.logical_to_physical(1281.0, 10.0).is_err());
+    assert!(mapper.logical_to_physical(f64::NAN, 10.0).is_err());
+
+    let physical_zoom = mapper
+        .logical_zoom_to_physical(visual_servo::ZoomRegion {
+            x1: 100,
+            y1: 50,
+            x2: 300,
+            y2: 250,
+        })
+        .unwrap();
+    assert_eq!(
+        physical_zoom,
+        visual_servo::ZoomRegion {
+            x1: 200,
+            y1: 100,
+            x2: 600,
+            y2: 500,
+        }
+    );
+}

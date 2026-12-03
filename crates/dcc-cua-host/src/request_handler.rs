@@ -1685,12 +1685,7 @@ async fn handle_request_inner(
             let host =
                 authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
                     .await?;
-            if action.input_kind == "raw_input" && !host.allow_raw_input {
-                return Err(denied(
-                    HostProtocolErrorCode::RawInputNotGranted,
-                    "raw input",
-                ));
-            }
+            require_raw_input_grant(&action, host.allow_raw_input)?;
             action.validate_secret_source()?;
             if host.observation_mode == TaskObservationMode::PixelsOnly {
                 host.require_pixels_input_grant(&session_id, &action)?;
