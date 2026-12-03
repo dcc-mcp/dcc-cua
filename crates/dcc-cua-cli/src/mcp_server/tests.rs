@@ -2175,3 +2175,4 @@ fn capture_diagnostics_public_schema_defaults_false_without_an_extra_tool_or_gra
 }
 
 mod capture_diagnostics_tests;
+mod resident_host_tests;

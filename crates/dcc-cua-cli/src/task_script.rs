@@ -1,0 +1,376 @@
+//! Deterministic declarative macro runner (`task-script`) over `TaskAuthorizationServer`.
+
+use crate::cli_args::{
+    HostRouteConfig, diagnostics_directory, flag_value, parse_host_route_config,
+};
+use crate::mcp_server::ScriptServerSession;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::error::Error;
+use std::fs;
+use std::time::Duration;
+
+const MAX_SCRIPT_BYTES: usize = 512 * 1024;
+const MAX_SCRIPT_STEPS: usize = 64;
+const MAX_STEP_SLEEP_MS: u64 = 30_000;
+const MAX_RETRY_ATTEMPTS: usize = 5;
+const MAX_RETRY_DELAY_MS: u64 = 5_000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum DeliveryModeDefault {
+    #[default]
+    Background,
+    Foreground,
+}
+
+impl DeliveryModeDefault {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Background => "background",
+            Self::Foreground => "foreground",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RetryPolicy {
+    pub(crate) max_attempts: usize,
+    #[serde(default)]
+    pub(crate) delay_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ScriptStep {
+    #[serde(default)]
+    pub(crate) id: Option<String>,
+    #[serde(default)]
+    pub(crate) tool: Option<String>,
+    #[serde(default = "default_object")]
+    pub(crate) arguments: Value,
+    #[serde(default)]
+    pub(crate) sleep_ms: Option<u64>,
+    #[serde(default)]
+    pub(crate) retry: Option<RetryPolicy>,
+    #[serde(default)]
+    pub(crate) expect_contains: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct TaskScript {
+    pub(crate) version: u32,
+    #[serde(default)]
+    pub(crate) default_delivery_mode: DeliveryModeDefault,
+    #[serde(default = "default_true")]
+    pub(crate) stop_on_error: bool,
+    pub(crate) steps: Vec<ScriptStep>,
+}
+
+fn default_object() -> Value {
+    json!({})
+}
+
+fn default_true() -> bool {
+    true
+}
+
+pub(crate) fn parse_task_script(raw: &str) -> Result<TaskScript, String> {
+    if raw.len() > MAX_SCRIPT_BYTES {
+        return Err(format!("task script exceeds {MAX_SCRIPT_BYTES} byte limit"));
+    }
+    let script: TaskScript =
+        serde_json::from_str(raw).map_err(|error| format!("invalid task script: {error}"))?;
+    if script.version != 1 {
+        return Err(format!(
+            "unsupported task script version: {}",
+            script.version
+        ));
+    }
+    if script.steps.is_empty() || script.steps.len() > MAX_SCRIPT_STEPS {
+        return Err(format!(
+            "task script must contain between 1 and {MAX_SCRIPT_STEPS} steps"
+        ));
+    }
+    for (index, step) in script.steps.iter().enumerate() {
+        if step
+            .tool
+            .as_deref()
+            .is_none_or(|name| name.trim().is_empty())
+            && step.sleep_ms.is_none()
+        {
+            return Err(format!(
+                "step {index} must specify either a non-empty tool or sleep_ms"
+            ));
+        }
+        if let Some(sleep_ms) = step.sleep_ms
+            && sleep_ms > MAX_STEP_SLEEP_MS
+        {
+            return Err(format!(
+                "step {index} sleep_ms exceeds {MAX_STEP_SLEEP_MS} ms limit"
+            ));
+        }
+        if let Some(retry) = &step.retry {
+            if retry.max_attempts == 0 || retry.max_attempts > MAX_RETRY_ATTEMPTS {
+                return Err(format!(
+                    "step {index} retry.max_attempts must be 1..={MAX_RETRY_ATTEMPTS}"
+                ));
+            }
+            if retry.delay_ms > MAX_RETRY_DELAY_MS {
+                return Err(format!(
+                    "step {index} retry.delay_ms exceeds {MAX_RETRY_DELAY_MS} ms limit"
+                ));
+            }
+        }
+        if !step.arguments.is_object() {
+            return Err(format!("step {index} arguments must be a JSON object"));
+        }
+    }
+    Ok(script)
+}
+
+pub(crate) fn prepare_step_arguments(
+    tool: &str,
+    mut arguments: Value,
+    task_id: Option<&str>,
+    last_observation: Option<&str>,
+    default_delivery_mode: DeliveryModeDefault,
+) -> Value {
+    substitute_placeholders(&mut arguments, task_id, last_observation);
+    if tool == "dcc_cua_task_call"
+        && arguments.get("method").and_then(Value::as_str) == Some("execute_action")
+        && let Some(action) = arguments
+            .get_mut("params")
+            .and_then(|params| params.get_mut("action"))
+            .and_then(Value::as_object_mut)
+    {
+        action
+            .entry("delivery_mode")
+            .or_insert_with(|| json!(default_delivery_mode.as_str()));
+    }
+    arguments
+}
+
+fn substitute_placeholders(
+    value: &mut Value,
+    task_id: Option<&str>,
+    last_observation: Option<&str>,
+) {
+    match value {
+        Value::String(text) => {
+            if text == "$task_id" {
+                if let Some(id) = task_id {
+                    *text = id.to_owned();
+                }
+            } else if text == "$last_observation"
+                && let Some(obs) = last_observation
+            {
+                *text = obs.to_owned();
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                substitute_placeholders(item, task_id, last_observation);
+            }
+        }
+        Value::Object(map) => {
+            for child in map.values_mut() {
+                substitute_placeholders(child, task_id, last_observation);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_task_and_observation(
+    tool: &str,
+    result: &Value,
+    task_id: &mut Option<String>,
+    last_observation: &mut Option<String>,
+) {
+    let structured = result.get("structuredContent").unwrap_or(result);
+    if tool == "start_task"
+        && let Some(id) = structured
+            .get("task_id")
+            .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
+    {
+        *task_id = Some(id.to_owned());
+    }
+    for container in [
+        Some(structured),
+        structured.get("post_snapshot"),
+        structured.get("snapshot"),
+        structured.get("observation"),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for key in ["observation_id", "snapshot_id"] {
+            if let Some(obs) = container
+                .get(key)
+                .and_then(Value::as_str)
+                .filter(|obs| !obs.is_empty())
+            {
+                *last_observation = Some(obs.to_owned());
+                return;
+            }
+        }
+    }
+}
+
+pub(crate) fn missing_expected_substrings(result: &Value, expected: &[String]) -> Vec<String> {
+    if expected.is_empty() {
+        return Vec::new();
+    }
+    let haystack = result.to_string();
+    expected
+        .iter()
+        .filter(|needle| !haystack.contains(needle.as_str()))
+        .cloned()
+        .collect()
+}
+
+pub(crate) async fn execute(flags: &[String]) -> Result<(), Box<dyn Error>> {
+    let route_config = parse_host_route_config(flags)?;
+    let diagnostics_dir = diagnostics_directory(flags)?;
+    let raw = if let Some(path) = flag_value(flags, "--json-file") {
+        let metadata = fs::metadata(&path)?;
+        if metadata.len() > MAX_SCRIPT_BYTES as u64 {
+            return Err(format!("task script file exceeds {MAX_SCRIPT_BYTES} byte limit").into());
+        }
+        fs::read_to_string(&path)?
+    } else if let Some(inline) = flag_value(flags, "--json") {
+        inline
+    } else {
+        return Err("task-script requires --json JSON or --json-file PATH".into());
+    };
+    let script = parse_task_script(&raw)?;
+    let outcome = run_script(script, diagnostics_dir, route_config).await?;
+    stdoutln!("{}", serde_json::to_string_pretty(&outcome)?);
+    if outcome["ok"] != true {
+        return Err("task-script failed".into());
+    }
+    Ok(())
+}
+
+async fn run_script(
+    script: TaskScript,
+    diagnostics_dir: Option<std::path::PathBuf>,
+    route_config: HostRouteConfig,
+) -> Result<Value, Box<dyn Error>> {
+    let mut session = ScriptServerSession::new(diagnostics_dir, route_config)?;
+    let mut task_id: Option<String> = None;
+    let mut last_observation: Option<String> = None;
+    let mut results = Vec::with_capacity(script.steps.len());
+    let mut all_ok = true;
+
+    for (index, step) in script.steps.iter().enumerate() {
+        let step_label = step
+            .id
+            .clone()
+            .unwrap_or_else(|| format!("step-{}", index + 1));
+        if let Some(sleep_ms) = step.sleep_ms
+            && step.tool.is_none()
+        {
+            tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
+            results.push(json!({
+                "index": index,
+                "id": step_label,
+                "kind": "sleep",
+                "sleep_ms": sleep_ms,
+                "ok": true,
+            }));
+            continue;
+        }
+        let tool = step.tool.as_deref().expect("validated tool step");
+        let max_attempts = step.retry.as_ref().map_or(1, |retry| retry.max_attempts);
+        let delay_ms = step.retry.as_ref().map_or(0, |retry| retry.delay_ms);
+        let mut last_outcome = json!({});
+        let mut step_ok = false;
+
+        for attempt in 1..=max_attempts {
+            let prepared = prepare_step_arguments(
+                tool,
+                step.arguments.clone(),
+                task_id.as_deref(),
+                last_observation.as_deref(),
+                script.default_delivery_mode,
+            );
+            match session.call_tool(tool, prepared).await {
+                Ok(tool_result) => {
+                    extract_task_and_observation(
+                        tool,
+                        &tool_result,
+                        &mut task_id,
+                        &mut last_observation,
+                    );
+                    let is_tool_error = tool_result.get("isError") == Some(&json!(true));
+                    let missing = missing_expected_substrings(&tool_result, &step.expect_contains);
+                    step_ok = !is_tool_error && missing.is_empty();
+                    last_outcome = json!({
+                        "index": index,
+                        "id": step_label,
+                        "tool": tool,
+                        "attempt": attempt,
+                        "ok": step_ok,
+                        "missing_expected": missing,
+                        "result": tool_result.get("structuredContent").unwrap_or(&tool_result),
+                    });
+                }
+                Err(error) => {
+                    step_ok = false;
+                    last_outcome = json!({
+                        "index": index,
+                        "id": step_label,
+                        "tool": tool,
+                        "attempt": attempt,
+                        "ok": false,
+                        "error": error,
+                    });
+                }
+            }
+            if step_ok {
+                break;
+            }
+            if attempt < max_attempts && delay_ms > 0 {
+                tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+            }
+        }
+
+        if step_ok
+            && let Some(sleep_ms) = step.sleep_ms
+            && sleep_ms > 0
+        {
+            tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
+        }
+
+        results.push(last_outcome);
+        if !step_ok {
+            all_ok = false;
+            if script.stop_on_error {
+                break;
+            }
+        }
+    }
+
+    let cleanup_failures = session.shutdown().await;
+    if !cleanup_failures.is_empty() {
+        all_ok = false;
+    }
+
+    Ok(json!({
+        "ok": all_ok,
+        "task_id": task_id,
+        "last_observation": last_observation,
+        "steps_total": script.steps.len(),
+        "steps_completed": results.len(),
+        "cleanup_failures": cleanup_failures,
+        "results": results,
+    }))
+}
+
+#[cfg(test)]
+mod tests;

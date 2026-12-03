@@ -7,6 +7,10 @@ public static class DccMcpNativeUi {
   private const uint GuiInMenuMode = 0x00000004;
   private const uint GetWindowOwner = 4;
   private const uint GetWindowRoot = 2;
+  private const int GwlStyle = -16;
+  private const int EsPassword = 0x0020;
+  private const int EsReadOnly = 0x0800;
+  private const uint WmSetText = 0x000C;
 
   [StructLayout(LayoutKind.Sequential)]
   private struct NativeRect {
@@ -31,6 +35,16 @@ public static class DccMcpNativeUi {
 
   [DllImport("user32.dll", CharSet = CharSet.Auto)]
   public static extern IntPtr SendMessage(IntPtr hWnd, uint message, IntPtr wParam, IntPtr lParam);
+
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern IntPtr SendMessageW(IntPtr hWnd, uint message, IntPtr wParam, string lParam);
+
+  [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
+  public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+
+  [DllImport("user32.dll")]
+  [return: MarshalAs(UnmanagedType.Bool)]
+  public static extern bool IsWindowEnabled(IntPtr hWnd);
 
   [DllImport("user32.dll")]
   public static extern IntPtr GetWindow(IntPtr hWnd, uint command);
@@ -103,6 +117,33 @@ public static class DccMcpNativeUi {
       info.ActiveWindow == authorizedRoot &&
       info.MenuOwnerWindow == authorizedRoot;
   }
+
+  public static bool CanSetNativeEditText(IntPtr hWnd, uint expectedProcessId) {
+    if (hWnd == IntPtr.Zero) {
+      return false;
+    }
+    uint processId;
+    if (GetWindowThreadProcessId(hWnd, out processId) == 0 || processId != expectedProcessId) {
+      return false;
+    }
+    if (!IsWindowVisible(hWnd) || !IsWindowEnabled(hWnd)) {
+      return false;
+    }
+    var className = new StringBuilder(256);
+    if (GetClassName(hWnd, className, className.Capacity) <= 0 ||
+        !String.Equals(className.ToString(), "Edit", StringComparison.OrdinalIgnoreCase)) {
+      return false;
+    }
+    int style = GetWindowLong(hWnd, GwlStyle);
+    return (style & (EsReadOnly | EsPassword)) == 0;
+  }
+
+  public static bool TrySetNativeEditText(IntPtr hWnd, uint expectedProcessId, string text) {
+    if (!CanSetNativeEditText(hWnd, expectedProcessId)) {
+      return false;
+    }
+    return SendMessageW(hWnd, WmSetText, IntPtr.Zero, text ?? string.Empty) != IntPtr.Zero;
+  }
 }
 "@
 
@@ -153,6 +194,29 @@ function Invoke-NativeButtonClick($element) {
     if ($handle -eq [IntPtr]::Zero) { return $false }
     [void][DccMcpNativeUi]::SendMessage($handle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
     return $true
+  } catch {
+    return $false
+  }
+}
+
+function Native-Edit-SetText-Allowed-From-Facts($facts) {
+  if ($null -eq $facts) { return $false }
+  return [bool]$facts.handle_nonzero -and
+    [bool]$facts.same_process -and
+    (([string]$facts.class_name).Equals("Edit", [System.StringComparison]::OrdinalIgnoreCase)) -and
+    [bool]$facts.visible -and
+    [bool]$facts.enabled -and
+    (-not [bool]$facts.is_password) -and
+    (-not [bool]$facts.is_read_only)
+}
+
+function Invoke-NativeEditSetText($element, [string]$text) {
+  try {
+    $info = $element.Current
+    if ([bool]$info.IsPassword -or -not [bool]$info.IsEnabled) { return $false }
+    $handle = [IntPtr]::new([long]$info.NativeWindowHandle)
+    if ($handle -eq [IntPtr]::Zero) { return $false }
+    return [DccMcpNativeUi]::TrySetNativeEditText($handle, [uint32]$info.ProcessId, $text)
   } catch {
     return $false
   }
