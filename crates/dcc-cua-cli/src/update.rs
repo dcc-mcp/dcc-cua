@@ -305,8 +305,16 @@ fn install_release(
     fs::create_dir(&extracted)?;
     self_update::Extract::from_source(&archive_path).extract_file(&extracted, &current_name)?;
     for companion in companion_binary_names() {
-        let _ =
-            self_update::Extract::from_source(&archive_path).extract_file(&extracted, companion);
+        if let Err(error) =
+            self_update::Extract::from_source(&archive_path).extract_file(&extracted, companion)
+        {
+            let _ = fs::remove_file(extracted.join(companion));
+            if !is_missing_archive_entry(&error) {
+                return Err(
+                    format!("failed to extract companion binary {companion}: {error}").into(),
+                );
+            }
+        }
     }
     install_single_with(executable, &extracted, |replacement| {
         self_update::self_replace::self_replace(replacement)
@@ -440,7 +448,14 @@ pub(crate) fn install_single_with(
     for (companion_name, source, destination, existed) in &companions {
         if let Err(error) = replace_companion_binary(source, destination) {
             if *existed {
-                let _ = fs::copy(backup.path().join(companion_name), destination);
+                let restore = fs::copy(backup.path().join(companion_name), destination)
+                    .and_then(|_| bounded_executable(destination));
+                if restore.is_err() {
+                    let _recovery_directory = backup.keep();
+                    return Err(io::Error::other(format!(
+                        "updated dcc-cua but failed to install companion binary {companion_name} and rollback was incomplete; recovery bytes retained; close clients and reinstall dcc-cua"
+                    )));
+                }
             } else {
                 let _ = fs::remove_file(destination);
             }
@@ -450,6 +465,18 @@ pub(crate) fn install_single_with(
         }
     }
     Ok(())
+}
+
+fn is_missing_archive_entry(error: &self_update::errors::Error) -> bool {
+    match error {
+        self_update::errors::Error::Io(io_error) if io_error.kind() == io::ErrorKind::NotFound => {
+            true
+        }
+        other => {
+            let message = other.to_string().to_ascii_lowercase();
+            message.contains("specified file not found") || message.contains("not found in archive")
+        }
+    }
 }
 
 fn replace_companion_binary(source: &Path, destination: &Path) -> io::Result<()> {
@@ -464,7 +491,10 @@ fn replace_companion_binary(source: &Path, destination: &Path) -> io::Result<()>
             .unwrap_or("companion"),
         std::process::id()
     ));
-    fs::copy(source, &staging)?;
+    if let Err(error) = fs::copy(source, &staging) {
+        let _ = fs::remove_file(&staging);
+        return Err(error);
+    }
     if let Err(error) = fs::rename(&staging, destination) {
         if destination.exists() {
             let _ = fs::remove_file(destination);
