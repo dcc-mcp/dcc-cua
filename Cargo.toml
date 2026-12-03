@@ -13,6 +13,7 @@ members = [
     "crates/dcc-cua-showcase",
     "crates/dcc-cua-shm",
     "crates/dcc-cua-semantic-profiles",
+    "crates/dcc-cua-sdk",
     "crates/dcc-cua-uia",
     "crates/dcc-cua-cli",
     "crates/dcc-cua-workspace-hack",

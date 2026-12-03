@@ -1403,6 +1403,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "dcc-cua-sdk"
+version = "1.24.0"
+dependencies = [
+ "dcc-cua-profiles",
+ "dcc-cua-semantic-profiles",
+ "dcc-cua-uia",
+ "dcc-cua-workspace-hack",
+ "rstest",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "dcc-cua-semantic-profiles"
 version = "1.24.0"
 dependencies = [
