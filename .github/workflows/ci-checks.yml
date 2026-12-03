@@ -442,6 +442,8 @@ jobs:
           git show "$EXPECTED_SOURCE_SHA:scripts/verify_ci_source_integrity.py" |
             python -B - --repository . --expected "$EXPECTED_SOURCE_SHA"
       - run: cargo build --release --locked -p dcc-cua-cli
+      - if: matrix.os == 'windows-latest'
+        run: cargo build --release --locked -p dcc-cua-uia
       - name: Run read-only exact X11 release CLI positive and negative cases
         if: matrix.os == 'ubuntu-latest'
         timeout-minutes: 3
@@ -506,7 +508,7 @@ jobs:
               archive="dist/dcc-cua-${version}-${host}.zip"
               (
                 cd target/release
-                7z a "../../$archive" dcc-cua.exe LICENSE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md assets skills plugins .claude-plugin .codex-plugin .mcp.json
+                7z a "../../$archive" dcc-cua.exe dcc-cua-uia.exe LICENSE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md assets skills plugins .claude-plugin .codex-plugin .mcp.json
               )
               ;;
             x86_64-unknown-linux-gnu|aarch64-apple-darwin|x86_64-apple-darwin)

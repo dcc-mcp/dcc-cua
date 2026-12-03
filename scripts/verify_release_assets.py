@@ -70,8 +70,10 @@ def _verify_install_manifest(install: object, target: str) -> None:
     ):
         raise ValueError("install manifest contains an invalid package directory")
 
-    expected_binary = "dcc-cua.exe" if "windows" in target else "dcc-cua"
-    required_files = {expected_binary, *_PACKAGE_FILES}
+    expected_binaries = (
+        ("dcc-cua.exe", "dcc-cua-uia.exe") if "windows" in target else ("dcc-cua",)
+    )
+    required_files = {*expected_binaries, *_PACKAGE_FILES}
     file_paths: list[str] = []
     for entry in files:
         if not isinstance(entry, dict) or set(entry) != {"path", "sha256"}:

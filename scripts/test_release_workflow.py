@@ -67,7 +67,7 @@ RELEASE_PLEASE_ACTION = (
     "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
 )
 CI_EXECUTABLE_SURFACE_SHA256 = (
-    "aab22d76d8faa5e75ccceec2041b24498bc047a8902b3bcf92cd3141e1dc68ab"
+    "91ea0cd5137051645819e4e782b0deaef97fd47c59d8c15dd24da064acf1603a"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
 PYTHON_BYTECODE_SUFFIXES = {".pyc", ".pyo"}
