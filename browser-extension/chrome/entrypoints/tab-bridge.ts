@@ -89,6 +89,98 @@ export default defineUnlistedScript(() => {
     return `${location.origin}:${crypto.randomUUID()}`;
   }
 
+  const CLICKABLE_ROLES = new Set([
+    "button",
+    "link",
+    "menuitem",
+    "tab",
+    "option",
+    "checkbox",
+    "radio",
+    "switch",
+    "treeitem",
+  ]);
+  const TYPABLE_ROLES = new Set(["textbox", "searchbox", "combobox"]);
+
+  function resolveShadowRoot(element: Element): ShadowRoot | null {
+    const chromeDom = (globalThis as { chrome?: { dom?: { openOrClosedShadowRoot?: (el: Element) => ShadowRoot | null } } })
+      .chrome?.dom;
+    if (typeof chromeDom?.openOrClosedShadowRoot === "function") {
+      try {
+        return chromeDom.openOrClosedShadowRoot(element);
+      } catch {
+        // Fall through to open shadowRoot when privileged API is unavailable.
+      }
+    }
+    return element.shadowRoot ?? null;
+  }
+
+  function collectCandidates(selectors: string, limit: number): HTMLElement[] {
+    const results: HTMLElement[] = [];
+    const seen = new Set<HTMLElement>();
+    const roots: Array<Document | ShadowRoot> = [document];
+    const maxShadowRoots = 64;
+    let visitedRoots = 0;
+
+    while (roots.length > 0 && results.length <= limit && visitedRoots < maxShadowRoots) {
+      const root = roots.shift();
+      if (!root) break;
+      visitedRoots += 1;
+
+      const matched = root.querySelectorAll<HTMLElement>(selectors);
+      for (let i = 0; i < matched.length && results.length <= limit; i += 1) {
+        const el = matched[i];
+        if (el && !seen.has(el)) {
+          seen.add(el);
+          results.push(el);
+        }
+      }
+
+      if (results.length <= limit && typeof root.querySelectorAll === "function") {
+        // Discover nested open/closed Shadow DOM hosts within a bounded budget.
+        const all = root.querySelectorAll("*");
+        const hostScanLimit = Math.min(all.length, 400);
+        for (let i = 0; i < hostScanLimit && roots.length + visitedRoots < maxShadowRoots; i += 1) {
+          const host = all[i];
+          if (!host) continue;
+          const shadow = resolveShadowRoot(host);
+          if (shadow) roots.push(shadow);
+        }
+      }
+    }
+
+    return results;
+  }
+
+  function labelledByText(element: HTMLElement): string {
+    const ids = element.getAttribute("aria-labelledby");
+    if (!ids || typeof document.getElementById !== "function") return "";
+    const parts: string[] = [];
+    for (const id of ids.trim().split(/\s+/u)) {
+      if (!id) continue;
+      const target = document.getElementById(id);
+      const text = target?.textContent?.trim();
+      if (text) parts.push(text);
+      if (parts.join(" ").length >= MAX_NAME_CHARS) break;
+    }
+    return parts.join(" ");
+  }
+
+  function associatedLabelText(element: HTMLElement): string {
+    const id = element.getAttribute("id");
+    if (!id || typeof document.querySelector !== "function") return "";
+    if (!element.matches("input,textarea,select")) return "";
+    try {
+      const escaped = typeof CSS !== "undefined" && typeof CSS.escape === "function"
+        ? CSS.escape(id)
+        : id.replace(/["\\]/gu, "\\$&");
+      const label = document.querySelector(`label[for="${escaped}"]`);
+      return label?.textContent?.trim() ?? "";
+    } catch {
+      return "";
+    }
+  }
+
   function elementRole(element: HTMLElement): string {
     const explicit = boundedText(element.getAttribute("role"), 64).toLowerCase();
     if (explicit) return explicit;
@@ -112,10 +204,10 @@ export default defineUnlistedScript(() => {
   }
 
   function elementName(element: HTMLElement): string {
-    const ariaLabel = element.getAttribute("aria-label");
+    const ariaLabel = element.getAttribute("aria-label") || labelledByText(element);
     const alt = element.getAttribute("alt");
     const title = element.getAttribute("title");
-    const placeholder = element.getAttribute("placeholder");
+    const placeholder = element.getAttribute("placeholder") || associatedLabelText(element);
     // Preserve attribute precedence (including whitespace-only values) while
     // avoiding a layout-backed innerText read for the common metadata case.
     if (ariaLabel || alt || title || placeholder) {
@@ -132,9 +224,26 @@ export default defineUnlistedScript(() => {
 
   function visibility(element: HTMLElement): "in_viewport" | "offscreen" | null {
     if (element.hidden || element.getAttribute("aria-hidden") === "true") return null;
-    const style = getComputedStyle(element);
-    if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) {
-      return null;
+    // Fast path: native C++ checkVisibility() avoids per-node getComputedStyle()
+    // style resolution overhead on large DOMs (Chromium 105+, Firefox 106+).
+    const checkVis = (element as HTMLElement & {
+      checkVisibility?: (options?: Record<string, boolean>) => boolean;
+    }).checkVisibility;
+    if (typeof checkVis === "function") {
+      if (
+        !checkVis.call(element, {
+          checkOpacity: true,
+          checkVisibilityCSS: true,
+          contentVisibilityAuto: true,
+        })
+      ) {
+        return null;
+      }
+    } else {
+      const style = getComputedStyle(element);
+      if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) {
+        return null;
+      }
     }
     const rect = element.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
@@ -146,7 +255,20 @@ export default defineUnlistedScript(() => {
     return inViewport ? "in_viewport" : "offscreen";
   }
 
-  const CLICKABLE_ROLES = new Set(["button", "menuitem", "link", "radio", "checkbox", "tab", "option"]);
+  function isOccluded(element: HTMLElement): boolean {
+    if (typeof document.elementsFromPoint !== "function") return false;
+    const rect = element.getBoundingClientRect();
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) return false;
+    const stack = document.elementsFromPoint(cx, cy);
+    if (!Array.isArray(stack) || stack.length === 0) return false;
+    const top = stack[0];
+    if (!top || top === element) return false;
+    if (typeof element.contains === "function" && element.contains(top)) return false;
+    if (typeof top.contains === "function" && top.contains(element)) return false;
+    return true;
+  }
 
   function elementActions(element: HTMLElement): Action[] {
     if (element.matches(":disabled") || element.getAttribute("aria-disabled") === "true") {
@@ -169,6 +291,7 @@ export default defineUnlistedScript(() => {
     }
     if (
       element.matches("input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]),textarea") ||
+      TYPABLE_ROLES.has(role) ||
       element.isContentEditable
     ) {
       actions.push("type");
@@ -292,10 +415,16 @@ export default defineUnlistedScript(() => {
       "[role=button]",
       "[role=link]",
       "[role=menuitem]",
-      "[role=radio]",
-      "[role=checkbox]",
       "[role=tab]",
+      "[role=combobox]",
+      "[role=option]",
+      "[role=checkbox]",
+      "[role=radio]",
+      "[role=switch]",
+      "[role=slider]",
       "[role=textbox]",
+      "[role=searchbox]",
+      "[role=treeitem]",
     ].join(",");
     // Limit expensive per-element style/layout work on pages with a very
     // large number of unrelated candidates. A four-times margin preserves
@@ -377,6 +506,11 @@ export default defineUnlistedScript(() => {
     if (!allowHiddenFile && vis === "offscreen" && typeof entry.element.scrollIntoView === "function") {
       entry.element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
     }
+    if (action === "click" && isOccluded(entry.element)) {
+      throw Object.assign(new Error("target element is occluded by another layer"), {
+        code: "element_occluded",
+      });
+    }
     state.refs.clear();
     state.snapshotId = null;
     return entry.element;
@@ -400,6 +534,26 @@ export default defineUnlistedScript(() => {
       effect: "pulse",
       signal: { domain: "browser", impression: "click", subd_level: 1, badge: "DOM Click" },
     });
+    if (typeof element.dispatchEvent === "function") {
+      const coords = {
+        bubbles: true,
+        cancelable: true,
+        clientX: rect.left + rect.width / 2,
+        clientY: rect.top + rect.height / 2,
+      };
+      if (typeof PointerEvent === "function") {
+        element.dispatchEvent(new PointerEvent("pointerdown", { ...coords, pointerId: 1, isPrimary: true }));
+      }
+      if (typeof MouseEvent === "function") {
+        element.dispatchEvent(new MouseEvent("mousedown", coords));
+      }
+      if (typeof PointerEvent === "function") {
+        element.dispatchEvent(new PointerEvent("pointerup", { ...coords, pointerId: 1, isPrimary: true }));
+      }
+      if (typeof MouseEvent === "function") {
+        element.dispatchEvent(new MouseEvent("mouseup", coords));
+      }
+    }
     element.click();
     return {
       action_attempted: true,
@@ -451,8 +605,19 @@ export default defineUnlistedScript(() => {
       }
       setter.call(element, command.text);
     } else if (element.isContentEditable) {
-      element.focus?.();
-      element.textContent = command.text;
+      if (typeof element.focus === "function") element.focus();
+      let inserted = false;
+      if (typeof document.execCommand === "function") {
+        try {
+          document.execCommand("selectAll", false);
+          inserted = document.execCommand("insertText", false, command.text);
+        } catch {
+          inserted = false;
+        }
+      }
+      if (!inserted) {
+        element.textContent = command.text;
+      }
     } else {
       throw Object.assign(new Error("semantic ref is not a supported text control"), {
         code: "unsupported_control",
