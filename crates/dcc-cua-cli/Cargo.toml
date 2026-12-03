@@ -24,6 +24,7 @@ dcc-cua-protocol = { path = "../dcc-cua-protocol" }
 dcc-cua-profiles = { path = "../dcc-cua-profiles" }
 dcc-cua-semantic-profiles = { path = "../dcc-cua-semantic-profiles" }
 dcc-cua-shm = { path = "../dcc-cua-shm" }
+dcc-cua-uia = { path = "../dcc-cua-uia" }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 keyring = "4.1.6"
 serde = { version = "1", features = ["derive"] }
