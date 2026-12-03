@@ -14,9 +14,9 @@ metadata:
     dcc: computer-use
     layer: infrastructure
     compatibility: dcc-cua 0.2+ on Windows, macOS, or Linux.
-    version: "0.5.1"
-    search-hint: "default general dcc-cua complex workflow automatic bounded long decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA visual control banner"
-    tags: "computer-use, ui-control, infrastructure, read-only"
+    version: "0.6.0"
+    search-hint: "default general dcc-cua complex workflow automatic bounded long decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA visual control banner swarm-cursors voxy companion breathing border custom skin codex pet"
+    tags: "computer-use, ui-control, infrastructure, swarm-cursors, voxy, read-only"
 ---
 
 # Standalone dcc-cua CLI
@@ -39,6 +39,36 @@ For the three-backpack showcase in Blender, Maya or 3ds Max, use the
 It includes the recipe, DCC-specific scripts and instructions for checking the
 saved scene. Use the native batch route for an editable artifact. When a task
 also requires a recording or UI timing, collect exact-window evidence separately.
+
+## Visual Companion & Swarm Cursors (`swarm-cursors`)
+
+When the user is watching an interactive multi-step DCC or browser workflow (or
+asks for a showcase / visual demonstration / companion cursor), attach the
+non-blocking 60fps companion overlay to the bound target window:
+
+```powershell
+dcc-cua swarm-cursors --window-id <HWND>
+```
+
+- **Default chrome (`--dock frame`)**: renders a softly breathing 4-edge target
+  window border dynamically colored by the active companion skin (`palette.primary`
+  ↔ `palette.secondary`), with **no** top-right status pill obstructing the UI.
+  Pass `--dock hud` or `--dock feed` only when a telemetry counter or Hive feed
+  is explicitly desired, or `--dock off` for cursors only.
+- **VLM-safe by default**: omits `--capture-visible` so `WDA_EXCLUDEFROMCAPTURE`
+  keeps agent screenshots clean while the human operator sees live progress; add
+  `--capture-visible` only when recording a showcase video.
+- **Open skins & Codex Pet interop**: automatically honors `.dcc-mcp/cua-skin.json`,
+  `~/.dcc-mcp/cua-skin.json`, `DCC_CUA_SKIN`, or explicit `--skin <voxy|orb|prism|path.skin.json|codex:<pet-id>>`.
+- **Fire-and-forget NDJSON stream** (never sleep/block on animations; let Rust
+  spring-interpolate):
+  - Move & gaze: `{"agent_id":"lead","name":"Voxy","x":0.42,"y":0.55,"look_at":[0.20,0.40],"mood":"work","verb":"Smooth","signal":{"domain":"dcc","impression":"smooth","subd_level":2}}`
+  - Multi-agent split: emit sub-agents with `"parent_id":"lead","radius":19`
+  - Complete & celebrate: `{"agent_id":"lead","x":0.42,"y":0.55,"mood":"happy","effect":"pulse","signal":{"impression":"done"}}`
+  - Close cleanly on task exit: `{"cmd":"quit"}`
+
+Keep quick read-only probes (`list`, `apps`, `doctor`, single-click fixes) silent
+without spawning an overlay unless requested.
 
 ## Default complex-task routing
 

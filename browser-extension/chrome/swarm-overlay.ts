@@ -1,0 +1,1437 @@
+/**
+ * Non-blocking 60fps Shadow DOM Swarm Cursor overlay for the DCC-CUA browser
+ * extension. Speaks the exact same `dcc-cua.swarm-cursor.v1` & `dcc-cua.skin.v1`
+ * contracts as `dcc-cua-protocol::swarm_cursors` and the native desktop overlay.
+ *
+ * Default visual identity: **Voxy (SubD Voxel-Puff)** — DCC-MCP's exclusive
+ * living Subdivision Default Cube with drifting pixel-voxels, live SubD/modifier
+ * signal slots, multi-agent `parent_id` split, and browser-native impressions
+ * (DOM click voxel-burst, typing caret, scanline extract, scroll surf, wait orbit).
+ */
+
+export type SwarmCursorTool =
+  | "pointer"
+  | "click"
+  | "drag"
+  | "brush"
+  | "pen"
+  | "node_wire"
+  | "rig_axis"
+  | "type"
+  | "inspect";
+
+export type SwarmCursorEffect = "none" | "pulse" | "trail" | "rubber_band" | "key_combo";
+export type SwarmCursorSpace = "window_normalized" | "window_px" | "screen_px";
+export type SwarmCursorLod = "auto" | "full" | "compact" | "hive";
+export type SwarmDockMode = "off" | "frame" | "hud" | "feed";
+export type SwarmCursorStyle = "voxy" | "hexie" | "nody" | "goop" | "classic";
+export type SwarmBodyShape =
+  | "voxy_subd"
+  | "hexie_protocol"
+  | "nody_bezier"
+  | "orb_bot"
+  | "diamond_prism"
+  | "custom_sprite"
+  | "sprite_atlas"
+  | "goop_cat"
+  | "classic_pointer";
+export type SwarmAtlasFormat = "codex_v1" | "codex_v2" | "custom_grid";
+export type SwarmEyeStyle = "voxel_square" | "pill" | "visor";
+export type SwarmParticleKind = "voxels" | "vertex_node" | "bezier_handles" | "none";
+export type SwarmIdleAnimation =
+  | "orbital_hover"
+  | "figure8_float"
+  | "bouncy_hop"
+  | "gentle_bob"
+  | "still";
+export type SwarmCelebrateAnimation =
+  | "confetti_hop"
+  | "ring_burst"
+  | "halo_spin"
+  | "sparkle_rise"
+  | "none";
+export type SwarmBurstKind = "voxels" | "rings" | "sparks" | "stars" | "none";
+export type SwarmDoneBadge = "check_orb" | "star_orb" | "halo_ring" | "none";
+export type SwarmAuraStyle = "adaptive" | "ring" | "corners" | "none";
+export type SwarmGoopMood = "idle" | "look" | "work" | "happy" | "shy" | "blink" | "warn";
+export type SwarmSignalDomain = "dcc" | "browser" | "desktop" | "generic";
+export type SwarmCursorImpression =
+  | "idle"
+  | "pointer"
+  | "select"
+  | "grab"
+  | "click"
+  | "type"
+  | "wait"
+  | "scroll"
+  | "extract"
+  | "smooth"
+  | "sculpt"
+  | "extrude"
+  | "bevel"
+  | "mirror"
+  | "array"
+  | "boolean"
+  | "rig"
+  | "uv"
+  | "light"
+  | "render"
+  | "sim"
+  | "done"
+  | "warn";
+
+export interface SwarmSignalSlot {
+  domain?: SwarmSignalDomain;
+  impression?: SwarmCursorImpression;
+  subd_level?: number;
+  modifier?: string;
+  intensity?: number;
+  symmetry?: boolean;
+  wireframe?: boolean;
+  badge?: string;
+}
+
+export interface SwarmImpressionOverride {
+  color?: string;
+  badge?: string;
+  radius_scale?: number;
+}
+
+export interface SwarmSkinMotion {
+  idle_animation?: SwarmIdleAnimation;
+  celebrate_animation?: SwarmCelebrateAnimation;
+  hover_amp?: number;
+  hop_height?: number;
+  gaze_strength?: number;
+  gaze_ticks?: boolean;
+  eye_catchlight?: boolean;
+  focused_brows?: boolean;
+  blink_interval_secs?: number;
+  spring_omega?: number;
+  pulse_pop_scale?: number;
+}
+
+export interface SwarmSkinEffects {
+  click_burst?: SwarmBurstKind;
+  celebrate_colors?: string[];
+  celebrate_count?: number;
+  done_badge?: SwarmDoneBadge;
+  aura_style?: SwarmAuraStyle;
+  show_label_pill?: boolean;
+  pill_bg?: string;
+  pill_text?: string;
+  impression_overrides?: Record<string, SwarmImpressionOverride>;
+}
+
+export interface SwarmSkinSprites {
+  idle?: string;
+  work?: string;
+  look?: string;
+  happy?: string;
+  warn?: string;
+  flip_with_gaze?: boolean;
+  accent_ring?: boolean;
+  scale?: number;
+}
+
+export interface SwarmAtlasRow {
+  row: number;
+  frames: number;
+}
+
+export interface SwarmSpriteAtlas {
+  format?: SwarmAtlasFormat;
+  image: string;
+  cols?: number;
+  rows?: number;
+  fps?: number;
+  scale?: number;
+  accent_ring?: boolean;
+  states?: Record<string, SwarmAtlasRow>;
+}
+
+export interface SwarmSkinSpec {
+  schema: "dcc-cua.skin.v1";
+  id: string;
+  name: string;
+  author?: string;
+  version?: string;
+  body_shape: SwarmBodyShape;
+  palette: {
+    primary: string;
+    secondary: string;
+    accent?: string;
+    navy?: string;
+    eye: string;
+    pupil?: string;
+    blush?: string;
+    tab?: string;
+    success?: string;
+    warn?: string;
+    swarm_palette?: string[];
+    role_colors?: Record<string, string>;
+  };
+  geometry?: {
+    subd_idle?: number;
+    subd_work?: number;
+    bevel_depth?: number;
+    eye_style?: SwarmEyeStyle;
+    zero_halo?: boolean;
+  };
+  particles?: {
+    kind?: SwarmParticleKind;
+    count?: number;
+    orbit_speed?: number;
+  };
+  motion?: SwarmSkinMotion;
+  effects?: SwarmSkinEffects;
+  sprites?: SwarmSkinSprites;
+  sprite_atlas?: SwarmSpriteAtlas;
+}
+
+export interface SwarmOverlaySettings {
+  cursor_style?: SwarmCursorStyle;
+  skin_name?: string;
+  skin?: SwarmSkinSpec;
+  lod?: SwarmCursorLod;
+  dock?: SwarmDockMode;
+  hud_title?: string;
+  metrics_text?: string;
+  cursor_scale?: number;
+  font_scale?: number;
+  adaptive_resolution?: boolean;
+  reference_height?: number;
+}
+
+export interface SwarmCursorEvent {
+  agent_id: string;
+  parent_id?: string;
+  name?: string;
+  role?: string;
+  avatar?: string;
+  color?: string;
+  space?: SwarmCursorSpace;
+  x: number;
+  y: number;
+  highlight_rect?: [number, number, number, number];
+  zone_rect?: [number, number, number, number];
+  rubber_band_from?: [number, number];
+  handoff_from?: [number, number];
+  tool?: SwarmCursorTool;
+  verb?: string;
+  detail?: string;
+  progress?: number;
+  progress_target?: number;
+  progress_duration_ms?: number;
+  path?: Array<[number, number]>;
+  path_duration_ms?: number;
+  effect?: SwarmCursorEffect;
+  mood?: SwarmGoopMood;
+  look_at?: [number, number];
+  radius?: number;
+  signal?: SwarmSignalSlot;
+  ttl_ms?: number;
+  remove?: boolean;
+}
+
+export const VOXY_DEFAULT_SKIN: SwarmSkinSpec = {
+  schema: "dcc-cua.skin.v1",
+  id: "dcc-mcp.voxy",
+  name: "Voxy (SubD Default Cube)",
+  author: "DCC-MCP",
+  version: "1.0.0",
+  body_shape: "voxy_subd",
+  palette: {
+    primary: "#16B9E6",
+    secondary: "#0A74DA",
+    accent: "#149C9C",
+    navy: "#0B1F45",
+    eye: "#E9F6FB",
+    pupil: "#0B1F45",
+    blush: "#5EEAD4",
+    tab: "#3A3D42",
+    success: "#34D399",
+    warn: "#F59E0B",
+    swarm_palette: [
+      "#16B9E6", "#0A74DA", "#149C9C", "#38BDF8",
+      "#10B981", "#6366F1", "#F43F5E", "#F59E0B",
+    ],
+    role_colors: {
+      sculpt: "#16B9E6",
+      smooth: "#38BDF8",
+      modifier: "#0A74DA",
+      rig: "#149C9C",
+      light: "#F59E0B",
+      uv: "#8B5CF6",
+      browser: "#16B9E6",
+      cua: "#F43F5E",
+    },
+  },
+  geometry: {
+    subd_idle: 0.64,
+    subd_work: 0.34,
+    bevel_depth: 0.16,
+    eye_style: "voxel_square",
+    zero_halo: true,
+  },
+  particles: { kind: "voxels", count: 2, orbit_speed: 3.4 },
+};
+
+export function resolvePresetSkin(name: string): SwarmSkinSpec | null {
+  switch (name.trim().toLowerCase()) {
+    case "voxy":
+    case "dcc-mcp.voxy":
+    case "default":
+    case "b":
+      return VOXY_DEFAULT_SKIN;
+    case "mint":
+    case "voxy-studio-mint":
+    case "dcc-mcp.voxy.studio-mint":
+      return {
+        ...VOXY_DEFAULT_SKIN,
+        id: "dcc-mcp.voxy.studio-mint",
+        name: "Voxy Studio Mint",
+        palette: {
+          ...VOXY_DEFAULT_SKIN.palette,
+          primary: "#10B981",
+          secondary: "#047857",
+          accent: "#34D399",
+          navy: "#064E3B",
+          eye: "#ECFDF5",
+          pupil: "#064E3B",
+          blush: "#6EE7B7",
+        },
+        particles: { kind: "voxels", count: 3, orbit_speed: 3.8 },
+      };
+    case "ember":
+    case "voxy-ember-forge":
+    case "dcc-mcp.voxy.ember-forge":
+      return {
+        ...VOXY_DEFAULT_SKIN,
+        id: "dcc-mcp.voxy.ember-forge",
+        name: "Voxy Ember Forge",
+        palette: {
+          ...VOXY_DEFAULT_SKIN.palette,
+          primary: "#F97316",
+          secondary: "#C2410C",
+          accent: "#FACC15",
+          navy: "#2A1208",
+          eye: "#FFF7ED",
+          pupil: "#2A1208",
+          blush: "#FB7185",
+        },
+        particles: { kind: "voxels", count: 4, orbit_speed: 4.8 },
+      };
+    case "violet":
+    case "voxy-hyper-violet":
+    case "dcc-mcp.voxy.hyper-violet":
+      return {
+        ...VOXY_DEFAULT_SKIN,
+        id: "dcc-mcp.voxy.hyper-violet",
+        name: "Voxy Hyper Violet",
+        palette: {
+          ...VOXY_DEFAULT_SKIN.palette,
+          primary: "#8B5CF6",
+          secondary: "#5B21B6",
+          accent: "#22D3EE",
+          navy: "#1E103C",
+          eye: "#F5F3FF",
+          pupil: "#1E103C",
+          blush: "#F472B6",
+        },
+        geometry: { ...VOXY_DEFAULT_SKIN.geometry, eye_style: "visor" },
+        particles: { kind: "voxels", count: 3, orbit_speed: 4.4 },
+      };
+    case "blueprint":
+    case "voxy-blueprint-wire":
+    case "dcc-mcp.voxy.blueprint-wire":
+      return {
+        ...VOXY_DEFAULT_SKIN,
+        id: "dcc-mcp.voxy.blueprint-wire",
+        name: "Voxy Blueprint CAD",
+        palette: {
+          ...VOXY_DEFAULT_SKIN.palette,
+          primary: "#38BDF8",
+          secondary: "#0369A1",
+          accent: "#E0F2FE",
+          navy: "#082F49",
+          eye: "#F0F9FF",
+          pupil: "#082F49",
+        },
+        geometry: { ...VOXY_DEFAULT_SKIN.geometry, subd_idle: 0.30, subd_work: 0.16 },
+        particles: { kind: "voxels", count: 3, orbit_speed: 3.6 },
+      };
+    case "hexie":
+    case "dcc-mcp.hexie":
+    case "a":
+      return {
+        ...VOXY_DEFAULT_SKIN,
+        id: "dcc-mcp.hexie",
+        name: "Hexie (Protocol Hex-Sprite)",
+        body_shape: "hexie_protocol",
+        palette: { ...VOXY_DEFAULT_SKIN.palette, primary: "#0A74DA", secondary: "#16B9E6" },
+        geometry: { ...VOXY_DEFAULT_SKIN.geometry, eye_style: "pill" },
+        particles: { kind: "vertex_node", count: 1, orbit_speed: 3.8 },
+      };
+    case "nody":
+    case "dcc-mcp.nody":
+    case "c":
+      return {
+        ...VOXY_DEFAULT_SKIN,
+        id: "dcc-mcp.nody",
+        name: "Nody (Bezier Node-Drop)",
+        body_shape: "nody_bezier",
+        palette: { ...VOXY_DEFAULT_SKIN.palette, primary: "#0A74DA", secondary: "#0B1F45" },
+        geometry: { ...VOXY_DEFAULT_SKIN.geometry, eye_style: "visor" },
+        particles: { kind: "bezier_handles", count: 2, orbit_speed: 3.2 },
+      };
+    case "orb":
+    case "orb-companion":
+    case "dcc-mcp.orb":
+      return {
+        ...VOXY_DEFAULT_SKIN,
+        id: "dcc-mcp.orb",
+        name: "Orb Companion (Luminous Core)",
+        body_shape: "orb_bot",
+        palette: {
+          ...VOXY_DEFAULT_SKIN.palette,
+          primary: "#38BDF8",
+          secondary: "#6366F1",
+          accent: "#A5F3FC",
+          navy: "#0F172A",
+          eye: "#F0F9FF",
+          pupil: "#0F172A",
+        },
+        geometry: { ...VOXY_DEFAULT_SKIN.geometry, eye_style: "visor" },
+        particles: { kind: "vertex_node", count: 2, orbit_speed: 4.0 },
+        motion: { idle_animation: "figure8_float", celebrate_animation: "ring_burst", hover_amp: 1.2 },
+        effects: { click_burst: "rings", done_badge: "halo_ring" },
+      };
+    case "prism":
+    case "diamond-prism":
+    case "dcc-mcp.prism":
+      return {
+        ...VOXY_DEFAULT_SKIN,
+        id: "dcc-mcp.prism",
+        name: "Prism (Faceted FX Crystal)",
+        body_shape: "diamond_prism",
+        palette: {
+          ...VOXY_DEFAULT_SKIN.palette,
+          primary: "#A855F7",
+          secondary: "#6D28D9",
+          accent: "#38BDF8",
+          navy: "#1E103C",
+          eye: "#FAF5FF",
+          pupil: "#1E103C",
+        },
+        geometry: { ...VOXY_DEFAULT_SKIN.geometry, eye_style: "voxel_square" },
+        particles: { kind: "voxels", count: 3, orbit_speed: 3.6 },
+        motion: { idle_animation: "gentle_bob", celebrate_animation: "sparkle_rise" },
+        effects: { click_burst: "stars", done_badge: "star_orb" },
+      };
+    default:
+      return null;
+  }
+}
+
+const MAX_SPRITE_DATA_BYTES = 262_144;
+const MAX_ATLAS_DATA_BYTES = 4_194_304;
+
+export function isSafeSpriteDataUri(src: string | undefined, maxBytes = MAX_SPRITE_DATA_BYTES): src is string {
+  if (!src || src.length > maxBytes) return false;
+  const trimmed = src.trim();
+  return (
+    trimmed.startsWith("data:image/png;base64,") ||
+    trimmed.startsWith("data:image/webp;base64,")
+  );
+}
+
+const CODEX_DEFAULT_ROWS: Record<string, [number, number]> = {
+  idle: [0, 6],
+  move_right: [1, 8],
+  move_left: [2, 8],
+  wave: [3, 4],
+  happy: [4, 5],
+  warn: [5, 8],
+  wait: [6, 6],
+  work: [7, 6],
+  review: [8, 6],
+  look_a: [9, 8],
+  look_b: [10, 8],
+};
+
+function atlasRowForState(atlas: SwarmSpriteAtlas, state: string): [number, number] {
+  const cols = Math.max(1, Math.min(32, atlas.cols ?? 8));
+  const rows = Math.max(1, Math.min(32, atlas.rows ?? (atlas.format === "codex_v2" ? 11 : 9)));
+  const custom = atlas.states?.[state];
+  if (custom) {
+    return [Math.min(rows - 1, Math.max(0, custom.row)), Math.max(1, Math.min(cols, custom.frames))];
+  }
+  const [dr, df] = CODEX_DEFAULT_ROWS[state] ?? [0, 6];
+  return [Math.min(rows - 1, dr), Math.max(1, Math.min(cols, df))];
+}
+
+function spriteForMood(skin: SwarmSkinSpec, mood: SwarmGoopMood): string | null {
+  const sp = skin.sprites;
+  if (!sp) return null;
+  const pick =
+    mood === "work"
+      ? sp.work
+      : mood === "look"
+        ? sp.look
+        : mood === "happy"
+          ? sp.happy
+          : mood === "warn"
+            ? sp.warn
+            : sp.idle;
+  for (const candidate of [pick, sp.idle, sp.work, sp.look, sp.happy, sp.warn]) {
+    if (isSafeSpriteDataUri(candidate)) return candidate.trim();
+  }
+  return null;
+}
+
+function resolveImpressionOverride(
+  skin: SwarmSkinSpec,
+  signal: SwarmSignalSlot | null,
+): SwarmImpressionOverride | null {
+  const map = skin.effects?.impression_overrides;
+  if (!map || !signal) return null;
+  const modKey = signal.modifier?.trim().toLowerCase();
+  if (modKey && map[modKey]) return map[modKey];
+  const impKey = signal.impression?.trim().toLowerCase();
+  if (impKey && map[impKey]) return map[impKey];
+  return null;
+}
+
+const SPRING_OMEGA = 24;
+
+interface CursorState {
+  id: string;
+  name: string;
+  color: string;
+  tool: SwarmCursorTool;
+  mood: SwarmGoopMood;
+  signal: SwarmSignalSlot | null;
+  subdRx: number;
+  radius: number;
+  targetRadius: number;
+  lookAt: [number, number] | null;
+  lookDx: number;
+  lookDy: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  tx: number;
+  ty: number;
+  progress: number | null;
+  displayProgress: number;
+  verb: string;
+  detail: string;
+  lastEventAt: number;
+  detailAt: number;
+  ttlMs: number;
+  root: HTMLDivElement;
+  wrapEl: HTMLDivElement;
+  spriteImg: HTMLImageElement | null;
+  atlasEl: HTMLDivElement | null;
+  bodyRect: SVGRectElement | null;
+  sideRect: SVGRectElement | null;
+  eyesGroup: SVGGElement | null;
+  pupilsGroup: SVGGElement | null;
+  happyEyesGroup: SVGGElement | null;
+  doneBadgeEl: HTMLDivElement;
+  auraEl: HTMLDivElement;
+  pillEl: HTMLDivElement;
+  pillText: HTMLSpanElement;
+  progressBar: HTMLDivElement;
+  progressFill: HTMLDivElement;
+  detailEl: HTMLDivElement;
+  highlightEl: HTMLDivElement;
+  lineEl: SVGLineElement;
+}
+
+function colorForAgent(
+  agentId: string,
+  skin: SwarmSkinSpec,
+  explicit?: string,
+  role?: string,
+): string {
+  if (explicit && /^#[0-9a-fA-F]{6}$/.test(explicit.trim())) return explicit.trim();
+  const roleKey = role?.trim().toLowerCase();
+  if (roleKey && skin.palette.role_colors?.[roleKey]) {
+    return skin.palette.role_colors[roleKey];
+  }
+  const palette = skin.palette.swarm_palette?.length
+    ? skin.palette.swarm_palette
+    : [skin.palette.primary, skin.palette.secondary];
+  let hash = 2166136261;
+  for (let i = 0; i < agentId.length; i += 1) {
+    hash ^= agentId.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return palette[Math.abs(hash) % palette.length];
+}
+
+function resolveCoords(
+  space: SwarmCursorSpace | undefined,
+  x: number,
+  y: number,
+): [number, number] {
+  if (space === "window_px" || space === "screen_px") {
+    return [x, y];
+  }
+  return [x * window.innerWidth, y * window.innerHeight];
+}
+
+function targetSubdRx(signal: SwarmSignalSlot | null, mood: SwarmGoopMood): number {
+  if (signal?.subd_level !== undefined) {
+    const lvl = Math.max(0, Math.min(3, Math.round(signal.subd_level)));
+    return [3, 6.5, 9.5, 13][lvl];
+  }
+  switch (signal?.impression) {
+    case "smooth":
+      return 13;
+    case "click":
+    case "type":
+    case "bevel":
+    case "extrude":
+    case "boolean":
+      return 5.5;
+    case "done":
+      return 11.5;
+    default:
+      return mood === "work" ? 6.5 : 10.5;
+  }
+}
+
+function formatSignalBadge(signal: SwarmSignalSlot | null, skin?: SwarmSkinSpec): string {
+  if (!signal) return "";
+  if (signal.badge) return signal.badge.slice(0, 20);
+  const ovBadge = skin ? resolveImpressionOverride(skin, signal)?.badge : undefined;
+  if (ovBadge) return ovBadge.slice(0, 20);
+  if (signal.modifier) {
+    return signal.subd_level !== undefined
+      ? `${signal.modifier} L${signal.subd_level}`
+      : signal.modifier;
+  }
+  if (signal.subd_level !== undefined) return `SubD ${signal.subd_level}`;
+  if (signal.impression && signal.impression !== "idle" && signal.impression !== "pointer") {
+    return signal.impression;
+  }
+  return "";
+}
+
+export class BrowserSwarmOverlay {
+  private host: HTMLDivElement | null = null;
+  private shadow: ShadowRoot | null = null;
+  private stage: HTMLDivElement | null = null;
+  private svgLayer: SVGSVGElement | null = null;
+  private frameBorder: HTMLDivElement | null = null;
+  private hudBadge: HTMLDivElement | null = null;
+  private cursors = new Map<string, CursorState>();
+  private cursorStyle: SwarmCursorStyle = "voxy";
+  private skin: SwarmSkinSpec = VOXY_DEFAULT_SKIN;
+  private lodMode: SwarmCursorLod = "auto";
+  private dockMode: SwarmDockMode = "frame";
+  private hudTitle = "DCC-CUA VOXY SWARM";
+  private metricsText = "";
+  private userCursorScale = 1.0;
+  private userFontScale = 1.0;
+  private adaptiveResolution = true;
+  private referenceHeight = 1080;
+  private rafId: number | null = null;
+  private lastTick = 0;
+
+  public getActiveSkin(): SwarmSkinSpec {
+    return this.skin;
+  }
+
+  public getCursorStyle(): SwarmCursorStyle {
+    return this.cursorStyle;
+  }
+
+  public computeAdaptiveScales(): { cursorScale: number; fontScale: number } {
+    const refH = Math.max(480, Math.min(2160, this.referenceHeight));
+    let resC = 1.0;
+    let resF = 1.0;
+    if (this.adaptiveResolution && typeof window !== "undefined" && window.innerHeight > 0 && window.innerWidth > 0) {
+      const effH = Math.min(window.innerHeight, window.innerWidth * 0.72);
+      const ratio = Math.max(0.35, Math.min(3.0, effH / refH));
+      resC = Math.max(0.80, Math.min(1.65, Math.pow(ratio, 0.45)));
+      resF = Math.max(0.84, Math.min(1.55, Math.pow(ratio, 0.38)));
+    }
+    return {
+      cursorScale: Math.max(0.55, Math.min(3.0, resC * this.userCursorScale)),
+      fontScale: Math.max(0.70, Math.min(2.6, resF * this.userFontScale)),
+    };
+  }
+
+  public configure(settings: SwarmOverlaySettings): void {
+    if (settings.cursor_style) {
+      this.cursorStyle = settings.cursor_style;
+      if (!settings.skin && !settings.skin_name) {
+        const preset = resolvePresetSkin(settings.cursor_style);
+        if (preset) this.skin = preset;
+      }
+    }
+    if (settings.skin_name) {
+      const preset = resolvePresetSkin(settings.skin_name);
+      if (preset) this.skin = preset;
+    }
+    if (settings.skin && settings.skin.schema === "dcc-cua.skin.v1") {
+      this.skin = settings.skin;
+      if (!settings.cursor_style) {
+        this.cursorStyle =
+          settings.skin.body_shape === "classic_pointer"
+            ? "classic"
+            : settings.skin.body_shape === "hexie_protocol"
+              ? "hexie"
+              : settings.skin.body_shape === "nody_bezier"
+                ? "nody"
+                : settings.skin.body_shape === "goop_cat"
+                  ? "goop"
+                  : "voxy";
+      }
+    }
+    if (settings.lod) this.lodMode = settings.lod;
+    if (settings.dock) this.dockMode = settings.dock;
+    if (settings.hud_title) this.hudTitle = settings.hud_title.slice(0, 96);
+    if (settings.metrics_text !== undefined) this.metricsText = settings.metrics_text.slice(0, 96);
+    if (typeof settings.cursor_scale === "number" && Number.isFinite(settings.cursor_scale)) {
+      this.userCursorScale = Math.max(0.5, Math.min(2.5, settings.cursor_scale));
+    }
+    if (typeof settings.font_scale === "number" && Number.isFinite(settings.font_scale)) {
+      this.userFontScale = Math.max(0.6, Math.min(2.2, settings.font_scale));
+    }
+    if (typeof settings.adaptive_resolution === "boolean") {
+      this.adaptiveResolution = settings.adaptive_resolution;
+    }
+    if (typeof settings.reference_height === "number" && Number.isFinite(settings.reference_height)) {
+      this.referenceHeight = Math.max(480, Math.min(2160, Math.round(settings.reference_height)));
+    }
+    if (this.host) {
+      this.host.setAttribute("data-dcc-cua-skin", this.skin.id);
+    }
+    this.updateHud();
+  }
+
+  private ensureMounted(): boolean {
+    if (this.host?.isConnected && this.shadow && this.stage && this.svgLayer && this.hudBadge) {
+      return true;
+    }
+    if (
+      typeof document === "undefined" ||
+      typeof document.createElement !== "function" ||
+      (!document.documentElement && !document.body)
+    ) {
+      return false;
+    }
+    const host = document.createElement("div");
+    if (typeof host.attachShadow !== "function") {
+      return false;
+    }
+    host.id = "dcc-cua-swarm-overlay";
+    host.setAttribute("data-dcc-cua-overlay", "true");
+    host.setAttribute("data-dcc-cua-skin", this.skin.id);
+    host.style.cssText =
+      "position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:hidden;";
+    const shadow = host.attachShadow({ mode: "open" });
+    const style = document.createElement("style");
+    style.textContent = `
+      .stage{position:fixed;inset:0;pointer-events:none;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;}
+      .svg-layer{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;}
+      .frame-border{position:fixed;inset:0;pointer-events:none;display:none;border:2px solid color-mix(in srgb,var(--skin-primary,#16B9E6) 78%,transparent);box-shadow:inset 0 0 38px color-mix(in srgb,var(--skin-primary,#16B9E6) 52%,transparent),inset 0 0 14px color-mix(in srgb,var(--skin-secondary,#0A74DA) 46%,transparent);animation:frameBreathe 1.8s ease-in-out infinite;}
+      @keyframes frameBreathe{0%,100%{opacity:.52}50%{opacity:1}}
+      .hud{position:fixed;top:14px;right:18px;display:none;align-items:center;gap:8px;padding:calc(6px * var(--font-scale,1)) calc(14px * var(--font-scale,1));border-radius:999px;background:rgba(11,31,69,0.90);border:1.5px solid var(--skin-primary,#16B9E6);color:#E9F6FB;font-size:calc(11.5px * var(--font-scale,1));font-weight:600;letter-spacing:.03em;}
+      .hud-dot{width:8px;height:8px;border-radius:3px;background:var(--skin-primary,#16B9E6);}
+      .cursor{position:fixed;left:0;top:0;will-change:transform,opacity;pointer-events:none;}
+      .voxy-wrap{position:relative;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;}
+      .voxy-svg{width:46px;height:46px;overflow:visible;}
+      .custom-sprite{width:48px;height:48px;object-fit:contain;pointer-events:none;user-select:none;transition:transform 120ms ease-out;}
+      .atlas-sprite{background-repeat:no-repeat;pointer-events:none;user-select:none;image-rendering:auto;}
+      .sprite-ring{position:absolute;inset:-4px;border-radius:999px;border:2px solid var(--c);opacity:.72;pointer-events:none;}
+      .done-badge{position:absolute;top:-5px;right:-5px;width:14px;height:14px;border-radius:999px;display:none;align-items:center;justify-content:center;font-size:9px;font-weight:800;color:#fff;pointer-events:none;}
+      .done-badge[data-badge="check_orb"]{display:flex;background:#34D399;box-shadow:0 0 0 2px rgba(52,211,153,.35);}
+      .done-badge[data-badge="star_orb"]{display:flex;background:#F59E0B;box-shadow:0 0 0 2px rgba(250,204,21,.35);}
+      .done-badge[data-badge="halo_ring"]{display:block;inset:-7px;width:auto;height:auto;background:transparent;border:2px solid #34D399;}
+      .voxy-px{animation:voxyBob 2.2s ease-in-out infinite;}
+      .voxy-px-2{animation:voxyBob 2.8s ease-in-out infinite reverse;}
+      @keyframes voxyBob{0%,100%{transform:translateY(0)}50%{transform:translateY(-2.5px)}}
+      .aura{position:absolute;inset:-6px;border-radius:14px;pointer-events:none;display:none;}
+      .aura[data-mode="type"]{display:block;border-right:2.5px solid #E9F6FB;inset:4px -8px 4px 0;border-radius:0;animation:voxyCaret .8s steps(2) infinite;}
+      .aura[data-mode="scan"]{display:block;border-top:2px solid #E9F6FB;animation:voxyScan 1.1s linear infinite;}
+      .aura[data-mode="wire"]{display:block;border:1.5px dashed rgba(233,246,251,0.85);}
+      .aura[data-mode="mirror"]{display:block;border-right:2px dashed #16B9E6;right:-10px;}
+      .aura[data-mode="ring"]{display:block;border-radius:999px;border:1.8px solid var(--c);opacity:.78;}
+      .aura[data-mode="corners"]{display:block;border:1.6px dashed var(--c);border-radius:6px;}
+      .aura[data-mode="warn"]{display:block;border:2px solid #F59E0B;box-shadow:0 0 10px rgba(245,158,11,.55);}
+      .aura[data-mode="wait"]{display:block;border-radius:999px;border:2px solid transparent;border-top-color:var(--c);border-right-color:color-mix(in srgb,var(--c) 45%,transparent);animation:auraSpin .9s linear infinite;}
+      .aura[data-mode="work"]{display:block;border-radius:999px;border:1.8px solid transparent;border-top-color:var(--c);animation:auraSpin 1.35s linear infinite;opacity:.85;}
+      @keyframes auraSpin{to{transform:rotate(360deg)}}
+      @keyframes voxyCaret{50%{opacity:0}}
+      @keyframes voxyScan{0%{transform:translateY(4px)}100%{transform:translateY(34px)}}
+      .pill{position:absolute;left:50%;top:28px;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:calc(3px * var(--font-scale,1)) calc(10px * var(--font-scale,1)) calc(4px * var(--font-scale,1));border-radius:999px;background:var(--pill-bg,rgba(11,22,42,0.92));border:1.25px solid var(--c);color:var(--pill-fg,#E9F6FB);font-size:calc(11.5px * var(--font-scale,1));font-weight:600;white-space:nowrap;}
+      .bar{position:absolute;left:10px;right:10px;bottom:2px;height:2px;border-radius:2px;background:rgba(255,255,255,.16);overflow:hidden;display:none;}
+      .bar-fill{height:100%;background:var(--c);border-radius:2px;width:0%;}
+      .detail{position:absolute;left:50%;top:calc(52px + 4px * var(--font-scale,1));transform:translateX(-50%);padding:2px 8px;border-radius:6px;background:rgba(11,31,69,0.88);border:1px solid color-mix(in srgb,var(--c) 55%,transparent);color:#E9F6FB;font-size:calc(10.5px * var(--font-scale,1));font-weight:500;white-space:nowrap;display:none;}
+      .highlight{position:fixed;border-radius:8px;pointer-events:none;display:none;transition:all 80ms ease-out;}
+      .voxel-burst{position:fixed;width:7px;height:7px;border-radius:2px;background:var(--c);pointer-events:none;animation:voxelPop .48s cubic-bezier(.2,.8,.3,1) forwards;}
+      .voxel-burst[data-kind="rings"]{width:16px;height:16px;border-radius:999px;background:transparent;border:2px solid var(--c);animation:ringPop .52s ease-out forwards;}
+      .voxel-burst[data-kind="sparks"]{width:9px;height:2.5px;border-radius:2px;}
+      .voxel-burst[data-kind="stars"]{width:8px;height:8px;border-radius:1px;transform:rotate(45deg);}
+      @keyframes voxelPop{from{transform:translate(-50%,-50%) scale(1);opacity:1}to{transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) scale(.2);opacity:0}}
+      @keyframes ringPop{from{transform:translate(-50%,-50%) scale(.7);opacity:.95}to{transform:translate(-50%,-50%) scale(3.2);opacity:0}}
+    `;
+    const svgLayer = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svgLayer.setAttribute("class", "svg-layer");
+    const stage = document.createElement("div");
+    stage.className = "stage";
+    const frameBorder = document.createElement("div");
+    frameBorder.className = "frame-border";
+    const hud = document.createElement("div");
+    hud.className = "hud";
+    hud.innerHTML = `<span class="hud-dot"></span><span class="hud-text"></span>`;
+    stage.append(frameBorder, hud);
+    shadow.append(style, svgLayer, stage);
+    (document.documentElement || document.body).appendChild(host);
+
+    this.host = host;
+    this.shadow = shadow;
+    this.stage = stage;
+    this.svgLayer = svgLayer;
+    this.frameBorder = frameBorder;
+    this.hudBadge = hud;
+    this.syncThemeVars();
+    return true;
+  }
+
+  private syncThemeVars(): void {
+    if (!this.stage) return;
+    const { fontScale } = this.computeAdaptiveScales();
+    this.stage.style.setProperty("--skin-primary", this.skin.palette.primary);
+    this.stage.style.setProperty("--skin-secondary", this.skin.palette.secondary);
+    this.stage.style.setProperty("--font-scale", fontScale.toFixed(3));
+  }
+
+  public push(event: SwarmCursorEvent): void {
+    const id = String(event.agent_id ?? "").trim().slice(0, 64);
+    if (!id) return;
+    if (event.remove) {
+      this.removeCursor(id);
+      return;
+    }
+    if (!this.ensureMounted()) {
+      return;
+    }
+    const now = performance.now();
+    const [tx, ty] = resolveCoords(event.space, event.x, event.y);
+    const impOverride = resolveImpressionOverride(this.skin, event.signal ?? null);
+    const color = colorForAgent(
+      id,
+      this.skin,
+      event.color ?? impOverride?.color,
+      event.role ?? event.signal?.modifier,
+    );
+    const name = (event.name ?? id).slice(0, 32);
+    const tool: SwarmCursorTool = event.tool ?? "pointer";
+    const ttlMs = Math.min(Math.max(event.ttl_ms ?? 4000, 250), 60000);
+    const mood: SwarmGoopMood =
+      event.mood ??
+      (event.signal?.impression === "done"
+        ? "happy"
+        : event.signal?.impression === "warn"
+          ? "warn"
+          : "work");
+
+    let state = this.cursors.get(id);
+    if (!state) {
+      const parent = event.parent_id ? this.cursors.get(event.parent_id) : undefined;
+      const sx = parent ? parent.x : tx;
+      const sy = parent ? parent.y : ty;
+      state = this.createCursor(id, name, color, tool, mood, event.signal ?? null, sx, sy, tx, ty, now, ttlMs);
+      this.cursors.set(id, state);
+    }
+    state.name = name;
+    state.color = color;
+    state.tool = tool;
+    const wasHappy = state.mood === "happy";
+    state.mood = mood;
+    if (event.signal !== undefined) state.signal = event.signal;
+    const radiusMul = Math.max(0.5, Math.min(2.0, impOverride?.radius_scale ?? 1.0));
+    if (typeof event.radius === "number") {
+      state.targetRadius = Math.max(10, Math.min(48, event.radius * radiusMul));
+    } else if (impOverride?.radius_scale !== undefined) {
+      state.targetRadius = Math.max(10, Math.min(48, 23 * radiusMul));
+    }
+    if (event.look_at) {
+      state.lookAt = resolveCoords(event.space, event.look_at[0], event.look_at[1]);
+    }
+    state.tx = tx;
+    state.ty = ty;
+    state.ttlMs = ttlMs;
+    state.lastEventAt = now;
+    if (mood === "happy" && !wasHappy) {
+      this.spawnVoxelBurst(tx, ty, color, true);
+    }
+    if (event.verb !== undefined) state.verb = event.verb.slice(0, 36);
+    if (event.detail !== undefined) {
+      state.detail = event.detail.slice(0, 96);
+      state.detailAt = now;
+    }
+    if (event.progress_target !== undefined) {
+      state.progress = Math.min(Math.max(event.progress_target, 0), 1);
+      if (typeof event.progress === "number") {
+        state.displayProgress = Math.min(Math.max(event.progress, 0), 1);
+      }
+    } else {
+      state.progress = typeof event.progress === "number" ? Math.min(Math.max(event.progress, 0), 1) : null;
+    }
+    if (event.path && event.path.length >= 2) {
+      const last = event.path[event.path.length - 1];
+      const [ex, ey] = resolveCoords(event.space, last[0], last[1]);
+      state.tx = ex;
+      state.ty = ey;
+    }
+    state.root.style.setProperty("--c", color);
+    this.applyVisualSignal(state);
+
+    if (event.highlight_rect) {
+      const [rx, ry, rw, rh] = event.highlight_rect;
+      const [hx, hy] = resolveCoords(event.space, rx, ry);
+      const [hw, hh] =
+        event.space === "window_px" || event.space === "screen_px"
+          ? [rw, rh]
+          : [rw * window.innerWidth, rh * window.innerHeight];
+      state.highlightEl.style.cssText = `display:block;left:${hx}px;top:${hy}px;width:${hw}px;height:${hh}px;border:2px solid ${color};background:${color}1a;`;
+    } else {
+      state.highlightEl.style.display = "none";
+    }
+
+    if (event.rubber_band_from) {
+      const [ax, ay] = resolveCoords(event.space, event.rubber_band_from[0], event.rubber_band_from[1]);
+      state.lineEl.setAttribute("x1", String(ax));
+      state.lineEl.setAttribute("y1", String(ay));
+      state.lineEl.setAttribute("stroke", color);
+      state.lineEl.style.display = "block";
+    } else {
+      state.lineEl.style.display = "none";
+    }
+
+    if (
+      event.effect === "pulse" ||
+      tool === "click" ||
+      event.signal?.impression === "click" ||
+      event.signal?.impression === "extract"
+    ) {
+      this.spawnVoxelBurst(tx, ty, color);
+    }
+
+    this.updateHud();
+    this.ensureLoop();
+  }
+
+  public clear(): void {
+    for (const id of [...this.cursors.keys()]) {
+      this.removeCursor(id);
+    }
+    this.updateHud();
+  }
+
+  private applyVisualSignal(state: CursorState): void {
+    const imp = state.signal?.impression;
+    const isHappy = state.mood === "happy" || imp === "done";
+    if (state.eyesGroup && state.happyEyesGroup) {
+      state.eyesGroup.style.display = isHappy ? "none" : "block";
+      state.happyEyesGroup.style.display = isHappy ? "block" : "none";
+    }
+    if (state.spriteImg) {
+      const nextSrc = spriteForMood(this.skin, state.mood);
+      if (nextSrc && state.spriteImg.src !== nextSrc) {
+        state.spriteImg.src = nextSrc;
+      }
+    }
+    const doneBadge = this.skin.effects?.done_badge ?? "check_orb";
+    if (isHappy && doneBadge !== "none") {
+      state.doneBadgeEl.dataset.badge = doneBadge;
+      state.doneBadgeEl.textContent = doneBadge === "check_orb" ? "✓" : doneBadge === "star_orb" ? "★" : "";
+    } else {
+      state.doneBadgeEl.dataset.badge = "";
+      state.doneBadgeEl.textContent = "";
+    }
+    const auraPolicy = this.skin.effects?.aura_style ?? "adaptive";
+    let auraMode = "";
+    if (auraPolicy === "none") {
+      auraMode = "";
+    } else if (auraPolicy === "ring") {
+      auraMode = "ring";
+    } else if (auraPolicy === "corners") {
+      auraMode = "corners";
+    } else {
+      if (state.mood === "warn" || imp === "warn") auraMode = "warn";
+      else if (imp === "wait") auraMode = "wait";
+      else if (imp === "type" || state.tool === "type") auraMode = "type";
+      else if (imp === "extract" || imp === "render") auraMode = "scan";
+      else if (state.signal?.wireframe || state.signal?.subd_level === 0) auraMode = "wire";
+      else if (state.signal?.symmetry || imp === "mirror") auraMode = "mirror";
+      else if (state.mood === "work") auraMode = "work";
+    }
+    state.auraEl.dataset.mode = auraMode;
+    state.pillEl.style.display = this.skin.effects?.show_label_pill === false ? "none" : "flex";
+    if (this.skin.effects?.pill_bg) {
+      state.pillEl.style.setProperty("--pill-bg", this.skin.effects.pill_bg);
+    }
+    if (this.skin.effects?.pill_text) {
+      state.pillEl.style.setProperty("--pill-fg", this.skin.effects.pill_text);
+    }
+  }
+
+  private createCursor(
+    id: string,
+    name: string,
+    color: string,
+    tool: SwarmCursorTool,
+    mood: SwarmGoopMood,
+    signal: SwarmSignalSlot | null,
+    x: number,
+    y: number,
+    tx: number,
+    ty: number,
+    now: number,
+    ttlMs: number,
+  ): CursorState {
+    const root = document.createElement("div");
+    root.className = "cursor";
+    root.style.setProperty("--c", color);
+    const sec = this.skin.palette.secondary;
+    const acc = this.skin.palette.accent ?? "#149C9C";
+    const eye = this.skin.palette.eye;
+    const pupil = this.skin.palette.pupil ?? "#0B1F45";
+    const initRx = targetSubdRx(signal, mood);
+    const shape = this.skin.body_shape;
+    const atlasCfg = shape === "sprite_atlas" ? this.skin.sprite_atlas : undefined;
+    const atlasSrc = atlasCfg && isSafeSpriteDataUri(atlasCfg.image, MAX_ATLAS_DATA_BYTES) ? atlasCfg.image.trim() : null;
+    const customSpriteSrc = shape === "custom_sprite" ? spriteForMood(this.skin, mood) : null;
+
+    let bodyHtml: string;
+    if (atlasSrc && atlasCfg) {
+      const cols = Math.max(1, Math.min(32, atlasCfg.cols ?? 8));
+      const rows = Math.max(1, Math.min(32, atlasCfg.rows ?? (atlasCfg.format === "codex_v2" ? 11 : 9)));
+      const sc = Math.max(0.5, Math.min(2.5, atlasCfg.scale ?? 0.98));
+      const cellW = Math.round(34 * sc);
+      const cellH = Math.round(37 * sc);
+      const ringHtml = atlasCfg.accent_ring ? `<div class="sprite-ring"></div>` : "";
+      bodyHtml = `
+        ${ringHtml}
+        <div class="atlas-sprite" style="width:${cellW}px;height:${cellH}px;background-image:url('${atlasSrc}');background-size:${cols * 100}% ${rows * 100}%;background-position:0% 0%;"></div>
+      `;
+    } else if (customSpriteSrc) {
+      const spScale = Math.max(0.5, Math.min(2.0, this.skin.sprites?.scale ?? 1.15));
+      const sizePx = Math.round(42 * spScale);
+      const ringHtml = this.skin.sprites?.accent_ring === false ? "" : `<div class="sprite-ring"></div>`;
+      bodyHtml = `
+        ${ringHtml}
+        <img class="custom-sprite" src="${customSpriteSrc}" alt="" style="width:${sizePx}px;height:${sizePx}px"/>
+      `;
+    } else {
+      const shapeMarkup =
+        shape === "hexie_protocol"
+          ? `
+          <polygon points="23,5 39,14 39,32 23,41 7,32 7,14" fill="var(--c)" stroke="${sec}" stroke-width="2" stroke-linejoin="round"/>
+          <circle cx="38" cy="7" r="4" fill="#16B9E6"/><circle cx="38" cy="7" r="1.6" fill="${eye}"/>
+        `
+          : shape === "nody_bezier"
+            ? `
+          <path d="M11,10 Q23,2 35,10" fill="none" stroke="#16B9E6" stroke-width="2" stroke-linecap="round"/>
+          <circle cx="11" cy="10" r="3" fill="#0B1F45" stroke="${eye}" stroke-width="1.5"/>
+          <circle cx="35" cy="10" r="3" fill="#0B1F45" stroke="${eye}" stroke-width="1.5"/>
+          <path d="M10,16 Q10,10 17,10 L29,10 Q36,10 36,17 L36,27 Q36,34 29,39 L23,43 L17,39 Q10,34 10,27 Z" fill="var(--c)"/>
+          <rect x="13" y="14" width="20" height="19" rx="8" fill="#0B1F45"/>
+        `
+            : shape === "orb_bot"
+              ? `
+          <circle cx="23" cy="23" r="17" fill="var(--c)" stroke="${sec}" stroke-width="1.8"/>
+          <circle cx="17" cy="16" r="6" fill="${acc}" opacity="0.35"/>
+          <rect x="12" y="17" width="22" height="13" rx="6.5" fill="${pupil}" opacity="0.88"/>
+        `
+              : shape === "diamond_prism"
+                ? `
+          <polygon points="23,4 40,23 23,42 6,23" fill="var(--c)" stroke="${sec}" stroke-width="1.8" stroke-linejoin="round"/>
+          <polygon points="23,4 23,42 6,23" fill="${sec}" opacity="0.42"/>
+          <polygon points="23,4 34,16 23,20" fill="${acc}" opacity="0.35"/>
+        `
+                : `
+          <!-- Default B · Voxy: 2.5D SubD Default Cube + drifting shoulder pixel-voxels -->
+          <rect class="voxy-px" x="2" y="2" width="7" height="7" rx="2" fill="var(--c)"/>
+          <rect class="voxy-px-2" x="0" y="12" width="5" height="5" rx="1.5" fill="${sec}"/>
+          <rect class="voxy-side" x="7" y="10" width="32" height="30" rx="${initRx}" fill="${sec}"/>
+          <rect class="voxy-body" x="12" y="10" width="29" height="30" rx="${initRx}" fill="var(--c)"/>
+          <rect x="13" y="13" width="4.5" height="4.5" rx="1.3" fill="${eye}" opacity="0.88"/>
+        `;
+      const showGlint = this.skin.motion?.eye_catchlight !== false;
+      const glintMarkup = showGlint
+        ? `<circle cx="20.1" cy="22.3" r="0.9" fill="#FFFFFF"/><circle cx="30.3" cy="22.3" r="0.9" fill="#FFFFFF"/>`
+        : "";
+      bodyHtml = `
+        <svg class="voxy-svg" viewBox="0 0 46 46" fill="none">
+          ${shapeMarkup}
+          <g class="eyes-open">
+            <rect x="17" y="19" width="7.2" height="9.2" rx="2.6" fill="${eye}"/>
+            <rect x="27.2" y="19" width="7.2" height="9.2" rx="2.6" fill="${eye}"/>
+            <g class="pupils">
+              <rect x="19" y="21.2" width="3.6" height="5.2" rx="1.4" fill="${pupil}"/>
+              <rect x="29.2" y="21.2" width="3.6" height="5.2" rx="1.4" fill="${pupil}"/>
+              ${glintMarkup}
+            </g>
+          </g>
+          <g class="eyes-happy" style="display:none">
+            <path d="M17.5 25 L20.5 21.8 L23.5 25" stroke="${eye}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M27.8 25 L30.8 21.8 L33.8 25" stroke="${eye}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+          </g>
+        </svg>
+      `;
+    }
+
+    root.innerHTML = `
+      <div class="voxy-wrap">
+        <div class="aura"></div>
+        ${bodyHtml}
+        <div class="done-badge"></div>
+      </div>
+      <div class="pill">
+        <span class="pill-text"></span>
+        <div class="bar"><div class="bar-fill"></div></div>
+      </div>
+      <div class="detail"></div>
+    `;
+    const highlightEl = document.createElement("div");
+    highlightEl.className = "highlight";
+    const lineEl = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    lineEl.setAttribute("stroke-width", "1.8");
+    lineEl.setAttribute("stroke-dasharray", "6 5");
+    lineEl.style.display = "none";
+
+    this.stage!.append(highlightEl, root);
+    this.svgLayer!.appendChild(lineEl);
+
+    return {
+      id,
+      name,
+      color,
+      tool,
+      mood,
+      signal,
+      subdRx: initRx,
+      radius: 23,
+      targetRadius: 23,
+      lookAt: null,
+      lookDx: 0,
+      lookDy: 0,
+      x,
+      y,
+      vx: 0,
+      vy: 0,
+      tx,
+      ty,
+      progress: null,
+      displayProgress: 0,
+      verb: "",
+      detail: "",
+      lastEventAt: now,
+      detailAt: now,
+      ttlMs,
+      root,
+      wrapEl: root.querySelector(".voxy-wrap")!,
+      spriteImg: root.querySelector(".custom-sprite"),
+      atlasEl: root.querySelector(".atlas-sprite"),
+      bodyRect: root.querySelector(".voxy-body"),
+      sideRect: root.querySelector(".voxy-side"),
+      eyesGroup: root.querySelector(".eyes-open"),
+      pupilsGroup: root.querySelector(".pupils"),
+      happyEyesGroup: root.querySelector(".eyes-happy"),
+      doneBadgeEl: root.querySelector(".done-badge")!,
+      auraEl: root.querySelector(".aura")!,
+      pillEl: root.querySelector(".pill")!,
+      pillText: root.querySelector(".pill-text")!,
+      progressBar: root.querySelector(".bar")!,
+      progressFill: root.querySelector(".bar-fill")!,
+      detailEl: root.querySelector(".detail")!,
+      highlightEl,
+      lineEl,
+    };
+  }
+
+  /** Declarative click / extract / celebration burst respecting `effects.click_burst` & `motion.celebrate_animation`. */
+  private spawnVoxelBurst(x: number, y: number, color: string, celebrate = false): void {
+    if (!this.stage) return;
+    const burstKind = celebrate
+      ? this.skin.motion?.celebrate_animation === "none"
+        ? "none"
+        : this.skin.motion?.celebrate_animation === "ring_burst"
+          ? "rings"
+          : this.skin.motion?.celebrate_animation === "sparkle_rise"
+            ? "stars"
+            : "voxels"
+      : (this.skin.effects?.click_burst ?? "voxels");
+    if (burstKind === "none") return;
+
+    const palette =
+      this.skin.effects?.celebrate_colors && this.skin.effects.celebrate_colors.length > 0
+        ? this.skin.effects.celebrate_colors
+        : [color, this.skin.palette.success ?? "#34D399", "#FACC15", "#38BDF8", "#F43F5E", this.skin.palette.eye];
+
+    if (burstKind === "rings") {
+      const ring = document.createElement("div");
+      ring.className = "voxel-burst";
+      ring.dataset.kind = "rings";
+      ring.style.setProperty("--c", color);
+      ring.style.left = `${x}px`;
+      ring.style.top = `${y}px`;
+      this.stage.appendChild(ring);
+      setTimeout(() => ring.remove(), 560);
+      return;
+    }
+
+    const count = celebrate
+      ? Math.max(0, Math.min(12, this.skin.effects?.celebrate_count ?? 6))
+      : burstKind === "sparks"
+        ? 6
+        : 4;
+    for (let idx = 0; idx < count; idx += 1) {
+      const ang = (idx / Math.max(1, count)) * Math.PI * 2 + 0.45;
+      const dist = celebrate ? 32 : 22;
+      const dx = Math.cos(ang) * dist;
+      const dy = Math.sin(ang) * dist - (celebrate ? 10 : 0);
+      const px = document.createElement("div");
+      px.className = "voxel-burst";
+      px.dataset.kind = burstKind;
+      px.style.setProperty("--c", celebrate ? palette[idx % palette.length] : color);
+      px.style.setProperty("--dx", `${dx.toFixed(1)}px`);
+      px.style.setProperty("--dy", `${dy.toFixed(1)}px`);
+      px.style.left = `${x}px`;
+      px.style.top = `${y}px`;
+      this.stage.appendChild(px);
+      setTimeout(() => px.remove(), 560);
+    }
+  }
+
+  private removeCursor(id: string): void {
+    const state = this.cursors.get(id);
+    if (!state) return;
+    state.root.remove();
+    state.highlightEl.remove();
+    state.lineEl.remove();
+    this.cursors.delete(id);
+  }
+
+  private updateHud(): void {
+    this.syncThemeVars();
+    const count = this.cursors.size;
+    if (this.frameBorder) {
+      this.frameBorder.style.display = count > 0 && this.dockMode !== "off" ? "block" : "none";
+    }
+    if (!this.hudBadge) return;
+    if (count === 0 || this.dockMode === "off" || this.dockMode === "frame") {
+      this.hudBadge.style.display = "none";
+    } else {
+      this.hudBadge.style.display = "flex";
+      const label = this.hudBadge.querySelector(".hud-text");
+      if (label) {
+        label.textContent = this.metricsText
+          ? `${this.hudTitle} · ${this.metricsText}`
+          : `${this.hudTitle} · ${count} VOXY AGENT${count === 1 ? "" : "S"} · LIVE`;
+      }
+    }
+  }
+
+  private ensureLoop(): void {
+    if (this.rafId !== null) return;
+    this.lastTick = performance.now();
+    const tick = (now: number) => {
+      const dt = Math.min(Math.max((now - this.lastTick) / 1000, 0.001), 0.05);
+      this.lastTick = now;
+      const omega = Math.max(8, Math.min(48, this.skin.motion?.spring_omega ?? SPRING_OMEGA));
+      const exp = Math.exp(-omega * dt);
+      const idleAnim = this.skin.motion?.idle_animation ?? "orbital_hover";
+      const hoverAmp = Math.max(0, Math.min(2.5, this.skin.motion?.hover_amp ?? 1.0));
+      const hopHeight = Math.max(0, Math.min(2.5, this.skin.motion?.hop_height ?? 1.0));
+      const gazeStr = Math.max(0, Math.min(2.0, this.skin.motion?.gaze_strength ?? 1.0));
+      const flipSprite = this.skin.sprites?.flip_with_gaze !== false;
+      const expired: string[] = [];
+
+      const adaptive = this.computeAdaptiveScales();
+      if (this.stage) {
+        this.stage.style.setProperty("--font-scale", adaptive.fontScale.toFixed(3));
+      }
+      for (const [id, c] of this.cursors) {
+        const dx = c.x - c.tx;
+        const dy = c.y - c.ty;
+        c.x = c.tx + (dx + (c.vx + omega * dx) * dt) * exp;
+        c.y = c.ty + (dy + (c.vy + omega * dy) * dt) * exp;
+        c.vx = (c.vx - omega * (c.vx + omega * dx) * dt) * exp;
+        c.vy = (c.vy - omega * (c.vy + omega * dy) * dt) * exp;
+
+        // Smooth live SubD corner morphing + dynamic sizing + 1K/2K/4K adaptive scaling!
+        const goalRx = targetSubdRx(c.signal, c.mood);
+        c.subdRx += (goalRx - c.subdRx) * Math.min(dt * 10, 1);
+        c.radius += (c.targetRadius - c.radius) * Math.min(dt * 10, 1);
+        const scaleFactor = Math.max(0.50, Math.min(2.6, (c.radius / 23) * adaptive.cursorScale));
+        let hoverX = 0;
+        let hoverY = 0;
+        if (idleAnim !== "still") {
+          if (c.mood === "idle") {
+            if (idleAnim === "figure8_float") {
+              hoverX = Math.sin(now * 0.0026) * 5.2 * hoverAmp;
+              hoverY = Math.sin(now * 0.0052) * 3.2 * hoverAmp;
+            } else if (idleAnim === "bouncy_hop") {
+              hoverY = -Math.abs(Math.sin(now * 0.0042)) * 8.5 * hopHeight;
+            } else if (idleAnim === "gentle_bob") {
+              hoverY = Math.sin(now * 0.0022) * 3.0 * hoverAmp;
+            } else {
+              hoverX = Math.cos(now * 0.0014) * 1.8 * hoverAmp;
+              hoverY = Math.sin(now * 0.0045) * 4.0 * hoverAmp;
+            }
+          } else {
+            hoverY = Math.sin(now * 0.004) * 1.6 * hoverAmp;
+          }
+        }
+        c.wrapEl.style.transform = `translate(calc(-50% + ${hoverX.toFixed(1)}px), calc(-50% + ${hoverY.toFixed(1)}px)) scale(${scaleFactor.toFixed(3)})`;
+        if (c.bodyRect) c.bodyRect.setAttribute("rx", c.subdRx.toFixed(2));
+        if (c.sideRect) c.sideRect.setAttribute("rx", c.subdRx.toFixed(2));
+
+        let gLx = 0;
+        let gLy = 0;
+        if (c.lookAt) {
+          const ddx = c.lookAt[0] - c.x;
+          const ddy = c.lookAt[1] - c.y;
+          const len = Math.hypot(ddx, ddy);
+          if (len > 4) {
+            gLx = ddx / len;
+            gLy = ddy / len;
+          }
+        } else {
+          const spd = Math.hypot(c.vx, c.vy);
+          if (spd > 18) {
+            gLx = c.vx / spd;
+            gLy = c.vy / spd;
+          }
+        }
+        c.lookDx += (gLx - c.lookDx) * Math.min(dt * 14, 1);
+        c.lookDy += (gLy - c.lookDy) * Math.min(dt * 14, 1);
+        if (c.spriteImg && flipSprite) {
+          c.spriteImg.style.transform = c.lookDx < -0.22 ? "scaleX(-1)" : "scaleX(1)";
+        }
+        if (c.atlasEl && this.skin.sprite_atlas) {
+          const atlas = this.skin.sprite_atlas;
+          const cols = Math.max(1, Math.min(32, atlas.cols ?? 8));
+          const rows = Math.max(1, Math.min(32, atlas.rows ?? (atlas.format === "codex_v2" ? 11 : 9)));
+          const fps = Math.max(1, Math.min(30, atlas.fps ?? 9));
+          const spd = Math.hypot(c.vx, c.vy);
+          let row = 0;
+          let col = 0;
+          let flip = false;
+          const hasLookRows = (atlas.format === "codex_v2" && rows >= 11) || Boolean(atlas.states?.look_a && atlas.states?.look_b);
+          if ((spd > 28 && Math.abs(c.vx) >= Math.abs(c.vy) * 0.45) || spd > 48) {
+            const facingRight = Math.abs(c.vx) > 4 ? c.vx >= 0 : c.lookDx >= 0;
+            const [rIdx, frames] = atlasRowForState(atlas, facingRight ? "move_right" : "move_left");
+            row = rIdx;
+            col = Math.floor((now / 1000) * fps) % frames;
+          } else if (c.lookAt && (c.mood === "look" || c.mood === "work") && hasLookRows && Math.hypot(c.lookDx, c.lookDy) > 0.25) {
+            let ang = Math.atan2(c.lookDx, -c.lookDy);
+            if (ang < 0) ang += Math.PI * 2;
+            const sector = Math.round((ang / (Math.PI * 2)) * 16) % 16;
+            const [rIdx, frames] = atlasRowForState(atlas, sector < 8 ? "look_a" : "look_b");
+            row = rIdx;
+            col = (sector < 8 ? sector : sector - 8) % frames;
+          } else {
+            const imp = c.signal?.impression;
+            const vl = c.verb.toLowerCase();
+            const isWaitVerb = vl.includes("wait") || vl.includes("pause") || vl.includes("confirm") || vl.includes("think");
+            const isWaveVerb = vl.includes("wave") || vl.includes("hello") || vl.includes("greet") || vl.includes("swap");
+            const isReviewVerb = vl.includes("review") || vl.includes("inspect") || vl.includes("audit") || vl.includes("scan");
+            const stateKey =
+              c.mood === "warn" || imp === "warn"
+                ? "warn"
+                : c.mood === "happy" || imp === "done"
+                  ? "happy"
+                  : imp === "wait" || (c.mood === "idle" && isWaitVerb)
+                    ? "wait"
+                    : c.mood === "shy" || isWaveVerb
+                      ? "wave"
+                      : c.mood === "look" || imp === "extract" || isReviewVerb
+                        ? "review"
+                        : c.mood === "work" || (imp && imp !== "idle" && imp !== "pointer")
+                          ? "work"
+                          : "idle";
+            const [rIdx, frames] = atlasRowForState(atlas, stateKey);
+            row = rIdx;
+            col = Math.floor((now / 1000) * fps) % frames;
+            flip = !hasLookRows && (stateKey === "review" || stateKey === "work") && Boolean(c.lookAt) && c.lookDx < -0.35;
+          }
+          const bx = cols > 1 ? (col / (cols - 1)) * 100 : 0;
+          const by = rows > 1 ? (row / (rows - 1)) * 100 : 0;
+          c.atlasEl.style.backgroundPosition = `${bx.toFixed(2)}% ${by.toFixed(2)}%`;
+          c.atlasEl.style.transform = flip ? "scaleX(-1)" : "scaleX(1)";
+        }
+        if (c.eyesGroup) {
+          c.eyesGroup.setAttribute(
+            "transform",
+            `translate(${(c.lookDx * 2.1 * gazeStr).toFixed(2)}, ${(c.lookDy * 1.7 * gazeStr).toFixed(2)})`,
+          );
+        }
+        if (c.pupilsGroup) {
+          c.pupilsGroup.setAttribute(
+            "transform",
+            `translate(${(c.lookDx * 1.6 * gazeStr).toFixed(2)}, ${(c.lookDy * 1.3 * gazeStr).toFixed(2)})`,
+          );
+        }
+
+        const sigTag = formatSignalBadge(c.signal, this.skin);
+        const verbPart = c.verb && sigTag && c.verb.toLowerCase() !== sigTag.toLowerCase()
+          ? `${c.verb} [${sigTag}]`
+          : c.verb || sigTag;
+
+        if (c.progress !== null) {
+          c.displayProgress += (c.progress - c.displayProgress) * Math.min(dt * 12, 1);
+          const pct = Math.round(c.displayProgress * 100);
+          c.pillText.textContent = verbPart ? `${c.name} · ${verbPart} ${pct}%` : `${c.name} · ${pct}%`;
+          c.progressBar.style.display = "block";
+          c.progressFill.style.width = `${pct}%`;
+        } else {
+          c.pillText.textContent = verbPart ? `${c.name} · ${verbPart}` : c.name;
+          c.progressBar.style.display = "none";
+        }
+
+        const detailAge = (now - c.detailAt) / 1000;
+        if (c.detail && detailAge < 3.0) {
+          c.detailEl.style.display = "block";
+          c.detailEl.textContent = c.detail;
+          c.detailEl.style.opacity = String(detailAge <= 2.4 ? 1 : Math.max(0, 1 - (detailAge - 2.4) / 0.6));
+        } else {
+          c.detailEl.style.display = "none";
+        }
+
+        const tilt = Math.max(-14, Math.min(14, c.vx * 0.015));
+        const idle = now - c.lastEventAt;
+        const opacity = idle > c.ttlMs ? Math.max(0, 1 - (idle - c.ttlMs) / 450) : 1;
+        c.root.style.opacity = String(opacity);
+        c.root.style.transform = `translate3d(${c.x}px, ${c.y}px, 0) rotate(${tilt.toFixed(1)}deg)`;
+        if (c.lineEl.style.display !== "none") {
+          c.lineEl.setAttribute("x2", String(c.x));
+          c.lineEl.setAttribute("y2", String(c.y));
+        }
+        if (opacity <= 0.005) expired.push(id);
+      }
+
+      for (const id of expired) this.removeCursor(id);
+      if (expired.length > 0) this.updateHud();
+
+      if (this.cursors.size > 0) {
+        this.rafId = requestAnimationFrame(tick);
+      } else {
+        this.rafId = null;
+      }
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+}

@@ -16,8 +16,12 @@ name = "dcc_cua_indicator"
 path = "src/lib.rs"
 
 [dependencies]
+base64 = "0.22"
 dcc-cua-interrupt = { path = "../dcc-cua-interrupt" }
+dcc-cua-protocol = { path = "../dcc-cua-protocol" }
+png = "0.17"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 thiserror = "2"
 dcc-cua-workspace-hack = { version = "1", path = "../dcc-cua-workspace-hack" }
 

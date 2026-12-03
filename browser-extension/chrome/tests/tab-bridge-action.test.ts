@@ -7,6 +7,12 @@ import { test } from "node:test";
 import { validateContentCommand } from "../content-protocol.ts";
 import { isObject } from "../protocol.ts";
 import { snapshotElementName } from "../snapshot-name.ts";
+import {
+  BrowserSwarmOverlay,
+  VOXY_DEFAULT_SKIN,
+  isSafeSpriteDataUri,
+  resolvePresetSkin,
+} from "../swarm-overlay.ts";
 
 function fixture() {
   let listener: (message: unknown, sender: unknown, response: (value: any) => void) => boolean;
@@ -27,7 +33,7 @@ function fixture() {
   runInNewContext(stripTypeScriptTypes(source), {
     browser: { runtime: { onMessage: { addListener(value: typeof listener) { listener = value; } } } },
     defineUnlistedScript: (run: () => void) => run(),
-    validateContentCommand, isObject, snapshotElementName,
+    validateContentCommand, isObject, snapshotElementName, BrowserSwarmOverlay,
     document: { title: "fixture", querySelectorAll: () => [element] },
     location: { origin: "https://example.com", href: "https://example.com/account" },
     window: { innerWidth: 800, innerHeight: 600 }, crypto: { randomUUID },
@@ -74,4 +80,77 @@ test("navigation preparation revokes nonce, document and all old snapshot refs",
   assert.equal(command({ method: "click", snapshot_id: snapshot.snapshot_id, ref: snapshot.refs[0].ref }).error.code, "pairing_mismatch");
   assert.equal(command({ method: "pair" }).ok, true);
   assert.notEqual(command({ method: "snapshot", max_nodes: 10 }).result.snapshot_id, snapshot.snapshot_id);
+});
+
+test("browser swarm overlay defaults to Voxy skin and honors runtime skin injection", () => {
+  const overlay = new BrowserSwarmOverlay();
+  assert.equal(overlay.getCursorStyle(), "voxy");
+  assert.equal(overlay.getActiveSkin().id, VOXY_DEFAULT_SKIN.id);
+  assert.equal(overlay.getActiveSkin().body_shape, "voxy_subd");
+
+  const hexie = resolvePresetSkin("hexie");
+  assert.ok(hexie);
+  overlay.configure({ skin: hexie });
+  assert.equal(overlay.getCursorStyle(), "hexie");
+  assert.equal(overlay.getActiveSkin().body_shape, "hexie_protocol");
+
+  // Open presets & declarative custom_sprite skin pack
+  const orb = resolvePresetSkin("orb");
+  assert.ok(orb);
+  assert.equal(orb.body_shape, "orb_bot");
+  assert.equal(orb.motion?.idle_animation, "figure8_float");
+  assert.equal(orb.effects?.click_burst, "rings");
+
+  const prism = resolvePresetSkin("prism");
+  assert.ok(prism);
+  assert.equal(prism.body_shape, "diamond_prism");
+
+  overlay.configure({
+    skin: {
+      schema: "dcc-cua.skin.v1",
+      id: "community.my-agent",
+      name: "My Custom Agent",
+      body_shape: "custom_sprite",
+      palette: { primary: "#FF4D8D", secondary: "#9D174D", eye: "#FFFFFF" },
+      motion: { idle_animation: "bouncy_hop", celebrate_animation: "sparkle_rise", spring_omega: 30 },
+      effects: {
+        click_burst: "stars",
+        done_badge: "star_orb",
+        aura_style: "ring",
+        impression_overrides: { click: { color: "#FACC15", badge: "Tap!" } },
+      },
+      sprites: {
+        idle: "data:image/png;base64,iVBORw0KGgo=",
+        flip_with_gaze: true,
+        accent_ring: true,
+        scale: 1.25,
+      },
+    },
+  });
+  assert.equal(overlay.getActiveSkin().body_shape, "custom_sprite");
+  assert.equal(overlay.getActiveSkin().effects?.click_burst, "stars");
+  assert.equal(isSafeSpriteDataUri("data:image/png;base64,iVBORw0KGgo="), true);
+  assert.equal(isSafeSpriteDataUri("https://evil.example/agent.png"), false);
+  assert.equal(isSafeSpriteDataUri("javascript:alert(1)"), false);
+
+  // Codex Pet v1/v2 multi-frame SpriteAtlas hot-swap
+  overlay.configure({
+    skin: {
+      schema: "dcc-cua.skin.v1",
+      id: "codex.boba",
+      name: "Boba (Codex Pet)",
+      body_shape: "sprite_atlas",
+      palette: { primary: "#C68B59", secondary: "#8F633F", eye: "#F8FAFC" },
+      sprite_atlas: {
+        format: "codex_v1",
+        image: "data:image/webp;base64,UklGRh4AAABXRUJQVlA4",
+        cols: 8,
+        rows: 9,
+        fps: 9,
+        scale: 1.45,
+      },
+    },
+  });
+  assert.equal(overlay.getActiveSkin().body_shape, "sprite_atlas");
+  assert.equal(overlay.getActiveSkin().sprite_atlas?.format, "codex_v1");
 });

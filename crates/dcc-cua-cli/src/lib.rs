@@ -17,6 +17,7 @@ mod browser_extension;
 mod capture_proof;
 mod cli_args;
 mod connection_diagnostics;
+mod cua_config;
 mod extension_transport;
 mod failure_output;
 mod host_lifecycle;
@@ -32,6 +33,7 @@ mod profile_package;
 mod profile_state;
 mod secret_vault;
 mod semantic_profile;
+mod swarm_cursors;
 mod update;
 mod workflow;
 
@@ -153,6 +155,7 @@ fn terminal_error_output(arguments: &[OsString]) -> TerminalErrorOutput {
                     | "host"
                     | "host-jsonl"
                     | "mcp-server"
+                    | "swarm-cursors"
                     | "task-jsonl"
                     | "__private-worker"
                     | "__process-audio-worker"
@@ -314,6 +317,14 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
     }
     if command == "host-jsonl" {
         host_jsonl(&flags).await?;
+        return Ok(());
+    }
+    if command == "swarm-cursors" {
+        swarm_cursors::run(&flags)?;
+        return Ok(());
+    }
+    if command == "config" {
+        cua_config::run(&flags)?;
         return Ok(());
     }
     if matches!(command.as_str(), "mcp-server" | "task-jsonl") {

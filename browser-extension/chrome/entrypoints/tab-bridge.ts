@@ -9,6 +9,11 @@ import {
 } from "../content-protocol";
 import { isObject } from "../protocol";
 import { snapshotElementName } from "../snapshot-name";
+import {
+  BrowserSwarmOverlay,
+  type SwarmCursorEvent,
+  type SwarmOverlaySettings,
+} from "../swarm-overlay";
 
 declare global {
   var __dccCuaContentBridgeV1: boolean | undefined;
@@ -33,6 +38,7 @@ export default defineUnlistedScript(() => {
   if (globalThis.__dccCuaContentBridgeV1) return;
 
   const MAX_NAME_CHARS = 256;
+  const swarmOverlay = new BrowserSwarmOverlay();
   const state: BridgeState = {
     sessionNonce: null,
     documentId: null,
@@ -204,7 +210,24 @@ export default defineUnlistedScript(() => {
   }
 
   function click(command: ClickCommand) {
-    resolveRef(command, "click").click();
+    const element = resolveRef(command, "click");
+    const rect = element.getBoundingClientRect();
+    swarmOverlay.push({
+      agent_id: "voxy-browser",
+      name: "Voxy",
+      role: "browser",
+      color: "#16B9E6",
+      space: "window_px",
+      x: rect.left + rect.width * 0.5,
+      y: rect.top + rect.height * 0.5,
+      highlight_rect: [rect.left, rect.top, rect.width, rect.height],
+      tool: "click",
+      verb: "Click",
+      detail: `Clicked ${elementName(element) || elementRole(element)}`,
+      effect: "pulse",
+      signal: { domain: "browser", impression: "click", subd_level: 1, badge: "DOM Click" },
+    });
+    element.click();
     return {
       action_attempted: true,
       dom_event_dispatched: true,
@@ -221,6 +244,22 @@ export default defineUnlistedScript(() => {
         code: "trusted_human_required",
       });
     }
+    const rect = element.getBoundingClientRect();
+    swarmOverlay.push({
+      agent_id: "voxy-browser",
+      name: "Voxy",
+      role: "browser",
+      color: "#16B9E6",
+      space: "window_px",
+      x: rect.left + rect.width * 0.5,
+      y: rect.top + rect.height * 0.5,
+      highlight_rect: [rect.left, rect.top, rect.width, rect.height],
+      tool: "type",
+      verb: "Type",
+      detail: `Updated ${elementName(element) || elementRole(element)}`,
+      effect: "pulse",
+      signal: { domain: "browser", impression: "type", subd_level: 1, badge: "DOM Type" },
+    });
     if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
       const prototype =
         element instanceof HTMLTextAreaElement
@@ -289,6 +328,20 @@ export default defineUnlistedScript(() => {
   }
 
   browser.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
+    if (isObject(message) && message.type === "dcc_cua_swarm_cursor") {
+      if (isObject(message.configure)) {
+        swarmOverlay.configure(message.configure as unknown as SwarmOverlaySettings);
+      }
+      if (message.cmd === "clear") {
+        swarmOverlay.clear();
+      } else if (Array.isArray(message.batch)) {
+        for (const item of message.batch) swarmOverlay.push(item as SwarmCursorEvent);
+      } else if (isObject(message.event)) {
+        swarmOverlay.push(message.event as unknown as SwarmCursorEvent);
+      }
+      sendResponse({ ok: true });
+      return false;
+    }
     if (!isObject(message) || message.type !== "dcc_cua_command") return false;
     try {
       sendResponse({ ok: true, result: handle(validateContentCommand(message.command)) });

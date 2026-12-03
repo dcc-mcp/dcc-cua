@@ -15,6 +15,8 @@ use thiserror::Error;
 #[cfg(any(windows, test))]
 mod input_capture;
 
+pub mod swarm_cursors;
+
 #[allow(dead_code)]
 mod theme_tokens {
     include!(concat!(env!("OUT_DIR"), "/theme_tokens.rs"));

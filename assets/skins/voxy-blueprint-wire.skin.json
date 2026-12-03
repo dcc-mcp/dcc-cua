@@ -1,0 +1,61 @@
+{
+  "schema": "dcc-cua.skin.v1",
+  "id": "dcc-mcp.voxy.blueprint-wire",
+  "name": "Voxy Blueprint CAD",
+  "author": "DCC-MCP",
+  "version": "1.1.0",
+  "body_shape": "voxy_subd",
+  "palette": {
+    "primary": "#38BDF8",
+    "secondary": "#0369A1",
+    "accent": "#E0F2FE",
+    "navy": "#082F49",
+    "eye": "#F0F9FF",
+    "pupil": "#082F49",
+    "blush": "#7DD3FC",
+    "tab": "#3A3D42",
+    "success": "#34D399",
+    "warn": "#F59E0B",
+    "swarm_palette": [
+      "#38BDF8",
+      "#0284C7",
+      "#0EA5E9",
+      "#22D3EE",
+      "#60A5FA",
+      "#818CF8",
+      "#2DD4BF",
+      "#F59E0B"
+    ],
+    "role_colors": {
+      "sculpt": "#38BDF8",
+      "smooth": "#7DD3FC",
+      "modifier": "#0284C7",
+      "rig": "#22D3EE",
+      "light": "#F59E0B",
+      "uv": "#818CF8",
+      "browser": "#38BDF8",
+      "cua": "#0EA5E9"
+    }
+  },
+  "geometry": {
+    "subd_idle": 0.30,
+    "subd_work": 0.16,
+    "bevel_depth": 0.22,
+    "eye_style": "voxel_square",
+    "smin_pair_k": 0.56,
+    "smin_latch_k": 0.45,
+    "breathing_amp": 0.024,
+    "stretch_max": 0.22,
+    "zero_halo": true
+  },
+  "particles": {
+    "kind": "voxels",
+    "count": 3,
+    "orbit_speed": 3.6
+  },
+  "swarm_split": {
+    "mother_radius": 26.0,
+    "sub_agent_radius": 17.5,
+    "inherit_body_shape": true
+  }
+}

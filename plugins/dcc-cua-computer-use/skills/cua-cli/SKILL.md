@@ -2,166 +2,715 @@
 name: cua-cli
 description: >-
   Default general dcc-cua control skill for exact-window DCC, browser, form,
-  native application, and independent background UI tasks. Automatically route
-  complex or dependent workflows through bounded decision programs, reuse an
-  existing live process, window, and document, serialize work on the same
-  document, parallelize explicitly isolated targets, and preserve evidence for
-  resume. Use for arbitrary dcc-cua tasks and for continuing an existing
-  application window.
+  and independent background UI work. Automatically use bounded decision
+  programs for complex or dependent workflows, reuse exact live process and
+  document targets across related steps, parallelize isolated targets when
+  safe, serialize shared native focus, and retain evidence for resume.
+  Use this project skill instead of generic Computer Use or a DCC-specific MCP
+  sidecar.
 license: MIT-0
 metadata:
   dcc-mcp:
     dcc: computer-use
     layer: infrastructure
     compatibility: dcc-cua 0.2+ on Windows, macOS, or Linux.
-    version: "0.5.1"
-    search-hint: "default general dcc-cua arbitrary complex workflow automatic bounded decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA visual control banner"
-    tags: "computer-use, ui-control, infrastructure"
+    version: "0.6.0"
+    search-hint: "default general dcc-cua complex workflow automatic bounded long decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA visual control banner swarm-cursors voxy companion breathing border custom skin codex pet"
+    tags: "computer-use, ui-control, infrastructure, swarm-cursors, voxy, read-only"
 ---
 
-# General DCC-CUA router
+# Standalone dcc-cua CLI
 
-Use this installed skill as the default entry point for general application UI
-work. It applies to DCC interfaces, browsers, forms, native applications, and
-independent background controls. Workflow-specific skills add guidance only
-after this routing policy has selected the exact target and operating mode.
+Use the [decision-driven program interface](references/decision-programs.md) by
+default for complex application work. This includes long dependent sequences,
+browser DOM and form workflows, and coordination across independent windows or
+background controls. Turn observed state into bounded batches, pause at visual
+decisions, and resume only from verified application evidence.
 
-Use the project-owned DCC-CUA path whenever the task requires UI control. Use
-an available typed DCC-MCP tool or an explicit application gesture adapter when
-it directly expresses the operation, then verify the typed result. Do not fall
-back to generic Computer Use or a browser-side control skill.
+This project is an independent CUA control plane. It does not depend on Maya
+MCP, a DCC adapter, `dcc-mcp-cli`, or generic Computer Use. Use the released
+`dcc-cua` binary for UI work instead of generic Computer Use or the in-app
+Browser skill. Keep authoritative scene, asset, or engine operations on an
+available typed DCC-MCP route; use dcc-cua for the exact-window UI path that the
+typed route cannot cover.
 
-For a task that explicitly asks for native UI modeling or hand-built artifact
-work, native UI is the required path. A typed geometry operation may support
-inspection or an explicitly requested scripted or batch route, but it must not
-replace the requested UI gestures or their evidence.
+For the three-backpack showcase in Blender, Maya or 3ds Max, use the
+[bundled modeling skill](../../plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/SKILL.md).
+It includes the recipe, DCC-specific scripts and instructions for checking the
+saved scene. Use the native batch route for an editable artifact. When a task
+also requires a recording or UI timing, collect exact-window evidence separately.
 
-Before the first observation or input, report
-`provider=dcc-cua runtime=<version> pid=<pid> hwnd=<hwnd>` for the bound target.
+## Visual Companion & Swarm Cursors (`swarm-cursors`)
 
-## Recognize complex work
+When the user is watching an interactive multi-step DCC or browser workflow (or
+asks for a showcase / visual demonstration / companion cursor), attach the
+non-blocking 60fps companion overlay to the bound target window:
 
-Use a bounded decision program automatically when the next actions depend on
-repeated observations, the task spans targets or documents, or several UI and
-typed routes must be coordinated. The user does not need to request a program,
-parallel worker, or checkpoint.
+```powershell
+dcc-cua swarm-cursors --window-id <HWND>
+```
 
-The following are ordinary DCC-CUA tasks for this skill, not exceptions that
-require a modeling-specific workflow:
+- **Default chrome (`--dock frame`)**: renders a softly breathing 4-edge target
+  window border dynamically colored by the active companion skin (`palette.primary`
+  ↔ `palette.secondary`), with **no** top-right status pill obstructing the UI.
+  Pass `--dock hud` or `--dock feed` only when a telemetry counter or Hive feed
+  is explicitly desired, or `--dock off` for cursors only.
+- **VLM-safe by default**: omits `--capture-visible` so `WDA_EXCLUDEFROMCAPTURE`
+  keeps agent screenshots clean while the human operator sees live progress; add
+  `--capture-visible` only when recording a showcase video.
+- **Open skins & Codex Pet interop**: automatically honors `.dcc-mcp/cua-skin.json`,
+  `~/.dcc-mcp/cua-skin.json`, `DCC_CUA_SKIN`, or explicit `--skin <voxy|orb|prism|path.skin.json|codex:<pet-id>>`.
+- **Fire-and-forget NDJSON stream** (never sleep/block on animations; let Rust
+  spring-interpolate):
+  - Move & gaze: `{"agent_id":"lead","name":"Voxy","x":0.42,"y":0.55,"look_at":[0.20,0.40],"mood":"work","verb":"Smooth","signal":{"domain":"dcc","impression":"smooth","subd_level":2}}`
+  - Multi-agent split: emit sub-agents with `"parent_id":"lead","radius":19`
+  - Complete & celebrate: `{"agent_id":"lead","x":0.42,"y":0.55,"mood":"happy","effect":"pulse","signal":{"impression":"done"}}`
+  - Close cleanly on task exit: `{"cmd":"quit"}`
 
-- Browser navigation, DOM inspection, and form entry.
-- Native DCC menus, dialogs, viewport gestures, and numeric controls.
-- Independent Windows background UIA edits or non-focus browser controls when
-  the Host advertises the required concurrency.
-- Continuation of a live application window and its current document.
+Keep quick read-only probes (`list`, `apps`, `doctor`, single-click fixes) silent
+without spawning an overlay unless requested.
 
-## Reuse the live target
+## Default complex-task routing
 
-1. Inspect the local task journal and discover the current application target
-   before considering a launch. Match the recorded instance or process launch
-   identity, PID, HWND, and open document against live application state.
-2. Reuse the existing exact window. Renew its task lease or create a newly
-   authorized task for that same live window, then take a fresh observation.
-3. Treat a CUA session registry count of zero as insufficient evidence that a
-   window is absent. An existing exact window with a matching journal entry
-   remains eligible and must not trigger a replacement launch.
-4. Distinguish an attached application from a runtime-created instance. A CUA
-   launch returns a runtime-owned process identity, PID, and HWND. Carry that
-   identity and the current document forward through related steps.
-5. Do not open another GUI to retry a failed step. A different instance or
-   document is a new decision boundary and must be explicitly within scope.
+Treat a workflow as complex when its next actions depend on repeated
+observations, it spans multiple targets or documents, or it coordinates several
+application routes. Select this skill as the general dcc-cua route for DCC UI,
+browser, form, and background-control work. The user does not need to request a
+script, decision program, or parallel workers.
 
-Use `start_task`, then `get_window_state`, then a bounded observation and action
-plan against that exact target. For same-document production continuation, do
-not run a new-document test fixture or modeling launcher.
+1. Discover the typed DCC-MCP route, exact application target, and available
+   capabilities. Use an owning typed tool or an explicit application gesture
+   adapter when it directly expresses the operation. Verify its typed result.
+   Before considering a launch, check the local task journal and discover the
+   existing application target. If the journal identifies a still-live
+   instance/process launch identity with matching PID/HWND and document, reuse
+   that target first. Renew the task lease, or create a newly authorized task
+   for the same live window, and take a fresh observation before acting. An
+   existing exact window remains eligible even when the CUA session registry
+   reports zero matching sessions. Registry zero does not prove that the window
+   is absent and must not cause a replacement launch.
 
-## Keep one task connection
+   Classify and record the binding source. An application already started
+   outside CUA is an attached existing target. A launch requested through CUA
+   creates a runtime-owned instance and returns the process identity and
+   PID/HWND to carry forward. Report the launch selector actually used and the
+   returned instance identity when a launch was authorized. Keep the same DCC
+   PID/HWND and open document across related steps. A failed step or resumed
+   checkpoint requires a fresh observation or a typed blocker against that same
+   live target. Retrying does not launch another GUI. Launching a new target is
+   a new decision boundary and must be explicitly within the requested task
+   scope.
+2. Decompose the remaining work into focus domains. A focus domain includes one
+   interactive desktop, its foreground keyboard and pointer stream, active
+   controls, modal chains, and any application state changed by those inputs.
+3. Workers may plan concurrently. Run isolated UI work in parallel only when
+   each worker has its own exact PID/HWND or browser tab binding, persistent
+   connection, checkpoint, and application state. Independent browser DOM
+   discovery, non-focus form operations, and Windows background UIA controls
+   may use separate workers only when the Host advertises the required
+   concurrency and the operations share no focus, document, transaction, or
+   application-global state. Serialize every UI step that targets the same live
+   document, including background controls that can mutate shared application
+   state. Explicit isolation is a separate decision that must bind a distinct
+   document and verify that no shared focus or transaction remains.
+4. Serialize every worker that shares a native focus domain. Foreground
+   gestures, held keys, active-tab changes, focused form entry, modal flows, and
+   dependent background controls run one step at a time in one persistent
+   session. Keep a selection and its commit on the same worker.
+5. Automatically use a bounded decision program for the long portion of the
+   workflow. Declare finite batches of at most 64 named actions, choose the next
+   batch from a fresh readback, and stop at visual or creative decisions. A
+   program may generate at most 64 batches. A request for a 65th batch raises
+   `ProgramBatchBudgetExhausted`. Catch only that exception, confirm the last
+   verified checkpoint, and start a new program with a new program ID and
+   checkpoint directory from a fresh readback. Propagate every other
+   `CheckpointBlocked` outcome. Carry the prior verified batch IDs in the
+   readback facts used by the next decision so rollover does not replay or
+   forget completed work. When an isolated target can advance independently,
+   assign it to another worker and domain rather than interleaving it through
+   the shared-focus worker.
+6. Persist the plan, exact binding, epoch, decision facts, and evidence before
+   dispatch. Require a fresh readback after delivery and record verified,
+   not-applied, unknown, or in-flight proofs. Resume the same checkpoint after a
+   reconnect or interruption only after revalidating the binding and proof. An
+   unknown or in-flight input blocks replay until the application establishes a
+   settled outcome.
 
-Agents use `dcc-cua mcp-server`. A terminal script may use
-`dcc-cua task-jsonl` only when the installed runtime advertises it. Inspect
-`dcc-cua manifest` and the command help before selecting the terminal path. A
-compatibility version in this skill does not prove that `task-jsonl` exists. If
-the runtime does not advertise it, use `mcp-server` or update the runtime.
+Treat a changed document binding as a program boundary. After a form submission
+or navigation replaces the document, verify the destination, bind its new
+document ID, and start a new program. Do not use the old binding for further
+dispatch or readback, and do not replay the submission.
 
-Keep one `mcp-server` or `task-jsonl` process open from `start_task` through all
-observations, actions, readbacks, and `stop_task`. Task IDs and observation,
-element, browser, and window-state references are connection-scoped. They
-cannot cross a disconnect or be reused by another connection.
+This routing policy applies to browser pages and forms, native DCC interfaces,
+and independent background controls. The [resumable code plans](#resumable-code-plans)
+section defines the checkpoint implementation and callback contract.
 
-For `task-jsonl`, send one `{id,name,arguments}` object per line. Match every
-reply to its request ID and check protocol errors plus `result.isError` before
-reading `result.structuredContent`. Both surfaces expose the same
-`start_task`, `get_window_state`, bounded task calls, and `stop_task` lifecycle
-on their original connection.
+For resident-Host commands (`ping`, `host-call`, `host-batch`), a
+`host_not_running` error means the selected local endpoint was missing or
+refused the connection. Run `dcc-cua host-ensure` before retrying; preserve the
+same `--endpoint PATH` if one was supplied. A successful `--spawn` probe checks
+its temporary stdio Host, not the resident endpoint. `call --tool NAME` is the
+direct driver surface; use `list` or `host-call --method list_windows --json
+'{}'` for window inventory. Do not treat unrelated permission, handshake, or
+`invalid_action` failures as an absent Host.
 
-After a reconnect, create a new authorized task for the same verified live
-process, window, and document, then obtain a fresh observation. The local task
-journal can preserve native target identity across connections. It cannot make
-the old task or opaque references resumable.
+## Connection lifetime
 
-## Bound the decision program
+Keep one `mcp-server` stdio connection open from `start_task` through all
+`dcc_cua_task_call` observations/actions to `stop_task`. Task IDs belong to
+that MCP connection; opaque observation/element/browser/window-state refs
+belong to their owning session and must still be current. No cross-connection
+resume is supported. After disconnect, expiry or stop, start a new authorized
+task and take a fresh observation. Inspect `manifest.connection_lifetime`.
+The local task journal may preserve the native process, instance, PID/HWND and
+document identity for recovery, but task IDs and observation IDs cannot cross
+connections. Reconnect to that same live target unless explicit isolation is a
+separate authorized decision.
 
-The packaged executable coordinator is
-[checkpoint_plan.py](../dcc-backpack-modeling/scripts/checkpoint_plan.py).
-Import its `Binding`, `Action`, `Batch`, `Readback`, and `run_program` contracts
-from the installed bundle. The caller supplies readback, decision, and dispatch
-callbacks for the current task. Do not copy the helper into a task document.
+Each one-shot CLI invocation creates a new session, even with the same
+`--session` label. Do not copy opaque element tokens from `snapshot` to a later
+`act`. One-shot `act` already captures fresh evidence internally; element
+indexes are re-resolved against that new tree and can drift. For exact token
+continuity use the persistent MCP task loop. On `stale_observation`, reobserve
+and reassess in the same live task rather than blindly replaying input.
 
-- Declare at most 64 named actions in one batch and at most 64 batches in one
-  program.
-- Derive each next batch from a fresh application readback. Stop at visual,
-  creative, destructive, or otherwise unresolvable decisions.
-- Journal the binding, epoch, decision facts, declared actions, and planned
-  evidence before dispatch.
-- Require application readback after delivery. Record each action as verified,
-  not applied, in flight, or unknown.
-- If the 64-batch ceiling is reached, confirm the last verified checkpoint,
-  take a fresh readback, and start a new program with a new ID and checkpoint
-  directory while carrying forward completed batch identities.
-- Do not replay an in-flight or unknown action. Reconcile its actual effect on
-  the same target before deciding whether more input is authorized.
+On `completion_unknown`, do not blindly retry input. The code or a timeout
+alone does not prove whether input was sent or the action completed. Preserve
+any typed input/effect facts, take a fresh observation, revalidate the same exact
+process/window target, and inspect the actual result before deciding whether
+further authorized action is needed. If the owning session ended, start a new
+authorized task before observing; do not reuse stale observations or references.
 
-A navigation or submission that replaces the document ends the current
-program. Verify the destination, bind the new document identity, and start a
-new program. Do not continue dispatching against the old document.
+`host-call` also creates a new Host connection each time. A resident Host or
+`host-ensure` does not preserve the old connection's sessions or issue task
+grants. `dcc-cua tools` lists driver tools, not Host IPC methods: `start_session`
+is not a Host IPC method. Host clients use `open_session` with a `TaskGrant`
+and keep the returned capability on that connection. Agent clients should use
+`start_task` then `dcc_cua_task_call`, which injects the private session binding.
+For a visual-only task, select `observation_mode: "pixels_only"` at startup
+to avoid unnecessary accessibility traversal. Keep capture diagnostics off
+except while measuring; their hashes and histograms add work.
 
-For Blender, the explicit fresh-fixture demo is the
-[isolated Task JSONL acceptance fixture](../dcc-backpack-modeling/references/native-ui.md#run-the-isolated-task-jsonl-acceptance-fixture).
-It launches new Blender documents for an isolated test. It is not production
-continuation guidance and must not be run to retry work in an existing scene.
+For complex work, automatically select the decision-program route once the task
+has been decomposed and the next batch and targets are known. Use a short script
+for a finite batch after that routing decision. Keep the existing task
+connection. Use a single guarded key
+sequence for adjacent chords and a bounded [action sequence](scripts/action_sequence.py)
+for mixed moves, clicks, drags or key batches. Save the declared steps and
+their execution journal together. Record coordinates relative to the observed
+window, including path points and duration for a drag. Browser pointer steps
+use unique control labels and resolve fresh references on the same tab.
+Stop at a decision boundary. A delivered step becomes verified only after
+application readback. An unconfirmed step can have partial effects.
+When continuing on the same window and task, pass `capture_final=True` to
+`window_sequence` and give its returned snapshot to the next plan. Leave the
+option off for a terminal plan whose application readback is sufficient.
+If verification takes a newer snapshot on this connection, return it with
+the evidence as `WindowReadback(evidence, latest_snapshot)`.
 
-## Parallelize only isolated domains
+For a Windows workflow that switches applications, open the next exact
+PID/HWND task within the existing user-authorized scope. Grant
+`get_window_state` and `change_window_state`. Read the state, call
+`restore_activate` if foreground input requires activation, then take a fresh
+snapshot on that task. If startup races an activation request, inspect the
+actual foreground state before proceeding. Windows can refuse activation.
+Honor that refusal and reconcile delivered steps with application readback.
+Each application has its own observation IDs and execution frame.
 
-Workers may plan concurrently. They may execute UI work concurrently only when
-each worker has its own exact PID or window and browser-tab binding, persistent
-connection, checkpoint, and isolated application state. The Host must advertise
-the required concurrency.
+For `dcc_cua_task_call` / `execute_action`, pass `observation_id` and an
+`action` containing `action`, `input_kind` and `intent`. Semantic input also
+needs the current `accessibility_state_id` and element reference. Request the
+scope's observed authorization category (`task_grant` for ordinary controls);
+`ordinary_navigation` is not a task authorization category. `intent` is audit
+context, not permission to weaken an observed account or security category.
+Keyboard actions use `keys: ["ENTER"]`, not a singular `key` field.
 
-Serialize every UI step that targets the same live document, including
-independent background controls that can mutate shared application state.
-Foreground gestures, held keys, active-tab changes, focused form entry, modal
-flows, and a dependent background operation run in order in one persistent
-session. Keep a selection and its commit on the same worker.
+For a deterministic Blender workflow, inspect the installed runtime and its
+platform capabilities first. Look for `guarded_key_sequence_v1` in the Host
+capabilities. Supported Windows, macOS and local X11 exact-window foreground tasks support
+the separately granted `raw_input/key_sequence` action. Submit 1–64 ordered
+taps or chords in `keys` with one fresh observation on the same connection.
+The [modeling](../../examples/blender-extrude-column.json) and
+[rig animation](../../examples/blender-rig-keyframes.json) actions use
+Blender 5.1.1 factory settings and its default English keymap. The model uses
+zero inter-step delay. The animation allows 12 ms between chords. Submit its
+first batch through the eight Right taps. Verify Pose mode at frame 9 with
+the first pose keyed, then reuse the post-action observation for the final
+three chords starting at Alt+R. Blender evaluates animation asynchronously.
+The modeling example selects the second result for “Add Mesh Plane”. Check the
+menu before using that sequence with another version, locale or search history.
+End the batch when the
+next choice depends on the UI. A stopped sequence may have delivered a prefix.
 
-Treat explicit isolation as a separate decision. It must bind a distinct
-document or desktop and verify that no shared focus, transaction, or
-application-global state remains.
+Keep the Agent frame visible. Check the target's foreground state and the
+native delivery receipt's `post_dispatch_validated` field. The execution frame
+lease ends after dispatch. If another surface covers the editor, inspect
+the refusal and previously completed work before issuing any input. Reuse
+`post_snapshot.observation_id` when continuing visually. For a terminal edit
+with a typed scene readback, verify the mesh, bone hierarchy or animation
+curves with `capture_after=false`.
 
-## Preserve evidence for resume
+Compare client wall time through verified completion with
+`result.delivery.key_sequence_timing.dispatch_ms` and `inter_step_wait_ms`.
+Record image bytes separately from Host-reported model usage. The X11 route
+requires a local non-composited display, exact focus and space for an exposed
+exterior band. Use its advertised pixels-only move, click and drag actions
+for Blender pointer scripts. Keep a primary-button drag on the bound client
+window and verify intermediate motion and release through application events.
+On macOS capture needs Screen Recording permission. Input also
+requires Accessibility, exact AX window focus, an exposed native frame and a
+working Escape monitor. Check the returned capability and native refusal reason
+on the user's desktop.
 
-Persist enough evidence to resume without guessing. Required evidence includes
-the target provider, runtime, PID, HWND, document identity, connection lifetime,
-batch ID, action receipt, and independent application proof.
+Raw `x`/`y` refer to the encoded image dimensions in `coordinate_space`, never
+UIA virtual-desktop bounds or the size of an on-screen preview. Convert a
+native point using `(screen_x - source_rect[0]) * width / source_rect[2]` and
+the corresponding Y expression. Do not apply display scaling again. Take a
+fresh image immediately before coordinate input; an accessibility-only
+observation is not a replacement screenshot. Use semantic references where
+supported, and verify the expected state transition: an Invoke acknowledgement
+alone does not prove that a custom popup opened.
 
-On resume, revalidate the same live binding and compare the recorded facts with
-a fresh readback before dispatch. Verified work remains completed. Not-applied
-work may be reconsidered. Unknown or in-flight work blocks replay until the
-application establishes a settled result.
+If resizing is needed and `get_window_state` reports `frame_recovery`, follow
+its `next_call` on the same task, then obtain fresh native state before
+requesting a frame token. A maximized or minimized window cannot mint that
+token. Ordinary snapshots and supported UIA actions do not require a frame
+token; do not restore or activate a maximized window merely to observe it or
+use a supported UIA control. If frame recovery requires a new task, request its
+indicated method within the authorized scope; do not ask the user to restore
+the window until the exact native recovery route has failed. Never borrow
+tokens or infer permission from the recovery hint.
 
-## Hand off workflow-specific work
+`host-jsonl`/`host-batch` preserve their own connection, not authorization by
+themselves. Treat `invalid_request` as a schema/validation error and
+`session_not_found` as absence on the current connection; neither is fixed by
+starting another Host or borrowing a different connection's capability.
 
-Use the installed `dcc-backpack-modeling` skill only when the request actually
-asks to rebuild or audit the three showcase backpacks. Use a model-quality skill
-only when the request asks to assess an existing model's quality. These skills
-add domain techniques. They do not replace this general router's target reuse,
-connection, concurrency, and evidence rules.
+## Control loop
+
+1. Discover the real target before acting:
+
+   ```powershell
+   dcc-cua doctor
+   dcc-cua list --on-screen
+   dcc-cua list --app maya.exe --on-screen
+   dcc-cua profiles
+   ```
+
+2. Bind one exact process/window. Prefer `--pid` plus `--window-id`; use a
+   process or title selector only for discovery and then rebind to the returned
+   identity. Never widen an exact-window session to the whole desktop because a
+   child surface lacks semantic nodes.
+
+3. Use the latest observation as the only action coordinate/token source:
+
+   ```powershell
+   dcc-cua snapshot --pid $pid --window-id $hwnd --output before.png
+   dcc-cua act --pid $pid --window-id $hwnd --action-json '{"action":"click","element_index":12,"delivery_mode":"background"}'
+   dcc-cua act --pid $pid --window-id $hwnd --action-json '{"action":"click","x":100,"y":100,"delivery_mode":"foreground"}' --observation-width $imageWidth --observation-height $imageHeight
+   dcc-cua snapshot --pid $pid --window-id $hwnd --output after.png
+   dcc-cua verify --pid $pid --window-id $hwnd --expect-json '[{"window":{"exists":true}}]'
+   dcc-cua clipboard-write --pid $pid --window-id $hwnd --text "bounded text"
+   dcc-cua clipboard-read --pid $pid --window-id $hwnd --include-text
+   ```
+
+   Start with passive capture; activation is not a prerequisite for observation.
+   The background semantic example applies only to a supported Windows UIA
+   control from the exact target's fresh accessibility observation. Windows UIA
+   supports `click`, `toggle`, `set_text` and `set_value` on suitable live
+   elements; `type`, `double_click`, coordinates and keyboard actions do not
+   inherit that support. Use the explicitly granted semantic task route for
+   these operations, keep the same target and fresh references, and verify the
+   actual post-action state. Physical input retains foreground and visibility
+   checks. Do not switch task modes merely to bypass refused activation.
+
+   A Windows WebView2 renderer descendant may be clicked, toggled, or edited
+   through fresh semantic UIA references only after the runtime proves that its
+   native child HWND belongs to the exact selected top-level window and that the
+   process image is `msedgewebview2.exe`. The observed renderer PID and HWND are
+   part of the freshness fence. Do not try to widen this with raw coordinates,
+   detached windows, arbitrary embedded processes, or another task target.
+
+   Prefer an accessibility element token within the same persistent task. A
+   one-shot element index is resolved again against its new snapshot. Use coordinates only for a
+   custom-drawn surface after a fresh pixel snapshot. A semantic action gets a
+   fresh accessibility observation; do not reuse stale element indexes or mix
+   tokens from pixel snapshots, other backends, windows, or sessions.
+
+   For coordinate actions, read `$imageWidth` and `$imageHeight` from the
+   producing snapshot's `coordinate_space`, whose dimensions come from the
+   encoded PNG IHDR. Both `--observation-width` and `--observation-height` are
+   required. With device-pixel `window-state` bounds, the corresponding desktop
+   point is `screen_x = bounds.x + x * bounds.width / observation_width` and
+   `screen_y = bounds.y + y * bounds.height / observation_height`. Do not apply
+   `screen-size.structuredContent.scale_factor`; the bounds are already device
+   pixels.
+
+   `snapshot`, `act`, `verify`, `clipboard-read`, and `clipboard-write` share
+   `--app`, `--pid`, `--window-id`, and `--title`. Treat multiple selectors as
+   one conjunctive identity. Any conflict, missing or ambiguous match, or live
+   PID/HWND/title drift must stop the command; never fall back to app-only scope.
+
+   `snapshot --activate` falls back to capture on the same exact PID/HWND-bound
+   session only when the typed activation error explicitly reports
+   `background_delivery_viable: true`. Detect this safe degradation through
+   `activation.status == "refused_fallback_background"`. Do not retry or widen
+   the target for any other activation error.
+
+   On Windows, if the exact live window has no responsive accessibility provider, use the
+   explicit provider-free route:
+
+   ```powershell
+   dcc-cua snapshot --pid $pid --window-id $hwnd --pixels-only --output frame.png
+   ```
+
+   Add `--activate` when explicitly authorized to bring this exact target to
+   the foreground. Activation and capture use the same PID/HWND session and
+   skip UIA; capture still requires fresh native identity, geometry, overlay
+   hide/acknowledgement, and occlusion proof. Activation does not waive capture
+   or input checks. Do not combine
+   `--pixels-only` with `--escalate`. A refused native capture reports typed,
+   content-free `error.details.capture` metadata; raw backend errors and
+   foreign window titles are never included in this diagnostic.
+
+   This route requires both selectors and never publishes a whole-desktop
+   screenshot. When native window-content capture cannot prove one exact HWND,
+   Windows may use the `VisibleDesktopCrop` fallback: it reads only the target's
+   physical rectangle from the desktop DC, and only after complete z-order,
+   visibility, PID/HWND, native instance, bounds, and DPI evidence is proven
+   before and after capture. Verified native window-content capture may remain
+   available behind an occluder. A partially occluded desktop crop masks proven
+   foreign rectangles with opaque black; only its visible target pixels are
+   published. Ambiguity or drift discards the pixels. Pointer input still needs
+   a reachable, unredacted point and keyboard input requires full visibility.
+   Treat this visible desktop-rectangle provenance separately from
+   native window-content pixels, `pixels_only`,
+   `accessibility_unavailable_degraded`, and
+   `accessibility_timeout_degraded`.
+   Any identity, bounds, DPI, generation, visibility, or occlusion change
+   invalidates the frame; rediscover and take a fresh observation.
+   If a returned frame contains foreign UI despite a successful proof, stop
+   input and retain the image and receipt. A success envelope does not override
+   contradictory pixels. For explicit Windows metadata diagnostics, run
+   `dcc-cua capture-proof --pid $pid --window-id $hwnd`: it starts neither UIA
+   nor a Host, reads no pixels, and never activates or moves a window. Its
+   bounded content-free trace records the production root traversal, native
+   geometry and DPI/DC state before and after a compositor flush. The result
+   always has `authorizes_capture_or_input=false`; it cannot certify pixel
+   ownership or replace a fresh accepted observation. This command accepts
+   only the exact numeric PID/HWND selectors.
+   On macOS and Linux the manifest omits this Windows-only capability and
+   `--pixels-only` returns `BackendUnavailable`; do not advertise or invoke it.
+   If standalone `accessibility` returns `no_accessibility_provider`, treat the
+   result as non-retryable for that window class and use `snapshot
+   --pixels-only` plus OCR or another perception layer. A
+   `backend_unavailable` error is a provider/backend failure, not evidence that
+   the window class permanently lacks a provider.
+
+4. Verify state after every mutation. A successful input call proves that input
+   was delivered, not that the application reached the requested state. Use a
+   post-snapshot, changed title/tree/value, or an independent application state
+   check as the acceptance oracle. `window.exists=true` proves liveness only.
+   A successful `clipboard-write` also needs an exact-bound value readback for
+   non-sensitive test data or an application-specific pasted-value check; never
+   expose private clipboard content as evidence. If a Windows background UIA result reports
+   `action_executed: true` with `foreground_restore.success: false`, do not
+   retry the input; only the independent foreground restoration failed.
+
+5. Use `desktop-snapshot`/`desktop-act` only for a deliberately desktop-scoped
+   target that cannot be represented by an exact window. Keep the scope and
+   coordinate source explicit.
+
+For MCP pixel tasks, use `interaction_recovery` in verified native window-state
+or activation-refusal responses to separate observation from input. An authorized
+snapshot does not require foreground activation; fresh capture proof still
+applies. `foreground=true` does not certify input readiness. Native
+`background_delivery_viable` hints do not authorize background `execute_action`
+in the closed bridge. If activation is refused, retain diagnostics and stop the
+input chain; continue authorized passive observations if useful. Do not blindly
+retry activation or repeatedly ask the user to switch windows. Repair the native
+or Agent Host handoff before another input attempt.
+
+Windows pixels-only dragging requires an explicit raw-input `drag` action scope.
+Use two screenshot-local `path` endpoints, optional `button` (left by default),
+`duration_ms` from 1 to 10000 (default 500), and `steps` from 1 to 200 (default 20).
+Do not mix coordinates, modifiers, text, selectors or backend overrides into the
+drag. Take a fresh snapshot first: the whole line must be unredacted and each
+sampled point natively reachable on the unchanged foreground target. A failure
+releases the operation's held button and consumes the observation; never blindly
+resume or retry. Verify the actual node position or other intended result after
+delivery. Older runtimes whose closed action list omits `drag` cannot use it.
+
+For a Windows standard native popup menu (`#32768`) without accessible menu
+items, the public MCP task route can cancel that exact active popup without
+keyboard input or activation. Start an exact `window` / `pixels_only` task with
+`allowed_methods=["get_window_state","change_window_state"]` and the independent
+action scope
+`{"action":"dismiss_menu","input_kind":"window_state","secret_input":false,"authorization_category":"window_state"}`.
+This scope permits only `dismiss_menu` in `change_window_state`; it does not
+grant activation, restoration, application close, raw input, or frame movement.
+
+Call `get_window_state` with empty parameters, then copy the returned
+`state.menu_dismiss_window_state_id` into
+`change_window_state` parameters
+`{"operation":"dismiss_menu","window_state_id":"<menu token>"}`. The token
+is session-bound, purpose-bound, one-use, and expires after five seconds.
+Ordinary `window_state_id` frame tokens and snapshot observation IDs cannot
+authorize this operation. Reading an ordinary or inactive window cannot mint a
+menu token and sends no cancellation. Never guess another owner or target.
+
+The native proof requires one unique active standard popup and its exact
+same-process, same-thread menu owner from native GUI thread metadata. The
+operation sends at most one bounded standard `WM_CANCELMODE` to that owner,
+without selecting a menu item. A zero native message result can be normal;
+delivery alone is not confirmation. Confirmed success requires all three
+native readbacks: `popup_hidden_or_gone=true`, `menu_inactive=true`, and
+`owner_alive=true`. This never claims that the application closed.
+
+A pre-dispatch refusal reports `action_attempted=false` and known completion.
+Any failure after dispatch reports `action_attempted=true`,
+`completion=unknown`, and `effect_unknown=true`; do not blindly retry or call
+that success. Both cases report no keyboard/mouse input and consume prior
+metadata and action observations. Reobserve and explicitly rebind when the
+popup is gone; the route never follows a replacement popup or owner.
+
+For fast visual loops on Windows, keep one `host-jsonl` connection open, grant
+`allow_live_observation: true` in `open_session`, then send
+`live_observation_start` with a `params.request` payload of
+`{"fps":10,"max_dimension":1568}`. Subsequent `snapshot` requests wait
+for and return only a newer exact-window WGC frame without UIA work. Query
+`live_observation_state` for capture/replacement counts and always send
+`live_observation_stop` before `stop_session`. Use a separate
+`accessibility_snapshot` only when semantic controls are required.
+For custom-rendered real-time games, start live observation before the first
+movement action even when the initial snapshot reports a few UIA nodes. Those
+nodes may be only a title bar; held movement must remain on the exact-window
+WGC/scoped-input route rather than falling back to a generic key tap.
+For a custom-rendered transition, set `capture_after: true` and a bounded
+`post_snapshot_delay_ms` (up to 5000) so one request returns the settled frame;
+do not sleep and issue a redundant standalone snapshot. When `capture_after`
+is false, treat `observation_required: true` as a mandatory snapshot fence.
+
+For a terminal-controlled plan, keep one `dcc-cua task-jsonl` process open.
+Send one `{id,name,arguments}` per line and check the matching ID, protocol
+errors and `result.isError`. Use the same `start_task → dcc_cua_task_call →
+stop_task` lifecycle and exact target as an agent using `dcc-cua mcp-server`.
+Report the verified outcome once with `dcc_cua_record_task_outcome` and the
+task's measured `elapsed_ms`. Both entries expose the same connection metrics.
+The lower-level `host-jsonl` bridge serves embedders that own their Host
+connection and input authorization.
+
+For a planned step with structured verification, set
+`"response_projection":"structured_only"` beside `method` on a `host-jsonl`
+line or a `dcc_cua_task_call`. Both accept it for `snapshot` and
+`execute_action`. Reuse the returned observation ID on the same connection.
+For visual decisions, request `full` on the active `task-jsonl` or MCP task
+connection and pass the native image block to the planner. Embedders using the
+Host bridge select `host-jsonl --response-format mcp` for the same image shape. A compact receipt carries structured evidence and capture metadata.
+
+For a multi-turn terminal task, keep the original `task-jsonl` process open
+so the task ID and observation references stay valid. An MCP client likewise
+keeps its original connection. An embedder that owns the Host connection and
+input authorization keeps its `host-jsonl` session open and sets one bounded
+`idle_timeout_ms` for the logical task (15 minutes by default); every authorized
+session request renews it. If it expires, open a fresh session and take a fresh
+observation—never replay the previous action. Embedders should prefer
+`dcc_cua_client::LogicalTaskSession`, which owns one negotiated connection and
+injects the exact session credentials into every request. The Host-owned ControlBanner and
+target frame are the user-visible control lease; keep them visible for the whole
+task and close the session only at a checkpoint or terminal result. Do not
+replace a long task with repeated one-shot CLI processes, because that drops the
+same-session banner and loses observation/session continuity. Prefer the
+`snapshot → execute_action → snapshot` loop on that one connection. If the
+Host reports a suspended input state, take a fresh snapshot and inspect the
+structured reason; never blind-retry an input whose dispatch status is unknown.
+
+For real-time games and other held-key controls, use a bounded held keypress:
+
+```json
+{"action":"keypress","keys":["D"],"duration_ms":1000,"delivery_mode":"foreground"}
+```
+
+`duration_ms` is a bounded key-down/key-up interval (currently at most 10
+seconds). It accepts one or two unique WASD/arrow keys with no modifiers, so a
+game that supports diagonal movement may use `{"keys":["W","D"]}`. A plain
+`keypress` is a tap and is not a substitute for a held WASD movement input.
+The Host watches the shared Escape interrupt while the key is held, releases
+every key it pressed, and returns `user_interrupted`; this makes the visible
+ControlBanner stop control effective even during a long interval. After every
+held interval, take a fresh exact-window snapshot and verify the game state;
+prefer short intervals and stop or release input at a checkpoint rather than
+leaving a key logically held.
+
+## Existing-profile browser setup
+
+An existing-profile `browser_prepare` refusal with reported setup-page effects
+may include `structuredContent.recovery.kind: "existing_profile_setup"` for
+the last validated native PID/window ID. Follow its manual setup guidance;
+recognized Edge/Chrome applications include the internal setup URL and
+`Allow remote debugging for this browser instance` checkbox label. Unknown
+applications receive no guessed URL. Do not retry preparation automatically.
+If `cleanup.status` is `manual_cleanup_required`, have the user identify and
+close any leftover setup tab; the SDK has not supplied reusable tab-cleanup
+authority. `closed_by_driver` and `not_opened` are reported prior effects, not
+fresh tab or setting evidence. A reported `setup_tab_creation_unproven: true`
+requires manual review of that exact window even if `opened_setup_page` is false;
+recovery reports `manual_cleanup_required` for this uncertain outcome.
+Keep the original refusal, revalidate the exact
+target and obtain fresh authorized observations before continuing. Recovery
+guidance never grants input, navigation, tab closure, or extra methods.
+
+## Profile-guided routing
+
+A semantic profile is not an automation script. It describes how an agent
+recognizes an application, names a task area and target, and chooses the owner
+of execution:
+
+1. Inspect the profile before acting:
+
+   ```powershell
+   dcc-cua profiles
+   dcc-cua profile --id fab
+   ```
+
+   The default `profiles` result contains only usable entries. If an installed
+   package is missing or malformed, inspect it explicitly with `dcc-cua
+   profiles --state invalid`; this diagnostic view reports its path, validation
+   reason, and remediation hint. Use `--state all` only for a combined audit.
+
+2. Match a selector against the real native window or URL, then choose one
+   `surface` and stable target ID. `supported_locales` describes available
+   aliases; every locale remains active, so do not guess the UI language or
+   translate the target ID. Treat `supported_actions` as an allow-list.
+3. Dispatch by `surface.route`:
+   - `accessibility`: the profile CLI may inspect or execute against exactly one
+     fresh match;
+   - `unreal_typed_api`: use the owning Unreal adapter/Skill;
+   - `browser_dom`: use dcc-cua's exact-bound browser route;
+   - `os_native_dialog`: bind the exact OS dialog and use native control;
+   - `visual_fallback`: take a fresh exact-window snapshot and use scoped CUA.
+4. Treat `fallback` as a reference, not a jump. Load its `profile_id` and
+   `surface_id`, discover and bind the new exact window, and take a new
+   observation. Never carry an element token, index, or coordinate across the
+   transition.
+
+The optional `dcc-cua-browser-extension` component is developed in this
+repository, built for Chrome, Edge, and Firefox, and released independently
+from the native binary. Route browser work as follows:
+
+1. Keep CDP as the default. Run `dcc-cua browser-extension plan --browser
+   chrome|edge|firefox --extension-id PUBLISHED_ID --cdp-state
+   available|unavailable` when provider choice is unclear.
+2. If CDP is unavailable and the native host is not registered, ordinary users
+   must first install the signed store extension. With the exact published ID,
+   run `dcc-cua browser-extension install-native-host --browser BROWSER
+   --extension-id PUBLISHED_ID`. This registers the bridge only; it never
+   silently sideloads an unpacked extension.
+3. Ask the user to click the extension action in the exact tab. On the existing
+   logical-task Host session, call `browser_extension_status`; select only a
+   provider whose paired `origin` matches the task.
+4. Call `browser_extension_call` with that `provider_id`, `expected_origin`,
+   method, params, and the exact task session credentials. Reuse the same Host
+   connection/session until completion or idle expiry.
+
+The extension-owned `browser_dom` route requires that explicit pairing and a
+successful versioned Native Messaging handshake. Never infer installation from
+the native dcc-cua version, and never fall back to CDP after an extension
+permission, origin, pairing, identity, or protocol failure. The Host manifest
+must advertise `browser_provider:extension.v1`; otherwise treat the extension
+as unavailable rather than partially active.
+
+## Machine-readable command failures
+
+Parse stdout for both success and failure from one-shot CLI commands. A normal
+command failure returns a non-zero exit code and exactly one JSON envelope such
+as `{"success":false,"error":{"code":"command_failed","message":"dcc-cua could not complete the command"}}` on
+stdout. Do not merge stderr into stdout: stderr is reserved for fixed safe
+process diagnostics and never carries a duplicate envelope. Long-lived
+`host-jsonl`, Native Messaging, and MCP routes retain their own framed stdout
+protocols. Treat the one-shot error identity as deliberately lossy: codes are
+bounded local categories and messages are fixed, so raw command/option text,
+error strings, paths, arguments, tokens, and remote payloads are never public.
+
+For an accessibility surface, use the identity returned by discovery:
+
+```powershell
+dcc-cua list --app maya.exe --on-screen
+dcc-cua profile --id maya --pid $pid --window-id $hwnd --surface home --query new_scene
+dcc-cua profile --id maya --pid $pid --window-id $hwnd --surface home --query new_scene --action click --activate
+```
+
+If `ue/fab/download` is unavailable, its declared fallback is
+`fab/launcher_download`. Rebind Epic Games Launcher and continue through its
+`visual_fallback` surface; the profile does not launch the application or click
+for the agent. Destructive downloads and trusted confirmations still require
+their explicit task grants.
+
+After `browser_download` completes, consume its verified `file_path` or
+`artifact_ref` directly when present; completion alone does not prove a location.
+`stored_filename` identifies the actual artifact;
+`suggested_filename` is separate display metadata and may be `null` with an
+`unavailable` or `invalid` status. Never derive a destination path or rename a
+file from that suggestion. The reported MIME type comes from the stored bytes.
+
+## Long tasks and safety boundaries
+
+Represent long work as checkpoints such as `discover → bind → act → verify →
+next checkpoint`, with a deadline for each stage. On `desktop_unavailable`, a
+disconnected session, policy/authorization failure, or `user_interrupted`, stop
+the current stage and recover the environment before retrying; do not switch to
+another input technology.
+
+### Resumable code plans
+
+Import [checkpoint_plan](scripts/checkpoint_plan.py) from the skill's `scripts`
+directory. Declare `Plan(id, binding, lanes, batches)` with ordered `Batch(id,
+actions)` values and `Action(id, lane, payload)` IDs unique across all lanes
+and batches. Use named lanes for independent work and JSON objects for payloads.
+Bind `Binding(process_id, window_handle, document_id)` to the exact target and
+an app-proven identity for the open document instance. Preserve that identity
+across MCP reconnects and distinguish a reopened or replaced document.
+
+Call `run_plan(plan, checkpoint_path, dispatch=dispatch, readback=readback)`.
+`dispatch(binding, batch_id, actions)` receives one ordered tuple for a guarded
+attempt across lanes, including a subset on recovery. Keep the caller's existing
+authorization, fresh observation, and target/document checks at dispatch. Keep
+connection-scoped task IDs and observation references in the live callback.
+Raise on a dispatch failure. `readback(binding, actions)` is read-only and receives
+all journaled actions on resume, including verified history. After dispatch,
+completion requires one fresh readback confirming every action together. An
+empty tuple requests a binding check. Both callbacks return `Readback(observed_binding,
+{action_id: Proof(status, evidence)})` covering every requested ID. Use `applied`
+or `not_applied` only with positive app evidence in a nonempty JSON object. A
+`not_applied` proof must rule out partial effects and outstanding delivery.
+Use `unknown` or `in_flight` when the app cannot establish a settled outcome.
+
+Use one checkpoint path per plan and bound document on a local filesystem,
+with an existing parent directory. The `.lock` suffix is reserved for sidecars.
+Keep the sidecar in place. The coordinator records intent before dispatch,
+stops at the first failure, and
+returns the completed journal on success. Resume with the same declaration and
+path after recovery. Verified IDs are skipped after fresh confirmation. Any
+unresolved ID raises `CheckpointBlocked`, and retry preserves each lane's action
+order. A competing coordinator raises `CheckpointBusy` before any callback.
+
+The ControlBanner is visible on the physical desktop and its structured status
+(`visible`, `healthy`, `target_frame_visible`, and `interrupted`) is returned by
+the Host so users and agents can verify that control is active. Exact-window
+WGC frames intentionally contain only the target window; the external banner
+is not expected to appear in those PNG pixels. The banner remains owned by the
+Host and must not be painted into game content or synthesized by the client.
+
+For native capture overlays that obscure an otherwise exact foreground/focused
+main window, the owner can independently enable
+`allow_native_capture_popup_keyboard` on its pixels task. Read the bounded
+`get_window_state.native_capture_popup_inventory`, explicitly select at most
+eight exact transient HWNDs with snapshot's
+`native_capture_popup_window_handles`, and inspect every separately labeled
+overlay image. The root image remains redacted. Use only a granted keyboard
+action and the latest root observation within five seconds; every attempt
+consumes the private composite proof. Missing, foreign, changed or unselected
+occlusion is refused before input. Only the final read-only check after balanced
+release can accept resized geometry in the same fully proven popup episode.
+The input target stays the main root and pointer rules
+stay unchanged. See [the agent plugin contract](../../docs/agent-plugin.md#explicit-native-capture-popup-observations).
