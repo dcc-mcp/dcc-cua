@@ -443,3 +443,110 @@ test("tab bridge pierces open shadow roots and supports ARIA radio/menuitem clic
   assert.equal(command({ method: "click", snapshot_id: snap.result.snapshot_id, ref: radioRef.ref }).ok, true);
   assert.equal(radio.clicks, 1);
 });
+
+test("tab bridge uses native checkVisibility fast path without calling getComputedStyle", () => {
+  let listener: (message: unknown, sender: unknown, response: (value: any) => void) => boolean;
+  let computedStyleCalls = 0;
+  let checkVisCalls = 0;
+  class Element {
+    tagName = "BUTTON"; type = "button"; hidden = false; isConnected = true; tabIndex = 0;
+    textContent = "Fast Button"; innerText = "Fast Button"; isContentEditable = false;
+    getAttribute(name: string) { return name === "role" ? "button" : null; }
+    getBoundingClientRect() { return { top: 1, left: 1, bottom: 20, right: 30, width: 29, height: 19 }; }
+    matches(selector: string) { return selector !== ":disabled"; }
+    hasAttribute() { return false; }
+    checkVisibility() { checkVisCalls += 1; return true; }
+    click() {}
+  }
+  const element = new Element();
+  const source = readFileSync(new URL("../entrypoints/tab-bridge.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?;\r?\n/gm, "")
+    .replace("export default defineUnlistedScript", "defineUnlistedScript");
+  runInNewContext(stripTypeScriptTypes(source), {
+    browser: { runtime: { onMessage: { addListener(value: typeof listener) { listener = value; } } } },
+    defineUnlistedScript: (run: () => void) => run(),
+    validateContentCommand, isObject, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
+    snapshotElementName, BrowserSwarmOverlay, atob,
+    document: { title: "perf", querySelectorAll: (sel: string) => sel === "*" ? [] : [element] },
+    location: { origin: "https://example.com", href: "https://example.com/perf" },
+    window: { innerWidth: 800, innerHeight: 600 }, crypto: { randomUUID },
+    HTMLElement: Element, HTMLInputElement: Element, HTMLTextAreaElement: class {},
+    getComputedStyle: () => { computedStyleCalls += 1; return { display: "block", visibility: "visible", opacity: "1" }; },
+  });
+  const call = (data: Record<string, unknown>) => {
+    let result: any;
+    listener!({ type: "dcc_cua_command", command: { schema: "dcc-cua.browser-extension.v1", session_nonce: "pair-fast", ...data } }, {}, value => { result = value; });
+    return result;
+  };
+  assert.equal(call({ method: "pair" }).ok, true);
+  const snap = call({ method: "snapshot", max_nodes: 10 });
+  assert.equal(snap.ok, true);
+  assert.equal(snap.result.refs.length, 1);
+  assert.equal(checkVisCalls, 1);
+  assert.equal(computedStyleCalls, 0);
+});
+
+test("tab bridge pierces Shadow DOM, resolves aria-labelledby, and blocks occluded clicks", () => {
+  let listener: (message: unknown, sender: unknown, response: (value: any) => void) => boolean;
+  class Element {
+    tagName = "BUTTON"; type = "button"; hidden = false; isConnected = true; tabIndex = 0;
+    textContent = ""; innerText = ""; isContentEditable = false; clicks = 0;
+    attrs: Record<string, string>;
+    shadowRoot: any = null;
+    constructor(attrs: Record<string, string> = {}) { this.attrs = attrs; }
+    getAttribute(name: string) { return this.attrs[name] ?? null; }
+    getBoundingClientRect() { return { top: 10, left: 10, bottom: 40, right: 110, width: 100, height: 30 }; }
+    matches(selector: string) { return selector !== ":disabled"; }
+    hasAttribute() { return false; }
+    contains(other: unknown) { return other === this; }
+    click() { this.clicks += 1; }
+  }
+  const shadowButton = new Element({ role: "button", "aria-labelledby": "lbl-1" });
+  const modalOverlay = new Element({ role: "dialog" });
+  const shadowHost = new Element({});
+  shadowHost.shadowRoot = {
+    querySelectorAll: (sel: string) => sel === "*" ? [] : [shadowButton],
+  };
+  let occluded = true;
+  const source = readFileSync(new URL("../entrypoints/tab-bridge.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?;\r?\n/gm, "")
+    .replace("export default defineUnlistedScript", "defineUnlistedScript");
+  runInNewContext(stripTypeScriptTypes(source), {
+    browser: { runtime: { onMessage: { addListener(value: typeof listener) { listener = value; } } } },
+    defineUnlistedScript: (run: () => void) => run(),
+    validateContentCommand, isObject, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
+    snapshotElementName, BrowserSwarmOverlay, atob,
+    document: {
+      title: "shadow",
+      querySelectorAll: (sel: string) => sel === "*" ? [shadowHost] : [],
+      getElementById: (id: string) => id === "lbl-1" ? { textContent: "Shadow Submit" } : null,
+      elementsFromPoint: () => occluded ? [modalOverlay, shadowButton] : [shadowButton],
+    },
+    location: { origin: "https://example.com", href: "https://example.com/shadow" },
+    window: { innerWidth: 800, innerHeight: 600 }, crypto: { randomUUID },
+    HTMLElement: Element, HTMLInputElement: class {}, HTMLTextAreaElement: class {},
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+  });
+  const call = (data: Record<string, unknown>) => {
+    let result: any;
+    listener!({ type: "dcc_cua_command", command: { schema: "dcc-cua.browser-extension.v1", session_nonce: "pair-shadow", ...data } }, {}, value => { result = value; });
+    return result;
+  };
+  assert.equal(call({ method: "pair" }).ok, true);
+  const snap = call({ method: "snapshot", max_nodes: 10 });
+  assert.equal(snap.ok, true);
+  assert.equal(snap.result.refs.length, 1);
+  assert.equal(snap.result.refs[0].name, "Shadow Submit");
+
+  // Occluded click is rejected with element_occluded and does not click the button.
+  const blocked = call({ method: "click", snapshot_id: snap.result.snapshot_id, ref: snap.result.refs[0].ref });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error.code, "element_occluded");
+  assert.equal(shadowButton.clicks, 0);
+
+  // Once modal clears, clicking succeeds.
+  occluded = false;
+  const okClick = call({ method: "click", snapshot_id: snap.result.snapshot_id, ref: snap.result.refs[0].ref });
+  assert.equal(okClick.ok, true);
+  assert.equal(shadowButton.clicks, 1);
+});

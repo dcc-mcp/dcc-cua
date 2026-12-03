@@ -38,6 +38,8 @@ mod physical_input_fence;
 #[cfg(windows)]
 mod print_window;
 #[cfg(windows)]
+pub mod probe_client;
+#[cfg(windows)]
 pub mod process_audio;
 #[cfg(windows)]
 mod queued_activation;

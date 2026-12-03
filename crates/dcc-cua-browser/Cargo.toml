@@ -20,7 +20,7 @@ dcc-cua-protocol = { path = "../dcc-cua-protocol" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10.9"
-tokio = { version = "1", features = ["rt"] }
+tokio = { version = "1", features = ["io-util", "net", "rt", "time"] }
 url = "2"
 dcc-cua-workspace-hack = { version = "1", path = "../dcc-cua-workspace-hack" }
 
