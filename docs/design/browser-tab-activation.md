@@ -27,7 +27,7 @@ separate operation; it must never be used merely to switch tabs.
 
 This candidate requires the matching Driver-side `browser_activate_tab`
 implementation. The workspace manifests and lockfile pin the candidate Driver
-commit `93ff69c3c09375a5586bc597d8ce527d60c9c644`; its integration is under
+commit `c443332b28eff907d73d5fd3a7cd33547b5cf394`; its integration is under
 review at <https://github.com/loonghao/cua/pull/21>. Release remains contingent
 on Driver integration, the exact DCC-CUA candidate's checks, and isolated
 end-to-end acceptance. A local path override is not a portable release contract.

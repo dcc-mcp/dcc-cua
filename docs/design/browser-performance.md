@@ -50,6 +50,19 @@ and a 990 ms direct-WMI median while checking identical returned arguments.
 Inputs, clicks and destination results are still separately verified; no
 uncertain action is replayed automatically.
 
+The CIM fallback has no independent deadline. Cancelling its owning request
+now terminates the directly owned PowerShell child; this does not prove cleanup
+of descendant processes or bound a request that is never cancelled. A safe
+finite deadline also needs to propagate a distinct unavailable result through
+endpoint discovery and process classification: the current callers can fall
+back to a default profile directory or discard the query error. Endpoint
+listener ownership remains checked, but a timeout must not be represented as
+an exact command-line proof. Test the deadline, cancellation, exact child
+cleanup, failure propagation and legitimate slow queries before enabling it.
+Two local self-process CIM probes took 15–19 seconds, so a short deadline based
+on the WMI worker's three-second wait would reject known working cases. Those
+two samples do not justify a production timeout value.
+
 Semantic snapshots preserve accessibility `invalid` state when the browser
 reports it. A page that communicates validation only with CSS color can still
 omit that signal; verify its visible error or another independent page state.
