@@ -1,6 +1,7 @@
 use crate::update::{
-    companion_binary_names, install_single_with, latest_release_assets, lock_installation,
-    release_archive_name, should_install_release, update_entry_name,
+    companion_binary_names, install_single_with, install_single_with_replacer,
+    is_missing_archive_entry, latest_release_assets, lock_installation, release_archive_name,
+    should_install_release, update_entry_name,
 };
 use rstest::rstest;
 use self_update::update::{Release, ReleaseAsset};
@@ -200,4 +201,61 @@ fn invalid_platform_companion_refuses_before_replacing_cli() {
         install_single_with(&executable, &extracted, |_| panic!("must validate first")).is_err()
     );
     assert_eq!(fs::read(&executable).unwrap(), b"old current");
+}
+
+#[rstest]
+fn missing_tar_archive_member_error_is_recognized() {
+    let tar_missing = self_update::errors::Error::Update(
+        "Could not find the required path in the archive".into(),
+    );
+    assert!(is_missing_archive_entry(&tar_missing));
+
+    let corrupt = self_update::errors::Error::Update("corrupt tar header".into());
+    assert!(!is_missing_archive_entry(&corrupt));
+}
+
+#[rstest]
+fn later_companion_failure_rolls_back_cli_and_earlier_companions() {
+    let root = tempfile::tempdir().unwrap();
+    let (executable, extracted) = update_fixture(root.path());
+    let companions = companion_binary_names();
+    assert!(
+        companions.len() >= 2,
+        "every platform ships at least two companion artifacts"
+    );
+
+    // First companion pre-existed; second companion is newly added and will fail.
+    let first_name = companions[0];
+    let second_name = companions[1];
+    fs::write(root.path().join(first_name), b"old first").unwrap();
+    fs::write(extracted.join(first_name), b"new first").unwrap();
+    fs::write(extracted.join(second_name), b"new second").unwrap();
+
+    let mut calls = 0usize;
+    let error = install_single_with_replacer(
+        &executable,
+        &extracted,
+        |replacement| {
+            fs::copy(replacement, &executable)?;
+            Ok(())
+        },
+        |source, destination| {
+            calls += 1;
+            if calls == 1 {
+                fs::copy(source, destination)?;
+                Ok(())
+            } else {
+                Err(io::Error::other("injected companion staging failure"))
+            }
+        },
+    )
+    .expect_err("second companion failure must fail the update");
+
+    assert!(error.to_string().contains("rolled back update"));
+    assert_eq!(fs::read(&executable).unwrap(), b"old current");
+    assert_eq!(
+        fs::read(root.path().join(first_name)).unwrap(),
+        b"old first"
+    );
+    assert!(!root.path().join(second_name).exists());
 }
