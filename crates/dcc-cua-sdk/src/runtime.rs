@@ -3,6 +3,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use dcc_cua_profiles::{ProfileCatalog, ProfileStore};
+use dcc_cua_uia::integrity::{
+    IntegrityProbe, evaluate_uipi_routing, query_current_process_integrity, query_process_integrity,
+};
 use dcc_cua_uia::launcher::{UiaWorkerReadiness, probe_worker_readiness};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -28,6 +31,12 @@ pub struct MatchProfileRequest {
     pub window_title: String,
     #[serde(default)]
     pub window_version: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UipiRoutingRequest {
+    pub target_pid: u32,
 }
 
 #[derive(Debug, Serialize)]
@@ -194,8 +203,42 @@ impl SdkState {
                     .map_err(|error| format!("invalid match_profile params: {error}"))?;
                 Ok(self.match_profile_json(&request))
             }
+            "uipi_routing" => {
+                let value: Value = serde_json::from_str(params_json)
+                    .map_err(|error| format!("invalid uipi_routing params: {error}"))?;
+                if !value.is_object() {
+                    return Err("uipi_routing params must be a JSON object".to_owned());
+                }
+                let request: UipiRoutingRequest = serde_json::from_value(value)
+                    .map_err(|error| format!("invalid uipi_routing params: {error}"))?;
+                Ok(self.uipi_routing_json(request.target_pid))
+            }
             other => Err(format!("unsupported SDK method `{other}`")),
         }
+    }
+
+    pub fn uipi_routing_json(&self, target_pid: u32) -> Value {
+        let current_probe = query_current_process_integrity();
+        let target_probe = query_process_integrity(target_pid);
+        let readiness = self.uia_readiness();
+        let worker_ready = readiness
+            .as_ref()
+            .is_some_and(|item| item.ready_for_uiaccess);
+        let decision = match current_probe {
+            IntegrityProbe::Known(current_level) => {
+                evaluate_uipi_routing(current_level, target_probe, worker_ready)
+            }
+            _ => dcc_cua_uia::integrity::UipiRoutingDecision::RefuseTargetUnavailable {
+                reason: "current process integrity is unavailable on this platform".to_owned(),
+            },
+        };
+        json!({
+            "target_pid": target_pid,
+            "current_integrity": current_probe,
+            "target_integrity": target_probe,
+            "worker_ready": worker_ready,
+            "decision": decision,
+        })
     }
 }
 
