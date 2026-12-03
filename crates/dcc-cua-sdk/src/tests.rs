@@ -242,6 +242,46 @@ fn in_process_metadata_profiles_match_and_shutdown_lifecycle() {
         dcc_cua_operation_release_v1(&mut bad_op);
     }
 
+    // Async invoke uipi_routing for current PID.
+    let uipi_state = Arc::new(CallbackState {
+        done: Mutex::new(None),
+        ready: Condvar::new(),
+    });
+    let mut uipi_op: *mut DccCuaOperation = std::ptr::null_mut();
+    let uipi_method = b"uipi_routing";
+    let uipi_params = json!({ "target_pid": std::process::id() }).to_string();
+    assert_eq!(
+        unsafe {
+            dcc_cua_invoke_async_v1(
+                handle,
+                uipi_method.as_ptr(),
+                uipi_method.len(),
+                uipi_params.as_ptr(),
+                uipi_params.len(),
+                Some(test_completion),
+                Arc::as_ptr(&uipi_state) as *mut c_void,
+                &mut uipi_op,
+                &mut err,
+            )
+        },
+        DccCuaStatus::Ok
+    );
+    {
+        let mut guard = uipi_state.done.lock().expect("lock");
+        while guard.is_none() {
+            guard = uipi_state.ready.wait(guard).expect("wait");
+        }
+        let (status, result_text, _) = guard.take().expect("uipi result");
+        assert_eq!(status, DccCuaStatus::Ok);
+        let parsed: Value = serde_json::from_str(&result_text).expect("json");
+        assert_eq!(parsed["target_pid"], std::process::id());
+        #[cfg(windows)]
+        assert_eq!(parsed["decision"]["route"], "direct");
+    }
+    unsafe {
+        dcc_cua_operation_release_v1(&mut uipi_op);
+    }
+
     // Shutdown stops admission.
     let shutdown_state = Arc::new(CallbackState {
         done: Mutex::new(None),

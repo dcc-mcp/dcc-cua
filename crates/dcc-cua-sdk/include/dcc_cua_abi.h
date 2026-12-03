@@ -156,8 +156,8 @@ DCC_CUA_API DccCuaStatus dcc_cua_match_profile_json_v1(DccCuaHandle *handle,
 
 /**
  * Invoke a supported SDK method asynchronously (`metadata`, `list_profiles`,
- * `match_profile`, `uia_readiness`). Release `out_operation` with
- * `dcc_cua_operation_release_v1`.
+ * `match_profile`, `uia_readiness`, `uipi_routing`). Release `out_operation`
+ * with `dcc_cua_operation_release_v1`.
  */
 DCC_CUA_API DccCuaStatus dcc_cua_invoke_async_v1(DccCuaHandle *handle,
                                                  const uint8_t *method,
