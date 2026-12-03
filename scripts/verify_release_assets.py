@@ -29,6 +29,25 @@ _PACKAGE_FILES = (
     "README.zh-CN.md",
     ".mcp.json",
 )
+_TARGET_COMPANIONS: dict[str, tuple[str, ...]] = {
+    "x86_64-pc-windows-msvc": (
+        "dcc-cua-uia.exe",
+        "dcc_cua_sdk.dll",
+        "dcc_cua_abi.h",
+    ),
+    "x86_64-unknown-linux-gnu": (
+        "libdcc_cua_sdk.so",
+        "dcc_cua_abi.h",
+    ),
+    "aarch64-apple-darwin": (
+        "libdcc_cua_sdk.dylib",
+        "dcc_cua_abi.h",
+    ),
+    "x86_64-apple-darwin": (
+        "libdcc_cua_sdk.dylib",
+        "dcc_cua_abi.h",
+    ),
+}
 _PACKAGE_DIRECTORIES = (
     "assets",
     "skills",
@@ -71,7 +90,8 @@ def _verify_install_manifest(install: object, target: str) -> None:
         raise ValueError("install manifest contains an invalid package directory")
 
     expected_binaries = (
-        ("dcc-cua.exe", "dcc-cua-uia.exe") if "windows" in target else ("dcc-cua",)
+        "dcc-cua.exe" if "windows" in target else "dcc-cua",
+        *_TARGET_COMPANIONS.get(target, ()),
     )
     required_files = {*expected_binaries, *_PACKAGE_FILES}
     file_paths: list[str] = []

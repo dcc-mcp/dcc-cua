@@ -57,9 +57,8 @@ def _write_complete_release(release_dir: Path, version: str = "1.6.0") -> None:
                         "sha256": "5" * 64,
                     },
                     *(
-                        [{"path": "dcc-cua-uia.exe", "sha256": "6" * 64}]
-                        if "windows" in target
-                        else []
+                        {"path": companion, "sha256": "6" * 64}
+                        for companion in MODULE._TARGET_COMPANIONS.get(target, ())
                     ),
                 ],
             },

@@ -1,6 +1,6 @@
 use crate::update::{
-    install_single_with, latest_release_assets, lock_installation, release_archive_name,
-    should_install_release, update_entry_name,
+    companion_binary_names, install_single_with, latest_release_assets, lock_installation,
+    release_archive_name, should_install_release, update_entry_name,
 };
 use rstest::rstest;
 use self_update::update::{Release, ReleaseAsset};
@@ -164,15 +164,14 @@ fn github_api_asset_urls_are_normalized_to_official_downloads() {
     );
 }
 
-#[cfg(windows)]
 #[rstest]
-fn update_installs_windows_uia_companion_binary_alongside_cli() {
+fn update_installs_platform_companion_artifacts_alongside_cli() {
     let root = tempfile::tempdir().unwrap();
     let (executable, extracted) = update_fixture(root.path());
-    let companion_src = extracted.join("dcc-cua-uia.exe");
-    let companion_dst = root.path().join("dcc-cua-uia.exe");
-    fs::write(&companion_dst, b"old uia worker").unwrap();
-    fs::write(&companion_src, b"new uia worker").unwrap();
+    for companion in companion_binary_names() {
+        fs::write(root.path().join(companion), format!("old {companion}")).unwrap();
+        fs::write(extracted.join(companion), format!("new {companion}")).unwrap();
+    }
 
     install_single_with(&executable, &extracted, |replacement| {
         fs::rename(replacement, &executable)
@@ -180,15 +179,22 @@ fn update_installs_windows_uia_companion_binary_alongside_cli() {
     .unwrap();
 
     assert_eq!(fs::read(&executable).unwrap(), b"new current");
-    assert_eq!(fs::read(&companion_dst).unwrap(), b"new uia worker");
+    for companion in companion_binary_names() {
+        assert_eq!(
+            fs::read(root.path().join(companion)).unwrap(),
+            format!("new {companion}").into_bytes()
+        );
+    }
 }
 
-#[cfg(windows)]
 #[rstest]
-fn invalid_windows_uia_companion_refuses_before_replacing_cli() {
+fn invalid_platform_companion_refuses_before_replacing_cli() {
     let root = tempfile::tempdir().unwrap();
     let (executable, extracted) = update_fixture(root.path());
-    fs::write(extracted.join("dcc-cua-uia.exe"), b"").unwrap();
+    let first_companion = companion_binary_names()
+        .first()
+        .expect("every platform has at least one companion artifact");
+    fs::write(extracted.join(first_companion), b"").unwrap();
 
     assert!(
         install_single_with(&executable, &extracted, |_| panic!("must validate first")).is_err()

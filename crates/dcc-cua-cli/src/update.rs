@@ -375,11 +375,15 @@ fn bounded_executable(path: &Path) -> io::Result<()> {
 pub(crate) fn companion_binary_names() -> &'static [&'static str] {
     #[cfg(windows)]
     {
-        &["dcc-cua-uia.exe"]
+        &["dcc-cua-uia.exe", "dcc_cua_sdk.dll", "dcc_cua_abi.h"]
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        &[]
+        &["libdcc_cua_sdk.dylib", "dcc_cua_abi.h"]
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        &["libdcc_cua_sdk.so", "dcc_cua_abi.h"]
     }
 }
 

@@ -59,6 +59,20 @@ def _write_complete_release(release_dir: Path) -> None:
                         "path": "dcc-cua.exe" if "windows" in target else "dcc-cua",
                         "sha256": "5" * 64,
                     },
+                    {
+                        "path": "dcc_cua_abi.h",
+                        "sha256": "7" * 64,
+                    },
+                    {
+                        "path": (
+                            "dcc_cua_sdk.dll"
+                            if "windows" in target
+                            else "libdcc_cua_sdk.dylib"
+                            if "apple-darwin" in target
+                            else "libdcc_cua_sdk.so"
+                        ),
+                        "sha256": "8" * 64,
+                    },
                     *(
                         [{"path": "dcc-cua-uia.exe", "sha256": "6" * 64}]
                         if "windows" in target
