@@ -158,6 +158,7 @@ pub fn host_method_traits(method: &str) -> HostMethodTraits {
     let action = matches!(
         method,
         "execute_action"
+            | "execute_action_sequence"
             | "execute_desktop_action"
             | "browser_click"
             | "browser_type"

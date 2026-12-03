@@ -60,6 +60,7 @@ pub(crate) fn window_evidence_epoch_route(request: &Request) -> Option<WindowEvi
         | Request::PollSessionEvents { session_id, .. }
         | Request::CursorTool { session_id, .. }
         | Request::EscalateSession { session_id, .. } => Some(standard(session_id)),
+        Request::ExecuteActionSequence(params) => Some(standard(&params.session_id)),
         Request::Hello(_)
         | Request::Ping {}
         | Request::Doctor {}

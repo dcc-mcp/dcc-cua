@@ -76,7 +76,6 @@ pub(crate) fn encode_bgra_to_png(
 
 /// Encode an opaque BGRA window frame as a 3-channel RGB PNG (25% smaller raw
 /// pixel stream than RGBA with zero visual loss for opaque DCC/browser surfaces).
-#[allow(dead_code)]
 pub(crate) fn encode_bgra_to_rgb_png(
     bgra: &[u8],
     width: u32,

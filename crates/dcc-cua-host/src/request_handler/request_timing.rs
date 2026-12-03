@@ -17,7 +17,9 @@ pub(crate) async fn handle_request_with_security_services(
         Request::Snapshot { .. }
         | Request::AccessibilitySnapshot { .. }
         | Request::DesktopSessionSnapshot { .. } => Kind::Snapshot,
-        Request::ExecuteAction { .. } | Request::ExecuteDesktopAction { .. } => Kind::ExecuteAction,
+        Request::ExecuteAction { .. }
+        | Request::ExecuteActionSequence(_)
+        | Request::ExecuteDesktopAction { .. } => Kind::ExecuteAction,
         Request::WaitFor { .. } | Request::WaitForWindow(_) => Kind::Wait,
         Request::VerifyState { .. } => Kind::Verification,
         Request::StopSession { .. } | Request::StopDesktopSession { .. } => Kind::StopSession,

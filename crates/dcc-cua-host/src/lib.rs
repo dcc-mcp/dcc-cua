@@ -639,6 +639,7 @@ enum Request {
         #[serde(default)]
         conflict_policy: request_handler::ConflictPolicy,
     },
+    ExecuteActionSequence(Box<request_handler::ActionSequenceParams>),
     ResumeSession {
         session_id: String,
         task_grant_id: String,

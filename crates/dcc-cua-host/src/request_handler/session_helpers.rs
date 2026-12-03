@@ -155,6 +155,52 @@ pub enum ConflictPolicy {
     RejectInFlight,
 }
 
+pub(crate) async fn handle_escalate_session(
+    sessions: &mut HashMap<String, HostSession>,
+    session_id: String,
+    task_grant_id: String,
+    window_capability: String,
+    reason: String,
+    detail: Option<String>,
+) -> Result<(Value, Option<Vec<u8>>), HostError> {
+    let host =
+        authorized_session(sessions, &session_id, &task_grant_id, &window_capability).await?;
+    if !host.allow_session_escalation {
+        return Err(denied(
+            HostProtocolErrorCode::SessionEscalationNotGranted,
+            "session escalation",
+        ));
+    }
+    let result = host.session.escalate(&reason, detail.as_deref()).await;
+    let result = host.finish_observation_sensitive_attempt(result)?;
+    Ok((
+        json!({"type":"session_escalated", "session_id":session_id, "result":result}),
+        None,
+    ))
+}
+
+pub(crate) async fn handle_cursor_tool(
+    sessions: &mut HashMap<String, HostSession>,
+    session_id: String,
+    task_grant_id: String,
+    window_capability: String,
+    tool: String,
+    arguments: Value,
+) -> Result<(Value, Option<Vec<u8>>), HostError> {
+    let host =
+        authorized_session(sessions, &session_id, &task_grant_id, &window_capability).await?;
+    let result = {
+        let _input_turn = RAW_INPUT_QUEUE.lock().await;
+        let result = host.session.cursor_tool(&tool, arguments).await;
+        host.finish_observation_sensitive_attempt(result)?
+    };
+    let marker = host.session.status()["marker"].clone();
+    Ok((
+        json!({"type":"cursor_tool_result", "session_id":session_id, "tool":tool, "result":result, "marker":marker}),
+        None,
+    ))
+}
+
 pub(crate) fn require_raw_input_grant(
     action: &HostAction,
     allow_raw_input: bool,
