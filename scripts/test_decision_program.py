@@ -250,6 +250,18 @@ class SkillContractTests(unittest.TestCase):
             with self.subTest(reference_requirement=requirement):
                 self.assertIn(requirement, reference)
 
+    def test_duplication_example_freezes_selection_for_dispatch(self):
+        reference = " ".join(
+            DECISION_PROGRAMS.read_text(encoding="utf-8").lower().split()
+        )
+        for requirement in (
+            '"expected_selection": list(state["selected_meshes"])',
+            "immediately before sending the keys",
+            "changed selection is refused",
+        ):
+            with self.subTest(requirement=requirement):
+                self.assertIn(requirement, reference)
+
     def test_task_jsonl_fixture_is_not_production_resume(self):
         reference = " ".join(BACKPACK_NATIVE_UI.read_text(encoding="utf-8").split())
         reference = reference.lower()
@@ -401,6 +413,9 @@ class ProgramTests(unittest.TestCase):
         with self.assertRaises(CheckpointBlocked):
             self.execute()
         self.assertEqual(self.calls, [])
+        entries = json.loads((self.root / "batch-0000.json").read_text())["entries"]
+        self.assertEqual(entries["left"]["status"], "unknown")
+        self.assertEqual(entries["right"]["status"], "not_applied")
 
     def test_installed_copy_matches_the_cli_skill(self):
         self.assertEqual(
@@ -504,7 +519,7 @@ class ProgramTests(unittest.TestCase):
                 checkpoint_plan._create_checkpoint_directory(root)
                 self.assertEqual(synced, [])
 
-    def test_reuses_post_batch_facts_for_next_decision(self):
+    def test_refreshes_post_batch_facts_before_next_decision(self):
         reads = []
 
         def inspect(binding, actions):
@@ -519,6 +534,8 @@ class ProgramTests(unittest.TestCase):
                 ("left", "right"),
                 ("left", "right"),
                 ("left", "right"),
+                ("left", "right"),
+                ("left", "right", "renamed"),
                 ("left", "right", "renamed"),
                 ("left", "right", "renamed"),
                 ("left", "right", "renamed"),
@@ -606,6 +623,29 @@ class ProgramTests(unittest.TestCase):
         with self.assertRaisesRegex(CheckpointBlocked, "frozen decision|after journaling"):
             self.execute(readback=readback)
         self.assertEqual(self.calls, [])
+        entries = json.loads((self.root / "batch-0000.json").read_text())["entries"]
+        self.assertEqual(entries["left"]["status"], "not_applied")
+        self.assertEqual(entries["right"]["status"], "not_applied")
+
+    def test_pending_change_after_journaling_preserves_applied_proof(self):
+        reads = [0]
+
+        def readback(binding, actions):
+            reads[0] += 1
+            result = self.observe(binding, actions)
+            if reads[0] == 3 and actions and actions[0].id == "left":
+                proofs = dict(result.proofs)
+                proofs["left"] = Proof("applied", {"app_action_id": "left"})
+                self.effects["left"] = "applied"
+                return Readback(binding, proofs, result.state)
+            return result
+
+        with self.assertRaisesRegex(CheckpointBlocked, "after journaling"):
+            self.execute(readback=readback)
+        self.assertEqual(self.calls, [])
+        entries = json.loads((self.root / "batch-0000.json").read_text())["entries"]
+        self.assertEqual(entries["left"]["status"], "verified")
+        self.assertEqual(entries["right"]["status"], "not_applied")
 
     def test_contradictory_readback_preserves_applied_proof(self):
         self.effects["left"] = "applied"
@@ -632,6 +672,9 @@ class ProgramTests(unittest.TestCase):
         with self.assertRaisesRegex(CheckpointBlocked, "frozen decision"):
             self.execute()
         self.assertEqual(self.calls, ["left"])
+        entries = json.loads((self.root / "batch-0000.json").read_text())["entries"]
+        self.assertEqual(entries["left"]["status"], "verified")
+        self.assertEqual(entries["right"]["status"], "not_applied")
 
     def test_lost_confirmed_delivery_remains_blocked_on_resume(self):
         def lose_delivered_edit(binding, batch_id, actions):

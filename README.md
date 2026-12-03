@@ -383,10 +383,12 @@ application-rendered panel.
 The repository also ships standalone Agent Skills under `skills/`:
 
 - [`cua-cli`](skills/cua-cli/SKILL.md): the default general dcc-cua route with automatic decision programs for complex DCC, browser, form, and background-control workflows, isolated parallel execution, shared-native-focus serialization, verification, and resumable checkpoints.
+- [`dcc-model-quality`](skills/dcc-model-quality/SKILL.md): cross-DCC topology, normals, UV, material, lighting, and save/reopen acceptance with a portable OBJ audit.
 - `cua-profile-authoring`: official and user-authored semantic profile guidance.
 
-They use the released `dcc-cua` CLI and are included in release archives, so
-another agent can install a single Skill without coupling to the Rust workspace.
+They are included in release archives so another agent can install a standalone
+Skill without coupling to the Rust workspace. `cua-cli` uses the released
+`dcc-cua` CLI; `dcc-model-quality` adds DCC-native evidence and a portable audit.
 
 Multiple agents may keep independent exact PID/HWND sessions open for different
 applications. For complex work, `cua-cli` automatically selects a bounded

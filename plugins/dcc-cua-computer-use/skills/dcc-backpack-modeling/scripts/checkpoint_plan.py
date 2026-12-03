@@ -398,6 +398,7 @@ def _run_program_batch(plan, history, path, decision_state, state_after, dispatc
         _require_applied((action for action in batch.actions
                           if entries.get(action.id, {}).get("status") == "verified"), proofs)
         if any(proof.status in ("unknown", "in_flight") for proof in proofs.values()):
+            _record(path, journal, batch.actions, proofs)
             raise CheckpointBlocked("pending program action requires reconciliation")
         pending = tuple(action for action in batch.actions if proofs[action.id].status == "not_applied")
         _check_retry_order(batch, pending)
@@ -407,6 +408,10 @@ def _run_program_batch(plan, history, path, decision_state, state_after, dispatc
             if applied and state_after is not None:
                 expected = state_after(expected, deepcopy(applied))
             if not _state_matches(expected, observed):
+                # A resumed batch can have settled app effects without matching
+                # the frozen state. Preserve them before blocking so a later
+                # run cannot replay an action whose effect was already observed.
+                _record(path, journal, batch.actions, proofs)
                 raise CheckpointBlocked("application state no longer matches the frozen decision")
             # Applied proofs and pending dispatch markers share one durable
             # write. A crash between separate writes would leave a partial
@@ -424,12 +429,15 @@ def _run_program_batch(plan, history, path, decision_state, state_after, dispatc
             _require_applied(history, saved_proofs)
             if any(saved_proofs[action.id].status in ("unknown", "in_flight")
                    for action in batch.actions):
+                _record(path, journal, batch.actions, saved_proofs)
                 raise CheckpointBlocked("pending program action requires reconciliation")
             saved_pending = tuple(action for action in batch.actions
                                   if saved_proofs[action.id].status == "not_applied")
             if saved_pending != pending:
+                _record(path, journal, batch.actions, saved_proofs)
                 raise CheckpointBlocked("pending actions changed after journaling")
             if not _state_matches(expected, saved):
+                _record(path, journal, batch.actions, saved_proofs)
                 raise CheckpointBlocked("application state changed after journaling")
             receipt = dispatch(plan.binding, batch.id, deepcopy(pending))
             delivered = _proofs(receipt, plan.binding, pending)
@@ -515,9 +523,8 @@ def run_program(program_id, binding, lanes, directory, *, decide, dispatch, read
         observed = None
         while True:
             if cursor == len(batches):
-                if observed is None:
-                    observed = readback(binding, deepcopy(history))
-                    _require_applied(history, _proofs(observed, binding, history))
+                observed = readback(binding, deepcopy(history))
+                _require_applied(history, _proofs(observed, binding, history))
                 if not _evidence_valid(observed.state, required=False):
                     raise CheckpointBlocked("program decisions require current application facts")
                 ids = tuple(batch.id for batch in batches)

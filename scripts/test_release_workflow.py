@@ -56,6 +56,10 @@ MARKETPLACE_CUA_SKILL = (
     / "cua-cli"
     / "SKILL.md"
 )
+ROOT_MODEL_QUALITY = ROOT / "skills" / "dcc-model-quality"
+MARKETPLACE_MODEL_QUALITY = (
+    MARKETPLACE_PLUGIN / "skills" / "dcc-model-quality"
+)
 CHECKOUT_ACTION = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
 DOWNLOAD_ACTION = "actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093"
 UPLOAD_ACTION = "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02"
@@ -66,6 +70,7 @@ CI_EXECUTABLE_SURFACE_SHA256 = (
     "aab22d76d8faa5e75ccceec2041b24498bc047a8902b3bcf92cd3141e1dc68ab"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
+PYTHON_BYTECODE_SUFFIXES = {".pyc", ".pyo"}
 
 
 _YAML_META_TOKEN = re.compile(r"(?:^|[\s\[{:,-])[&*][A-Za-z_][\w.-]*")
@@ -94,6 +99,16 @@ def _strip_yaml_comment(value: str) -> str:
     if quote is not None:
         raise AssertionError("unterminated quoted YAML scalar")
     return value.rstrip()
+
+
+def _bundle_source_files(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+        and "__pycache__" not in path.parts
+        and path.suffix not in PYTHON_BYTECODE_SUFFIXES
+    }
 
 
 def _split_yaml_mapping_entry(value: str) -> tuple[str, str]:
@@ -537,13 +552,23 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 "/README.md text eol=lf",
                 "/README.zh-CN.md text eol=lf",
                 "/skills/cua-cli/SKILL.md text eol=lf",
+                "/skills/dcc-model-quality/** text eol=lf",
                 "/plugins/dcc-cua-computer-use/skills/cua-cli/SKILL.md text eol=lf",
+                "/plugins/dcc-cua-computer-use/skills/dcc-model-quality/** text eol=lf",
             }.issubset(attributes)
         )
         self.assertNotIn(b"\r", README.read_bytes())
         self.assertNotIn(b"\r", README_ZH.read_bytes())
         self.assertNotIn(b"\r", CLI_SKILL.read_bytes())
         self.assertNotIn(b"\r", MARKETPLACE_CUA_SKILL.read_bytes())
+        model_quality_files = (
+            "SKILL.md",
+            "references/host-tools.md",
+            "scripts/check_obj.py",
+        )
+        for bundle in (ROOT_MODEL_QUALITY, MARKETPLACE_MODEL_QUALITY):
+            for relative in model_quality_files:
+                self.assertNotIn(b"\r", (bundle / relative).read_bytes())
 
     def test_release_matrix_builds_every_supported_native_target(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
@@ -1438,6 +1463,28 @@ class ReleaseWorkflowTests(unittest.TestCase):
             {".codex-plugin", ".mcp.json", "skills"},
         )
 
+    def test_model_quality_standalone_and_marketplace_entries_are_identical(self):
+        expected = {
+            "SKILL.md",
+            "references/host-tools.md",
+            "scripts/check_obj.py",
+        }
+        standalone = _bundle_source_files(ROOT_MODEL_QUALITY)
+        marketplace = _bundle_source_files(MARKETPLACE_MODEL_QUALITY)
+        self.assertEqual(set(standalone), expected)
+        self.assertEqual(standalone, marketplace)
+
+    def test_bundle_source_comparison_ignores_python_bytecode(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "SKILL.md").write_text("source\n", encoding="utf-8")
+            cache = root / "scripts" / "__pycache__"
+            cache.mkdir(parents=True)
+            (cache / "check_obj.cpython-313.pyc").write_bytes(b"bytecode")
+            (root / "scripts" / "check_obj.pyo").write_bytes(b"optimized")
+
+            self.assertEqual({"SKILL.md"}, set(_bundle_source_files(root)))
+
     def test_installed_marketplace_bundle_discovers_general_cua_router(self):
         marketplace = json.loads(MARKETPLACE.read_text(encoding="utf-8"))
         source = (ROOT / marketplace["plugins"][0]["source"]["path"]).resolve()
@@ -1480,12 +1527,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             selection_text = " ".join(metadata.group(1).lower().split())
 
             links = re.findall(r"\[[^]]+\]\(([^)]+)\)", router)
-            self.assertTrue(
-                {
-                    "../dcc-backpack-modeling/scripts/checkpoint_plan.py",
-                    "../dcc-backpack-modeling/references/native-ui.md#run-the-isolated-task-jsonl-acceptance-fixture",
-                }.issubset(links)
-            )
+            self.assertEqual(links, ["scripts/checkpoint_plan.py"])
             for target in links:
                 relative = target.split("#", 1)[0]
                 if not relative or "://" in relative:
@@ -1498,12 +1540,36 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
             checkpoint = (
                 skills_root
-                / "dcc-backpack-modeling"
+                / "cua-cli"
                 / "scripts"
                 / "checkpoint_plan.py"
             ).read_text(encoding="utf-8")
             self.assertIn("class Binding", checkpoint)
             self.assertIn("def run_program", checkpoint)
+            self.assertEqual(
+                (skills_root / "cua-cli" / "scripts" / "checkpoint_plan.py").read_bytes(),
+                (ROOT / "skills" / "cua-cli" / "scripts" / "checkpoint_plan.py").read_bytes(),
+            )
+            self.assertEqual(
+                (
+                    skills_root
+                    / "dcc-backpack-modeling"
+                    / "scripts"
+                    / "checkpoint_plan.py"
+                ).read_bytes(),
+                (ROOT / "skills" / "cua-cli" / "scripts" / "checkpoint_plan.py").read_bytes(),
+            )
+
+            standalone = Path(directory) / "standalone" / "cua-cli"
+            shutil.copytree(skills_root / "cua-cli", standalone)
+            self.assertTrue((standalone / "scripts" / "checkpoint_plan.py").is_file())
+            self.assertIn(
+                "`dcc-backpack-modeling` skill's `references/native-ui.md`", router
+            )
+            self.assertIn(
+                "plugins/dcc-cua-computer-use/skills/cua-cli/**",
+                BLENDER_WORKFLOW.read_text(encoding="utf-8"),
+            )
 
         for trigger in (
             "default general dcc-cua",
@@ -1815,8 +1881,6 @@ class ReleaseWorkflowTests(unittest.TestCase):
         )
         self.assertNotIn("cargo metadata --format-version 1 --no-deps", script)
         self.assertLess(refresh, locked_validation)
-
-
 
 class DraftSourceBindingTests(unittest.TestCase):
     def environment(self):

@@ -1,4 +1,6 @@
 /README.md text eol=lf
 /README.zh-CN.md text eol=lf
 /skills/cua-cli/SKILL.md text eol=lf
+/skills/dcc-model-quality/** text eol=lf
+/plugins/dcc-cua-computer-use/skills/dcc-model-quality/** text eol=lf
 /plugins/dcc-cua-computer-use/skills/cua-cli/SKILL.md text eol=lf

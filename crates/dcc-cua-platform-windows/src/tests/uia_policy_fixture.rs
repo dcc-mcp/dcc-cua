@@ -156,3 +156,39 @@ fn semantic_root_activation_high_bit_uia_handle_matches_only_its_native_low_bits
         assert_eq!(response["result"], expected, "UIA HWND {uia_handle}");
     }
 }
+
+#[rstest]
+fn native_edit_set_text_policy_requires_visible_enabled_non_password_edit_handle() {
+    let _guard = policy_fixture_test_guard();
+    let mut worker = UiaWorker::start().expect("start native edit set_text fixture worker");
+    for (field, value, expected) in [
+        ("handle_nonzero", json!(true), true),
+        ("handle_nonzero", json!(false), false),
+        ("same_process", json!(false), false),
+        ("class_name", json!("edit"), true),
+        ("class_name", json!("RichEditD2DPT"), false),
+        ("class_name", json!("Button"), false),
+        ("visible", json!(false), false),
+        ("enabled", json!(false), false),
+        ("is_password", json!(true), false),
+        ("is_read_only", json!(true), false),
+    ] {
+        let mut facts = json!({
+            "handle_nonzero": true,
+            "same_process": true,
+            "class_name": "Edit",
+            "visible": true,
+            "enabled": true,
+            "is_password": false,
+            "is_read_only": false,
+        });
+        facts[field] = value;
+        let response = evaluate_policy_fixture(
+            &mut worker,
+            json!({"operation": "native_edit_set_text_allowed", "facts": facts}),
+        )
+        .expect("native edit set_text fixture response");
+        assert_eq!(response["ok"], true);
+        assert_eq!(response["result"], expected, "guard field {field}");
+    }
+}

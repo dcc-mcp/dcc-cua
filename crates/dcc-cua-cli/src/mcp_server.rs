@@ -271,6 +271,7 @@ struct TaskProposal {
     session: Option<LogicalTaskSession>,
     session_open_attempted: bool,
     host_task: Option<OwnedHostTask>,
+    uses_resident_host: bool,
     revoked: bool,
     cleanup: Option<Value>,
 }
@@ -297,6 +298,7 @@ struct TaskAuthorizationAuthority {
 
 struct TaskAuthorizationServer {
     client_display_name: Option<String>,
+    host_route: crate::cli_args::HostRouteConfig,
     workflows: crate::workflow::WorkflowManager,
     extension_transport: Option<crate::extension_transport::ProviderListener>,
     authority: TaskAuthorizationAuthority,
@@ -312,6 +314,7 @@ impl TaskAuthorizationServer {
         let (issuer, authorization_host) = dcc_cua_host::trusted_task_authorization_broker();
         Self {
             client_display_name: None,
+            host_route: crate::cli_args::HostRouteConfig::default(),
             workflows: crate::workflow::WorkflowManager::disabled(),
             extension_transport: None,
             authority: TaskAuthorizationAuthority {
@@ -448,9 +451,12 @@ impl TaskAuthorizationServer {
                 counts.pending += 1;
             }
             if let Some(session) = proposal.session.as_ref() {
-                hosts.push(AssociatedHost::embedded(
-                    session.connection_id().map(str::to_owned),
-                ));
+                let conn_id = session.connection_id().map(str::to_owned);
+                hosts.push(if proposal.uses_resident_host {
+                    AssociatedHost::resident_host(conn_id)
+                } else {
+                    AssociatedHost::embedded(conn_id)
+                });
             }
         }
         crate::extension_transport::append_diagnostics(&self.extension_transport, &mut hosts);
@@ -691,6 +697,7 @@ impl TaskAuthorizationServer {
             session: None,
             session_open_attempted: false,
             host_task: None,
+            uses_resident_host: false,
             revoked: false,
             cleanup: None,
         };
@@ -815,6 +822,7 @@ impl TaskAuthorizationServer {
     async fn start_task(&mut self, arguments: Value) -> Result<Value, String> {
         let connection_id = crate::extension_transport::connection_id(self.diagnostics.as_ref());
         let agent_name = self.client_display_name.as_deref().unwrap_or("Agent");
+        let host_route = self.host_route.clone();
         let extension_transport = &mut self.extension_transport;
         let authority = &self.authority;
         let proposal_id = required_string(&arguments, "task_id")?.to_owned();
@@ -845,6 +853,7 @@ impl TaskAuthorizationServer {
                 open_task_session(
                     &proposal_id,
                     proposal,
+                    &host_route,
                     authority.authorization_host.clone(),
                     connection_id.as_deref(),
                     extension_transport,
@@ -1047,6 +1056,7 @@ impl TaskAuthorizationServer {
 async fn open_task_session(
     proposal_id: &str,
     proposal: &mut TaskProposal,
+    host_route: &crate::cli_args::HostRouteConfig,
     authorization_host: std::sync::Arc<dyn TrustedTaskAuthorizationHost>,
     connection_id: Option<&str>,
     extension_transport: &mut Option<crate::extension_transport::ProviderListener>,
@@ -1056,7 +1066,47 @@ async fn open_task_session(
         .receipt
         .as_ref()
         .ok_or_else(|| "task runtime lease was not issued".to_owned())?;
-    let grant = task_session_grant(proposal, receipt);
+    let remote_endpoint = crate::resolve_host_endpoint(host_route).await;
+    if let Some(endpoint) = remote_endpoint {
+        let grant = task_session_grant_with_receipt(proposal, None);
+        proposal.uses_resident_host = true;
+        proposal.session_open_attempted = true;
+        let client = tokio::time::timeout(
+            Duration::from_millis(TASK_STARTUP_TIMEOUT_MS),
+            HostClient::connect_with_transport(
+                &endpoint,
+                agent_name,
+                SnapshotTransport::BinaryFrame,
+            ),
+        )
+        .await
+        .map_err(|_| startup_timeout("Resident Host connect", TASK_STARTUP_TIMEOUT_MS))?
+        .map_err(|error| {
+            format!("DCC-CUA task startup failed connecting to Resident Host {endpoint}: {error}")
+        })?;
+        let open_timeout_ms = match proposal.registration.target {
+            TrustedTaskAuthorizationTarget::OwnedBrowser(_) => 45_000,
+            TrustedTaskAuthorizationTarget::ExactWindow { .. } => TASK_STARTUP_TIMEOUT_MS,
+        };
+        let session = tokio::time::timeout(
+            Duration::from_millis(open_timeout_ms),
+            client.open_logical_task_session(
+                task_session_id(proposal_id),
+                grant,
+                DEFAULT_IDLE_TIMEOUT_MS,
+            ),
+        )
+        .await
+        .map_err(|_| startup_timeout("Resident Host open_session", open_timeout_ms))?;
+        return session.map_err(|error| {
+            if let HostClientError::Remote { response, .. } = &error {
+                proposal.cleanup = startup_cleanup_receipt(response);
+            }
+            format!("DCC-CUA task startup failed during Resident Host open_session: {error}")
+        });
+    }
+
+    let grant = task_session_grant_with_receipt(proposal, Some(receipt));
     let (client_stream, host_stream) = tokio::io::duplex(256 * 1024);
     let driver = match browser_prepare_authorization_host(proposal_id, proposal) {
         Some(host) => driver_with_browser_prepare_authorization(host)?,
@@ -1115,7 +1165,17 @@ async fn open_task_session(
         if let HostClientError::Remote { response, .. } = &error {
             proposal.cleanup = startup_cleanup_receipt(response);
         }
-        format!("DCC-CUA task startup failed during Host open_session: {error}")
+        let message = error.to_string();
+        if crate::desktop_context_non_interactive() && message.contains("MissingWindow") {
+            format!(
+                "DCC-CUA task startup failed during Host open_session: {message} \
+                [desktop_context=interactive_desktop_context_mismatch: current executor desktop \
+                is non-interactive and no Resident Host answered; run \"dcc-cua host\" on the \
+                interactive desktop or pass --via host]"
+            )
+        } else {
+            format!("DCC-CUA task startup failed during Host open_session: {message}")
+        }
     })
 }
 
@@ -1134,7 +1194,15 @@ fn startup_cleanup_receipt(response: &Value) -> Option<Value> {
         })
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn task_session_grant(proposal: &TaskProposal, receipt: &TrustedTaskAuthorizationReceipt) -> Value {
+    task_session_grant_with_receipt(proposal, Some(receipt))
+}
+
+fn task_session_grant_with_receipt(
+    proposal: &TaskProposal,
+    receipt: Option<&TrustedTaskAuthorizationReceipt>,
+) -> Value {
     let browser = matches!(proposal.surface, TaskSurface::Browser);
     let allow_raw_input = proposal.registration.allowed_actions.iter().any(|scope| {
         scope.input_kind == "raw_input"
@@ -1158,7 +1226,7 @@ fn task_session_grant(proposal: &TaskProposal, receipt: &TrustedTaskAuthorizatio
         } => (Some(process_id), Some(window_handle), None),
         TrustedTaskAuthorizationTarget::OwnedBrowser(launch) => (None, None, Some(launch)),
     };
-    json!({
+    let mut grant = json!({
         "task_grant_id": proposal.registration.task_grant_id,
         "application_label": proposal.registration.application_label,
         "observation_mode": proposal.observation_mode,
@@ -1178,9 +1246,12 @@ fn task_session_grant(proposal: &TaskProposal, receipt: &TrustedTaskAuthorizatio
         "allow_browser_prepare": proposal.authorizes_existing_profile_prepare(),
         "allow_browser_download": allow_browser_download,
         "allow_trusted_confirmation": true,
-        "task_authorization_id": receipt.authorization_id,
-        "task_authorization_window_capability": receipt.window_capability,
-    })
+    });
+    if let Some(receipt) = receipt {
+        grant["task_authorization_id"] = json!(receipt.authorization_id);
+        grant["task_authorization_window_capability"] = json!(receipt.window_capability);
+    }
+    grant
 }
 
 fn method_allowed(surface: TaskSurface, method: &str) -> bool {
@@ -1850,8 +1921,10 @@ fn runtime_build() -> RuntimeBuildIdentity {
 pub(crate) async fn run(
     diagnostics_dir: Option<std::path::PathBuf>,
     framing: Framing,
+    host_route: crate::cli_args::HostRouteConfig,
 ) -> Result<(), Box<dyn Error>> {
     let mut server = TaskAuthorizationServer::automatic();
+    server.host_route = host_route;
     server.workflows = workflows::startup_policy()?;
     server.diagnostics = Some(ConnectionDiagnostics::new(runtime_build(), diagnostics_dir));
     let mut input = BufReader::new(tokio::io::stdin());
@@ -1898,6 +1971,45 @@ async fn run_connection<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
                 .unwrap_or_else(|| "closed".into())
         ))
         .into())
+    }
+}
+
+pub(crate) struct ScriptServerSession {
+    server: TaskAuthorizationServer,
+}
+
+impl ScriptServerSession {
+    pub(crate) fn new(
+        diagnostics_dir: Option<std::path::PathBuf>,
+        host_route: crate::cli_args::HostRouteConfig,
+    ) -> Result<Self, Box<dyn Error>> {
+        let mut server = TaskAuthorizationServer::automatic();
+        server.host_route = host_route;
+        server.workflows = workflows::startup_policy()?;
+        server.diagnostics = Some(ConnectionDiagnostics::new(runtime_build(), diagnostics_dir));
+        server.initialize_client(&json!({"clientInfo": {
+            "name": "dcc-cua-task-script",
+            "title": "DCC-CUA Task Script",
+            "version": env!("CARGO_PKG_VERSION")
+        }}));
+        Ok(Self { server })
+    }
+
+    pub(crate) async fn call_tool(
+        &mut self,
+        name: &str,
+        arguments: Value,
+    ) -> Result<Value, String> {
+        self.server
+            .call_tool(json!({"name": name, "arguments": arguments}))
+            .await
+    }
+
+    pub(crate) async fn shutdown(mut self) -> Vec<Value> {
+        let cleanup_failures = self.server.shutdown_tasks().await;
+        let _ = self.server.workflows.stop_all();
+        self.server.proposals.clear();
+        cleanup_failures
     }
 }
 

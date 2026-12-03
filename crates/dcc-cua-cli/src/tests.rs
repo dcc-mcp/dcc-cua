@@ -17,6 +17,7 @@ use super::authorization::{existing_profile_grant_requested, host_private_worker
 use super::host_lifecycle::{
     HostStartPollDecision, host_start_poll_decision, validate_host_version,
 };
+use super::resident_host::{diagnostic_route_ready, doctor_route};
 use super::*;
 
 mod action_tool_contract;

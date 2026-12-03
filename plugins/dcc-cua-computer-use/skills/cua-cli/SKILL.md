@@ -167,19 +167,34 @@ document identity for recovery, but task IDs and observation IDs cannot cross
 connections. Reconnect to that same live target unless explicit isolation is a
 separate authorized decision.
 
-Each one-shot CLI invocation creates a new session, even with the same
-`--session` label. Do not copy opaque element tokens from `snapshot` to a later
-`act`. One-shot `act` already captures fresh evidence internally; element
-indexes are re-resolved against that new tree and can drift. For exact token
-continuity use the persistent MCP task loop. On `stale_observation`, reobserve
-and reassess in the same live task rather than blindly replaying input.
+The packaged executable coordinator is
+[checkpoint_plan.py](scripts/checkpoint_plan.py).
+Import its `Binding`, `Action`, `Batch`, `Readback`, and `run_program` contracts
+from the installed bundle. The caller supplies readback, decision, and dispatch
+callbacks for the current task. Do not copy the helper into a task document.
 
-On `completion_unknown`, do not blindly retry input. The code or a timeout
-alone does not prove whether input was sent or the action completed. Preserve
-any typed input/effect facts, take a fresh observation, revalidate the same exact
-process/window target, and inspect the actual result before deciding whether
-further authorized action is needed. If the owning session ended, start a new
-authorized task before observing; do not reuse stale observations or references.
+- Declare at most 64 named actions in one batch and at most 64 batches in one
+  program.
+- Derive each next batch from a fresh application readback. Stop at visual,
+  creative, destructive, or otherwise unresolvable decisions.
+- Journal the binding, epoch, decision facts, declared actions, and planned
+  evidence before dispatch.
+- Require application readback after delivery. Record each action as verified,
+  not applied, in flight, or unknown. Report queued or otherwise unsettled
+  delivery as in flight or unknown. Report not applied only after delivery has
+  settled and application evidence confirms that the action had no effect.
+- Revalidate the action's stable target or selection identity immediately
+  before delivery. Process, window and document identity alone cannot prevent
+  a pending action from being applied to a newly selected object.
+- If a planned batch no longer matches its frozen facts, stop without
+  dispatching or silently regenerating that batch. Reconcile the settled
+  proofs, preserve completed batch identities, and start a new program when
+  the result requires a new decision.
+- If the 64-batch ceiling is reached, confirm the last verified checkpoint,
+  take a fresh readback, and start a new program with a new ID and checkpoint
+  directory while carrying forward completed batch identities.
+- Do not replay an in-flight or unknown action. Reconcile its actual effect on
+  the same target before deciding whether more input is authorized.
 
 `host-call` also creates a new Host connection each time. A resident Host or
 `host-ensure` does not preserve the old connection's sessions or issue task
@@ -191,22 +206,11 @@ For a visual-only task, select `observation_mode: "pixels_only"` at startup
 to avoid unnecessary accessibility traversal. Keep capture diagnostics off
 except while measuring; their hashes and histograms add work.
 
-For complex work, automatically select the decision-program route once the task
-has been decomposed and the next batch and targets are known. Use a short script
-for a finite batch after that routing decision. Keep the existing task
-connection. Use a single guarded key
-sequence for adjacent chords and a bounded [action sequence](scripts/action_sequence.py)
-for mixed moves, clicks, drags or key batches. Save the declared steps and
-their execution journal together. Record coordinates relative to the observed
-window, including path points and duration for a drag. Browser pointer steps
-use unique control labels and resolve fresh references on the same tab.
-Stop at a decision boundary. A delivered step becomes verified only after
-application readback. An unconfirmed step can have partial effects.
-When continuing on the same window and task, pass `capture_final=True` to
-`window_sequence` and give its returned snapshot to the next plan. Leave the
-option off for a terminal plan whose application readback is sufficient.
-If verification takes a newer snapshot on this connection, return it with
-the evidence as `WindowReadback(evidence, latest_snapshot)`.
+The explicit fresh-fixture demo for Blender is documented in the installed
+`dcc-backpack-modeling` skill's `references/native-ui.md` under "Run the
+isolated Task JSONL acceptance fixture". It launches new Blender documents for
+an isolated test. It is not production continuation guidance and must not be
+run to retry work in an existing scene.
 
 For a Windows workflow that switches applications, open the next exact
 PID/HWND task within the existing user-authorized scope. Grant

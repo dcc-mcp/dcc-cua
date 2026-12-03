@@ -57,6 +57,9 @@ _NATIVE_DOCUMENTATION_MEMBERS = (
     "README.md",
     "README.zh-CN.md",
     "skills/cua-cli/SKILL.md",
+    "skills/dcc-model-quality/SKILL.md",
+    "skills/dcc-model-quality/references/host-tools.md",
+    "skills/dcc-model-quality/scripts/check_obj.py",
 )
 
 

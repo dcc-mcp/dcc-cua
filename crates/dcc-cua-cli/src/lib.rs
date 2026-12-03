@@ -21,6 +21,7 @@ mod cua_config;
 mod extension_transport;
 mod failure_output;
 mod host_lifecycle;
+mod keep_awake;
 mod lifetime_diagnostics;
 mod manifest;
 mod mcp_output;
@@ -31,11 +32,16 @@ mod owned_process;
 mod profile_context;
 mod profile_package;
 mod profile_state;
+mod resident_host;
 mod secret_vault;
 mod semantic_profile;
 mod swarm_cursors;
+mod task_script;
 mod update;
 mod workflow;
+
+pub(crate) use resident_host::{desktop_context_non_interactive, resolve_host_endpoint};
+use resident_host::{doctor, host_doctor, host_list_apps, host_list_windows};
 
 use actions::{
     act, action_result_value, activate_window, desktop_act, friendly_action, invoke_menu,
@@ -307,9 +313,15 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         host_interrupt_all(&flags).await?;
         return Ok(());
     }
-    if command == "doctor" && (has_flag(&flags, "--spawn") || has_flag(&flags, "--endpoint")) {
-        host_doctor(&flags).await?;
-        return Ok(());
+    if command == "doctor" {
+        let route_config = parse_host_route_config(&flags)?;
+        if has_flag(&flags, "--spawn")
+            || has_flag(&flags, "--endpoint")
+            || route_config.via == HostRouteMode::Host
+        {
+            host_doctor(&flags).await?;
+            return Ok(());
+        }
     }
     if command == "host-batch" {
         host_batch(&flags).await?;
@@ -328,12 +340,17 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         return Ok(());
     }
     if matches!(command.as_str(), "mcp-server" | "task-jsonl") {
+        let route_config = parse_host_route_config(&flags)?;
         let framing = if command == "task-jsonl" {
             mcp_server::Framing::Terminal
         } else {
             mcp_server::Framing::Mcp
         };
-        mcp_server::run(diagnostics_directory(&flags)?, framing).await?;
+        mcp_server::run(diagnostics_directory(&flags)?, framing, route_config).await?;
+        return Ok(());
+    }
+    if command == "task-script" {
+        task_script::execute(&flags).await?;
         return Ok(());
     }
     if command == "connections" {
@@ -392,13 +409,25 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         return Ok(());
     }
     if command == "list" {
+        let route_config = parse_host_route_config(&flags)?;
         let query = window_selector_query_from_flags(&flags)?;
         query.validate_selectors()?;
+        if let Some(endpoint) = resolve_host_endpoint(&route_config).await {
+            host_list_windows(&endpoint, &query).await?;
+            return Ok(());
+        }
         if let Some(windows) =
             dcc_cua_core::native_window_inventory(query.process_id, query.on_screen_only)
         {
             let windows = query.filter_inventory(windows?)?;
             stdoutln!("{}", serde_json::to_string_pretty(&windows)?);
+            return Ok(());
+        }
+    }
+    if command == "apps" {
+        let route_config = parse_host_route_config(&flags)?;
+        if let Some(endpoint) = resolve_host_endpoint(&route_config).await {
+            host_list_apps(&endpoint).await?;
             return Ok(());
         }
     }
@@ -426,6 +455,8 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         "clipboard-read" => clipboard_read(&driver, &flags).await?,
         "clipboard-write" => clipboard_write(&driver, &flags).await?,
         "host" => {
+            let _keep_awake =
+                keep_awake::KeepAwakeGuard::acquire(has_flag(&flags, "--keep-awake"))?;
             let transport = if has_flag(&flags, "--stdio") {
                 HostTransport::Stdio
             } else {
@@ -641,22 +672,6 @@ async fn host_interrupt_all(flags: &[String]) -> Result<(), Box<dyn std::error::
     let response = connection.client_mut().interrupt_all().await?;
     connection.shutdown().await?;
     stdoutln!("{}", serde_json::to_string_pretty(&response.value)?);
-    Ok(())
-}
-
-async fn host_doctor(flags: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let snapshot_transport = snapshot_transport(flags)?;
-    let mut connection = connect_host(flags, snapshot_transport).await?;
-    let response = connection.client_mut().doctor().await?;
-    let diagnostics = serde_json::to_string_pretty(&response.value)?;
-    let publish_result = write_stdout_line(format_args!("{diagnostics}"));
-    let shutdown_result = connection.shutdown().await;
-    publish_result?;
-    shutdown_result?;
-    let route = doctor_route(flags)?;
-    if !diagnostic_route_ready(&response.value, route) {
-        return Err(format!("CUA Host {route} diagnostics are not ready").into());
-    }
     Ok(())
 }
 
@@ -1965,37 +1980,6 @@ async fn window_state(
     stop_result?;
     stdoutln!("{}", serde_json::to_string_pretty(&state)?);
     Ok(())
-}
-
-async fn doctor(
-    driver: &ComputerUseDriver,
-    flags: &[String],
-) -> Result<(), Box<dyn std::error::Error>> {
-    let report = driver.diagnostics().await;
-    stdoutln!("{}", serde_json::to_string_pretty(&report)?);
-    let route = doctor_route(flags)?;
-    if !diagnostic_route_ready(&report, route) {
-        return Err(format!("CUA {route} diagnostics are not ready").into());
-    }
-    Ok(())
-}
-
-fn doctor_route(flags: &[String]) -> Result<&str, Box<dyn std::error::Error>> {
-    let route = flag_value(flags, "--route").unwrap_or_else(|| "full".into());
-    match route.as_str() {
-        "full" => Ok("full"),
-        "visual" => Ok("visual"),
-        "semantic" => Ok("semantic"),
-        _ => Err("--route must be full, visual, or semantic".into()),
-    }
-}
-
-fn diagnostic_route_ready(report: &serde_json::Value, route: &str) -> bool {
-    if route == "full" {
-        report["ready"] == true
-    } else {
-        report["routes"][route]["ready"] == true
-    }
 }
 
 async fn maybe_escalate(
