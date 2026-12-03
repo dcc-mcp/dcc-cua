@@ -59,6 +59,11 @@ def _write_complete_release(release_dir: Path) -> None:
                         "path": "dcc-cua.exe" if "windows" in target else "dcc-cua",
                         "sha256": "5" * 64,
                     },
+                    *(
+                        [{"path": "dcc-cua-uia.exe", "sha256": "6" * 64}]
+                        if "windows" in target
+                        else []
+                    ),
                 ],
             },
         }

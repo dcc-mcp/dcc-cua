@@ -56,6 +56,11 @@ def _write_complete_release(release_dir: Path, version: str = "1.6.0") -> None:
                         "path": "dcc-cua.exe" if "windows" in target else "dcc-cua",
                         "sha256": "5" * 64,
                     },
+                    *(
+                        [{"path": "dcc-cua-uia.exe", "sha256": "6" * 64}]
+                        if "windows" in target
+                        else []
+                    ),
                 ],
             },
         }
@@ -76,7 +81,7 @@ class VerifyReleaseAssetsTests(unittest.TestCase):
                 source.mkdir()
                 suffix = ".exe" if "windows" in target else ""
                 for name in (
-                    "dcc-cua" + suffix,
+                    *WRITER.required_binaries(target),
                     *WRITER.PACKAGE_FILES,
                 ):
                     (source / name).write_bytes(name.encode("utf-8"))

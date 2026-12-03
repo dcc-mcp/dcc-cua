@@ -1447,7 +1447,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
             dcc_cua_platform_windows::WindowsOverlayCommand::PinAbove(target.window_id),
         );
         tokio::time::timeout(
-            Duration::from_millis(CURSOR_GLIDE_MS + 70),
+            Duration::from_millis(cursor_glide_ms() + 70),
             dcc_cua_platform_windows::animate_cursor_to(
                 session_id.to_owned(),
                 f64::from(x),

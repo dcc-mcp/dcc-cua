@@ -738,6 +738,8 @@ pub(crate) fn observation_sequence_fence(
         .max(transition.and_then(|fence| fence.sequence_for(stream_id)))
 }
 
+pub(crate) type EncodedPngCache = Arc<Mutex<Option<(u64, u32, u32, Arc<[u8]>)>>>;
+
 pub(crate) struct LiveObservation {
     stream_id: u64,
     fps: u32,
@@ -745,6 +747,7 @@ pub(crate) struct LiveObservation {
     receiver: watch::Receiver<LiveObservationStatus>,
     shutdown: LiveObservationShutdown,
     task: JoinHandle<()>,
+    encoded_cache: EncodedPngCache,
     #[cfg(windows)]
     publication: PublicationController<NativePublicationCheck, ComputerUseResult<()>>,
     #[cfg(windows)]
@@ -852,6 +855,7 @@ impl LiveObservation {
                 receiver,
                 shutdown,
                 task,
+                encoded_cache: Arc::new(Mutex::new(None)),
             };
             wait_for_latest_frame(&mut observation.receiver, None, FIRST_FRAME_TIMEOUT).await?;
             Ok(observation)
@@ -895,6 +899,7 @@ impl LiveObservation {
                 receiver,
                 shutdown,
                 task,
+                encoded_cache: Arc::new(Mutex::new(None)),
                 publication,
                 preparation_id,
             };
@@ -906,6 +911,10 @@ impl LiveObservation {
     #[cfg(windows)]
     pub(crate) fn preparation_id(&self) -> Option<[u8; 16]> {
         self.preparation_id
+    }
+
+    pub(crate) fn encoded_cache(&self) -> EncodedPngCache {
+        Arc::clone(&self.encoded_cache)
     }
 
     pub(crate) async fn latest_after(

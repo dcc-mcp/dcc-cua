@@ -326,6 +326,8 @@ jobs:
           swift_runtime="$(cd "$(dirname "$swiftc_path")/../lib/swift/macosx" && pwd)"
           echo "DYLD_LIBRARY_PATH=${swift_runtime}:/usr/lib/swift${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" >> "$GITHUB_ENV"
       - run: cargo build --release --locked -p dcc-cua-cli
+      - if: matrix.target == 'x86_64-pc-windows-msvc'
+        run: cargo build --release --locked -p dcc-cua-uia
       - name: Package dcc-cua
         shell: bash
         env:
@@ -354,7 +356,7 @@ jobs:
             archive="dist/dcc-cua-${version}-${host}.zip"
             (
               cd target/release
-              7z a "../../$archive" dcc-cua.exe LICENSE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md assets skills plugins .claude-plugin .codex-plugin .mcp.json
+              7z a "../../$archive" dcc-cua.exe dcc-cua-uia.exe LICENSE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md assets skills plugins .claude-plugin .codex-plugin .mcp.json
             )
           else
             archive="dist/dcc-cua-${version}-${host}.tar.gz"

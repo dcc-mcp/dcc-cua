@@ -357,7 +357,17 @@ const INPUT_CALL_TIMEOUT: Duration = Duration::from_secs(15);
 // so the SDK can return its typed launch failure instead of racing a generic
 // 15-second InputFailed, while retaining a hard process-level deadline.
 const APPLICATION_LAUNCH_CALL_TIMEOUT: Duration = Duration::from_secs(35);
-const CURSOR_GLIDE_MS: u64 = 180;
+const CURSOR_GLIDE_MS: u64 = 60;
+
+#[cfg(windows)]
+pub(crate) fn cursor_glide_ms() -> u64 {
+    const MAX_MS: u64 = 500;
+    std::env::var("DCC_CUA_CURSOR_GLIDE_MS")
+        .ok()
+        .and_then(|value| value.trim().parse::<u64>().ok())
+        .map(|value| value.min(MAX_MS))
+        .unwrap_or(CURSOR_GLIDE_MS)
+}
 const SESSION_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 const RECORDING_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(30);
 #[cfg(any(windows, test))]

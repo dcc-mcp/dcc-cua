@@ -2014,4 +2014,28 @@ fn window_queries_require_a_selector_and_match_native_rows() {
     assert!(query.validate_selectors().is_ok());
 }
 
+#[rstest]
+fn encode_bgra_to_rgb_png_strips_alpha_and_reduces_payload_size() {
+    let width = 64_u32;
+    let height = 64_u32;
+    let mut bgra = Vec::with_capacity((width * height * 4) as usize);
+    for y in 0..height {
+        for x in 0..width {
+            bgra.extend_from_slice(&[(x * 3) as u8, (y * 5) as u8, ((x + y) * 7) as u8, 255]);
+        }
+    }
+    let rgba_png = encode_bgra_to_png(&bgra, width, height).unwrap();
+    let rgb_png = encode_bgra_to_rgb_png(&bgra, width, height).unwrap();
+    assert!(
+        rgb_png.len() < rgba_png.len(),
+        "opaque RGB PNG ({}) should be smaller than RGBA PNG ({})",
+        rgb_png.len(),
+        rgba_png.len()
+    );
+    let decoder = png::Decoder::new(Cursor::new(&rgb_png));
+    let reader = decoder.read_info().unwrap();
+    assert_eq!(reader.info().color_type, png::ColorType::Rgb);
+    assert_eq!((reader.info().width, reader.info().height), (width, height));
+}
+
 mod sdk_action_contract;

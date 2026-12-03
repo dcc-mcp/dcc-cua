@@ -471,6 +471,7 @@ fn enforce_task_authorized_browser_scope(
         | Request::Find { .. }
         | Request::WaitFor { .. }
         | Request::ExecuteAction { .. }
+        | Request::ExecuteActionSequence(_)
         | Request::ResumeSession { .. }
         | Request::GetSessionState { .. }
         | Request::GetInputState { .. }
@@ -820,6 +821,12 @@ impl Request {
                 task_grant_id,
                 window_capability,
                 "execute_action",
+            ),
+            Self::ExecuteActionSequence(params) => (
+                &params.session_id,
+                &params.task_grant_id,
+                &params.window_capability,
+                "execute_action_sequence",
             ),
             Self::ResumeSession {
                 session_id,

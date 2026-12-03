@@ -251,6 +251,15 @@ fn target_from_node(map: &serde_json::Map<String, Value>) -> Option<UiaElementTa
     {
         return None;
     }
+    if let Some(bounds) = map.get("bounds") {
+        let has_positive_box = bounds.as_object().is_some_and(|rect| {
+            rect.get("width").and_then(Value::as_f64).unwrap_or(0.0) > 0.0
+                && rect.get("height").and_then(Value::as_f64).unwrap_or(0.0) > 0.0
+        });
+        if !has_positive_box {
+            return None;
+        }
+    }
     let token = map
         .get("element_token")
         .and_then(Value::as_str)
@@ -558,7 +567,7 @@ pub(super) async fn execute_browser_extension_pair(
     }
 
     // Step 1: Fresh UIA observation + mandatory pre-click Omnibox origin gate.
-    let root = host.session.accessibility_snapshot(250, 10).await;
+    let root = host.session.accessibility_snapshot(400, 10).await;
     let root = host.finish_observation_sensitive_attempt(root)?;
     let observation_id = host
         .session
@@ -592,7 +601,7 @@ pub(super) async fn execute_browser_extension_pair(
         let _ = host.finish_observation_sensitive_attempt(opened)?;
         tokio::time::sleep(EXTENSIONS_MENU_SETTLE).await;
 
-        let menu_root = host.session.accessibility_snapshot(250, 12).await;
+        let menu_root = host.session.accessibility_snapshot(400, 12).await;
         let menu_root = host.finish_observation_sensitive_attempt(menu_root)?;
         let menu_obs_id = host
             .session
@@ -787,5 +796,38 @@ mod tests {
         });
         let item = find_extensions_menu_item(&popup_tree, DEFAULT_EXTENSION_NAME).unwrap();
         assert_eq!(item.element_token, "tok-item");
+    }
+
+    #[test]
+    fn unpinned_toolbar_action_with_null_bounds_is_skipped_for_extensions_menu() {
+        let tree = json!({
+            "elements": [
+                {
+                    "role": "Button",
+                    "class_name": "ToolbarActionView",
+                    "name": "DCC-CUA Browser Provider\n想要访问此网站",
+                    "enabled": true,
+                    "offscreen": false,
+                    "bounds": null,
+                    "element_token": "tok-unpinned"
+                },
+                {
+                    "role": "Button",
+                    "class_name": "ExtensionsToolbarButton",
+                    "name": "扩展程序",
+                    "enabled": true,
+                    "offscreen": false,
+                    "bounds": { "x": 1703, "y": 353, "width": 52, "height": 52 },
+                    "element_token": "tok-menu"
+                }
+            ]
+        });
+
+        assert!(
+            find_extension_toolbar_button(&tree, DEFAULT_EXTENSION_NAME).is_none(),
+            "unpinned ToolbarActionView with null bounds must not be clicked directly"
+        );
+        let menu = find_extensions_menu_button(&tree).unwrap();
+        assert_eq!(menu.element_token, "tok-menu");
     }
 }

@@ -1507,7 +1507,7 @@ async fn legacy_resident_extension_pair(
     let ax = session
         .request(
             "accessibility_snapshot",
-            json!({ "max_depth": 10, "max_nodes": 250 }),
+            json!({ "max_depth": 10, "max_nodes": 400 }),
         )
         .await
         .map_err(|error| error.to_string())?
@@ -1571,7 +1571,7 @@ async fn legacy_resident_extension_pair(
         let menu_ax = session
             .request(
                 "accessibility_snapshot",
-                json!({ "max_depth": 12, "max_nodes": 250 }),
+                json!({ "max_depth": 12, "max_nodes": 400 }),
             )
             .await
             .map_err(|error| error.to_string())?

@@ -6,7 +6,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "skills/cua-cli/scripts"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from action_sequence import WindowReadback, window_sequence
+from action_sequence import WindowReadback, timed_trajectory_chunk, window_sequence
 from test_blender_workflows import checked_result
 
 
@@ -107,3 +107,20 @@ class ObservationRecoveryTests(unittest.TestCase):
         self.assertEqual(len(journal), 1)
         self.assertEqual(journal[0]["delivery_status"], "succeeded")
         self.assertEqual(journal[0]["status"], "observation_failed")
+
+
+class TimedTrajectoryChunkTests(unittest.TestCase):
+    def test_valid_six_slice_orbit_chunk_matches_protocol_bounds(self):
+        chunk = timed_trajectory_chunk(
+            "obs-orbit-1",
+            [{"duration_ms": 33, "dx": 18, "dy": -6, "held_keys": ["ALT"], "mouse_buttons": ["middle"]}] * 6,
+        )
+        self.assertEqual(chunk["mode"], "trajectory")
+        self.assertEqual(chunk["total_duration_ms"], 198)
+        self.assertTrue(chunk["interruptible"])
+
+    def test_rejects_excessive_duration_and_invalid_buttons(self):
+        with self.assertRaisesRegex(ValueError, "exceeds 500ms"):
+            timed_trajectory_chunk("obs-1", [{"duration_ms": 100}] * 6)
+        with self.assertRaisesRegex(ValueError, "mouse_buttons"):
+            timed_trajectory_chunk("obs-1", [{"duration_ms": 33, "mouse_buttons": ["side"]}])

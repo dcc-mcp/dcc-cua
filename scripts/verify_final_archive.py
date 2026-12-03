@@ -50,6 +50,9 @@ SUPPORTED_TARGETS = {
     "aarch64-apple-darwin": ("tar.gz", "dcc-cua", "macos"),
     "x86_64-apple-darwin": ("tar.gz", "dcc-cua", "macos"),
 }
+COMPANION_BINARIES: dict[str, tuple[str, ...]] = {
+    "x86_64-pc-windows-msvc": ("dcc-cua-uia.exe",),
+}
 MAX_ARCHIVE_ENTRIES = 20_000
 MAX_FILE_BYTES = 256 * 1024 * 1024
 MAX_TOTAL_BYTES = 1024 * 1024 * 1024
@@ -270,10 +273,14 @@ def _extract_tar(archive: Path, destination: Path) -> tuple[set[str], set[str]]:
     return files, directories
 
 
-def _package_files(source_root: Path, binary_name: str) -> dict[str, Path]:
+def _package_files(
+    source_root: Path,
+    binary_name: str,
+    companion_binaries: tuple[str, ...] = (),
+) -> dict[str, Path]:
     entries: dict[str, Path] = {}
     total = 0
-    for name in (binary_name, *REQUIRED_FILES):
+    for name in (binary_name, *companion_binaries, *REQUIRED_FILES):
         path = source_root / name
         if path.is_symlink() or not path.is_file():
             raise ValueError(f"source package is missing a regular file: {name}")
@@ -635,7 +642,9 @@ def verify_final_archive(
     if extract_root.exists() or install_root.exists():
         raise ValueError("verification roots must be fresh and absent")
 
-    expected_files = _package_files(source_root, binary_name)
+    expected_files = _package_files(
+        source_root, binary_name, COMPANION_BINARIES.get(target, ())
+    )
     expected_directories = _expected_directories(expected_files)
     cache = _DigestCache()
     initial_identity = _archive_identity(archive)

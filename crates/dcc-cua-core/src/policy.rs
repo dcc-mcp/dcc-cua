@@ -74,6 +74,84 @@ pub(crate) fn encode_bgra_to_png(
     Ok(output)
 }
 
+/// Encode an opaque BGRA window frame as a 3-channel RGB PNG (25% smaller raw
+/// pixel stream than RGBA with zero visual loss for opaque DCC/browser surfaces).
+pub(crate) fn encode_bgra_to_rgb_png(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+) -> ComputerUseResult<Vec<u8>> {
+    let expected = u64::from(width)
+        .checked_mul(u64::from(height))
+        .and_then(|pixels| pixels.checked_mul(4))
+        .and_then(|bytes| usize::try_from(bytes).ok())
+        .ok_or_else(|| {
+            ComputerUseError::new(
+                ComputerUseErrorCode::CaptureFailed,
+                "live observation frame dimensions overflow",
+            )
+        })?;
+    if bgra.len() != expected {
+        return Err(ComputerUseError::new(
+            ComputerUseErrorCode::CaptureFailed,
+            "live observation returned an invalid BGRA frame",
+        ));
+    }
+    let src_row_bytes = usize::try_from(width)
+        .ok()
+        .and_then(|w| w.checked_mul(4))
+        .filter(|row| *row != 0 && height != 0)
+        .ok_or_else(|| {
+            ComputerUseError::new(
+                ComputerUseErrorCode::CaptureFailed,
+                "live observation row dimensions are empty or overflowed",
+            )
+        })?;
+    let rgb_row_bytes = usize::try_from(width)
+        .ok()
+        .and_then(|w| w.checked_mul(3))
+        .ok_or_else(|| {
+            ComputerUseError::new(
+                ComputerUseErrorCode::CaptureFailed,
+                "live observation RGB row dimensions overflowed",
+            )
+        })?;
+    let mut output = Vec::new();
+    let mut encoder = png::Encoder::new(&mut output, width, height);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    let mut writer = encoder.write_header().map_err(|error| {
+        ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
+    })?;
+    let mut rgb_row = vec![0_u8; rgb_row_bytes];
+    {
+        let mut stream = writer.stream_writer().map_err(|error| {
+            ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
+        })?;
+        for source_row in bgra.chunks_exact(src_row_bytes) {
+            for (source, target) in source_row
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(rgb_row.as_chunks_mut::<3>().0.iter_mut())
+            {
+                target.copy_from_slice(&[source[2], source[1], source[0]]);
+            }
+            stream.write_all(&rgb_row).map_err(|error| {
+                ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
+            })?;
+        }
+        stream.finish().map_err(|error| {
+            ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
+        })?;
+    }
+    writer.finish().map_err(|error| {
+        ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
+    })?;
+    Ok(output)
+}
+
 pub(crate) fn bounded_snapshot_elements(value: u32) -> u32 {
     if value == 0 {
         DEFAULT_SNAPSHOT_MAX_ELEMENTS
