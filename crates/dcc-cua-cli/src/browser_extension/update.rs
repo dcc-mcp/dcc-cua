@@ -781,4 +781,23 @@ mod tests {
         assert_eq!(read_installed_version(&target).as_deref(), Some("0.4.2"));
         assert!(target.join("tab-bridge.js").is_file());
     }
+
+    #[test]
+    fn cli_flag_allowlist_accepts_browser_extension_update_flags() {
+        let flags: Vec<String> = [
+            "update",
+            "--browser",
+            "chrome",
+            "--apply",
+            "--source-dir",
+            "C:\\ext",
+            "--target-dir",
+            "C:\\managed",
+            "--register-native-host",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        crate::cli_args::reject_unknown_flags("browser-extension", &flags).unwrap();
+    }
 }
