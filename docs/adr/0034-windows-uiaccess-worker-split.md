@@ -19,13 +19,13 @@ On Windows, `uiAccess="true"` is a **per-executable PE manifest attribute** (`re
 
 Introduce a dedicated Windows-only worker crate and binary, `crates/dcc-cua-uia` (`dcc-cua-uia.exe`), separated from `dcc-cua.exe`:
 
-1. **Dedicated UIAccess PE Manifest**: `crates/dcc-cua-uia/windows.manifest` declares `level="asInvoker" uiAccess="true"`, `permonitorv2` DPI awareness, and `consoleAllocationPolicy=detached`, embedded at link time on MSVC targets via `crates/dcc-cua-uia/build.rs`.
+1. **Dedicated UIAccess PE Manifest**: `crates/dcc-cua-uia/windows.manifest` declares `level="asInvoker" uiAccess="true"`, `permonitorv2` DPI awareness, and `consoleAllocationPolicy=detached` (effective on Windows 11 24H2+ / Server 2025+; pre-24H2 launchers must pass `SW_HIDE` via `ShellExecuteExW` or `CREATE_NO_WINDOW`, matching [ADR 0018](0018-single-executable-console-policy.md)), embedded at link time on MSVC targets via `crates/dcc-cua-uia/build.rs`.
 2. **Parent-Authorized Lifecycle (Fail Closed)**:
    - `dcc-cua-uia.exe` refuses to start unless invoked with `--authorized-parent-pid <pid>` (non-zero, not self, single occurrence, no unknown flags).
-   - On Windows, the worker attaches a process-exit watchdog (`OpenProcess(SYNCHRONIZE)` + `WaitForSingleObject`) to the authorized parent PID so the worker terminates immediately if its parent dies, preventing orphaned UIAccess processes.
+   - On Windows, the worker attaches a process-exit watchdog (`OpenProcess(PROCESS_SYNCHRONIZE)` + `WaitForSingleObject`) to the authorized parent PID so the worker terminates immediately if its parent dies or if the wait fails, preventing orphaned UIAccess processes.
 3. **Per-Parent Named Pipe with SDDL & Peer Identity Proof**:
-   - Each parent uses a unique per-parent named pipe (`\\.\pipe\dcc-cua-uia-<parent_pid>-<nonce>`) instead of a single global pipe name.
-   - Pipe instances are created with a current-user-only SDDL (`D:P(A;;GA;;;<owner_sid>)S:(ML;;NW;;;LW)`), with strict Windows SID format validation before SDDL formatting.
+   - Each parent uses a unique per-parent named pipe (`\\.\pipe\dcc-cua-uia-<parent_pid>-<nonce>`) instead of a single global pipe name, and the worker creates the first instance with `first_pipe_instance(true)` so startup fails closed if the pipe name is already claimed.
+   - Pipe instances are created with a current-user Medium-integrity SDDL (`D:P(A;;GA;;;<owner_sid>)S:(ML;;NW;;;ME)`), with strict Windows SID format validation before SDDL formatting, blocking Low-integrity sandboxed processes from opening or spoofing the pipe.
    - Before reading any request bytes, the worker queries `GetNamedPipeClientProcessId` and the peer token user SID; any connection whose PID does not equal `authorized_parent_pid` or whose SID does not match the current user is disconnected immediately.
 4. **Versioned, Bounded JSONL Worker Protocol**:
    - Shared cross-platform library (`dcc_cua_uia::protocol`, `dcc_cua_uia::auth`, `dcc_cua_uia::client`) supports `ping`, `list_tools`, `invoke_tool`, and graceful `shutdown` over bounded line-delimited JSON (`MAX_LINE_BYTES = 16 MiB`).

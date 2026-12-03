@@ -204,9 +204,8 @@ pub fn spawn_parent_exit_watchdog(authorized_parent_pid: u32) -> Result<(), Serv
         let handle = OwnedHandle(raw_handle as HANDLE);
         // SAFETY: Waiting on a valid process handle owned by `handle`.
         let wait = unsafe { WaitForSingleObject(handle.0, INFINITE) };
-        if wait == WAIT_OBJECT_0 {
-            std::process::exit(0);
-        }
+        // A failed wait also means the parent binding is lost. Fail closed.
+        std::process::exit(if wait == WAIT_OBJECT_0 { 0 } else { 1 });
     });
     Ok(())
 }
@@ -224,6 +223,7 @@ pub async fn run_server(args: WorkerLaunchArgs) -> Result<(), ServerError> {
 
     let shutdown_flag = Arc::new(AtomicBool::new(false));
     let shutdown_notify = Arc::new(Notify::new());
+    let mut first_instance = true;
 
     loop {
         if shutdown_flag.load(Ordering::SeqCst) {
@@ -232,9 +232,10 @@ pub async fn run_server(args: WorkerLaunchArgs) -> Result<(), ServerError> {
         // SAFETY: `descriptor` stays alive for the lifetime of the created pipe server instance.
         let server = unsafe {
             ServerOptions::new()
-                .first_pipe_instance(false)
+                .first_pipe_instance(first_instance)
                 .create_with_security_attributes_raw(&args.pipe_name, descriptor.as_ptr())?
         };
+        first_instance = false;
 
         tokio::select! {
             _ = shutdown_notify.notified() => {
@@ -278,7 +279,7 @@ async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin>(
     let mut reader = BufReader::new(stream);
     while let Some(line) = read_bounded_line(&mut reader, MAX_LINE_BYTES).await? {
         let response = match serde_json::from_str::<WorkerRequest>(&line) {
-            Ok(request) => handle_request(&driver, request, &shutdown_flag, &shutdown_notify).await,
+            Ok(request) => handle_request(&driver, request, &shutdown_flag).await,
             Err(error) => WorkerResponse::err(
                 WorkerErrorCode::InvalidRequest,
                 format!("invalid JSON request: {error}"),
@@ -286,6 +287,7 @@ async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin>(
         };
         write_json_line(reader.get_mut(), &response, MAX_LINE_BYTES).await?;
         if shutdown_flag.load(Ordering::SeqCst) {
+            shutdown_notify.notify_one();
             break;
         }
     }
@@ -296,7 +298,6 @@ async fn handle_request(
     driver: &CuaDriver,
     request: WorkerRequest,
     shutdown_flag: &AtomicBool,
-    shutdown_notify: &Notify,
 ) -> WorkerResponse {
     match request {
         WorkerRequest::Ping => WorkerResponse::ok(json!({
@@ -343,7 +344,6 @@ async fn handle_request(
         }
         WorkerRequest::Shutdown => {
             shutdown_flag.store(true, Ordering::SeqCst);
-            shutdown_notify.notify_waiters();
             WorkerResponse::ok(json!({ "shutdown": true }))
         }
     }

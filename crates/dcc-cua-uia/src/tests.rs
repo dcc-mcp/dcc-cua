@@ -87,7 +87,7 @@ fn sid_validation_blocks_sddl_injection(#[case] sid: &str, #[case] expected_ok: 
     let sddl = current_user_pipe_sddl(sid);
     assert_eq!(sddl.is_ok(), expected_ok);
     if let Ok(text) = sddl {
-        assert_eq!(text, format!("D:P(A;;GA;;;{sid})S:(ML;;NW;;;LW)"));
+        assert_eq!(text, format!("D:P(A;;GA;;;{sid})S:(ML;;NW;;;ME)"));
     }
 }
 
@@ -210,4 +210,26 @@ fn error_response_serializes_structured_code() {
     assert_eq!(encoded["error_code"], "unauthorized");
     assert_eq!(encoded["error"], "peer pid mismatch");
     assert!(encoded.get("result").is_none());
+}
+
+#[rstest]
+#[tokio::test]
+async fn channel_poisons_after_failed_exchange() {
+    let (client_stream, server_stream) = tokio::io::duplex(256);
+    drop(server_stream);
+
+    let mut channel = UiaWorkerChannel::with_max_line_bytes(client_stream, 256);
+    assert!(!channel.is_poisoned());
+    let first_err = channel.ping().await.expect_err("closed peer must fail");
+    assert!(matches!(
+        first_err,
+        ProtocolError::UnexpectedEof | ProtocolError::Io(_)
+    ));
+    assert!(channel.is_poisoned());
+
+    let second_err = channel
+        .ping()
+        .await
+        .expect_err("poisoned channel must reject further requests");
+    assert!(matches!(second_err, ProtocolError::ChannelPoisoned));
 }

@@ -16,6 +16,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "dcc-cua-uia"
 path = "src/main.rs"
+test = false
 
 [dependencies]
 dcc-cua-workspace-hack = { version = "1", path = "../dcc-cua-workspace-hack" }

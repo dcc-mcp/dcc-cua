@@ -167,12 +167,13 @@ pub fn validate_windows_sid(sid: &str) -> Result<(), AuthError> {
 }
 
 /// Builds a current-user-only named pipe SDDL granting full access exclusively
-/// to `owner_sid` while permitting connections from Medium/Low integrity peers
-/// owned by the same user (so a standard-user `dcc-cua.exe` parent can connect
-/// to its UIAccess worker).
+/// to `owner_sid` at Medium integrity (`ME`), so a standard-user `dcc-cua.exe`
+/// parent can connect to its UIAccess worker while Low-integrity sandboxed
+/// processes (e.g., browser renderers) are blocked from opening or creating
+/// pipe instances.
 pub fn current_user_pipe_sddl(owner_sid: &str) -> Result<String, AuthError> {
     validate_windows_sid(owner_sid)?;
-    Ok(format!("D:P(A;;GA;;;{owner_sid})S:(ML;;NW;;;LW)"))
+    Ok(format!("D:P(A;;GA;;;{owner_sid})S:(ML;;NW;;;ME)"))
 }
 
 /// Fail-closed peer identity check executed before parsing any bytes from a

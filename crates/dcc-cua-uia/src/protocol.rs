@@ -73,6 +73,8 @@ pub enum ProtocolError {
     FrameTooLarge { limit: usize },
     #[error("unexpected EOF before receiving response")]
     UnexpectedEof,
+    #[error("worker channel is poisoned after a failed or cancelled exchange; drop and reconnect")]
+    ChannelPoisoned,
 }
 
 pub async fn read_bounded_line<R: AsyncBufRead + Unpin>(
