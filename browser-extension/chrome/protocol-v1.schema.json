@@ -13,6 +13,7 @@
     { "$ref": "#/$defs/upload_chunk" },
     { "$ref": "#/$defs/set_input_files" },
     { "$ref": "#/$defs/unpair" },
+    { "$ref": "#/$defs/reload_extension" },
     { "$ref": "#/$defs/success_response" },
     { "$ref": "#/$defs/error_response" }
   ],
@@ -205,6 +206,18 @@
         "schema": { "$ref": "#/$defs/schema" },
         "request_id": { "$ref": "#/$defs/request_id" },
         "method": { "const": "unpair" },
+        "session_nonce": { "$ref": "#/$defs/session_nonce" },
+        "tab_id": { "$ref": "#/$defs/tab_id" }
+      },
+      "required": ["schema", "request_id", "method", "session_nonce", "tab_id"]
+    },
+    "reload_extension": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "$ref": "#/$defs/schema" },
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "method": { "const": "reload_extension" },
         "session_nonce": { "$ref": "#/$defs/session_nonce" },
         "tab_id": { "$ref": "#/$defs/tab_id" }
       },

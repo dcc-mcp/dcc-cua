@@ -334,10 +334,12 @@ pub(crate) fn document_for_platform(exact_window_pixels_available: bool) -> Valu
                 "selection_command": ["browser-extension", "plan"],
                 "extension": {
                     "when": "cdp_unavailable_and_explicit_tab_pairing_required",
-                    "management_commands": ["plan", "status", "install-native-host"],
+                    "management_commands": ["plan", "status", "install-native-host", "update"],
                     "host_status_method": "browser_extension_status",
                     "host_call_method": "browser_extension_call",
                     "host_pair_method": "browser_extension_pair",
+                    "reload_method": "reload_extension",
+                    "reload_capability": "extension_reload_v1",
                     "native_messaging_host": "com.dcc_mcp.dcc_cua",
                     "ordinary_install": "signed_browser_store_with_user_authorization",
                     "silent_sideload": false,

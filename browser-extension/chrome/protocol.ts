@@ -21,7 +21,8 @@ export type NativeMethod =
   | "navigate"
   | "upload_chunk"
   | "set_input_files"
-  | "unpair";
+  | "unpair"
+  | "reload_extension";
 
 export type UploadFileDescriptor = {
   name: string;
@@ -71,7 +72,8 @@ export type NativeRequest =
       upload_id: string;
       files: UploadFileDescriptor[];
     })
-  | (PairedRequestBase & { method: "unpair" });
+  | (PairedRequestBase & { method: "unpair" })
+  | (PairedRequestBase & { method: "reload_extension" });
 
 export type Pairing = {
   session_nonce: string;
@@ -90,6 +92,7 @@ const METHODS = new Set<NativeMethod>([
   "upload_chunk",
   "set_input_files",
   "unpair",
+  "reload_extension",
 ]);
 const COMMON_KEYS = new Set(["schema", "request_id", "method", "session_nonce", "tab_id"]);
 const METHOD_KEYS: Record<NativeMethod, ReadonlySet<string>> = {
@@ -101,6 +104,7 @@ const METHOD_KEYS: Record<NativeMethod, ReadonlySet<string>> = {
   upload_chunk: new Set(["upload_id", "file_index", "chunk_index", "total_chunks", "data_base64"]),
   set_input_files: new Set(["snapshot_id", "ref", "upload_id", "files"]),
   unpair: new Set(),
+  reload_extension: new Set(),
 };
 
 export function isObject(value: unknown): value is Record<string, unknown> {
@@ -268,7 +272,7 @@ export function validateNativeRequest(message: unknown): NativeRequest {
     return { ...base, method, max_nodes: maxNodes as number };
   }
 
-  if (method === "unpair") {
+  if (method === "unpair" || method === "reload_extension") {
     return { ...base, method };
   }
   if (method === "upload_chunk") {
@@ -324,6 +328,7 @@ export function buildHello(pairing: Pairing, extension: { id: string; version: s
       "dom_replace_text_v1",
       "tab_navigation_v1",
       "dom_set_input_files_v1",
+      "extension_reload_v1",
     ],
     pairing,
   };

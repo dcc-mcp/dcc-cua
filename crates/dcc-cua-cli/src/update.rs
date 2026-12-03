@@ -58,6 +58,9 @@ pub fn run(flags: &[String]) -> UpdateResult<()> {
         "dcc-cua installed at v{}; reconnect MCP clients to load the installed runtime",
         release.version
     );
+    for note in crate::browser_extension::sync_existing_managed_extensions() {
+        stdoutln!("{note}");
+    }
     Ok(())
 }
 

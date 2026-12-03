@@ -8,7 +8,12 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use crate::cli_args::flag_value;
 
 mod relay;
+mod update;
 const NATIVE_HOST_NAME: &str = "com.dcc_mcp.dcc_cua";
+
+pub(crate) fn sync_existing_managed_extensions() -> Vec<String> {
+    update::sync_existing_managed_extensions()
+}
 
 pub(super) fn native_hello_ack() -> Value {
     json!({
@@ -49,10 +54,13 @@ pub(crate) fn execute_management(flags: &[String]) -> Result<(), Box<dyn std::er
     let subcommand = flags
         .first()
         .map(String::as_str)
-        .ok_or("browser-extension requires plan, status, or install-native-host")?;
+        .ok_or("browser-extension requires plan, status, install-native-host, or update")?;
     let browser = flag_value(flags, "--browser")
         .ok_or("browser-extension requires --browser chrome|edge|firefox")?;
     let browser = BrowserFamily::parse(&browser)?;
+    if subcommand == "update" {
+        return update::execute_update(browser, &flags[1..]);
+    }
     let extension_id = flag_value(flags, "--extension-id")
         .ok_or("browser-extension requires --extension-id PUBLISHED_ID")?;
     validate_extension_id(&extension_id)?;
@@ -116,7 +124,11 @@ pub(crate) fn execute_management(flags: &[String]) -> Result<(), Box<dyn std::er
                 }))?
             );
         }
-        _ => return Err("browser-extension requires plan, status, or install-native-host".into()),
+        _ => {
+            return Err(
+                "browser-extension requires plan, status, install-native-host, or update".into(),
+            );
+        }
     }
     Ok(())
 }

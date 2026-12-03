@@ -131,6 +131,7 @@ export default defineBackground(() => {
   let nativePortTabId: number | null = null;
   let nativePortGeneration = 0;
   let nativeHandshakeComplete = false;
+  let pendingStoreReload = false;
   let requestQueue: Promise<void> = Promise.resolve();
   let pairingUpdates: Promise<void> = Promise.resolve();
   const pairings = new PairingLifecycle({
@@ -326,6 +327,42 @@ export default defineBackground(() => {
         await pairings.clear();
         await setStatus("unpaired");
         port.postMessage(successResponse(request.request_id, { unpaired: true }));
+        if (pendingStoreReload && typeof browser.runtime.reload === "function") {
+          pendingStoreReload = false;
+          setTimeout(() => browser.runtime.reload(), 60);
+        }
+        return;
+      }
+      if (request.method === "reload_extension") {
+        await pairings.clear();
+        await setStatus("unpaired");
+        let updateStatus: string | null = null;
+        try {
+          const checker = (
+            browser.runtime as unknown as {
+              requestUpdateCheck?: () => Promise<{ status?: string } | [string]>;
+            }
+          ).requestUpdateCheck;
+          if (typeof checker === "function") {
+            const checked = await checker();
+            updateStatus = Array.isArray(checked)
+              ? String(checked[0] ?? "")
+              : typeof checked?.status === "string"
+                ? checked.status
+                : null;
+          }
+        } catch {
+          // Unpacked or unsupported browsers reject requestUpdateCheck; reload still applies disk updates.
+        }
+        port.postMessage(
+          successResponse(request.request_id, {
+            reloading: true,
+            update_check: updateStatus,
+          }),
+        );
+        if (typeof browser.runtime.reload === "function") {
+          setTimeout(() => browser.runtime.reload(), 60);
+        }
         return;
       }
       if (request.method === "click" || request.method === "type" || request.method === "set_input_files") {
@@ -396,6 +433,19 @@ export default defineBackground(() => {
       pairings.updateFromStorage(change.newValue);
     }
   });
+
+  if (
+    browser.runtime.onUpdateAvailable &&
+    typeof browser.runtime.onUpdateAvailable.addListener === "function"
+  ) {
+    browser.runtime.onUpdateAvailable.addListener(() => {
+      if (nativePort === null && typeof browser.runtime.reload === "function") {
+        browser.runtime.reload();
+      } else {
+        pendingStoreReload = true;
+      }
+    });
+  }
 
   void updatePairing(async () => {
     await pairings.clear();

@@ -85,6 +85,22 @@ test("unknown methods and fields cannot widen the protocol", () => {
   assert.throws(() =>
     validateNativeRequest({ ...base("snapshot"), arbitrary_code: "alert(1)" }),
   );
+  const reload = validateNativeRequest({ ...base("reload_extension") });
+  assert.equal(reload.method, "reload_extension");
+  assert.throws(() =>
+    validateNativeRequest({ ...base("reload_extension"), extra: true }),
+  );
+  const hello = buildHello(
+    {
+      session_nonce: "nonce-1",
+      tab_id: 1,
+      window_id: 1,
+      origin: "https://studio.youtube.com",
+      document_id: "doc-1",
+    },
+    { id: "ext-id", version: "0.4.2" },
+  );
+  assert.ok(hello.capabilities.includes("extension_reload_v1"));
 });
 
 test("response envelopes preserve correlation and bounded errors", () => {

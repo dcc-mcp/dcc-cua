@@ -628,6 +628,14 @@ from the native binary. Route browser work as follows:
    `params: {"snapshot_id": "...", "ref": "...", "files": ["/abs/path"]}`.
    Password fields remain a trusted human boundary (`sensitive: true`,
    `trusted_human_required`).
+6. For automated unpacked extension upgrades (keeping a stable Extension ID
+   with `silent_sideload: false`), run `dcc-cua browser-extension update --browser
+   chrome|edge|firefox --apply` (which SHA-256 verifies the official release or
+   `--source-dir` bundle, checks MV3 minimal permissions, and atomically swaps
+   the managed directory), then call `browser_extension_call` with
+   `method: "reload_extension"` (`extension_reload_v1`) to hot-reload without
+   visiting `chrome://extensions/`. Signed store installs also auto-reload via
+   `onUpdateAvailable` when idle.
 
 The extension-owned `browser_dom` route requires that explicit pairing and a
 successful versioned Native Messaging handshake. Never infer installation from

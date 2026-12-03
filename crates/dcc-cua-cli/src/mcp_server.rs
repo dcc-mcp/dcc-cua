@@ -1753,12 +1753,20 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
     if method == "browser_extension_call"
         && !matches!(
             params.get("method").and_then(Value::as_str),
-            Some("snapshot" | "click" | "type" | "navigate" | "set_input_files")
+            Some("snapshot" | "click" | "type" | "navigate" | "set_input_files" | "reload_extension")
         )
     {
         return Err(
-            "the task bridge permits only extension snapshot, click, non-secret type, granted navigation, and granted file upload".into(),
+            "the task bridge permits only extension snapshot, click, non-secret type, granted navigation, granted file upload, and granted extension reload".into(),
         );
+    }
+    if method == "browser_extension_call"
+        && params["method"] == "reload_extension"
+        && params
+            .get("params")
+            .is_some_and(|value| !value.as_object().is_some_and(serde_json::Map::is_empty))
+    {
+        return Err("extension reload_extension accepts only an empty params object".into());
     }
     if method == "browser_extension_call" && params["method"] == "navigate" {
         let valid = params["params"].as_object().is_some_and(|object| {

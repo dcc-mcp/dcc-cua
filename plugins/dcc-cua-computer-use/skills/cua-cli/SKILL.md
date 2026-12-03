@@ -206,6 +206,9 @@ inspect a fresh paired-tab `snapshot` for `role: "file_input"` and
 `actions: ["set_input_files"]`, and call `browser_extension_call` with
 `method: "set_input_files"` and `params: {"snapshot_id": "...", "ref": "...", "files": ["/abs/path"]}`.
 Password fields remain strictly `sensitive: true` and `trusted_human_required`.
+For automated unpacked extension upgrades without silent sideloading, stage
+verified bundles with `dcc-cua browser-extension update --browser chrome --apply`
+and hot-reload via `browser_extension_call` `method: "reload_extension"`.
 
 ## Hand off workflow-specific work
 

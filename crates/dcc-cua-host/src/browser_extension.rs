@@ -271,7 +271,7 @@ impl ResidentBrowserExtensionState {
         }
         if !matches!(
             method,
-            "snapshot" | "click" | "type" | "navigate" | "set_input_files"
+            "snapshot" | "click" | "type" | "navigate" | "set_input_files" | "reload_extension"
         ) {
             return Err(HostError::Protocol(
                 "unsupported task extension method".into(),
@@ -279,7 +279,7 @@ impl ResidentBrowserExtensionState {
         }
         if matches!(
             method,
-            "click" | "type" | "navigate" | "set_input_files" | "unpair"
+            "click" | "type" | "navigate" | "set_input_files" | "unpair" | "reload_extension"
         ) && !self.allow_browser_input
         {
             return Err(HostError::coded_protocol(
@@ -290,6 +290,10 @@ impl ResidentBrowserExtensionState {
         if method == "snapshot" {
             self.observation = None;
             return Ok(());
+        }
+        if method == "reload_extension" {
+            self.observation = None;
+            return self.authorize_pair(authorization_host, expected_origin).await;
         }
         let check = async {
             let observation = self.observation.as_ref().ok_or_else(|| {
@@ -377,7 +381,7 @@ impl ResidentBrowserExtensionState {
         }
         if !matches!(
             method,
-            "snapshot" | "click" | "type" | "navigate" | "set_input_files"
+            "snapshot" | "click" | "type" | "navigate" | "set_input_files" | "reload_extension"
         ) {
             return Err(HostError::Protocol(
                 "unsupported task extension method".into(),
@@ -385,7 +389,7 @@ impl ResidentBrowserExtensionState {
         }
         if matches!(
             method,
-            "click" | "type" | "navigate" | "set_input_files" | "unpair"
+            "click" | "type" | "navigate" | "set_input_files" | "unpair" | "reload_extension"
         ) && !self.allow_browser_input
         {
             return Err(HostError::coded_protocol(
@@ -410,6 +414,29 @@ impl ResidentBrowserExtensionState {
             registry
                 .require_set_input_files_capability(provider_id)
                 .await?;
+        }
+        if method == "reload_extension" {
+            registry.require_reload_capability(provider_id).await?;
+            self.authorize_pair(authorization_host, expected_origin)
+                .await?;
+            self.observation = None;
+            let remaining = self
+                .lease
+                .expires_at_unix_ms
+                .saturating_sub(crate::session_events::observed_at_millis());
+            let response = registry
+                .call_with_upload_files(
+                    provider_id,
+                    expected_origin,
+                    self.target_process_id,
+                    method,
+                    &json!({}),
+                    None,
+                    timeout_ms.min(remaining),
+                )
+                .await;
+            registry.providers.lock().await.remove(provider_id);
+            return response;
         }
         let mut validated_upload_files = None;
         if method != "snapshot" {
@@ -699,7 +726,7 @@ pub(super) async fn route_host_request(
             }
             if !matches!(
                 method.as_str(),
-                "snapshot" | "click" | "type" | "navigate" | "set_input_files"
+                "snapshot" | "click" | "type" | "navigate" | "set_input_files" | "reload_extension"
             ) {
                 return RoutedBrowserExtensionRequest::Handled(Err(HostError::Protocol(
                     "unsupported task extension method".into(),
@@ -707,7 +734,7 @@ pub(super) async fn route_host_request(
             }
             if matches!(
                 method.as_str(),
-                "click" | "type" | "navigate" | "set_input_files" | "unpair"
+                "click" | "type" | "navigate" | "set_input_files" | "unpair" | "reload_extension"
             ) && !host.allow_browser_input
             {
                 return RoutedBrowserExtensionRequest::Handled(Err(HostError::coded_protocol(
@@ -739,6 +766,56 @@ pub(super) async fn route_host_request(
                     .await
             {
                 return RoutedBrowserExtensionRequest::Handled(Err(error));
+            }
+            if method == "reload_extension" {
+                if let Err(error) = registry.require_reload_capability(&provider_id).await {
+                    return RoutedBrowserExtensionRequest::Handled(Err(error));
+                }
+                let resident_preauthorized = host.task_authorization.is_none()
+                    && services.task_authorization_host.is_none()
+                    && services.confirmation_host.is_none()
+                    && host.allow_browser_extension;
+                if !resident_preauthorized
+                    && let Err(error) = crate::extension_input::authorize(
+                        host,
+                        services,
+                        &session_id,
+                        json!({
+                            "action": "browser_extension_pair",
+                            "browser_origin": expected_origin,
+                        }),
+                        "browser-extension-reload",
+                    )
+                    .await
+                {
+                    host.invalidate_observations();
+                    return RoutedBrowserExtensionRequest::Handled(Err(error));
+                }
+                host.invalidate_observations();
+                let remaining = host
+                    .task_authorization
+                    .as_ref()
+                    .map(|lease| {
+                        lease
+                            .expires_at_unix_ms
+                            .saturating_sub(crate::session_events::observed_at_millis())
+                    })
+                    .unwrap_or(timeout_ms);
+                let response = registry
+                    .call_with_upload_files(
+                        &provider_id,
+                        &expected_origin,
+                        host.target_process_id,
+                        &method,
+                        &json!({}),
+                        None,
+                        timeout_ms.min(remaining),
+                    )
+                    .await;
+                registry.providers.lock().await.remove(&provider_id);
+                return RoutedBrowserExtensionRequest::Handled(
+                    response.map(|value| (value, None)),
+                );
             }
             let mut validated_upload_files = None;
             if method != "snapshot" {
@@ -942,6 +1019,21 @@ impl BrowserExtensionRegistry {
         {
             return Err(HostError::Protocol(
                 "set_input_files_unsupported: paired extension lacks dom_set_input_files_v1".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn require_reload_capability(&self, provider_id: &str) -> Result<(), HostError> {
+        if !self
+            .provider(provider_id)
+            .await?
+            .capabilities
+            .iter()
+            .any(|capability| capability == "extension_reload_v1")
+        {
+            return Err(HostError::Protocol(
+                "extension_reload_unsupported: paired extension lacks extension_reload_v1".into(),
             ));
         }
         Ok(())

@@ -514,6 +514,7 @@ pub(super) fn print_help() -> std::io::Result<()> {
   connections [--diagnostics-dir PATH] # read-only local MCP connection records; no Host/UI startup
   host-ensure [--endpoint PATH] [--grant existing-profile]
   browser-extension plan|status|install-native-host --browser chrome|edge|firefox --extension-id PUBLISHED_ID [--cdp-state available|unavailable]
+  browser-extension update --browser chrome|edge|firefox [--check|--apply] [--source-dir PATH] [--target-dir PATH] [--extension-id ID] [--register-native-host]
   manifest
   profiles [--state valid|invalid|all] [--profile-store DIR]
                                    # default: list only usable built-in and installed profiles; invalid shows package diagnostics
