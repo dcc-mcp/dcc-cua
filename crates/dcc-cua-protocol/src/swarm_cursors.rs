@@ -752,6 +752,12 @@ pub struct SwarmSkinSpec {
     pub motion: SwarmSkinMotion,
     #[serde(default)]
     pub effects: SwarmSkinEffects,
+    /// Tunable soft-body spring dynamics & enter/exit choreography for this skin.
+    #[serde(default)]
+    pub dynamics: SwarmDynamicsConfig,
+    /// Declarative custom visual elements bound to moods or impressions (zero-code extensibility).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fx_layers: Vec<SwarmFxLayerSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sprites: Option<SwarmSkinSprites>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -785,6 +791,8 @@ impl SwarmSkinSpec {
             swarm_split: SwarmSplitPolicy::default(),
             motion: SwarmSkinMotion::default(),
             effects: SwarmSkinEffects::default(),
+            dynamics: SwarmDynamicsConfig::default(),
+            fx_layers: Vec::new(),
             sprites: None,
             sprite_atlas: None,
         }
@@ -818,6 +826,8 @@ impl SwarmSkinSpec {
             swarm_split: SwarmSplitPolicy::default(),
             motion: SwarmSkinMotion::default(),
             effects: SwarmSkinEffects::default(),
+            dynamics: SwarmDynamicsConfig::default(),
+            fx_layers: Vec::new(),
             sprites: None,
             sprite_atlas: None,
         }
@@ -852,6 +862,8 @@ impl SwarmSkinSpec {
             swarm_split: SwarmSplitPolicy::default(),
             motion: SwarmSkinMotion::default(),
             effects: SwarmSkinEffects::default(),
+            dynamics: SwarmDynamicsConfig::default(),
+            fx_layers: Vec::new(),
             sprites: None,
             sprite_atlas: None,
         }
@@ -900,6 +912,12 @@ impl SwarmSkinSpec {
                 done_badge: SwarmDoneBadge::HaloRing,
                 ..SwarmSkinEffects::default()
             },
+            dynamics: SwarmDynamicsConfig {
+                enter_style: SwarmEnterStyle::PortalWarp,
+                exit_style: SwarmExitStyle::SupernovaPop,
+                ..SwarmDynamicsConfig::default()
+            },
+            fx_layers: Vec::new(),
             sprites: None,
             sprite_atlas: None,
         }
@@ -947,6 +965,27 @@ impl SwarmSkinSpec {
                 done_badge: SwarmDoneBadge::StarOrb,
                 ..SwarmSkinEffects::default()
             },
+            dynamics: SwarmDynamicsConfig {
+                enter_style: SwarmEnterStyle::BallisticBounce,
+                exit_style: SwarmExitStyle::SupernovaPop,
+                squash_intensity: 0.75,
+                ..SwarmDynamicsConfig::default()
+            },
+            fx_layers: vec![SwarmFxLayerSpec {
+                when_impressions: Vec::new(),
+                when_moods: Vec::new(),
+                element: SwarmCustomElement {
+                    shape: SwarmElementShape::Diamond,
+                    motion: SwarmElementMotion::Orbit,
+                    layer: SwarmElementLayer::Foreground,
+                    color: Some("#38BDF8".to_owned()),
+                    radius_ratio: 1.48,
+                    speed: 1.6,
+                    count: 3,
+                    opacity: 0.85,
+                    offset: [0.0, 0.0],
+                },
+            }],
             sprites: None,
             sprite_atlas: None,
         }
@@ -980,6 +1019,8 @@ impl SwarmSkinSpec {
             swarm_split: SwarmSplitPolicy::default(),
             motion: SwarmSkinMotion::default(),
             effects: SwarmSkinEffects::default(),
+            dynamics: SwarmDynamicsConfig::default(),
+            fx_layers: Vec::new(),
             sprites: None,
             sprite_atlas: None,
         }
@@ -1019,6 +1060,8 @@ impl SwarmSkinSpec {
             swarm_split: SwarmSplitPolicy::default(),
             motion: SwarmSkinMotion::default(),
             effects: SwarmSkinEffects::default(),
+            dynamics: SwarmDynamicsConfig::default(),
+            fx_layers: Vec::new(),
             sprites: None,
             sprite_atlas: None,
         }
@@ -1071,6 +1114,27 @@ impl SwarmSkinSpec {
                 click_burst: SwarmBurstKind::Sparks,
                 ..SwarmSkinEffects::default()
             },
+            dynamics: SwarmDynamicsConfig {
+                enter_style: SwarmEnterStyle::BallisticBounce,
+                exit_style: SwarmExitStyle::ExplodeOut,
+                squash_intensity: 1.25,
+                ..SwarmDynamicsConfig::default()
+            },
+            fx_layers: vec![SwarmFxLayerSpec {
+                when_impressions: Vec::new(),
+                when_moods: vec![SwarmGoopMood::Work],
+                element: SwarmCustomElement {
+                    shape: SwarmElementShape::SparkBurst,
+                    motion: SwarmElementMotion::Rise,
+                    layer: SwarmElementLayer::Foreground,
+                    color: Some("#FACC15".to_owned()),
+                    radius_ratio: 1.32,
+                    speed: 2.4,
+                    count: 4,
+                    opacity: 0.82,
+                    offset: [0.0, -0.35],
+                },
+            }],
             sprites: None,
             sprite_atlas: None,
         }
@@ -1122,6 +1186,8 @@ impl SwarmSkinSpec {
                 click_burst: SwarmBurstKind::Stars,
                 ..SwarmSkinEffects::default()
             },
+            dynamics: SwarmDynamicsConfig::default(),
+            fx_layers: Vec::new(),
             sprites: None,
             sprite_atlas: None,
         }
@@ -1176,6 +1242,14 @@ impl SwarmSkinSpec {
                 aura_style: SwarmAuraStyle::Corners,
                 ..SwarmSkinEffects::default()
             },
+            dynamics: SwarmDynamicsConfig {
+                enter_style: SwarmEnterStyle::PopIn,
+                exit_style: SwarmExitStyle::ShrinkFade,
+                squash_intensity: 0.45,
+                recoil_intensity: 0.50,
+                ..SwarmDynamicsConfig::default()
+            },
+            fx_layers: Vec::new(),
             sprites: None,
             sprite_atlas: None,
         }
@@ -1296,6 +1370,14 @@ impl SwarmSkinSpec {
                 Some((key, ov))
             })
             .take(MAX_IMPRESSION_OVERRIDES)
+            .collect();
+
+        self.dynamics = self.dynamics.normalized();
+        self.fx_layers = self
+            .fx_layers
+            .into_iter()
+            .take(MAX_SKIN_FX_LAYERS)
+            .map(SwarmFxLayerSpec::normalized)
             .collect();
 
         // Sprite bounds & fail-closed source sanitization
@@ -1604,6 +1686,13 @@ pub enum SwarmCursorImpression {
     Pointer,
     Select,
     Grab,
+    Drag,
+    Hold,
+    Patrol,
+    Web,
+    SwitchWindow,
+    Think,
+    Sleep,
     Click,
     Type,
     Wait,
@@ -1618,9 +1707,15 @@ pub enum SwarmCursorImpression {
     Boolean,
     Rig,
     Uv,
+    Shader,
+    Keyframe,
     Light,
     Render,
     Sim,
+    Liquify,
+    Explode,
+    Permission,
+    Glitch,
     Done,
     Warn,
 }
@@ -1633,6 +1728,13 @@ impl SwarmCursorImpression {
             Self::Pointer => "pointer",
             Self::Select => "select",
             Self::Grab => "grab",
+            Self::Drag => "drag",
+            Self::Hold => "hold",
+            Self::Patrol => "patrol",
+            Self::Web => "web",
+            Self::SwitchWindow => "switch_window",
+            Self::Think => "think",
+            Self::Sleep => "sleep",
             Self::Click => "click",
             Self::Type => "type",
             Self::Wait => "wait",
@@ -1647,9 +1749,15 @@ impl SwarmCursorImpression {
             Self::Boolean => "boolean",
             Self::Rig => "rig",
             Self::Uv => "uv",
+            Self::Shader => "shader",
+            Self::Keyframe => "keyframe",
             Self::Light => "light",
             Self::Render => "render",
             Self::Sim => "sim",
+            Self::Liquify => "liquify",
+            Self::Explode => "explode",
+            Self::Permission => "permission",
+            Self::Glitch => "glitch",
             Self::Done => "done",
             Self::Warn => "warn",
         }
@@ -1738,6 +1846,9 @@ pub struct SwarmOverlaySettings {
     /// Baseline logical viewport height for `1.0x` adaptive scaling (default `1080`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reference_height: Option<u32>,
+    /// Enable gentle safe-zone idle breathing and patrol walking when idle / fullscreen.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safe_zone_patrol: Option<bool>,
 }
 
 impl SwarmOverlaySettings {
@@ -1775,7 +1886,7 @@ impl SwarmOverlaySettings {
 }
 
 mod cua_config;
-pub use cua_config::SwarmCuaConfig;
+pub use cua_config::{SwarmCompanionMode, SwarmCuaConfig};
 
 /// Coordinate space of a Swarm Cursor event.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -1872,6 +1983,24 @@ pub struct SwarmCursorEvent {
     pub latch_anchor: Option<[f64; 2]>,
     #[serde(default)]
     pub look_at: Option<[f64; 2]>,
+    /// Target coordinates for an agent-colored click laser beam + impact ripple.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click_ray_target: Option<[f64; 2]>,
+    /// Press-and-hold radial charge progress (`0.0..=1.0`) rendered at the target point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hold_progress: Option<f32>,
+    /// Optional window-edge home dock anchor where the companion rests between commands.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dock_anchor: Option<[f64; 2]>,
+    /// Enable gentle safe-zone autonomous idle / patrol walking for this companion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub safe_zone_patrol: Option<bool>,
+    /// Expressive short cartoon thought bubble (e.g. "Waiting on Maya cook…", "Typing title").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thought: Option<String>,
+    /// Previous window center `[screen_x, screen_y]` when warping between windows for portal entry FX.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub portal_from: Option<[f64; 2]>,
     #[serde(default)]
     pub radius: Option<f32>,
     /// Optional parent/mother agent ID when splitting a multi-agent swarm from Mother Voxy.
@@ -1880,6 +2009,9 @@ pub struct SwarmCursorEvent {
     /// Structured live DCC/Browser signal slot (SubD smooth level, modifiers, symmetry, impressions).
     #[serde(default)]
     pub signal: Option<SwarmSignalSlot>,
+    /// Optional live declarative custom FX elements attached to this event (zero-code VFX extension).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_fx: Vec<SwarmCustomElement>,
     #[serde(default)]
     pub keys: Vec<String>,
     #[serde(default)]
@@ -1911,190 +2043,14 @@ pub enum SwarmControlVerb {
     Quit,
 }
 
-/// Sanitize user/agent display text by stripping control and bidi override chars.
-#[must_use]
-pub fn sanitize_display_text(input: &str, max_chars: usize) -> String {
-    input
-        .chars()
-        .filter(|character| {
-            !character.is_control()
-                && !matches!(
-                    *character,
-                    '\u{2028}'
-                        | '\u{2029}'
-                        | '\u{200e}'
-                        | '\u{200f}'
-                        | '\u{202a}'..='\u{202e}'
-                        | '\u{2066}'..='\u{2069}'
-                )
-        })
-        .take(max_chars)
-        .collect::<String>()
-        .trim()
-        .to_owned()
-}
-
-/// Parse `#RRGGBB` hex color into `(r, g, b)`.
-#[must_use]
-pub fn parse_hex_rgb(hex: &str) -> Option<(u8, u8, u8)> {
-    let trimmed = hex.trim().strip_prefix('#').unwrap_or(hex.trim());
-    if trimmed.len() != 6 || !trimmed.is_ascii() {
-        return None;
-    }
-    let r = u8::from_str_radix(&trimmed[0..2], 16).ok()?;
-    let g = u8::from_str_radix(&trimmed[2..4], 16).ok()?;
-    let b = u8::from_str_radix(&trimmed[4..6], 16).ok()?;
-    Some((r, g, b))
-}
-
-/// Deterministic vibrant accent color from an `agent_id`.
-#[must_use]
-pub fn default_agent_rgb(agent_id: &str) -> (u8, u8, u8) {
-    const PALETTE: &[(u8, u8, u8)] = &[
-        (0x7C, 0x5C, 0xFF), // Vivid Violet (Sculptor)
-        (0x00, 0xC2, 0xFF), // Electric Cyan (CurveTech)
-        (0xFF, 0x9F, 0x1C), // Warm Amber (Rigger)
-        (0x10, 0xB9, 0x81), // Emerald (Lookdev / Browser)
-        (0xF4, 0x3F, 0x5E), // Coral Rose (Animator / FACS)
-        (0x3B, 0x82, 0xF6), // Cobalt Blue (Layout)
-        (0xA8, 0x55, 0xF7), // Orchid Purple (GeoNodes)
-        (0x14, 0xB8, 0xA6), // Teal (SkinWeight)
-        (0xEC, 0x48, 0x99), // Magenta Pink (BlendShape)
-        (0xEA, 0xB3, 0x08), // Solar Gold (Lighting)
-        (0x22, 0xC5, 0x5E), // Neon Mint (SymmetryQA)
-        (0xF9, 0x73, 0x16), // Tangerine (Cloth / Sim)
-        (0x06, 0xB6, 0xD4), // Sky Aqua (Vision)
-        (0x8B, 0x5C, 0xF6), // Indigo Glow (Shader)
-        (0xFB, 0x71, 0x85), // Salmon Pink (Lip/Eye)
-        (0x38, 0xBD, 0xF8), // Ice Blue (Camera)
-    ];
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
-    for byte in agent_id.as_bytes() {
-        hash ^= u64::from(*byte);
-        hash = hash.wrapping_mul(0x0100_0000_01b3);
-    }
-    PALETTE[(hash as usize) % PALETTE.len()]
-}
-
-impl SwarmCursorEvent {
-    /// Validate and normalize fields in-place before passing to any renderer.
-    pub fn normalized(mut self) -> Result<Self, String> {
-        self.agent_id = sanitize_display_text(&self.agent_id, MAX_AGENT_ID_CHARS);
-        if self.agent_id.is_empty() {
-            return Err("agent_id must be a non-empty printable identifier".into());
-        }
-        if !self.remove && (!self.x.is_finite() || !self.y.is_finite()) {
-            return Err("cursor x and y must be finite numbers".into());
-        }
-        if let Some(rect) = self.highlight_rect
-            && (!rect.iter().all(|v| v.is_finite()) || rect[2] <= 0.0 || rect[3] <= 0.0)
-        {
-            self.highlight_rect = None;
-        }
-        if let Some(rect) = self.zone_rect
-            && (!rect.iter().all(|v| v.is_finite()) || rect[2] <= 0.0 || rect[3] <= 0.0)
-        {
-            self.zone_rect = None;
-        }
-        if let Some(origin) = self.rubber_band_from
-            && !origin.iter().all(|v| v.is_finite())
-        {
-            self.rubber_band_from = None;
-        }
-        if let Some(origin) = self.handoff_from
-            && !origin.iter().all(|v| v.is_finite())
-        {
-            self.handoff_from = None;
-        }
-        if let Some(anchor) = self.latch_anchor
-            && !anchor.iter().all(|v| v.is_finite())
-        {
-            self.latch_anchor = None;
-        }
-        if let Some(target) = self.look_at
-            && !target.iter().all(|v| v.is_finite())
-        {
-            self.look_at = None;
-        }
-        self.radius = self
-            .radius
-            .filter(|value| value.is_finite())
-            .map(|value| value.clamp(8.0, 48.0));
-        self.parent_id = self
-            .parent_id
-            .as_deref()
-            .map(|value| sanitize_display_text(value, MAX_AGENT_ID_CHARS))
-            .filter(|value| !value.is_empty());
-        self.signal = self.signal.map(SwarmSignalSlot::normalized);
-        self.role = self
-            .role
-            .as_deref()
-            .map(|value| sanitize_display_text(value, MAX_ROLE_CHARS))
-            .filter(|value| !value.is_empty());
-        self.name = self
-            .name
-            .as_deref()
-            .map(|value| sanitize_display_text(value, MAX_NAME_CHARS))
-            .filter(|value| !value.is_empty());
-        self.avatar = self
-            .avatar
-            .as_deref()
-            .map(|value| sanitize_display_text(value, MAX_AVATAR_CHARS))
-            .filter(|value| !value.is_empty());
-        self.verb = self
-            .verb
-            .as_deref()
-            .map(|value| sanitize_display_text(value, MAX_VERB_CHARS))
-            .filter(|value| !value.is_empty());
-        self.detail = self
-            .detail
-            .as_deref()
-            .map(|value| sanitize_display_text(value, MAX_DETAIL_CHARS))
-            .filter(|value| !value.is_empty());
-        self.progress = self
-            .progress
-            .filter(|value| value.is_finite())
-            .map(|value| value.clamp(0.0, 1.0));
-        self.progress_target = self
-            .progress_target
-            .filter(|value| value.is_finite())
-            .map(|value| value.clamp(0.0, 1.0));
-        self.progress_duration_ms = self
-            .progress_duration_ms
-            .map(|ms| ms.clamp(50, MAX_ANIM_DURATION_MS));
-        self.path = self
-            .path
-            .into_iter()
-            .filter(|pt| pt[0].is_finite() && pt[1].is_finite())
-            .take(MAX_PATH_POINTS)
-            .collect();
-        self.path_duration_ms = self
-            .path_duration_ms
-            .map(|ms| ms.clamp(50, MAX_ANIM_DURATION_MS));
-        self.keys = self
-            .keys
-            .into_iter()
-            .map(|key| sanitize_display_text(&key, MAX_KEY_CHARS))
-            .filter(|key| !key.is_empty())
-            .take(MAX_KEYS_COUNT)
-            .collect();
-        self.ttl_ms = self.ttl_ms.map(|ttl| ttl.clamp(250, MAX_CURSOR_TTL_MS));
-        Ok(self)
-    }
-
-    #[must_use]
-    pub fn resolved_rgb(&self) -> (u8, u8, u8) {
-        self.color
-            .as_deref()
-            .and_then(parse_hex_rgb)
-            .unwrap_or_else(|| default_agent_rgb(&self.agent_id))
-    }
-
-    #[must_use]
-    pub fn resolved_name(&self) -> &str {
-        self.name.as_deref().unwrap_or(&self.agent_id)
-    }
-}
+mod event;
+mod fx_ext;
+pub use event::{default_agent_rgb, parse_hex_rgb, sanitize_display_text};
+pub use fx_ext::{
+    MAX_ELEMENT_INSTANCES, MAX_EVENT_CUSTOM_FX, MAX_SKIN_FX_LAYERS, SwarmCustomElement,
+    SwarmDynamicsConfig, SwarmElementLayer, SwarmElementMotion, SwarmElementShape, SwarmEnterStyle,
+    SwarmExitStyle, SwarmFxLayerSpec,
+};
 
 #[cfg(test)]
 mod tests;

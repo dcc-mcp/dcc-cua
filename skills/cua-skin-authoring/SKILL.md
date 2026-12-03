@@ -47,6 +47,8 @@ recompilation.
    `parent_id` split sizing, click bursts, and done badges!
 4. **Level 4 — OpenAI Codex Desktop Pet & Spritesheet Atlas Interop (`body_shape: "sprite_atlas"`)**
    Reuse ANY community **Codex Pet** (`pet.json` + `spritesheet.webp`/`.png`, v1 `8×9` or v2 `8×11` with 16-angle look directions) OR custom studio spritesheet directly — with **zero conversion** via `--skin codex:<pet-id>` / `$env:DCC_CUA_SKIN="codex:boba"`, OR import & upgrade it into a portable `dcc-cua.skin.v1` pack (adding harmonized colors, click bursts, celebration effects, DCC signal slots, and Chrome extension sync) via `import_codex_pet.py`!
+5. **Level 5 — Declarative Dynamics & Custom FX Elements (`dynamics`, `fx_layers`, `custom_fx`)**
+   Customize soft-body physics (`enter_style`, `exit_style`, `squash_intensity`, `squash_stiffness`, `vfx_scale`) and compose custom animated visual elements (`ring`, `star`, `orbiter`, `spark_burst`, `halo`, `scanline`, `badge_dot`, `diamond`) per impression/mood purely via JSON. Read [references/fx-extensibility.md](references/fx-extensibility.md).
 
 ## Codex Desktop Pet Interop (Direct & Import)
 

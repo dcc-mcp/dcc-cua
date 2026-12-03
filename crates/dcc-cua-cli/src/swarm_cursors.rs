@@ -112,6 +112,7 @@ pub(crate) fn run(flags: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             font_scale,
             adaptive_resolution,
             reference_height,
+            safe_zone_patrol: None,
         },
     })
     .map_err(io::Error::other)?;

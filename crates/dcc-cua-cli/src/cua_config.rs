@@ -3,18 +3,18 @@
 //! Subcommands:
 //! - `dcc-cua config show [--config <PATH>]` — inspect effective layered config + provenance
 //! - `dcc-cua config init [--force] [--config <PATH>]` — initialize `$DCC_CUA_HOME/config.json` & `skins/`
-//! - `dcc-cua config set [--skin <ID>] [--cursor-scale <F>] [--font-scale <F>] [--dock <MODE>] [--cursor-style <STYLE>] [--lod <LOD>] [--adaptive-resolution | --no-adaptive-resolution] [--reference-height <PX>] [--add-skin-dir <DIR>] [--add-codex-dir <DIR>]`
+//! - `dcc-cua config set [--skin <ID>] [--companion auto|always|off] [--cursor-scale <F>] [--font-scale <F>] [--dock <MODE>] [--cursor-style <STYLE>] [--lod <LOD>] [--adaptive-resolution | --no-adaptive-resolution] [--reference-height <PX>] [--add-skin-dir <DIR>] [--add-codex-dir <DIR>]`
 //! - `dcc-cua config skins [--skin-dir <DIR>] [--codex-pet-dir <DIR>]` — list all discoverable presets, custom skins & Codex pets
 
 use std::path::PathBuf;
 
 use dcc_cua_indicator::swarm_cursors::{
-    CliConfigOverrides, default_home_config_path, discover_available_skins, resolve_cua_config,
-    resolve_skin_from_config, write_config_file,
+    CliConfigOverrides, default_home_config_path, discover_available_skins,
+    parse_companion_mode_str, resolve_cua_config, resolve_skin_from_config, write_config_file,
 };
 use dcc_cua_protocol::swarm_cursors::{
-    DEFAULT_REFERENCE_HEIGHT, SWARM_CONFIG_SCHEMA, SwarmCuaConfig, SwarmCursorLod,
-    SwarmCursorStyle, SwarmDockMode,
+    DEFAULT_REFERENCE_HEIGHT, SWARM_CONFIG_SCHEMA, SwarmCompanionMode, SwarmCuaConfig,
+    SwarmCursorLod, SwarmCursorStyle, SwarmDockMode,
 };
 use serde_json::json;
 
@@ -114,6 +114,12 @@ pub(crate) fn parse_cli_config_overrides(
         ),
     };
     let hud_title = flag_value(flags, "--hud-title");
+    let companion_mode = match flag_value(flags, "--companion") {
+        None => None,
+        Some(raw) => Some(parse_companion_mode_str(&raw).ok_or_else(|| {
+            format!("invalid --companion value: {raw}; expected auto, always, or off")
+        })?),
+    };
 
     Ok(CliConfigOverrides {
         config_path,
@@ -128,6 +134,7 @@ pub(crate) fn parse_cli_config_overrides(
         adaptive_resolution,
         reference_height,
         hud_title,
+        companion_mode,
     })
 }
 
@@ -188,6 +195,7 @@ fn init(flags: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         adaptive_resolution: Some(true),
         reference_height: Some(DEFAULT_REFERENCE_HEIGHT),
         hud_title: None,
+        companion_mode: Some(SwarmCompanionMode::Auto),
     };
     write_config_file(&path, &starter)?;
     let out = json!({
@@ -236,6 +244,9 @@ fn set(flags: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(title) = overrides.hud_title {
         current.hud_title = Some(title);
+    }
+    if let Some(mode) = overrides.companion_mode {
+        current.companion_mode = Some(mode);
     }
     for dir in flag_values(flags, "--add-skin-dir") {
         let trimmed = dir.trim().to_owned();

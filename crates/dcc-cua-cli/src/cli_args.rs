@@ -86,6 +86,7 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--capture-visible",
     "--check",
     "--codex-pet-dir",
+    "--companion",
     "--config",
     "--confirm",
     "--cdp-state",
@@ -518,6 +519,8 @@ pub(super) fn print_help() -> std::io::Result<()> {
   host-ensure [--endpoint PATH] [--grant existing-profile]
   browser-extension plan|status|install-native-host --browser chrome|edge|firefox --extension-id PUBLISHED_ID [--cdp-state available|unavailable]
   browser-extension update --browser chrome|edge|firefox [--check|--apply] [--source-dir PATH] [--target-dir PATH] [--extension-id ID] [--register-native-host]
+  config show|init|set|skins [--skin ID] [--companion auto|always|off] [--dock frame|off|hud|feed] [--cursor-scale F] [--font-scale F]
+  swarm-cursors --window-id HWND [--skin ID] [--dock frame|off|hud|feed] [--lod auto|full|compact|hive] [--capture-visible]
   manifest
   profiles [--state valid|invalid|all] [--profile-store DIR]
                                    # default: list only usable built-in and installed profiles; invalid shows package diagnostics

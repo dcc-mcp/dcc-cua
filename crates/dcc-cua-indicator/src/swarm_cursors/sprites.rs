@@ -253,6 +253,8 @@ pub(crate) fn load_codex_pet_manifest(
             ..SwarmSkinMotion::default()
         },
         effects: SwarmSkinEffects::default(),
+        dynamics: Default::default(),
+        fx_layers: Vec::new(),
         sprites: None,
         sprite_atlas: Some(SwarmSpriteAtlas {
             format,

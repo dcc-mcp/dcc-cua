@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 
 use dcc_cua_protocol::swarm_cursors::{
     DEFAULT_REFERENCE_HEIGHT, MAX_CURSOR_SCALE, MAX_FONT_SCALE, MAX_REFERENCE_HEIGHT,
-    MIN_CURSOR_SCALE, MIN_FONT_SCALE, MIN_REFERENCE_HEIGHT, SwarmCuaConfig, SwarmCursorLod,
-    SwarmCursorStyle, SwarmDockMode, SwarmSkinSpec,
+    MIN_CURSOR_SCALE, MIN_FONT_SCALE, MIN_REFERENCE_HEIGHT, SwarmCompanionMode, SwarmCuaConfig,
+    SwarmCursorLod, SwarmCursorStyle, SwarmDockMode, SwarmSkinSpec,
 };
 use serde::Serialize;
 
@@ -39,6 +39,17 @@ pub struct CliConfigOverrides {
     pub adaptive_resolution: Option<bool>,
     pub reference_height: Option<u32>,
     pub hud_title: Option<String>,
+    pub companion_mode: Option<SwarmCompanionMode>,
+}
+
+#[must_use]
+pub fn parse_companion_mode_str(raw: &str) -> Option<SwarmCompanionMode> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Some(SwarmCompanionMode::Auto),
+        "always" | "on" | "true" | "1" => Some(SwarmCompanionMode::Always),
+        "off" | "none" | "false" | "0" => Some(SwarmCompanionMode::Off),
+        _ => None,
+    }
 }
 
 /// Effective resolved configuration together with provenance and expanded search paths.
@@ -281,6 +292,9 @@ fn record_config_sources(
     if cfg.hud_title.is_some() {
         sources.insert("hud_title".to_owned(), label.to_owned());
     }
+    if cfg.companion_mode.is_some() {
+        sources.insert("companion_mode".to_owned(), label.to_owned());
+    }
 }
 
 /// Resolve the full layered DCC-CUA configuration across built-in defaults,
@@ -310,6 +324,7 @@ pub fn resolve_cua_config(overrides: &CliConfigOverrides) -> Result<ResolvedCuaC
         "font_scale",
         "adaptive_resolution",
         "reference_height",
+        "companion_mode",
     ] {
         sources.insert(key.to_owned(), "default".to_owned());
     }
@@ -446,6 +461,15 @@ pub fn resolve_cua_config(overrides: &CliConfigOverrides) -> Result<ResolvedCuaC
         env_layer.hud_title = Some(v);
         sources.insert("hud_title".to_owned(), "env:DCC_CUA_HUD_TITLE".to_owned());
     }
+    if let Ok(v) = std::env::var("DCC_CUA_COMPANION")
+        && let Some(mode) = parse_companion_mode_str(&v)
+    {
+        env_layer.companion_mode = Some(mode);
+        sources.insert(
+            "companion_mode".to_owned(),
+            "env:DCC_CUA_COMPANION".to_owned(),
+        );
+    }
     merged = merged.merge_overlay(env_layer);
 
     // Layer 4: CLI flags (highest priority)
@@ -482,6 +506,10 @@ pub fn resolve_cua_config(overrides: &CliConfigOverrides) -> Result<ResolvedCuaC
             "adaptive_resolution".to_owned(),
             "cli:--adaptive-resolution".to_owned(),
         );
+    }
+    if let Some(mode) = overrides.companion_mode {
+        cli_layer.companion_mode = Some(mode);
+        sources.insert("companion_mode".to_owned(), "cli:--companion".to_owned());
     }
     if let Some(rh) = overrides.reference_height {
         cli_layer.reference_height = Some(rh);

@@ -10,6 +10,8 @@
 pub(crate) mod canvas;
 pub mod config;
 #[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod dynamics;
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod goop;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod sprites;
@@ -17,6 +19,8 @@ pub(crate) mod sprites;
 pub(crate) mod state;
 #[cfg(windows)]
 mod windows_overlay;
+#[cfg(windows)]
+pub(crate) use windows_overlay::{SwarmOverlaySuppressionGuard, SwarmOverlaySuppressionSource};
 
 use std::path::PathBuf;
 
@@ -25,8 +29,8 @@ use dcc_cua_protocol::swarm_cursors::{SwarmCursorEvent, SwarmOverlaySettings, Sw
 pub use config::{
     CliConfigOverrides, DiscoveredSkin, ResolvedCuaConfig, ResolvedOverlayScales,
     compute_adaptive_scales, default_home_config_path, discover_available_skins,
-    load_skin_spec_with_paths, resolve_cua_config, resolve_cua_home_dir, resolve_skin_from_config,
-    write_config_file,
+    load_skin_spec_with_paths, parse_companion_mode_str, resolve_cua_config, resolve_cua_home_dir,
+    resolve_skin_from_config, write_config_file,
 };
 
 /// Window title used by the native Swarm Cursor overlay window.
@@ -83,6 +87,11 @@ impl SwarmOverlayHandle {
         {
             0
         }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn suppression_source(&self) -> SwarmOverlaySuppressionSource {
+        self.inner.suppression_source()
     }
 
     /// Window title of the overlay window itself.

@@ -156,8 +156,19 @@ impl CompanionNode {
         has_atlas: bool,
     ) -> Self {
         let base_r = (c.goop_radius * scale * c.lifecycle_scale).max(2.0);
-        let mut cx = c.x as f32;
-        let mut cy = c.y as f32 + c.lifecycle_y_offset * scale;
+        let dyn_deform = c.dynamics.compute_deform(
+            c.elapsed_secs,
+            c.signal.as_ref().map(|s| s.impression),
+            c.lifecycle,
+            c.lifecycle_age,
+            [
+                super::state::ENTER_DURATION_SECS,
+                super::state::EXIT_DURATION_SECS,
+            ],
+            &skin.dynamics,
+        );
+        let mut cx = c.x as f32 + dyn_deform.offset_x * scale;
+        let mut cy = c.y as f32 + (c.lifecycle_y_offset + dyn_deform.offset_y) * scale;
 
         // Only opt-in legacy GoopCat uses the window-edge ceiling tab; all open skins
         // use declarative free-hover / figure-8 / bouncy / gentle idle & celebration motion!
@@ -259,20 +270,20 @@ impl CompanionNode {
         let breath = 1.0 + skin.geometry.breathing_amp * c.anim_phase.sin();
         let r = base_r * size_factor * breath;
 
-        // Velocity squash-and-stretch along travel axis (or vertical hop squash-stretch)
+        // Velocity squash-and-stretch along travel axis combined with 2nd-order soft-body dynamics
         let max_s = skin.geometry.stretch_max;
         let (dir_x, dir_y, stretch, squash) = if spd > 22.0 && !is_latched && max_s > 0.001 {
             let amount = ((spd - 22.0) / 920.0).clamp(0.0, max_s);
             (
                 vx / spd,
                 vy / spd,
-                1.0 + amount,
-                1.0 / (1.0 + amount * 0.58),
+                ((1.0 + amount) * dyn_deform.scale_y).clamp(0.42, 1.85),
+                ((1.0 / (1.0 + amount * 0.58)) * dyn_deform.scale_x).clamp(0.42, 1.85),
             )
-        } else if (hop_stretch - 1.0).abs() > 0.002 {
-            (0.0, 1.0, hop_stretch, hop_squash)
         } else {
-            (0.0, 1.0, 1.0, 1.0)
+            let sy = (hop_stretch * dyn_deform.scale_y).clamp(0.42, 1.85);
+            let sx = (hop_squash * dyn_deform.scale_x).clamp(0.42, 1.85);
+            (0.0, 1.0, sy, sx)
         };
 
         let droplet = if allow_ceiling_tab {
@@ -570,6 +581,12 @@ pub(crate) fn draw_goop_scene(
                 scale,
             );
         }
+        // Background action, DCC-ecosystem, expressive & skin-declared custom VFX
+        let vfx_s = scale * skin.dynamics.vfx_scale;
+        draw_action_background_fx(canvas, c, node, vfx_s);
+        draw_dcc_background_fx(canvas, c, node, vfx_s);
+        draw_expressive_background_fx(canvas, c, node, skin, vfx_s);
+        draw_custom_fx_layers(canvas, c, node, skin, scale, SwarmElementLayer::Background);
         // Background DCC/Browser signal-slot auras (respects `effects.aura_style`)
         draw_signal_background_effects(canvas, c, node, skin, scale);
         // Smooth orbiting 3-dot waiting halo when in Waiting lifecycle state
@@ -853,15 +870,26 @@ pub(crate) fn draw_goop_scene(
         draw_companion_particles(canvas, c, node, skin, scale);
         draw_companion_face_and_crown(canvas, c, node, skin, scale);
         draw_signal_foreground_effects(canvas, c, node, skin, scale);
+        let vfx_s = scale * skin.dynamics.vfx_scale;
+        draw_action_foreground_fx(canvas, c, node, vfx_s);
+        draw_dcc_foreground_fx(canvas, c, node, vfx_s);
+        draw_expressive_foreground_fx(canvas, c, node, skin, vfx_s);
+        draw_custom_fx_layers(canvas, c, node, skin, scale, SwarmElementLayer::Foreground);
 
         if node.is_latched || !show_pills {
             continue;
         }
         let signal_tag = format_signal_suffix(c, skin);
+        let verb_covers_sig = |v: &str, sig: &str| -> bool {
+            let vl = v.to_ascii_lowercase();
+            let sl = sig.to_ascii_lowercase();
+            let root = sl.trim_end_matches('e');
+            vl == sl || (root.len() >= 3 && vl.starts_with(root))
+        };
         let label = match (&c.verb, signal_tag.as_deref(), c.target_progress) {
             (Some(v), Some(sig), Some(_)) => {
                 let pct = (c.display_progress * 100.0).round() as i32;
-                if v.eq_ignore_ascii_case(sig) {
+                if verb_covers_sig(v, sig) {
                     format!("{} · {v} {pct}%", c.name)
                 } else {
                     format!("{} · {v} [{sig}] {pct}%", c.name)
@@ -876,7 +904,7 @@ pub(crate) fn draw_goop_scene(
                 format!("{} · {sig} {pct}%", c.name)
             }
             (Some(v), Some(sig), None) => {
-                if v.eq_ignore_ascii_case(sig) {
+                if verb_covers_sig(v, sig) {
                     format!("{} · {v}", c.name)
                 } else {
                     format!("{} · {v} [{sig}]", c.name)
@@ -944,6 +972,105 @@ pub(crate) fn draw_goop_scene(
             );
         }
 
+        let mut detail_text = None;
+        let mut detail_rect = None;
+        if let Some(thought) = c.detail.as_deref()
+            && !thought.is_empty()
+            && c.detail_opacity > 0.04
+        {
+            let dop = op * c.detail_opacity;
+            let node = &nodes[idx];
+            let dtw = measure_text(thought);
+            let d_pad = (10.0 * fscale).round() as i32;
+            let bubble_w = (dtw + d_pad * 2).max((54.0 * fscale) as i32);
+            let bubble_h = (22.0 * fscale).round() as i32;
+            // Place above companion when room exists; when latched in top safe zone,
+            // float gracefully to the side so it never clips off the top edge.
+            let above_y = (node.cy - node.r * 1.32) as i32 - bubble_h - (10.0 * fscale) as i32;
+            let (bx, by, tail_side) = if above_y >= 12 {
+                let x = (node.cx as i32 + (node.r * 0.25) as i32)
+                    .clamp(12, (canvas.width - bubble_w - 12).max(12));
+                (x, above_y, 0i32)
+            } else {
+                let prefer_right =
+                    (node.cx as i32 + (node.r * 1.5) as i32 + bubble_w + 16) < canvas.width;
+                let x = if prefer_right {
+                    (node.cx as i32 + (node.r * 1.45) as i32 + (10.0 * fscale) as i32)
+                        .clamp(12, (canvas.width - bubble_w - 12).max(12))
+                } else {
+                    (node.cx as i32 - (node.r * 1.45) as i32 - bubble_w - (10.0 * fscale) as i32)
+                        .clamp(12, (canvas.width - bubble_w - 12).max(12))
+                };
+                let y = (node.cy as i32 - bubble_h / 2)
+                    .clamp(12, (canvas.height - bubble_h - 12).max(12));
+                (x, y, if prefer_right { 1 } else { -1 })
+            };
+            // Cartoon thought-cloud connector dots leading from companion to bubble
+            let (d1x, d1y, d2x, d2y) = match tail_side {
+                0 => (
+                    node.cx + node.r * 0.45,
+                    node.cy - node.r * 1.05,
+                    (bx as f32 + 12.0 * fscale).min(node.cx + node.r * 0.85),
+                    by as f32 + bubble_h as f32 + 4.5 * fscale,
+                ),
+                1 => (
+                    node.cx + node.r * 1.08,
+                    node.cy - 2.0 * fscale,
+                    bx as f32 - 5.5 * fscale,
+                    by as f32 + bubble_h as f32 * 0.5,
+                ),
+                _ => (
+                    node.cx - node.r * 1.08,
+                    node.cy - 2.0 * fscale,
+                    bx as f32 + bubble_w as f32 + 5.5 * fscale,
+                    by as f32 + bubble_h as f32 * 0.5,
+                ),
+            };
+            canvas.fill_circle(
+                d1x,
+                d1y,
+                2.4 * fscale,
+                Rgba::new(cr, cg, cb, (205.0 * dop) as u8),
+            );
+            canvas.fill_circle(
+                d2x,
+                d2y,
+                3.6 * fscale,
+                Rgba::new(pill_bg.0, pill_bg.1, pill_bg.2, (232.0 * dop) as u8),
+            );
+            canvas.stroke_circle(
+                d2x,
+                d2y,
+                3.6 * fscale,
+                1.1 * fscale,
+                Rgba::new(cr, cg, cb, (205.0 * dop) as u8),
+            );
+            canvas.fill_round_rect(
+                bx as f32,
+                by as f32,
+                bubble_w as f32,
+                bubble_h as f32,
+                (bubble_h as f32) * 0.48,
+                Rgba::new(pill_bg.0, pill_bg.1, pill_bg.2, (232.0 * dop) as u8),
+            );
+            canvas.stroke_round_rect(
+                bx as f32,
+                by as f32,
+                bubble_w as f32,
+                bubble_h as f32,
+                (bubble_h as f32) * 0.48,
+                1.2 * fscale,
+                Rgba::new(cr, cg, cb, (200.0 * dop) as u8),
+            );
+            detail_text = Some(thought.to_owned());
+            detail_rect = Some([
+                bx + d_pad,
+                by + (2.0 * fscale) as i32,
+                bx + bubble_w - d_pad + 4,
+                by + bubble_h - (2.0 * fscale) as i32,
+            ]);
+        }
+
         layouts.push(CursorTextLayout {
             title_text: label,
             title_rect: [
@@ -952,10 +1079,10 @@ pub(crate) fn draw_goop_scene(
                 chip_x + chip_w - pad_x + 4,
                 chip_y + chip_h - (2.0 * fscale) as i32,
             ],
-            detail_text: None,
-            detail_rect: None,
+            detail_text,
+            detail_rect,
             opacity: op,
-            detail_opacity: 0.0,
+            detail_opacity: c.detail_opacity,
             compact_font: true,
         });
     }
@@ -2031,7 +2158,16 @@ fn draw_signal_foreground_effects(
     }
 }
 
+mod action_fx;
+mod custom_fx;
+mod dcc_fx;
+mod expressive_fx;
 mod face_and_badges;
+use action_fx::{draw_action_background_fx, draw_action_foreground_fx};
+use custom_fx::draw_custom_fx_layers;
+use dcc_cua_protocol::swarm_cursors::SwarmElementLayer;
+use dcc_fx::{draw_dcc_background_fx, draw_dcc_foreground_fx};
+use expressive_fx::{draw_expressive_background_fx, draw_expressive_foreground_fx};
 use face_and_badges::draw_companion_face_and_crown;
 
 #[cfg(test)]
