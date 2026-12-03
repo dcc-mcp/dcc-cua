@@ -101,7 +101,9 @@ export default defineUnlistedScript(() => {
           ? "file_input"
           : element instanceof HTMLInputElement && element.type === "checkbox"
             ? "checkbox"
-            : "textbox",
+            : element instanceof HTMLInputElement && element.type === "radio"
+              ? "radio"
+              : "textbox",
       select: "combobox",
       summary: "button",
       textarea: "textbox",
@@ -144,6 +146,8 @@ export default defineUnlistedScript(() => {
     return inViewport ? "in_viewport" : "offscreen";
   }
 
+  const CLICKABLE_ROLES = new Set(["button", "menuitem", "link", "radio", "checkbox", "tab", "option"]);
+
   function elementActions(element: HTMLElement): Action[] {
     if (element.matches(":disabled") || element.getAttribute("aria-disabled") === "true") {
       return [];
@@ -155,20 +159,69 @@ export default defineUnlistedScript(() => {
       return [];
     }
     const actions: Action[] = [];
+    const role = boundedText(element.getAttribute("role"), 64).toLowerCase();
     if (
-      element.matches("a[href],button,input[type=button],input[type=submit],summary") ||
-      element.getAttribute("role") === "button" ||
+      element.matches("a[href],button,input[type=button],input[type=submit],input[type=checkbox],input[type=radio],summary") ||
+      CLICKABLE_ROLES.has(role) ||
       element.hasAttribute("onclick")
     ) {
       actions.push("click");
     }
     if (
-      element.matches("input:not([type=button]):not([type=submit]),textarea") ||
+      element.matches("input:not([type=button]):not([type=submit]):not([type=checkbox]):not([type=radio]),textarea") ||
       element.isContentEditable
     ) {
       actions.push("type");
     }
     return actions;
+  }
+
+  function collectShadowAwareCandidates(selectors: string, limit: number): HTMLElement[] {
+    const prioritized: HTMLElement[] = [];
+    const ordinary: HTMLElement[] = [];
+    const seen = new Set<HTMLElement>();
+    const roots: Array<Document | ShadowRoot> = [document];
+    const maxRoots = 160;
+    const cap = limit + 1;
+    let visitedRoots = 0;
+
+    function pushElement(el: HTMLElement | undefined, highPriority: boolean): void {
+      if (!el || seen.has(el)) return;
+      seen.add(el);
+      if (highPriority) {
+        prioritized.push(el);
+      } else {
+        ordinary.push(el);
+      }
+    }
+
+    while (roots.length > 0 && visitedRoots < maxRoots && prioritized.length + ordinary.length < cap) {
+      const root = roots.shift()!;
+      visitedRoots += 1;
+      const matched = root.querySelectorAll<HTMLElement>(selectors);
+      for (let i = 0; i < matched.length; i += 1) {
+        const el = matched[i];
+        if (!el) continue;
+        const highPriority =
+          isFileInput(el) ||
+          Boolean(el.closest?.("dialog[open],[role=dialog],[aria-modal=true],tp-yt-paper-dialog,ytcp-uploads-dialog"));
+        pushElement(el, highPriority);
+        if (prioritized.length + ordinary.length >= cap && !highPriority) {
+          break;
+        }
+      }
+      if (visitedRoots < maxRoots) {
+        const all = root.querySelectorAll<HTMLElement>("*");
+        const scanBound = Math.min(all.length, 2_500);
+        for (let i = 0; i < scanBound && roots.length + visitedRoots < maxRoots; i += 1) {
+          const host = all[i];
+          if (host?.shadowRoot) {
+            roots.push(host.shadowRoot);
+          }
+        }
+      }
+    }
+    return prioritized.concat(ordinary);
   }
 
   function semanticSnapshot(maxNodes: number) {
@@ -184,16 +237,21 @@ export default defineUnlistedScript(() => {
       "select",
       "summary",
       "[contenteditable=true]",
+      "[contenteditable='']",
       "[onclick]",
       "[role=button]",
       "[role=link]",
       "[role=menuitem]",
+      "[role=radio]",
+      "[role=checkbox]",
+      "[role=tab]",
+      "[role=textbox]",
     ].join(",");
     // Limit expensive per-element style/layout work on pages with a very
     // large number of unrelated candidates. A four-times margin preserves
     // useful coverage while making the work bounded for every snapshot.
     const candidateLimit = Math.min(maxNodes * 4, 1_200);
-    const candidates = document.querySelectorAll<HTMLElement>(selectors);
+    const candidates = collectShadowAwareCandidates(selectors, candidateLimit);
     const refs: Array<Record<string, unknown>> = [];
     const scannedCandidates = Math.min(candidates.length, candidateLimit);
     for (let index = 0; index < scannedCandidates; index += 1) {
@@ -338,13 +396,14 @@ export default defineUnlistedScript(() => {
       }
       setter.call(element, command.text);
     } else if (element.isContentEditable) {
+      element.focus?.();
       element.textContent = command.text;
     } else {
       throw Object.assign(new Error("semantic ref is not a supported text control"), {
         code: "unsupported_control",
       });
     }
-    element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText" }));
+    element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: command.text }));
     element.dispatchEvent(new Event("change", { bubbles: true }));
     return {
       action_attempted: true,

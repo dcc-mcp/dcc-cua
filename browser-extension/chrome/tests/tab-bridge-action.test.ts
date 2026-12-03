@@ -365,3 +365,81 @@ test("tab bridge rejects tampered digest, incomplete chunks, and multi-file on s
     assert.equal(element.files, null);
   }
 });
+
+test("tab bridge pierces open shadow roots and supports ARIA radio/menuitem clicks", () => {
+  let listener: (message: unknown, sender: unknown, response: (value: any) => void) => boolean;
+  class MockEl {
+    tagName: string;
+    type: string;
+    role: string | null;
+    textContent: string;
+    innerText: string;
+    hidden = false;
+    isConnected = true;
+    tabIndex = 0;
+    isContentEditable = false;
+    disabled = false;
+    multiple = true;
+    accept = "video/*";
+    shadowRoot: { querySelectorAll: (sel: string) => MockEl[] } | null = null;
+    clicks = 0;
+    constructor(tagName: string, type: string, role: string | null, text: string) {
+      this.tagName = tagName;
+      this.type = type;
+      this.role = role;
+      this.textContent = text;
+      this.innerText = text;
+    }
+    getAttribute(name: string) { return name === "role" ? this.role : null; }
+    getBoundingClientRect() {
+      return this.type === "file"
+        ? { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 }
+        : { top: 10, left: 10, bottom: 30, right: 120, width: 110, height: 20 };
+    }
+    matches(selector: string) {
+      if (selector === ":disabled") return this.disabled;
+      return this.tagName === "INPUT" && selector.includes("input");
+    }
+    hasAttribute() { return false; }
+    click() { this.clicks += 1; }
+  }
+  const hiddenFile = new MockEl("INPUT", "file", null, "");
+  const radio = new MockEl("TP-YT-PAPER-RADIO-BUTTON", "", "radio", "Public");
+  const host = new MockEl("YTCP-UPLOADS-DIALOG", "", null, "");
+  host.shadowRoot = {
+    querySelectorAll: (sel: string) => (sel === "*" ? [] : [hiddenFile, radio]),
+  };
+  let source = readFileSync(new URL("../entrypoints/tab-bridge.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?;\r?\n/gm, "")
+    .replace("export default defineUnlistedScript", "defineUnlistedScript");
+  runInNewContext(stripTypeScriptTypes(source), {
+    browser: { runtime: { onMessage: { addListener(value: typeof listener) { listener = value; } } } },
+    defineUnlistedScript: (run: () => void) => run(),
+    validateContentCommand, isObject, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
+    snapshotElementName, BrowserSwarmOverlay, atob,
+    document: { title: "YouTube Studio", querySelectorAll: (sel: string) => (sel === "*" ? [host] : []) },
+    location: { origin: "https://studio.youtube.com", href: "https://studio.youtube.com/channel/UC1" },
+    window: { innerWidth: 1280, innerHeight: 800 },
+    crypto: { randomUUID, subtle: webcrypto.subtle },
+    HTMLElement: MockEl, HTMLInputElement: MockEl, HTMLTextAreaElement: class {},
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+  });
+  function command(data: Record<string, unknown>) {
+    let result: any;
+    listener({ type: "dcc_cua_command", command: { schema: "dcc-cua.browser-extension.v1", session_nonce: "yt-1", ...data } }, {}, (value) => { result = value; });
+    return result;
+  }
+  assert.equal(command({ method: "pair" }).ok, true);
+  const snap = command({ method: "snapshot", max_nodes: 50 });
+  assert.equal(snap.ok, true);
+  assert.equal(snap.result.refs.length, 2);
+  const fileRef = snap.result.refs.find((r: any) => r.role === "file_input");
+  const radioRef = snap.result.refs.find((r: any) => r.role === "radio");
+  assert.ok(fileRef);
+  assert.equal(fileRef.visibility, "hidden_file_input");
+  assert.deepEqual(Array.from(fileRef.actions), ["set_input_files"]);
+  assert.ok(radioRef);
+  assert.deepEqual(Array.from(radioRef.actions), ["click"]);
+  assert.equal(command({ method: "click", snapshot_id: snap.result.snapshot_id, ref: radioRef.ref }).ok, true);
+  assert.equal(radio.clicks, 1);
+});
