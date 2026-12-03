@@ -1,5 +1,6 @@
 use crate::update::{
-    install_single_with, latest_release_assets, lock_installation, release_archive_name,
+    companion_binary_names, install_single_with, install_single_with_replacer,
+    is_missing_archive_entry, latest_release_assets, lock_installation, release_archive_name,
     should_install_release, update_entry_name,
 };
 use rstest::rstest;
@@ -164,15 +165,14 @@ fn github_api_asset_urls_are_normalized_to_official_downloads() {
     );
 }
 
-#[cfg(windows)]
 #[rstest]
-fn update_installs_windows_uia_companion_binary_alongside_cli() {
+fn update_installs_platform_companion_artifacts_alongside_cli() {
     let root = tempfile::tempdir().unwrap();
     let (executable, extracted) = update_fixture(root.path());
-    let companion_src = extracted.join("dcc-cua-uia.exe");
-    let companion_dst = root.path().join("dcc-cua-uia.exe");
-    fs::write(&companion_dst, b"old uia worker").unwrap();
-    fs::write(&companion_src, b"new uia worker").unwrap();
+    for companion in companion_binary_names() {
+        fs::write(root.path().join(companion), format!("old {companion}")).unwrap();
+        fs::write(extracted.join(companion), format!("new {companion}")).unwrap();
+    }
 
     install_single_with(&executable, &extracted, |replacement| {
         fs::rename(replacement, &executable)
@@ -180,18 +180,82 @@ fn update_installs_windows_uia_companion_binary_alongside_cli() {
     .unwrap();
 
     assert_eq!(fs::read(&executable).unwrap(), b"new current");
-    assert_eq!(fs::read(&companion_dst).unwrap(), b"new uia worker");
+    for companion in companion_binary_names() {
+        assert_eq!(
+            fs::read(root.path().join(companion)).unwrap(),
+            format!("new {companion}").into_bytes()
+        );
+    }
 }
 
-#[cfg(windows)]
 #[rstest]
-fn invalid_windows_uia_companion_refuses_before_replacing_cli() {
+fn invalid_platform_companion_refuses_before_replacing_cli() {
     let root = tempfile::tempdir().unwrap();
     let (executable, extracted) = update_fixture(root.path());
-    fs::write(extracted.join("dcc-cua-uia.exe"), b"").unwrap();
+    let first_companion = companion_binary_names()
+        .first()
+        .expect("every platform has at least one companion artifact");
+    fs::write(extracted.join(first_companion), b"").unwrap();
 
     assert!(
         install_single_with(&executable, &extracted, |_| panic!("must validate first")).is_err()
     );
     assert_eq!(fs::read(&executable).unwrap(), b"old current");
+}
+
+#[rstest]
+fn missing_tar_archive_member_error_is_recognized() {
+    let tar_missing = self_update::errors::Error::Update(
+        "Could not find the required path in the archive".into(),
+    );
+    assert!(is_missing_archive_entry(&tar_missing));
+
+    let corrupt = self_update::errors::Error::Update("corrupt tar header".into());
+    assert!(!is_missing_archive_entry(&corrupt));
+}
+
+#[rstest]
+fn later_companion_failure_rolls_back_cli_and_earlier_companions() {
+    let root = tempfile::tempdir().unwrap();
+    let (executable, extracted) = update_fixture(root.path());
+    let companions = companion_binary_names();
+    assert!(
+        companions.len() >= 2,
+        "every platform ships at least two companion artifacts"
+    );
+
+    // First companion pre-existed; second companion is newly added and will fail.
+    let first_name = companions[0];
+    let second_name = companions[1];
+    fs::write(root.path().join(first_name), b"old first").unwrap();
+    fs::write(extracted.join(first_name), b"new first").unwrap();
+    fs::write(extracted.join(second_name), b"new second").unwrap();
+
+    let mut calls = 0usize;
+    let error = install_single_with_replacer(
+        &executable,
+        &extracted,
+        |replacement| {
+            fs::copy(replacement, &executable)?;
+            Ok(())
+        },
+        |source, destination| {
+            calls += 1;
+            if calls == 1 {
+                fs::copy(source, destination)?;
+                Ok(())
+            } else {
+                Err(io::Error::other("injected companion staging failure"))
+            }
+        },
+    )
+    .expect_err("second companion failure must fail the update");
+
+    assert!(error.to_string().contains("rolled back update"));
+    assert_eq!(fs::read(&executable).unwrap(), b"old current");
+    assert_eq!(
+        fs::read(root.path().join(first_name)).unwrap(),
+        b"old first"
+    );
+    assert!(!root.path().join(second_name).exists());
 }

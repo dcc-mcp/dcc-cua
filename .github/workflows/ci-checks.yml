@@ -442,6 +442,7 @@ jobs:
           git show "$EXPECTED_SOURCE_SHA:scripts/verify_ci_source_integrity.py" |
             python -B - --repository . --expected "$EXPECTED_SOURCE_SHA"
       - run: cargo build --release --locked -p dcc-cua-cli
+      - run: cargo build --release --locked -p dcc-cua-sdk
       - if: matrix.os == 'windows-latest'
         run: cargo build --release --locked -p dcc-cua-uia
       - name: Run read-only exact X11 release CLI positive and negative cases
@@ -503,17 +504,22 @@ jobs:
           cp THIRD_PARTY_LICENSES.md target/release/THIRD_PARTY_LICENSES.md
           cp README.md target/release/README.md
           cp README.zh-CN.md target/release/README.zh-CN.md
+          cp crates/dcc-cua-sdk/include/dcc_cua_abi.h target/release/dcc_cua_abi.h
           case "$host" in
             x86_64-pc-windows-msvc)
               archive="dist/dcc-cua-${version}-${host}.zip"
               (
                 cd target/release
-                7z a "../../$archive" dcc-cua.exe dcc-cua-uia.exe LICENSE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md assets skills plugins .claude-plugin .codex-plugin .mcp.json
+                7z a "../../$archive" dcc-cua.exe dcc-cua-uia.exe dcc_cua_sdk.dll dcc_cua_abi.h LICENSE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md assets skills plugins .claude-plugin .codex-plugin .mcp.json
               )
               ;;
-            x86_64-unknown-linux-gnu|aarch64-apple-darwin|x86_64-apple-darwin)
+            x86_64-unknown-linux-gnu)
               archive="dist/dcc-cua-${version}-${host}.tar.gz"
-              tar -czf "$archive" -C target/release dcc-cua LICENSE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md assets skills plugins .claude-plugin .codex-plugin .mcp.json
+              tar -czf "$archive" -C target/release dcc-cua libdcc_cua_sdk.so dcc_cua_abi.h LICENSE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md assets skills plugins .claude-plugin .codex-plugin .mcp.json
+              ;;
+            aarch64-apple-darwin|x86_64-apple-darwin)
+              archive="dist/dcc-cua-${version}-${host}.tar.gz"
+              tar -czf "$archive" -C target/release dcc-cua libdcc_cua_sdk.dylib dcc_cua_abi.h LICENSE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md assets skills plugins .claude-plugin .codex-plugin .mcp.json
               ;;
             *)
               echo "unsupported PR-CI release host: $host" >&2

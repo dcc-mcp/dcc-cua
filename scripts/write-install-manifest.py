@@ -43,7 +43,23 @@ SUPPORTED_TARGETS = {
     "x86_64-apple-darwin": "dcc-cua",
 }
 COMPANION_BINARIES: dict[str, tuple[str, ...]] = {
-    "x86_64-pc-windows-msvc": ("dcc-cua-uia.exe",),
+    "x86_64-pc-windows-msvc": (
+        "dcc-cua-uia.exe",
+        "dcc_cua_sdk.dll",
+        "dcc_cua_abi.h",
+    ),
+    "x86_64-unknown-linux-gnu": (
+        "libdcc_cua_sdk.so",
+        "dcc_cua_abi.h",
+    ),
+    "aarch64-apple-darwin": (
+        "libdcc_cua_sdk.dylib",
+        "dcc_cua_abi.h",
+    ),
+    "x86_64-apple-darwin": (
+        "libdcc_cua_sdk.dylib",
+        "dcc_cua_abi.h",
+    ),
 }
 
 
