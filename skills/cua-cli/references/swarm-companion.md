@@ -47,7 +47,16 @@ dcc-cua config skins                  # list built-in presets, custom packs, and
 | **Waiting & Deep Sleep** | `wait` → `sleep` | Orbiting 3-dot halo (`> 1.8s` idle), transitioning smoothly into cozy floating `zZz` particles on long waits (`> 10s`) |
 | **Flexible Micro-Thoughts** | `thought` | Short, natural rotating cartoon thoughts (avoiding stiff boilerplate like *"this is a long task please wait"*) |
 | **Warning / Blocker** | `mood: "warn"` | Amber alert aura + cartoon sweat droplet |
-| **Completion & Exit** | `done` → `remove: true` | Celebratory bounce + voxel confetti + `✓` badge, followed by graceful shrink/fade exit & border dissolve |
+| **DCC Rigging** | `rig` | Articulated FK/IK kite-diamond bone chain, glowing joint pivots & skin-weight heat halo |
+| **DCC Bucket Rendering** | `render` | Dancing `[  ]` Arnold/Cycles-style render buckets + raytrace sweep scanline |
+| **DCC Solver / Sim** | `sim` | 12 swirling FLIP/Pyro advection vortex particles with velocity trails & pressure rings |
+| **DCC UV / Shader / Keyframe** | `uv` / `shader` / `keyframe` | 4×4 UV checkerboard with seam pins / glossy Lookdev Fresnel sphere / sweeping timeline with golden `◆` keyframes |
+| **Exaggerated Liquify** | `liquify` | Soft-body viscous melt into a glossy puddle with falling gravity drips & elastic rebound on exit |
+| **Exaggerated Explode** | `explode` | Overpressure puff → 12-point comic blast star, dual shockwaves, 14 ballistic gravity shards & smoke puffs |
+| **Permission / Security Wall** | `permission` | Red-amber hexagonal laser forcefield + animated padlock + horizontal wall-bump recoil shake & sweat drops |
+| **Glitch / Error** | `glitch` | RGB chromatic ghost split + horizontal scan-tear bars + crackling electric zig-zag arcs |
+| **Dynamics Enter / Exit** | `Entering` → `Exiting` | Ballistic drop-in with landing squash & dust spark ring; anticipation crouch → hyper-stretch supernova star pop on exit |
+| **Completion** | `done` | Celebratory bounce + voxel confetti + `✓` badge |
 
 ## 3. Explicit Multi-Agent Hives & OBS Showcases (`dcc-cua swarm-cursors`)
 

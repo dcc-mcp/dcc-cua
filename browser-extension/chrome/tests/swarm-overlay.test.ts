@@ -73,6 +73,15 @@ test("push accepts rich action telemetry fields cleanly without DOM", () => {
       thought: "Typing away…",
       signal: { domain: "browser", impression: "web" },
     });
+    for (const imp of ["rig", "render", "sim", "uv", "shader", "keyframe", "liquify", "explode", "permission", "glitch"] as const) {
+      overlay.push({
+        agent_id: "voxy-browser",
+        x: 220,
+        y: 140,
+        thought: `Testing ${imp}`,
+        signal: { domain: "dcc", impression: imp },
+      });
+    }
     overlay.clear();
   });
 });

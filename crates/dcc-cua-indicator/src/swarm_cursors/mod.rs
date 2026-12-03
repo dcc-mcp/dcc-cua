@@ -10,6 +10,8 @@
 pub(crate) mod canvas;
 pub mod config;
 #[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) mod dynamics;
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod goop;
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) mod sprites;

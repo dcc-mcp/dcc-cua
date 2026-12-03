@@ -31,9 +31,9 @@ paired browser tabs via `BrowserSwarmOverlay`) automatically attaches the unifie
   + keystroke sparks (`Type`, strictly never echoing raw typed text/secrets), external web
   radar waves (`Web`), cross-window directional portal warp-in (`SwitchWindow` + `portal_from`),
   cartoon sweat droplet (`Warn`), and natural rotating micro-thought bubbles (`thought`).
-- **5-Phase Lifecycle**: **Entering** (elastic pop-in / portal warp) → **Working** →
-  **Waiting / Sleep** → **Completing** (bounce + confetti + `✓`) → **Exiting** (shrink/fade
-  + border dissolve).
+- **DCC Ecosystem VFX**: articulated FK/IK bone chain & weight-paint halo (`rig`), dancing `[  ]` render buckets (`render`), swirling fluid/particle solver vortex (`sim`), 4×4 UV checkerboard (`uv`), glossy Lookdev material sphere (`shader`), and sweeping golden timeline diamonds (`keyframe`).
+- **Exaggerated Creative & Safety VFX**: viscous molten puddle + gravity drips (`liquify`), multi-stage comic blast + 14 ballistic shards + smoke (`explode`), red-amber hexagonal laser forcefield + animated padlock + horizontal bump shake (`permission`), and RGB chromatic split + electric arcs (`glitch`).
+- **Soft-Body Dynamics & 5-Phase Lifecycle**: 2nd-order squash-and-stretch springs (velocity stretch + braking jello wobble), **Entering** (ballistic drop + landing squash + dust spark ring) → **Working** → **Waiting / Sleep** → **Completing** (bounce + confetti + `✓`) → **Exiting** (anticipation crouch → hyper-stretch supernova star pop + border dissolve).
 
 ## Explicit Multi-Agent Hives & OBS Showcases
 

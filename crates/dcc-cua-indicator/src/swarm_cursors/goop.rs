@@ -156,8 +156,16 @@ impl CompanionNode {
         has_atlas: bool,
     ) -> Self {
         let base_r = (c.goop_radius * scale * c.lifecycle_scale).max(2.0);
-        let mut cx = c.x as f32;
-        let mut cy = c.y as f32 + c.lifecycle_y_offset * scale;
+        let dyn_deform = c.dynamics.compute_deform(
+            c.elapsed_secs,
+            c.signal.as_ref().map(|s| s.impression),
+            c.lifecycle,
+            c.lifecycle_age,
+            super::state::ENTER_DURATION_SECS,
+            super::state::EXIT_DURATION_SECS,
+        );
+        let mut cx = c.x as f32 + dyn_deform.offset_x * scale;
+        let mut cy = c.y as f32 + (c.lifecycle_y_offset + dyn_deform.offset_y) * scale;
 
         // Only opt-in legacy GoopCat uses the window-edge ceiling tab; all open skins
         // use declarative free-hover / figure-8 / bouncy / gentle idle & celebration motion!
@@ -259,20 +267,20 @@ impl CompanionNode {
         let breath = 1.0 + skin.geometry.breathing_amp * c.anim_phase.sin();
         let r = base_r * size_factor * breath;
 
-        // Velocity squash-and-stretch along travel axis (or vertical hop squash-stretch)
+        // Velocity squash-and-stretch along travel axis combined with 2nd-order soft-body dynamics
         let max_s = skin.geometry.stretch_max;
         let (dir_x, dir_y, stretch, squash) = if spd > 22.0 && !is_latched && max_s > 0.001 {
             let amount = ((spd - 22.0) / 920.0).clamp(0.0, max_s);
             (
                 vx / spd,
                 vy / spd,
-                1.0 + amount,
-                1.0 / (1.0 + amount * 0.58),
+                ((1.0 + amount) * dyn_deform.scale_y).clamp(0.42, 1.85),
+                ((1.0 / (1.0 + amount * 0.58)) * dyn_deform.scale_x).clamp(0.42, 1.85),
             )
-        } else if (hop_stretch - 1.0).abs() > 0.002 {
-            (0.0, 1.0, hop_stretch, hop_squash)
         } else {
-            (0.0, 1.0, 1.0, 1.0)
+            let sy = (hop_stretch * dyn_deform.scale_y).clamp(0.42, 1.85);
+            let sx = (hop_squash * dyn_deform.scale_x).clamp(0.42, 1.85);
+            (0.0, 1.0, sy, sx)
         };
 
         let droplet = if allow_ceiling_tab {
@@ -570,8 +578,10 @@ pub(crate) fn draw_goop_scene(
                 scale,
             );
         }
-        // Background action VFX (projected route, click laser ray, drag tether, web radar, portal warp)
+        // Background action, DCC-ecosystem & exaggerated expressive VFX
         draw_action_background_fx(canvas, c, node, scale);
+        draw_dcc_background_fx(canvas, c, node, scale);
+        draw_expressive_background_fx(canvas, c, node, scale);
         // Background DCC/Browser signal-slot auras (respects `effects.aura_style`)
         draw_signal_background_effects(canvas, c, node, skin, scale);
         // Smooth orbiting 3-dot waiting halo when in Waiting lifecycle state
@@ -856,6 +866,8 @@ pub(crate) fn draw_goop_scene(
         draw_companion_face_and_crown(canvas, c, node, skin, scale);
         draw_signal_foreground_effects(canvas, c, node, skin, scale);
         draw_action_foreground_fx(canvas, c, node, scale);
+        draw_dcc_foreground_fx(canvas, c, node, scale);
+        draw_expressive_foreground_fx(canvas, c, node, scale);
 
         if node.is_latched || !show_pills {
             continue;
@@ -2140,8 +2152,12 @@ fn draw_signal_foreground_effects(
 }
 
 mod action_fx;
+mod dcc_fx;
+mod expressive_fx;
 mod face_and_badges;
 use action_fx::{draw_action_background_fx, draw_action_foreground_fx};
+use dcc_fx::{draw_dcc_background_fx, draw_dcc_foreground_fx};
+use expressive_fx::{draw_expressive_background_fx, draw_expressive_foreground_fx};
 use face_and_badges::draw_companion_face_and_crown;
 
 #[cfg(test)]

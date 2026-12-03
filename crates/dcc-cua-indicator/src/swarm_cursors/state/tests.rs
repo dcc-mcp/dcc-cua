@@ -1,3 +1,4 @@
+use dcc_cua_protocol::swarm_cursors::SwarmSignalDomain;
 use rstest::rstest;
 
 use super::*;
@@ -308,4 +309,86 @@ fn click_ray_hold_charge_portal_warp_and_safe_zone_patrol_work_end_to_end() {
         "safe zone patrol should stay near top safe inset, got {}",
         patrolled.target_y
     );
+}
+
+#[rstest]
+fn dynamics_liquify_explode_permission_and_enter_exit_squash_work() {
+    let mut scene = SwarmSceneState::default();
+    let rect = [0, 0, 1280, 720];
+    let t0 = Instant::now();
+
+    // 1. Dynamic ballistic entrance lands and triggers elastic impact ring
+    scene.apply_event(base_event("voxy", 0.5, 0.5), rect, t0);
+    for step in 1..=14 {
+        scene.step(0.02, t0 + Duration::from_millis(step * 20));
+    }
+    let after_land = scene.cursors.get("voxy").expect("alive");
+    assert!(after_land.dynamics.enter_landed);
+    assert!(after_land.dynamics.enter_impact_age.is_some());
+
+    // 2. Liquify melts into wide flat puddle
+    let mut liq = base_event("voxy", 0.5, 0.5);
+    liq.signal = Some(SwarmSignalSlot {
+        domain: SwarmSignalDomain::Dcc,
+        impression: SwarmCursorImpression::Liquify,
+        ..SwarmSignalSlot::default()
+    });
+    let t1 = t0 + Duration::from_millis(600);
+    scene.apply_event(liq, rect, t1);
+    for step in 1..=25 {
+        scene.step(0.03, t1 + Duration::from_millis(step * 30));
+    }
+    let melted = scene.cursors.get("voxy").unwrap();
+    assert!(melted.dynamics.melt_amount > 0.75);
+    let deform = melted.dynamics.compute_deform(
+        melted.elapsed_secs,
+        Some(SwarmCursorImpression::Liquify),
+        melted.lifecycle,
+        melted.lifecycle_age,
+        ENTER_DURATION_SECS,
+        EXIT_DURATION_SECS,
+    );
+    assert!(deform.scale_x > 1.35 && deform.scale_y < 0.75);
+
+    // 3. Explode detonates cleanly with recoil & timers, Permission bumps & shakes
+    let mut exp = base_event("voxy", 0.5, 0.5);
+    exp.signal = Some(SwarmSignalSlot {
+        domain: SwarmSignalDomain::Dcc,
+        impression: SwarmCursorImpression::Explode,
+        ..SwarmSignalSlot::default()
+    });
+    let t2 = t1 + Duration::from_millis(900);
+    scene.apply_event(exp, rect, t2);
+    scene.step(0.20, t2 + Duration::from_millis(200));
+    assert!(
+        scene
+            .cursors
+            .get("voxy")
+            .unwrap()
+            .dynamics
+            .explode_age
+            .is_some()
+    );
+
+    let mut perm = base_event("voxy", 0.5, 0.5);
+    perm.signal = Some(SwarmSignalSlot {
+        domain: SwarmSignalDomain::Generic,
+        impression: SwarmCursorImpression::Permission,
+        ..SwarmSignalSlot::default()
+    });
+    let t3 = t2 + Duration::from_millis(300);
+    scene.apply_event(perm, rect, t3);
+    let blocked = scene.cursors.get("voxy").unwrap();
+    assert_eq!(blocked.mood, SwarmGoopMood::Warn);
+    assert!(blocked.dynamics.permission_shake_age.is_some());
+
+    // 4. Exiting plays anticipation crouch -> hyper-stretch supernova launch before removal
+    let mut exit_ev = base_event("voxy", 0.5, 0.5);
+    exit_ev.remove = true;
+    let t4 = t3 + Duration::from_millis(100);
+    scene.apply_event(exit_ev, rect, t4);
+    scene.step(0.20, t4 + Duration::from_millis(200));
+    let exiting = scene.cursors.get("voxy").unwrap();
+    assert_eq!(exiting.lifecycle, CursorLifecycle::Exiting);
+    assert!(exiting.dynamics.exit_launched);
 }

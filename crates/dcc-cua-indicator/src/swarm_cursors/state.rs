@@ -12,14 +12,15 @@ use dcc_cua_protocol::swarm_cursors::{
     parse_hex_rgb,
 };
 
+use super::dynamics::CompanionDynamics;
 use super::sprites::SpriteCache;
 
 const MAX_TRAIL_POINTS: usize = 14;
 const MAX_PULSES: usize = 4;
 const PULSE_DURATION_SECS: f32 = 0.52;
 const HANDOFF_DURATION_SECS: f32 = 1.65;
-const ENTER_DURATION_SECS: f32 = 0.38;
-const EXIT_DURATION_SECS: f32 = 0.36;
+pub(crate) const ENTER_DURATION_SECS: f32 = 0.38;
+pub(crate) const EXIT_DURATION_SECS: f32 = 0.36;
 const AUTO_WAIT_IDLE_SECS: f32 = 1.8;
 pub(crate) const CLICK_RAY_DURATION_SECS: f32 = 0.50;
 pub(crate) const PORTAL_WARP_DURATION_SECS: f32 = 0.65;
@@ -134,6 +135,8 @@ pub(crate) struct ActiveSwarmCursor {
     pub lifecycle_y_offset: f32,
     pub was_tethered: bool,
     pub snap_droplet: Option<[f32; 4]>, // [x, y, radius, age_secs]
+    /// Second-order soft-body squash/recoil/melt/explode/barrier dynamics.
+    pub dynamics: CompanionDynamics,
 }
 
 #[derive(Debug)]
@@ -548,6 +551,10 @@ impl SwarmSceneState {
                 cursor.look_at = effective_look_at;
             }
             if let Some(ray) = click_ray_target {
+                let rdx = ray[0] - cursor.x as f32;
+                let rdy = ray[1] - cursor.y as f32;
+                let rlen = rdx.hypot(rdy).max(1.0);
+                cursor.dynamics.trigger_laser_recoil(rdx / rlen, rdy / rlen);
                 cursor.click_ray_target = Some(ray);
                 cursor.click_ray_age = 0.0;
                 if cursor.pulses.len() >= MAX_PULSES {
@@ -591,22 +598,41 @@ impl SwarmSceneState {
                 cursor.parent_id = event.parent_id;
             }
             if let Some(sig) = event.signal {
-                if sig.impression == SwarmCursorImpression::Done && event.mood.is_none() {
-                    if cursor.mood != SwarmGoopMood::Happy {
-                        cursor.celebrate_age = 0.0;
+                match sig.impression {
+                    SwarmCursorImpression::Done => {
+                        if event.mood.is_none() {
+                            if cursor.mood != SwarmGoopMood::Happy {
+                                cursor.celebrate_age = 0.0;
+                            }
+                            cursor.mood = SwarmGoopMood::Happy;
+                        }
+                        cursor.dynamics.kick_squash(6.0);
                     }
-                    cursor.mood = SwarmGoopMood::Happy;
-                } else if sig.impression == SwarmCursorImpression::Warn && event.mood.is_none() {
-                    cursor.mood = SwarmGoopMood::Warn;
+                    SwarmCursorImpression::Warn | SwarmCursorImpression::Glitch => {
+                        if event.mood.is_none() {
+                            cursor.mood = SwarmGoopMood::Warn;
+                        }
+                    }
+                    SwarmCursorImpression::Permission => {
+                        if event.mood.is_none() {
+                            cursor.mood = SwarmGoopMood::Warn;
+                        }
+                        cursor.dynamics.trigger_permission_bump();
+                    }
+                    SwarmCursorImpression::Explode => {
+                        cursor.dynamics.trigger_explode();
+                    }
+                    _ => {}
                 }
                 cursor.signal = Some(sig);
             }
             cursor.last_event_at = now;
             cursor.ttl = ttl;
             if cursor.lifecycle == CursorLifecycle::Exiting {
-                // Re-awakened mid-exit: smoothly animate back in!
+                // Re-awakened mid-exit: smoothly animate back in with ballistic bounce!
                 cursor.lifecycle = CursorLifecycle::Entering;
                 cursor.lifecycle_age = 0.0;
+                cursor.dynamics.reset_for_enter();
             } else if cursor.lifecycle != CursorLifecycle::Entering {
                 let is_done = cursor.mood == SwarmGoopMood::Happy
                     || cursor
@@ -685,10 +711,27 @@ impl SwarmSceneState {
                     .mood
                     .unwrap_or_else(|| match event.signal.as_ref().map(|s| s.impression) {
                         Some(SwarmCursorImpression::Done) => SwarmGoopMood::Happy,
-                        Some(SwarmCursorImpression::Warn) => SwarmGoopMood::Warn,
+                        Some(
+                            SwarmCursorImpression::Warn
+                            | SwarmCursorImpression::Permission
+                            | SwarmCursorImpression::Glitch,
+                        ) => SwarmGoopMood::Warn,
                         Some(SwarmCursorImpression::Idle) | None => SwarmGoopMood::Idle,
                         Some(_) => SwarmGoopMood::Work,
                     });
+            let mut init_dynamics = CompanionDynamics::default();
+            match event.signal.as_ref().map(|s| s.impression) {
+                Some(SwarmCursorImpression::Explode) => init_dynamics.trigger_explode(),
+                Some(SwarmCursorImpression::Permission) => init_dynamics.trigger_permission_bump(),
+                Some(SwarmCursorImpression::Liquify) => init_dynamics.melt_amount = 0.25,
+                _ => {}
+            }
+            if let Some(ray) = click_ray_target {
+                let rdx = ray[0] - init_x as f32;
+                let rdy = ray[1] - init_y as f32;
+                let rlen = rdx.hypot(rdy).max(1.0);
+                init_dynamics.trigger_laser_recoil(rdx / rlen, rdy / rlen);
+            }
             let init_subd = target_subd_ratio(
                 event.signal.as_ref(),
                 init_mood,
@@ -782,6 +825,7 @@ impl SwarmSceneState {
                     lifecycle_y_offset: 0.0,
                     was_tethered: latch_anchor.is_some(),
                     snap_droplet: None,
+                    dynamics: init_dynamics,
                 },
             );
         }
@@ -1029,13 +1073,24 @@ impl SwarmSceneState {
                 cursor.lifecycle_age = 0.0;
             }
 
+            // Advance second-order soft-body squash, recoil, liquify melt, explode & enter/exit dynamics!
+            let cur_impression = cursor.signal.as_ref().map(|s| s.impression);
+            cursor.dynamics.step(
+                dt_secs,
+                [cursor.vx as f32, cursor.vy as f32],
+                cursor.lifecycle,
+                cursor.lifecycle_age,
+                [ENTER_DURATION_SECS, EXIT_DURATION_SECS],
+                cur_impression,
+            );
+
             match cursor.lifecycle {
                 CursorLifecycle::Entering => {
                     let u = (cursor.lifecycle_age / ENTER_DURATION_SECS).clamp(0.0, 1.0);
-                    let overshoot = 1.0 - (-8.0 * u).exp() * (u * 9.5).cos();
-                    cursor.lifecycle_scale = (0.24 + 0.76 * overshoot).clamp(0.20, 1.25);
-                    cursor.opacity = (u / 0.45).clamp(0.0, 1.0);
-                    cursor.lifecycle_y_offset = (1.0 - u) * (1.0 - u) * 12.0;
+                    let overshoot = 1.0 - (-8.5 * u).exp() * (u * 10.5).cos();
+                    cursor.lifecycle_scale = (0.30 + 0.70 * overshoot).clamp(0.25, 1.24);
+                    cursor.opacity = (u / 0.35).clamp(0.0, 1.0);
+                    cursor.lifecycle_y_offset = 0.0;
                 }
                 CursorLifecycle::Active | CursorLifecycle::Completing => {
                     let is_holding = cursor.hold_progress.is_some()
@@ -1118,14 +1173,20 @@ impl SwarmSceneState {
                 }
                 CursorLifecycle::Exiting => {
                     let u = (cursor.lifecycle_age / EXIT_DURATION_SECS).clamp(0.0, 1.0);
-                    cursor.lifecycle_scale = if u < 0.25 {
-                        1.0 + (u / 0.25) * 0.08
+                    cursor.lifecycle_scale = if u < 0.28 {
+                        // Anticipation crouch holds full volume before warp launch!
+                        1.0 + (u / 0.28) * 0.06
                     } else {
-                        let v = (u - 0.25) / 0.75;
-                        1.08 * (1.0 - v * v) + 0.16 * (v * v)
+                        let v = (u - 0.28) / 0.72;
+                        1.06 * (1.0 - v * v) + 0.14 * (v * v)
                     };
-                    cursor.opacity = (1.0 - u * u).clamp(0.0, 1.0);
-                    cursor.lifecycle_y_offset = -14.0 * u * u;
+                    cursor.opacity = if u < 0.28 {
+                        1.0
+                    } else {
+                        let v = (u - 0.28) / 0.72;
+                        (1.0 - v).clamp(0.0, 1.0)
+                    };
+                    cursor.lifecycle_y_offset = 0.0;
                     if cursor.lifecycle_age >= EXIT_DURATION_SECS || cursor.opacity <= 0.001 {
                         expired.push(id.clone());
                     }

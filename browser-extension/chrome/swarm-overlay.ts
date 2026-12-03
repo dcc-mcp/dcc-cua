@@ -81,9 +81,15 @@ export type SwarmCursorImpression =
   | "boolean"
   | "rig"
   | "uv"
+  | "shader"
+  | "keyframe"
   | "light"
   | "render"
   | "sim"
+  | "liquify"
+  | "explode"
+  | "permission"
+  | "glitch"
   | "done"
   | "warn";
 
@@ -849,6 +855,10 @@ export class BrowserSwarmOverlay {
       .aura[data-mode="ring"]{display:block;border-radius:999px;border:1.8px solid var(--c);opacity:.78;}
       .aura[data-mode="corners"]{display:block;border:1.6px dashed var(--c);border-radius:6px;}
       .aura[data-mode="warn"]{display:block;border:2px solid #F59E0B;box-shadow:0 0 10px rgba(245,158,11,.55);}
+      .aura[data-mode="permission"]{display:block;border:2.4px solid #EF4444;border-radius:10px;box-shadow:0 0 16px rgba(239,68,68,.75),inset 0 0 10px rgba(251,146,60,.45);animation:holdPulse .45s ease-in-out infinite alternate;}
+      .aura[data-mode="glitch"]{display:block;border:2px dashed #22D3EE;box-shadow:-4px 0 0 rgba(34,211,238,.7),4px 0 0 rgba(244,63,94,.7);}
+      .aura[data-mode="liquify"]{display:block;inset:auto -14px -10px -14px;height:14px;border-radius:999px;background:color-mix(in srgb,var(--c) 72%,transparent);box-shadow:0 0 14px var(--c);}
+      .aura[data-mode="sim"]{display:block;border-radius:999px;border:2px dashed var(--c);box-shadow:0 0 12px color-mix(in srgb,var(--c) 55%,transparent);animation:auraSpin .75s linear infinite;}
       .aura[data-mode="wait"]{display:block;border-radius:999px;border:2px solid transparent;border-top-color:var(--c);border-right-color:color-mix(in srgb,var(--c) 45%,transparent);animation:auraSpin .9s linear infinite;}
       .aura[data-mode="web"]{display:block;border-radius:999px;border:2px solid var(--c);animation:ringPop 1.15s ease-out infinite;}
       .aura[data-mode="hold"]{display:block;border-radius:999px;border:2.4px solid var(--c);box-shadow:0 0 12px var(--c);animation:holdPulse .55s ease-in-out infinite alternate;}
@@ -1052,7 +1062,10 @@ export class BrowserSwarmOverlay {
       const [hx, hy] = rayTarget ?? [tx, ty];
       this.spawnHoldChargeRing(hx, hy, hp, color);
     }
-    if (tool === "type" || event.signal?.impression === "type") {
+    if (event.signal?.impression === "explode") {
+      this.spawnRing(tx, ty, "#F97316");
+      this.spawnVoxelBurst(tx, ty, "#F97316", true);
+    } else if (tool === "type" || event.signal?.impression === "type") {
       const [sx, sy] = state.lookAt ?? [tx + 18, ty - 6];
       this.spawnVoxelBurst(sx, sy, color);
     } else if (
@@ -1107,7 +1120,11 @@ export class BrowserSwarmOverlay {
     } else if (auraPolicy === "corners") {
       auraMode = "corners";
     } else {
-      if (state.mood === "warn" || imp === "warn") auraMode = "warn";
+      if (imp === "permission") auraMode = "permission";
+      else if (imp === "glitch") auraMode = "glitch";
+      else if (imp === "liquify") auraMode = "liquify";
+      else if (imp === "sim") auraMode = "sim";
+      else if (state.mood === "warn" || imp === "warn") auraMode = "warn";
       else if (imp === "web") auraMode = "web";
       else if (imp === "hold") auraMode = "hold";
       else if (imp === "wait") auraMode = "wait";
@@ -1540,25 +1557,46 @@ export class BrowserSwarmOverlay {
         }
 
         let lifecycleScale = 1.0;
+        let dynScaleX = 1.0;
+        let dynScaleY = 1.0;
+        let dynOffsetX = 0;
         let lifecycleOpacity = 1.0;
         let lifecycleY = 0;
         if (c.lifecycle === "entering") {
           const u = Math.min(1, Math.max(0, (now - c.enterStartedAt) / ENTER_DURATION_MS));
-          const overshoot = 1 - Math.exp(-8 * u) * Math.cos(u * 9.5);
-          lifecycleScale = 0.22 + 0.78 * overshoot;
-          lifecycleOpacity = Math.min(1, u / 0.45);
-          lifecycleY = (1 - u) * (1 - u) * 14;
+          const overshoot = 1 - Math.exp(-8.5 * u) * Math.cos(u * 10.5);
+          lifecycleScale = 0.30 + 0.70 * overshoot;
+          lifecycleOpacity = Math.min(1, u / 0.35);
+          if (u < 0.44) {
+            const d = 1 - u / 0.44;
+            lifecycleY = -d * d * 34;
+            dynScaleX = 0.80;
+            dynScaleY = 1.26;
+          } else {
+            const b = (u - 0.44) / 0.56;
+            const land = Math.exp(-b * 5.2) * Math.cos(b * 9.5);
+            dynScaleX = 1 + 0.34 * land;
+            dynScaleY = 1 - 0.28 * land;
+            lifecycleY = -Math.sin(b * Math.PI) * (1 - b) * 10;
+          }
         } else if (c.lifecycle === "exiting") {
           const exitStart = c.exitStartedAt ?? now;
           const u = Math.min(1, Math.max(0, (now - exitStart) / EXIT_DURATION_MS));
-          if (u < 0.25) {
-            lifecycleScale = 1.0 + (u / 0.25) * 0.08;
+          if (u < 0.30) {
+            const crouch = u / 0.30;
+            lifecycleScale = 1.0 + crouch * 0.06;
+            dynScaleX = 1 + 0.30 * crouch;
+            dynScaleY = 1 - 0.28 * crouch;
+            lifecycleY = crouch * 7;
+            lifecycleOpacity = 1.0;
           } else {
-            const v = (u - 0.25) / 0.75;
-            lifecycleScale = 1.08 * (1 - v * v) + 0.16 * (v * v);
+            const v = (u - 0.30) / 0.70;
+            lifecycleScale = 1.06 * (1 - v * v) + 0.14 * (v * v);
+            dynScaleX = 0.52;
+            dynScaleY = 1.65;
+            lifecycleOpacity = Math.max(0, 1 - v * v);
+            lifecycleY = -v * v * 40;
           }
-          lifecycleOpacity = Math.max(0, 1 - u * u);
-          lifecycleY = -14 * u * u;
         } else if (c.lifecycle === "waiting") {
           lifecycleScale = 1.0 + Math.sin(now * 0.0036) * 0.038;
           lifecycleOpacity = 0.92 + 0.08 * Math.cos(now * 0.0036);
@@ -1568,6 +1606,19 @@ export class BrowserSwarmOverlay {
           const hop = Math.abs(Math.sin(ct * 7.5)) * Math.exp(-ct * 1.35) * hopHeight;
           lifecycleY = -hop * 11;
           lifecycleScale = 1.0 + hop * 0.09;
+        }
+        const impNow = c.signal?.impression;
+        if (impNow === "liquify") {
+          dynScaleX *= 1.58 + Math.sin(now * 0.005) * 0.06;
+          dynScaleY *= 0.56 - Math.sin(now * 0.005) * 0.04;
+          lifecycleY += 9;
+        } else if (impNow === "permission") {
+          const age = Math.max(0, (now - c.lastEventAt) / 850);
+          if (age < 1) dynOffsetX += Math.sin(age * 36) * 10 * (1 - age) * (1 - age);
+        } else if (impNow === "glitch") {
+          const step = Math.floor(now / 36);
+          dynOffsetX += Math.sin(step * 17.3) * 4;
+          lifecycleY += Math.cos(step * 31.7) * 2;
         }
 
         c.waitDotsEl.dataset.active = c.lifecycle === "waiting" ? "true" : "false";
@@ -1606,7 +1657,7 @@ export class BrowserSwarmOverlay {
             hoverY = Math.sin(now * 0.004) * 1.6 * hoverAmp;
           }
         }
-        c.wrapEl.style.transform = `translate(calc(-50% + ${hoverX.toFixed(1)}px), calc(-50% + ${(hoverY + lifecycleY).toFixed(1)}px)) scale(${scaleFactor.toFixed(3)})`;
+        c.wrapEl.style.transform = `translate(calc(-50% + ${(hoverX + dynOffsetX).toFixed(1)}px), calc(-50% + ${(hoverY + lifecycleY).toFixed(1)}px)) scale(${(scaleFactor * dynScaleX).toFixed(3)}, ${(scaleFactor * dynScaleY).toFixed(3)})`;
         if (c.bodyRect) c.bodyRect.setAttribute("rx", c.subdRx.toFixed(2));
         if (c.sideRect) c.sideRect.setAttribute("rx", c.subdRx.toFixed(2));
 
