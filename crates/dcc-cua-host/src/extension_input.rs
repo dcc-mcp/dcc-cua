@@ -145,7 +145,10 @@ impl ExtensionObservation {
         if !node["actions"]
             .as_array()
             .is_some_and(|actions| actions.iter().any(|action| action == method))
-            || node["visibility"] != "in_viewport"
+            || !matches!(
+                node["visibility"].as_str(),
+                Some("in_viewport" | "offscreen")
+            )
             || node["states"]["disabled"] != false
         {
             return Err(HostError::Protocol(

@@ -13,12 +13,42 @@ const PAIR_POLL_INTERVAL: Duration = Duration::from_millis(200);
 const EXTENSIONS_MENU_SETTLE: Duration = Duration::from_millis(350);
 const ACTIVATE_SETTLE: Duration = Duration::from_millis(180);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct UiaElementTarget {
     pub element_token: String,
     pub element_index: Option<u32>,
     pub name: String,
     pub class_name: Option<String>,
+    pub bounds: Option<[f64; 4]>,
+}
+
+/// Map the center of a UIA virtual-desktop bounding box `[x, y, width, height]`
+/// into the `coordinate_space` image pixel coordinates of a fresh `snapshot`.
+#[must_use]
+pub fn map_uia_bounds_center_to_snapshot_px(
+    bounds: [f64; 4],
+    snapshot: &Value,
+) -> Option<(f64, f64)> {
+    let cs = snapshot.get("coordinate_space")?;
+    let img_w = cs.get("width").and_then(Value::as_f64)?;
+    let img_h = cs.get("height").and_then(Value::as_f64)?;
+    let sr = cs.get("source_rect")?.as_array()?;
+    if sr.len() != 4 || img_w <= 0.0 || img_h <= 0.0 {
+        return None;
+    }
+    let sx = sr[0].as_f64()?;
+    let sy = sr[1].as_f64()?;
+    let sw = sr[2].as_f64()?;
+    let sh = sr[3].as_f64()?;
+    if sw <= 0.0 || sh <= 0.0 {
+        return None;
+    }
+    let cx = ((bounds[0] + bounds[2] * 0.5) - sx) * (img_w / sw);
+    let cy = ((bounds[1] + bounds[3] * 0.5) - sy) * (img_h / sh);
+    if !cx.is_finite() || !cy.is_finite() || cx < 0.0 || cy < 0.0 || cx > img_w || cy > img_h {
+        return None;
+    }
+    Some((cx, cy))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -251,15 +281,19 @@ fn target_from_node(map: &serde_json::Map<String, Value>) -> Option<UiaElementTa
     {
         return None;
     }
-    if let Some(bounds) = map.get("bounds") {
-        let has_positive_box = bounds.as_object().is_some_and(|rect| {
-            rect.get("width").and_then(Value::as_f64).unwrap_or(0.0) > 0.0
-                && rect.get("height").and_then(Value::as_f64).unwrap_or(0.0) > 0.0
-        });
-        if !has_positive_box {
+    let parsed_bounds = if let Some(bounds) = map.get("bounds") {
+        let rect = bounds.as_object()?;
+        let x = rect.get("x").and_then(Value::as_f64)?;
+        let y = rect.get("y").and_then(Value::as_f64)?;
+        let width = rect.get("width").and_then(Value::as_f64)?;
+        let height = rect.get("height").and_then(Value::as_f64)?;
+        if width <= 0.0 || height <= 0.0 {
             return None;
         }
-    }
+        Some([x, y, width, height])
+    } else {
+        None
+    };
     let token = map
         .get("element_token")
         .and_then(Value::as_str)
@@ -280,6 +314,7 @@ fn target_from_node(map: &serde_json::Map<String, Value>) -> Option<UiaElementTa
         element_index,
         name,
         class_name,
+        bounds: parsed_bounds,
     })
 }
 
@@ -323,7 +358,12 @@ fn name_matches_extension(node_name: &str, extension_name: &str) -> bool {
         return false;
     }
     let first_line = node_name.lines().next().unwrap_or("").trim().to_ascii_lowercase();
-    first_line == expected || first_line.starts_with(&expected)
+    if first_line == expected || first_line.starts_with(&expected) {
+        return true;
+    }
+    // After the DCC-CUA extension calls `browser.action.setTitle(...)`, Chromium replaces
+    // "DCC-CUA Browser Provider" with dynamic status tooltips like "DCC-CUA: unpaired — ...".
+    expected == DEFAULT_EXTENSION_NAME.to_ascii_lowercase() && first_line.starts_with("dcc-cua:")
 }
 
 /// Locate a pinned `DCC-CUA Browser Provider` button on the browser toolbar.
@@ -549,20 +589,40 @@ pub(super) async fn execute_browser_extension_pair(
     let prior_ids = provider_ids(&initial_status);
 
     // Ensure the exact bound browser window is visible/foreground when permitted.
+    // Note: Windows `restore_activate` performs a single SetForegroundWindow after unminimizing,
+    // whereas `activate` runs the full 3-phase raise + AttachThreadInput foreground path.
     let state = host.session.window_state().await;
     let state = host.finish_observation_sensitive_attempt(state)?;
     host.observe_target_state(&state);
     let availability = dcc_cua_core::ComputerUseTargetAvailability::from_window_state(&state);
     if (!availability.foreground || availability.minimized) && activate_if_needed {
-        if host.allow_restore_activate {
-            let activated = host.session.restore_activate().await;
+        if availability.minimized {
+            if !host.allow_restore_activate {
+                return Err(HostError::Protocol(
+                    "target_minimized: exact browser window is minimized and restore_activate is not granted"
+                        .into(),
+                ));
+            }
+            let restored = host.session.restore_activate().await;
+            let restore_res = host.finish_observation_sensitive_attempt(restored);
+            tokio::time::sleep(ACTIVATE_SETTLE).await;
+            if restore_res.is_err() {
+                let recheck = host.session.window_state().await;
+                let recheck = host.finish_observation_sensitive_attempt(recheck)?;
+                host.observe_target_state(&recheck);
+                let after = dcc_cua_core::ComputerUseTargetAvailability::from_window_state(&recheck);
+                if after.minimized {
+                    restore_res?;
+                } else if !after.foreground {
+                    let activated = host.session.activate().await;
+                    let _ = host.finish_observation_sensitive_attempt(activated)?;
+                    tokio::time::sleep(ACTIVATE_SETTLE).await;
+                }
+            }
+        } else {
+            let activated = host.session.activate().await;
             let _ = host.finish_observation_sensitive_attempt(activated)?;
             tokio::time::sleep(ACTIVATE_SETTLE).await;
-        } else {
-            return Err(HostError::Protocol(
-                "target_not_foreground: exact browser window must be foreground to pair extension"
-                    .into(),
-            ));
         }
     }
 
@@ -829,5 +889,32 @@ mod tests {
         );
         let menu = find_extensions_menu_button(&tree).unwrap();
         assert_eq!(menu.element_token, "tok-menu");
+        assert_eq!(menu.bounds, Some([1703.0, 353.0, 52.0, 52.0]));
+
+        // Dynamic post-setTitle Chromium tooltip ("DCC-CUA: unpaired — ...") is matched too!
+        let dynamic_tree = json!({
+            "elements": [
+                {
+                    "role": "Button",
+                    "class_name": "ToolbarActionView",
+                    "name": "DCC-CUA: unpaired — Select the exact tab and click to pair.\n想要访问此网站",
+                    "enabled": true,
+                    "offscreen": false,
+                    "bounds": { "x": -777, "y": 332, "width": 51, "height": 52 },
+                    "element_token": "tok-dynamic"
+                }
+            ]
+        });
+        let dyn_btn = find_extension_toolbar_button(&dynamic_tree, DEFAULT_EXTENSION_NAME).unwrap();
+        assert_eq!(dyn_btn.element_token, "tok-dynamic");
+        let snap = json!({
+            "coordinate_space": {
+                "width": 1568,
+                "height": 941,
+                "source_rect": [-2046, 262, 1787, 1071]
+            }
+        });
+        let (px, py) = map_uia_bounds_center_to_snapshot_px(dyn_btn.bounds.unwrap(), &snap).unwrap();
+        assert!((px - 1135.9).abs() < 0.5 && (py - 84.3).abs() < 0.5);
     }
 }

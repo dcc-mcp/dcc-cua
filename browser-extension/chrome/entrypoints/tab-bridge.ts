@@ -177,11 +177,16 @@ export default defineUnlistedScript(() => {
   }
 
   function collectShadowAwareCandidates(selectors: string, limit: number): HTMLElement[] {
+    const MODAL_SELECTOR =
+      'dialog[open],[role="dialog"],[aria-modal="true"],tp-yt-paper-dialog,ytcp-uploads-dialog';
     const prioritized: HTMLElement[] = [];
     const ordinary: HTMLElement[] = [];
     const seen = new Set<HTMLElement>();
-    const roots: Array<Document | ShadowRoot> = [document];
-    const maxRoots = 160;
+    const seenRoots = new Set<Document | ShadowRoot>([document]);
+    const roots: Array<{ root: Document | ShadowRoot; inModal: boolean }> = [
+      { root: document, inModal: false },
+    ];
+    const maxRoots = 320;
     const cap = limit + 1;
     let visitedRoots = 0;
 
@@ -195,16 +200,48 @@ export default defineUnlistedScript(() => {
       }
     }
 
+    function enqueueShadowRoot(sr: ShadowRoot | null | undefined, inModal: boolean): void {
+      if (!sr || seenRoots.has(sr) || roots.length + visitedRoots >= maxRoots) return;
+      seenRoots.add(sr);
+      if (inModal) {
+        roots.unshift({ root: sr, inModal: true });
+      } else {
+        roots.push({ root: sr, inModal: false });
+      }
+    }
+
+    // Prioritize open modal/dialog shadow trees (e.g. YouTube Studio's <ytcp-uploads-dialog>
+    // appended at the end of <body> after thousands of background dashboard elements).
+    try {
+      const modals = document.querySelectorAll<HTMLElement>(MODAL_SELECTOR);
+      for (let m = 0; m < modals.length; m += 1) {
+        const modal = modals[m];
+        if (!modal) continue;
+        const modalMatched = modal.querySelectorAll<HTMLElement>(selectors);
+        for (let i = 0; i < modalMatched.length; i += 1) {
+          pushElement(modalMatched[i], true);
+        }
+        enqueueShadowRoot(modal.shadowRoot, true);
+        const modalAll = modal.querySelectorAll<HTMLElement>("*");
+        const modalScanBound = Math.min(modalAll.length, 2_000);
+        for (let i = 0; i < modalScanBound; i += 1) {
+          enqueueShadowRoot(modalAll[i]?.shadowRoot, true);
+        }
+      }
+    } catch {
+      // Fall back to standard document-order traversal if a synthetic DOM lacks selector support.
+    }
+
     while (roots.length > 0 && visitedRoots < maxRoots && prioritized.length + ordinary.length < cap) {
-      const root = roots.shift()!;
+      const next = roots.shift()!;
+      const { root, inModal } = next;
       visitedRoots += 1;
       const matched = root.querySelectorAll<HTMLElement>(selectors);
       for (let i = 0; i < matched.length; i += 1) {
         const el = matched[i];
         if (!el) continue;
         const highPriority =
-          isFileInput(el) ||
-          Boolean(el.closest?.("dialog[open],[role=dialog],[aria-modal=true],tp-yt-paper-dialog,ytcp-uploads-dialog"));
+          inModal || isFileInput(el) || Boolean(el.closest?.(MODAL_SELECTOR));
         pushElement(el, highPriority);
         if (prioritized.length + ordinary.length >= cap && !highPriority) {
           break;
@@ -216,7 +253,8 @@ export default defineUnlistedScript(() => {
         for (let i = 0; i < scanBound && roots.length + visitedRoots < maxRoots; i += 1) {
           const host = all[i];
           if (host?.shadowRoot) {
-            roots.push(host.shadowRoot);
+            const hostInModal = inModal || Boolean(host.closest?.(MODAL_SELECTOR));
+            enqueueShadowRoot(host.shadowRoot, hostInModal);
           }
         }
       }
@@ -314,13 +352,18 @@ export default defineUnlistedScript(() => {
     }
     const entry = state.refs.get(command.ref);
     const allowHiddenFile = action === "set_input_files" && entry !== undefined && isFileInput(entry.element);
+    const vis = entry ? visibility(entry.element) : "hidden";
+    const visOk = allowHiddenFile || vis === "in_viewport" || vis === "offscreen";
     if (!entry || !entry.element.isConnected || !entry.actions.includes(action)
       || !elementActions(entry.element).includes(action)
-      || (!allowHiddenFile && visibility(entry.element) !== "in_viewport")
+      || !visOk
       || elementName(entry.element) !== entry.name || elementRole(entry.element) !== entry.role) {
       throw Object.assign(new Error("semantic ref is stale or does not allow this action"), {
         code: "stale_observation",
       });
+    }
+    if (!allowHiddenFile && vis === "offscreen" && typeof entry.element.scrollIntoView === "function") {
+      entry.element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
     }
     state.refs.clear();
     state.snapshotId = null;
@@ -450,6 +493,28 @@ export default defineUnlistedScript(() => {
     fileEntry.chunks[command.chunk_index] = bytes;
     fileEntry.bytes = nextFileBytes;
     staged.totalBytes = nextTotalBytes;
+    const isMilestone =
+      command.chunk_index === 0 ||
+      command.chunk_index + 1 === command.total_chunks ||
+      command.chunk_index % 2 === 0;
+    if (isMilestone && typeof window !== "undefined") {
+      const progress = Math.min(1, Math.max(0.02, (command.chunk_index + 1) / Math.max(1, command.total_chunks)));
+      swarmOverlay.push({
+        agent_id: "voxy-browser",
+        name: "Voxy",
+        role: "browser",
+        color: "#16B9E6",
+        space: "window_px",
+        x: window.innerWidth * 0.5,
+        y: window.innerHeight * 0.5,
+        tool: "inspect",
+        verb: "Uploading",
+        detail: `Streaming chunk ${command.chunk_index + 1}/${command.total_chunks}`,
+        progress,
+        ttl_ms: 9000,
+        signal: { domain: "browser", impression: "wait", subd_level: 1, badge: "Upload" },
+      });
+    }
     return {
       upload_id: command.upload_id,
       file_index: command.file_index,
@@ -552,10 +617,13 @@ export default defineUnlistedScript(() => {
         y: targetRect.top + targetRect.height * 0.5,
         highlight_rect: [targetRect.left, targetRect.top, targetRect.width, targetRect.height],
         tool: "click",
-        verb: "Upload",
+        mood: "happy",
+        verb: "Uploaded",
         detail: `Attached ${command.files.length} file${command.files.length === 1 ? "" : "s"}`,
+        progress: 1,
+        ttl_ms: 6000,
         effect: "pulse",
-        signal: { domain: "browser", impression: "done", subd_level: 1, badge: "Upload" },
+        signal: { domain: "browser", impression: "done", subd_level: 2, badge: "Done" },
       });
       element.dispatchEvent(new Event("input", { bubbles: true }));
       element.dispatchEvent(new Event("change", { bubbles: true }));
@@ -610,6 +678,7 @@ export default defineUnlistedScript(() => {
       state.snapshotId = null;
       state.stagedUpload = null;
       state.refs.clear();
+      swarmOverlay.push({ agent_id: "voxy-browser", x: 0, y: 0, remove: true });
       return { invalidated: true, pairing_required: true };
     }
     if (command.method === "click") return click(command);

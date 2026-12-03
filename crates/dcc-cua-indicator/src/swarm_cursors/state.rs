@@ -18,7 +18,18 @@ const MAX_TRAIL_POINTS: usize = 14;
 const MAX_PULSES: usize = 4;
 const PULSE_DURATION_SECS: f32 = 0.52;
 const HANDOFF_DURATION_SECS: f32 = 1.65;
-const FADE_OUT_SECS: f32 = 0.45;
+const ENTER_DURATION_SECS: f32 = 0.38;
+const EXIT_DURATION_SECS: f32 = 0.36;
+const AUTO_WAIT_IDLE_SECS: f32 = 1.8;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CursorLifecycle {
+    Entering,
+    Active,
+    Waiting,
+    Completing,
+    Exiting,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct TrailSample {
@@ -98,6 +109,10 @@ pub(crate) struct ActiveSwarmCursor {
     pub blink_timer: f32,
     /// Seconds elapsed since entering `Happy` / `Done` celebration (drives Voxy's original hop + voxel confetti!).
     pub celebrate_age: f32,
+    pub lifecycle: CursorLifecycle,
+    pub lifecycle_age: f32,
+    pub lifecycle_scale: f32,
+    pub lifecycle_y_offset: f32,
     pub was_tethered: bool,
     pub snap_droplet: Option<[f32; 4]>, // [x, y, radius, age_secs]
 }
@@ -313,7 +328,14 @@ impl SwarmSceneState {
         now: Instant,
     ) {
         if event.remove {
-            self.cursors.remove(&event.agent_id);
+            if let Some(cursor) = self.cursors.get_mut(&event.agent_id)
+                && cursor.lifecycle != CursorLifecycle::Exiting
+            {
+                cursor.lifecycle = CursorLifecycle::Exiting;
+                cursor.lifecycle_age = 0.0;
+                cursor.highlight_rect = None;
+                cursor.rubber_band_from = None;
+            }
             return;
         }
         let (tx, ty) = resolve_point(event.space, event.x, event.y, overlay_rect);
@@ -472,7 +494,33 @@ impl SwarmSceneState {
             }
             cursor.last_event_at = now;
             cursor.ttl = ttl;
-            cursor.opacity = 1.0;
+            if cursor.lifecycle == CursorLifecycle::Exiting {
+                // Re-awakened mid-exit: smoothly animate back in!
+                cursor.lifecycle = CursorLifecycle::Entering;
+                cursor.lifecycle_age = 0.0;
+            } else if cursor.lifecycle != CursorLifecycle::Entering {
+                let is_done = cursor.mood == SwarmGoopMood::Happy
+                    || cursor
+                        .signal
+                        .as_ref()
+                        .is_some_and(|s| s.impression == SwarmCursorImpression::Done);
+                let is_wait = cursor
+                    .signal
+                    .as_ref()
+                    .is_some_and(|s| s.impression == SwarmCursorImpression::Wait);
+                cursor.lifecycle = if is_done {
+                    CursorLifecycle::Completing
+                } else if is_wait {
+                    CursorLifecycle::Waiting
+                } else {
+                    CursorLifecycle::Active
+                };
+            }
+            cursor.opacity = if cursor.lifecycle == CursorLifecycle::Entering {
+                cursor.opacity.max(0.05)
+            } else {
+                1.0
+            };
             if trigger_pulse {
                 if cursor.pulses.len() >= MAX_PULSES {
                     cursor.pulses.remove(0);
@@ -594,6 +642,10 @@ impl SwarmSceneState {
                     look_dy: 0.15,
                     blink_timer: 0.0,
                     celebrate_age: 0.0,
+                    lifecycle: CursorLifecycle::Entering,
+                    lifecycle_age: 0.0,
+                    lifecycle_scale: 1.0,
+                    lifecycle_y_offset: 0.0,
                     was_tethered: latch_anchor.is_some(),
                     snap_droplet: None,
                 },
@@ -779,16 +831,77 @@ impl SwarmSceneState {
                 (1.0 - (detail_age - 2.6) / 0.6).clamp(0.0, 1.0)
             };
 
-            // Cursor TTL fade-out
+            // Lifecycle state machine: Entering -> Active <-> Waiting -> Completing -> Exiting
+            cursor.lifecycle_age += dt_secs;
             let idle = now.saturating_duration_since(cursor.last_event_at);
-            if idle > cursor.ttl {
-                let past = idle.saturating_sub(cursor.ttl).as_secs_f32();
-                cursor.opacity = (1.0 - past / FADE_OUT_SECS).clamp(0.0, 1.0);
-                if cursor.opacity <= 0.001 {
-                    expired.push(id.clone());
+            let idle_secs = idle.as_secs_f32();
+            if cursor.lifecycle != CursorLifecycle::Exiting && idle > cursor.ttl {
+                cursor.lifecycle = CursorLifecycle::Exiting;
+                cursor.lifecycle_age = 0.0;
+                cursor.highlight_rect = None;
+                cursor.rubber_band_from = None;
+            } else if cursor.lifecycle == CursorLifecycle::Entering
+                && cursor.lifecycle_age >= ENTER_DURATION_SECS
+            {
+                let is_done = cursor.mood == SwarmGoopMood::Happy
+                    || cursor
+                        .signal
+                        .as_ref()
+                        .is_some_and(|s| s.impression == SwarmCursorImpression::Done);
+                let is_wait = cursor
+                    .signal
+                    .as_ref()
+                    .is_some_and(|s| s.impression == SwarmCursorImpression::Wait);
+                cursor.lifecycle = if is_done {
+                    CursorLifecycle::Completing
+                } else if is_wait {
+                    CursorLifecycle::Waiting
+                } else {
+                    CursorLifecycle::Active
+                };
+                cursor.lifecycle_age = 0.0;
+            } else if cursor.lifecycle == CursorLifecycle::Active
+                && idle_secs >= AUTO_WAIT_IDLE_SECS
+                && cursor.path_elapsed >= cursor.path_duration
+                && cursor.mood != SwarmGoopMood::Happy
+                && cursor.mood != SwarmGoopMood::Warn
+            {
+                cursor.lifecycle = CursorLifecycle::Waiting;
+                cursor.lifecycle_age = 0.0;
+            }
+
+            match cursor.lifecycle {
+                CursorLifecycle::Entering => {
+                    let u = (cursor.lifecycle_age / ENTER_DURATION_SECS).clamp(0.0, 1.0);
+                    let overshoot = 1.0 - (-8.0 * u).exp() * (u * 9.5).cos();
+                    cursor.lifecycle_scale = (0.24 + 0.76 * overshoot).clamp(0.20, 1.25);
+                    cursor.opacity = (u / 0.45).clamp(0.0, 1.0);
+                    cursor.lifecycle_y_offset = (1.0 - u) * (1.0 - u) * 12.0;
                 }
-            } else {
-                cursor.opacity = 1.0;
+                CursorLifecycle::Active | CursorLifecycle::Completing => {
+                    cursor.lifecycle_scale = 1.0;
+                    cursor.opacity = 1.0;
+                    cursor.lifecycle_y_offset = 0.0;
+                }
+                CursorLifecycle::Waiting => {
+                    cursor.lifecycle_scale = 1.0 + (cursor.anim_phase * 1.15).sin() * 0.038;
+                    cursor.opacity = 0.92 + 0.08 * (cursor.anim_phase * 1.15).cos();
+                    cursor.lifecycle_y_offset = (cursor.anim_phase * 1.15).sin() * 2.4;
+                }
+                CursorLifecycle::Exiting => {
+                    let u = (cursor.lifecycle_age / EXIT_DURATION_SECS).clamp(0.0, 1.0);
+                    cursor.lifecycle_scale = if u < 0.25 {
+                        1.0 + (u / 0.25) * 0.08
+                    } else {
+                        let v = (u - 0.25) / 0.75;
+                        1.08 * (1.0 - v * v) + 0.16 * (v * v)
+                    };
+                    cursor.opacity = (1.0 - u * u).clamp(0.0, 1.0);
+                    cursor.lifecycle_y_offset = -14.0 * u * u;
+                    if cursor.lifecycle_age >= EXIT_DURATION_SECS || cursor.opacity <= 0.001 {
+                        expired.push(id.clone());
+                    }
+                }
             }
         }
 
@@ -993,5 +1106,59 @@ mod tests {
                 assert!(ox <= 0 || oy <= 0, "pills should not overlap: {a:?} vs {b:?}");
             }
         }
+    }
+
+    #[test]
+    fn lifecycle_state_machine_animates_enter_wait_complete_and_graceful_exit() {
+        let mut scene = SwarmSceneState::default();
+        let rect = [0, 0, 1280, 720];
+        let t0 = Instant::now();
+
+        // 1. Spawn enters `Entering`, ramps scale/opacity smoothly on step(), then settles to Active
+        scene.apply_event(base_event("voxy", 0.5, 0.5), rect, t0);
+        assert_eq!(scene.cursors.get("voxy").expect("spawned").lifecycle, CursorLifecycle::Entering);
+        scene.step(0.016, t0 + Duration::from_millis(16));
+        let entering = scene.cursors.get("voxy").expect("entering");
+        assert_eq!(entering.lifecycle, CursorLifecycle::Entering);
+        assert!(entering.lifecycle_scale < 0.7 && entering.opacity < 0.5);
+
+        for i in 2..=26 {
+            scene.step(0.016, t0 + Duration::from_millis(i * 16));
+        }
+        let active = scene.cursors.get("voxy").expect("active after enter");
+        assert_eq!(active.lifecycle, CursorLifecycle::Active);
+        assert!((active.opacity - 1.0).abs() < 1e-3);
+        assert!((active.lifecycle_scale - 1.0).abs() < 1e-3);
+
+        // 2. Staying idle > AUTO_WAIT_IDLE_SECS transitions automatically into Waiting state animation
+        let t_wait = t0 + Duration::from_millis(2400);
+        scene.step(0.016, t_wait);
+        let waiting = scene.cursors.get("voxy").expect("auto waiting");
+        assert_eq!(waiting.lifecycle, CursorLifecycle::Waiting);
+
+        // 3. Done / Happy signal enters Completing state
+        let mut done_ev = base_event("voxy", 0.5, 0.5);
+        done_ev.signal = Some(SwarmSignalSlot {
+            impression: SwarmCursorImpression::Done,
+            ..Default::default()
+        });
+        scene.apply_event(done_ev, rect, t_wait + Duration::from_millis(20));
+        let completing = scene.cursors.get("voxy").expect("completing");
+        assert_eq!(completing.lifecycle, CursorLifecycle::Completing);
+
+        // 4. `remove: true` plays graceful Exiting shrink/fade instead of instant snap-out
+        let mut rm = base_event("voxy", 0.5, 0.5);
+        rm.remove = true;
+        let t_rm = t_wait + Duration::from_millis(80);
+        scene.apply_event(rm, rect, t_rm);
+        let exiting = scene.cursors.get("voxy").expect("still animating exit");
+        assert_eq!(exiting.lifecycle, CursorLifecycle::Exiting);
+        scene.step(0.18, t_rm + Duration::from_millis(180));
+        let mid_exit = scene.cursors.get("voxy").expect("mid-exit still visible");
+        assert!(mid_exit.opacity < 0.9 && mid_exit.opacity > 0.1);
+        for i in 1..=20 {
+            scene.step(0.02, t_rm + Duration::from_millis(180 + i * 20));
+        }
+        assert!(scene.cursors.is_empty(), "cursor should be pruned after exit animation finishes");
     }
 }

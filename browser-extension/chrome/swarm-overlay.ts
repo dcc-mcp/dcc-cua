@@ -504,6 +504,11 @@ function resolveImpressionOverride(
 }
 
 const SPRING_OMEGA = 24;
+const ENTER_DURATION_MS = 380;
+const EXIT_DURATION_MS = 360;
+const AUTO_WAIT_IDLE_MS = 1800;
+
+export type SwarmCursorLifecycle = "entering" | "active" | "waiting" | "completing" | "exiting";
 
 interface CursorState {
   id: string;
@@ -511,6 +516,10 @@ interface CursorState {
   color: string;
   tool: SwarmCursorTool;
   mood: SwarmGoopMood;
+  lifecycle: SwarmCursorLifecycle;
+  enterStartedAt: number;
+  exitStartedAt: number | null;
+  celebrateStartedAt: number | null;
   signal: SwarmSignalSlot | null;
   subdRx: number;
   radius: number;
@@ -542,6 +551,7 @@ interface CursorState {
   happyEyesGroup: SVGGElement | null;
   doneBadgeEl: HTMLDivElement;
   auraEl: HTMLDivElement;
+  waitDotsEl: HTMLDivElement;
   pillEl: HTMLDivElement;
   pillText: HTMLSpanElement;
   progressBar: HTMLDivElement;
@@ -741,8 +751,16 @@ export class BrowserSwarmOverlay {
     style.textContent = `
       .stage{position:fixed;inset:0;pointer-events:none;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;}
       .svg-layer{position:fixed;inset:0;width:100vw;height:100vh;pointer-events:none;}
-      .frame-border{position:fixed;inset:0;pointer-events:none;display:none;border:2px solid color-mix(in srgb,var(--skin-primary,#16B9E6) 78%,transparent);box-shadow:inset 0 0 38px color-mix(in srgb,var(--skin-primary,#16B9E6) 52%,transparent),inset 0 0 14px color-mix(in srgb,var(--skin-secondary,#0A74DA) 46%,transparent);animation:frameBreathe 1.8s ease-in-out infinite;}
+      .frame-border{position:fixed;inset:0;pointer-events:none;opacity:0;transition:opacity 320ms cubic-bezier(.2,.8,.3,1);border:2px solid color-mix(in srgb,var(--skin-primary,#16B9E6) 78%,transparent);box-shadow:inset 0 0 38px color-mix(in srgb,var(--skin-primary,#16B9E6) 52%,transparent),inset 0 0 14px color-mix(in srgb,var(--skin-secondary,#0A74DA) 46%,transparent);}
+      .frame-border[data-visible="true"]{opacity:1;animation:frameBreathe 1.8s ease-in-out infinite;}
       @keyframes frameBreathe{0%,100%{opacity:.52}50%{opacity:1}}
+      .wait-dots{position:absolute;inset:-10px;pointer-events:none;display:none;animation:auraSpin 2.2s linear infinite;}
+      .wait-dots[data-active="true"]{display:block;}
+      .wait-dots span{position:absolute;width:4.5px;height:4.5px;border-radius:999px;background:var(--c);box-shadow:0 0 6px var(--c);animation:waitPulse 1.2s ease-in-out infinite;}
+      .wait-dots span:nth-child(1){top:0;left:50%;transform:translateX(-50%);}
+      .wait-dots span:nth-child(2){bottom:5px;left:4px;animation-delay:.4s;}
+      .wait-dots span:nth-child(3){bottom:5px;right:4px;animation-delay:.8s;}
+      @keyframes waitPulse{0%,100%{opacity:.35;scale:.75}50%{opacity:1;scale:1.25}}
       .hud{position:fixed;top:14px;right:18px;display:none;align-items:center;gap:8px;padding:calc(6px * var(--font-scale,1)) calc(14px * var(--font-scale,1));border-radius:999px;background:rgba(11,31,69,0.90);border:1.5px solid var(--skin-primary,#16B9E6);color:#E9F6FB;font-size:calc(11.5px * var(--font-scale,1));font-weight:600;letter-spacing:.03em;}
       .hud-dot{width:8px;height:8px;border-radius:3px;background:var(--skin-primary,#16B9E6);}
       .cursor{position:fixed;left:0;top:0;will-change:transform,opacity;pointer-events:none;}
@@ -818,7 +836,7 @@ export class BrowserSwarmOverlay {
     const id = String(event.agent_id ?? "").trim().slice(0, 64);
     if (!id) return;
     if (event.remove) {
-      this.removeCursor(id);
+      this.beginExitCursor(id);
       return;
     }
     if (!this.ensureMounted()) {
@@ -845,12 +863,19 @@ export class BrowserSwarmOverlay {
           : "work");
 
     let state = this.cursors.get(id);
+    let freshlySpawned = false;
     if (!state) {
       const parent = event.parent_id ? this.cursors.get(event.parent_id) : undefined;
       const sx = parent ? parent.x : tx;
       const sy = parent ? parent.y : ty;
       state = this.createCursor(id, name, color, tool, mood, event.signal ?? null, sx, sy, tx, ty, now, ttlMs);
       this.cursors.set(id, state);
+      freshlySpawned = true;
+    } else if (state.lifecycle === "exiting") {
+      // Re-awakened during exit animation -> smoothly re-enter!
+      state.lifecycle = "entering";
+      state.enterStartedAt = now;
+      state.exitStartedAt = null;
     }
     state.name = name;
     state.color = color;
@@ -858,6 +883,15 @@ export class BrowserSwarmOverlay {
     const wasHappy = state.mood === "happy";
     state.mood = mood;
     if (event.signal !== undefined) state.signal = event.signal;
+    if (!freshlySpawned && state.lifecycle !== "entering") {
+      if (mood === "happy" || event.signal?.impression === "done") {
+        state.lifecycle = "completing";
+      } else if (event.signal?.impression === "wait") {
+        state.lifecycle = "waiting";
+      } else {
+        state.lifecycle = "active";
+      }
+    }
     const radiusMul = Math.max(0.5, Math.min(2.0, impOverride?.radius_scale ?? 1.0));
     if (typeof event.radius === "number") {
       state.targetRadius = Math.max(10, Math.min(48, event.radius * radiusMul));
@@ -871,8 +905,14 @@ export class BrowserSwarmOverlay {
     state.ty = ty;
     state.ttlMs = ttlMs;
     state.lastEventAt = now;
+    if (freshlySpawned) {
+      this.spawnRing(tx, ty, color);
+    }
     if (mood === "happy" && !wasHappy) {
+      state.celebrateStartedAt = now;
       this.spawnVoxelBurst(tx, ty, color, true);
+    } else if (mood !== "happy") {
+      state.celebrateStartedAt = null;
     }
     if (event.verb !== undefined) state.verb = event.verb.slice(0, 36);
     if (event.detail !== undefined) {
@@ -1097,6 +1137,7 @@ export class BrowserSwarmOverlay {
     root.innerHTML = `
       <div class="voxy-wrap">
         <div class="aura"></div>
+        <div class="wait-dots"><span></span><span></span><span></span></div>
         ${bodyHtml}
         <div class="done-badge"></div>
       </div>
@@ -1122,6 +1163,10 @@ export class BrowserSwarmOverlay {
       color,
       tool,
       mood,
+      lifecycle: "entering",
+      enterStartedAt: now,
+      exitStartedAt: null,
+      celebrateStartedAt: mood === "happy" ? now : null,
       signal,
       subdRx: initRx,
       radius: 23,
@@ -1153,6 +1198,7 @@ export class BrowserSwarmOverlay {
       happyEyesGroup: root.querySelector(".eyes-happy"),
       doneBadgeEl: root.querySelector(".done-badge")!,
       auraEl: root.querySelector(".aura")!,
+      waitDotsEl: root.querySelector(".wait-dots")!,
       pillEl: root.querySelector(".pill")!,
       pillText: root.querySelector(".pill-text")!,
       progressBar: root.querySelector(".bar")!,
@@ -1217,6 +1263,31 @@ export class BrowserSwarmOverlay {
     }
   }
 
+  private spawnRing(x: number, y: number, color: string): void {
+    if (!this.stage) return;
+    const ring = document.createElement("div");
+    ring.className = "voxel-burst";
+    ring.dataset.kind = "rings";
+    ring.style.setProperty("--c", color);
+    ring.style.left = `${x}px`;
+    ring.style.top = `${y}px`;
+    this.stage.appendChild(ring);
+    setTimeout(() => ring.remove(), 560);
+  }
+
+  private beginExitCursor(id: string): void {
+    const state = this.cursors.get(id);
+    if (!state) return;
+    if (state.lifecycle !== "exiting") {
+      state.lifecycle = "exiting";
+      state.exitStartedAt = performance.now();
+      state.highlightEl.style.display = "none";
+      state.lineEl.style.display = "none";
+      this.updateHud();
+      this.ensureLoop();
+    }
+  }
+
   private removeCursor(id: string): void {
     const state = this.cursors.get(id);
     if (!state) return;
@@ -1228,12 +1299,15 @@ export class BrowserSwarmOverlay {
 
   private updateHud(): void {
     this.syncThemeVars();
-    const count = this.cursors.size;
+    let activeCount = 0;
+    for (const c of this.cursors.values()) {
+      if (c.lifecycle !== "exiting") activeCount += 1;
+    }
     if (this.frameBorder) {
-      this.frameBorder.style.display = count > 0 && this.dockMode !== "off" ? "block" : "none";
+      this.frameBorder.dataset.visible = activeCount > 0 && this.dockMode !== "off" ? "true" : "false";
     }
     if (!this.hudBadge) return;
-    if (count === 0 || this.dockMode === "off" || this.dockMode === "frame") {
+    if (activeCount === 0 || this.dockMode === "off" || this.dockMode === "frame") {
       this.hudBadge.style.display = "none";
     } else {
       this.hudBadge.style.display = "flex";
@@ -1241,7 +1315,7 @@ export class BrowserSwarmOverlay {
       if (label) {
         label.textContent = this.metricsText
           ? `${this.hudTitle} · ${this.metricsText}`
-          : `${this.hudTitle} · ${count} VOXY AGENT${count === 1 ? "" : "S"} · LIVE`;
+          : `${this.hudTitle} · ${activeCount} VOXY AGENT${activeCount === 1 ? "" : "S"} · LIVE`;
       }
     }
   }
@@ -1273,15 +1347,82 @@ export class BrowserSwarmOverlay {
         c.vx = (c.vx - omega * (c.vx + omega * dx) * dt) * exp;
         c.vy = (c.vy - omega * (c.vy + omega * dy) * dt) * exp;
 
+        // Lifecycle state machine: Entering -> Active <-> Waiting -> Completing -> Exiting
+        const idle = now - c.lastEventAt;
+        if (c.lifecycle !== "exiting" && idle > c.ttlMs) {
+          c.lifecycle = "exiting";
+          c.exitStartedAt = now;
+          c.highlightEl.style.display = "none";
+          c.lineEl.style.display = "none";
+        } else if (c.lifecycle === "entering") {
+          if (now - c.enterStartedAt >= ENTER_DURATION_MS) {
+            if (c.mood === "happy" || c.signal?.impression === "done") {
+              c.lifecycle = "completing";
+            } else if (c.signal?.impression === "wait") {
+              c.lifecycle = "waiting";
+            } else {
+              c.lifecycle = "active";
+            }
+          }
+        } else if (c.lifecycle === "active") {
+          if (
+            idle >= AUTO_WAIT_IDLE_MS &&
+            c.mood !== "happy" &&
+            c.mood !== "warn" &&
+            c.signal?.impression !== "done"
+          ) {
+            c.lifecycle = "waiting";
+          }
+        }
+
+        let lifecycleScale = 1.0;
+        let lifecycleOpacity = 1.0;
+        let lifecycleY = 0;
+        if (c.lifecycle === "entering") {
+          const u = Math.min(1, Math.max(0, (now - c.enterStartedAt) / ENTER_DURATION_MS));
+          const overshoot = 1 - Math.exp(-8 * u) * Math.cos(u * 9.5);
+          lifecycleScale = 0.22 + 0.78 * overshoot;
+          lifecycleOpacity = Math.min(1, u / 0.45);
+          lifecycleY = (1 - u) * (1 - u) * 14;
+        } else if (c.lifecycle === "exiting") {
+          const exitStart = c.exitStartedAt ?? now;
+          const u = Math.min(1, Math.max(0, (now - exitStart) / EXIT_DURATION_MS));
+          if (u < 0.25) {
+            lifecycleScale = 1.0 + (u / 0.25) * 0.08;
+          } else {
+            const v = (u - 0.25) / 0.75;
+            lifecycleScale = 1.08 * (1 - v * v) + 0.16 * (v * v);
+          }
+          lifecycleOpacity = Math.max(0, 1 - u * u);
+          lifecycleY = -14 * u * u;
+        } else if (c.lifecycle === "waiting") {
+          lifecycleScale = 1.0 + Math.sin(now * 0.0036) * 0.038;
+          lifecycleOpacity = 0.92 + 0.08 * Math.cos(now * 0.0036);
+          lifecycleY = Math.sin(now * 0.0036) * 2.6;
+        } else if (c.lifecycle === "completing" && c.celebrateStartedAt !== null) {
+          const ct = Math.max(0, (now - c.celebrateStartedAt) / 1000);
+          const hop = Math.abs(Math.sin(ct * 7.5)) * Math.exp(-ct * 1.35) * hopHeight;
+          lifecycleY = -hop * 11;
+          lifecycleScale = 1.0 + hop * 0.09;
+        }
+
+        c.waitDotsEl.dataset.active = c.lifecycle === "waiting" ? "true" : "false";
+        if (c.lifecycle === "waiting" && !c.auraEl.dataset.mode) {
+          c.auraEl.dataset.mode = "wait";
+        }
+
         // Smooth live SubD corner morphing + dynamic sizing + 1K/2K/4K adaptive scaling!
         const goalRx = targetSubdRx(c.signal, c.mood);
         c.subdRx += (goalRx - c.subdRx) * Math.min(dt * 10, 1);
         c.radius += (c.targetRadius - c.radius) * Math.min(dt * 10, 1);
-        const scaleFactor = Math.max(0.50, Math.min(2.6, (c.radius / 23) * adaptive.cursorScale));
+        const scaleFactor = Math.max(
+          0.12,
+          Math.min(2.8, (c.radius / 23) * adaptive.cursorScale * lifecycleScale),
+        );
         let hoverX = 0;
         let hoverY = 0;
-        if (idleAnim !== "still") {
-          if (c.mood === "idle") {
+        if (idleAnim !== "still" && c.lifecycle !== "exiting") {
+          if (c.mood === "idle" || c.lifecycle === "waiting") {
             if (idleAnim === "figure8_float") {
               hoverX = Math.sin(now * 0.0026) * 5.2 * hoverAmp;
               hoverY = Math.sin(now * 0.0052) * 3.2 * hoverAmp;
@@ -1297,7 +1438,7 @@ export class BrowserSwarmOverlay {
             hoverY = Math.sin(now * 0.004) * 1.6 * hoverAmp;
           }
         }
-        c.wrapEl.style.transform = `translate(calc(-50% + ${hoverX.toFixed(1)}px), calc(-50% + ${hoverY.toFixed(1)}px)) scale(${scaleFactor.toFixed(3)})`;
+        c.wrapEl.style.transform = `translate(calc(-50% + ${hoverX.toFixed(1)}px), calc(-50% + ${(hoverY + lifecycleY).toFixed(1)}px)) scale(${scaleFactor.toFixed(3)})`;
         if (c.bodyRect) c.bodyRect.setAttribute("rx", c.subdRx.toFixed(2));
         if (c.sideRect) c.sideRect.setAttribute("rx", c.subdRx.toFixed(2));
 
@@ -1354,9 +1495,9 @@ export class BrowserSwarmOverlay {
             const stateKey =
               c.mood === "warn" || imp === "warn"
                 ? "warn"
-                : c.mood === "happy" || imp === "done"
+                : c.mood === "happy" || imp === "done" || c.lifecycle === "completing"
                   ? "happy"
-                  : imp === "wait" || (c.mood === "idle" && isWaitVerb)
+                  : imp === "wait" || c.lifecycle === "waiting" || (c.mood === "idle" && isWaitVerb)
                     ? "wait"
                     : c.mood === "shy" || isWaveVerb
                       ? "wave"
@@ -1414,15 +1555,13 @@ export class BrowserSwarmOverlay {
         }
 
         const tilt = Math.max(-14, Math.min(14, c.vx * 0.015));
-        const idle = now - c.lastEventAt;
-        const opacity = idle > c.ttlMs ? Math.max(0, 1 - (idle - c.ttlMs) / 450) : 1;
-        c.root.style.opacity = String(opacity);
+        c.root.style.opacity = String(lifecycleOpacity);
         c.root.style.transform = `translate3d(${c.x}px, ${c.y}px, 0) rotate(${tilt.toFixed(1)}deg)`;
         if (c.lineEl.style.display !== "none") {
           c.lineEl.setAttribute("x2", String(c.x));
           c.lineEl.setAttribute("y2", String(c.y));
         }
-        if (opacity <= 0.005) expired.push(id);
+        if (c.lifecycle === "exiting" && lifecycleOpacity <= 0.005) expired.push(id);
       }
 
       for (const id of expired) this.removeCursor(id);

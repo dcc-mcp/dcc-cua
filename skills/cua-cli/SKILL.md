@@ -42,14 +42,36 @@ also requires a recording or UI timing, collect exact-window evidence separately
 
 ## Visual Companion & Swarm Cursors (`swarm-cursors`)
 
-When the user is watching an interactive multi-step DCC or browser workflow (or
-asks for a showcase / visual demonstration / companion cursor), attach the
-non-blocking 60fps companion overlay to the bound target window:
+Apply an **adaptive foreground visual presence policy** by default so time-consuming
+work feels transparent and delightful while quick actions never cause screen flicker:
+
+- **Show foreground companion by default for long-running / multi-step operations**
+  (estimated duration **≥ 3–5 seconds**, batch uploads, multi-page forms, DCC modeling,
+  rendering, or multi-step browser flows): attach the non-blocking 60fps companion overlay
+  to the bound target window (native desktop via `dcc-cua swarm-cursors --window-id <HWND>`,
+  and browser tabs via the paired extension's built-in Shadow DOM `BrowserSwarmOverlay`).
+- **Keep quick, simple, single-shot operations silent / headless** (estimated duration
+  **< 2–3 seconds**, e.g. `list`, `apps`, `doctor`, a single read-only query, or one fast
+  click/toggle): do **not** spawn the companion overlay unless explicitly requested.
 
 ```powershell
 dcc-cua swarm-cursors --window-id <HWND>
 ```
 
+- **5-phase Lifecycle State-Machine Animations** (built into both native `dcc-cua-indicator`
+  and Chrome MV3 `swarm-overlay.ts`):
+  1. **Entering** (`~380ms`): elastic spring pop-in + fade-in + subtle spawn ring + smooth
+     4-edge border fade-in.
+  2. **Working**: nimble 60fps spring glide, gaze tracking (`look_at`), live SubD / signal
+     aura, and progress ramp (`progress` / `progress_target`).
+  3. **Waiting / Thinking** (`signal.impression: "wait"` or automatic after `1.8s` idle while
+     uploading / waiting for network or render): orbiting 3-dot waiting halo, gentle
+     breathing bob, and Codex Pet `wait` animation row.
+  4. **Completing**: send `"mood": "happy", "effect": "pulse", "signal": {"impression": "done"}`
+     for a celebratory bounce, voxel confetti burst, and `✓` completion orb.
+  5. **Exiting** (`~360ms`): emit `"remove": true` (and pause `~400ms` before `{"cmd":"quit"}`)
+     so the agent plays a graceful pop-shrink + fade-out and the breathing border dissolves
+     cleanly instead of snapping off.
 - **Default chrome (`--dock frame`)**: renders a softly breathing 4-edge target
   window border dynamically colored by the active companion skin (`palette.primary`
   ↔ `palette.secondary`), with **no** top-right status pill obstructing the UI.
@@ -60,15 +82,13 @@ dcc-cua swarm-cursors --window-id <HWND>
   `--capture-visible` only when recording a showcase video.
 - **Open skins & Codex Pet interop**: automatically honors `.dcc-mcp/cua-skin.json`,
   `~/.dcc-mcp/cua-skin.json`, `DCC_CUA_SKIN`, or explicit `--skin <voxy|orb|prism|path.skin.json|codex:<pet-id>>`.
-- **Fire-and-forget NDJSON stream** (never sleep/block on animations; let Rust
+- **Fire-and-forget NDJSON stream** (never block core work on animations; let Rust
   spring-interpolate):
   - Move & gaze: `{"agent_id":"lead","name":"Voxy","x":0.42,"y":0.55,"look_at":[0.20,0.40],"mood":"work","verb":"Smooth","signal":{"domain":"dcc","impression":"smooth","subd_level":2}}`
+  - Wait / upload progress: `{"agent_id":"lead","x":0.50,"y":0.50,"verb":"Uploading","progress":0.45,"signal":{"impression":"wait"}}`
   - Multi-agent split: emit sub-agents with `"parent_id":"lead","radius":19`
   - Complete & celebrate: `{"agent_id":"lead","x":0.42,"y":0.55,"mood":"happy","effect":"pulse","signal":{"impression":"done"}}`
-  - Close cleanly on task exit: `{"cmd":"quit"}`
-
-Keep quick read-only probes (`list`, `apps`, `doctor`, single-click fixes) silent
-without spawning an overlay unless requested.
+  - Graceful exit: `{"agent_id":"lead","x":0.42,"y":0.55,"remove":true}` followed by `{"cmd":"quit"}`
 
 ## Default complex-task routing
 

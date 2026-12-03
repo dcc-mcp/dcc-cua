@@ -709,21 +709,25 @@ function Expand-Collapse-Click-Operation-From-State([string]$state) {
 }
 
 function Invoke-ExpandCollapseClick($element) {
-  $pattern = $null
-  if (-not $element.TryGetCurrentPattern(
-    [System.Windows.Automation.ExpandCollapsePattern]::Pattern,
-    [ref]$pattern
-  )) { return $null }
-  $operation = Expand-Collapse-Click-Operation-From-State ([string]$pattern.Current.ExpandCollapseState)
-  if ($operation -eq "expand") {
-    $pattern.Expand()
-    return @{ok = $true; message = "expanded control"}
+  try {
+    $pattern = $null
+    if (-not $element.TryGetCurrentPattern(
+      [System.Windows.Automation.ExpandCollapsePattern]::Pattern,
+      [ref]$pattern
+    )) { return $null }
+    $operation = Expand-Collapse-Click-Operation-From-State ([string]$pattern.Current.ExpandCollapseState)
+    if ($operation -eq "expand") {
+      $pattern.Expand()
+      return @{ok = $true; message = "expanded control"}
+    }
+    if ($operation -eq "collapse") {
+      $pattern.Collapse()
+      return @{ok = $true; message = "collapsed control"}
+    }
+    return $null
+  } catch {
+    return $null
   }
-  if ($operation -eq "collapse") {
-    $pattern.Collapse()
-    return @{ok = $true; message = "collapsed control"}
-  }
-  return $null
 }
 
 function Exact-Root-Uia-Window-Handle([long]$windowHandle) {

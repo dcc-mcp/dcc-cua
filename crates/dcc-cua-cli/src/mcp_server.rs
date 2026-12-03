@@ -1444,8 +1444,9 @@ async fn legacy_resident_extension_pair(
     timeout_ms: u64,
 ) -> Result<Value, String> {
     use dcc_cua_host::browser_extension_pair::{
-        find_extension_toolbar_button, find_extensions_menu_button, find_extensions_menu_item,
-        find_omnibox_value, omnibox_matches_expected_origin,
+        UiaElementTarget, find_extension_toolbar_button, find_extensions_menu_button,
+        find_extensions_menu_item, find_omnibox_value, map_uia_bounds_center_to_snapshot_px,
+        omnibox_matches_expected_origin,
     };
 
     let find_matching = |status: &Value| -> Option<Value> {
@@ -1494,14 +1495,49 @@ async fn legacy_resident_extension_pair(
         .and_then(Value::as_bool)
         .unwrap_or(false);
     if (!fg || minimized) && activate_if_needed {
-        let _ = session
-            .request(
-                "change_window_state",
-                json!({ "operation": "restore_activate" }),
-            )
-            .await
-            .map_err(|error| error.to_string())?;
-        tokio::time::sleep(Duration::from_millis(180)).await;
+        if minimized {
+            let restore_res = session
+                .request(
+                    "change_window_state",
+                    json!({ "operation": "restore_activate" }),
+                )
+                .await;
+            tokio::time::sleep(Duration::from_millis(220)).await;
+            if let Err(restore_err) = restore_res {
+                let recheck = session
+                    .request("get_window_state", json!({}))
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .value;
+                let rws = recheck.get("state").unwrap_or(&recheck);
+                let still_min = rws
+                    .get("is_minimized")
+                    .or_else(|| rws.get("minimized"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let now_fg = rws
+                    .get("is_foreground")
+                    .or_else(|| rws.get("foreground"))
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                if still_min {
+                    return Err(restore_err.to_string());
+                }
+                if !now_fg {
+                    let _ = session
+                        .request("change_window_state", json!({ "operation": "activate" }))
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            }
+        } else {
+            let _ = session
+                .request("change_window_state", json!({ "operation": "activate" }))
+                .await
+                .map_err(|error| error.to_string())?;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
     }
 
     let ax = session
@@ -1529,44 +1565,74 @@ async fn legacy_resident_extension_pair(
     let verified_omnibox_origin =
         omnibox_matches_expected_origin(&omnibox, expected_origin).map_err(|e| e.to_string())?;
 
-    let click_target = |obs: String, state_id: String, token: &str, idx: Option<u32>| {
-        json!({
-            "observation_id": obs,
-            "accessibility_state_id": state_id,
-            "action": {
-                "action": "click",
-                "input_kind": "semantic",
-                "intent": "Pair authorized browser extension for exact origin",
-                "element_token": token,
-                "element_index": idx,
-                "delivery_mode": "foreground",
-            },
-            "capture_after": false,
-        })
-    };
+    async fn click_uia_or_pixel(
+        session: &mut LogicalTaskSession,
+        obs: String,
+        state_id: String,
+        target: &UiaElementTarget,
+    ) -> Result<(), String> {
+        let semantic_res = session
+            .request(
+                "execute_action",
+                json!({
+                    "observation_id": obs,
+                    "accessibility_state_id": state_id,
+                    "action": {
+                        "action": "click",
+                        "input_kind": "semantic",
+                        "intent": "Pair authorized browser extension for exact origin",
+                        "element_token": target.element_token,
+                        "element_index": target.element_index,
+                        "delivery_mode": "foreground",
+                    },
+                    "capture_after": false,
+                }),
+            )
+            .await;
+        if semantic_res.is_ok() {
+            return Ok(());
+        }
+        let semantic_err = semantic_res.unwrap_err().to_string();
+        let Some(bounds) = target.bounds else {
+            return Err(semantic_err);
+        };
+        let px_snap = session
+            .request("snapshot", json!({}))
+            .await
+            .map_err(|_| semantic_err.clone())?
+            .value;
+        let px_obs = px_snap
+            .get("observation_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| semantic_err.clone())?;
+        let (cx, cy) = map_uia_bounds_center_to_snapshot_px(bounds, &px_snap)
+            .ok_or_else(|| semantic_err.clone())?;
+        session
+            .request(
+                "execute_action",
+                json!({
+                    "observation_id": px_obs,
+                    "action": {
+                        "action": "click",
+                        "input_kind": "raw_input",
+                        "intent": "navigate",
+                        "delivery_mode": "foreground",
+                        "x": cx,
+                        "y": cy,
+                    },
+                    "capture_after": false,
+                }),
+            )
+            .await
+            .map_err(|error| format!("{semantic_err}; pixel fallback failed: {error}"))?;
+        Ok(())
+    }
 
     let trigger = if let Some(button) = find_extension_toolbar_button(&ax, extension_name) {
-        session
-            .request(
-                "execute_action",
-                click_target(obs_id, ax_state_id, &button.element_token, button.element_index),
-            )
-            .await
-            .map_err(|error| error.to_string())?;
+        click_uia_or_pixel(session, obs_id, ax_state_id, &button).await?;
         "toolbar_action_view"
     } else if let Some(menu_button) = find_extensions_menu_button(&ax) {
-        session
-            .request(
-                "execute_action",
-                click_target(
-                    obs_id,
-                    ax_state_id,
-                    &menu_button.element_token,
-                    menu_button.element_index,
-                ),
-            )
-            .await
-            .map_err(|error| error.to_string())?;
+        click_uia_or_pixel(session, obs_id, ax_state_id, &menu_button).await?;
         tokio::time::sleep(Duration::from_millis(350)).await;
         let menu_ax = session
             .request(
@@ -1591,13 +1657,7 @@ async fn legacy_resident_extension_pair(
                 "extension_toolbar_button_not_found: opened Extensions menu but did not find {extension_name:?}"
             )
         })?;
-        session
-            .request(
-                "execute_action",
-                click_target(menu_obs_id, menu_state_id, &item.element_token, item.element_index),
-            )
-            .await
-            .map_err(|error| error.to_string())?;
+        click_uia_or_pixel(session, menu_obs_id, menu_state_id, &item).await?;
         "extensions_menu"
     } else {
         return Err(format!(
@@ -1642,9 +1702,10 @@ fn task_session_grant_with_receipt(
 ) -> Value {
     let browser = matches!(proposal.surface, TaskSurface::Browser);
     let allow_raw_input = proposal.registration.allowed_actions.iter().any(|scope| {
-        scope.input_kind == "raw_input"
+        (scope.input_kind == "raw_input"
             && (proposal.observation_mode == TaskObservationMode::Semantic
-                || scope.is_pixels_input())
+                || scope.is_pixels_input()))
+            || (receipt.is_none() && scope.action == "browser_extension_pair")
     });
     let allow_clipboard = proposal
         .registration

@@ -141,12 +141,17 @@ fn terminal_error_output(arguments: &[OsString]) -> TerminalErrorOutput {
     let native_messaging = first_text.is_some_and(|argument| {
         argument.starts_with("chrome-extension://") || argument.starts_with("moz-extension://")
     }) || (arguments.len() >= 2
-        && first
-            .and_then(|argument| std::path::Path::new(argument).extension())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-        && arguments[1]
-            .to_str()
-            .is_some_and(|argument| !argument.starts_with('-')));
+        && first_text.is_some_and(|argument| argument.starts_with("--parent-window="))
+        && arguments[1].to_str().is_some_and(|argument| {
+            argument.starts_with("chrome-extension://") || argument.starts_with("moz-extension://")
+        }))
+        || (arguments.len() >= 2
+            && first
+                .and_then(|argument| std::path::Path::new(argument).extension())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+            && arguments[1]
+                .to_str()
+                .is_some_and(|argument| !argument.starts_with('-')));
     let profile_state_watch = first_text == Some("profile-state")
         && arguments
             .iter()

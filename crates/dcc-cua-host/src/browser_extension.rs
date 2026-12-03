@@ -1263,7 +1263,13 @@ impl BrowserExtensionRegistry {
         }
         if !matches!(
             method,
-            "snapshot" | "click" | "type" | "navigate" | "set_input_files" | "unpair"
+            "snapshot"
+                | "click"
+                | "type"
+                | "navigate"
+                | "set_input_files"
+                | "reload_extension"
+                | "unpair"
         ) {
             return Err(HostError::Protocol(format!(
                 "unsupported browser extension method: {method}"

@@ -23,7 +23,7 @@ use dcc_cua_protocol::swarm_cursors::{
 
 use super::canvas::{Canvas, CursorTextLayout, Rgba};
 use super::sprites::SpriteCache;
-use super::state::{ActiveSwarmCursor, resolve_pill_repulsion};
+use super::state::{ActiveSwarmCursor, CursorLifecycle, resolve_pill_repulsion};
 
 #[inline]
 pub(crate) fn smin(a: f32, b: f32, k: f32) -> f32 {
@@ -156,9 +156,9 @@ impl CompanionNode {
         has_sprite: bool,
         has_atlas: bool,
     ) -> Self {
-        let base_r = c.goop_radius * scale;
+        let base_r = (c.goop_radius * scale * c.lifecycle_scale).max(2.0);
         let mut cx = c.x as f32;
-        let mut cy = c.y as f32;
+        let mut cy = c.y as f32 + c.lifecycle_y_offset * scale;
 
         // Only opt-in legacy GoopCat uses the window-edge ceiling tab; all open skins
         // use declarative free-hover / figure-8 / bouncy / gentle idle & celebration motion!
@@ -541,6 +541,23 @@ pub(crate) fn draw_goop_scene(
         }
         // Background DCC/Browser signal-slot auras (respects `effects.aura_style`)
         draw_signal_background_effects(canvas, c, node, skin, scale);
+        // Smooth orbiting 3-dot waiting halo when in Waiting lifecycle state
+        if c.lifecycle == CursorLifecycle::Waiting && op > 0.05 {
+            let orbit_r = (node.r * 1.48).max(16.0 * scale);
+            let dot_r = (2.6 * scale).max(1.8);
+            for k in 0..3 {
+                let ang = c.elapsed_secs * 2.8 + (k as f32) * (std::f32::consts::TAU / 3.0);
+                let pulse = 0.45 + 0.55 * (c.elapsed_secs * 4.0 + (k as f32) * 1.9).sin().abs();
+                let dx = node.cx + ang.cos() * orbit_r;
+                let dy = node.cy + ang.sin() * orbit_r;
+                canvas.fill_circle(
+                    dx,
+                    dy,
+                    dot_r * (0.8 + 0.35 * pulse),
+                    Rgba::new(c.rgb.0, c.rgb.1, c.rgb.2, (235.0 * op * pulse) as u8),
+                );
+            }
+        }
     }
 
     // 2. Render latched window-edge housings seamlessly matched to toolbar chrome (zero dark halo!)
@@ -977,9 +994,15 @@ fn select_atlas_cell(c: &ActiveSwarmCursor, atlas: &SwarmSpriteAtlas) -> (u8, u8
 
     let state_key = if c.mood == SwarmGoopMood::Warn || imp == Some(SwarmCursorImpression::Warn) {
         "warn"
-    } else if c.mood == SwarmGoopMood::Happy || imp == Some(SwarmCursorImpression::Done) {
+    } else if c.mood == SwarmGoopMood::Happy
+        || imp == Some(SwarmCursorImpression::Done)
+        || c.lifecycle == CursorLifecycle::Completing
+    {
         "happy"
-    } else if imp == Some(SwarmCursorImpression::Wait) || (c.mood == SwarmGoopMood::Idle && verb_is_wait) {
+    } else if imp == Some(SwarmCursorImpression::Wait)
+        || c.lifecycle == CursorLifecycle::Waiting
+        || (c.mood == SwarmGoopMood::Idle && verb_is_wait)
+    {
         "wait"
     } else if c.mood == SwarmGoopMood::Shy || verb_is_wave || fresh_handoff_or_arrival {
         "wave"
