@@ -9,7 +9,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use dcc_cua_protocol::swarm_cursors::{SwarmCursorImpression, SwarmCursorTool, SwarmGoopMood};
+use dcc_cua_protocol::swarm_cursors::{SwarmCursorImpression, SwarmCursorTool};
 
 use super::CompanionNode;
 use crate::swarm_cursors::canvas::{Canvas, Rgba};
@@ -171,71 +171,56 @@ fn draw_click_laser_ray(
     let end_x = node.cx + (rx - node.cx) * beam_reach;
     let end_y = node.cy + (ry - node.cy) * beam_reach;
 
-    // Soft wide outer energy halo
+    // Crisp precision laser ray (clean soft glow + razor-sharp luminous core + 1 traveling pulse!)
     canvas.draw_line(
         node.cx,
         node.cy,
         end_x,
         end_y,
-        (7.8 * scale) * (0.60 + 0.40 * fade),
-        Rgba::new(r, g, b, (130.0 * op) as u8),
+        (5.0 * scale) * (0.65 + 0.35 * fade),
+        Rgba::new(r, g, b, (95.0 * op) as u8),
     );
-    // Crisp bright inner laser core
     canvas.draw_line(
         node.cx,
         node.cy,
         end_x,
         end_y,
-        (2.6 * scale) * (0.70 + 0.30 * fade),
+        (2.1 * scale) * (0.75 + 0.25 * fade),
         Rgba::new(
-            r.saturating_add(((u16::from(255 - r) * 2) / 3) as u8),
-            g.saturating_add(((u16::from(255 - g) * 2) / 3) as u8),
-            b.saturating_add(((u16::from(255 - b) * 2) / 3) as u8),
+            r.saturating_add(((u16::from(255 - r) * 3) / 4) as u8),
+            g.saturating_add(((u16::from(255 - g) * 3) / 4) as u8),
+            b.saturating_add(((u16::from(255 - b) * 3) / 4) as u8),
             (250.0 * op) as u8,
         ),
     );
-    // 3 racing plasma nodes along the laser beam
-    for k in 0..3 {
-        let u = ((t * 2.4 + k as f32 * 0.28).fract() * 0.82 + 0.10) * beam_reach;
-        let bx = node.cx + (rx - node.cx) * u;
-        let by = node.cy + (ry - node.cy) * u;
-        canvas.fill_circle(
-            bx,
-            by,
-            2.8 * scale,
-            Rgba::new(255, 255, 255, (235.0 * op) as u8),
-        );
-    }
+    let u = ((t * 2.0).fract() * 0.78 + 0.12) * beam_reach;
+    canvas.fill_circle(
+        node.cx + (rx - node.cx) * u,
+        node.cy + (ry - node.cy) * u,
+        2.8 * scale,
+        Rgba::new(255, 255, 255, (240.0 * op) as u8),
+    );
 
-    // Impact star + expanding double shockwave right at exact click point
-    let ring1 = (5.0 + 20.0 * t) * scale;
-    let ring2 = (2.0 + 11.0 * t) * scale;
+    // Crisp dark-backed precision target reticle right on click point
+    let ring1 = (6.5 + 14.0 * t) * scale;
     canvas.stroke_circle(
         rx,
         ry,
         ring1,
         2.0 * scale,
-        Rgba::new(r, g, b, (215.0 * op) as u8),
-    );
-    canvas.stroke_circle(
-        rx,
-        ry,
-        ring2,
-        1.4 * scale,
-        Rgba::new(255, 255, 255, (230.0 * op) as u8),
+        Rgba::new(r, g, b, (225.0 * op) as u8),
     );
     canvas.fill_circle(
         rx,
         ry,
-        (3.6 * fade).max(1.4) * scale,
-        Rgba::new(255, 255, 255, (245.0 * op) as u8),
+        4.4 * scale,
+        Rgba::new(10, 16, 30, (210.0 * op) as u8),
     );
-    canvas.draw_four_point_star(
+    canvas.fill_circle(
         rx,
         ry,
-        (7.0 + 5.0 * t) * scale,
-        1.4 * scale,
-        Rgba::new(r, g, b, (220.0 * op) as u8),
+        2.6 * scale,
+        Rgba::new(255, 255, 255, (250.0 * op) as u8),
     );
 }
 
@@ -321,19 +306,30 @@ fn draw_press_hold_charge_fx(
     let [hx, hy] = c.hold_target.unwrap_or([node.cx, node.cy]);
     let (r, g, b) = c.rgb;
     let op = node.opacity;
-    let radius = (16.0 + 4.0 * progress) * scale;
-
-    // Soft backdrop track ring
+    let dist_from_body = (hx - node.cx).hypot(hy - node.cy);
+    let centered_on_body = dist_from_body < node.r * 0.85;
+    // Surround the companion cleanly when no distant target is set so the ring NEVER crosses the face!
+    let radius = if centered_on_body {
+        node.r * (1.46 + 0.08 * progress)
+    } else {
+        (17.0 + 2.5 * progress) * scale
+    };
+    canvas.stroke_circle(
+        hx,
+        hy,
+        radius,
+        5.2 * scale,
+        Rgba::new(10, 16, 30, (210.0 * op) as u8),
+    );
     canvas.stroke_circle(
         hx,
         hy,
         radius,
         2.2 * scale,
-        Rgba::new(r, g, b, (75.0 * op) as u8),
+        Rgba::new(r, g, b, (70.0 * op) as u8),
     );
 
-    // Segmented luminous radial charge arc from -90 deg clockwise to `progress * TAU`
-    let steps = ((progress * 28.0).ceil() as usize).clamp(2, 28);
+    let steps = ((progress * 32.0).ceil() as usize).clamp(2, 32);
     let total_angle = progress.clamp(0.02, 1.0) * TAU;
     for i in 0..steps {
         let a0 = -PI * 0.5 + (i as f32 / steps as f32) * total_angle;
@@ -343,24 +339,24 @@ fn draw_press_hold_charge_fx(
             hy + a0.sin() * radius,
             hx + a1.cos() * radius,
             hy + a1.sin() * radius,
-            3.0 * scale,
-            Rgba::new(r, g, b, (240.0 * op) as u8),
+            3.2 * scale,
+            Rgba::new(r, g, b, (248.0 * op) as u8),
         );
     }
-    // Pulsing center press dot
-    let pulse = 0.75 + 0.25 * (c.elapsed_secs * 12.0).sin();
-    canvas.fill_circle(
-        hx,
-        hy,
-        (4.5 + 2.5 * progress) * scale * pulse,
-        Rgba::new(r, g, b, (175.0 * op) as u8),
-    );
-    canvas.fill_circle(
-        hx,
-        hy,
-        2.4 * scale,
-        Rgba::new(255, 255, 255, (240.0 * op) as u8),
-    );
+    if !centered_on_body {
+        canvas.fill_circle(
+            hx,
+            hy,
+            4.2 * scale,
+            Rgba::new(10, 16, 30, (215.0 * op) as u8),
+        );
+        canvas.fill_circle(
+            hx,
+            hy,
+            2.6 * scale,
+            Rgba::new(255, 255, 255, (248.0 * op) as u8),
+        );
+    }
 }
 
 fn draw_typing_kinetic_fx(
@@ -380,84 +376,60 @@ fn draw_typing_kinetic_fx(
     let (r, g, b) = c.rgb;
     let op = node.opacity;
     let rad = node.r;
-
-    // Neon blinking caret right beside the companion (oriented toward look_at if present)
     let side = if c.look_dx < -0.15 { -1.0 } else { 1.0 };
-    let caret_x = node.cx + side * (rad * 1.26);
+    let caret_x = node.cx + side * (rad * 1.40);
     let caret_y = node.cy;
-    let blink = if (c.elapsed_secs * 5.2).sin() > -0.2 {
+    let blink = if (c.elapsed_secs * 5.0).sin() > -0.2 {
         1.0
     } else {
-        0.35
+        0.30
     };
-    // Soft glowing halo behind neon caret
-    canvas.fill_round_rect(
-        caret_x - 3.6 * scale,
-        caret_y - rad * 0.68,
-        7.2 * scale,
-        rad * 1.36,
-        3.2 * scale,
-        Rgba::new(r, g, b, (105.0 * blink * op) as u8),
-    );
-    canvas.fill_round_rect(
-        caret_x - 1.6 * scale,
-        caret_y - rad * 0.58,
-        3.2 * scale,
-        rad * 1.16,
-        1.5 * scale,
-        Rgba::new(255, 255, 255, (245.0 * blink * op) as u8),
-    );
 
-    // Target point inside the text box (from look_at or projected 3.4r ahead)
-    let [tx, ty] = c.look_at.unwrap_or([node.cx + side * rad * 3.4, node.cy]);
-    // Luminous dashed keystroke data beam into the input box
-    canvas.draw_dashed_line(
-        caret_x,
-        caret_y,
-        tx,
-        ty,
-        2.0 * scale,
+    // Sleek dark-backed typing badge pill (`|··`) + clean link to target text box (zero confetti!)
+    canvas.fill_round_rect(
+        caret_x - 7.0 * scale,
+        caret_y - 12.0 * scale,
+        14.0 * scale,
+        24.0 * scale,
         5.0 * scale,
-        4.5 * scale,
+        Rgba::new(10, 16, 30, (225.0 * op) as u8),
+    );
+    canvas.stroke_round_rect(
+        caret_x - 7.0 * scale,
+        caret_y - 12.0 * scale,
+        14.0 * scale,
+        24.0 * scale,
+        5.0 * scale,
+        1.2 * scale,
         Rgba::new(r, g, b, (175.0 * op) as u8),
     );
-    // Subtle glowing typing cursor bar inside the target field
     canvas.fill_round_rect(
-        tx - 1.5 * scale,
-        ty - 10.0 * scale,
+        caret_x - 1.5 * scale,
+        caret_y - 7.5 * scale,
         3.0 * scale,
-        20.0 * scale,
+        15.0 * scale,
         1.4 * scale,
-        Rgba::new(r, g, b, (220.0 * blink * op) as u8),
-    );
-    canvas.stroke_circle(
-        tx,
-        ty,
-        (7.5 + 3.0 * (c.elapsed_secs * 6.0).sin().abs()) * scale,
-        1.5 * scale,
-        Rgba::new(r, g, b, (165.0 * op) as u8),
+        Rgba::new(255, 255, 255, (250.0 * blink * op) as u8),
     );
 
-    // 6 vivid floating keycap-spark particles arcing into the text input
-    for k in 0..6 {
-        let phase = (c.elapsed_secs * 2.8 + k as f32 / 6.0).fract();
-        let arc_x = caret_x + (tx - caret_x) * phase;
-        let arc_y = caret_y + (ty - caret_y) * phase
-            - (phase * PI).sin() * (rad * 0.95 + (k % 3) as f32 * 5.0 * scale)
-            + ((k as f32 - 2.5) * 3.2 * scale);
-        let sz = ((6.8 - phase * 2.4) * scale).max(2.6 * scale);
-        let a = ((1.0 - phase * 0.72) * 245.0 * op) as u8;
+    if let Some([tx, ty]) = c.look_at {
+        canvas.draw_dashed_line(
+            caret_x + side * 7.0 * scale,
+            caret_y,
+            tx,
+            ty,
+            1.6 * scale,
+            4.5 * scale,
+            4.5 * scale,
+            Rgba::new(r, g, b, (150.0 * op) as u8),
+        );
         canvas.fill_round_rect(
-            arc_x - sz * 0.5,
-            arc_y - sz * 0.5,
-            sz,
-            sz,
-            sz * 0.28,
-            if k % 2 == 0 {
-                Rgba::new(r, g, b, a)
-            } else {
-                Rgba::new(235, 250, 255, a)
-            },
+            tx - 1.5 * scale,
+            ty - 10.0 * scale,
+            3.0 * scale,
+            20.0 * scale,
+            1.4 * scale,
+            Rgba::new(r, g, b, (235.0 * blink * op) as u8),
         );
     }
 }
@@ -545,45 +517,27 @@ fn draw_long_wait_zzz_and_sweat(
     let rad = node.r;
     let (r, g, b) = c.rgb;
 
-    // Cartoon sweat/alert droplet when Warn
-    if c.mood == SwarmGoopMood::Warn {
-        let drop_x = node.cx + rad * 0.88;
-        let bob = (c.elapsed_secs * 5.0).sin().abs() * 3.0 * scale;
-        let drop_y = node.cy - rad * 0.42 + bob;
-        canvas.fill_circle(
-            drop_x,
-            drop_y,
-            3.4 * scale,
-            Rgba::new(56, 189, 248, (235.0 * op) as u8),
-        );
-        canvas.fill_circle(
-            drop_x - 1.0 * scale,
-            drop_y - 1.2 * scale,
-            1.1 * scale,
-            Rgba::new(255, 255, 255, (230.0 * op) as u8),
-        );
-    }
-
-    // Floating cozy thought-cloud trail dots & dreamy pulses during deep long-task wait / Sleep
+    // Clean, calm 2-glyph ascending `z Z` + subtle breathing halo during deep wait / Sleep
     let is_deep_wait = c.lifecycle == CursorLifecycle::Waiting && c.deep_wait_secs > 10.0
         || c.signal.as_ref().is_some_and(|s| {
             matches!(
                 s.impression,
-                SwarmCursorImpression::Sleep | SwarmCursorImpression::Think
+                SwarmCursorImpression::Sleep
+                    | SwarmCursorImpression::Think
+                    | SwarmCursorImpression::Wait
             )
         });
     if is_deep_wait {
-        for k in 0..3 {
-            let phase = (c.elapsed_secs * 0.72 + k as f32 * 0.33).fract();
-            let zx = node.cx + rad * (0.55 + phase * 0.75) + (phase * TAU).sin() * 4.0 * scale;
-            let zy = node.cy - rad * (0.85 + phase * 1.15);
-            let a = ((1.0 - phase * 0.72) * 240.0 * op) as u8;
-            let z_sz = (4.8 + phase * 4.2) * scale;
-            // Crisp little floating `Z` glyph drawn in 3 strokes!
+        for k in 0..2 {
+            let phase = (c.elapsed_secs * 0.62 + k as f32 * 0.5).fract();
+            let zx = node.cx + rad * (0.72 + phase * 0.65);
+            let zy = node.cy - rad * (0.95 + phase * 0.95);
+            let a = ((1.0 - phase * 0.78) * 240.0 * op) as u8;
+            let z_sz = (5.4 + phase * 4.2) * scale;
             let col = Rgba::new(
-                r.saturating_add(((u16::from(255 - r) * 2) / 3) as u8),
-                g.saturating_add(((u16::from(255 - g) * 2) / 3) as u8),
-                b.saturating_add(((u16::from(255 - b) * 2) / 3) as u8),
+                r.saturating_add(((u16::from(255 - r) * 3) / 4) as u8),
+                g.saturating_add(((u16::from(255 - g) * 3) / 4) as u8),
+                b.saturating_add(((u16::from(255 - b) * 3) / 4) as u8),
                 a,
             );
             canvas.draw_line(
