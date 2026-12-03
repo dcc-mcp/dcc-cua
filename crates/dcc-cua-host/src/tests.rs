@@ -227,6 +227,8 @@ fn cached_host_session(driver: &ComputerUseDriver) -> HostSession {
         allow_recording: false,
         allow_live_observation: false,
         allow_browser_input: false,
+        allow_browser_extension: false,
+        _resident_extension_binding: None,
         allow_browser_prepare: false,
         allowed_browser_origins: Vec::new(),
         allow_browser_download: false,

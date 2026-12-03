@@ -9,6 +9,7 @@ mod action_confirmation;
 mod action_policy;
 mod action_response;
 mod browser_extension;
+pub mod browser_extension_pair;
 mod cross_client_task_authorization;
 mod endpoint;
 mod error_contract;
@@ -227,6 +228,8 @@ pub const HOST_CAPABILITIES: &[&str] = &[
     "browser_extension_native_messaging_v1",
     "browser_extension_task_input_v1",
     "browser_extension_mcp_transport_v1",
+    "browser_extension_resident_relay_v1",
+    "browser_extension_auto_pair_v1",
     "logical_task_session_idle_timeout",
     "request_correlation",
     "request_cancellation",
@@ -311,6 +314,10 @@ enum Request {
         browser_window_handle: Option<u64>,
     },
     BrowserExtensionTransportBinding {},
+    BrowserExtensionResidentBinding {
+        browser_process_id: u32,
+        browser_window_handle: u64,
+    },
     BrowserExtensionNext {
         provider_id: String,
         provider_secret: String,
@@ -340,6 +347,18 @@ enum Request {
         method: String,
         #[serde(default = "default_json_object")]
         params: Value,
+        #[serde(default = "default_browser_extension_call_timeout_ms")]
+        timeout_ms: u64,
+    },
+    BrowserExtensionPair {
+        session_id: String,
+        task_grant_id: String,
+        window_capability: String,
+        expected_origin: String,
+        #[serde(default)]
+        extension_name: Option<String>,
+        #[serde(default = "default_extension_pair_activate")]
+        activate_if_needed: bool,
         #[serde(default = "default_browser_extension_call_timeout_ms")]
         timeout_ms: u64,
     },
@@ -1567,6 +1586,10 @@ const fn default_browser_extension_poll_timeout_ms() -> u64 {
 
 const fn default_browser_extension_call_timeout_ms() -> u64 {
     10_000
+}
+
+const fn default_extension_pair_activate() -> bool {
+    true
 }
 
 const fn default_accessibility_snapshot_max_depth() -> u32 {

@@ -606,7 +606,14 @@ from the native binary. Route browser work as follows:
    run `dcc-cua browser-extension install-native-host --browser BROWSER
    --extension-id PUBLISHED_ID`. This registers the bridge only; it never
    silently sideloads an unpacked extension.
-3. Ask the user to click the extension action in the exact tab. On the existing
+3. Ask the user to click the extension action in the exact tab — or, when the
+   user has explicitly authorized the independent exact-origin scope
+   `{"action":"browser_extension_pair","input_kind":"browser","secret_input":false,"authorization_category":"external_effect","browser_origin":"https://..."}`,
+   call `browser_extension_pair` with `{"expected_origin":"https://..."}`: the
+   runtime verifies Chrome/Edge's address bar (`OmniboxViewViews`) strictly
+   matches the authorized origin before clicking the toolbar icon (or opening
+   the Extensions menu if unpinned), then verifies the browser-reported
+   `pairing.origin` (revoking immediately on mismatch). On the existing
    logical-task Host session, call `browser_extension_status`; select only a
    provider whose paired `origin` matches the task.
 4. Call `browser_extension_call` with that `provider_id`, `expected_origin`,

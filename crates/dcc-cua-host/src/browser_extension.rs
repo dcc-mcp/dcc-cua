@@ -53,6 +53,74 @@ pub(super) fn browser_extension_registry() -> BrowserExtensionRegistry {
     REGISTRY.get_or_init(BrowserExtensionRegistry::new).clone()
 }
 
+#[derive(Debug, Clone)]
+pub(super) struct ResidentExtensionBinding {
+    pub(super) process_id: u32,
+    pub(super) window_handle: u64,
+    pub(super) window_capability: String,
+}
+
+fn resident_extension_bindings()
+-> &'static std::sync::Mutex<HashMap<String, ResidentExtensionBinding>> {
+    static BINDINGS: OnceLock<std::sync::Mutex<HashMap<String, ResidentExtensionBinding>>> =
+        OnceLock::new();
+    BINDINGS.get_or_init(|| std::sync::Mutex::new(HashMap::new()))
+}
+
+pub(super) struct ResidentExtensionBindingGuard {
+    session_id: String,
+}
+
+impl Drop for ResidentExtensionBindingGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = resident_extension_bindings().lock() {
+            guard.remove(&self.session_id);
+        }
+    }
+}
+
+pub(super) fn register_resident_extension_binding(
+    session_id: String,
+    process_id: u32,
+    window_handle: u64,
+    window_capability: String,
+) -> ResidentExtensionBindingGuard {
+    if let Ok(mut guard) = resident_extension_bindings().lock() {
+        guard.insert(
+            session_id.clone(),
+            ResidentExtensionBinding {
+                process_id,
+                window_handle,
+                window_capability,
+            },
+        );
+    }
+    ResidentExtensionBindingGuard { session_id }
+}
+
+pub(super) fn unique_resident_extension_binding(
+    process_id: u32,
+    window_handle: u64,
+) -> Result<Option<ResidentExtensionBinding>, HostError> {
+    let guard = resident_extension_bindings()
+        .lock()
+        .map_err(|_| HostError::Protocol("resident extension binding registry lock poisoned".into()))?;
+    let mut matches = guard
+        .values()
+        .filter(|binding| {
+            binding.process_id == process_id && binding.window_handle == window_handle
+        })
+        .cloned();
+    let first = matches.next();
+    if matches.next().is_some() {
+        return Err(HostError::Protocol(
+            "multiple active resident extension tasks match this browser window; revoke ambiguity and pair again"
+                .into(),
+        ));
+    }
+    Ok(first)
+}
+
 /// Task-scoped browser-extension state for MCP/task-jsonl sessions routed to a
 /// Resident Host. Enforces the exact same origin, capability, foreground-window,
 /// one-shot observation, and revocable task-lease checks as an embedded Host.
@@ -121,6 +189,169 @@ impl ResidentBrowserExtensionState {
             "window_handle": self.target_window_handle,
         });
         status
+    }
+
+    /// Authorize an exact-origin `browser_extension_pair` attempt against the
+    /// revocable task lease before touching browser toolbar UI.
+    pub async fn authorize_pair(
+        &self,
+        authorization_host: &dyn crate::TrustedTaskAuthorizationHost,
+        expected_origin: &str,
+    ) -> Result<(), HostError> {
+        if !self
+            .allowed_browser_origins
+            .iter()
+            .any(|origin| origin == expected_origin)
+        {
+            return Err(HostError::coded_protocol(
+                HostProtocolErrorCode::TaskAuthorizationDenied,
+                "expected_origin is outside the task's allowed_browser_origins",
+            ));
+        }
+        if !self.allow_browser_input {
+            return Err(HostError::coded_protocol(
+                HostProtocolErrorCode::BrowserInputNotGranted,
+                "browser input is not granted for the logical task session",
+            ));
+        }
+        let confirmation =
+            crate::action_confirmation::TrustedActionConfirmationRequest::for_bound_window_action_value(
+                crate::action_confirmation::ConfirmationBinding::window(
+                    &self.session_id,
+                    &self.task_grant_id,
+                    &self.window_capability,
+                    crate::action_confirmation::ConfirmationWindowIdentity {
+                        process_id: self.target_process_id,
+                        window_handle: self.target_window_handle,
+                    },
+                    "browser-extension-pair",
+                    None,
+                ),
+                "browser_extension_input",
+                json!({
+                    "action": "browser_extension_pair",
+                    "browser_origin": expected_origin,
+                }),
+            )?;
+        let outcome = crate::task_authorization::authorize_task_scoped_action(
+            Some(authorization_host),
+            Some(&self.lease),
+            &confirmation,
+        )
+        .await;
+        if outcome != crate::task_authorization::TaskAuthorizationOutcome::Allowed {
+            return Err(HostError::coded_protocol(
+                HostProtocolErrorCode::TaskAuthorizationDenied,
+                "browser_extension_pair is outside or revoked from the trusted task authorization",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Enforce local revocable task authorization and one-shot snapshot fencing
+    /// before forwarding a `browser_extension_call` to a Resident Host relay.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn authorize_remote_call(
+        &mut self,
+        authorization_host: &dyn crate::TrustedTaskAuthorizationHost,
+        provider_id: &str,
+        expected_origin: &str,
+        method: &str,
+        params: &Value,
+    ) -> Result<(), HostError> {
+        if !self
+            .allowed_browser_origins
+            .iter()
+            .any(|origin| origin == expected_origin)
+        {
+            return Err(HostError::coded_protocol(
+                HostProtocolErrorCode::TaskAuthorizationDenied,
+                "expected_origin is outside the task's allowed_browser_origins",
+            ));
+        }
+        if !matches!(
+            method,
+            "snapshot" | "click" | "type" | "navigate" | "set_input_files"
+        ) {
+            return Err(HostError::Protocol(
+                "unsupported task extension method".into(),
+            ));
+        }
+        if matches!(
+            method,
+            "click" | "type" | "navigate" | "set_input_files" | "unpair"
+        ) && !self.allow_browser_input
+        {
+            return Err(HostError::coded_protocol(
+                HostProtocolErrorCode::BrowserInputNotGranted,
+                "browser input is not granted for the logical task session",
+            ));
+        }
+        if method == "snapshot" {
+            self.observation = None;
+            return Ok(());
+        }
+        let check = async {
+            let observation = self.observation.as_ref().ok_or_else(|| {
+                HostError::Protocol("take a fresh task-owned extension snapshot".into())
+            })?;
+            let action = if method == "set_input_files" {
+                let (action, _files) = observation
+                    .prepare_set_input_files(provider_id, expected_origin, params)
+                    .await?;
+                action
+            } else {
+                observation.action(provider_id, expected_origin, method, params)?
+            };
+            let confirmation =
+                crate::action_confirmation::TrustedActionConfirmationRequest::for_bound_window_action_value(
+                    crate::action_confirmation::ConfirmationBinding::window(
+                        &self.session_id,
+                        &self.task_grant_id,
+                        &self.window_capability,
+                        crate::action_confirmation::ConfirmationWindowIdentity {
+                            process_id: self.target_process_id,
+                            window_handle: self.target_window_handle,
+                        },
+                        params["snapshot_id"].as_str().unwrap_or(""),
+                        None,
+                    ),
+                    "browser_extension_input",
+                    action,
+                )?;
+            let outcome = crate::task_authorization::authorize_task_scoped_action(
+                Some(authorization_host),
+                Some(&self.lease),
+                &confirmation,
+            )
+            .await;
+            if outcome != crate::task_authorization::TaskAuthorizationOutcome::Allowed {
+                return Err(HostError::coded_protocol(
+                    HostProtocolErrorCode::TaskAuthorizationDenied,
+                    "extension action is outside or revoked from the trusted task authorization",
+                ));
+            }
+            Ok(())
+        }
+        .await;
+        self.observation = None;
+        check
+    }
+
+    /// Record a freshly returned snapshot from a Resident Host extension relay.
+    pub fn record_remote_snapshot(
+        &mut self,
+        provider_id: &str,
+        expected_origin: &str,
+        response: &Value,
+    ) -> Result<(), HostError> {
+        let observation = crate::extension_input::ExtensionObservation::new(
+            provider_id,
+            expected_origin,
+            response["result"].clone(),
+        )?;
+        self.observation = Some(observation);
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -312,26 +543,72 @@ pub(super) async fn route_host_request(
             .extension_window
             .map(|(pid, hwnd)| json!({"process_id":pid,"window_handle":hwnd}))
             .ok_or_else(|| HostError::Protocol("not a task-owned provider endpoint".into())),
+        Request::BrowserExtensionResidentBinding {
+            browser_process_id,
+            browser_window_handle,
+        } => {
+            if services.extension_transport_only {
+                return RoutedBrowserExtensionRequest::Handled(Err(HostError::Protocol(
+                    "provider transport does not serve resident session bindings".into(),
+                )));
+            }
+            match unique_resident_extension_binding(browser_process_id, browser_window_handle) {
+                Ok(Some(binding)) => Ok(json!({
+                    "matched": true,
+                    "process_id": binding.process_id,
+                    "window_handle": binding.window_handle,
+                })),
+                Ok(None) => Ok(json!({
+                    "matched": false,
+                    "process_id": browser_process_id,
+                    "window_handle": browser_window_handle,
+                })),
+                Err(error) => Err(error),
+            }
+        }
         Request::RegisterBrowserExtension {
             hello,
             invocation_origin,
             browser_process_id,
             browser_window_handle,
         } => {
-            if services.extension_window.is_some_and(|expected| {
-                Some(expected) != browser_window_handle.map(|window| (browser_process_id, window))
-            }) {
-                return RoutedBrowserExtensionRequest::Handled(Err(HostError::Protocol(
-                    "provider window does not match task endpoint".into(),
-                )));
-            }
+            let owner_owned: Option<String>;
+            let owner = if let Some(expected) = services.extension_window {
+                if Some(expected) != browser_window_handle.map(|window| (browser_process_id, window))
+                {
+                    return RoutedBrowserExtensionRequest::Handled(Err(HostError::Protocol(
+                        "provider window does not match task endpoint".into(),
+                    )));
+                }
+                services.extension_owner.as_deref()
+            } else {
+                let Some(window_handle) = browser_window_handle else {
+                    return RoutedBrowserExtensionRequest::Handled(Err(HostError::Protocol(
+                        "resident extension registration requires an exact browser_window_handle"
+                            .into(),
+                    )));
+                };
+                match unique_resident_extension_binding(browser_process_id, window_handle) {
+                    Ok(Some(binding)) => {
+                        owner_owned = Some(binding.window_capability);
+                        owner_owned.as_deref()
+                    }
+                    Ok(None) => {
+                        return RoutedBrowserExtensionRequest::Handled(Err(HostError::Protocol(
+                            "no active resident extension session matches this browser window"
+                                .into(),
+                        )));
+                    }
+                    Err(error) => return RoutedBrowserExtensionRequest::Handled(Err(error)),
+                }
+            };
             browser_extension_registry()
                 .register_with_window(
                     &hello,
                     &invocation_origin,
                     browser_process_id,
                     browser_window_handle,
-                    services.extension_owner.as_deref(),
+                    owner,
                 )
                 .await
         }
@@ -407,6 +684,18 @@ pub(super) async fn route_host_request(
             }
             if let Err(error) = host.require_allowed_browser_origin(&expected_origin) {
                 return RoutedBrowserExtensionRequest::Handled(Err(error));
+            }
+            if host.task_authorization.is_none()
+                && host.allow_browser_extension
+                && !host
+                    .allowed_browser_origins
+                    .iter()
+                    .any(|allowed| allowed == &expected_origin)
+            {
+                return RoutedBrowserExtensionRequest::Handled(Err(HostError::coded_protocol(
+                    HostProtocolErrorCode::TaskAuthorizationDenied,
+                    "the browser origin is outside the resident session's allowed_browser_origins",
+                )));
             }
             if !matches!(
                 method.as_str(),
@@ -486,14 +775,20 @@ pub(super) async fn route_host_request(
                         )?;
                         (action, None)
                     };
-                    crate::extension_input::authorize(
-                        host,
-                        services,
-                        &session_id,
-                        action,
-                        params["snapshot_id"].as_str().unwrap_or(""),
-                    )
-                    .await?;
+                    let resident_preauthorized = host.task_authorization.is_none()
+                        && services.task_authorization_host.is_none()
+                        && services.confirmation_host.is_none()
+                        && host.allow_browser_extension;
+                    if !resident_preauthorized {
+                        crate::extension_input::authorize(
+                            host,
+                            services,
+                            &session_id,
+                            action,
+                            params["snapshot_id"].as_str().unwrap_or(""),
+                        )
+                        .await?;
+                    }
                     Ok(upload_files)
                 }
                 .await;
@@ -553,6 +848,50 @@ pub(super) async fn route_host_request(
                 }
             }
             response
+        }
+        Request::BrowserExtensionPair {
+            session_id,
+            task_grant_id,
+            window_capability,
+            expected_origin,
+            extension_name,
+            activate_if_needed,
+            timeout_ms,
+        } => {
+            let host =
+                match authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
+                    .await
+                {
+                    Ok(host) => host,
+                    Err(error) => return RoutedBrowserExtensionRequest::Handled(Err(error)),
+                };
+            if host.task_authorization.is_none()
+                && host.allow_browser_extension
+                && !host
+                    .allowed_browser_origins
+                    .iter()
+                    .any(|allowed| allowed == &expected_origin)
+            {
+                return RoutedBrowserExtensionRequest::Handled(Err(HostError::coded_protocol(
+                    HostProtocolErrorCode::TaskAuthorizationDenied,
+                    "the browser origin is outside the resident session's allowed_browser_origins",
+                )));
+            }
+            let name = extension_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty() && value.len() <= 128)
+                .unwrap_or(crate::browser_extension_pair::DEFAULT_EXTENSION_NAME);
+            crate::browser_extension_pair::execute_browser_extension_pair(
+                host,
+                services,
+                &session_id,
+                &expected_origin,
+                name,
+                activate_if_needed,
+                timeout_ms,
+            )
+            .await
         }
         request => return RoutedBrowserExtensionRequest::Unhandled(Box::new(request)),
     };

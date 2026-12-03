@@ -75,12 +75,14 @@ async fn handle_request_inner(
         Request::Ping {} => Ok((ping_response(), None)),
         Request::Doctor {} => Ok((driver.diagnostics().await, None)),
         Request::BrowserExtensionTransportBinding {}
+        | Request::BrowserExtensionResidentBinding { .. }
         | Request::RegisterBrowserExtension { .. }
         | Request::BrowserExtensionNext { .. }
         | Request::CompleteBrowserExtension { .. }
         | Request::UnregisterBrowserExtension { .. }
         | Request::BrowserExtensionStatus { .. }
-        | Request::BrowserExtensionCall { .. } => unreachable!("extension request was routed"),
+        | Request::BrowserExtensionCall { .. }
+        | Request::BrowserExtensionPair { .. } => unreachable!("extension request was routed"),
         Request::InterruptAll {} => {
             let generation = broadcast_interrupt();
             let (window_sessions, desktop_sessions, launch_sessions) =
@@ -857,6 +859,18 @@ async fn handle_request_inner(
                     allow_recording: grant.allow_recording,
                     allow_live_observation: grant.allow_live_observation,
                     allow_browser_input: grant.allow_browser_input,
+                    allow_browser_extension: grant.allow_browser_extension,
+                    _resident_extension_binding: (grant.allow_browser_extension
+                        && target_process_id != 0
+                        && target_window_handle != 0)
+                        .then(|| {
+                            crate::browser_extension::register_resident_extension_binding(
+                                session_id.clone(),
+                                target_process_id,
+                                target_window_handle,
+                                capability.clone(),
+                            )
+                        }),
                     allow_browser_prepare: grant.allow_browser_prepare,
                     allowed_browser_origins: grant.allowed_browser_origins,
                     allow_browser_download: grant.allow_browser_download,

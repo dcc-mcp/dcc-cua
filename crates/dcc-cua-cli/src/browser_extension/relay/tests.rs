@@ -58,7 +58,13 @@ async fn cancelled_provider_poll_unregisters_on_a_fresh_verified_connection() {
         .await
         .unwrap_err();
     assert!(old_error.to_string().contains("unusable"));
-    unregister(&record, provider, secret).await.unwrap();
+    unregister(
+        &RelayTarget::TaskEndpoint(Box::new(record.clone())),
+        provider,
+        secret,
+    )
+    .await
+    .unwrap();
     let mut fresh = crate::extension_transport::connect(&record).await.unwrap();
     let removed = fresh
         .request(

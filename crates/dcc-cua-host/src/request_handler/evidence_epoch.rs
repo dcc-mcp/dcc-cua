@@ -50,6 +50,7 @@ pub(crate) fn window_evidence_epoch_route(request: &Request) -> Option<WindowEvi
         | Request::BrowserDialog { session_id, .. }
         | Request::BrowserExtensionStatus { session_id, .. }
         | Request::BrowserExtensionCall { session_id, .. }
+        | Request::BrowserExtensionPair { session_id, .. }
         | Request::Find { session_id, .. }
         | Request::WaitFor { session_id, .. }
         | Request::ExecuteAction { session_id, .. }
@@ -64,6 +65,7 @@ pub(crate) fn window_evidence_epoch_route(request: &Request) -> Option<WindowEvi
         | Request::Ping {}
         | Request::Doctor {}
         | Request::BrowserExtensionTransportBinding {}
+        | Request::BrowserExtensionResidentBinding { .. }
         | Request::RegisterBrowserExtension { .. }
         | Request::BrowserExtensionNext { .. }
         | Request::CompleteBrowserExtension { .. }

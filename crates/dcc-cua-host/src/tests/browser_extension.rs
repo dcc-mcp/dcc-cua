@@ -705,3 +705,43 @@ async fn resident_browser_extension_state_enforces_foreground_and_revocable_uplo
     worker.await.unwrap();
     let _ = registry.unregister(&provider_id, &provider_secret).await;
 }
+
+#[rstest]
+fn resident_extension_binding_guard_is_unique_and_cleans_up_on_drop() {
+    use crate::browser_extension::{
+        register_resident_extension_binding, unique_resident_extension_binding,
+    };
+
+    let pid = 77_311;
+    let hwnd = 99_422;
+    assert!(unique_resident_extension_binding(pid, hwnd).unwrap().is_none());
+
+    let guard_a = register_resident_extension_binding(
+        "resident-session-a".into(),
+        pid,
+        hwnd,
+        "cap-a".into(),
+    );
+    let matched = unique_resident_extension_binding(pid, hwnd)
+        .unwrap()
+        .expect("single binding matches");
+    assert_eq!(matched.window_capability, "cap-a");
+
+    // Duplicate binding for the same browser window fails closed.
+    let guard_b = register_resident_extension_binding(
+        "resident-session-b".into(),
+        pid,
+        hwnd,
+        "cap-b".into(),
+    );
+    assert!(unique_resident_extension_binding(pid, hwnd).is_err());
+
+    drop(guard_b);
+    let matched_after = unique_resident_extension_binding(pid, hwnd)
+        .unwrap()
+        .expect("single remaining binding matches");
+    assert_eq!(matched_after.window_capability, "cap-a");
+
+    drop(guard_a);
+    assert!(unique_resident_extension_binding(pid, hwnd).unwrap().is_none());
+}

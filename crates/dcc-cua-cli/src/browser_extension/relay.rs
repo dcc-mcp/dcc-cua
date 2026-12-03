@@ -23,6 +23,20 @@ struct Command {
     reply: oneshot::Sender<Value>,
 }
 
+enum RelayTarget {
+    TaskEndpoint(Box<crate::connection_diagnostics::ConnectionRecord>),
+    ResidentHost { endpoint: String },
+}
+
+impl RelayTarget {
+    fn owner_prefix(&self) -> &str {
+        match self {
+            Self::TaskEndpoint(record) => &record.connection_id,
+            Self::ResidentHost { .. } => "resident-host",
+        }
+    }
+}
+
 pub(super) async fn run(
     hello: Value,
     origin: String,
@@ -60,18 +74,50 @@ pub(super) async fn run(
                         }).await;
                         if let Ok(Ok((client, binding))) = connected
                             && binding["process_id"].as_u64() == Some(u64::from(browser_pid)) && binding["window_handle"].as_u64() == Some(browser_window) {
-                                endpoints.push((record, client));
+                                endpoints.push((RelayTarget::TaskEndpoint(Box::new(record)), client));
+                        }
+                    }
+                    if endpoints.is_empty() {
+                        let resident_endpoint = HostClient::default_endpoint();
+                        let resident = tokio::time::timeout(Duration::from_millis(500), async {
+                            let mut client = HostClient::connect(&resident_endpoint, "dcc-cua-extension-native-transport")
+                                .await
+                                .map_err(|error| error.to_string())?;
+                            let binding = client
+                                .request(
+                                    "browser_extension_resident_binding",
+                                    json!({
+                                        "browser_process_id": browser_pid,
+                                        "browser_window_handle": browser_window,
+                                    }),
+                                )
+                                .await
+                                .map_err(|error| error.to_string())?;
+                            Ok::<_, String>((client, binding.value))
+                        })
+                        .await;
+                        if let Ok(Ok((client, binding))) = resident
+                            && binding["matched"].as_bool() == Some(true)
+                            && binding["process_id"].as_u64() == Some(u64::from(browser_pid))
+                            && binding["window_handle"].as_u64() == Some(browser_window)
+                        {
+                            endpoints.push((
+                                RelayTarget::ResidentHost {
+                                    endpoint: resident_endpoint,
+                                },
+                                client,
+                            ));
                         }
                     }
                     if endpoints.len() > 1 {
                         return Err(std::io::Error::other("multiple matching extension tasks; revoke ambiguity and pair again").into());
                     }
-                    if let Some((record, client)) = endpoints.pop() {
+                    if let Some((target, client)) = endpoints.pop() {
                         selected = true;
                         let (tx, hello, origin) = (tx.clone(), hello.clone(), origin.clone());
                         let stopped = shutdown.subscribe();
                         workers.spawn(async move {
-                            let _ = worker(client, &record, hello, origin, (browser_pid, browser_window), tx, stopped).await;
+                            let _ = worker(client, &target, hello, origin, (browser_pid, browser_window), tx, stopped).await;
                         });
                     }
                 }
@@ -108,7 +154,7 @@ pub(super) async fn run(
 
 async fn worker(
     mut client: HostClient,
-    record: &crate::connection_diagnostics::ConnectionRecord,
+    target: &RelayTarget,
     hello: Value,
     origin: String,
     browser: (u32, u64),
@@ -153,7 +199,7 @@ async fn worker(
             .and_then(|body| body.remove("_dcc_deadline_unix_ms"))
             .and_then(|value| value.as_u64())
             .ok_or("missing command deadline")?;
-        let owner = format!("{}:{task_owner}", record.connection_id);
+        let owner = format!("{}:{task_owner}", target.owner_prefix());
         let (reply, receive) = oneshot::channel();
         commands
             .send(Command {
@@ -175,19 +221,26 @@ async fn worker(
         Ok::<(), Box<dyn std::error::Error + Send + Sync>>(())
         } => result,
     };
-    let _ = unregister(record, &provider_id, &secret).await;
+    let _ = unregister(target, &provider_id, &secret).await;
     result
 }
 
 async fn unregister(
-    record: &crate::connection_diagnostics::ConnectionRecord,
+    target: &RelayTarget,
     provider_id: &str,
     secret: &str,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // Cancelling a poll invalidates its framed connection. Cleanup must prove
     // the same endpoint's OS peer and full birth again on a fresh connection.
     tokio::time::timeout(Duration::from_millis(500), async {
-        let mut cleanup = crate::extension_transport::connect(record).await?;
+        let mut cleanup = match target {
+            RelayTarget::TaskEndpoint(record) => crate::extension_transport::connect(record).await?,
+            RelayTarget::ResidentHost { endpoint } => {
+                HostClient::connect(endpoint, "dcc-cua-extension-native-transport")
+                    .await
+                    .map_err(|error| error.to_string())?
+            }
+        };
         cleanup
             .request(
                 "unregister_browser_extension",

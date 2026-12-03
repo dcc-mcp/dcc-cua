@@ -188,7 +188,15 @@ with `dcc-cua swarm-cursors --window-id <HWND>`.
 - Stream fire-and-forget NDJSON state updates and terminate cleanly with
   `{"cmd":"quit"}`. Keep quick read-only probes silent unless requested.
 
-## Paired-tab browser file uploads
+## Paired-tab browser auto-pairing and file uploads
+
+For user-authorized pairing on an exact logged-in tab without manual toolbar
+clicks, request the independent exact-origin scope
+`{"action":"browser_extension_pair","input_kind":"browser","secret_input":false,"authorization_category":"external_effect","browser_origin":"https://..."}`
+and call `browser_extension_pair` with `{"expected_origin":"https://..."}`.
+The runtime verifies the active address bar (`OmniboxViewViews`) matches the
+authorized origin before clicking the extension button, and fails closed if the
+resulting `pairing.origin` mismatches.
 
 For user-authorized file uploads on paired logged-in browser tabs (including
 visually hidden `<input type="file">` controls), request the independent

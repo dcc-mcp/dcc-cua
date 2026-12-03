@@ -272,6 +272,7 @@ struct TaskProposal {
     session_open_attempted: bool,
     host_task: Option<OwnedHostTask>,
     uses_resident_host: bool,
+    resident_supports_extension_relay: bool,
     resident_extension: Option<dcc_cua_host::ResidentBrowserExtensionState>,
     revoked: bool,
     cleanup: Option<Value>,
@@ -699,6 +700,7 @@ impl TaskAuthorizationServer {
             session_open_attempted: false,
             host_task: None,
             uses_resident_host: false,
+            resident_supports_extension_relay: false,
             resident_extension: None,
             revoked: false,
             cleanup: None,
@@ -982,17 +984,19 @@ impl TaskAuthorizationServer {
             return Err("the dismiss_menu action scope grants only dismiss_menu, without activation, restoration or close".into());
         }
         capture_popup::validate_call_ceiling(proposal, &params)?;
-        if method == "browser_extension_call"
-            && !proposal
-                .registration
-                .allowed_browser_origins
-                .iter()
-                .any(|origin| {
-                    params.get("expected_origin").and_then(Value::as_str) == Some(origin.as_str())
-                })
+        if matches!(
+            method.as_str(),
+            "browser_extension_call" | "browser_extension_pair"
+        ) && !proposal
+            .registration
+            .allowed_browser_origins
+            .iter()
+            .any(|origin| {
+                params.get("expected_origin").and_then(Value::as_str) == Some(origin.as_str())
+            })
         {
             return Err(
-                "extension snapshot requires an exact task-authorized expected_origin".into(),
+                "extension operation requires an exact task-authorized expected_origin".into(),
             );
         }
         if proposal.session.is_none() {
@@ -1017,14 +1021,112 @@ impl TaskAuthorizationServer {
         if proposal.uses_resident_host
             && matches!(
                 method.as_str(),
-                "browser_extension_status" | "browser_extension_call"
+                "browser_extension_status" | "browser_extension_call" | "browser_extension_pair"
             )
         {
-            let mut host = if method == "browser_extension_status" {
+            let mut host = if proposal.resident_supports_extension_relay {
+                match method.as_str() {
+                    "browser_extension_status" => proposal
+                        .session
+                        .as_mut()
+                        .expect("task session was initialized")
+                        .request("browser_extension_status", json!({}))
+                        .await
+                        .map_err(|error| error.to_string())?
+                        .value,
+                    "browser_extension_pair" => {
+                        let expected_origin = required_string(&params, "expected_origin")?.to_owned();
+                        let state = proposal.resident_extension.as_ref().ok_or_else(|| {
+                            "resident browser extension state was not initialized for this task"
+                                .to_owned()
+                        })?;
+                        state
+                            .authorize_pair(
+                                self.authority.authorization_host.as_ref(),
+                                &expected_origin,
+                            )
+                            .await
+                            .map_err(|error| error.to_string())?;
+                        proposal
+                            .session
+                            .as_mut()
+                            .expect("task session was initialized")
+                            .request("browser_extension_pair", params)
+                            .await
+                            .map_err(|error| error.to_string())?
+                            .value
+                    }
+                    _ => {
+                        let provider_id = required_string(&params, "provider_id")?.to_owned();
+                        let expected_origin = required_string(&params, "expected_origin")?.to_owned();
+                        let ext_method = required_string(&params, "method")?.to_owned();
+                        let ext_params = params.get("params").cloned().unwrap_or_else(|| json!({}));
+                        let state = proposal.resident_extension.as_mut().ok_or_else(|| {
+                            "resident browser extension state was not initialized for this task"
+                                .to_owned()
+                        })?;
+                        state
+                            .authorize_remote_call(
+                                self.authority.authorization_host.as_ref(),
+                                &provider_id,
+                                &expected_origin,
+                                &ext_method,
+                                &ext_params,
+                            )
+                            .await
+                            .map_err(|error| error.to_string())?;
+                        let value = proposal
+                            .session
+                            .as_mut()
+                            .expect("task session was initialized")
+                            .request("browser_extension_call", params)
+                            .await
+                            .map_err(|error| error.to_string())?
+                            .value;
+                        if ext_method == "snapshot" {
+                            state
+                                .record_remote_snapshot(&provider_id, &expected_origin, &value)
+                                .map_err(|error| error.to_string())?;
+                        }
+                        value
+                    }
+                }
+            } else if method == "browser_extension_status" {
                 let state = proposal.resident_extension.as_ref().ok_or_else(|| {
                     "resident browser extension state was not initialized for this task".to_owned()
                 })?;
                 state.status().await
+            } else if method == "browser_extension_pair" {
+                let expected_origin = required_string(&params, "expected_origin")?.to_owned();
+                let extension_name = params
+                    .get("extension_name")
+                    .and_then(Value::as_str)
+                    .unwrap_or(dcc_cua_host::browser_extension_pair::DEFAULT_EXTENSION_NAME)
+                    .to_owned();
+                let activate_if_needed = params
+                    .get("activate_if_needed")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(true);
+                let timeout_ms = params
+                    .get("timeout_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(10_000);
+                let state = proposal.resident_extension.as_ref().ok_or_else(|| {
+                    "resident browser extension state was not initialized for this task".to_owned()
+                })?;
+                state
+                    .authorize_pair(self.authority.authorization_host.as_ref(), &expected_origin)
+                    .await
+                    .map_err(|error| error.to_string())?;
+                legacy_resident_extension_pair(
+                    proposal.session.as_mut().expect("task session was initialized"),
+                    state,
+                    &expected_origin,
+                    &extension_name,
+                    activate_if_needed,
+                    timeout_ms,
+                )
+                .await?
             } else {
                 let provider_id = required_string(&params, "provider_id")?.to_owned();
                 let expected_origin = required_string(&params, "expected_origin")?.to_owned();
@@ -1149,27 +1251,11 @@ async fn open_task_session(
         .ok_or_else(|| "task runtime lease was not issued".to_owned())?;
     let remote_endpoint = crate::resolve_host_endpoint(host_route).await;
     if let Some(endpoint) = remote_endpoint {
-        let grant = task_session_grant_with_receipt(proposal, None);
+        let mut grant = task_session_grant_with_receipt(proposal, None);
         let wants_extension = proposal
             .allowed_methods
             .iter()
             .any(|method| method.starts_with("browser_extension_"));
-        if wants_extension {
-            let driver = ComputerUseDriver::create().map_err(|error| error.to_string())?;
-            tokio::time::timeout(
-                Duration::from_millis(TASK_STARTUP_TIMEOUT_MS),
-                crate::extension_transport::ensure(
-                    extension_transport,
-                    &driver,
-                    connection_id,
-                    &proposal.allowed_methods,
-                    &receipt.window_capability,
-                    &proposal.registration.target,
-                ),
-            )
-            .await
-            .map_err(|_| startup_timeout("provider transport readiness", TASK_STARTUP_TIMEOUT_MS))??;
-        }
         proposal.uses_resident_host = true;
         proposal.session_open_attempted = true;
         let client = tokio::time::timeout(
@@ -1185,6 +1271,33 @@ async fn open_task_session(
         .map_err(|error| {
             format!("DCC-CUA task startup failed connecting to Resident Host {endpoint}: {error}")
         })?;
+        let resident_relay = client
+            .capabilities()
+            .iter()
+            .any(|cap| cap == "browser_extension_resident_relay_v1");
+        proposal.resident_supports_extension_relay = resident_relay;
+        if wants_extension {
+            if resident_relay {
+                grant["allow_browser_extension"] = json!(true);
+            } else {
+                let driver = ComputerUseDriver::create().map_err(|error| error.to_string())?;
+                tokio::time::timeout(
+                    Duration::from_millis(TASK_STARTUP_TIMEOUT_MS),
+                    crate::extension_transport::ensure(
+                        extension_transport,
+                        &driver,
+                        connection_id,
+                        &proposal.allowed_methods,
+                        &receipt.window_capability,
+                        &proposal.registration.target,
+                    ),
+                )
+                .await
+                .map_err(|_| {
+                    startup_timeout("provider transport readiness", TASK_STARTUP_TIMEOUT_MS)
+                })??;
+            }
+        }
         let open_timeout_ms = match proposal.registration.target {
             TrustedTaskAuthorizationTarget::OwnedBrowser(_) => 45_000,
             TrustedTaskAuthorizationTarget::ExactWindow { .. } => TASK_STARTUP_TIMEOUT_MS,
@@ -1320,6 +1433,204 @@ fn startup_cleanup_receipt(response: &Value) -> Option<Value> {
         })
 }
 
+/// Exact-origin `browser_extension_pair` fallback when connected to an older
+/// Resident Host that does not yet advertise `browser_extension_resident_relay_v1`.
+async fn legacy_resident_extension_pair(
+    session: &mut LogicalTaskSession,
+    state: &dcc_cua_host::ResidentBrowserExtensionState,
+    expected_origin: &str,
+    extension_name: &str,
+    activate_if_needed: bool,
+    timeout_ms: u64,
+) -> Result<Value, String> {
+    use dcc_cua_host::browser_extension_pair::{
+        find_extension_toolbar_button, find_extensions_menu_button, find_extensions_menu_item,
+        find_omnibox_value, omnibox_matches_expected_origin,
+    };
+
+    let find_matching = |status: &Value| -> Option<Value> {
+        status
+            .get("providers")
+            .and_then(Value::as_array)
+            .and_then(|providers| {
+                providers.iter().find_map(|provider| {
+                    let origin = provider
+                        .get("pairing")
+                        .and_then(|pairing| pairing.get("origin"))
+                        .and_then(Value::as_str)?;
+                    (origin == expected_origin).then(|| provider.clone())
+                })
+            })
+    };
+
+    let initial_status = state.status().await;
+    if let Some(existing) = find_matching(&initial_status) {
+        return Ok(json!({
+            "type": "browser_extension_pair",
+            "paired": true,
+            "already_paired": true,
+            "trigger": "already_paired",
+            "provider_id": existing.get("provider_id").cloned().unwrap_or(Value::Null),
+            "origin": expected_origin,
+            "capabilities": existing.get("capabilities").cloned().unwrap_or_else(|| json!([])),
+            "window_binding": initial_status.get("window_binding").cloned().unwrap_or(Value::Null),
+        }));
+    }
+
+    let window_state = session
+        .request("get_window_state", json!({}))
+        .await
+        .map_err(|error| error.to_string())?
+        .value;
+    let ws = window_state.get("state").unwrap_or(&window_state);
+    let fg = ws
+        .get("is_foreground")
+        .or_else(|| ws.get("foreground"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let minimized = ws
+        .get("is_minimized")
+        .or_else(|| ws.get("minimized"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if (!fg || minimized) && activate_if_needed {
+        let _ = session
+            .request(
+                "change_window_state",
+                json!({ "operation": "restore_activate" }),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        tokio::time::sleep(Duration::from_millis(180)).await;
+    }
+
+    let ax = session
+        .request(
+            "accessibility_snapshot",
+            json!({ "max_depth": 10, "max_nodes": 250 }),
+        )
+        .await
+        .map_err(|error| error.to_string())?
+        .value;
+    let obs_id = ax
+        .get("observation_id")
+        .and_then(Value::as_str)
+        .ok_or_else(|| "accessibility snapshot returned no observation_id".to_owned())?
+        .to_owned();
+    let ax_state_id = ax
+        .get("accessibility_state_id")
+        .and_then(Value::as_str)
+        .unwrap_or(&obs_id)
+        .to_owned();
+    let omnibox = find_omnibox_value(&ax).ok_or_else(|| {
+        "extension_pair_origin_unverified: could not read browser address bar (OmniboxViewViews) before clicking extension"
+            .to_owned()
+    })?;
+    let verified_omnibox_origin =
+        omnibox_matches_expected_origin(&omnibox, expected_origin).map_err(|e| e.to_string())?;
+
+    let click_target = |obs: String, state_id: String, token: &str, idx: Option<u32>| {
+        json!({
+            "observation_id": obs,
+            "accessibility_state_id": state_id,
+            "action": {
+                "action": "click",
+                "input_kind": "semantic",
+                "intent": "Pair authorized browser extension for exact origin",
+                "element_token": token,
+                "element_index": idx,
+                "delivery_mode": "foreground",
+            },
+            "capture_after": false,
+        })
+    };
+
+    let trigger = if let Some(button) = find_extension_toolbar_button(&ax, extension_name) {
+        session
+            .request(
+                "execute_action",
+                click_target(obs_id, ax_state_id, &button.element_token, button.element_index),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        "toolbar_action_view"
+    } else if let Some(menu_button) = find_extensions_menu_button(&ax) {
+        session
+            .request(
+                "execute_action",
+                click_target(
+                    obs_id,
+                    ax_state_id,
+                    &menu_button.element_token,
+                    menu_button.element_index,
+                ),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        let menu_ax = session
+            .request(
+                "accessibility_snapshot",
+                json!({ "max_depth": 12, "max_nodes": 250 }),
+            )
+            .await
+            .map_err(|error| error.to_string())?
+            .value;
+        let menu_obs_id = menu_ax
+            .get("observation_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| "extensions menu snapshot returned no observation_id".to_owned())?
+            .to_owned();
+        let menu_state_id = menu_ax
+            .get("accessibility_state_id")
+            .and_then(Value::as_str)
+            .unwrap_or(&menu_obs_id)
+            .to_owned();
+        let item = find_extensions_menu_item(&menu_ax, extension_name).ok_or_else(|| {
+            format!(
+                "extension_toolbar_button_not_found: opened Extensions menu but did not find {extension_name:?}"
+            )
+        })?;
+        session
+            .request(
+                "execute_action",
+                click_target(menu_obs_id, menu_state_id, &item.element_token, item.element_index),
+            )
+            .await
+            .map_err(|error| error.to_string())?;
+        "extensions_menu"
+    } else {
+        return Err(format!(
+            "extension_toolbar_button_not_found: could not locate {extension_name:?} or browser Extensions button in toolbar"
+        ));
+    };
+
+    let bounded = timeout_ms.clamp(1_000, 30_000);
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(bounded);
+    loop {
+        let status = state.status().await;
+        if let Some(matched) = find_matching(&status) {
+            return Ok(json!({
+                "type": "browser_extension_pair",
+                "paired": true,
+                "already_paired": false,
+                "trigger": trigger,
+                "observed_omnibox_origin": verified_omnibox_origin,
+                "provider_id": matched.get("provider_id").cloned().unwrap_or(Value::Null),
+                "origin": expected_origin,
+                "capabilities": matched.get("capabilities").cloned().unwrap_or_else(|| json!([])),
+                "window_binding": status.get("window_binding").cloned().unwrap_or(Value::Null),
+            }));
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(format!(
+                "extension_pair_timeout: clicked {extension_name:?} ({trigger}) on verified {verified_omnibox_origin}, but no matching Native Messaging provider registered within {bounded} ms (if running from an elevated/sandboxed shell against a Medium-IL browser, restart Resident Host with dcc-cua 1.24.0+ to enable browser_extension_resident_relay_v1)"
+            ));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 #[cfg_attr(not(test), allow(dead_code))]
 fn task_session_grant(proposal: &TaskProposal, receipt: &TrustedTaskAuthorizationReceipt) -> Value {
     task_session_grant_with_receipt(proposal, Some(receipt))
@@ -1421,6 +1732,7 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
                 "browser_snapshot"
                     | "browser_extension_status"
                     | "browser_extension_call"
+                    | "browser_extension_pair"
                     | "browser_prepare"
                     | "browser_navigate"
                     | "browser_click"
@@ -1487,6 +1799,41 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
         if !valid {
             return Err(
                 "extension set_input_files accepts only bounded snapshot_id, ref, and 1..32 file paths"
+                    .into(),
+            );
+        }
+    }
+    if method == "browser_extension_pair" {
+        let object = params
+            .as_object()
+            .ok_or_else(|| "browser_extension_pair params must be an object".to_owned())?;
+        let allowed_keys = [
+            "expected_origin",
+            "extension_name",
+            "activate_if_needed",
+            "timeout_ms",
+        ];
+        if !object.keys().all(|key| allowed_keys.contains(&key.as_str())) {
+            return Err("browser_extension_pair contains unsupported fields".into());
+        }
+        let origin_ok = object
+            .get("expected_origin")
+            .and_then(Value::as_str)
+            .is_some_and(|origin| !origin.is_empty() && origin.len() <= 2048);
+        let name_ok = object.get("extension_name").is_none_or(|value| {
+            value
+                .as_str()
+                .is_some_and(|name| !name.trim().is_empty() && name.len() <= 128)
+        });
+        let activate_ok = object
+            .get("activate_if_needed")
+            .is_none_or(Value::is_boolean);
+        let timeout_ok = object
+            .get("timeout_ms")
+            .is_none_or(|value| value.as_u64().is_some_and(|ms| (1_000..=30_000).contains(&ms)));
+        if !(origin_ok && name_ok && activate_ok && timeout_ok) {
+            return Err(
+                "browser_extension_pair requires a bounded expected_origin and optional extension_name, activate_if_needed, and timeout_ms (1000..=30000)"
                     .into(),
             );
         }

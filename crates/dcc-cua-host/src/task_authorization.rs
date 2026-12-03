@@ -194,7 +194,9 @@ impl TrustedTaskActionScope {
                     && self.authorization_category == "credential"
                     || matches!(
                         self.action.as_str(),
-                        "browser_extension_navigate" | "browser_extension_set_input_files"
+                        "browser_extension_navigate"
+                            | "browser_extension_set_input_files"
+                            | "browser_extension_pair"
                     ) && !self.secret_input
                         && self.authorization_category == "external_effect")
                     && self
@@ -247,7 +249,9 @@ impl TrustedTaskActionScope {
         let action = request.action.get("action")?.as_str()?;
         if matches!(
             action,
-            "browser_extension_navigate" | "browser_extension_set_input_files"
+            "browser_extension_navigate"
+                | "browser_extension_set_input_files"
+                | "browser_extension_pair"
         ) {
             return Some(Self {
                 action: action.into(),
