@@ -3,9 +3,9 @@
 
 use super::{
     MAX_AGENT_ID_CHARS, MAX_ANIM_DURATION_MS, MAX_AVATAR_CHARS, MAX_CURSOR_TTL_MS,
-    MAX_DETAIL_CHARS, MAX_KEY_CHARS, MAX_KEYS_COUNT, MAX_NAME_CHARS, MAX_PATH_POINTS,
-    MAX_ROLE_CHARS, MAX_VERB_CHARS, SwarmCursorEffect, SwarmCursorEvent, SwarmCursorSpace,
-    SwarmCursorTool, SwarmSignalSlot,
+    MAX_DETAIL_CHARS, MAX_EVENT_CUSTOM_FX, MAX_KEY_CHARS, MAX_KEYS_COUNT, MAX_NAME_CHARS,
+    MAX_PATH_POINTS, MAX_ROLE_CHARS, MAX_VERB_CHARS, SwarmCursorEffect, SwarmCursorEvent,
+    SwarmCursorSpace, SwarmCursorTool, SwarmCustomElement, SwarmSignalSlot,
 };
 
 /// Sanitize user/agent display text by stripping control and bidi override chars.
@@ -111,6 +111,7 @@ impl Default for SwarmCursorEvent {
             radius: None,
             parent_id: None,
             signal: None,
+            custom_fx: Vec::new(),
             keys: Vec::new(),
             ttl_ms: None,
             remove: false,
@@ -192,6 +193,12 @@ impl SwarmCursorEvent {
             .map(|value| sanitize_display_text(value, MAX_AGENT_ID_CHARS))
             .filter(|value| !value.is_empty());
         self.signal = self.signal.map(SwarmSignalSlot::normalized);
+        self.custom_fx = self
+            .custom_fx
+            .into_iter()
+            .take(MAX_EVENT_CUSTOM_FX)
+            .map(SwarmCustomElement::normalized)
+            .collect();
         self.role = self
             .role
             .as_deref()

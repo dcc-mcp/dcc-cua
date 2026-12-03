@@ -597,6 +597,8 @@ pub struct BannerActivityGuard {
 #[must_use = "keep the guard alive until exact-window desktop capture is published"]
 pub struct BannerCaptureExclusionGuard {
     _platform: platform::PlatformCaptureExclusionGuard,
+    #[cfg(windows)]
+    _companion: Option<swarm_cursors::SwarmOverlaySuppressionGuard>,
 }
 
 /// Native input owns only the configured process-local cursor registration;
@@ -613,12 +615,14 @@ pub struct BannerInputCursorGuard {
 #[derive(Clone)]
 pub struct BannerInputSuppressionSource {
     platform: platform::PlatformInputSuppressionSource,
+    companion: Option<swarm_cursors::SwarmOverlaySuppressionSource>,
 }
 
 #[cfg(windows)]
 #[must_use = "the native worker must hold this until input cleanup and postcheck finish"]
 pub struct BannerInputSuppressionGuard {
     _platform: platform::PlatformInputSuppressionGuard,
+    _companion: Option<swarm_cursors::SwarmOverlaySuppressionGuard>,
 }
 
 /// An exact renderer/cursor lease that its own capture source may borrow.
@@ -626,6 +630,7 @@ pub struct BannerInputSuppressionGuard {
 #[must_use = "hold through native key release and final input postcheck"]
 pub struct BannerInputCaptureGuard {
     _platform: platform::cooperative_capture::OwnedEpoch,
+    _companion: Option<swarm_cursors::SwarmOverlaySuppressionGuard>,
 }
 
 #[cfg(windows)]
@@ -638,10 +643,15 @@ impl BannerInputSuppressionSource {
         process_id: u32,
         window_handle: u64,
     ) -> Result<BannerInputCaptureGuard, IndicatorError> {
+        let _companion = self
+            .companion
+            .as_ref()
+            .map(swarm_cursors::SwarmOverlaySuppressionSource::begin);
         Ok(BannerInputCaptureGuard {
             _platform: self
                 .platform
                 .begin_with_capture(process_id, window_handle)?,
+            _companion,
         })
     }
     pub fn validate_active(&self) -> Result<(), IndicatorError> {
@@ -653,8 +663,13 @@ impl BannerInputSuppressionSource {
         process_id: u32,
         window_handle: u64,
     ) -> Result<BannerInputSuppressionGuard, IndicatorError> {
+        let _companion = self
+            .companion
+            .as_ref()
+            .map(swarm_cursors::SwarmOverlaySuppressionSource::begin);
         Ok(BannerInputSuppressionGuard {
             _platform: self.platform.begin(process_id, window_handle)?,
+            _companion,
         })
     }
 }
@@ -664,6 +679,8 @@ impl BannerInputSuppressionSource {
 #[derive(Clone)]
 pub struct BannerCaptureExclusionSource {
     platform: platform::PlatformCaptureExclusionSource,
+    #[cfg(windows)]
+    companion: Option<swarm_cursors::SwarmOverlaySuppressionSource>,
 }
 
 impl BannerCaptureExclusionSource {
@@ -672,8 +689,15 @@ impl BannerCaptureExclusionSource {
     }
 
     pub fn begin(&self) -> Result<BannerCaptureExclusionGuard, IndicatorError> {
+        #[cfg(windows)]
+        let _companion = self
+            .companion
+            .as_ref()
+            .map(swarm_cursors::SwarmOverlaySuppressionSource::begin);
         Ok(BannerCaptureExclusionGuard {
             _platform: self.platform.begin()?,
+            #[cfg(windows)]
+            _companion,
         })
     }
 
@@ -707,6 +731,23 @@ impl ControlBanner {
         target: BannerTarget,
         motion: IndicatorMotionPolicy,
     ) -> Result<Self, IndicatorError> {
+        Self::start_inner(target, motion, false)
+    }
+
+    /// Start the control banner together with the unified default Swarm
+    /// Companion (Voxy / configured skin) unless `--companion off` is configured.
+    pub fn start_with_companion(
+        target: BannerTarget,
+        motion: IndicatorMotionPolicy,
+    ) -> Result<Self, IndicatorError> {
+        Self::start_inner(target, motion, true)
+    }
+
+    fn start_inner(
+        target: BannerTarget,
+        motion: IndicatorMotionPolicy,
+        enable_companion: bool,
+    ) -> Result<Self, IndicatorError> {
         target.validate()?;
         let generation = interrupt_generation();
         let label = target.identity();
@@ -730,76 +771,77 @@ impl ControlBanner {
         }
         let platform = platform::PlatformBanner::start(target, motion, generation)?;
 
-        let companion = if companion_mode != SwarmCompanionMode::Off && cfg!(windows) {
-            let initial_settings = SwarmOverlaySettings {
-                skin: resolved_skin,
-                dock: Some(SwarmDockMode::Off),
-                cursor_scale: resolved_cfg.as_ref().and_then(|c| c.effective.cursor_scale),
-                font_scale: resolved_cfg.as_ref().and_then(|c| c.effective.font_scale),
-                adaptive_resolution: resolved_cfg
-                    .as_ref()
-                    .and_then(|c| c.effective.adaptive_resolution),
-                reference_height: resolved_cfg
-                    .as_ref()
-                    .and_then(|c| c.effective.reference_height),
-                safe_zone_patrol: Some(true),
-                ..SwarmOverlaySettings::default()
-            };
-            match swarm_cursors::SwarmOverlayHandle::start(swarm_cursors::SwarmOverlayConfig {
-                target_window_handle: window_handle,
-                capture_visible: false,
-                export_frame_path: None,
-                initial_settings,
-            }) {
-                Ok(handle) => {
-                    let portal_from = LAST_COMPANION_WINDOW_CENTER
-                        .lock()
-                        .ok()
-                        .and_then(|guard| *guard)
-                        .and_then(|(prev_hwnd, prev_center)| {
-                            (prev_hwnd != window_handle).then_some(prev_center)
-                        });
-                    let thought = if portal_from.is_some() {
-                        format!("Warped into {app_name}")
-                    } else {
-                        format!("Hanging out in {app_name}")
-                    };
-                    let _ = handle.push_event(SwarmCursorEvent {
-                        agent_id: "cua-companion".into(),
-                        name: Some(agent_name.clone()),
-                        space: SwarmCursorSpace::WindowNormalized,
-                        x: 0.5,
-                        y: 0.055,
-                        latch_anchor: Some([0.5, 0.0]),
-                        dock_anchor: Some([0.5, 0.055]),
-                        safe_zone_patrol: Some(true),
-                        portal_from,
-                        mood: Some(SwarmGoopMood::Idle),
-                        effect: if portal_from.is_some() {
-                            SwarmCursorEffect::Pulse
+        let companion =
+            if enable_companion && companion_mode != SwarmCompanionMode::Off && cfg!(windows) {
+                let initial_settings = SwarmOverlaySettings {
+                    skin: resolved_skin,
+                    dock: Some(SwarmDockMode::Off),
+                    cursor_scale: resolved_cfg.as_ref().and_then(|c| c.effective.cursor_scale),
+                    font_scale: resolved_cfg.as_ref().and_then(|c| c.effective.font_scale),
+                    adaptive_resolution: resolved_cfg
+                        .as_ref()
+                        .and_then(|c| c.effective.adaptive_resolution),
+                    reference_height: resolved_cfg
+                        .as_ref()
+                        .and_then(|c| c.effective.reference_height),
+                    safe_zone_patrol: Some(true),
+                    ..SwarmOverlaySettings::default()
+                };
+                match swarm_cursors::SwarmOverlayHandle::start(swarm_cursors::SwarmOverlayConfig {
+                    target_window_handle: window_handle,
+                    capture_visible: false,
+                    export_frame_path: None,
+                    initial_settings,
+                }) {
+                    Ok(handle) => {
+                        let portal_from = LAST_COMPANION_WINDOW_CENTER
+                            .lock()
+                            .ok()
+                            .and_then(|guard| *guard)
+                            .and_then(|(prev_hwnd, prev_center)| {
+                                (prev_hwnd != window_handle).then_some(prev_center)
+                            });
+                        let thought = if portal_from.is_some() {
+                            format!("Warped into {app_name}")
                         } else {
-                            SwarmCursorEffect::None
-                        },
-                        thought: Some(thought),
-                        signal: Some(SwarmSignalSlot {
-                            domain: SwarmSignalDomain::Generic,
-                            impression: if portal_from.is_some() {
-                                SwarmCursorImpression::SwitchWindow
+                            format!("Hanging out in {app_name}")
+                        };
+                        let _ = handle.push_event(SwarmCursorEvent {
+                            agent_id: "cua-companion".into(),
+                            name: Some(agent_name.clone()),
+                            space: SwarmCursorSpace::WindowNormalized,
+                            x: 0.5,
+                            y: 0.055,
+                            latch_anchor: Some([0.5, 0.0]),
+                            dock_anchor: Some([0.5, 0.055]),
+                            safe_zone_patrol: Some(true),
+                            portal_from,
+                            mood: Some(SwarmGoopMood::Idle),
+                            effect: if portal_from.is_some() {
+                                SwarmCursorEffect::Pulse
                             } else {
-                                SwarmCursorImpression::Patrol
+                                SwarmCursorEffect::None
                             },
-                            ..SwarmSignalSlot::default()
-                        }),
-                        ttl_ms: Some(60_000),
-                        ..SwarmCursorEvent::default()
-                    });
-                    Some(handle)
+                            thought: Some(thought),
+                            signal: Some(SwarmSignalSlot {
+                                domain: SwarmSignalDomain::Generic,
+                                impression: if portal_from.is_some() {
+                                    SwarmCursorImpression::SwitchWindow
+                                } else {
+                                    SwarmCursorImpression::Patrol
+                                },
+                                ..SwarmSignalSlot::default()
+                            }),
+                            ttl_ms: Some(60_000),
+                            ..SwarmCursorEvent::default()
+                        });
+                        Some(handle)
+                    }
+                    Err(_) => None,
                 }
-                Err(_) => None,
-            }
-        } else {
-            None
-        };
+            } else {
+                None
+            };
 
         Ok(Self {
             generation,
@@ -937,6 +979,11 @@ impl ControlBanner {
     pub fn capture_exclusion_source(&self) -> BannerCaptureExclusionSource {
         BannerCaptureExclusionSource {
             platform: self.platform.capture_exclusion_source(),
+            #[cfg(windows)]
+            companion: self
+                .companion
+                .as_ref()
+                .map(swarm_cursors::SwarmOverlayHandle::suppression_source),
         }
     }
 
@@ -945,12 +992,23 @@ impl ControlBanner {
     pub fn input_suppression_source(&self) -> BannerInputSuppressionSource {
         BannerInputSuppressionSource {
             platform: self.platform.input_suppression_source(),
+            companion: self
+                .companion
+                .as_ref()
+                .map(swarm_cursors::SwarmOverlayHandle::suppression_source),
         }
     }
 
     pub fn begin_capture_exclusion(&self) -> Result<BannerCaptureExclusionGuard, IndicatorError> {
+        #[cfg(windows)]
+        let _companion = self
+            .companion
+            .as_ref()
+            .map(|c| c.suppression_source().begin());
         Ok(BannerCaptureExclusionGuard {
             _platform: self.platform.begin_capture_exclusion()?,
+            #[cfg(windows)]
+            _companion,
         })
     }
 

@@ -5,7 +5,9 @@
 //! Completely decoupled from Canvas drawing and Win32 APIs so all dynamics are
 //! deterministic, cross-platform, and unit-testable.
 
-use dcc_cua_protocol::swarm_cursors::SwarmCursorImpression;
+use dcc_cua_protocol::swarm_cursors::{
+    SwarmCursorImpression, SwarmDynamicsConfig, SwarmEnterStyle, SwarmExitStyle,
+};
 
 use super::state::CursorLifecycle;
 
@@ -134,7 +136,9 @@ impl CompanionDynamics {
         self.exit_launched = false;
     }
 
-    /// Advance all second-order soft-body springs and creative FX clocks by `dt_secs`.
+    /// Advance all second-order soft-body springs and creative FX clocks by `dt_secs`,
+    /// obeying skin-defined `SwarmDynamicsConfig` parameters.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn step(
         &mut self,
         dt: f32,
@@ -143,28 +147,30 @@ impl CompanionDynamics {
         lifecycle_age: f32,
         lifecycle_durs: [f32; 2],
         impression: Option<SwarmCursorImpression>,
+        cfg: &SwarmDynamicsConfig,
     ) {
         let [vx, vy] = vel;
         let [enter_dur, exit_dur] = lifecycle_durs;
         // 1. Detect rapid braking deceleration -> inject playful jello wobble impulse!
         let prev_spd = self.prev_vx.hypot(self.prev_vy);
         let cur_spd = vx.hypot(vy);
-        if prev_spd > 280.0 && (prev_spd - cur_spd) > 120.0 {
+        if cfg.braking_wobble && prev_spd > 280.0 && (prev_spd - cur_spd) > 120.0 {
             let brake = ((prev_spd - cur_spd) / 360.0).clamp(0.25, 1.4);
-            self.kick_squash(-4.8 * brake);
+            self.kick_squash(-4.8 * brake * cfg.squash_intensity);
         }
         self.prev_vx = vx;
         self.prev_vy = vy;
 
-        // 2. Dynamic ballistic Entrance landing impact (~46% into Entering)
+        // 2. Dynamic ballistic Entrance landing impact (~44% into Entering)
         if lifecycle == CursorLifecycle::Entering {
             let u = (lifecycle_age / enter_dur.max(0.05)).clamp(0.0, 1.0);
             if u >= 0.44 && !self.enter_landed {
                 self.enter_landed = true;
-                self.enter_impact_age = Some(0.0);
-                // Exaggerated juicy landing squash!
-                self.squash = -0.34;
-                self.squash_vel = 6.2;
+                if cfg.enter_style == SwarmEnterStyle::BallisticBounce {
+                    self.enter_impact_age = Some(0.0);
+                    self.squash = -0.34 * cfg.squash_intensity;
+                    self.squash_vel = 6.2 * cfg.squash_intensity;
+                }
             }
         }
         if let Some(ref mut age) = self.enter_impact_age {
@@ -174,26 +180,46 @@ impl CompanionDynamics {
             }
         }
 
-        // 3. Dynamic Exiting anticipation crouch -> hyper-stretch supernova launch
+        // 3. Dynamic Exiting choreography obeying `cfg.exit_style`
         if lifecycle == CursorLifecycle::Exiting {
             let u = (lifecycle_age / exit_dur.max(0.05)).clamp(0.0, 1.0);
-            if u < 0.30 {
-                // Anticipation crouch down & widen
-                let c = u / 0.30;
-                self.squash = -0.32 * c;
-                self.squash_vel = 0.0;
-            } else if !self.exit_launched {
-                self.exit_launched = true;
-                // Snap stretch upward as companion zips into star-pop!
-                self.squash = 0.56;
-                self.squash_vel = 8.5;
+            match cfg.exit_style {
+                SwarmExitStyle::SupernovaPop => {
+                    if u < 0.28 {
+                        let c = u / 0.28;
+                        self.squash = -0.32 * c * cfg.squash_intensity;
+                        self.squash_vel = 0.0;
+                    } else if !self.exit_launched {
+                        self.exit_launched = true;
+                        self.squash = 0.56 * cfg.squash_intensity;
+                        self.squash_vel = 8.5 * cfg.squash_intensity;
+                    }
+                }
+                SwarmExitStyle::ExplodeOut => {
+                    if !self.exit_launched {
+                        self.exit_launched = true;
+                        self.trigger_explode();
+                    }
+                }
+                SwarmExitStyle::MeltAway => {
+                    self.melt_amount = (self.melt_amount + dt * 5.0).min(1.0);
+                    self.exit_launched = true;
+                }
+                SwarmExitStyle::ShrinkFade | SwarmExitStyle::None => {
+                    self.exit_launched = true;
+                }
             }
         } else {
             self.exit_launched = false;
         }
 
         // 4. Viscous Liquify melt spring (`0.0 <-> 1.0`) with bouncy re-solidification
-        let target_melt = if impression == Some(SwarmCursorImpression::Liquify) {
+        let target_melt = if impression == Some(SwarmCursorImpression::Liquify)
+            || (lifecycle == CursorLifecycle::Entering
+                && cfg.enter_style == SwarmEnterStyle::LiquifyRise
+                && lifecycle_age < enter_dur * 0.65)
+            || (lifecycle == CursorLifecycle::Exiting && cfg.exit_style == SwarmExitStyle::MeltAway)
+        {
             1.0
         } else {
             0.0
@@ -202,8 +228,7 @@ impl CompanionDynamics {
         let melt_rate = if target_melt > prev_melt { 4.2 } else { 7.5 };
         self.melt_amount += (target_melt - self.melt_amount) * (dt * melt_rate).min(1.0);
         if prev_melt > 0.35 && target_melt == 0.0 && self.melt_amount <= 0.35 {
-            // Elastic pop when snapping back from melted puddle to solid companion!
-            self.kick_squash(8.0);
+            self.kick_squash(8.0 * cfg.squash_intensity);
         }
 
         // 5. Multi-stage Explode clock & detonation impulse
@@ -216,8 +241,8 @@ impl CompanionDynamics {
             }
             if next_age >= EXPLODE_ANTICIPATION_SECS && !self.explode_detonated {
                 self.explode_detonated = true;
-                self.kick_squash(-11.5);
-                self.kick_recoil(0.0, -180.0);
+                self.kick_squash(-11.5 * cfg.squash_intensity);
+                self.kick_recoil(0.0, -180.0 * cfg.recoil_intensity);
             }
         }
 
@@ -229,21 +254,21 @@ impl CompanionDynamics {
             }
         }
 
-        // 7. Integrate 2nd-order soft-body squash spring (`stiffness = 210`, `damping = 14` -> lively jello bounce!)
+        // 7. Integrate 2nd-order soft-body squash spring using skin stiffness & damping
         let rest_squash = if let Some(age) = self.explode_age
             && age < EXPLODE_ANTICIPATION_SECS
         {
-            0.24 // Pre-detonation overpressure inflate!
+            0.24 * cfg.squash_intensity
         } else {
             0.0
         };
-        let k_sq = 210.0f32;
-        let c_sq = 13.5f32;
+        let k_sq = cfg.squash_stiffness;
+        let c_sq = cfg.squash_damping;
         let acc_sq = -k_sq * (self.squash - rest_squash) - c_sq * self.squash_vel;
         self.squash_vel += acc_sq * dt;
-        self.squash = (self.squash + self.squash_vel * dt).clamp(-0.52, 0.72);
+        self.squash = (self.squash + self.squash_vel * dt).clamp(-0.55, 0.78);
 
-        // 8. Integrate 2nd-order 2D recoil spring (`stiffness = 190`, `damping = 15`)
+        // 8. Integrate 2nd-order 2D recoil spring
         let k_rec = 190.0f32;
         let c_rec = 15.0f32;
         let acc_rx = -k_rec * self.recoil_x - c_rec * self.recoil_vx;
@@ -263,44 +288,47 @@ impl CompanionDynamics {
         impression: Option<SwarmCursorImpression>,
         lifecycle: CursorLifecycle,
         lifecycle_age: f32,
-        enter_dur: f32,
-        exit_dur: f32,
+        lifecycle_durs: [f32; 2],
+        cfg: &SwarmDynamicsConfig,
     ) -> DynamicDeform {
+        let [enter_dur, exit_dur] = lifecycle_durs;
         let mut out = DynamicDeform {
-            offset_x: self.recoil_x,
-            offset_y: self.recoil_y,
+            offset_x: self.recoil_x * cfg.recoil_intensity,
+            offset_y: self.recoil_y * cfg.recoil_intensity,
             scale_x: 1.0,
             scale_y: 1.0,
         };
 
         // Soft-body volume-preserving squash-and-stretch (`scale_x * scale_y ≈ 1.0`)
-        let q = self.squash;
+        let q = self.squash * cfg.squash_intensity.clamp(0.0, 2.0);
         let sy = (1.0 + q).clamp(0.46, 1.75);
         let sx = (1.0 / (1.0 + q * 0.85)).clamp(0.46, 1.75);
         out.scale_x *= sx;
         out.scale_y *= sy;
 
         // Ballistic parabolic Entrance drop-in offset (active once live ticks advance past t=0)
-        if lifecycle == CursorLifecycle::Entering && lifecycle_age > 0.0 {
+        if lifecycle == CursorLifecycle::Entering
+            && lifecycle_age > 0.0
+            && cfg.enter_style == SwarmEnterStyle::BallisticBounce
+        {
             let u = (lifecycle_age / enter_dur.max(0.05)).clamp(0.0, 1.0);
             if u < 0.44 {
                 let d = 1.0 - (u / 0.44);
-                out.offset_y -= d * d * 42.0; // Drops from above with gravity curve!
+                out.offset_y -= d * d * 42.0;
             } else {
                 let b = (u - 0.44) / 0.56;
-                // Secondary hop bounce after landing impact
                 out.offset_y -= (b * std::f32::consts::PI).sin() * (1.0 - b) * 14.0;
             }
         }
 
-        // Exiting anticipation crouch + upward hyper-warp launch
-        if lifecycle == CursorLifecycle::Exiting {
+        // Exiting anticipation crouch + upward hyper-warp launch (`SupernovaPop`)
+        if lifecycle == CursorLifecycle::Exiting && cfg.exit_style == SwarmExitStyle::SupernovaPop {
             let u = (lifecycle_age / exit_dur.max(0.05)).clamp(0.0, 1.0);
-            if u < 0.30 {
-                let c = u / 0.30;
+            if u < 0.28 {
+                let c = u / 0.28;
                 out.offset_y += c * 7.5;
             } else {
-                let launch = (u - 0.30) / 0.70;
+                let launch = (u - 0.28) / 0.72;
                 out.offset_y -= launch * launch * 44.0;
             }
         }

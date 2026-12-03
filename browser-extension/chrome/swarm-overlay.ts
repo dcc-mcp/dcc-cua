@@ -136,6 +136,59 @@ export interface SwarmSkinEffects {
   impression_overrides?: Record<string, SwarmImpressionOverride>;
 }
 
+export type SwarmEnterStyle =
+  | "ballistic_bounce"
+  | "portal_warp"
+  | "pop_in"
+  | "liquify_rise"
+  | "none";
+export type SwarmExitStyle =
+  | "supernova_pop"
+  | "shrink_fade"
+  | "explode_out"
+  | "melt_away"
+  | "none";
+export type SwarmElementShape =
+  | "ring"
+  | "star"
+  | "orbiter"
+  | "spark_burst"
+  | "halo"
+  | "scanline"
+  | "badge_dot"
+  | "diamond";
+export type SwarmElementMotion = "static" | "pulse" | "orbit" | "rise" | "sweep" | "flash";
+export type SwarmElementLayer = "foreground" | "background";
+
+export interface SwarmDynamicsConfig {
+  enter_style?: SwarmEnterStyle;
+  exit_style?: SwarmExitStyle;
+  squash_intensity?: number;
+  squash_stiffness?: number;
+  squash_damping?: number;
+  recoil_intensity?: number;
+  vfx_scale?: number;
+  braking_wobble?: boolean;
+}
+
+export interface SwarmCustomElement {
+  shape?: SwarmElementShape;
+  motion?: SwarmElementMotion;
+  layer?: SwarmElementLayer;
+  color?: string;
+  radius_ratio?: number;
+  speed?: number;
+  count?: number;
+  opacity?: number;
+  offset?: [number, number];
+}
+
+export interface SwarmFxLayerSpec {
+  when_impressions?: SwarmCursorImpression[];
+  when_moods?: SwarmGoopMood[];
+  element?: SwarmCustomElement;
+}
+
 export interface SwarmSkinSprites {
   idle?: string;
   work?: string;
@@ -198,6 +251,8 @@ export interface SwarmSkinSpec {
   };
   motion?: SwarmSkinMotion;
   effects?: SwarmSkinEffects;
+  dynamics?: SwarmDynamicsConfig;
+  fx_layers?: SwarmFxLayerSpec[];
   sprites?: SwarmSkinSprites;
   sprite_atlas?: SwarmSpriteAtlas;
 }
@@ -248,6 +303,7 @@ export interface SwarmCursorEvent {
   portal_from?: [number, number];
   radius?: number;
   signal?: SwarmSignalSlot;
+  custom_fx?: SwarmCustomElement[];
   ttl_ms?: number;
   remove?: boolean;
 }
@@ -339,6 +395,27 @@ export function resolvePresetSkin(name: string): SwarmSkinSpec | null {
           blush: "#FB7185",
         },
         particles: { kind: "voxels", count: 4, orbit_speed: 4.8 },
+        dynamics: {
+          enter_style: "ballistic_bounce",
+          exit_style: "explode_out",
+          squash_intensity: 1.25,
+          recoil_intensity: 1.3,
+        },
+        fx_layers: [
+          {
+            when_moods: ["work"],
+            element: {
+              shape: "spark_burst",
+              motion: "rise",
+              layer: "foreground",
+              color: "#FACC15",
+              radius_ratio: 1.35,
+              speed: 2.6,
+              count: 4,
+              opacity: 0.85,
+            },
+          },
+        ],
       };
     case "violet":
     case "voxy-hyper-violet":
@@ -378,6 +455,13 @@ export function resolvePresetSkin(name: string): SwarmSkinSpec | null {
         },
         geometry: { ...VOXY_DEFAULT_SKIN.geometry, subd_idle: 0.30, subd_work: 0.16 },
         particles: { kind: "voxels", count: 3, orbit_speed: 3.6 },
+        dynamics: {
+          enter_style: "pop_in",
+          exit_style: "shrink_fade",
+          squash_intensity: 0.45,
+          recoil_intensity: 0.5,
+          braking_wobble: false,
+        },
       };
     case "hexie":
     case "dcc-mcp.hexie":
@@ -424,6 +508,10 @@ export function resolvePresetSkin(name: string): SwarmSkinSpec | null {
         particles: { kind: "vertex_node", count: 2, orbit_speed: 4.0 },
         motion: { idle_animation: "figure8_float", celebrate_animation: "ring_burst", hover_amp: 1.2 },
         effects: { click_burst: "rings", done_badge: "halo_ring" },
+        dynamics: {
+          enter_style: "portal_warp",
+          exit_style: "supernova_pop",
+        },
       };
     case "prism":
     case "diamond-prism":
@@ -446,6 +534,20 @@ export function resolvePresetSkin(name: string): SwarmSkinSpec | null {
         particles: { kind: "voxels", count: 3, orbit_speed: 3.6 },
         motion: { idle_animation: "gentle_bob", celebrate_animation: "sparkle_rise" },
         effects: { click_burst: "stars", done_badge: "star_orb" },
+        fx_layers: [
+          {
+            element: {
+              shape: "diamond",
+              motion: "orbit",
+              layer: "foreground",
+              color: "#38BDF8",
+              radius_ratio: 1.55,
+              speed: 1.9,
+              count: 3,
+              opacity: 0.82,
+            },
+          },
+        ],
       };
     default:
       return null;
@@ -454,11 +556,119 @@ export function resolvePresetSkin(name: string): SwarmSkinSpec | null {
 
 const MAX_SPRITE_DATA_BYTES = 262_144;
 const MAX_ATLAS_DATA_BYTES = 4_194_304;
+const MAX_SKIN_FX_LAYERS = 8;
+const MAX_EVENT_CUSTOM_FX = 6;
+const MAX_ELEMENT_INSTANCES = 16;
 const SAFE_SPRITE_DATA_URI_RE = /^data:image\/(?:png|webp);base64,[A-Za-z0-9+/]+=*$/;
 const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
+const VALID_ENTER_STYLES = new Set<SwarmEnterStyle>([
+  "ballistic_bounce",
+  "portal_warp",
+  "pop_in",
+  "liquify_rise",
+  "none",
+]);
+const VALID_EXIT_STYLES = new Set<SwarmExitStyle>([
+  "supernova_pop",
+  "shrink_fade",
+  "explode_out",
+  "melt_away",
+  "none",
+]);
+const VALID_ELEMENT_SHAPES = new Set<SwarmElementShape>([
+  "ring",
+  "star",
+  "orbiter",
+  "spark_burst",
+  "halo",
+  "scanline",
+  "badge_dot",
+  "diamond",
+]);
+const VALID_ELEMENT_MOTIONS = new Set<SwarmElementMotion>([
+  "static",
+  "pulse",
+  "orbit",
+  "rise",
+  "sweep",
+  "flash",
+]);
+const VALID_ELEMENT_LAYERS = new Set<SwarmElementLayer>(["foreground", "background"]);
+
+function clampFinite(value: unknown, min: number, max: number, fallback: number): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(min, Math.min(max, value))
+    : fallback;
+}
+
 function safeHexColor(value: unknown, fallback: string): string {
   return typeof value === "string" && SAFE_HEX_COLOR_RE.test(value.trim()) ? value.trim() : fallback;
+}
+
+export function normalizeDynamicsConfig(raw?: SwarmDynamicsConfig): Required<SwarmDynamicsConfig> {
+  return {
+    enter_style:
+      raw?.enter_style && VALID_ENTER_STYLES.has(raw.enter_style)
+        ? raw.enter_style
+        : "ballistic_bounce",
+    exit_style:
+      raw?.exit_style && VALID_EXIT_STYLES.has(raw.exit_style)
+        ? raw.exit_style
+        : "supernova_pop",
+    squash_intensity: clampFinite(raw?.squash_intensity, 0.0, 2.0, 1.0),
+    squash_stiffness: clampFinite(raw?.squash_stiffness, 60.0, 420.0, 210.0),
+    squash_damping: clampFinite(raw?.squash_damping, 6.0, 36.0, 13.5),
+    recoil_intensity: clampFinite(raw?.recoil_intensity, 0.0, 2.0, 1.0),
+    vfx_scale: clampFinite(raw?.vfx_scale, 0.0, 2.0, 1.0),
+    braking_wobble: typeof raw?.braking_wobble === "boolean" ? raw.braking_wobble : true,
+  };
+}
+
+export function normalizeCustomElement(raw?: SwarmCustomElement): Required<Omit<SwarmCustomElement, "color">> & { color?: string } {
+  const color =
+    typeof raw?.color === "string" && SAFE_HEX_COLOR_RE.test(raw.color.trim())
+      ? raw.color.trim()
+      : undefined;
+  const rawOffset = Array.isArray(raw?.offset) ? raw.offset : [0, 0];
+  return {
+    shape: raw?.shape && VALID_ELEMENT_SHAPES.has(raw.shape) ? raw.shape : "ring",
+    motion: raw?.motion && VALID_ELEMENT_MOTIONS.has(raw.motion) ? raw.motion : "pulse",
+    layer: raw?.layer && VALID_ELEMENT_LAYERS.has(raw.layer) ? raw.layer : "foreground",
+    ...(color ? { color } : {}),
+    radius_ratio: clampFinite(raw?.radius_ratio, 0.15, 3.2, 1.35),
+    speed: clampFinite(raw?.speed, 0.1, 8.0, 1.8),
+    count: Math.round(clampFinite(raw?.count, 1, MAX_ELEMENT_INSTANCES, 4)),
+    opacity: clampFinite(raw?.opacity, 0.05, 1.0, 0.85),
+    offset: [
+      clampFinite(rawOffset[0], -4.0, 4.0, 0.0),
+      clampFinite(rawOffset[1], -4.0, 4.0, 0.0),
+    ],
+  };
+}
+
+function normalizeFxLayerSpec(raw: SwarmFxLayerSpec): SwarmFxLayerSpec {
+  return {
+    when_impressions: Array.isArray(raw.when_impressions)
+      ? raw.when_impressions.filter((v): v is SwarmCursorImpression => typeof v === "string").slice(0, 8)
+      : [],
+    when_moods: Array.isArray(raw.when_moods)
+      ? raw.when_moods.filter((v): v is SwarmGoopMood => typeof v === "string").slice(0, 4)
+      : [],
+    element: normalizeCustomElement(raw.element),
+  };
+}
+
+function fxLayerMatches(
+  spec: SwarmFxLayerSpec,
+  impression: SwarmCursorImpression | undefined,
+  mood: SwarmGoopMood,
+): boolean {
+  const impOk =
+    !spec.when_impressions?.length ||
+    (impression !== undefined && spec.when_impressions.includes(impression));
+  const moodOk = !spec.when_moods?.length || spec.when_moods.includes(mood);
+  return impOk && moodOk;
 }
 
 function normalizeSkinSpec(raw: Partial<SwarmSkinSpec>): SwarmSkinSpec {
@@ -507,6 +717,10 @@ function normalizeSkinSpec(raw: Partial<SwarmSkinSpec>): SwarmSkinSpec {
             : undefined,
         }
       : base.effects,
+    dynamics: normalizeDynamicsConfig(raw.dynamics),
+    fx_layers: Array.isArray(raw.fx_layers)
+      ? raw.fx_layers.slice(0, MAX_SKIN_FX_LAYERS).map(normalizeFxLayerSpec)
+      : base.fx_layers,
   };
 }
 
@@ -590,6 +804,7 @@ interface CursorState {
   exitStartedAt: number | null;
   celebrateStartedAt: number | null;
   signal: SwarmSignalSlot | null;
+  customFx: Array<ReturnType<typeof normalizeCustomElement>>;
   subdRx: number;
   radius: number;
   targetRadius: number;
@@ -620,6 +835,8 @@ interface CursorState {
   happyEyesGroup: SVGGElement | null;
   doneBadgeEl: HTMLDivElement;
   auraEl: HTMLDivElement;
+  fxBgSvg: SVGSVGElement;
+  fxFgSvg: SVGSVGElement;
   waitDotsEl: HTMLDivElement;
   pillEl: HTMLDivElement;
   pillText: HTMLSpanElement;
@@ -836,6 +1053,7 @@ export class BrowserSwarmOverlay {
       .hud-dot{width:8px;height:8px;border-radius:3px;background:var(--skin-primary,#16B9E6);}
       .cursor{position:fixed;left:0;top:0;will-change:transform,opacity;pointer-events:none;}
       .voxy-wrap{position:relative;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;}
+      .custom-fx-layer{position:absolute;left:50%;top:50%;width:180px;height:180px;transform:translate(-50%,-50%);overflow:visible;pointer-events:none;}
       .voxy-svg{width:46px;height:46px;overflow:visible;}
       .custom-sprite{width:48px;height:48px;object-fit:contain;pointer-events:none;user-select:none;transition:transform 120ms ease-out;}
       .atlas-sprite{background-repeat:no-repeat;pointer-events:none;user-select:none;image-rendering:auto;}
@@ -964,6 +1182,11 @@ export class BrowserSwarmOverlay {
     const wasHappy = !freshlySpawned && state.mood === "happy";
     state.mood = mood;
     if (event.signal !== undefined) state.signal = event.signal;
+    if (event.custom_fx !== undefined) {
+      state.customFx = Array.isArray(event.custom_fx)
+        ? event.custom_fx.slice(0, MAX_EVENT_CUSTOM_FX).map(normalizeCustomElement)
+        : [];
+    }
     if (!freshlySpawned && state.lifecycle !== "entering") {
       if (mood === "happy" || state.signal?.impression === "done") {
         state.lifecycle = "completing";
@@ -1250,9 +1473,11 @@ export class BrowserSwarmOverlay {
 
     root.innerHTML = `
       <div class="voxy-wrap">
+        <svg class="custom-fx-layer custom-fx-bg" viewBox="-90 -90 180 180" fill="none"></svg>
         <div class="aura"></div>
         <div class="wait-dots"><span></span><span></span><span></span></div>
         ${bodyHtml}
+        <svg class="custom-fx-layer custom-fx-fg" viewBox="-90 -90 180 180" fill="none"></svg>
         <div class="done-badge"></div>
       </div>
       <div class="pill">
@@ -1297,6 +1522,7 @@ export class BrowserSwarmOverlay {
       exitStartedAt: null,
       celebrateStartedAt: mood === "happy" ? now : null,
       signal,
+      customFx: [],
       subdRx: initRx,
       radius: 23,
       targetRadius: 23,
@@ -1327,6 +1553,8 @@ export class BrowserSwarmOverlay {
       happyEyesGroup: root.querySelector(".eyes-happy"),
       doneBadgeEl: root.querySelector(".done-badge")!,
       auraEl: root.querySelector(".aura")!,
+      fxBgSvg: root.querySelector<SVGSVGElement>(".custom-fx-bg")!,
+      fxFgSvg: root.querySelector<SVGSVGElement>(".custom-fx-fg")!,
       waitDotsEl: root.querySelector(".wait-dots")!,
       pillEl: root.querySelector(".pill")!,
       pillText: root.querySelector(".pill-text")!,
@@ -1462,9 +1690,203 @@ export class BrowserSwarmOverlay {
       state.exitStartedAt = performance.now();
       state.highlightEl.style.display = "none";
       state.lineEl.style.display = "none";
+      if (this.skin.dynamics?.exit_style === "explode_out") {
+        this.spawnRing(state.x, state.y, state.color);
+        this.spawnVoxelBurst(state.x, state.y, state.color, true);
+      }
       this.updateHud();
       this.ensureLoop();
     }
+  }
+
+  private renderCustomFxForCursor(c: CursorState, nowSec: number, vfxScale: number): void {
+    const bg = c.fxBgSvg;
+    const fg = c.fxFgSvg;
+    if (vfxScale <= 0.01 || c.lifecycle === "exiting") {
+      if (bg.childElementCount > 0) bg.replaceChildren();
+      if (fg.childElementCount > 0) fg.replaceChildren();
+      return;
+    }
+    const imp = c.signal?.impression;
+    const elements: Array<ReturnType<typeof normalizeCustomElement>> = [];
+    if (this.skin.fx_layers?.length) {
+      for (const spec of this.skin.fx_layers) {
+        if (spec.element && fxLayerMatches(spec, imp, c.mood)) {
+          elements.push(normalizeCustomElement(spec.element));
+        }
+      }
+    }
+    for (const el of c.customFx) {
+      elements.push(el);
+    }
+    if (elements.length === 0) {
+      if (bg.childElementCount > 0) bg.replaceChildren();
+      if (fg.childElementCount > 0) fg.replaceChildren();
+      return;
+    }
+
+    const ns = "http://www.w3.org/2000/svg";
+    const bgFrag = document.createDocumentFragment();
+    const fgFrag = document.createDocumentFragment();
+    const baseUnit = 23 * vfxScale;
+
+    for (const el of elements) {
+      const target = el.layer === "background" ? bgFrag : fgFrag;
+      const col = el.color ?? c.color;
+      const t = nowSec * el.speed;
+      const rad = baseUnit * el.radius_ratio;
+      const cx = el.offset[0] * baseUnit;
+      const cy = el.offset[1] * baseUnit;
+      let mScale = 1.0;
+      let mAlpha = 1.0;
+      let phase = 0.0;
+      if (el.motion === "pulse") {
+        const s = 0.5 + 0.5 * Math.sin(t);
+        mScale = 0.88 + 0.24 * s;
+        mAlpha = 0.55 + 0.45 * s;
+        phase = s;
+      } else if (el.motion === "orbit") {
+        mAlpha = 0.92;
+        phase = t;
+      } else if (el.motion === "rise") {
+        phase = (t * 0.42) % 1;
+        mAlpha = Math.max(0, Math.min(1, 1 - phase * 0.82));
+      } else if (el.motion === "sweep") {
+        phase = (t * 0.48) % 1;
+        mAlpha = 0.85;
+      } else if (el.motion === "flash") {
+        const on = Math.sin(t * 2.5) > 0 ? 1.0 : 0.22;
+        mScale = 1.0 + 0.08 * on;
+        mAlpha = on;
+        phase = on;
+      }
+      const op = Math.max(0, Math.min(1, el.opacity * mAlpha));
+      const count = Math.max(1, el.count);
+
+      if (el.shape === "ring" || el.shape === "halo") {
+        if (el.shape === "halo") {
+          const glow = document.createElementNS(ns, "circle");
+          glow.setAttribute("cx", cx.toFixed(1));
+          glow.setAttribute("cy", cy.toFixed(1));
+          glow.setAttribute("r", (rad * mScale).toFixed(1));
+          glow.setAttribute("stroke", col);
+          glow.setAttribute("stroke-width", (4.5 * vfxScale).toFixed(1));
+          glow.setAttribute("stroke-opacity", (op * 0.32).toFixed(2));
+          target.appendChild(glow);
+        }
+        const ring = document.createElementNS(ns, "circle");
+        ring.setAttribute("cx", cx.toFixed(1));
+        ring.setAttribute("cy", cy.toFixed(1));
+        ring.setAttribute("r", (rad * mScale).toFixed(1));
+        ring.setAttribute("stroke", col);
+        ring.setAttribute("stroke-width", (1.8 * vfxScale).toFixed(1));
+        ring.setAttribute("stroke-opacity", op.toFixed(2));
+        target.appendChild(ring);
+      } else if (el.shape === "scanline") {
+        const sweepY =
+          el.motion === "sweep" ? (phase * 2 - 1) * rad * 0.72 : Math.sin(t) * rad * 0.65;
+        const line = document.createElementNS(ns, "line");
+        line.setAttribute("x1", (cx - rad * 0.88).toFixed(1));
+        line.setAttribute("x2", (cx + rad * 0.88).toFixed(1));
+        line.setAttribute("y1", (cy + sweepY).toFixed(1));
+        line.setAttribute("y2", (cy + sweepY).toFixed(1));
+        line.setAttribute("stroke", col);
+        line.setAttribute("stroke-width", (2.0 * vfxScale).toFixed(1));
+        line.setAttribute("stroke-opacity", op.toFixed(2));
+        target.appendChild(line);
+      } else if (el.shape === "badge_dot") {
+        const dot = document.createElementNS(ns, "circle");
+        dot.setAttribute("cx", cx.toFixed(1));
+        dot.setAttribute("cy", cy.toFixed(1));
+        dot.setAttribute("r", Math.max(2.5, 5.0 * mScale * vfxScale).toFixed(1));
+        dot.setAttribute("fill", col);
+        dot.setAttribute("fill-opacity", op.toFixed(2));
+        dot.setAttribute("stroke", "#FFFFFF");
+        dot.setAttribute("stroke-width", "1.2");
+        target.appendChild(dot);
+      } else {
+        for (let k = 0; k < count; k += 1) {
+          let px = cx;
+          let py = cy;
+          let localA = 1.0;
+          if (el.shape === "spark_burst") {
+            const p = (t * 0.55 + k / count) % 1;
+            if (el.motion === "rise") {
+              const spread = (k - (count - 1) * 0.5) * 9.0 * vfxScale;
+              px = cx + spread + Math.sin(p * Math.PI * 2) * 3.0 * vfxScale;
+              py = cy - p * rad * 1.15;
+            } else {
+              const ang = (k / count) * Math.PI * 2 + 0.3;
+              const dist = rad * (0.45 + p * 0.95);
+              px = cx + Math.cos(ang) * dist;
+              py = cy + Math.sin(ang) * dist;
+            }
+            localA = Math.max(0, Math.min(1, 1 - p * 0.85));
+            const sz = Math.max(1.8 * vfxScale, (5.2 - p * 2.4) * vfxScale);
+            const sq = document.createElementNS(ns, "rect");
+            sq.setAttribute("x", (px - sz * 0.5).toFixed(1));
+            sq.setAttribute("y", (py - sz * 0.5).toFixed(1));
+            sq.setAttribute("width", sz.toFixed(1));
+            sq.setAttribute("height", sz.toFixed(1));
+            sq.setAttribute("rx", (sz * 0.25).toFixed(1));
+            sq.setAttribute("fill", col);
+            sq.setAttribute("fill-opacity", (op * localA).toFixed(2));
+            target.appendChild(sq);
+            continue;
+          }
+          if (el.motion === "orbit" || el.shape === "orbiter") {
+            const ang = t + (k / count) * Math.PI * 2;
+            px = cx + Math.cos(ang) * rad * mScale;
+            py = cy + Math.sin(ang) * rad * mScale * 0.86;
+          } else if (el.motion === "rise") {
+            const p = (t * 0.45 + k / count) % 1;
+            px = cx + (k - (count - 1) * 0.5) * 11.0 * vfxScale + Math.sin(p * Math.PI * 2) * 3.0 * vfxScale;
+            py = cy - p * rad * 1.35;
+            localA = Math.max(0, Math.min(1, 1 - p * 0.85));
+          } else {
+            const ang = (k / count) * Math.PI * 2 - Math.PI * 0.5;
+            px = cx + Math.cos(ang) * rad;
+            py = cy + Math.sin(ang) * rad;
+          }
+
+          if (el.shape === "orbiter") {
+            const dot = document.createElementNS(ns, "circle");
+            dot.setAttribute("cx", px.toFixed(1));
+            dot.setAttribute("cy", py.toFixed(1));
+            dot.setAttribute("r", Math.max(1.8, 3.4 * vfxScale).toFixed(1));
+            dot.setAttribute("fill", col);
+            dot.setAttribute("fill-opacity", (op * localA).toFixed(2));
+            target.appendChild(dot);
+          } else if (el.shape === "diamond") {
+            const d = Math.max(2.5, 5.2 * mScale * vfxScale);
+            const poly = document.createElementNS(ns, "polygon");
+            poly.setAttribute(
+              "points",
+              `${px.toFixed(1)},${(py - d).toFixed(1)} ${(px + d).toFixed(1)},${py.toFixed(1)} ${px.toFixed(1)},${(py + d).toFixed(1)} ${(px - d).toFixed(1)},${py.toFixed(1)}`,
+            );
+            poly.setAttribute("stroke", col);
+            poly.setAttribute("stroke-width", (1.6 * vfxScale).toFixed(1));
+            poly.setAttribute("stroke-opacity", (op * localA).toFixed(2));
+            target.appendChild(poly);
+          } else {
+            // star
+            const s = (5.5 + 2.5 * mScale) * vfxScale;
+            const path = document.createElementNS(ns, "path");
+            path.setAttribute(
+              "d",
+              `M${px.toFixed(1)} ${(py - s).toFixed(1)} L${px.toFixed(1)} ${(py + s).toFixed(1)} M${(px - s).toFixed(1)} ${py.toFixed(1)} L${(px + s).toFixed(1)} ${py.toFixed(1)}`,
+            );
+            path.setAttribute("stroke", col);
+            path.setAttribute("stroke-width", (1.6 * vfxScale).toFixed(1));
+            path.setAttribute("stroke-linecap", "round");
+            path.setAttribute("stroke-opacity", (op * localA).toFixed(2));
+            target.appendChild(path);
+          }
+        }
+      }
+    }
+    bg.replaceChildren(bgFrag);
+    fg.replaceChildren(fgFrag);
   }
 
   private removeCursor(id: string): void {
@@ -1562,38 +1984,64 @@ export class BrowserSwarmOverlay {
         let dynOffsetX = 0;
         let lifecycleOpacity = 1.0;
         let lifecycleY = 0;
+        const dynCfg = normalizeDynamicsConfig(this.skin.dynamics);
+        const sqMul = dynCfg.squash_intensity;
         if (c.lifecycle === "entering") {
           const u = Math.min(1, Math.max(0, (now - c.enterStartedAt) / ENTER_DURATION_MS));
           const overshoot = 1 - Math.exp(-8.5 * u) * Math.cos(u * 10.5);
           lifecycleScale = 0.30 + 0.70 * overshoot;
           lifecycleOpacity = Math.min(1, u / 0.35);
-          if (u < 0.44) {
+          if (dynCfg.enter_style === "none") {
+            lifecycleScale = 1.0;
+          } else if (dynCfg.enter_style === "pop_in") {
+            dynScaleX = 1 + 0.16 * sqMul * (1 - u);
+            dynScaleY = 1 - 0.14 * sqMul * (1 - u);
+          } else if (dynCfg.enter_style === "portal_warp") {
+            dynScaleX = 1 + 0.36 * sqMul * (1 - u);
+            dynScaleY = 1 - 0.24 * sqMul * (1 - u);
+            dynOffsetX = -(1 - u) * (1 - u) * 28;
+          } else if (dynCfg.enter_style === "liquify_rise") {
+            const p = 1 - u;
+            dynScaleX = 1 + 0.65 * sqMul * p;
+            dynScaleY = 1 - 0.42 * sqMul * p;
+            lifecycleY = p * 12;
+          } else if (u < 0.44) {
             const d = 1 - u / 0.44;
             lifecycleY = -d * d * 34;
-            dynScaleX = 0.80;
-            dynScaleY = 1.26;
+            dynScaleX = 1 - 0.20 * sqMul;
+            dynScaleY = 1 + 0.26 * sqMul;
           } else {
             const b = (u - 0.44) / 0.56;
             const land = Math.exp(-b * 5.2) * Math.cos(b * 9.5);
-            dynScaleX = 1 + 0.34 * land;
-            dynScaleY = 1 - 0.28 * land;
+            dynScaleX = 1 + 0.34 * sqMul * land;
+            dynScaleY = 1 - 0.28 * sqMul * land;
             lifecycleY = -Math.sin(b * Math.PI) * (1 - b) * 10;
           }
         } else if (c.lifecycle === "exiting") {
           const exitStart = c.exitStartedAt ?? now;
           const u = Math.min(1, Math.max(0, (now - exitStart) / EXIT_DURATION_MS));
-          if (u < 0.30) {
+          if (dynCfg.exit_style === "none") {
+            lifecycleOpacity = Math.max(0, 1 - u);
+          } else if (dynCfg.exit_style === "shrink_fade") {
+            lifecycleScale = 1 - 0.65 * u * u;
+            lifecycleOpacity = Math.max(0, 1 - u * u);
+          } else if (dynCfg.exit_style === "melt_away") {
+            dynScaleX = 1 + 0.72 * sqMul * u;
+            dynScaleY = Math.max(0.25, 1 - 0.62 * sqMul * u);
+            lifecycleY = u * 16;
+            lifecycleOpacity = Math.max(0, 1 - u * u);
+          } else if (u < 0.30) {
             const crouch = u / 0.30;
             lifecycleScale = 1.0 + crouch * 0.06;
-            dynScaleX = 1 + 0.30 * crouch;
-            dynScaleY = 1 - 0.28 * crouch;
+            dynScaleX = 1 + 0.30 * sqMul * crouch;
+            dynScaleY = 1 - 0.28 * sqMul * crouch;
             lifecycleY = crouch * 7;
             lifecycleOpacity = 1.0;
           } else {
             const v = (u - 0.30) / 0.70;
             lifecycleScale = 1.06 * (1 - v * v) + 0.14 * (v * v);
-            dynScaleX = 0.52;
-            dynScaleY = 1.65;
+            dynScaleX = Math.max(0.35, 1 - 0.48 * sqMul);
+            dynScaleY = 1 + 0.65 * sqMul;
             lifecycleOpacity = Math.max(0, 1 - v * v);
             lifecycleY = -v * v * 40;
           }
@@ -1614,12 +2062,13 @@ export class BrowserSwarmOverlay {
           lifecycleY += 9;
         } else if (impNow === "permission") {
           const age = Math.max(0, (now - c.lastEventAt) / 850);
-          if (age < 1) dynOffsetX += Math.sin(age * 36) * 10 * (1 - age) * (1 - age);
+          if (age < 1) dynOffsetX += Math.sin(age * 36) * 10 * dynCfg.recoil_intensity * (1 - age) * (1 - age);
         } else if (impNow === "glitch") {
           const step = Math.floor(now / 36);
           dynOffsetX += Math.sin(step * 17.3) * 4;
           lifecycleY += Math.cos(step * 31.7) * 2;
         }
+        this.renderCustomFxForCursor(c, now / 1000, dynCfg.vfx_scale);
 
         c.waitDotsEl.dataset.active = c.lifecycle === "waiting" ? "true" : "false";
         if (

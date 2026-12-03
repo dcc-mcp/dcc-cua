@@ -1532,7 +1532,9 @@ async fn enable_session_marker(
     session_id: &str,
     context: &str,
 ) -> ComputerUseResult<()> {
-    if !driver.upstream_cursor_renderer_enabled() {
+    if !driver.upstream_cursor_renderer_enabled()
+        || !crate::driver_factory::legacy_upstream_cursor_enabled()
+    {
         return Ok(());
     }
 
@@ -1731,15 +1733,19 @@ impl ComputerUseSession {
         }
         self.app_name = resolved_application_name(&self.app_name, &target);
         self.marker.label = localized_control_label(&self.agent_name, &self.app_name);
-        let control_banner = match ControlBanner::start_with_motion(
-            BannerTarget {
-                process_id: target.pid,
-                window_handle: target.window_id,
-                agent_name: self.agent_name.clone(),
-                application_name: self.app_name.clone(),
-            },
-            request.indicator_motion,
-        ) {
+        let banner_target = BannerTarget {
+            process_id: target.pid,
+            window_handle: target.window_id,
+            agent_name: self.agent_name.clone(),
+            application_name: self.app_name.clone(),
+        };
+        let control_banner_result =
+            if self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly) {
+                ControlBanner::start_with_motion(banner_target, request.indicator_motion)
+            } else {
+                ControlBanner::start_with_companion(banner_target, request.indicator_motion)
+            };
+        let control_banner = match control_banner_result {
             Ok(banner) => banner,
             Err(error) => {
                 cleanup_started_session(&self.driver, &self.session_id).await;

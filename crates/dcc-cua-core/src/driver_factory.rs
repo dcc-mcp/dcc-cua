@@ -170,11 +170,11 @@ pub(crate) fn create_authorized(
         .map(|driver| (driver, UPSTREAM_CURSOR_RENDERER_ENABLED))
 }
 
-fn legacy_upstream_cursor_enabled() -> bool {
+pub(crate) fn legacy_upstream_cursor_enabled() -> bool {
     if std::env::var("DCC_CUA_LEGACY_CURSOR").ok().as_deref() == Some("1") {
         return UPSTREAM_CURSOR_RENDERER_ENABLED;
     }
-    // On Windows, the built-in Swarm Companion replaces the legacy default mouse cursor.
+    // On Windows, the built-in Swarm Companion replaces auto-enabling the legacy mouse cursor.
     cfg!(not(windows)) && UPSTREAM_CURSOR_RENDERER_ENABLED
 }
 
@@ -189,8 +189,11 @@ pub(crate) fn driver_host_options() -> DriverHostOptions {
     });
     DriverHostOptions {
         cursor: CursorConfig {
-            // Windows defaults to the built-in Swarm Companion; opt-in via DCC_CUA_LEGACY_CURSOR=1.
-            enabled: legacy_upstream_cursor_enabled(),
+            // Embedded Windows and Linux register CUA's native cursor backend so
+            // explicit cursor tools remain available; Windows keeps the legacy
+            // cursor hidden by default in `enable_session_marker` in favor of
+            // the built-in Swarm Companion (opt-in via DCC_CUA_LEGACY_CURSOR=1).
+            enabled: UPSTREAM_CURSOR_RENDERER_ENABLED,
             theme_id: MOUSE_CURSOR_THEME.into(),
             #[cfg(windows)]
             cursor_id: cursor_id.clone(),

@@ -9,7 +9,7 @@
 
 use std::f32::consts::{PI, TAU};
 
-use dcc_cua_protocol::swarm_cursors::SwarmCursorImpression;
+use dcc_cua_protocol::swarm_cursors::{SwarmCursorImpression, SwarmExitStyle, SwarmSkinSpec};
 
 use super::CompanionNode;
 use crate::swarm_cursors::canvas::{Canvas, Rgba};
@@ -33,12 +33,13 @@ pub(super) fn draw_expressive_background_fx(
     canvas: &mut Canvas<'_>,
     c: &ActiveSwarmCursor,
     node: &CompanionNode,
+    skin: &SwarmSkinSpec,
     scale: f32,
 ) {
-    if node.opacity <= 0.01 && c.lifecycle != CursorLifecycle::Exiting {
+    if scale <= 0.01 || (node.opacity <= 0.01 && c.lifecycle != CursorLifecycle::Exiting) {
         return;
     }
-    draw_enter_exit_bg(canvas, c, node, scale);
+    draw_enter_exit_bg(canvas, c, node, skin, scale);
     if c.dynamics.melt_amount > 0.04 {
         draw_liquify_puddle_bg(canvas, c, node, scale);
     }
@@ -63,9 +64,13 @@ pub(super) fn draw_expressive_foreground_fx(
     canvas: &mut Canvas<'_>,
     c: &ActiveSwarmCursor,
     node: &CompanionNode,
+    skin: &SwarmSkinSpec,
     scale: f32,
 ) {
-    draw_enter_exit_fg(canvas, c, node, scale);
+    if scale <= 0.01 {
+        return;
+    }
+    draw_enter_exit_fg(canvas, c, node, skin, scale);
     if node.opacity <= 0.01 {
         return;
     }
@@ -559,6 +564,7 @@ fn draw_enter_exit_bg(
     canvas: &mut Canvas<'_>,
     c: &ActiveSwarmCursor,
     node: &CompanionNode,
+    skin: &SwarmSkinSpec,
     scale: f32,
 ) {
     let (r, g, b) = c.rgb;
@@ -592,8 +598,10 @@ fn draw_enter_exit_bg(
         }
     }
 
-    // Dynamic Exiting anticipation charge ring
-    if c.lifecycle == CursorLifecycle::Exiting {
+    // Dynamic Exiting anticipation charge ring (for SupernovaPop exit style)
+    if c.lifecycle == CursorLifecycle::Exiting
+        && skin.dynamics.exit_style == SwarmExitStyle::SupernovaPop
+    {
         let u = (c.lifecycle_age / EXIT_DURATION_SECS).clamp(0.0, 1.0);
         if u < 0.35 {
             let cu = u / 0.35;
@@ -613,9 +621,12 @@ fn draw_enter_exit_fg(
     canvas: &mut Canvas<'_>,
     c: &ActiveSwarmCursor,
     _node: &CompanionNode,
+    skin: &SwarmSkinSpec,
     scale: f32,
 ) {
-    if c.lifecycle != CursorLifecycle::Exiting {
+    if c.lifecycle != CursorLifecycle::Exiting
+        || skin.dynamics.exit_style != SwarmExitStyle::SupernovaPop
+    {
         return;
     }
     let u = (c.lifecycle_age / EXIT_DURATION_SECS).clamp(0.0, 1.0);

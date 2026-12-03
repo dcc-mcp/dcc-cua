@@ -40,6 +40,7 @@ fn base_event(id: &str, x: f64, y: f64) -> SwarmCursorEvent {
         radius: None,
         parent_id: None,
         signal: None,
+        custom_fx: vec![],
         keys: vec![],
         ttl_ms: Some(3000),
         remove: false,
@@ -345,8 +346,8 @@ fn dynamics_liquify_explode_permission_and_enter_exit_squash_work() {
         Some(SwarmCursorImpression::Liquify),
         melted.lifecycle,
         melted.lifecycle_age,
-        ENTER_DURATION_SECS,
-        EXIT_DURATION_SECS,
+        [ENTER_DURATION_SECS, EXIT_DURATION_SECS],
+        &scene.skin.dynamics,
     );
     assert!(deform.scale_x > 1.35 && deform.scale_y < 0.75);
 
@@ -391,4 +392,82 @@ fn dynamics_liquify_explode_permission_and_enter_exit_squash_work() {
     let exiting = scene.cursors.get("voxy").unwrap();
     assert_eq!(exiting.lifecycle, CursorLifecycle::Exiting);
     assert!(exiting.dynamics.exit_launched);
+}
+
+#[rstest]
+fn declarative_skin_dynamics_and_custom_fx_layers_roundtrip_and_render() {
+    use dcc_cua_protocol::swarm_cursors::{
+        SwarmCustomElement, SwarmElementLayer, SwarmElementMotion, SwarmElementShape,
+        SwarmEnterStyle, SwarmExitStyle, SwarmFxLayerSpec,
+    };
+
+    let raw_skin = r##"{
+      "schema": "dcc-cua.skin.v1",
+      "id": "studio.extensible",
+      "name": "Extensible Studio Bot",
+      "body_shape": "diamond_prism",
+      "dynamics": {
+        "enter_style": "liquify_rise",
+        "exit_style": "explode_out",
+        "squash_intensity": 1.6,
+        "vfx_scale": 1.25
+      },
+      "fx_layers": [
+        {
+          "when_impressions": ["render", "sim"],
+          "element": {
+            "shape": "diamond",
+            "motion": "orbit",
+            "layer": "foreground",
+            "color": "#FACC15",
+            "radius_ratio": 1.6,
+            "count": 4,
+            "speed": 2.2
+          }
+        }
+      ]
+    }"##;
+    let skin = SwarmSkinSpec::from_json_str(raw_skin).expect("valid extensible skin");
+    assert_eq!(skin.dynamics.enter_style, SwarmEnterStyle::LiquifyRise);
+    assert_eq!(skin.dynamics.exit_style, SwarmExitStyle::ExplodeOut);
+    assert_eq!(skin.fx_layers.len(), 1);
+    assert!(skin.fx_layers[0].matches(Some(SwarmCursorImpression::Render), SwarmGoopMood::Work));
+    assert!(!skin.fx_layers[0].matches(Some(SwarmCursorImpression::Click), SwarmGoopMood::Work));
+
+    let mut ev = base_event("ext", 0.5, 0.5);
+    ev.custom_fx = vec![SwarmCustomElement {
+        shape: SwarmElementShape::Star,
+        motion: SwarmElementMotion::Orbit,
+        layer: SwarmElementLayer::Foreground,
+        color: Some("#22D3EE".into()),
+        radius_ratio: 1.5,
+        speed: 2.0,
+        count: 3,
+        opacity: 0.9,
+        offset: [0.0, 0.0],
+    }];
+    let norm = ev.normalized().expect("valid event with custom_fx");
+    assert_eq!(norm.custom_fx.len(), 1);
+    let mut scene = SwarmSceneState::default();
+    scene.apply_settings(SwarmOverlaySettings {
+        skin: Some(skin),
+        ..SwarmOverlaySettings::default()
+    });
+    scene.apply_event(norm, [0, 0, 400, 300], Instant::now());
+    assert_eq!(scene.cursors.get("ext").unwrap().custom_fx.len(), 1);
+    // Verify FxLayerSpec clamping and malformed color stripping
+    let bad_layer = SwarmFxLayerSpec {
+        when_impressions: vec![],
+        when_moods: vec![],
+        element: SwarmCustomElement {
+            color: Some("not-a-color".into()),
+            count: 99,
+            radius_ratio: 99.0,
+            ..SwarmCustomElement::default()
+        },
+    }
+    .normalized();
+    assert!(bad_layer.element.color.is_none());
+    assert_eq!(bad_layer.element.count, 16);
+    assert!((bad_layer.element.radius_ratio - 3.2).abs() < 1e-4);
 }

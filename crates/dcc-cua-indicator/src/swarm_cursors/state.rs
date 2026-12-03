@@ -7,9 +7,9 @@ use std::time::{Duration, Instant};
 
 use dcc_cua_protocol::swarm_cursors::{
     DEFAULT_CURSOR_TTL_MS, SwarmCursorEffect, SwarmCursorEvent, SwarmCursorImpression,
-    SwarmCursorLod, SwarmCursorSpace, SwarmCursorStyle, SwarmCursorTool, SwarmDockMode,
-    SwarmGoopCrown, SwarmGoopMood, SwarmOverlaySettings, SwarmSignalSlot, SwarmSkinSpec,
-    parse_hex_rgb,
+    SwarmCursorLod, SwarmCursorSpace, SwarmCursorStyle, SwarmCursorTool, SwarmCustomElement,
+    SwarmDockMode, SwarmGoopCrown, SwarmGoopMood, SwarmOverlaySettings, SwarmSignalSlot,
+    SwarmSkinSpec, parse_hex_rgb,
 };
 
 use super::dynamics::CompanionDynamics;
@@ -122,6 +122,8 @@ pub(crate) struct ActiveSwarmCursor {
     pub target_radius: f32,
     pub parent_id: Option<String>,
     pub signal: Option<SwarmSignalSlot>,
+    /// Live declarative custom FX elements attached to this cursor.
+    pub custom_fx: Vec<SwarmCustomElement>,
     /// Live spring-interpolated Subdivision roundness ratio (`0.14` = SubD-0 sharp cube .. `0.74` = SubD-3 soft puff).
     pub subd_ratio: f32,
     pub look_dx: f32,
@@ -597,6 +599,7 @@ impl SwarmSceneState {
             if event.parent_id.is_some() {
                 cursor.parent_id = event.parent_id;
             }
+            let had_signal = event.signal.is_some();
             if let Some(sig) = event.signal {
                 match sig.impression {
                     SwarmCursorImpression::Done => {
@@ -625,6 +628,11 @@ impl SwarmSceneState {
                     _ => {}
                 }
                 cursor.signal = Some(sig);
+            }
+            if !event.custom_fx.is_empty() {
+                cursor.custom_fx = event.custom_fx;
+            } else if had_signal {
+                cursor.custom_fx.clear();
             }
             cursor.last_event_at = now;
             cursor.ttl = ttl;
@@ -814,6 +822,7 @@ impl SwarmSceneState {
                         .clamp(9.0, 56.0),
                     parent_id: event.parent_id,
                     signal: event.signal,
+                    custom_fx: event.custom_fx,
                     subd_ratio: init_subd,
                     look_dx: 0.0,
                     look_dy: 0.15,
@@ -1082,6 +1091,7 @@ impl SwarmSceneState {
                 cursor.lifecycle_age,
                 [ENTER_DURATION_SECS, EXIT_DURATION_SECS],
                 cur_impression,
+                &self.skin.dynamics,
             );
 
             match cursor.lifecycle {

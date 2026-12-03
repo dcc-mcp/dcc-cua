@@ -752,6 +752,12 @@ pub struct SwarmSkinSpec {
     pub motion: SwarmSkinMotion,
     #[serde(default)]
     pub effects: SwarmSkinEffects,
+    /// Tunable soft-body spring dynamics & enter/exit choreography for this skin.
+    #[serde(default)]
+    pub dynamics: SwarmDynamicsConfig,
+    /// Declarative custom visual elements bound to moods or impressions (zero-code extensibility).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fx_layers: Vec<SwarmFxLayerSpec>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sprites: Option<SwarmSkinSprites>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -785,6 +791,8 @@ impl SwarmSkinSpec {
             swarm_split: SwarmSplitPolicy::default(),
             motion: SwarmSkinMotion::default(),
             effects: SwarmSkinEffects::default(),
+            dynamics: SwarmDynamicsConfig::default(),
+            fx_layers: Vec::new(),
             sprites: None,
             sprite_atlas: None,
         }
@@ -818,6 +826,8 @@ impl SwarmSkinSpec {
             swarm_split: SwarmSplitPolicy::default(),
             motion: SwarmSkinMotion::default(),
             effects: SwarmSkinEffects::default(),
+            dynamics: SwarmDynamicsConfig::default(),
+            fx_layers: Vec::new(),
             sprites: None,
             sprite_atlas: None,
         }
@@ -852,6 +862,8 @@ impl SwarmSkinSpec {
             swarm_split: SwarmSplitPolicy::default(),
             motion: SwarmSkinMotion::default(),
             effects: SwarmSkinEffects::default(),
+            dynamics: SwarmDynamicsConfig::default(),
+            fx_layers: Vec::new(),
             sprites: None,
             sprite_atlas: None,
         }
@@ -900,6 +912,12 @@ impl SwarmSkinSpec {
                 done_badge: SwarmDoneBadge::HaloRing,
                 ..SwarmSkinEffects::default()
             },
+            dynamics: SwarmDynamicsConfig {
+                enter_style: SwarmEnterStyle::PortalWarp,
+                exit_style: SwarmExitStyle::SupernovaPop,
+                ..SwarmDynamicsConfig::default()
+            },
+            fx_layers: Vec::new(),
             sprites: None,
             sprite_atlas: None,
         }
@@ -947,6 +965,27 @@ impl SwarmSkinSpec {
                 done_badge: SwarmDoneBadge::StarOrb,
                 ..SwarmSkinEffects::default()
             },
+            dynamics: SwarmDynamicsConfig {
+                enter_style: SwarmEnterStyle::BallisticBounce,
+                exit_style: SwarmExitStyle::SupernovaPop,
+                squash_intensity: 0.75,
+                ..SwarmDynamicsConfig::default()
+            },
+            fx_layers: vec![SwarmFxLayerSpec {
+                when_impressions: Vec::new(),
+                when_moods: Vec::new(),
+                element: SwarmCustomElement {
+                    shape: SwarmElementShape::Diamond,
+                    motion: SwarmElementMotion::Orbit,
+                    layer: SwarmElementLayer::Foreground,
+                    color: Some("#38BDF8".to_owned()),
+                    radius_ratio: 1.48,
+                    speed: 1.6,
+                    count: 3,
+                    opacity: 0.85,
+                    offset: [0.0, 0.0],
+                },
+            }],
             sprites: None,
             sprite_atlas: None,
         }
@@ -980,6 +1019,8 @@ impl SwarmSkinSpec {
             swarm_split: SwarmSplitPolicy::default(),
             motion: SwarmSkinMotion::default(),
             effects: SwarmSkinEffects::default(),
+            dynamics: SwarmDynamicsConfig::default(),
+            fx_layers: Vec::new(),
             sprites: None,
             sprite_atlas: None,
         }
@@ -1019,6 +1060,8 @@ impl SwarmSkinSpec {
             swarm_split: SwarmSplitPolicy::default(),
             motion: SwarmSkinMotion::default(),
             effects: SwarmSkinEffects::default(),
+            dynamics: SwarmDynamicsConfig::default(),
+            fx_layers: Vec::new(),
             sprites: None,
             sprite_atlas: None,
         }
@@ -1071,6 +1114,27 @@ impl SwarmSkinSpec {
                 click_burst: SwarmBurstKind::Sparks,
                 ..SwarmSkinEffects::default()
             },
+            dynamics: SwarmDynamicsConfig {
+                enter_style: SwarmEnterStyle::BallisticBounce,
+                exit_style: SwarmExitStyle::ExplodeOut,
+                squash_intensity: 1.25,
+                ..SwarmDynamicsConfig::default()
+            },
+            fx_layers: vec![SwarmFxLayerSpec {
+                when_impressions: Vec::new(),
+                when_moods: vec![SwarmGoopMood::Work],
+                element: SwarmCustomElement {
+                    shape: SwarmElementShape::SparkBurst,
+                    motion: SwarmElementMotion::Rise,
+                    layer: SwarmElementLayer::Foreground,
+                    color: Some("#FACC15".to_owned()),
+                    radius_ratio: 1.32,
+                    speed: 2.4,
+                    count: 4,
+                    opacity: 0.82,
+                    offset: [0.0, -0.35],
+                },
+            }],
             sprites: None,
             sprite_atlas: None,
         }
@@ -1122,6 +1186,8 @@ impl SwarmSkinSpec {
                 click_burst: SwarmBurstKind::Stars,
                 ..SwarmSkinEffects::default()
             },
+            dynamics: SwarmDynamicsConfig::default(),
+            fx_layers: Vec::new(),
             sprites: None,
             sprite_atlas: None,
         }
@@ -1176,6 +1242,14 @@ impl SwarmSkinSpec {
                 aura_style: SwarmAuraStyle::Corners,
                 ..SwarmSkinEffects::default()
             },
+            dynamics: SwarmDynamicsConfig {
+                enter_style: SwarmEnterStyle::PopIn,
+                exit_style: SwarmExitStyle::ShrinkFade,
+                squash_intensity: 0.45,
+                recoil_intensity: 0.50,
+                ..SwarmDynamicsConfig::default()
+            },
+            fx_layers: Vec::new(),
             sprites: None,
             sprite_atlas: None,
         }
@@ -1296,6 +1370,14 @@ impl SwarmSkinSpec {
                 Some((key, ov))
             })
             .take(MAX_IMPRESSION_OVERRIDES)
+            .collect();
+
+        self.dynamics = self.dynamics.normalized();
+        self.fx_layers = self
+            .fx_layers
+            .into_iter()
+            .take(MAX_SKIN_FX_LAYERS)
+            .map(SwarmFxLayerSpec::normalized)
             .collect();
 
         // Sprite bounds & fail-closed source sanitization
@@ -1927,6 +2009,9 @@ pub struct SwarmCursorEvent {
     /// Structured live DCC/Browser signal slot (SubD smooth level, modifiers, symmetry, impressions).
     #[serde(default)]
     pub signal: Option<SwarmSignalSlot>,
+    /// Optional live declarative custom FX elements attached to this event (zero-code VFX extension).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_fx: Vec<SwarmCustomElement>,
     #[serde(default)]
     pub keys: Vec<String>,
     #[serde(default)]
@@ -1959,7 +2044,13 @@ pub enum SwarmControlVerb {
 }
 
 mod event;
+mod fx_ext;
 pub use event::{default_agent_rgb, parse_hex_rgb, sanitize_display_text};
+pub use fx_ext::{
+    MAX_ELEMENT_INSTANCES, MAX_EVENT_CUSTOM_FX, MAX_SKIN_FX_LAYERS, SwarmCustomElement,
+    SwarmDynamicsConfig, SwarmElementLayer, SwarmElementMotion, SwarmElementShape, SwarmEnterStyle,
+    SwarmExitStyle, SwarmFxLayerSpec,
+};
 
 #[cfg(test)]
 mod tests;

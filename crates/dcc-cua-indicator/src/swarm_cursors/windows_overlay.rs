@@ -9,7 +9,7 @@
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -72,6 +72,62 @@ enum PendingOp {
 struct SharedQueue {
     ops: Mutex<Vec<PendingOp>>,
     stop: AtomicBool,
+    suppressed_count: AtomicUsize,
+    hidden_ack: AtomicBool,
+}
+
+#[derive(Clone)]
+pub(crate) struct SwarmOverlaySuppressionSource {
+    hwnd_raw: usize,
+    queue: Arc<SharedQueue>,
+}
+
+pub(crate) struct SwarmOverlaySuppressionGuard {
+    hwnd_raw: usize,
+    queue: Arc<SharedQueue>,
+}
+
+impl SwarmOverlaySuppressionSource {
+    pub(crate) fn begin(&self) -> SwarmOverlaySuppressionGuard {
+        self.queue.suppressed_count.fetch_add(1, Ordering::AcqRel);
+        if self.hwnd_raw != 0 {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(self.hwnd_raw as *mut _)),
+                    WM_SWARM_WAKE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+        let deadline = Instant::now() + Duration::from_millis(150);
+        while !self.queue.hidden_ack.load(Ordering::Acquire)
+            && !self.queue.stop.load(Ordering::Acquire)
+            && Instant::now() < deadline
+        {
+            thread::sleep(Duration::from_millis(1));
+        }
+        SwarmOverlaySuppressionGuard {
+            hwnd_raw: self.hwnd_raw,
+            queue: Arc::clone(&self.queue),
+        }
+    }
+}
+
+impl Drop for SwarmOverlaySuppressionGuard {
+    fn drop(&mut self) {
+        let prev = self.queue.suppressed_count.fetch_sub(1, Ordering::AcqRel);
+        if prev <= 1 && self.hwnd_raw != 0 && !self.queue.stop.load(Ordering::Acquire) {
+            unsafe {
+                let _ = PostMessageW(
+                    Some(HWND(self.hwnd_raw as *mut _)),
+                    WM_SWARM_WAKE,
+                    WPARAM(0),
+                    LPARAM(0),
+                );
+            }
+        }
+    }
 }
 
 pub(super) struct WindowsSwarmOverlay {
@@ -85,6 +141,8 @@ impl WindowsSwarmOverlay {
         let queue = Arc::new(SharedQueue {
             ops: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
+            suppressed_count: AtomicUsize::new(0),
+            hidden_ack: AtomicBool::new(true),
         });
         let queue_for_thread = Arc::clone(&queue);
         let (ready_tx, ready_rx) = mpsc::channel::<Result<usize, String>>();
@@ -115,6 +173,13 @@ impl WindowsSwarmOverlay {
 
     pub(super) fn hwnd_raw(&self) -> u64 {
         self.hwnd_raw as u64
+    }
+
+    pub(super) fn suppression_source(&self) -> SwarmOverlaySuppressionSource {
+        SwarmOverlaySuppressionSource {
+            hwnd_raw: self.hwnd_raw,
+            queue: Arc::clone(&self.queue),
+        }
     }
 
     /// Fire-and-forget enqueue (< 5µs). Never blocks on rendering or animations.
@@ -697,15 +762,17 @@ fn run_overlay_thread(
             }
         }
 
-        if bounds[2] <= 0 || bounds[3] <= 0 {
+        if queue.suppressed_count.load(Ordering::Acquire) > 0 || bounds[2] <= 0 || bounds[3] <= 0 {
             if visible {
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 }
                 visible = false;
             }
+            queue.hidden_ack.store(true, Ordering::Release);
             continue;
         }
+        queue.hidden_ack.store(false, Ordering::Release);
         if !visible {
             unsafe {
                 let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -1193,6 +1260,16 @@ fn run_overlay_thread(
             SourceConstantAlpha: 255,
             AlphaFormat: AC_SRC_ALPHA as u8,
         };
+        if queue.suppressed_count.load(Ordering::Acquire) > 0 {
+            if visible {
+                unsafe {
+                    let _ = ShowWindow(hwnd, SW_HIDE);
+                }
+                visible = false;
+            }
+            queue.hidden_ack.store(true, Ordering::Release);
+            continue;
+        }
         unsafe {
             let _ = UpdateLayeredWindow(
                 hwnd,
@@ -1223,6 +1300,7 @@ fn run_overlay_thread(
         }
     }
 
+    queue.hidden_ack.store(true, Ordering::Release);
     unsafe {
         let _ = KillTimer(Some(hwnd), FRAME_TIMER_ID);
         let _ = DestroyWindow(hwnd);

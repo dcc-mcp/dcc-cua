@@ -19,6 +19,8 @@ pub(crate) mod sprites;
 pub(crate) mod state;
 #[cfg(windows)]
 mod windows_overlay;
+#[cfg(windows)]
+pub(crate) use windows_overlay::{SwarmOverlaySuppressionGuard, SwarmOverlaySuppressionSource};
 
 use std::path::PathBuf;
 
@@ -85,6 +87,11 @@ impl SwarmOverlayHandle {
         {
             0
         }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn suppression_source(&self) -> SwarmOverlaySuppressionSource {
+        self.inner.suppression_source()
     }
 
     /// Window title of the overlay window itself.
