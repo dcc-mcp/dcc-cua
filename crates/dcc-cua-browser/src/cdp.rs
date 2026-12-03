@@ -86,13 +86,22 @@ fn bounded_name(raw: &str) -> String {
 /// Electron, WebView2, CEF, or Chromium `--remote-debugging-port` endpoint.
 pub async fn discover_targets(host: &str, port: u16) -> ComputerUseResult<Vec<CdpTarget>> {
     ensure_loopback_host(host)?;
-    let connect_host = if host == "localhost" { "127.0.0.1" } else { host };
+    let connect_host = if host == "localhost" {
+        "127.0.0.1"
+    } else {
+        host
+    };
     let mut stream = timeout(
         DEFAULT_CDP_TIMEOUT,
         TcpStream::connect((connect_host, port)),
     )
     .await
-    .map_err(|_| cdp_err(ComputerUseErrorCode::BackendUnavailable, "CDP discovery timed out"))?
+    .map_err(|_| {
+        cdp_err(
+            ComputerUseErrorCode::BackendUnavailable,
+            "CDP discovery timed out",
+        )
+    })?
     .map_err(|err| {
         cdp_err(
             ComputerUseErrorCode::BackendUnavailable,
@@ -100,13 +109,14 @@ pub async fn discover_targets(host: &str, port: u16) -> ComputerUseResult<Vec<Cd
         )
     })?;
 
-    let req = format!(
-        "GET /json/list HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n"
-    );
-    stream
-        .write_all(req.as_bytes())
-        .await
-        .map_err(|err| cdp_err(ComputerUseErrorCode::BackendUnavailable, format!("CDP write failed: {err}")))?;
+    let req =
+        format!("GET /json/list HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n\r\n");
+    stream.write_all(req.as_bytes()).await.map_err(|err| {
+        cdp_err(
+            ComputerUseErrorCode::BackendUnavailable,
+            format!("CDP write failed: {err}"),
+        )
+    })?;
 
     // Read HTTP headers first, then read exact Content-Length bytes when present
     // so keep-alive CDP servers (Chrome/Electron/WebView2) return immediately.
@@ -154,11 +164,25 @@ pub async fn discover_targets(host: &str, port: u16) -> ComputerUseResult<Vec<Cd
         Ok::<_, std::io::Error>(())
     })
     .await
-    .map_err(|_| cdp_err(ComputerUseErrorCode::BackendUnavailable, "CDP discovery read timed out"))?
-    .map_err(|err| cdp_err(ComputerUseErrorCode::BackendUnavailable, format!("CDP read failed: {err}")))?;
+    .map_err(|_| {
+        cdp_err(
+            ComputerUseErrorCode::BackendUnavailable,
+            "CDP discovery read timed out",
+        )
+    })?
+    .map_err(|err| {
+        cdp_err(
+            ComputerUseErrorCode::BackendUnavailable,
+            format!("CDP read failed: {err}"),
+        )
+    })?;
 
-    let header_end = header_end
-        .ok_or_else(|| cdp_err(ComputerUseErrorCode::BackendUnavailable, "malformed HTTP response from CDP"))?;
+    let header_end = header_end.ok_or_else(|| {
+        cdp_err(
+            ComputerUseErrorCode::BackendUnavailable,
+            "malformed HTTP response from CDP",
+        )
+    })?;
     let body = &raw[header_end + 4..];
     let targets: Vec<CdpTarget> = serde_json::from_slice(body).map_err(|err| {
         cdp_err(
@@ -196,9 +220,9 @@ impl CdpClient {
                 "only local ws:// CDP URLs are supported",
             ));
         }
-        let host = parsed.host_str().ok_or_else(|| {
-            cdp_err(ComputerUseErrorCode::InvalidAction, "CDP URL missing host")
-        })?;
+        let host = parsed
+            .host_str()
+            .ok_or_else(|| cdp_err(ComputerUseErrorCode::InvalidAction, "CDP URL missing host"))?;
         ensure_loopback_host(host)?;
         let port = parsed.port().unwrap_or(80);
         let path = match parsed.query() {
@@ -206,13 +230,22 @@ impl CdpClient {
             None => parsed.path().to_string(),
         };
 
-        let connect_host = if host == "localhost" { "127.0.0.1" } else { host };
+        let connect_host = if host == "localhost" {
+            "127.0.0.1"
+        } else {
+            host
+        };
         let mut stream = timeout(
             DEFAULT_CDP_TIMEOUT,
             TcpStream::connect((connect_host, port)),
         )
         .await
-        .map_err(|_| cdp_err(ComputerUseErrorCode::BackendUnavailable, "CDP websocket connect timed out"))?
+        .map_err(|_| {
+            cdp_err(
+                ComputerUseErrorCode::BackendUnavailable,
+                "CDP websocket connect timed out",
+            )
+        })?
         .map_err(|err| {
             cdp_err(
                 ComputerUseErrorCode::BackendUnavailable,
@@ -233,12 +266,15 @@ impl CdpClient {
              Sec-WebSocket-Key: {ws_key}\r\n\
              Sec-WebSocket-Version: 13\r\n\r\n"
         );
-        stream.write_all(handshake.as_bytes()).await.map_err(|err| {
-            cdp_err(
-                ComputerUseErrorCode::BackendUnavailable,
-                format!("CDP handshake write failed: {err}"),
-            )
-        })?;
+        stream
+            .write_all(handshake.as_bytes())
+            .await
+            .map_err(|err| {
+                cdp_err(
+                    ComputerUseErrorCode::BackendUnavailable,
+                    format!("CDP handshake write failed: {err}"),
+                )
+            })?;
 
         let mut resp = Vec::with_capacity(512);
         let mut byte = [0u8; 1];
@@ -253,7 +289,12 @@ impl CdpClient {
             Ok::<_, std::io::Error>(())
         })
         .await
-        .map_err(|_| cdp_err(ComputerUseErrorCode::BackendUnavailable, "CDP handshake timed out"))?
+        .map_err(|_| {
+            cdp_err(
+                ComputerUseErrorCode::BackendUnavailable,
+                "CDP handshake timed out",
+            )
+        })?
         .map_err(|err| {
             cdp_err(
                 ComputerUseErrorCode::BackendUnavailable,
@@ -265,7 +306,10 @@ impl CdpClient {
         if !header.starts_with("HTTP/1.1 101") {
             return Err(cdp_err(
                 ComputerUseErrorCode::BackendUnavailable,
-                format!("CDP websocket upgrade rejected: {}", header.lines().next().unwrap_or("")),
+                format!(
+                    "CDP websocket upgrade rejected: {}",
+                    header.lines().next().unwrap_or("")
+                ),
             ));
         }
 
@@ -327,13 +371,19 @@ impl CdpClient {
             if len == 126 {
                 let mut ext = [0u8; 2];
                 self.stream.read_exact(&mut ext).await.map_err(|err| {
-                    cdp_err(ComputerUseErrorCode::BackendUnavailable, format!("CDP read error: {err}"))
+                    cdp_err(
+                        ComputerUseErrorCode::BackendUnavailable,
+                        format!("CDP read error: {err}"),
+                    )
                 })?;
                 len = u16::from_be_bytes(ext) as usize;
             } else if len == 127 {
                 let mut ext = [0u8; 8];
                 self.stream.read_exact(&mut ext).await.map_err(|err| {
-                    cdp_err(ComputerUseErrorCode::BackendUnavailable, format!("CDP read error: {err}"))
+                    cdp_err(
+                        ComputerUseErrorCode::BackendUnavailable,
+                        format!("CDP read error: {err}"),
+                    )
                 })?;
                 len = u64::from_be_bytes(ext) as usize;
             }
@@ -346,13 +396,19 @@ impl CdpClient {
             let mut mask = [0u8; 4];
             if masked {
                 self.stream.read_exact(&mut mask).await.map_err(|err| {
-                    cdp_err(ComputerUseErrorCode::BackendUnavailable, format!("CDP read error: {err}"))
+                    cdp_err(
+                        ComputerUseErrorCode::BackendUnavailable,
+                        format!("CDP read error: {err}"),
+                    )
                 })?;
             }
             let mut payload = vec![0u8; len];
             if len > 0 {
                 self.stream.read_exact(&mut payload).await.map_err(|err| {
-                    cdp_err(ComputerUseErrorCode::BackendUnavailable, format!("CDP read error: {err}"))
+                    cdp_err(
+                        ComputerUseErrorCode::BackendUnavailable,
+                        format!("CDP read error: {err}"),
+                    )
                 })?;
             }
             if masked {
@@ -506,7 +562,12 @@ impl CdpSemanticProvider {
         })
     }
 
-    fn consume_ref(&mut self, snapshot_id: &str, ref_id: &str, action: &str) -> ComputerUseResult<CdpSemanticRef> {
+    fn consume_ref(
+        &mut self,
+        snapshot_id: &str,
+        ref_id: &str,
+        action: &str,
+    ) -> ComputerUseResult<CdpSemanticRef> {
         if self.snapshot_id.as_deref() != Some(snapshot_id) {
             return Err(cdp_err(
                 ComputerUseErrorCode::StaleObservation,
@@ -596,7 +657,10 @@ impl CdpSemanticProvider {
             ));
         }
         self.client
-            .send_command("DOM.focus", json!({ "backendNodeId": entry.backend_node_id }))
+            .send_command(
+                "DOM.focus",
+                json!({ "backendNodeId": entry.backend_node_id }),
+            )
             .await?;
         self.client
             .send_command("Input.insertText", json!({ "text": text }))
@@ -633,7 +697,11 @@ pub fn extract_semantic_refs(
     let mut complete = true;
 
     for node in nodes {
-        if node.get("ignored").and_then(Value::as_bool).unwrap_or(false) {
+        if node
+            .get("ignored")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             continue;
         }
         let Some(backend_node_id) = node.get("backendDOMNodeId").and_then(Value::as_i64) else {
