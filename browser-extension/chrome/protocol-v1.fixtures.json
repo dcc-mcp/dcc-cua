@@ -70,6 +70,36 @@
     },
     {
       "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "upload-chunk-1",
+      "method": "upload_chunk",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "upload_id": "upload-1",
+      "file_index": 0,
+      "chunk_index": 0,
+      "total_chunks": 1,
+      "data_base64": "aGVsbG8="
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "set-input-files-1",
+      "method": "set_input_files",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "snapshot_id": "snapshot-1",
+      "ref": "p1:3",
+      "upload_id": "upload-1",
+      "files": [
+        {
+          "name": "showcase.mp4",
+          "mime_type": "video/mp4",
+          "size": 5,
+          "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        }
+      ]
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
       "request_id": "unpair-1",
       "method": "unpair",
       "session_nonce": "nonce-1",
@@ -100,6 +130,47 @@
       "snapshot_id": "snapshot-1",
       "url": "https://example.test/next",
       "deadline_unix_ms": 0
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "upload-chunk-bad-total",
+      "method": "upload_chunk",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "upload_id": "upload-1",
+      "file_index": 0,
+      "chunk_index": 0,
+      "total_chunks": 0,
+      "data_base64": "aGVsbG8="
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "set-input-files-empty",
+      "method": "set_input_files",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "snapshot_id": "snapshot-1",
+      "ref": "p1:3",
+      "upload_id": "upload-1",
+      "files": []
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "set-input-files-path-traversal",
+      "method": "set_input_files",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "snapshot_id": "snapshot-1",
+      "ref": "p1:3",
+      "upload_id": "upload-1",
+      "files": [
+        {
+          "name": "../escape.mp4",
+          "mime_type": "video/mp4",
+          "size": 5,
+          "sha256": "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"
+        }
+      ]
     },
     {
       "schema": "dcc-cua.browser-extension.v1",

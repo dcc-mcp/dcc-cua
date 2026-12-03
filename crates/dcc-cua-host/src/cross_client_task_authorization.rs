@@ -900,7 +900,10 @@ fn validate_challenge_request(
                 || request.allowed_host_methods.iter().any(|method| {
                     matches!(
                         method.as_str(),
-                        "browser_prepare" | "browser_extension_status" | "browser_extension_call"
+                        "browser_prepare"
+                            | "browser_extension_status"
+                            | "browser_extension_call"
+                            | "browser_extension_pair"
                     )
                 })
                 || request

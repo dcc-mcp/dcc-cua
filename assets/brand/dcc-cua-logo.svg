@@ -1,0 +1,132 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="520" viewBox="0 0 1600 520" role="img" aria-label="DCC-CUA Official Voxy Brand Lockup">
+  <title>DCC-CUA · Computer Use Automation</title>
+  <defs>
+    <linearGradient id="bgGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#061126"/>
+      <stop offset="52%" stop-color="#0B1F45"/>
+      <stop offset="100%" stop-color="#0E2C5E"/>
+    </linearGradient>
+    <radialGradient id="voxyGlow" cx="22%" cy="50%" r="36%">
+      <stop offset="0%" stop-color="#16B9E6" stop-opacity="0.34"/>
+      <stop offset="55%" stop-color="#0A74DA" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#0B1F45" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="tealGlow" cx="84%" cy="22%" r="38%">
+      <stop offset="0%" stop-color="#149C9C" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#0B1F45" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rimGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.65"/>
+      <stop offset="50%" stop-color="#16B9E6" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0.62"/>
+    </linearGradient>
+    <linearGradient id="voxyFront" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38D4F8"/>
+      <stop offset="55%" stop-color="#16B9E6"/>
+      <stop offset="100%" stop-color="#0EA5D9"/>
+    </linearGradient>
+    <linearGradient id="voxySide" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0E84EE"/>
+      <stop offset="100%" stop-color="#0859B8"/>
+    </linearGradient>
+    <linearGradient id="cuaText" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="52%" stop-color="#16B9E6"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <linearGradient id="ruleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#16B9E6"/>
+      <stop offset="62%" stop-color="#149C9C"/>
+      <stop offset="100%" stop-color="#149C9C" stop-opacity="0.08"/>
+    </linearGradient>
+    <pattern id="vpGrid" width="48" height="48" patternUnits="userSpaceOnUse">
+      <path d="M 48 0 L 0 0 0 48" fill="none" stroke="#94B8F2" stroke-width="1" stroke-opacity="0.075"/>
+    </pattern>
+    <clipPath id="cardClip">
+      <rect x="16" y="16" width="1568" height="488" rx="44"/>
+    </clipPath>
+    <filter id="softShadow" x="-15%" y="-15%" width="135%" height="135%">
+      <feDropShadow dx="0" dy="14" stdDeviation="16" flood-color="#020817" flood-opacity="0.52"/>
+    </filter>
+  </defs>
+
+  <!-- Studio Card Backdrop -->
+  <g clip-path="url(#cardClip)">
+    <rect x="16" y="16" width="1568" height="488" rx="44" fill="url(#bgGrad)"/>
+    <rect x="16" y="16" width="1568" height="488" fill="url(#vpGrid)"/>
+    <rect x="16" y="16" width="1568" height="488" fill="url(#voxyGlow)"/>
+    <rect x="16" y="16" width="1568" height="488" fill="url(#tealGlow)"/>
+    <!-- Subtle ornamental orbital rings behind Voxy -->
+    <circle cx="316" cy="262" r="174" fill="none" stroke="#16B9E6" stroke-width="1.5" stroke-opacity="0.16" stroke-dasharray="8 10"/>
+    <circle cx="316" cy="262" r="218" fill="none" stroke="#38BDF8" stroke-width="1" stroke-opacity="0.09"/>
+  </g>
+  <rect x="16" y="16" width="1568" height="488" rx="44" fill="none" stroke="url(#rimGrad)" stroke-width="2.2"/>
+
+  <!-- Left Iconic 2.5D Voxy × CUA Companion Emblem -->
+  <g filter="url(#softShadow)">
+    <!-- Orbiting DCC pixel-voxels (top-left + upper-right swarm motes) -->
+    <rect x="148" y="108" width="38" height="38" rx="10" fill="#16B9E6"/>
+    <rect x="122" y="164" width="26" height="26" rx="7" fill="#0A74DA"/>
+    <rect x="424" y="118" width="28" height="28" rx="8" fill="#2DD4BF"/>
+    <rect x="456" y="162" width="18" height="18" rx="5" fill="#E9F6FB" fill-opacity="0.88"/>
+
+    <!-- 2.5D Cobalt side-bevel depth -->
+    <rect x="190" y="142" width="222" height="218" rx="68" fill="url(#voxySide)"/>
+    <!-- Luminous Cyan SubD front face -->
+    <rect x="220" y="142" width="202" height="218" rx="68" fill="url(#voxyFront)"/>
+    <!-- Top-left corner specular pixel -->
+    <rect x="234" y="166" width="28" height="28" rx="8" fill="#E9F6FB" fill-opacity="0.92"/>
+
+    <!-- Expressive Voxel-Square Eyes -->
+    <rect x="260" y="214" width="48" height="62" rx="16" fill="#E9F6FB"/>
+    <rect x="330" y="214" width="48" height="62" rx="16" fill="#E9F6FB"/>
+    <rect x="275" y="229" width="24" height="35" rx="8" fill="#0B1F45"/>
+    <rect x="345" y="229" width="24" height="35" rx="8" fill="#0B1F45"/>
+    <!-- Eye catchlights -->
+    <circle cx="282" cy="238" r="4.5" fill="#E9F6FB"/>
+    <circle cx="352" cy="238" r="4.5" fill="#E9F6FB"/>
+
+    <!-- Integrated CUA Precision Pointer Chevron Badge (bottom-right) -->
+    <g transform="translate(384, 304)">
+      <path d="M 10 6 L 70 30 L 42 42 L 30 70 Z" fill="#E9F6FB" stroke="#0B1F45" stroke-width="10" stroke-linejoin="round"/>
+      <path d="M 10 6 L 70 30 L 42 42 L 30 70 Z" fill="#E9F6FB"/>
+      <circle cx="56" cy="56" r="6" fill="#2DD4BF"/>
+    </g>
+  </g>
+
+  <!-- Right Geometric Wordmark & Subtitle -->
+  <g transform="translate(540, 0)">
+    <text x="0" y="264" fill="#F8FAFC" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="144" font-weight="800" letter-spacing="-4">DCC</text>
+    <!-- Luminous Voxel Separator -->
+    <rect x="318" y="198" width="28" height="28" rx="8" fill="#16B9E6"/>
+    <rect x="318" y="238" width="28" height="12" rx="5" fill="#149C9C" fill-opacity="0.72"/>
+    <text x="374" y="264" fill="url(#cuaText)" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="144" font-weight="800" letter-spacing="-4">CUA</text>
+
+    <!-- Gradient accent bar -->
+    <rect x="4" y="294" width="846" height="4" rx="2" fill="url(#ruleGrad)"/>
+
+    <!-- Clean tracked product subtitle -->
+    <text x="4" y="344" fill="#C7DDF8" font-family="'Segoe UI', 'Inter', 'Helvetica Neue', Arial, sans-serif" font-size="25" font-weight="600" letter-spacing="5.2">COMPUTER USE AUTOMATION  ·  VOXY SWARM</text>
+
+    <!-- DCC & Browser capability pills -->
+    <g transform="translate(4, 384)" font-family="'Segoe UI', 'Inter', Arial, sans-serif" font-size="16" font-weight="600" letter-spacing="2.2">
+      <rect x="0" y="0" width="96" height="34" rx="17" fill="#16B9E6" fill-opacity="0.14" stroke="#16B9E6" stroke-opacity="0.45"/>
+      <text x="48" y="23" text-anchor="middle" fill="#E9F6FB">MAYA</text>
+
+      <rect x="110" y="0" width="128" height="34" rx="17" fill="#16B9E6" fill-opacity="0.14" stroke="#16B9E6" stroke-opacity="0.45"/>
+      <text x="174" y="23" text-anchor="middle" fill="#E9F6FB">BLENDER</text>
+
+      <rect x="252" y="0" width="126" height="34" rx="17" fill="#16B9E6" fill-opacity="0.14" stroke="#16B9E6" stroke-opacity="0.45"/>
+      <text x="315" y="23" text-anchor="middle" fill="#E9F6FB">3DS MAX</text>
+
+      <rect x="392" y="0" width="124" height="34" rx="17" fill="#16B9E6" fill-opacity="0.14" stroke="#16B9E6" stroke-opacity="0.45"/>
+      <text x="454" y="23" text-anchor="middle" fill="#E9F6FB">HOUDINI</text>
+
+      <rect x="530" y="0" width="122" height="34" rx="17" fill="#2DD4BF" fill-opacity="0.14" stroke="#2DD4BF" stroke-opacity="0.50"/>
+      <text x="591" y="23" text-anchor="middle" fill="#D5FAF5">CHROME</text>
+
+      <rect x="666" y="0" width="154" height="34" rx="17" fill="#F59E0B" fill-opacity="0.14" stroke="#F59E0B" stroke-opacity="0.52"/>
+      <text x="743" y="23" text-anchor="middle" fill="#FEF3C7">CODEX PETS</text>
+    </g>
+  </g>
+</svg>

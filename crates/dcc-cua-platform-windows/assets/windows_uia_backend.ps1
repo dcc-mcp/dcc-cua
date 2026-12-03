@@ -709,21 +709,25 @@ function Expand-Collapse-Click-Operation-From-State([string]$state) {
 }
 
 function Invoke-ExpandCollapseClick($element) {
-  $pattern = $null
-  if (-not $element.TryGetCurrentPattern(
-    [System.Windows.Automation.ExpandCollapsePattern]::Pattern,
-    [ref]$pattern
-  )) { return $null }
-  $operation = Expand-Collapse-Click-Operation-From-State ([string]$pattern.Current.ExpandCollapseState)
-  if ($operation -eq "expand") {
-    $pattern.Expand()
-    return @{ok = $true; message = "expanded control"}
+  try {
+    $pattern = $null
+    if (-not $element.TryGetCurrentPattern(
+      [System.Windows.Automation.ExpandCollapsePattern]::Pattern,
+      [ref]$pattern
+    )) { return $null }
+    $operation = Expand-Collapse-Click-Operation-From-State ([string]$pattern.Current.ExpandCollapseState)
+    if ($operation -eq "expand") {
+      $pattern.Expand()
+      return @{ok = $true; message = "expanded control"}
+    }
+    if ($operation -eq "collapse") {
+      $pattern.Collapse()
+      return @{ok = $true; message = "collapsed control"}
+    }
+    return $null
+  } catch {
+    return @{ok = $false; fallback = $true; error = "expand_collapse_failed"; message = $_.Exception.Message}
   }
-  if ($operation -eq "collapse") {
-    $pattern.Collapse()
-    return @{ok = $true; message = "collapsed control"}
-  }
-  return $null
 }
 
 function Exact-Root-Uia-Window-Handle([long]$windowHandle) {
@@ -926,12 +930,19 @@ function Invoke-Action($element) {
       return @{ok = $true; message = "toggled control"}
     }
     $expandCollapseResult = Invoke-ExpandCollapseClick $element
-    if ($null -ne $expandCollapseResult) { return $expandCollapseResult }
+    if ($null -ne $expandCollapseResult -and $expandCollapseResult.ok) { return $expandCollapseResult }
     if (Invoke-LegacyDefaultAction $element) {
       return @{ok = $true; message = "invoked legacy accessible default action"}
     }
     if (Invoke-NativeButtonClick $element) {
       return @{ok = $true; message = "invoked native button"}
+    }
+    if ($null -ne $expandCollapseResult -and $expandCollapseResult.fallback) {
+      return @{
+        ok = $false
+        error = $expandCollapseResult.error
+        message = $expandCollapseResult.message
+      }
     }
     return @{
       ok = $false

@@ -1,0 +1,76 @@
+{
+  "schema": "dcc-cua.skin.v1",
+  "id": "dcc-mcp.prism",
+  "name": "Prism (Faceted FX Crystal)",
+  "author": "DCC-MCP",
+  "version": "1.2.0",
+  "body_shape": "diamond_prism",
+  "palette": {
+    "primary": "#A855F7",
+    "secondary": "#6D28D9",
+    "accent": "#38BDF8",
+    "navy": "#1E103C",
+    "eye": "#FAF5FF",
+    "pupil": "#1E103C",
+    "blush": "#F472B6",
+    "tab": "#1E1E1E",
+    "success": "#34D399",
+    "warn": "#F59E0B",
+    "swarm_palette": [
+      "#A855F7",
+      "#38BDF8",
+      "#EC4899",
+      "#8B5CF6",
+      "#22D3EE",
+      "#FACC15",
+      "#34D399",
+      "#F97316"
+    ]
+  },
+  "geometry": {
+    "subd_idle": 0.36,
+    "subd_work": 0.18,
+    "bevel_depth": 0.20,
+    "eye_style": "voxel_square",
+    "breathing_amp": 0.025,
+    "stretch_max": 0.20,
+    "zero_halo": true
+  },
+  "particles": {
+    "kind": "voxels",
+    "count": 3,
+    "orbit_speed": 3.6
+  },
+  "swarm_split": {
+    "mother_radius": 25.0,
+    "sub_agent_radius": 18.5,
+    "inherit_body_shape": true
+  },
+  "motion": {
+    "idle_animation": "gentle_bob",
+    "celebrate_animation": "sparkle_rise",
+    "hover_amp": 1.0,
+    "hop_height": 1.1,
+    "gaze_strength": 1.2,
+    "gaze_ticks": true,
+    "eye_catchlight": true,
+    "focused_brows": true,
+    "blink_interval_secs": 3.8,
+    "spring_omega": 26.0,
+    "pulse_pop_scale": 0.14
+  },
+  "effects": {
+    "click_burst": "stars",
+    "celebrate_colors": ["#FACC15", "#38BDF8", "#F472B6", "#A855F7", "#FAF5FF"],
+    "celebrate_count": 8,
+    "done_badge": "star_orb",
+    "aura_style": "corners",
+    "show_label_pill": true,
+    "pill_bg": "#160C2E",
+    "pill_text": "#FAF5FF",
+    "impression_overrides": {
+      "sim": { "color": "#F97316", "badge": "FX Sim", "radius_scale": 1.15 },
+      "done": { "color": "#34D399", "badge": "Cached!" }
+    }
+  }
+}

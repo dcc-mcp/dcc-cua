@@ -1,0 +1,50 @@
+{
+  "schema": "dcc-cua.skin.v1",
+  "id": "studio.voxy-mint",
+  "name": "Voxy Studio Mint (Example Custom Skin)",
+  "author": "Community Example",
+  "version": "1.0.0",
+  "body_shape": "voxy_subd",
+  "palette": {
+    "primary": "#2DD4BF",
+    "secondary": "#0F766E",
+    "accent": "#38BDF8",
+    "navy": "#0B1F45",
+    "eye": "#F0FDFA",
+    "pupil": "#0B1F45",
+    "blush": "#FDA4AF",
+    "tab": "#3A3D42",
+    "success": "#34D399",
+    "warn": "#FBBF24",
+    "swarm_palette": ["#2DD4BF", "#38BDF8", "#818CF8", "#FB7185", "#FBBF24", "#34D399"],
+    "role_colors": {
+      "sculpt": "#2DD4BF",
+      "smooth": "#38BDF8",
+      "modifier": "#818CF8",
+      "rig": "#FBBF24",
+      "browser": "#2DD4BF",
+      "cua": "#FB7185"
+    }
+  },
+  "geometry": {
+    "subd_idle": 0.68,
+    "subd_work": 0.30,
+    "bevel_depth": 0.18,
+    "eye_style": "voxel_square",
+    "smin_pair_k": 0.72,
+    "smin_latch_k": 0.64,
+    "breathing_amp": 0.025,
+    "stretch_max": 0.25,
+    "zero_halo": true
+  },
+  "particles": {
+    "kind": "voxels",
+    "count": 2,
+    "orbit_speed": 3.6
+  },
+  "swarm_split": {
+    "mother_radius": 23.0,
+    "sub_agent_radius": 18.5,
+    "inherit_body_shape": true
+  }
+}

@@ -14,9 +14,9 @@ metadata:
     dcc: computer-use
     layer: infrastructure
     compatibility: dcc-cua 0.2+ on Windows, macOS, or Linux.
-    version: "0.5.1"
-    search-hint: "default general dcc-cua arbitrary complex workflow automatic bounded decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA visual control banner"
-    tags: "computer-use, ui-control, infrastructure"
+    version: "0.6.0"
+    search-hint: "default general dcc-cua arbitrary complex workflow automatic bounded decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA visual control banner swarm-cursors voxy companion breathing border custom skin codex pet paired-tab file upload"
+    tags: "computer-use, ui-control, infrastructure, swarm-cursors, voxy"
 ---
 
 # General DCC-CUA router
@@ -94,6 +94,10 @@ reading `result.structuredContent`. Both surfaces expose the same
 `start_task`, `get_window_state`, bounded task calls, and `stop_task` lifecycle
 on their original connection.
 
+When running from a non-interactive terminal while a resident Host is active on
+the user's interactive desktop, pass `--via auto` (or `--via host`) so
+discovery and task sessions route cleanly through the resident Host.
+
 After a reconnect, create a new authorized task for the same verified live
 process, window, and document, then obtain a fresh observation. The local task
 journal can preserve native target identity across connections. It cannot make
@@ -167,6 +171,52 @@ On resume, revalidate the same live binding and compare the recorded facts with
 a fresh readback before dispatch. Verified work remains completed. Not-applied
 work may be reconsidered. Unknown or in-flight work blocks replay until the
 application establishes a settled result.
+
+## Visual companion overlay (adaptive foreground policy)
+
+Apply an adaptive foreground visual presence rule by default:
+
+- **Long-running / multi-step tasks (≥ 3–5s, batch uploads, multi-page forms, DCC modeling/rendering)**:
+  show the agent live on the foreground (`dcc-cua swarm-cursors --window-id <HWND>` on
+  desktop and the paired extension's built-in Shadow DOM overlay in browsers) so the user
+  gets pleasant, real-time visual feedback.
+- **Quick / simple single-shot actions (< 2–3s, status probes, one-click checks)**: stay
+  silent/headless without launching `dcc-cua swarm-cursors` on desktop (note: paired-tab
+  browser actions emit lightweight built-in Shadow DOM indicator cues automatically).
+- **5-phase lifecycle animations**: both native and browser overlays automatically animate
+  **Entering** (elastic pop-in) → **Working** (60fps glide + progress) → **Waiting**
+  (orbiting 3-dot halo + gentle breathing when `impression: "wait"` or idle > 1.8s) →
+  **Completing** (`mood: "happy"` / `impression: "done"` bounce + confetti + `✓`) →
+  **Exiting** (`remove: true` graceful shrink/fade + border dissolve before `{"cmd":"quit"}`).
+- Default chrome (`--dock frame`) draws a softly breathing 4-edge target border
+  tinted by the active companion skin (`palette.primary` ↔ `palette.secondary`)
+  without a top-right status pill obstructing the UI.
+- Capture exclusion (`WDA_EXCLUDEFROMCAPTURE`) stays enabled by default so VLM
+  observations remain clean; add `--capture-visible` only when recording video.
+- Honors `DCC_CUA_SKIN`, `.dcc-mcp/cua-skin.json`, `~/.dcc-mcp/cua-skin.json`,
+  and `--skin <voxy|orb|prism|path.skin.json|codex:<pet-id>>`.
+
+## Paired-tab browser auto-pairing and file uploads
+
+For user-authorized pairing on an exact logged-in tab without manual toolbar
+clicks, request the independent exact-origin scope
+`{"action":"browser_extension_pair","input_kind":"browser","secret_input":false,"authorization_category":"external_effect","browser_origin":"https://..."}`
+and call `browser_extension_pair` with `{"expected_origin":"https://..."}`.
+The runtime verifies the active address bar (`OmniboxViewViews`) matches the
+authorized origin before clicking the extension button, and fails closed if the
+resulting `pairing.origin` mismatches.
+
+For user-authorized file uploads on paired logged-in browser tabs (including
+visually hidden `<input type="file">` controls), request the independent
+exact-origin scope
+`{"action":"browser_extension_set_input_files","input_kind":"browser","secret_input":false,"authorization_category":"external_effect","browser_origin":"https://..."}`,
+inspect a fresh paired-tab `snapshot` for `role: "file_input"` and
+`actions: ["set_input_files"]`, and call `browser_extension_call` with
+`method: "set_input_files"` and `params: {"snapshot_id": "...", "ref": "...", "files": ["/abs/path"]}`.
+Password fields remain strictly `sensitive: true` and `trusted_human_required`.
+For automated unpacked extension upgrades without silent sideloading, stage
+verified bundles with `dcc-cua browser-extension update --browser chrome --apply`
+and hot-reload via `browser_extension_call` `method: "reload_extension"`.
 
 ## Hand off workflow-specific work
 

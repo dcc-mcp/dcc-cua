@@ -93,6 +93,28 @@ pub(super) fn task_action_scope_schema() -> Value {
                 }
             },
             {
+                "title": "Exact-origin paired extension file upload",
+                "type": "object", "additionalProperties": false,
+                "required": ["action", "input_kind", "secret_input", "authorization_category", "browser_origin"],
+                "properties": {
+                    "action": {"const": "browser_extension_set_input_files"},
+                    "input_kind": {"const": "browser"}, "secret_input": {"const": false},
+                    "authorization_category": {"const": "external_effect"},
+                    "browser_origin": {"type":"string", "minLength":1, "maxLength":2048, "pattern":"^https?://[^/?#@]+$"}
+                }
+            },
+            {
+                "title": "Exact-origin paired extension auto-pair",
+                "type": "object", "additionalProperties": false,
+                "required": ["action", "input_kind", "secret_input", "authorization_category", "browser_origin"],
+                "properties": {
+                    "action": {"const": "browser_extension_pair"},
+                    "input_kind": {"const": "browser"}, "secret_input": {"const": false},
+                    "authorization_category": {"const": "external_effect"},
+                    "browser_origin": {"type":"string", "minLength":1, "maxLength":2048, "pattern":"^https?://[^/?#@]+$"}
+                }
+            },
+            {
                 "title": "Semantic exact-window input",
                 "type": "object",
                 "additionalProperties": false,
@@ -159,6 +181,45 @@ pub(super) fn task_action_scope_schema() -> Value {
 
 pub(super) fn tool_definitions() -> Vec<Value> {
     let action_scope = task_action_scope_schema();
+    let allowed_method_names: &[&str] = &[
+        "get_window_state",
+        "change_window_state",
+        "minimize_window",
+        "set_window_frame",
+        "snapshot",
+        "accessibility_snapshot",
+        "verify_state",
+        "capture_preparation_begin",
+        "capture_preparation_state",
+        "capture_preparation_stop",
+        "capture_preparation_snapshot",
+        "find",
+        "wait_for",
+        "execute_action",
+        "get_session_state",
+        "get_input_state",
+        "session_health",
+        "poll_session_events",
+        "clipboard_capture_secret",
+        "browser_snapshot",
+        "browser_prepare",
+        "browser_navigate",
+        "browser_click",
+        "browser_type",
+        "browser_pointer",
+        "browser_set_input_files",
+        "browser_download",
+        "browser_dialog",
+        "browser_extension_status",
+        "browser_extension_call",
+        "browser_extension_pair",
+        "live_observation_start",
+        "live_observation_state",
+        "live_observation_stop",
+        "recording_start",
+        "recording_state",
+        "recording_stop",
+    ];
     let mut tools = vec![
         json!({
             "name": "start_task",
@@ -269,22 +330,11 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "description":"Explicit bounded passive exact-root preparation. Requires pixels_only, get_window_state, begin/state/stop, its closed action, and operator-owned DCC_CUA_CAPTURE_PREPARATION_JOURNAL_ROOT. Does not grant input or caller-selected journal/target; prepared snapshots mint no observation/input token."},
                     "allowed_methods": {
                         "type": "array",
-                        "description": "Closed Host methods. Extension calls require an exact task-authorized expected_origin. Click requires semantic/external_effect scope; non-secret type requires semantic/content_change scope. Both require a fresh task-owned snapshot and foreground ready target.",
+                        "description": "Closed Host methods. Extension calls require an exact task-authorized expected_origin. Click requires semantic/external_effect scope; non-secret type requires semantic/content_change scope; paired navigation, file upload, and exact-origin auto-pairing require independent exact-origin browser_extension_navigate / browser_extension_set_input_files / browser_extension_pair external_effect scopes. All mutations require a fresh task-owned snapshot and foreground ready target.",
                         "minItems": 1,
                         "maxItems": MAX_ALLOWED_METHODS,
                         "uniqueItems": true,
-                        "items": {"type": "string", "enum": [
-                            "get_window_state", "change_window_state", "minimize_window", "set_window_frame", "snapshot", "accessibility_snapshot", "verify_state",
-                            "capture_preparation_begin", "capture_preparation_state", "capture_preparation_stop", "capture_preparation_snapshot",
-                            "find", "wait_for", "execute_action", "get_session_state",
-                            "get_input_state", "session_health", "poll_session_events",
-                            "clipboard_capture_secret", "browser_snapshot", "browser_prepare",
-                            "browser_navigate", "browser_click", "browser_type", "browser_pointer",
-                            "browser_set_input_files", "browser_download", "browser_dialog",
-                            "browser_extension_status", "browser_extension_call",
-                            "live_observation_start", "live_observation_state", "live_observation_stop",
-                            "recording_start", "recording_state", "recording_stop"
-                        ]}
+                        "items": {"type": "string", "enum": allowed_method_names}
                     },
                     "allowed_actions": {
                         "type": "array",

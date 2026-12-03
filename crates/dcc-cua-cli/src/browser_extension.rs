@@ -8,7 +8,12 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use crate::cli_args::flag_value;
 
 mod relay;
+mod update;
 const NATIVE_HOST_NAME: &str = "com.dcc_mcp.dcc_cua";
+
+pub(crate) fn sync_existing_managed_extensions() -> Vec<String> {
+    update::sync_existing_managed_extensions()
+}
 
 pub(super) fn native_hello_ack() -> Value {
     json!({
@@ -49,10 +54,13 @@ pub(crate) fn execute_management(flags: &[String]) -> Result<(), Box<dyn std::er
     let subcommand = flags
         .first()
         .map(String::as_str)
-        .ok_or("browser-extension requires plan, status, or install-native-host")?;
+        .ok_or("browser-extension requires plan, status, install-native-host, or update")?;
     let browser = flag_value(flags, "--browser")
         .ok_or("browser-extension requires --browser chrome|edge|firefox")?;
     let browser = BrowserFamily::parse(&browser)?;
+    if subcommand == "update" {
+        return update::execute_update(browser, &flags[1..]);
+    }
     let extension_id = flag_value(flags, "--extension-id")
         .ok_or("browser-extension requires --extension-id PUBLISHED_ID")?;
     validate_extension_id(&extension_id)?;
@@ -116,7 +124,11 @@ pub(crate) fn execute_management(flags: &[String]) -> Result<(), Box<dyn std::er
                 }))?
             );
         }
-        _ => return Err("browser-extension requires plan, status, or install-native-host".into()),
+        _ => {
+            return Err(
+                "browser-extension requires plan, status, install-native-host, or update".into(),
+            );
+        }
     }
     Ok(())
 }
@@ -133,6 +145,20 @@ pub(super) fn validate_extension_id(extension_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn normalize_native_host_executable(path: &Path) -> std::path::PathBuf {
+    #[cfg(windows)]
+    {
+        let raw = path.to_string_lossy();
+        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
+            return std::path::PathBuf::from(format!(r"\\{unc}"));
+        }
+        if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+            return std::path::PathBuf::from(stripped);
+        }
+    }
+    path.to_path_buf()
+}
+
 fn install_native_host(
     browser: BrowserFamily,
     extension_id: &str,
@@ -142,7 +168,10 @@ fn install_native_host(
         .parent()
         .ok_or("native messaging manifest path has no parent")?;
     std::fs::create_dir_all(parent)?;
-    let executable = std::fs::canonicalize(std::env::current_exe()?)?;
+    // Chromium on Windows invokes native hosts via `cmd.exe /c`, which rejects
+    // `\\?\` verbatim prefixes emitted by `std::fs::canonicalize`.
+    let executable =
+        normalize_native_host_executable(&std::fs::canonicalize(std::env::current_exe()?)?);
     let identity_field = match browser {
         BrowserFamily::Firefox => json!({"allowed_extensions": [extension_id]}),
         BrowserFamily::Chrome | BrowserFamily::Edge => json!({
@@ -321,6 +350,14 @@ pub(crate) fn invocation_origin(arguments: &[String]) -> Option<String> {
     }) {
         return Some((*origin).clone());
     }
+    // Chromium on Windows may also pass `--parent-window=<hwnd>` before the origin argument.
+    if arguments.len() >= 2
+        && arguments[0].starts_with("--parent-window=")
+        && (arguments[1].starts_with("chrome-extension://")
+            || arguments[1].starts_with("moz-extension://"))
+    {
+        return Some(arguments[1].clone());
+    }
     if arguments.len() >= 2
         && Path::new(&arguments[0])
             .extension()
@@ -410,6 +447,7 @@ where
 fn browser_process_id() -> Result<u32, io::Error> {
     #[cfg(windows)]
     {
+        use std::collections::HashMap;
         use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
         use windows_sys::Win32::System::Diagnostics::ToolHelp::{
             CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
@@ -423,20 +461,49 @@ fn browser_process_id() -> Result<u32, io::Error> {
         let current = std::process::id();
         let mut entry: PROCESSENTRY32W = unsafe { std::mem::zeroed() };
         entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut found = None;
+        let mut table: HashMap<u32, (u32, String)> = HashMap::new();
         if unsafe { Process32FirstW(snapshot, &mut entry) } != 0 {
             loop {
-                if entry.th32ProcessID == current {
-                    found = Some(entry.th32ParentProcessID);
-                    break;
-                }
+                let exe_len = entry
+                    .szExeFile
+                    .iter()
+                    .position(|&ch| ch == 0)
+                    .unwrap_or(entry.szExeFile.len());
+                let exe =
+                    String::from_utf16_lossy(&entry.szExeFile[..exe_len]).to_ascii_lowercase();
+                table.insert(entry.th32ProcessID, (entry.th32ParentProcessID, exe));
                 if unsafe { Process32NextW(snapshot, &mut entry) } == 0 {
                     break;
                 }
             }
         }
         unsafe { CloseHandle(snapshot) };
-        return found.filter(|process_id| *process_id > 0).ok_or_else(|| {
+        // On Windows, Chromium launches native messaging hosts via `cmd.exe /c`.
+        // Walk up past transient console/shell wrappers (at most 4 hops) so we bind
+        // to the real browser process (`chrome.exe`, `msedge.exe`, `firefox.exe`, etc.).
+        let immediate_parent = table.get(&current).map(|(ppid, _)| *ppid).unwrap_or(0);
+        let mut cursor = immediate_parent;
+        let mut resolved = None;
+        for _ in 0..4 {
+            if cursor == 0 {
+                break;
+            }
+            let Some((next_parent, exe)) = table.get(&cursor) else {
+                resolved = Some(cursor);
+                break;
+            };
+            if matches!(
+                exe.as_str(),
+                "cmd.exe" | "conhost.exe" | "powershell.exe" | "pwsh.exe" | "openconsole.exe"
+            ) {
+                cursor = *next_parent;
+                continue;
+            }
+            resolved = Some(cursor);
+            break;
+        }
+        let chosen = resolved.or((immediate_parent > 0).then_some(immediate_parent));
+        return chosen.filter(|process_id| *process_id > 0).ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::NotFound,
                 "browser parent process was not found",

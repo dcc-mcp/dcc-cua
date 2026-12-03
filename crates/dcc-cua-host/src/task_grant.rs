@@ -90,6 +90,8 @@ pub(super) struct TaskGrant {
     #[serde(default)]
     pub(super) allow_browser_input: bool,
     #[serde(default)]
+    pub(super) allow_browser_extension: bool,
+    #[serde(default)]
     pub(super) allow_browser_prepare: bool,
     #[serde(default)]
     pub(super) allow_browser_download: bool,

@@ -123,6 +123,30 @@ const ACCENT: COLORREF = rgb(
     theme_tokens::ACCENT.1,
     theme_tokens::ACCENT.2,
 );
+/// Runtime-overridable RGB accent (0 = derive from active `dcc-cua.skin.v1` skin pack).
+static ACTIVE_FRAME_ACCENT_RGB: AtomicU32 = AtomicU32::new(0);
+
+/// Synchronize the native control-session breathing border color with the active companion skin.
+pub(crate) fn set_active_frame_accent_rgb(r: u8, g: u8, b: u8) {
+    let packed = 0x0100_0000 | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
+    ACTIVE_FRAME_ACCENT_RGB.store(packed, Ordering::Release);
+}
+
+fn active_frame_accent_colorref() -> COLORREF {
+    let packed = ACTIVE_FRAME_ACCENT_RGB.load(Ordering::Acquire);
+    if packed != 0 {
+        let r = ((packed >> 16) & 0xFF) as u8;
+        let g = ((packed >> 8) & 0xFF) as u8;
+        let b = (packed & 0xFF) as u8;
+        return rgb(r, g, b);
+    }
+    if let Ok(skin) = crate::swarm_cursors::resolve_skin_spec(None) {
+        let (r, g, b) = skin.primary_rgb();
+        set_active_frame_accent_rgb(r, g, b);
+        return rgb(r, g, b);
+    }
+    ACCENT
+}
 const RECORDING: COLORREF = rgb(
     theme_tokens::RECORDING.0,
     theme_tokens::RECORDING.1,
@@ -1863,7 +1887,7 @@ unsafe extern "system" fn frame_window_proc(
     if !device.0.is_null() {
         let mut bounds = RECT::default();
         let _ = unsafe { GetClientRect(window, &raw mut bounds) };
-        let brush = unsafe { CreateSolidBrush(ACCENT) };
+        let brush = unsafe { CreateSolidBrush(active_frame_accent_colorref()) };
         let _ = unsafe { FillRect(device, &bounds, brush) };
         let _ = unsafe { DeleteObject(HGDIOBJ(brush.0)) };
     }

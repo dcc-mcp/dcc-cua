@@ -14,9 +14,9 @@ metadata:
     dcc: computer-use
     layer: infrastructure
     compatibility: dcc-cua 0.2+ on Windows, macOS, or Linux.
-    version: "0.5.1"
-    search-hint: "default general dcc-cua complex workflow automatic bounded long decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA visual control banner"
-    tags: "computer-use, ui-control, infrastructure, read-only"
+    version: "0.6.0"
+    search-hint: "default general dcc-cua complex workflow automatic bounded long decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA visual control banner swarm-cursors voxy companion breathing border custom skin codex pet"
+    tags: "computer-use, ui-control, infrastructure, swarm-cursors, voxy, read-only"
 ---
 
 # Standalone dcc-cua CLI
@@ -39,6 +39,57 @@ For the three-backpack showcase in Blender, Maya or 3ds Max, use the
 It includes the recipe, DCC-specific scripts and instructions for checking the
 saved scene. Use the native batch route for an editable artifact. When a task
 also requires a recording or UI timing, collect exact-window evidence separately.
+
+## Visual Companion & Swarm Cursors (`swarm-cursors`)
+
+Apply an **adaptive foreground visual presence policy** by default so time-consuming
+work feels transparent and delightful while quick actions never cause screen flicker:
+
+- **Show foreground companion by default for long-running / multi-step operations**
+  (estimated duration **≥ 3–5 seconds**, batch uploads, multi-page forms, DCC modeling,
+  rendering, or multi-step browser flows): attach the non-blocking 60fps companion overlay
+  to the bound target window (native desktop via `dcc-cua swarm-cursors --window-id <HWND>`,
+  and browser tabs via the paired extension's built-in Shadow DOM `BrowserSwarmOverlay`).
+- **Keep quick, simple, single-shot operations silent / headless** (estimated duration
+  **< 2–3 seconds**, e.g. `list`, `apps`, `doctor`, a single read-only query, or one fast
+  click/toggle): do **not** spawn the companion overlay unless explicitly requested.
+
+```powershell
+dcc-cua swarm-cursors --window-id <HWND>
+```
+
+- **5-phase Lifecycle State-Machine Animations** (built into both native `dcc-cua-indicator`
+  and Chrome MV3 `swarm-overlay.ts`):
+  1. **Entering** (`~380ms`): elastic spring pop-in + fade-in + subtle spawn ring + smooth
+     4-edge border fade-in.
+  2. **Working**: nimble 60fps spring glide, gaze tracking (`look_at`), live SubD / signal
+     aura, and progress feedback (`progress` / `progress_target`; native supports explicit
+     `progress_duration_ms` timed ramps while the browser overlay uses smooth exponential easing).
+  3. **Waiting / Thinking** (`signal.impression: "wait"` or automatic after `1.8s` idle while
+     uploading / waiting for network or render): orbiting 3-dot waiting halo, gentle
+     breathing bob, and Codex Pet `wait` animation row.
+  4. **Completing**: send `"mood": "happy", "effect": "pulse", "signal": {"impression": "done"}`
+     for a celebratory bounce, voxel confetti burst, and `✓` completion orb.
+  5. **Exiting** (`~360ms`): emit `"remove": true` (and pause `~400ms` before `{"cmd":"quit"}`)
+     so the agent plays a graceful pop-shrink + fade-out and the breathing border dissolves
+     cleanly instead of snapping off.
+- **Default chrome (`--dock frame`)**: renders a softly breathing 4-edge target
+  window border dynamically colored by the active companion skin (`palette.primary`
+  ↔ `palette.secondary`), with **no** top-right status pill obstructing the UI.
+  Pass `--dock hud` or `--dock feed` only when a telemetry counter or Hive feed
+  is explicitly desired, or `--dock off` for cursors only.
+- **VLM-safe by default**: omits `--capture-visible` so `WDA_EXCLUDEFROMCAPTURE`
+  keeps agent screenshots clean while the human operator sees live progress; add
+  `--capture-visible` only when recording a showcase video.
+- **Open skins & Codex Pet interop**: automatically honors `.dcc-mcp/cua-skin.json`,
+  `~/.dcc-mcp/cua-skin.json`, `DCC_CUA_SKIN`, or explicit `--skin <voxy|orb|prism|path.skin.json|codex:<pet-id>>`.
+- **Fire-and-forget NDJSON stream** (never block core work on animations; let Rust
+  spring-interpolate):
+  - Move & gaze: `{"agent_id":"lead","name":"Voxy","x":0.42,"y":0.55,"look_at":[0.20,0.40],"mood":"work","verb":"Smooth","signal":{"domain":"dcc","impression":"smooth","subd_level":2}}`
+  - Wait / upload progress: `{"agent_id":"lead","x":0.50,"y":0.50,"verb":"Uploading","progress":0.45,"signal":{"impression":"wait"}}`
+  - Multi-agent split: emit sub-agents with `"parent_id":"lead","radius":19`
+  - Complete & celebrate: `{"agent_id":"lead","x":0.42,"y":0.55,"mood":"happy","effect":"pulse","signal":{"impression":"done"}}`
+  - Graceful exit: `{"agent_id":"lead","x":0.42,"y":0.55,"remove":true}`, pause `~400ms` for the shrink/fade exit animation, then send `{"cmd":"quit"}`
 
 ## Default complex-task routing
 
@@ -576,12 +627,36 @@ from the native binary. Route browser work as follows:
    run `dcc-cua browser-extension install-native-host --browser BROWSER
    --extension-id PUBLISHED_ID`. This registers the bridge only; it never
    silently sideloads an unpacked extension.
-3. Ask the user to click the extension action in the exact tab. On the existing
+3. Ask the user to click the extension action in the exact tab — or, when the
+   user has explicitly authorized the independent exact-origin scope
+   `{"action":"browser_extension_pair","input_kind":"browser","secret_input":false,"authorization_category":"external_effect","browser_origin":"https://..."}`,
+   call `browser_extension_pair` with `{"expected_origin":"https://..."}`: the
+   runtime verifies Chrome/Edge's address bar (`OmniboxViewViews`) strictly
+   matches the authorized origin before clicking the toolbar icon (or opening
+   the Extensions menu if unpinned), then verifies the browser-reported
+   `pairing.origin` (revoking immediately on mismatch). On the existing
    logical-task Host session, call `browser_extension_status`; select only a
    provider whose paired `origin` matches the task.
 4. Call `browser_extension_call` with that `provider_id`, `expected_origin`,
    method, params, and the exact task session credentials. Reuse the same Host
    connection/session until completion or idle expiry.
+5. For user-authorized file uploads on paired logged-in tabs (including visually
+   hidden `<input type="file">` controls such as YouTube Studio, GitHub, Figma,
+   or X), request the independent exact-origin action scope
+   `{"action":"browser_extension_set_input_files","input_kind":"browser","secret_input":false,"authorization_category":"external_effect","browser_origin":"https://..."}`,
+   inspect the fresh `snapshot` for `role: "file_input"` / `actions: ["set_input_files"]`,
+   and call `browser_extension_call` with `method: "set_input_files"` and
+   `params: {"snapshot_id": "...", "ref": "...", "files": ["/abs/path"]}`.
+   Password fields remain a trusted human boundary (`sensitive: true`,
+   `trusted_human_required`).
+6. For automated unpacked extension upgrades (keeping a stable Extension ID
+   with `silent_sideload: false`), run `dcc-cua browser-extension update --browser
+   chrome|edge|firefox --apply` (which SHA-256 verifies the official release or
+   `--source-dir` bundle, checks MV3 minimal permissions, and atomically swaps
+   the managed directory), then call `browser_extension_call` with
+   `method: "reload_extension"` (`extension_reload_v1`) to hot-reload without
+   visiting `chrome://extensions/`. Signed store installs also auto-reload via
+   `onUpdateAvailable` when idle.
 
 The extension-owned `browser_dom` route requires that explicit pairing and a
 successful versioned Native Messaging handshake. Never infer installation from

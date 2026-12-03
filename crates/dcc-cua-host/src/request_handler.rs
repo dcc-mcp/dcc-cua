@@ -77,12 +77,14 @@ async fn handle_request_inner(
         Request::Ping {} => Ok((ping_response(), None)),
         Request::Doctor {} => Ok((driver.diagnostics().await, None)),
         Request::BrowserExtensionTransportBinding {}
+        | Request::BrowserExtensionResidentBinding { .. }
         | Request::RegisterBrowserExtension { .. }
         | Request::BrowserExtensionNext { .. }
         | Request::CompleteBrowserExtension { .. }
         | Request::UnregisterBrowserExtension { .. }
         | Request::BrowserExtensionStatus { .. }
-        | Request::BrowserExtensionCall { .. } => unreachable!("extension request was routed"),
+        | Request::BrowserExtensionCall { .. }
+        | Request::BrowserExtensionPair { .. } => unreachable!("extension request was routed"),
         Request::InterruptAll {} => {
             let generation = broadcast_interrupt();
             let (window_sessions, desktop_sessions, launch_sessions) =
@@ -859,6 +861,18 @@ async fn handle_request_inner(
                     allow_recording: grant.allow_recording,
                     allow_live_observation: grant.allow_live_observation,
                     allow_browser_input: grant.allow_browser_input,
+                    allow_browser_extension: grant.allow_browser_extension,
+                    _resident_extension_binding: (grant.allow_browser_extension
+                        && target_process_id != 0
+                        && target_window_handle != 0)
+                        .then(|| {
+                            crate::browser_extension::register_resident_extension_binding(
+                                session_id.clone(),
+                                target_process_id,
+                                target_window_handle,
+                                capability.clone(),
+                            )
+                        }),
                     allow_browser_prepare: grant.allow_browser_prepare,
                     allowed_browser_origins: grant.allowed_browser_origins,
                     allow_browser_download: grant.allow_browser_download,
@@ -2113,37 +2127,15 @@ async fn handle_request_inner(
             after_sequence,
             timeout_ms,
         } => {
-            let timeout = poll_session_events_timeout(timeout_ms)?;
-            let deadline = tokio::time::Instant::now() + timeout;
-            loop {
-                let deadline_reached = tokio::time::Instant::now() >= deadline;
-                let mut page = {
-                    let host = session_with_capability(
-                        sessions,
-                        &session_id,
-                        &task_grant_id,
-                        &window_capability,
-                    )?;
-                    ensure_session_not_interrupted(host).await?;
-                    host.refresh_input_readiness();
-                    let availability = host.session.target_availability().await;
-                    if let Ok(availability) =
-                        host.finish_observation_sensitive_attempt(availability)
-                    {
-                        host.observe_target_availability(availability);
-                    }
-                    host.input_events
-                        .page_after(after_sequence, deadline_reached)
-                };
-                if page.resync_required || !page.events.is_empty() {
-                    page.timed_out = false;
-                }
-                if page.timed_out || page.resync_required || !page.events.is_empty() {
-                    return Ok((session_events_response(&session_id, page)?, None));
-                }
-                let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-                tokio::time::sleep(interrupt_poll_slice(remaining)).await;
-            }
+            handle_poll_session_events(
+                sessions,
+                session_id,
+                task_grant_id,
+                window_capability,
+                after_sequence,
+                timeout_ms,
+            )
+            .await
         }
         Request::CursorTool {
             session_id,

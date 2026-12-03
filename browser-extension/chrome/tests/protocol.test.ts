@@ -2,7 +2,10 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  MAX_UPLOAD_CHUNK_BASE64_CHARS,
+  MAX_UPLOAD_FILE_BYTES,
   PROTOCOL_SCHEMA,
+  buildHello,
   errorResponse,
   successResponse,
   validateNativeHelloAck,
@@ -82,6 +85,22 @@ test("unknown methods and fields cannot widen the protocol", () => {
   assert.throws(() =>
     validateNativeRequest({ ...base("snapshot"), arbitrary_code: "alert(1)" }),
   );
+  const reload = validateNativeRequest({ ...base("reload_extension") });
+  assert.equal(reload.method, "reload_extension");
+  assert.throws(() =>
+    validateNativeRequest({ ...base("reload_extension"), extra: true }),
+  );
+  const hello = buildHello(
+    {
+      session_nonce: "nonce-1",
+      tab_id: 1,
+      window_id: 1,
+      origin: "https://studio.youtube.com",
+      document_id: "doc-1",
+    },
+    { id: "ext-id", version: "0.4.2" },
+  );
+  assert.ok(hello.capabilities.includes("extension_reload_v1"));
 });
 
 test("response envelopes preserve correlation and bounded errors", () => {
@@ -128,6 +147,95 @@ test("native host acknowledgment makes protocol negotiation two-way", () => {
       protocol: 1,
       capabilities: ["native_host_bridge_v1"],
       ignored: true,
+    }),
+  );
+});
+
+test("upload_chunk and set_input_files enforce strict bounds and safe descriptors", () => {
+  const hello = buildHello(
+    {
+      session_nonce: "nonce-1",
+      tab_id: 42,
+      window_id: 7,
+      origin: "https://studio.youtube.com",
+      document_id: "doc-1",
+    },
+    { id: "ext-1", version: "0.4.2" },
+  );
+  assert.ok(hello.capabilities.includes("dom_set_input_files_v1"));
+
+  const chunk = validateNativeRequest({
+    ...base("upload_chunk"),
+    upload_id: "upload-1",
+    file_index: 0,
+    chunk_index: 0,
+    total_chunks: 2,
+    data_base64: "aGVsbG8=",
+  });
+  assert.equal(chunk.method, "upload_chunk");
+  for (const invalid of [
+    { chunk_index: 2 },
+    { total_chunks: 0 },
+    { file_index: 32 },
+    { data_base64: "not*base64!" },
+    { data_base64: "AAAA".repeat(Math.ceil((MAX_UPLOAD_CHUNK_BASE64_CHARS + 4) / 4)) },
+  ]) {
+    assert.throws(() =>
+      validateNativeRequest({
+        ...base("upload_chunk"),
+        upload_id: "upload-1",
+        file_index: 0,
+        chunk_index: 0,
+        total_chunks: 2,
+        data_base64: "aGVsbG8=",
+        ...invalid,
+      }),
+    );
+  }
+
+  const descriptor = {
+    name: "showcase.mp4",
+    mime_type: "video/mp4",
+    size: 5,
+    sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
+  };
+  const upload = validateNativeRequest({
+    ...base("set_input_files"),
+    snapshot_id: "snapshot-1",
+    ref: "p1:3",
+    upload_id: "upload-1",
+    files: [descriptor],
+  });
+  assert.equal(upload.method, "set_input_files");
+  for (const badFile of [
+    { ...descriptor, name: "../escape.mp4" },
+    { ...descriptor, name: "dir/file.mp4" },
+    { ...descriptor, mime_type: "video/mp4; evil=1" },
+    { ...descriptor, size: MAX_UPLOAD_FILE_BYTES + 1 },
+    { ...descriptor, sha256: "NOTHEX" },
+    { ...descriptor, extra: true },
+  ]) {
+    assert.throws(() =>
+      validateNativeRequest({
+        ...base("set_input_files"),
+        snapshot_id: "snapshot-1",
+        ref: "p1:3",
+        upload_id: "upload-1",
+        files: [badFile],
+      }),
+    );
+  }
+  assert.throws(() =>
+    validateNativeRequest({
+      ...base("set_input_files"),
+      snapshot_id: "snapshot-1",
+      ref: "p1:3",
+      upload_id: "upload-1",
+      files: [
+        { ...descriptor, size: MAX_UPLOAD_FILE_BYTES },
+        { ...descriptor, size: MAX_UPLOAD_FILE_BYTES },
+        { ...descriptor, size: 1 },
+      ],
     }),
   );
 });

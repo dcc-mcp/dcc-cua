@@ -14,6 +14,15 @@ export default defineConfig({
     permissions: ["activeTab", "nativeMessaging", "scripting", "storage"],
     icons,
     action: { default_icon: icons },
+    commands: {
+      _execute_action: {
+        suggested_key: {
+          default: "Alt+Shift+P",
+          mac: "Command+Shift+P",
+        },
+        description: "Pair the active tab with DCC-CUA",
+      },
+    },
     ...(browser === "firefox"
       ? {
           browser_specific_settings: {

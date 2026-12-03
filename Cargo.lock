@@ -1334,9 +1334,12 @@ dependencies = [
 name = "dcc-cua-indicator"
 version = "1.24.0"
 dependencies = [
+ "base64 0.22.1",
  "cc",
  "dcc-cua-interrupt",
+ "dcc-cua-protocol",
  "dcc-cua-workspace-hack",
+ "png 0.17.16",
  "rstest",
  "serde",
  "serde_json",

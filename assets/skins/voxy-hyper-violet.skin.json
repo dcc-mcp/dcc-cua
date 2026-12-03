@@ -1,0 +1,61 @@
+{
+  "schema": "dcc-cua.skin.v1",
+  "id": "dcc-mcp.voxy.hyper-violet",
+  "name": "Voxy Hyper Violet",
+  "author": "DCC-MCP",
+  "version": "1.1.0",
+  "body_shape": "voxy_subd",
+  "palette": {
+    "primary": "#8B5CF6",
+    "secondary": "#5B21B6",
+    "accent": "#22D3EE",
+    "navy": "#1E103C",
+    "eye": "#F5F3FF",
+    "pupil": "#1E103C",
+    "blush": "#F472B6",
+    "tab": "#3A3D42",
+    "success": "#2DD4BF",
+    "warn": "#FBBF24",
+    "swarm_palette": [
+      "#8B5CF6",
+      "#A78BFA",
+      "#22D3EE",
+      "#EC4899",
+      "#6366F1",
+      "#38BDF8",
+      "#C084FC",
+      "#2DD4BF"
+    ],
+    "role_colors": {
+      "sculpt": "#8B5CF6",
+      "smooth": "#A78BFA",
+      "modifier": "#6366F1",
+      "rig": "#22D3EE",
+      "light": "#FBBF24",
+      "uv": "#EC4899",
+      "browser": "#8B5CF6",
+      "cua": "#22D3EE"
+    }
+  },
+  "geometry": {
+    "subd_idle": 0.68,
+    "subd_work": 0.36,
+    "bevel_depth": 0.16,
+    "eye_style": "visor",
+    "smin_pair_k": 0.74,
+    "smin_latch_k": 0.50,
+    "breathing_amp": 0.032,
+    "stretch_max": 0.28,
+    "zero_halo": true
+  },
+  "particles": {
+    "kind": "voxels",
+    "count": 3,
+    "orbit_speed": 4.4
+  },
+  "swarm_split": {
+    "mother_radius": 28.0,
+    "sub_agent_radius": 18.5,
+    "inherit_body_shape": true
+  }
+}

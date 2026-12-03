@@ -5,9 +5,15 @@ import test from "node:test";
 import Ajv2020 from "ajv/dist/2020.js";
 
 import {
+  MAX_FILE_NAME_CHARS,
+  MAX_MIME_TYPE_CHARS,
   MAX_REQUEST_ID_CHARS,
   MAX_SNAPSHOT_NODES,
   MAX_TEXT_CHARS,
+  MAX_UPLOAD_CHUNKS_PER_FILE,
+  MAX_UPLOAD_CHUNK_BASE64_CHARS,
+  MAX_UPLOAD_FILES,
+  MAX_UPLOAD_FILE_BYTES,
 } from "../protocol.ts";
 
 function jsonFile(path: string): unknown {
@@ -36,10 +42,32 @@ test("runtime bounds stay synchronized with the published schema", () => {
       request_id: { maxLength: number };
       snapshot: { properties: { max_nodes: { maximum: number } } };
       type: { properties: { text: { maxLength: number } } };
+      upload_file_descriptor: {
+        properties: {
+          name: { maxLength: number };
+          mime_type: { maxLength: number };
+          size: { maximum: number };
+        };
+      };
+      upload_chunk: {
+        properties: {
+          file_index: { maximum: number };
+          total_chunks: { maximum: number };
+          data_base64: { maxLength: number };
+        };
+      };
+      set_input_files: { properties: { files: { maxItems: number } } };
     };
   };
 
   assert.equal(schema.$defs.request_id.maxLength, MAX_REQUEST_ID_CHARS);
   assert.equal(schema.$defs.snapshot.properties.max_nodes.maximum, MAX_SNAPSHOT_NODES);
   assert.equal(schema.$defs.type.properties.text.maxLength, MAX_TEXT_CHARS);
+  assert.equal(schema.$defs.upload_file_descriptor.properties.name.maxLength, MAX_FILE_NAME_CHARS);
+  assert.equal(schema.$defs.upload_file_descriptor.properties.mime_type.maxLength, MAX_MIME_TYPE_CHARS);
+  assert.equal(schema.$defs.upload_file_descriptor.properties.size.maximum, MAX_UPLOAD_FILE_BYTES);
+  assert.equal(schema.$defs.upload_chunk.properties.file_index.maximum, MAX_UPLOAD_FILES - 1);
+  assert.equal(schema.$defs.upload_chunk.properties.total_chunks.maximum, MAX_UPLOAD_CHUNKS_PER_FILE);
+  assert.equal(schema.$defs.upload_chunk.properties.data_base64.maxLength, MAX_UPLOAD_CHUNK_BASE64_CHARS);
+  assert.equal(schema.$defs.set_input_files.properties.files.maxItems, MAX_UPLOAD_FILES);
 });
