@@ -38,6 +38,7 @@ pub use action_confirmation::{
 };
 use action_policy::HostActionSafetyTier;
 use action_response::*;
+pub use browser_extension::ResidentBrowserExtensionState;
 pub use cross_client_task_authorization::{
     CROSS_CLIENT_TASK_AUTHORIZATION_CHALLENGE_SCHEMA,
     CROSS_CLIENT_TASK_AUTHORIZATION_RECEIPT_SCHEMA, CrossClientTaskAuthorizationAudience,

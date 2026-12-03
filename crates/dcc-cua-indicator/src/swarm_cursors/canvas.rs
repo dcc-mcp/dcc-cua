@@ -322,6 +322,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn stroke_round_rect(
         &mut self,
         x0: f32,
@@ -401,6 +402,7 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_dashed_line(
         &mut self,
         x0: f32,
@@ -676,6 +678,7 @@ impl<'a> Canvas<'a> {
     }
 
     /// Glowing quadratic Bezier handoff arc with an animated travelling energy pulse.
+    #[allow(clippy::too_many_arguments)]
     pub fn draw_handoff_arc(
         &mut self,
         x0: f32,
@@ -845,6 +848,7 @@ pub(crate) fn format_cursor_title(cursor: &ActiveSwarmCursor, style: CursorLodSt
 }
 
 /// Compute desired pill + detail bounding rect `[x, y, w, h]` before 2D repulsion.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compute_desired_pill_rect(
     cursor: &ActiveSwarmCursor,
     style: CursorLodStyle,
@@ -904,6 +908,7 @@ pub(crate) fn compute_desired_pill_rect(
     ([px, py, total_w, total_h], pill_w, pill_h)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_swarm_cursor_chrome(
     canvas: &mut Canvas<'_>,
     cursor: &ActiveSwarmCursor,
@@ -1203,6 +1208,7 @@ pub(crate) fn draw_swarm_cursor_chrome(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn draw_tool_cursor(
     canvas: &mut Canvas<'_>,
     tool: SwarmCursorTool,

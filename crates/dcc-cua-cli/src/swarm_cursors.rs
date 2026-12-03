@@ -46,7 +46,7 @@ pub(crate) fn run(flags: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             .sources
             .get("cursor_style")
             .filter(|src| src.as_str() != "default")
-            .and_then(|_| resolved_cfg.effective.cursor_style)
+            .and(resolved_cfg.effective.cursor_style)
     });
     let cursor_style = match explicit_style {
         None => Some(match resolved_skin.body_shape {
@@ -175,7 +175,7 @@ pub(crate) fn run(flags: &[String]) -> Result<(), Box<dyn std::error::Error>> {
             SwarmCursorCommand::Control {
                 cmd: SwarmControlVerb::Clear,
             } => overlay.clear(),
-            SwarmCursorCommand::Configure { configure } => overlay.configure(configure),
+            SwarmCursorCommand::Configure { configure } => overlay.configure(*configure),
             SwarmCursorCommand::Batch { batch } => {
                 for event in batch {
                     let _ = overlay.push_event(event);

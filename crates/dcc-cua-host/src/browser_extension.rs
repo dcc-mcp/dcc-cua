@@ -53,6 +53,250 @@ pub(super) fn browser_extension_registry() -> BrowserExtensionRegistry {
     REGISTRY.get_or_init(BrowserExtensionRegistry::new).clone()
 }
 
+/// Task-scoped browser-extension state for MCP/task-jsonl sessions routed to a
+/// Resident Host. Enforces the exact same origin, capability, foreground-window,
+/// one-shot observation, and revocable task-lease checks as an embedded Host.
+pub struct ResidentBrowserExtensionState {
+    session_id: String,
+    task_grant_id: String,
+    window_capability: String,
+    target_process_id: u32,
+    target_window_handle: u64,
+    allow_browser_input: bool,
+    allowed_browser_origins: Vec<String>,
+    lease: crate::task_authorization::TrustedTaskAuthorizationLease,
+    observation: Option<crate::extension_input::ExtensionObservation>,
+}
+
+impl ResidentBrowserExtensionState {
+    #[allow(clippy::too_many_arguments)]
+    pub async fn new(
+        authorization_host: &dyn crate::TrustedTaskAuthorizationHost,
+        connection_id: &str,
+        authorization_id: &str,
+        session_id: String,
+        task_grant_id: String,
+        application_label: &str,
+        window_capability: String,
+        target_process_id: u32,
+        target_window_handle: u64,
+        allow_browser_input: bool,
+        allowed_browser_origins: Vec<String>,
+    ) -> Result<Self, HostError> {
+        let lease = crate::task_authorization::issue_task_authorization(
+            Some(authorization_host),
+            crate::task_authorization::TaskAuthorizationBinding::window(
+                connection_id,
+                authorization_id,
+                &session_id,
+                &task_grant_id,
+                application_label,
+                &window_capability,
+                crate::action_confirmation::ConfirmationWindowIdentity {
+                    process_id: target_process_id,
+                    window_handle: target_window_handle,
+                },
+            ),
+        )
+        .await?;
+        Ok(Self {
+            session_id,
+            task_grant_id,
+            window_capability,
+            target_process_id,
+            target_window_handle,
+            allow_browser_input,
+            allowed_browser_origins,
+            lease,
+            observation: None,
+        })
+    }
+
+    pub async fn status(&self) -> Value {
+        let mut status = browser_extension_registry()
+            .status_for_process(self.target_process_id)
+            .await;
+        status["window_binding"] = json!({
+            "process_id": self.target_process_id,
+            "window_handle": self.target_window_handle,
+        });
+        status
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn call(
+        &mut self,
+        authorization_host: &dyn crate::TrustedTaskAuthorizationHost,
+        foreground_ready: bool,
+        provider_id: &str,
+        expected_origin: &str,
+        method: &str,
+        params: &Value,
+        timeout_ms: u64,
+    ) -> Result<Value, HostError> {
+        if !self
+            .allowed_browser_origins
+            .iter()
+            .any(|origin| origin == expected_origin)
+        {
+            return Err(HostError::coded_protocol(
+                HostProtocolErrorCode::TaskAuthorizationDenied,
+                "expected_origin is outside the task's allowed_browser_origins",
+            ));
+        }
+        if !matches!(
+            method,
+            "snapshot" | "click" | "type" | "navigate" | "set_input_files"
+        ) {
+            return Err(HostError::Protocol(
+                "unsupported task extension method".into(),
+            ));
+        }
+        if matches!(
+            method,
+            "click" | "type" | "navigate" | "set_input_files" | "unpair"
+        ) && !self.allow_browser_input
+        {
+            return Err(HostError::coded_protocol(
+                HostProtocolErrorCode::BrowserInputNotGranted,
+                "browser input is not granted for the logical task session",
+            ));
+        }
+        let registry = browser_extension_registry();
+        registry
+            .claim(
+                provider_id,
+                self.target_process_id,
+                self.target_window_handle,
+                expected_origin,
+                &self.window_capability,
+            )
+            .await?;
+        if method == "navigate" {
+            registry.require_navigation_capability(provider_id).await?;
+        }
+        if method == "set_input_files" {
+            registry
+                .require_set_input_files_capability(provider_id)
+                .await?;
+        }
+        let mut validated_upload_files = None;
+        if method != "snapshot" {
+            let authorized = async {
+                if !foreground_ready {
+                    return Err(HostError::Protocol(
+                        "extension input requires a foreground ready exact window".into(),
+                    ));
+                }
+                let observation = self.observation.as_ref().ok_or_else(|| {
+                    HostError::Protocol("take a fresh task-owned extension snapshot".into())
+                })?;
+                let (action, upload_files) = if method == "set_input_files" {
+                    let (action, files) = observation
+                        .prepare_set_input_files(provider_id, expected_origin, params)
+                        .await?;
+                    (action, Some(files))
+                } else {
+                    let action =
+                        observation.action(provider_id, expected_origin, method, params)?;
+                    (action, None)
+                };
+                let confirmation =
+                    crate::action_confirmation::TrustedActionConfirmationRequest::for_bound_window_action_value(
+                        crate::action_confirmation::ConfirmationBinding::window(
+                            &self.session_id,
+                            &self.task_grant_id,
+                            &self.window_capability,
+                            crate::action_confirmation::ConfirmationWindowIdentity {
+                                process_id: self.target_process_id,
+                                window_handle: self.target_window_handle,
+                            },
+                            params["snapshot_id"].as_str().unwrap_or(""),
+                            None,
+                        ),
+                        "browser_extension_input",
+                        action,
+                    )?;
+                let outcome = crate::task_authorization::authorize_task_scoped_action(
+                    Some(authorization_host),
+                    Some(&self.lease),
+                    &confirmation,
+                )
+                .await;
+                let action_outcome = match outcome {
+                    crate::task_authorization::TaskAuthorizationOutcome::Allowed => {
+                        crate::ActionConfirmationOutcome::Allowed
+                    }
+                    crate::task_authorization::TaskAuthorizationOutcome::OutOfScope => {
+                        crate::ActionConfirmationOutcome::TaskAuthorizationOutOfScope
+                    }
+                    crate::task_authorization::TaskAuthorizationOutcome::Expired => {
+                        crate::ActionConfirmationOutcome::TaskAuthorizationExpired
+                    }
+                    crate::task_authorization::TaskAuthorizationOutcome::Revoked => {
+                        crate::ActionConfirmationOutcome::TaskAuthorizationRevoked
+                    }
+                    crate::task_authorization::TaskAuthorizationOutcome::Required
+                    | crate::task_authorization::TaskAuthorizationOutcome::NotConfigured => {
+                        crate::ActionConfirmationOutcome::TaskAuthorizationRequired
+                    }
+                };
+                if action_outcome != crate::ActionConfirmationOutcome::Allowed {
+                    let refusal = crate::request_contract::action_confirmation_refusal(action_outcome).0;
+                    return Err(HostError::Protocol(
+                        refusal["error"]
+                            .as_str()
+                            .unwrap_or("task_authorization_required")
+                            .into(),
+                    ));
+                }
+                Ok(upload_files)
+            }
+            .await;
+            match authorized {
+                Ok(files) => validated_upload_files = files,
+                Err(error) => {
+                    self.observation = None;
+                    return Err(error);
+                }
+            }
+        }
+        self.observation = None;
+        let remaining = self
+            .lease
+            .expires_at_unix_ms
+            .saturating_sub(crate::session_events::observed_at_millis());
+        let timeout_ms = timeout_ms.min(remaining);
+        let response = registry
+            .call_with_upload_files(
+                provider_id,
+                expected_origin,
+                self.target_process_id,
+                method,
+                params,
+                validated_upload_files.as_deref(),
+                timeout_ms,
+            )
+            .await;
+        if method == "navigate" && navigation_provider_must_revoke(&response) {
+            registry.providers.lock().await.remove(provider_id);
+        }
+        if let Ok(value) = &response {
+            if method == "snapshot" {
+                let observation = crate::extension_input::ExtensionObservation::new(
+                    provider_id,
+                    expected_origin,
+                    value["result"].clone(),
+                )?;
+                self.observation = Some(observation);
+            } else {
+                self.observation = None;
+            }
+        }
+        response
+    }
+}
+
 pub(super) enum RoutedBrowserExtensionRequest {
     Unhandled(Box<Request>),
     Handled(Result<(Value, Option<Vec<u8>>), HostError>),

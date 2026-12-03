@@ -63,8 +63,8 @@ const FONT_COMPACT: u8 = 3;
 
 #[derive(Debug)]
 enum PendingOp {
-    Event(SwarmCursorEvent),
-    Configure(SwarmOverlaySettings),
+    Event(Box<SwarmCursorEvent>),
+    Configure(Box<SwarmOverlaySettings>),
     Clear,
 }
 
@@ -114,7 +114,7 @@ impl WindowsSwarmOverlay {
             if guard.len() > 4096 {
                 guard.drain(..2048);
             }
-            guard.push(PendingOp::Event(event));
+            guard.push(PendingOp::Event(Box::new(event)));
         }
         unsafe {
             let _ = PostMessageW(
@@ -128,7 +128,7 @@ impl WindowsSwarmOverlay {
 
     pub(super) fn configure(&self, settings: SwarmOverlaySettings) {
         if let Ok(mut guard) = self.queue.ops.lock() {
-            guard.push(PendingOp::Configure(settings));
+            guard.push(PendingOp::Configure(Box::new(settings)));
         }
         unsafe {
             let _ = PostMessageW(
@@ -660,11 +660,11 @@ fn run_overlay_thread(
             match op {
                 PendingOp::Clear => scene.clear(),
                 PendingOp::Configure(settings) => {
-                    scene.apply_settings(settings);
+                    scene.apply_settings(*settings);
                     let (pr, pg, pb) = scene.skin.primary_rgb();
                     crate::platform::set_active_frame_accent_rgb(pr, pg, pb);
                 }
-                PendingOp::Event(event) => scene.apply_event(event, bounds, now),
+                PendingOp::Event(event) => scene.apply_event(*event, bounds, now),
             }
         }
 

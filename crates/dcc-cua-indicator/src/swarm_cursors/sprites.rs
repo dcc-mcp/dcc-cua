@@ -395,7 +395,7 @@ fn extract_harmonized_palette(sprite: &DecodedSprite) -> (String, String) {
     let mut sum_b: u64 = 0;
     let mut count: u64 = 0;
     // Sample every 7th pixel for < 0.5ms extraction
-    for px in sprite.rgba.chunks_exact(4).step_by(7) {
+    for px in sprite.rgba.as_chunks::<4>().0.iter().step_by(7) {
         if px[3] < 200 {
             continue;
         }
@@ -476,7 +476,7 @@ pub(crate) fn decode_png_bytes(bytes: &[u8], max_dim: u32) -> Option<DecodedSpri
                 return None;
             }
             let mut out = Vec::with_capacity(pixel_count * 4);
-            for chunk in raw.chunks_exact(3) {
+            for chunk in raw.as_chunks::<3>().0 {
                 out.extend_from_slice(&[chunk[0], chunk[1], chunk[2], 255]);
             }
             out
@@ -486,7 +486,7 @@ pub(crate) fn decode_png_bytes(bytes: &[u8], max_dim: u32) -> Option<DecodedSpri
                 return None;
             }
             let mut out = Vec::with_capacity(pixel_count * 4);
-            for chunk in raw.chunks_exact(2) {
+            for chunk in raw.as_chunks::<2>().0 {
                 out.extend_from_slice(&[chunk[0], chunk[0], chunk[0], chunk[1]]);
             }
             out

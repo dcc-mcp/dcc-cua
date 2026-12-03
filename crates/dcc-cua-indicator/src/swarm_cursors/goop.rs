@@ -1390,7 +1390,7 @@ fn draw_companion_particles(
                 && skin.motion.idle_animation == SwarmIdleAnimation::OrbitalHover
             {
                 // 100% original Voxy Free-Hover Idle: inclined orbital halo of 3-4 glowing pixel-voxels!
-                let count = (skin.particles.count.max(3)).min(4) as usize;
+                let count = skin.particles.count.clamp(3, 4) as usize;
                 let cols = [c.rgb, sec, acc, ice];
                 for i in 0..count {
                     let ang = phase * 0.65 + (i as f32) * (std::f32::consts::TAU / count as f32);
@@ -2322,7 +2322,7 @@ mod tests {
             let cursors: Vec<_> = scene.cursors.values().collect();
             let mut canvas = Canvas::new(200, 200, &mut pixels);
             let _ = draw_goop_scene(&mut canvas, &cursors, &scene.skin, &scene.sprite_cache, 1.0, 1.0, &mut |_| 48);
-            let non_zero = pixels.chunks_exact(4).filter(|p| p[3] > 20).count();
+            let non_zero = pixels.as_chunks::<4>().0.iter().filter(|p| p[3] > 20).count();
             assert!(non_zero > 500, "expected rendered pixels for {}, got {non_zero}", scene.skin.id);
         }
         let _ = (SwarmCursorEffect::Pulse, SwarmCursorSpace::WindowPx);

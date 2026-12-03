@@ -272,6 +272,7 @@ struct TaskProposal {
     session_open_attempted: bool,
     host_task: Option<OwnedHostTask>,
     uses_resident_host: bool,
+    resident_extension: Option<dcc_cua_host::ResidentBrowserExtensionState>,
     revoked: bool,
     cleanup: Option<Value>,
 }
@@ -698,6 +699,7 @@ impl TaskAuthorizationServer {
             session_open_attempted: false,
             host_task: None,
             uses_resident_host: false,
+            resident_extension: None,
             revoked: false,
             cleanup: None,
         };
@@ -761,6 +763,7 @@ impl TaskAuthorizationServer {
             .revoke(&receipt.authorization_id)
             .map_err(|error| error.to_string())?;
         proposal.revoked = true;
+        proposal.resident_extension = None;
         crate::extension_transport::revoke(
             &mut self.extension_transport,
             &receipt.window_capability,
@@ -1011,6 +1014,84 @@ impl TaskAuthorizationServer {
             params["request"] = json!({});
         }
         let performance_params = params.clone();
+        if proposal.uses_resident_host
+            && matches!(
+                method.as_str(),
+                "browser_extension_status" | "browser_extension_call"
+            )
+        {
+            let mut host = if method == "browser_extension_status" {
+                let state = proposal.resident_extension.as_ref().ok_or_else(|| {
+                    "resident browser extension state was not initialized for this task".to_owned()
+                })?;
+                state.status().await
+            } else {
+                let provider_id = required_string(&params, "provider_id")?.to_owned();
+                let expected_origin = required_string(&params, "expected_origin")?.to_owned();
+                let ext_method = required_string(&params, "method")?.to_owned();
+                let ext_params = params.get("params").cloned().unwrap_or_else(|| json!({}));
+                let timeout_ms = params
+                    .get("timeout_ms")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(10_000);
+                let foreground_ready = if ext_method == "snapshot" {
+                    true
+                } else {
+                    let window_state = proposal
+                        .session
+                        .as_mut()
+                        .expect("task session was initialized")
+                        .request("get_window_state", json!({}))
+                        .await
+                        .map_err(|error| error.to_string())?;
+                    let state = window_state
+                        .value
+                        .get("state")
+                        .unwrap_or(&window_state.value);
+                    let fg = state
+                        .get("is_foreground")
+                        .or_else(|| state.get("foreground"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    let on_screen = state
+                        .get("is_on_screen")
+                        .or_else(|| state.get("on_screen"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(true);
+                    let minimized = state
+                        .get("is_minimized")
+                        .or_else(|| state.get("minimized"))
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    fg && on_screen && !minimized
+                };
+                let state = proposal.resident_extension.as_mut().ok_or_else(|| {
+                    "resident browser extension state was not initialized for this task".to_owned()
+                })?;
+                state
+                    .call(
+                        self.authority.authorization_host.as_ref(),
+                        foreground_ready,
+                        &provider_id,
+                        &expected_origin,
+                        &ext_method,
+                        &ext_params,
+                        timeout_ms,
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?
+            };
+            host["task_context"] = json!({
+                "provider": "dcc-cua",
+                "runtime_version": env!("CARGO_PKG_VERSION"),
+                "task_id": proposal_id,
+                "target": proposal.session.as_ref().map(LogicalTaskSession::target),
+                "native_action_popups": false,
+            });
+            self.performance
+                .record_task_call(&method, &performance_params, &host);
+            return super::mcp_output::project_tool_result(host, None, summary, projection);
+        }
         let response = proposal
             .session
             .as_mut()
@@ -1069,6 +1150,26 @@ async fn open_task_session(
     let remote_endpoint = crate::resolve_host_endpoint(host_route).await;
     if let Some(endpoint) = remote_endpoint {
         let grant = task_session_grant_with_receipt(proposal, None);
+        let wants_extension = proposal
+            .allowed_methods
+            .iter()
+            .any(|method| method.starts_with("browser_extension_"));
+        if wants_extension {
+            let driver = ComputerUseDriver::create().map_err(|error| error.to_string())?;
+            tokio::time::timeout(
+                Duration::from_millis(TASK_STARTUP_TIMEOUT_MS),
+                crate::extension_transport::ensure(
+                    extension_transport,
+                    &driver,
+                    connection_id,
+                    &proposal.allowed_methods,
+                    &receipt.window_capability,
+                    &proposal.registration.target,
+                ),
+            )
+            .await
+            .map_err(|_| startup_timeout("provider transport readiness", TASK_STARTUP_TIMEOUT_MS))??;
+        }
         proposal.uses_resident_host = true;
         proposal.session_open_attempted = true;
         let client = tokio::time::timeout(
@@ -1092,18 +1193,43 @@ async fn open_task_session(
             Duration::from_millis(open_timeout_ms),
             client.open_logical_task_session(
                 task_session_id(proposal_id),
-                grant,
+                grant.clone(),
                 DEFAULT_IDLE_TIMEOUT_MS,
             ),
         )
         .await
-        .map_err(|_| startup_timeout("Resident Host open_session", open_timeout_ms))?;
-        return session.map_err(|error| {
+        .map_err(|_| startup_timeout("Resident Host open_session", open_timeout_ms))?
+        .map_err(|error| {
             if let HostClientError::Remote { response, .. } = &error {
                 proposal.cleanup = startup_cleanup_receipt(response);
             }
             format!("DCC-CUA task startup failed during Resident Host open_session: {error}")
-        });
+        })?;
+        if wants_extension
+            && let TrustedTaskAuthorizationTarget::ExactWindow {
+                process_id,
+                window_handle,
+            } = proposal.registration.target
+        {
+            let allow_browser_input = grant["allow_browser_input"].as_bool().unwrap_or(false);
+            let ext_state = dcc_cua_host::ResidentBrowserExtensionState::new(
+                authorization_host.as_ref(),
+                connection_id.unwrap_or("resident-connection"),
+                &receipt.authorization_id,
+                task_session_id(proposal_id),
+                proposal.registration.task_grant_id.clone(),
+                &proposal.registration.application_label,
+                receipt.window_capability.clone(),
+                process_id,
+                window_handle,
+                allow_browser_input,
+                proposal.registration.allowed_browser_origins.clone(),
+            )
+            .await
+            .map_err(|error| format!("resident browser extension lease failed: {error}"))?;
+            proposal.resident_extension = Some(ext_state);
+        }
+        return Ok(session);
     }
 
     let grant = task_session_grant_with_receipt(proposal, Some(receipt));

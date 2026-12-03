@@ -1307,39 +1307,39 @@ impl SwarmSkinSpec {
             sprites.scale = finite_clamp(sprites.scale, 0.5, 2.0, 1.15);
         }
         // Multi-frame sprite atlas bounds & fail-closed source sanitization
-        if let Some(mut atlas) = self.sprite_atlas.take() {
-            if let Some(clean_img) = sanitize_atlas_source(&atlas.image) {
-                atlas.image = clean_img;
-                atlas.cols = atlas.cols.clamp(1, 32);
-                atlas.rows = match atlas.format {
-                    SwarmAtlasFormat::CodexV1 => atlas.rows.clamp(1, 32),
-                    SwarmAtlasFormat::CodexV2 => atlas.rows.clamp(1, 32),
-                    SwarmAtlasFormat::CustomGrid => atlas.rows.clamp(1, 32),
-                };
-                atlas.fps = finite_clamp(atlas.fps, 1.0, 30.0, 9.0);
-                atlas.scale = finite_clamp(atlas.scale, 0.5, 2.5, 0.98);
-                let max_row = atlas.rows.saturating_sub(1);
-                let max_cols = atlas.cols.max(1);
-                atlas.states = atlas
-                    .states
-                    .into_iter()
-                    .filter_map(|(k, v)| {
-                        let key = sanitize_display_text(&k, 24).to_ascii_lowercase();
-                        if key.is_empty() {
-                            return None;
-                        }
-                        Some((
-                            key,
-                            SwarmAtlasRow {
-                                row: v.row.min(max_row),
-                                frames: v.frames.clamp(1, max_cols),
-                            },
-                        ))
-                    })
-                    .take(24)
-                    .collect();
-                self.sprite_atlas = Some(atlas);
-            }
+        if let Some(mut atlas) = self.sprite_atlas.take()
+            && let Some(clean_img) = sanitize_atlas_source(&atlas.image)
+        {
+            atlas.image = clean_img;
+            atlas.cols = atlas.cols.clamp(1, 32);
+            atlas.rows = match atlas.format {
+                SwarmAtlasFormat::CodexV1 => atlas.rows.clamp(1, 32),
+                SwarmAtlasFormat::CodexV2 => atlas.rows.clamp(1, 32),
+                SwarmAtlasFormat::CustomGrid => atlas.rows.clamp(1, 32),
+            };
+            atlas.fps = finite_clamp(atlas.fps, 1.0, 30.0, 9.0);
+            atlas.scale = finite_clamp(atlas.scale, 0.5, 2.5, 0.98);
+            let max_row = atlas.rows.saturating_sub(1);
+            let max_cols = atlas.cols.max(1);
+            atlas.states = atlas
+                .states
+                .into_iter()
+                .filter_map(|(k, v)| {
+                    let key = sanitize_display_text(&k, 24).to_ascii_lowercase();
+                    if key.is_empty() {
+                        return None;
+                    }
+                    Some((
+                        key,
+                        SwarmAtlasRow {
+                            row: v.row.min(max_row),
+                            frames: v.frames.clamp(1, max_cols),
+                        },
+                    ))
+                })
+                .take(24)
+                .collect();
+            self.sprite_atlas = Some(atlas);
         }
         self
     }
@@ -2064,7 +2064,7 @@ pub struct SwarmCursorEvent {
 #[serde(untagged)]
 pub enum SwarmCursorCommand {
     Control { cmd: SwarmControlVerb },
-    Configure { configure: SwarmOverlaySettings },
+    Configure { configure: Box<SwarmOverlaySettings> },
     Batch { batch: Vec<SwarmCursorEvent> },
     Event(Box<SwarmCursorEvent>),
 }
