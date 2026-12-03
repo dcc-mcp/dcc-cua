@@ -181,7 +181,8 @@ Apply an adaptive foreground visual presence rule by default:
   desktop and the paired extension's built-in Shadow DOM overlay in browsers) so the user
   gets pleasant, real-time visual feedback.
 - **Quick / simple single-shot actions (< 2–3s, status probes, one-click checks)**: stay
-  silent/headless without popping up the overlay unless requested.
+  silent/headless without launching `dcc-cua swarm-cursors` on desktop (note: paired-tab
+  browser actions emit lightweight built-in Shadow DOM indicator cues automatically).
 - **5-phase lifecycle animations**: both native and browser overlays automatically animate
   **Entering** (elastic pop-in) → **Working** (60fps glide + progress) → **Waiting**
   (orbiting 3-dot halo + gentle breathing when `impression: "wait"` or idle > 1.8s) →

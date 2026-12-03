@@ -1062,6 +1062,43 @@ impl BrowserExtensionRegistry {
         Ok(())
     }
 
+    /// Unpair a mismatched provider ONLY when it belongs to this exact browser process +
+    /// window handle and is either unclaimed or already owned by this task. Never unpairs
+    /// another task's or another window's tab.
+    pub(super) async fn unpair_if_owned_mismatch(
+        &self,
+        provider_id: &str,
+        observed_origin: &str,
+        pid: u32,
+        hwnd: u64,
+        task_capability: &str,
+    ) -> bool {
+        let Ok(provider) = self.provider(provider_id).await else {
+            return false;
+        };
+        if provider.browser_process_id != pid || provider.native_window != Some(hwnd) {
+            return false;
+        }
+        {
+            let owner = provider.owner.lock().await;
+            if owner.as_ref().is_some_and(|o| o != task_capability) {
+                return false;
+            }
+        }
+        let _ = self
+            .call_with_upload_files(
+                provider_id,
+                observed_origin,
+                pid,
+                "unpair",
+                &json!({}),
+                None,
+                2_000,
+            )
+            .await;
+        true
+    }
+
     pub(super) fn new() -> Self {
         Self {
             providers: Arc::new(Mutex::new(HashMap::new())),

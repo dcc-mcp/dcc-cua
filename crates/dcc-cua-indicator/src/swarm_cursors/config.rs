@@ -866,11 +866,30 @@ pub fn write_config_file(path: &Path, cfg: &SwarmCuaConfig) -> Result<(), String
     }
     let json = serde_json::to_string_pretty(&normalized)
         .map_err(|err| format!("failed to serialize config: {err}"))?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, format!("{json}\n"))
-        .map_err(|err| format!("failed to write temp config '{}': {err}", tmp.display()))?;
-    std::fs::rename(&tmp, path)
-        .map_err(|err| format!("failed to save config '{}': {err}", path.display()))?;
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("config.json");
+    let tmp_name = format!("{file_name}.tmp.{}.{nanos}", std::process::id());
+    let tmp = match path.parent() {
+        Some(parent) => parent.join(tmp_name),
+        None => PathBuf::from(tmp_name),
+    };
+    if let Err(err) = std::fs::write(&tmp, format!("{json}\n")) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!(
+            "failed to write temp config '{}': {err}",
+            tmp.display()
+        ));
+    }
+    if let Err(err) = std::fs::rename(&tmp, path) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(format!("failed to save config '{}': {err}", path.display()));
+    }
     Ok(())
 }
 

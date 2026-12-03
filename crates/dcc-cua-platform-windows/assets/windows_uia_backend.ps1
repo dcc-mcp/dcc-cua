@@ -726,7 +726,7 @@ function Invoke-ExpandCollapseClick($element) {
     }
     return $null
   } catch {
-    return $null
+    return @{ok = $false; fallback = $true; error = "expand_collapse_failed"; message = $_.Exception.Message}
   }
 }
 
@@ -930,12 +930,19 @@ function Invoke-Action($element) {
       return @{ok = $true; message = "toggled control"}
     }
     $expandCollapseResult = Invoke-ExpandCollapseClick $element
-    if ($null -ne $expandCollapseResult) { return $expandCollapseResult }
+    if ($null -ne $expandCollapseResult -and $expandCollapseResult.ok) { return $expandCollapseResult }
     if (Invoke-LegacyDefaultAction $element) {
       return @{ok = $true; message = "invoked legacy accessible default action"}
     }
     if (Invoke-NativeButtonClick $element) {
       return @{ok = $true; message = "invoked native button"}
+    }
+    if ($null -ne $expandCollapseResult -and $expandCollapseResult.fallback) {
+      return @{
+        ok = $false
+        error = $expandCollapseResult.error
+        message = $expandCollapseResult.message
+      }
     }
     return @{
       ok = $false

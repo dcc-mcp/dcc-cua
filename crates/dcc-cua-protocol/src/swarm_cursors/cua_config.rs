@@ -91,7 +91,10 @@ impl SwarmCuaConfig {
             .default_skin
             .as_deref()
             .map(str::trim)
-            .filter(|s| !s.is_empty() && s.len() <= 512)
+            .filter(|s| {
+                let max_len = if s.starts_with('{') { 256 * 1024 } else { 512 };
+                !s.is_empty() && s.len() <= max_len
+            })
             .map(str::to_owned);
         self.skin_search_paths = self
             .skin_search_paths

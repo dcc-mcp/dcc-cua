@@ -166,7 +166,6 @@ fn terminal_error_output(arguments: &[OsString]) -> TerminalErrorOutput {
                     | "host"
                     | "host-jsonl"
                     | "mcp-server"
-                    | "swarm-cursors"
                     | "task-jsonl"
                     | "__private-worker"
                     | "__process-audio-worker"

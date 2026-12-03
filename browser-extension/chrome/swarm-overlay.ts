@@ -436,14 +436,65 @@ export function resolvePresetSkin(name: string): SwarmSkinSpec | null {
 
 const MAX_SPRITE_DATA_BYTES = 262_144;
 const MAX_ATLAS_DATA_BYTES = 4_194_304;
+const SAFE_SPRITE_DATA_URI_RE = /^data:image\/(?:png|webp);base64,[A-Za-z0-9+/]+=*$/;
+const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function safeHexColor(value: unknown, fallback: string): string {
+  return typeof value === "string" && SAFE_HEX_COLOR_RE.test(value.trim()) ? value.trim() : fallback;
+}
+
+function normalizeSkinSpec(raw: Partial<SwarmSkinSpec>): SwarmSkinSpec {
+  const base = VOXY_DEFAULT_SKIN;
+  const rawPal: Partial<SwarmSkinSpec["palette"]> = raw.palette ?? {};
+  const rawEff = raw.effects;
+  return {
+    ...base,
+    ...raw,
+    schema: "dcc-cua.skin.v1",
+    id: typeof raw.id === "string" && raw.id.trim() ? raw.id.trim().slice(0, 64) : base.id,
+    name: typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().slice(0, 64) : base.name,
+    palette: {
+      primary: safeHexColor(rawPal.primary, base.palette.primary),
+      secondary: safeHexColor(rawPal.secondary, base.palette.secondary),
+      accent: safeHexColor(rawPal.accent, base.palette.accent ?? "#149C9C"),
+      navy: safeHexColor(rawPal.navy, base.palette.navy ?? "#0B1F45"),
+      eye: safeHexColor(rawPal.eye, base.palette.eye),
+      pupil: safeHexColor(rawPal.pupil, base.palette.pupil ?? "#0B1F45"),
+      blush: safeHexColor(rawPal.blush, base.palette.blush ?? "#FF7CA8"),
+      tab: rawPal.tab ? safeHexColor(rawPal.tab, base.palette.tab ?? "#16B9E6") : base.palette.tab,
+      success: safeHexColor(rawPal.success, base.palette.success ?? "#10B981"),
+      warn: safeHexColor(rawPal.warn, base.palette.warn ?? "#F59E0B"),
+      swarm_palette: Array.isArray(rawPal.swarm_palette)
+        ? rawPal.swarm_palette.filter((c): c is string => typeof c === "string" && SAFE_HEX_COLOR_RE.test(c.trim()))
+        : base.palette.swarm_palette,
+      role_colors: rawPal.role_colors
+        ? Object.fromEntries(
+            Object.entries(rawPal.role_colors).filter(
+              ([, v]) => typeof v === "string" && SAFE_HEX_COLOR_RE.test(v.trim()),
+            ),
+          )
+        : base.palette.role_colors,
+    },
+    geometry: { ...base.geometry, ...(raw.geometry ?? {}) },
+    particles: { ...base.particles, ...(raw.particles ?? {}) },
+    motion: { ...(base.motion ?? {}), ...(raw.motion ?? {}) },
+    effects: rawEff
+      ? {
+          ...(base.effects ?? {}),
+          ...rawEff,
+          pill_bg: rawEff.pill_bg ? safeHexColor(rawEff.pill_bg, "#0B162A") : undefined,
+          pill_text: rawEff.pill_text ? safeHexColor(rawEff.pill_text, "#E9F6FB") : undefined,
+          celebrate_colors: Array.isArray(rawEff.celebrate_colors)
+            ? rawEff.celebrate_colors.filter((c): c is string => typeof c === "string" && SAFE_HEX_COLOR_RE.test(c.trim()))
+            : undefined,
+        }
+      : base.effects,
+  };
+}
 
 export function isSafeSpriteDataUri(src: string | undefined, maxBytes = MAX_SPRITE_DATA_BYTES): src is string {
-  if (!src || src.length > maxBytes) return false;
-  const trimmed = src.trim();
-  return (
-    trimmed.startsWith("data:image/png;base64,") ||
-    trimmed.startsWith("data:image/webp;base64,")
-  );
+  if (typeof src !== "string" || src.length > maxBytes) return false;
+  return SAFE_SPRITE_DATA_URI_RE.test(src.trim());
 }
 
 const CODEX_DEFAULT_ROWS: Record<string, [number, number]> = {
@@ -690,7 +741,7 @@ export class BrowserSwarmOverlay {
       if (preset) this.skin = preset;
     }
     if (settings.skin && settings.skin.schema === "dcc-cua.skin.v1") {
-      this.skin = settings.skin;
+      this.skin = normalizeSkinSpec(settings.skin);
       if (!settings.cursor_style) {
         this.cursorStyle =
           settings.skin.body_shape === "classic_pointer"
@@ -880,13 +931,13 @@ export class BrowserSwarmOverlay {
     state.name = name;
     state.color = color;
     state.tool = tool;
-    const wasHappy = state.mood === "happy";
+    const wasHappy = !freshlySpawned && state.mood === "happy";
     state.mood = mood;
     if (event.signal !== undefined) state.signal = event.signal;
     if (!freshlySpawned && state.lifecycle !== "entering") {
-      if (mood === "happy" || event.signal?.impression === "done") {
+      if (mood === "happy" || state.signal?.impression === "done") {
         state.lifecycle = "completing";
-      } else if (event.signal?.impression === "wait") {
+      } else if (state.signal?.impression === "wait") {
         state.lifecycle = "waiting";
       } else {
         state.lifecycle = "active";
@@ -1056,6 +1107,8 @@ export class BrowserSwarmOverlay {
     const customSpriteSrc = shape === "custom_sprite" ? spriteForMood(this.skin, mood) : null;
 
     let bodyHtml: string;
+    let atlasDims: { cellW: number; cellH: number; cols: number; rows: number; src: string } | null = null;
+    let customSpriteDims: { sizePx: number; src: string } | null = null;
     if (atlasSrc && atlasCfg) {
       const cols = Math.max(1, Math.min(32, atlasCfg.cols ?? 8));
       const rows = Math.max(1, Math.min(32, atlasCfg.rows ?? (atlasCfg.format === "codex_v2" ? 11 : 9)));
@@ -1063,18 +1116,14 @@ export class BrowserSwarmOverlay {
       const cellW = Math.round(34 * sc);
       const cellH = Math.round(37 * sc);
       const ringHtml = atlasCfg.accent_ring ? `<div class="sprite-ring"></div>` : "";
-      bodyHtml = `
-        ${ringHtml}
-        <div class="atlas-sprite" style="width:${cellW}px;height:${cellH}px;background-image:url('${atlasSrc}');background-size:${cols * 100}% ${rows * 100}%;background-position:0% 0%;"></div>
-      `;
+      atlasDims = { cellW, cellH, cols, rows, src: atlasSrc };
+      bodyHtml = `${ringHtml}<div class="atlas-sprite"></div>`;
     } else if (customSpriteSrc) {
       const spScale = Math.max(0.5, Math.min(2.0, this.skin.sprites?.scale ?? 1.15));
       const sizePx = Math.round(42 * spScale);
       const ringHtml = this.skin.sprites?.accent_ring === false ? "" : `<div class="sprite-ring"></div>`;
-      bodyHtml = `
-        ${ringHtml}
-        <img class="custom-sprite" src="${customSpriteSrc}" alt="" style="width:${sizePx}px;height:${sizePx}px"/>
-      `;
+      customSpriteDims = { sizePx, src: customSpriteSrc };
+      bodyHtml = `${ringHtml}<img class="custom-sprite" alt=""/>`;
     } else {
       const shapeMarkup =
         shape === "hexie_protocol"
@@ -1147,6 +1196,21 @@ export class BrowserSwarmOverlay {
       </div>
       <div class="detail"></div>
     `;
+    const spriteImg = root.querySelector<HTMLImageElement>(".custom-sprite");
+    const atlasEl = root.querySelector<HTMLDivElement>(".atlas-sprite");
+    if (atlasEl && atlasDims) {
+      atlasEl.style.width = `${atlasDims.cellW}px`;
+      atlasEl.style.height = `${atlasDims.cellH}px`;
+      atlasEl.style.backgroundImage = `url("${atlasDims.src}")`;
+      atlasEl.style.backgroundSize = `${atlasDims.cols * 100}% ${atlasDims.rows * 100}%`;
+      atlasEl.style.backgroundPosition = "0% 0%";
+    }
+    if (spriteImg && customSpriteDims) {
+      spriteImg.src = customSpriteDims.src;
+      spriteImg.style.width = `${customSpriteDims.sizePx}px`;
+      spriteImg.style.height = `${customSpriteDims.sizePx}px`;
+    }
+
     const highlightEl = document.createElement("div");
     highlightEl.className = "highlight";
     const lineEl = document.createElementNS("http://www.w3.org/2000/svg", "line");
@@ -1189,8 +1253,8 @@ export class BrowserSwarmOverlay {
       ttlMs,
       root,
       wrapEl: root.querySelector(".voxy-wrap")!,
-      spriteImg: root.querySelector(".custom-sprite"),
-      atlasEl: root.querySelector(".atlas-sprite"),
+      spriteImg,
+      atlasEl,
       bodyRect: root.querySelector(".voxy-body"),
       sideRect: root.querySelector(".voxy-side"),
       eyesGroup: root.querySelector(".eyes-open"),
@@ -1339,6 +1403,7 @@ export class BrowserSwarmOverlay {
       if (this.stage) {
         this.stage.style.setProperty("--font-scale", adaptive.fontScale.toFixed(3));
       }
+      let hudDirty = false;
       for (const [id, c] of this.cursors) {
         const dx = c.x - c.tx;
         const dy = c.y - c.ty;
@@ -1354,6 +1419,7 @@ export class BrowserSwarmOverlay {
           c.exitStartedAt = now;
           c.highlightEl.style.display = "none";
           c.lineEl.style.display = "none";
+          hudDirty = true;
         } else if (c.lifecycle === "entering") {
           if (now - c.enterStartedAt >= ENTER_DURATION_MS) {
             if (c.mood === "happy" || c.signal?.impression === "done") {
@@ -1407,7 +1473,11 @@ export class BrowserSwarmOverlay {
         }
 
         c.waitDotsEl.dataset.active = c.lifecycle === "waiting" ? "true" : "false";
-        if (c.lifecycle === "waiting" && !c.auraEl.dataset.mode) {
+        if (
+          c.lifecycle === "waiting" &&
+          !c.auraEl.dataset.mode &&
+          this.skin.effects?.aura_style !== "none"
+        ) {
           c.auraEl.dataset.mode = "wait";
         }
 
@@ -1565,7 +1635,7 @@ export class BrowserSwarmOverlay {
       }
 
       for (const id of expired) this.removeCursor(id);
-      if (expired.length > 0) this.updateHud();
+      if (expired.length > 0 || hudDirty) this.updateHud();
 
       if (this.cursors.size > 0) {
         this.rafId = requestAnimationFrame(tick);

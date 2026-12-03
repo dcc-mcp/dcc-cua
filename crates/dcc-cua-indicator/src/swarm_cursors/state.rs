@@ -889,9 +889,10 @@ impl SwarmSceneState {
                     cursor.lifecycle_y_offset = 0.0;
                 }
                 CursorLifecycle::Waiting => {
-                    cursor.lifecycle_scale = 1.0 + (cursor.anim_phase * 1.15).sin() * 0.038;
-                    cursor.opacity = 0.92 + 0.08 * (cursor.anim_phase * 1.15).cos();
-                    cursor.lifecycle_y_offset = (cursor.anim_phase * 1.15).sin() * 2.4;
+                    let wait_phase = cursor.elapsed_secs * 3.6;
+                    cursor.lifecycle_scale = 1.0 + wait_phase.sin() * 0.038;
+                    cursor.opacity = 0.92 + 0.08 * wait_phase.cos();
+                    cursor.lifecycle_y_offset = wait_phase.sin() * 2.4;
                 }
                 CursorLifecycle::Exiting => {
                     let u = (cursor.lifecycle_age / EXIT_DURATION_SECS).clamp(0.0, 1.0);

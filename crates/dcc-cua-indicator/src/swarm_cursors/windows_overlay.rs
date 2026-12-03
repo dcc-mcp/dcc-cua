@@ -93,9 +93,17 @@ impl WindowsSwarmOverlay {
             .spawn(move || run_overlay_thread(config, queue_for_thread, ready_tx))
             .map_err(|error| format!("spawn swarm cursor thread: {error}"))?;
 
-        let hwnd_raw = ready_rx
-            .recv_timeout(Duration::from_secs(5))
-            .map_err(|_| "swarm cursor overlay failed to start in time".to_owned())??;
+        let hwnd_raw = match ready_rx.recv_timeout(Duration::from_secs(5)) {
+            Ok(Ok(hwnd)) => hwnd,
+            Ok(Err(err)) => {
+                queue.stop.store(true, Ordering::Release);
+                return Err(err);
+            }
+            Err(_) => {
+                queue.stop.store(true, Ordering::Release);
+                return Err("swarm cursor overlay failed to start in time".to_owned());
+            }
+        };
 
         Ok(Self {
             hwnd_raw,
@@ -211,7 +219,10 @@ impl DibSurface {
             };
             let mut bits: *mut core::ffi::c_void = std::ptr::null_mut();
             let bitmap = CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0)
-                .map_err(|e| format!("CreateDIBSection failed: {e}"))?;
+                .map_err(|e| {
+                    let _ = DeleteDC(dc);
+                    format!("CreateDIBSection failed: {e}")
+                })?;
             if bitmap.is_invalid() || bits.is_null() {
                 let _ = DeleteDC(dc);
                 return Err("CreateDIBSection returned null buffer".into());
@@ -598,8 +609,6 @@ fn run_overlay_thread(
         }
     }
 
-    let _ = ready_tx.send(Ok(hwnd.0 as usize));
-
     let mut scene = SwarmSceneState::default();
     scene.apply_settings(config.initial_settings);
     let init_dpi = unsafe { GetDpiForWindow(target_hwnd) }.max(96);
@@ -614,15 +623,23 @@ fn run_overlay_thread(
     );
     let mut text = match TextRasterizer::new(init_scales.font_scale) {
         Ok(text) => text,
-        Err(_) => {
+        Err(err) => {
             unsafe {
                 let _ = DestroyWindow(hwnd);
             }
+            let _ = ready_tx.send(Err(err));
             return;
         }
     };
     let (init_pr, init_pg, init_pb) = scene.skin.primary_rgb();
     crate::platform::set_active_frame_accent_rgb(init_pr, init_pg, init_pb);
+    if queue.stop.load(Ordering::Acquire) {
+        unsafe {
+            let _ = DestroyWindow(hwnd);
+        }
+        return;
+    }
+    let _ = ready_tx.send(Ok(hwnd.0 as usize));
     let session_start = Instant::now();
     let mut last_tick = Instant::now();
     let mut last_export = Instant::now() - Duration::from_secs(1);

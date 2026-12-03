@@ -63,7 +63,8 @@ dcc-cua swarm-cursors --window-id <HWND>
   1. **Entering** (`~380ms`): elastic spring pop-in + fade-in + subtle spawn ring + smooth
      4-edge border fade-in.
   2. **Working**: nimble 60fps spring glide, gaze tracking (`look_at`), live SubD / signal
-     aura, and progress ramp (`progress` / `progress_target`).
+     aura, and progress feedback (`progress` / `progress_target`; native supports explicit
+     `progress_duration_ms` timed ramps while the browser overlay uses smooth exponential easing).
   3. **Waiting / Thinking** (`signal.impression: "wait"` or automatic after `1.8s` idle while
      uploading / waiting for network or render): orbiting 3-dot waiting halo, gentle
      breathing bob, and Codex Pet `wait` animation row.
@@ -88,7 +89,7 @@ dcc-cua swarm-cursors --window-id <HWND>
   - Wait / upload progress: `{"agent_id":"lead","x":0.50,"y":0.50,"verb":"Uploading","progress":0.45,"signal":{"impression":"wait"}}`
   - Multi-agent split: emit sub-agents with `"parent_id":"lead","radius":19`
   - Complete & celebrate: `{"agent_id":"lead","x":0.42,"y":0.55,"mood":"happy","effect":"pulse","signal":{"impression":"done"}}`
-  - Graceful exit: `{"agent_id":"lead","x":0.42,"y":0.55,"remove":true}` followed by `{"cmd":"quit"}`
+  - Graceful exit: `{"agent_id":"lead","x":0.42,"y":0.55,"remove":true}`, pause `~400ms` for the shrink/fade exit animation, then send `{"cmd":"quit"}`
 
 ## Default complex-task routing
 

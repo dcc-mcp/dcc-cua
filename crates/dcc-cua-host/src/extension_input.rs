@@ -311,7 +311,28 @@ pub(super) fn validate_extension_upload_files(
                     .into(),
             ));
         }
-        let size = metadata.len();
+        let mut file = std::fs::File::open(path).map_err(|_| {
+            HostError::Protocol("extension upload file could not be opened for verification".into())
+        })?;
+        let opened_meta = file.metadata().map_err(|_| {
+            HostError::Protocol("extension upload file metadata could not be inspected".into())
+        })?;
+        if !opened_meta.is_file() {
+            return Err(HostError::Protocol(
+                "extension upload paths must name regular files directly, not links or directories"
+                    .into(),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if opened_meta.dev() != metadata.dev() || opened_meta.ino() != metadata.ino() {
+                return Err(HostError::Protocol(
+                    "extension upload file changed identity between inspection and open".into(),
+                ));
+            }
+        }
+        let size = opened_meta.len();
         if size > MAX_EXTENSION_UPLOAD_FILE_BYTES {
             return Err(HostError::Protocol(format!(
                 "extension upload file exceeds {MAX_EXTENSION_UPLOAD_FILE_BYTES} bytes"
@@ -344,9 +365,6 @@ pub(super) fn validate_extension_upload_files(
                 )
             })?
             .to_owned();
-        let mut file = std::fs::File::open(&canonical).map_err(|_| {
-            HostError::Protocol("extension upload file could not be opened for verification".into())
-        })?;
         let mut hasher = Sha256::new();
         let mut buffer = [0_u8; 64 * 1024];
         let mut read_total: u64 = 0;

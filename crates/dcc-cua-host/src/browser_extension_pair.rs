@@ -468,34 +468,45 @@ pub fn find_extensions_menu_item(root: &Value, extension_name: &str) -> Option<U
     None
 }
 
-fn find_matching_provider(status: &Value, expected_origin: &str) -> Option<Value> {
-    let providers = status.get("providers")?.as_array()?;
-    providers.iter().find_map(|provider| {
-        let origin = provider
-            .get("pairing")
-            .and_then(|pairing| pairing.get("origin"))
-            .and_then(Value::as_str)?;
-        (origin == expected_origin).then(|| provider.clone())
-    })
+fn find_matching_providers(status: &Value, expected_origin: &str) -> Vec<Value> {
+    let Some(providers) = status.get("providers").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    providers
+        .iter()
+        .filter(|provider| {
+            provider
+                .get("pairing")
+                .and_then(|pairing| pairing.get("origin"))
+                .and_then(Value::as_str)
+                == Some(expected_origin)
+        })
+        .cloned()
+        .collect()
 }
 
-fn find_mismatched_provider(
+fn find_mismatched_providers(
     status: &Value,
     expected_origin: &str,
     prior_ids: &[String],
-) -> Option<(String, String)> {
-    let providers = status.get("providers")?.as_array()?;
-    providers.iter().find_map(|provider| {
-        let id = provider.get("provider_id").and_then(Value::as_str)?;
-        if prior_ids.iter().any(|prior| prior == id) {
-            return None;
-        }
-        let origin = provider
-            .get("pairing")
-            .and_then(|pairing| pairing.get("origin"))
-            .and_then(Value::as_str)?;
-        (origin != expected_origin).then(|| (id.to_owned(), origin.to_owned()))
-    })
+) -> Vec<(String, String)> {
+    let Some(providers) = status.get("providers").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    providers
+        .iter()
+        .filter_map(|provider| {
+            let id = provider.get("provider_id").and_then(Value::as_str)?;
+            if prior_ids.iter().any(|prior| prior == id) {
+                return None;
+            }
+            let origin = provider
+                .get("pairing")
+                .and_then(|pairing| pairing.get("origin"))
+                .and_then(Value::as_str)?;
+            (origin != expected_origin).then(|| (id.to_owned(), origin.to_owned()))
+        })
+        .collect()
 }
 
 fn provider_ids(status: &Value) -> Vec<String> {
@@ -570,32 +581,33 @@ pub(super) async fn execute_browser_extension_pair(
 
     let registry = browser_extension_registry();
     let initial_status = registry.status_for_process(host.target_process_id).await;
-    if let Some(existing) = find_matching_provider(&initial_status, expected_origin)
-        && let Some(provider_id) = existing.get("provider_id").and_then(Value::as_str)
-        && registry
-            .claim(
-                provider_id,
-                host.target_process_id,
-                host.target_window_handle,
-                expected_origin,
-                &host.capability,
-            )
-            .await
-            .is_ok()
-    {
-        return Ok(json!({
-            "type": "browser_extension_pair",
-            "paired": true,
-            "already_paired": true,
-            "trigger": "already_paired",
-            "provider_id": provider_id,
-            "origin": expected_origin,
-            "capabilities": existing.get("capabilities").cloned().unwrap_or_else(|| json!([])),
-            "window_binding": {
-                "process_id": host.target_process_id,
-                "window_handle": host.target_window_handle,
-            },
-        }));
+    for existing in find_matching_providers(&initial_status, expected_origin) {
+        if let Some(provider_id) = existing.get("provider_id").and_then(Value::as_str)
+            && registry
+                .claim(
+                    provider_id,
+                    host.target_process_id,
+                    host.target_window_handle,
+                    expected_origin,
+                    &host.capability,
+                )
+                .await
+                .is_ok()
+        {
+            return Ok(json!({
+                "type": "browser_extension_pair",
+                "paired": true,
+                "already_paired": true,
+                "trigger": "already_paired",
+                "provider_id": provider_id,
+                "origin": expected_origin,
+                "capabilities": existing.get("capabilities").cloned().unwrap_or_else(|| json!([])),
+                "window_binding": {
+                    "process_id": host.target_process_id,
+                    "window_handle": host.target_window_handle,
+                },
+            }));
+        }
     }
     let prior_ids = provider_ids(&initial_status);
 
@@ -718,55 +730,55 @@ pub(super) async fn execute_browser_extension_pair(
 
     loop {
         let status = registry.status_for_process(host.target_process_id).await;
-        if let Some(matched) = find_matching_provider(&status, expected_origin)
-            && let Some(provider_id) = matched.get("provider_id").and_then(Value::as_str)
-            && registry
-                .claim(
-                    provider_id,
-                    host.target_process_id,
-                    host.target_window_handle,
-                    expected_origin,
-                    &host.capability,
-                )
-                .await
-                .is_ok()
-        {
-            return Ok(json!({
-                "type": "browser_extension_pair",
-                "paired": true,
-                "already_paired": false,
-                "trigger": trigger,
-                "observed_omnibox_origin": verified_omnibox_origin,
-                "provider_id": provider_id,
-                "origin": expected_origin,
-                "capabilities": matched.get("capabilities").cloned().unwrap_or_else(|| json!([])),
-                "window_binding": {
-                    "process_id": host.target_process_id,
-                    "window_handle": host.target_window_handle,
-                },
-            }));
+        for matched in find_matching_providers(&status, expected_origin) {
+            if let Some(provider_id) = matched.get("provider_id").and_then(Value::as_str)
+                && registry
+                    .claim(
+                        provider_id,
+                        host.target_process_id,
+                        host.target_window_handle,
+                        expected_origin,
+                        &host.capability,
+                    )
+                    .await
+                    .is_ok()
+            {
+                return Ok(json!({
+                    "type": "browser_extension_pair",
+                    "paired": true,
+                    "already_paired": false,
+                    "trigger": trigger,
+                    "observed_omnibox_origin": verified_omnibox_origin,
+                    "provider_id": provider_id,
+                    "origin": expected_origin,
+                    "capabilities": matched.get("capabilities").cloned().unwrap_or_else(|| json!([])),
+                    "window_binding": {
+                        "process_id": host.target_process_id,
+                        "window_handle": host.target_window_handle,
+                    },
+                }));
+            }
         }
-        // Fail closed if a newly registered provider reported a mismatched origin: unpair it immediately!
-        if let Some((bad_id, bad_origin)) =
-            find_mismatched_provider(&status, expected_origin, &prior_ids)
+        // Fail closed if a newly registered provider for THIS window reported a mismatched origin.
+        for (bad_id, bad_origin) in find_mismatched_providers(&status, expected_origin, &prior_ids)
         {
-            let _ = registry
-                .call_with_upload_files(
+            if registry
+                .unpair_if_owned_mismatch(
                     &bad_id,
                     &bad_origin,
                     host.target_process_id,
-                    "unpair",
-                    &json!({}),
-                    None,
-                    2_000,
+                    host.target_window_handle,
+                    &host.capability,
                 )
-                .await;
-            return Err(HostError::coded_protocol(
-                HostProtocolErrorCode::TaskAuthorizationDenied,
-                format!(
-                    "extension_pair_origin_mismatch: paired tab reported origin {bad_origin} instead of authorized {expected_origin}; pairing was revoked"
-                ),
-            ));
+                .await
+            {
+                return Err(HostError::coded_protocol(
+                    HostProtocolErrorCode::TaskAuthorizationDenied,
+                    format!(
+                        "extension_pair_origin_mismatch: paired tab reported origin {bad_origin} instead of authorized {expected_origin}; pairing was revoked"
+                    ),
+                ));
+            }
         }
         if Instant::now() >= deadline {
             return Err(HostError::Protocol(format!(

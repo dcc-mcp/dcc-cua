@@ -92,10 +92,10 @@ impl<'a> Canvas<'a> {
 
     #[inline]
     pub fn mark_dirty(&mut self, x0: i32, y0: i32, x1: i32, y1: i32) {
-        let cx0 = (x0 - 2).clamp(0, self.width);
-        let cy0 = (y0 - 2).clamp(0, self.height);
-        let cx1 = (x1 + 2).clamp(0, self.width);
-        let cy1 = (y1 + 2).clamp(0, self.height);
+        let cx0 = x0.saturating_sub(2).clamp(0, self.width);
+        let cy0 = y0.saturating_sub(2).clamp(0, self.height);
+        let cx1 = x1.saturating_add(2).clamp(0, self.width);
+        let cy1 = y1.saturating_add(2).clamp(0, self.height);
         if cx1 <= cx0 || cy1 <= cy0 {
             return;
         }
@@ -406,21 +406,64 @@ impl<'a> Canvas<'a> {
         gap: f32,
         color: Rgba,
     ) {
-        let total = (x1 - x0).hypot(y1 - y0);
-        if total < 1.0 {
+        if !x0.is_finite() || !y0.is_finite() || !x1.is_finite() || !y1.is_finite() {
+            return;
+        }
+        // Clip segment to expanded canvas bounds (Liang-Barsky) so extreme offscreen
+        // finite anchors can never stall the 60fps render thread.
+        let pad = thickness.max(1.0) + 4.0;
+        let min_x = -pad;
+        let max_x = self.width as f32 + pad;
+        let min_y = -pad;
+        let max_y = self.height as f32 + pad;
+        let dx = x1 - x0;
+        let dy = y1 - y0;
+        let mut t0 = 0.0_f32;
+        let mut t1 = 1.0_f32;
+        for (p, q) in [
+            (-dx, x0 - min_x),
+            (dx, max_x - x0),
+            (-dy, y0 - min_y),
+            (dy, max_y - y0),
+        ] {
+            if p.abs() <= 1e-6 {
+                if q < 0.0 {
+                    return;
+                }
+            } else {
+                let r = q / p;
+                if p < 0.0 {
+                    if r > t1 {
+                        return;
+                    }
+                    t0 = t0.max(r);
+                } else {
+                    if r < t0 {
+                        return;
+                    }
+                    t1 = t1.min(r);
+                }
+            }
+        }
+        let cx0 = x0 + t0 * dx;
+        let cy0 = y0 + t0 * dy;
+        let cx1 = x0 + t1 * dx;
+        let cy1 = y0 + t1 * dy;
+        let total = (cx1 - cx0).hypot(cy1 - cy0);
+        if !total.is_finite() || total < 1.0 {
             return;
         }
         let step = (dash + gap).max(2.0);
-        let ux = (x1 - x0) / total;
-        let uy = (y1 - y0) / total;
+        let ux = (cx1 - cx0) / total;
+        let uy = (cy1 - cy0) / total;
         let mut d = 0.0;
         while d < total {
             let seg_end = (d + dash).min(total);
             self.draw_line(
-                x0 + ux * d,
-                y0 + uy * d,
-                x0 + ux * seg_end,
-                y0 + uy * seg_end,
+                cx0 + ux * d,
+                cy0 + uy * d,
+                cx0 + ux * seg_end,
+                cy0 + uy * seg_end,
                 thickness,
                 color,
             );

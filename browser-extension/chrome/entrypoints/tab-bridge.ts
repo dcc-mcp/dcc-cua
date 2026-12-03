@@ -212,27 +212,36 @@ export default defineUnlistedScript(() => {
 
     // Prioritize open modal/dialog shadow trees (e.g. YouTube Studio's <ytcp-uploads-dialog>
     // appended at the end of <body> after thousands of background dashboard elements).
+    // Queue modal shadow roots before capping light-DOM controls so modal shadow trees are
+    // never starved when a dialog has many light-DOM descendants.
     try {
       const modals = document.querySelectorAll<HTMLElement>(MODAL_SELECTOR);
       for (let m = 0; m < modals.length; m += 1) {
         const modal = modals[m];
         if (!modal) continue;
-        const modalMatched = modal.querySelectorAll<HTMLElement>(selectors);
-        for (let i = 0; i < modalMatched.length; i += 1) {
-          pushElement(modalMatched[i], true);
-        }
         enqueueShadowRoot(modal.shadowRoot, true);
         const modalAll = modal.querySelectorAll<HTMLElement>("*");
         const modalScanBound = Math.min(modalAll.length, 2_000);
-        for (let i = 0; i < modalScanBound; i += 1) {
+        for (let i = 0; i < modalScanBound && roots.length + visitedRoots < maxRoots; i += 1) {
           enqueueShadowRoot(modalAll[i]?.shadowRoot, true);
+        }
+        if (prioritized.length < cap) {
+          const modalMatched = modal.querySelectorAll<HTMLElement>(selectors);
+          const matchBound = Math.min(modalMatched.length, cap - prioritized.length);
+          for (let i = 0; i < matchBound; i += 1) {
+            pushElement(modalMatched[i], true);
+          }
         }
       }
     } catch {
       // Fall back to standard document-order traversal if a synthetic DOM lacks selector support.
     }
 
-    while (roots.length > 0 && visitedRoots < maxRoots && prioritized.length + ordinary.length < cap) {
+    while (
+      roots.length > 0 &&
+      visitedRoots < maxRoots &&
+      (roots[0]!.inModal ? prioritized.length < cap : prioritized.length + ordinary.length < cap)
+    ) {
       const next = roots.shift()!;
       const { root, inModal } = next;
       visitedRoots += 1;
@@ -242,6 +251,9 @@ export default defineUnlistedScript(() => {
         if (!el) continue;
         const highPriority =
           inModal || isFileInput(el) || Boolean(el.closest?.(MODAL_SELECTOR));
+        if (highPriority && prioritized.length >= cap) {
+          continue;
+        }
         pushElement(el, highPriority);
         if (prioritized.length + ordinary.length >= cap && !highPriority) {
           break;

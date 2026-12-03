@@ -712,7 +712,7 @@ pub(crate) fn draw_goop_scene(
                         let (d_m, w_new) = smin_blend(d_total, d_node, k_pair);
                         d_total = d_m;
                         col_total = mix_rgb(col_total, c_node, w_new);
-                        op_total = op_total.max(node.opacity);
+                        op_total += (node.opacity - op_total) * w_new;
                     }
                 }
 
