@@ -1,0 +1,213 @@
+use std::path::PathBuf;
+
+use rstest::rstest;
+use serde_json::json;
+use tokio::io::BufReader;
+
+use crate::auth::{
+    AuthError, PIPE_PREFIX, WorkerLaunchArgs, client_identity_is_authorized,
+    current_user_pipe_sddl, default_pipe_name, parse_worker_args, validate_pipe_name,
+    validate_windows_sid,
+};
+use crate::client::{UiaWorkerChannel, UiaWorkerLaunchSpec, discover_sibling_worker};
+use crate::protocol::{
+    ProtocolError, WORKER_PROTOCOL_VERSION, WorkerErrorCode, WorkerRequest, WorkerResponse,
+    read_bounded_line, write_json_line,
+};
+
+#[rstest]
+fn parse_worker_args_accepts_separate_flags() {
+    let parsed = parse_worker_args(
+        [
+            "--authorized-parent-pid",
+            "4242",
+            "--pipe",
+            r"\\.\pipe\dcc-cua-uia-4242-abc_1",
+        ],
+        9999,
+    )
+    .expect("valid args");
+    assert_eq!(
+        parsed,
+        WorkerLaunchArgs {
+            authorized_parent_pid: 4242,
+            pipe_name: r"\\.\pipe\dcc-cua-uia-4242-abc_1".to_owned(),
+        }
+    );
+}
+
+#[rstest]
+fn parse_worker_args_accepts_equals_syntax_and_default_pipe() {
+    let parsed = parse_worker_args(["--authorized-parent-pid=77"], 9999).expect("valid args");
+    assert_eq!(parsed.authorized_parent_pid, 77);
+    assert_eq!(parsed.pipe_name, format!("{PIPE_PREFIX}77-default"));
+}
+
+#[rstest]
+fn parse_worker_args_fails_closed_on_missing_or_invalid_parent_pid() {
+    assert_eq!(
+        parse_worker_args(Vec::<&str>::new(), 100),
+        Err(AuthError::MissingParentPid)
+    );
+    assert_eq!(
+        parse_worker_args(["--authorized-parent-pid", "0"], 100),
+        Err(AuthError::InvalidParentPid("0".to_owned()))
+    );
+    assert_eq!(
+        parse_worker_args(["--authorized-parent-pid", "100"], 100),
+        Err(AuthError::SelfParentPid(100))
+    );
+    assert_eq!(
+        parse_worker_args(["--unknown-flag"], 100),
+        Err(AuthError::UnexpectedArg("--unknown-flag".to_owned()))
+    );
+}
+
+#[rstest]
+#[case(r"\\.\pipe\other-name")]
+#[case(r"\\.\pipe\dcc-cua-uia-")]
+#[case(r"\\.\pipe\dcc-cua-uia-123\..\escape")]
+#[case(r"\\.\pipe\dcc-cua-uia-123 space")]
+fn validate_pipe_name_rejects_unsafe_paths(#[case] pipe: &str) {
+    assert!(matches!(
+        validate_pipe_name(pipe),
+        Err(AuthError::InvalidPipeName(_))
+    ));
+}
+
+#[rstest]
+#[case("S-1-5-21-3623811015-3361044348-30300820-1013", true)]
+#[case("S-1-5-18", true)]
+#[case("S-1-5-21-123)(A;;GA;;;WD", false)]
+#[case("S-2-5-18", false)]
+#[case("not-a-sid", false)]
+#[case("", false)]
+fn sid_validation_blocks_sddl_injection(#[case] sid: &str, #[case] expected_ok: bool) {
+    assert_eq!(validate_windows_sid(sid).is_ok(), expected_ok);
+    let sddl = current_user_pipe_sddl(sid);
+    assert_eq!(sddl.is_ok(), expected_ok);
+    if let Ok(text) = sddl {
+        assert_eq!(text, format!("D:P(A;;GA;;;{sid})S:(ML;;NW;;;LW)"));
+    }
+}
+
+#[rstest]
+#[case(Some((4242, "S-1-5-21-1-2-3-1001")), 4242, "S-1-5-21-1-2-3-1001", true)]
+#[case(Some((4243, "S-1-5-21-1-2-3-1001")), 4242, "S-1-5-21-1-2-3-1001", false)]
+#[case(Some((4242, "S-1-5-21-1-2-3-1002")), 4242, "S-1-5-21-1-2-3-1001", false)]
+#[case(None, 4242, "S-1-5-21-1-2-3-1001", false)]
+#[case(Some((0, "S-1-5-21-1-2-3-1001")), 0, "S-1-5-21-1-2-3-1001", false)]
+#[case(Some((4242, "invalid")), 4242, "invalid", false)]
+fn client_identity_authorization_fails_closed(
+    #[case] peer: Option<(u32, &str)>,
+    #[case] parent_pid: u32,
+    #[case] owner_sid: &str,
+    #[case] expected: bool,
+) {
+    assert_eq!(
+        client_identity_is_authorized(peer, parent_pid, owner_sid),
+        expected
+    );
+}
+
+#[rstest]
+fn launch_spec_and_sibling_discovery_contract() {
+    let spec = UiaWorkerLaunchSpec::for_parent(PathBuf::from("C:/bin/dcc-cua-uia.exe"), 555, "n1")
+        .expect("valid launch spec");
+    assert_eq!(
+        spec.pipe_name,
+        default_pipe_name(555, "n1").expect("valid pipe name")
+    );
+    assert_eq!(
+        spec.cli_args(),
+        vec![
+            "--authorized-parent-pid",
+            "555",
+            "--pipe",
+            r"\\.\pipe\dcc-cua-uia-555-n1",
+        ]
+    );
+    let missing = PathBuf::from("C:/nonexistent-dir-for-dcc-cua-uia/dcc-cua.exe");
+    assert!(discover_sibling_worker(&missing).is_none());
+}
+
+#[rstest]
+#[tokio::test]
+async fn duplex_channel_round_trips_ping_invoke_and_shutdown() {
+    let (client_stream, server_stream) = tokio::io::duplex(4096);
+
+    let server_task = tokio::spawn(async move {
+        let mut reader = BufReader::new(server_stream);
+        while let Some(line) = read_bounded_line(&mut reader, 4096).await.expect("read") {
+            let req: WorkerRequest = serde_json::from_str(&line).expect("parse request");
+            let resp = match req {
+                WorkerRequest::Ping => WorkerResponse::ok(json!({ "alive": true })),
+                WorkerRequest::ListTools => WorkerResponse::ok(json!({ "tools": ["click"] })),
+                WorkerRequest::InvokeTool { name, arguments } => {
+                    WorkerResponse::ok(json!({ "tool": name, "args": arguments }))
+                }
+                WorkerRequest::Shutdown => WorkerResponse::ok(json!({ "shutdown": true })),
+            };
+            let is_shutdown = resp
+                .result
+                .as_ref()
+                .and_then(|value| value.get("shutdown"))
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            write_json_line(reader.get_mut(), &resp, 4096)
+                .await
+                .expect("write");
+            if is_shutdown {
+                break;
+            }
+        }
+    });
+
+    let mut channel = UiaWorkerChannel::with_max_line_bytes(client_stream, 4096);
+
+    let ping = channel.ping().await.expect("ping response");
+    assert!(ping.ok);
+    assert_eq!(ping.protocol_version, WORKER_PROTOCOL_VERSION);
+    assert_eq!(ping.result, Some(json!({ "alive": true })));
+
+    let tools = channel.list_tools().await.expect("list_tools response");
+    assert!(tools.ok);
+    assert_eq!(tools.result, Some(json!({ "tools": ["click"] })));
+
+    let invoked = channel
+        .invoke_tool("click", json!({ "x": 10, "y": 20 }))
+        .await
+        .expect("invoke response");
+    assert!(invoked.ok);
+    assert_eq!(
+        invoked.result,
+        Some(json!({ "tool": "click", "args": { "x": 10, "y": 20 } }))
+    );
+
+    let shutdown = channel.shutdown().await.expect("shutdown response");
+    assert!(shutdown.ok);
+    assert_eq!(shutdown.result, Some(json!({ "shutdown": true })));
+
+    server_task.await.expect("server task completed");
+}
+
+#[rstest]
+#[tokio::test]
+async fn bounded_line_reader_rejects_oversized_frame() {
+    let payload = format!("{{\"method\":\"ping\",\"pad\":\"{}\"}}\n", "a".repeat(256));
+    let mut reader = BufReader::new(payload.as_bytes());
+    let err = read_bounded_line(&mut reader, 64)
+        .await
+        .expect_err("oversized line must fail");
+    assert!(matches!(err, ProtocolError::FrameTooLarge { limit: 64 }));
+}
+
+#[rstest]
+fn error_response_serializes_structured_code() {
+    let resp = WorkerResponse::err(WorkerErrorCode::Unauthorized, "peer pid mismatch");
+    assert!(!resp.ok);
+    let encoded = serde_json::to_value(&resp).expect("serialize");
+    assert_eq!(encoded["error_code"], "unauthorized");
+    assert_eq!(encoded["error"], "peer pid mismatch");
+    assert!(encoded.get("result").is_none());
+}

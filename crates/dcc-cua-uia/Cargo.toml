@@ -1,0 +1,39 @@
+[package]
+name = "dcc-cua-uia"
+description = "Dedicated Windows UIAccess worker and parent-side pipe client for dcc-cua"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "dcc_cua_uia"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dcc-cua-uia"
+path = "src/main.rs"
+
+[dependencies]
+dcc-cua-workspace-hack = { version = "1", path = "../dcc-cua-workspace-hack" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+cua-driver-sdk.workspace = true
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Memory",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+rstest.workspace = true
