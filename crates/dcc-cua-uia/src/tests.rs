@@ -233,3 +233,12 @@ async fn channel_poisons_after_failed_exchange() {
         .expect_err("poisoned channel must reject further requests");
     assert!(matches!(second_err, ProtocolError::ChannelPoisoned));
 }
+
+#[rstest]
+fn release_manifest_declares_uiaccess_and_per_monitor_dpi() {
+    let manifest = include_str!("../windows.manifest");
+    assert!(manifest.contains(r#"level="asInvoker" uiAccess="true""#));
+    assert!(manifest.contains("permonitorv2"));
+    let debug_manifest = include_str!("../windows.debug.manifest");
+    assert!(debug_manifest.contains(r#"level="asInvoker" uiAccess="false""#));
+}
