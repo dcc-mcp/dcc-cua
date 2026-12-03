@@ -375,3 +375,113 @@ fn continuity_capacity_preserves_completion_history_and_rejects_overflow() {
     );
     assert_eq!(state, full);
 }
+
+#[rstest]
+fn timed_trajectory_enforces_duration_slice_and_interruptibility_bounds() {
+    let valid = action_chunk::TimedTrajectoryRequest {
+        observation_id: "obs-1".into(),
+        slices: vec![
+            action_chunk::TimedSlice {
+                duration_ms: 33,
+                dx: 24,
+                dy: -12,
+                wheel_x: 0,
+                wheel_y: 0,
+                held_keys: vec!["ALT".into()],
+                mouse_buttons: vec!["middle".into()],
+            };
+            6
+        ],
+        interruptible: true,
+        capture_final: true,
+    };
+    assert_eq!(valid.validate(), Ok(198));
+
+    let mut non_interruptible = valid.clone();
+    non_interruptible.interruptible = false;
+    assert_eq!(
+        non_interruptible.validate(),
+        Err(action_chunk::ActionChunkError::TrajectoryNotInterruptible)
+    );
+
+    let mut too_long = valid.clone();
+    too_long.slices = vec![
+        action_chunk::TimedSlice {
+            duration_ms: 100,
+            dx: 0,
+            dy: 0,
+            wheel_x: 0,
+            wheel_y: 0,
+            held_keys: vec![],
+            mouse_buttons: vec![],
+        };
+        6
+    ];
+    assert_eq!(
+        too_long.validate(),
+        Err(action_chunk::ActionChunkError::TrajectoryTooLong { total_ms: 600 })
+    );
+
+    let mut bad_button = valid;
+    bad_button.slices[0].mouse_buttons = vec!["side".into()];
+    assert_eq!(
+        bad_button.validate(),
+        Err(action_chunk::ActionChunkError::InvalidMouseButtons { index: 0 })
+    );
+}
+
+#[rstest]
+fn action_sequence_enforces_fence_checks_and_step_limits() {
+    let step = |action: &str| action_chunk::ActionSequenceStep {
+        action: action.into(),
+        x: Some(100.0),
+        y: Some(200.0),
+        to_x: None,
+        to_y: None,
+        button: Some("left".into()),
+        text: None,
+        keys: vec![],
+        scroll_x: None,
+        scroll_y: None,
+        duration_ms: None,
+    };
+    let valid = action_chunk::ActionSequenceRequest {
+        observation_id: "obs-42".into(),
+        steps: vec![step("click"), step("type_text"), step("keypress")],
+        fence_check_before_step: true,
+        capture_final: true,
+    };
+    assert_eq!(valid.validate(), Ok(()));
+
+    let mut unfenced = valid.clone();
+    unfenced.fence_check_before_step = false;
+    assert_eq!(
+        unfenced.validate(),
+        Err(action_chunk::ActionChunkError::FenceCheckDisabled)
+    );
+
+    let mut bad_action = valid;
+    bad_action.steps[1].action = "shell_exec".into();
+    assert_eq!(
+        bad_action.validate(),
+        Err(action_chunk::ActionChunkError::UnsupportedAction {
+            index: 1,
+            action: "shell_exec".into(),
+        })
+    );
+}
+
+#[rstest]
+fn compact_action_grammar_schema_exposes_bounded_constrained_decoding_contract() {
+    let schema = action_chunk::compact_action_grammar_schema();
+    assert_eq!(schema["title"], "dcc_cua_compact_action_chunk");
+    assert_eq!(schema["additionalProperties"], false);
+    assert_eq!(
+        schema["properties"]["steps"]["maxItems"],
+        action_chunk::MAX_ACTION_SEQUENCE_STEPS
+    );
+    assert_eq!(
+        schema["properties"]["slices"]["maxItems"],
+        action_chunk::MAX_TRAJECTORY_SLICES
+    );
+}

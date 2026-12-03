@@ -185,3 +185,57 @@ def browser_pointer_sequence(call, target_id, tab_id, steps, journal, verify=Non
         return call("browser_pointer", request)
 
     run_sequence(steps, dispatch, journal, verify)
+
+
+def timed_trajectory_chunk(observation_id, slices, *, capture_final=True):
+    """Build and validate a bounded Lumine2-style timed-slice trajectory chunk.
+
+    Mirrors ``dcc_cua_protocol::action_chunk::TimedTrajectoryRequest``:
+    1..=16 slices, each 16..=100ms, total duration <= 500ms, always interruptible.
+    """
+    if not isinstance(observation_id, str) or not observation_id.strip():
+        raise ValueError("observation_id must be a non-empty string")
+    if not isinstance(slices, list) or not 1 <= len(slices) <= 16:
+        raise ValueError("trajectory requires 1..=16 slices")
+    normalized = []
+    total_ms = 0
+    for idx, sl in enumerate(slices):
+        if not isinstance(sl, dict):
+            raise ValueError(f"slice {idx} must be a dict")
+        duration = sl.get("duration_ms", 33)
+        if type(duration) is not int or not 16 <= duration <= 100:
+            raise ValueError(f"slice {idx} duration_ms must be 16..=100")
+        dx = sl.get("dx", 0)
+        dy = sl.get("dy", 0)
+        if type(dx) is not int or type(dy) is not int or abs(dx) > 2000 or abs(dy) > 2000:
+            raise ValueError(f"slice {idx} dx/dy out of bounds")
+        wheel_x = sl.get("wheel_x", 0)
+        wheel_y = sl.get("wheel_y", 0)
+        if type(wheel_x) is not int or type(wheel_y) is not int or abs(wheel_x) > 20 or abs(wheel_y) > 20:
+            raise ValueError(f"slice {idx} wheel out of bounds")
+        held_keys = list(sl.get("held_keys", []))
+        mouse_buttons = list(sl.get("mouse_buttons", []))
+        if len(held_keys) > 6 or any(not isinstance(k, str) or not k.strip() for k in held_keys):
+            raise ValueError(f"slice {idx} invalid held_keys")
+        if len(mouse_buttons) > 3 or any(b not in {"left", "middle", "right"} for b in mouse_buttons):
+            raise ValueError(f"slice {idx} invalid mouse_buttons")
+        total_ms += duration
+        normalized.append({
+            "duration_ms": duration,
+            "dx": dx,
+            "dy": dy,
+            "wheel_x": wheel_x,
+            "wheel_y": wheel_y,
+            "held_keys": held_keys,
+            "mouse_buttons": mouse_buttons,
+        })
+    if total_ms > 500:
+        raise ValueError(f"trajectory total duration {total_ms}ms exceeds 500ms")
+    return {
+        "mode": "trajectory",
+        "observation_id": observation_id,
+        "slices": normalized,
+        "interruptible": True,
+        "capture_final": bool(capture_final),
+        "total_duration_ms": total_ms,
+    }

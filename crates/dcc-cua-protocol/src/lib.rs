@@ -20,6 +20,7 @@ pub const DEFAULT_SESSION_IDLE_TIMEOUT_MS: u64 = 15 * 60 * 1_000;
 pub const MIN_SESSION_IDLE_TIMEOUT_MS: u64 = 1_000;
 pub const MAX_SESSION_IDLE_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1_000;
 
+pub mod action_chunk;
 pub mod activation_probe;
 pub mod capture_preparation;
 pub mod continuity;
