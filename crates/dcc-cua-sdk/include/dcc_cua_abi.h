@@ -170,7 +170,8 @@ DCC_CUA_API DccCuaStatus dcc_cua_invoke_async_v1(DccCuaHandle *handle,
                                                  DccCuaBuffer *out_error);
 
 /**
- * Stop admission on `handle` and notify `callback` once shutdown completes.
+ * Stop admission on `handle`, drain all accepted in-flight invocations, and
+ * notify `callback` once all accepted invocations have finished.
  */
 DCC_CUA_API DccCuaStatus dcc_cua_shutdown_v1(DccCuaHandle *handle,
                                              DccCuaCompletionV1 callback,

@@ -97,6 +97,15 @@ fn create_rejects_unknown_options_fields_and_null_out_handle() {
     );
     assert!(handle.is_null());
     assert!(take_buffer_string(&mut err).contains("invalid_argument"));
+
+    // Positional JSON arrays must also be rejected as non-object options.
+    let array_opts = b"[null,null]";
+    assert_eq!(
+        unsafe { dcc_cua_create_v1(array_opts.as_ptr(), array_opts.len(), &mut handle, &mut err) },
+        DccCuaStatus::InvalidArgument
+    );
+    assert!(handle.is_null());
+    assert!(take_buffer_string(&mut err).contains("JSON object"));
 }
 
 #[rstest]
@@ -196,6 +205,42 @@ fn in_process_metadata_profiles_match_and_shutdown_lifecycle() {
         dcc_cua_operation_release_v1(&mut op);
     }
     assert!(op.is_null());
+
+    // Parameterless method rejects unknown fields fail-closed.
+    let bad_params_state = Arc::new(CallbackState {
+        done: Mutex::new(None),
+        ready: Condvar::new(),
+    });
+    let mut bad_op: *mut DccCuaOperation = std::ptr::null_mut();
+    let bad_params = br#"{"unknown":true}"#;
+    assert_eq!(
+        unsafe {
+            dcc_cua_invoke_async_v1(
+                handle,
+                method.as_ptr(),
+                method.len(),
+                bad_params.as_ptr(),
+                bad_params.len(),
+                Some(test_completion),
+                Arc::as_ptr(&bad_params_state) as *mut c_void,
+                &mut bad_op,
+                &mut err,
+            )
+        },
+        DccCuaStatus::Ok
+    );
+    {
+        let mut guard = bad_params_state.done.lock().expect("lock");
+        while guard.is_none() {
+            guard = bad_params_state.ready.wait(guard).expect("wait");
+        }
+        let (status, _, error_text) = guard.take().expect("error result");
+        assert_eq!(status, DccCuaStatus::InvalidArgument);
+        assert!(error_text.contains("no parameters"));
+    }
+    unsafe {
+        dcc_cua_operation_release_v1(&mut bad_op);
+    }
 
     // Shutdown stops admission.
     let shutdown_state = Arc::new(CallbackState {

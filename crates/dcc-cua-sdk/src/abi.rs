@@ -79,7 +79,7 @@ pub type DccCuaCompletionV1 = extern "C" fn(
 );
 
 pub struct DccCuaHandle {
-    runtime: Arc<SdkRuntime>,
+    runtime: SdkRuntime,
 }
 
 pub struct DccCuaOperation {
@@ -246,7 +246,26 @@ pub unsafe extern "C" fn dcc_cua_create_v1(
         let options: CreateOptions = if raw_options.trim().is_empty() {
             CreateOptions::default()
         } else {
-            match serde_json::from_str(raw_options) {
+            let value: serde_json::Value = match serde_json::from_str(raw_options) {
+                Ok(parsed) => parsed,
+                Err(error) => {
+                    write_error_out(
+                        out_error,
+                        "invalid_argument",
+                        format!("invalid options_json: {error}"),
+                    );
+                    return DccCuaStatus::InvalidArgument;
+                }
+            };
+            if !value.is_object() {
+                write_error_out(
+                    out_error,
+                    "invalid_argument",
+                    "options_json must be a JSON object",
+                );
+                return DccCuaStatus::InvalidArgument;
+            }
+            match serde_json::from_value(value) {
                 Ok(parsed) => parsed,
                 Err(error) => {
                     write_error_out(
@@ -260,9 +279,7 @@ pub unsafe extern "C" fn dcc_cua_create_v1(
         };
         match SdkRuntime::create(options) {
             Ok(runtime) => {
-                let boxed = Box::new(DccCuaHandle {
-                    runtime: Arc::new(runtime),
-                });
+                let boxed = Box::new(DccCuaHandle { runtime });
                 // SAFETY: `out_handle` is non-null and transfers ownership to the caller.
                 unsafe {
                     *out_handle = Box::into_raw(boxed);
@@ -297,7 +314,7 @@ pub unsafe extern "C" fn dcc_cua_destroy_v1(handle: *mut *mut DccCuaHandle) {
         unsafe {
             *handle = std::ptr::null_mut();
             let boxed = Box::from_raw(ptr);
-            boxed.runtime.mark_shutdown();
+            boxed.runtime.state.mark_shutdown();
         }
     }));
 }
@@ -324,7 +341,7 @@ pub unsafe extern "C" fn dcc_cua_is_available_v1(
             return DccCuaStatus::NullPointer;
         }
         // SAFETY: Both pointers were checked non-null.
-        let available = unsafe { (*handle).runtime.is_available() };
+        let available = unsafe { (*handle).runtime.state.is_available() };
         // SAFETY: `out_available` is non-null.
         unsafe {
             *out_available = available;
@@ -356,12 +373,12 @@ pub unsafe extern "C" fn dcc_cua_metadata_json_v1(
             return DccCuaStatus::NullPointer;
         }
         // SAFETY: `handle` is non-null.
-        let runtime = unsafe { &(*handle).runtime };
-        if !runtime.is_available() {
+        let state = unsafe { &(*handle).runtime.state };
+        if !state.is_available() {
             write_error_out(out_error, "shutdown", "SDK runtime has been shut down");
             return DccCuaStatus::Shutdown;
         }
-        write_json_out(out_json, &runtime.metadata_json())
+        write_json_out(out_json, &state.metadata_json())
     })
 }
 
@@ -388,12 +405,12 @@ pub unsafe extern "C" fn dcc_cua_list_profiles_json_v1(
             return DccCuaStatus::NullPointer;
         }
         // SAFETY: `handle` is non-null.
-        let runtime = unsafe { &(*handle).runtime };
-        if !runtime.is_available() {
+        let state = unsafe { &(*handle).runtime.state };
+        if !state.is_available() {
             write_error_out(out_error, "shutdown", "SDK runtime has been shut down");
             return DccCuaStatus::Shutdown;
         }
-        write_json_out(out_json, &runtime.list_profiles_json())
+        write_json_out(out_json, &state.list_profiles_json())
     })
 }
 
@@ -423,8 +440,8 @@ pub unsafe extern "C" fn dcc_cua_match_profile_json_v1(
             return DccCuaStatus::NullPointer;
         }
         // SAFETY: `handle` is non-null.
-        let runtime = unsafe { &(*handle).runtime };
-        if !runtime.is_available() {
+        let state = unsafe { &(*handle).runtime.state };
+        if !state.is_available() {
             write_error_out(out_error, "shutdown", "SDK runtime has been shut down");
             return DccCuaStatus::Shutdown;
         }
@@ -443,7 +460,7 @@ pub unsafe extern "C" fn dcc_cua_match_profile_json_v1(
                 return status;
             }
         };
-        let request: MatchProfileRequest = match serde_json::from_str(raw_request) {
+        let value: serde_json::Value = match serde_json::from_str(raw_request) {
             Ok(parsed) => parsed,
             Err(error) => {
                 write_error_out(
@@ -454,7 +471,26 @@ pub unsafe extern "C" fn dcc_cua_match_profile_json_v1(
                 return DccCuaStatus::InvalidArgument;
             }
         };
-        write_json_out(out_json, &runtime.match_profile_json(&request))
+        if !value.is_object() {
+            write_error_out(
+                out_error,
+                "invalid_argument",
+                "match_profile request must be a JSON object",
+            );
+            return DccCuaStatus::InvalidArgument;
+        }
+        let request: MatchProfileRequest = match serde_json::from_value(value) {
+            Ok(parsed) => parsed,
+            Err(error) => {
+                write_error_out(
+                    out_error,
+                    "invalid_argument",
+                    format!("invalid match_profile request: {error}"),
+                );
+                return DccCuaStatus::InvalidArgument;
+            }
+        };
+        write_json_out(out_json, &state.match_profile_json(&request))
     })
 }
 
@@ -497,8 +533,9 @@ pub unsafe extern "C" fn dcc_cua_invoke_async_v1(
             return DccCuaStatus::NullPointer;
         }
         // SAFETY: `handle` is non-null.
-        let runtime = unsafe { Arc::clone(&(*handle).runtime) };
-        if !runtime.is_available() {
+        let runtime = unsafe { &(*handle).runtime };
+        let state = Arc::clone(&runtime.state);
+        if !state.is_available() {
             write_error_out(out_error, "shutdown", "SDK runtime has been shut down");
             return DccCuaStatus::Shutdown;
         }
@@ -530,9 +567,10 @@ pub unsafe extern "C" fn dcc_cua_invoke_async_v1(
             *out_operation = Box::into_raw(op);
         }
 
+        let in_flight_guard = state.track_in_flight();
         let send_ctx = SendContext(context);
-        let runtime_clone = Arc::clone(&runtime);
         runtime.tokio.spawn(async move {
+            let _guard = in_flight_guard;
             let ctx = send_ctx;
             if cancelled.load(Ordering::SeqCst) {
                 callback(
@@ -546,7 +584,7 @@ pub unsafe extern "C" fn dcc_cua_invoke_async_v1(
                 );
                 return;
             }
-            match runtime_clone.dispatch_method(&method_name, &params_text) {
+            match state.dispatch_method(&method_name, &params_text) {
                 Ok(value) => {
                     if cancelled.load(Ordering::SeqCst) {
                         callback(
@@ -618,8 +656,9 @@ pub unsafe extern "C" fn dcc_cua_shutdown_v1(
             return DccCuaStatus::NullPointer;
         }
         // SAFETY: `handle` is non-null.
-        let runtime = unsafe { Arc::clone(&(*handle).runtime) };
-        runtime.mark_shutdown();
+        let runtime = unsafe { &(*handle).runtime };
+        let state = Arc::clone(&runtime.state);
+        state.mark_shutdown();
 
         let cancelled = Arc::new(AtomicBool::new(false));
         let op = Box::new(DccCuaOperation {
@@ -633,6 +672,7 @@ pub unsafe extern "C" fn dcc_cua_shutdown_v1(
         let send_ctx = SendContext(context);
         runtime.tokio.spawn(async move {
             let ctx = send_ctx;
+            state.wait_drained().await;
             callback(
                 ctx.0,
                 DccCuaStatus::Ok,

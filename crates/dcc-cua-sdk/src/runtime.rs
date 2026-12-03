@@ -1,11 +1,12 @@
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use dcc_cua_profiles::{ProfileCatalog, ProfileStore};
 use dcc_cua_uia::launcher::{UiaWorkerReadiness, probe_worker_readiness};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+use tokio::sync::Notify;
 
 pub const ABI_MAJOR: u16 = 1;
 pub const ABI_MINOR: u16 = 0;
@@ -37,12 +38,33 @@ pub struct ProfileSummary {
     pub surface_count: usize,
 }
 
+/// Shared state accessed by async tasks without owning the Tokio runtime,
+/// ensuring the runtime is only ever dropped on the host's destroy thread.
+#[derive(Debug)]
+pub struct SdkState {
+    catalog: ProfileCatalog,
+    parent_executable: Option<PathBuf>,
+    shutdown: AtomicBool,
+    in_flight: AtomicUsize,
+    drained: Notify,
+}
+
+pub struct InFlightGuard {
+    state: Arc<SdkState>,
+}
+
+impl Drop for InFlightGuard {
+    fn drop(&mut self) {
+        if self.state.in_flight.fetch_sub(1, Ordering::AcqRel) == 1 {
+            self.state.drained.notify_waiters();
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct SdkRuntime {
     pub(crate) tokio: tokio::runtime::Runtime,
-    catalog: ProfileCatalog,
-    parent_executable: Option<PathBuf>,
-    shutdown: Arc<AtomicBool>,
+    pub(crate) state: Arc<SdkState>,
 }
 
 impl SdkRuntime {
@@ -60,20 +82,41 @@ impl SdkRuntime {
             .enable_all()
             .build()
             .map_err(|error| format!("failed to initialize SDK Tokio runtime: {error}"))?;
-        Ok(Self {
-            tokio,
+        let state = Arc::new(SdkState {
             catalog,
             parent_executable,
-            shutdown: Arc::new(AtomicBool::new(false)),
-        })
+            shutdown: AtomicBool::new(false),
+            in_flight: AtomicUsize::new(0),
+            drained: Notify::new(),
+        });
+        Ok(Self { tokio, state })
     }
+}
 
+impl SdkState {
     pub fn is_available(&self) -> bool {
         !self.shutdown.load(Ordering::SeqCst)
     }
 
     pub fn mark_shutdown(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
+    }
+
+    pub fn track_in_flight(self: &Arc<Self>) -> InFlightGuard {
+        self.in_flight.fetch_add(1, Ordering::AcqRel);
+        InFlightGuard {
+            state: Arc::clone(self),
+        }
+    }
+
+    pub async fn wait_drained(&self) {
+        loop {
+            let notified = self.drained.notified();
+            if self.in_flight.load(Ordering::Acquire) == 0 {
+                return;
+            }
+            notified.await;
+        }
     }
 
     pub fn uia_readiness(&self) -> Option<UiaWorkerReadiness> {
@@ -129,15 +172,42 @@ impl SdkRuntime {
 
     pub fn dispatch_method(&self, method: &str, params_json: &str) -> Result<Value, String> {
         match method {
-            "metadata" => Ok(self.metadata_json()),
-            "list_profiles" => Ok(self.list_profiles_json()),
-            "uia_readiness" => Ok(json!({ "windows_uiaccess_worker": self.uia_readiness() })),
+            "metadata" => {
+                validate_empty_object_params(params_json)?;
+                Ok(self.metadata_json())
+            }
+            "list_profiles" => {
+                validate_empty_object_params(params_json)?;
+                Ok(self.list_profiles_json())
+            }
+            "uia_readiness" => {
+                validate_empty_object_params(params_json)?;
+                Ok(json!({ "windows_uiaccess_worker": self.uia_readiness() }))
+            }
             "match_profile" => {
-                let request: MatchProfileRequest = serde_json::from_str(params_json)
+                let value: Value = serde_json::from_str(params_json)
+                    .map_err(|error| format!("invalid match_profile params: {error}"))?;
+                if !value.is_object() {
+                    return Err("match_profile params must be a JSON object".to_owned());
+                }
+                let request: MatchProfileRequest = serde_json::from_value(value)
                     .map_err(|error| format!("invalid match_profile params: {error}"))?;
                 Ok(self.match_profile_json(&request))
             }
             other => Err(format!("unsupported SDK method `{other}`")),
         }
+    }
+}
+
+fn validate_empty_object_params(params_json: &str) -> Result<(), String> {
+    if params_json.trim().is_empty() {
+        return Ok(());
+    }
+    let value: Value = serde_json::from_str(params_json)
+        .map_err(|error| format!("invalid params JSON: {error}"))?;
+    match value {
+        Value::Object(map) if map.is_empty() => Ok(()),
+        Value::Object(_) => Err("method accepts no parameters".to_owned()),
+        _ => Err("params must be an empty JSON object".to_owned()),
     }
 }
