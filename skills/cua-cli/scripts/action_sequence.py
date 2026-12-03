@@ -48,8 +48,32 @@ def run_sequence(steps, dispatch, journal, verify=None, next_observation=None, *
             entry["elapsed_ms"] = round((perf_counter() - start) * 1000)
 
 
-def window_sequence(call, target, initial_snapshot, steps, journal, verify=None, *, capture_final=False):
-    """Optionally return the final bound snapshot for another plan on this task."""
+def _snapshot_image_meta(snapshot):
+    if not isinstance(snapshot, dict):
+        return None, 0
+    observed = snapshot.get("observation") if isinstance(snapshot.get("observation"), dict) else {}
+    image_path = snapshot.get("image_path") or observed.get("image_path")
+    image_bytes = snapshot.get("image_bytes", observed.get("image_bytes", 0))
+    if not isinstance(image_path, str) or not image_path.strip():
+        image_path = None
+    if type(image_bytes) is not int or image_bytes < 0:
+        image_bytes = 0
+    return image_path, image_bytes
+
+
+def window_sequence(call, target, initial_snapshot, steps, journal, verify=None, *, capture_final=False,
+                    sash_context=None, milestone_id=None, milestone_summary=None, batch_id=None):
+    """Optionally return the final bound snapshot for another plan on this task.
+
+    When ``sash_context`` (a ``SashObservationContext``) is supplied, each captured
+    post-action observation is recorded into the bounded recent window. If the
+    sequence fails or blocks, recent frames are preserved fail-closed. If the
+    sequence completes cleanly and ``milestone_id`` is given, the verified outcome
+    is committed as an episodic milestone and prior recent frames are sawtooth-flushed.
+    """
+    if milestone_id is not None and sash_context is None:
+        raise ValueError("milestone_id requires sash_context")
+
     def validate_snapshot(snapshot):
         observed = snapshot["observation"]
         if (observed["process_id"], observed["window_handle"]) != target:
@@ -59,6 +83,22 @@ def window_sequence(call, target, initial_snapshot, steps, journal, verify=None,
 
     current_snapshot = initial_snapshot
     validate_snapshot(current_snapshot)
+    start_step_index = len(journal)
+
+    def _record_recent(action_name, snapshot, delivery_status, verified):
+        if sash_context is None:
+            return
+        from sash_context import RecentObservation
+        image_path, image_bytes = _snapshot_image_meta(snapshot)
+        sash_context.record_recent(RecentObservation(
+            step=len(journal),
+            action=action_name,
+            observation_id=snapshot["observation_id"],
+            image_path=image_path,
+            image_bytes=image_bytes,
+            delivery_status=delivery_status,
+            verified=verified,
+        ))
 
     def dispatch(action, last):
         receipt = call("execute_action", {"observation_id": current_snapshot["observation_id"], "action": action,
@@ -76,6 +116,8 @@ def window_sequence(call, target, initial_snapshot, steps, journal, verify=None,
             post = call("snapshot", {})
         validate_snapshot(post)
         current_snapshot = post
+        if verify is None:
+            _record_recent(journal[-1]["action"], current_snapshot, receipt.get("status", "succeeded"), False)
 
     def verify_effect(action, receipt):
         nonlocal current_snapshot
@@ -83,11 +125,35 @@ def window_sequence(call, target, initial_snapshot, steps, journal, verify=None,
         if isinstance(result, WindowReadback):
             validate_snapshot(result.snapshot)
             current_snapshot = result.snapshot
+            _record_recent(action["action"], current_snapshot, receipt.get("status", "succeeded"), True)
             return result.evidence
+        _record_recent(action["action"], current_snapshot, receipt.get("status", "succeeded"), True)
         return result
 
-    run_sequence(steps, dispatch, journal, verify_effect if verify is not None else None, next_observation,
-                 capture_final=capture_final)
+    try:
+        run_sequence(steps, dispatch, journal, verify_effect if verify is not None else None, next_observation,
+                     capture_final=capture_final)
+    except Exception as exc:
+        if sash_context is not None:
+            sash_context.mark_blocked(str(exc) or type(exc).__name__)
+        raise
+
+    if sash_context is not None and milestone_id is not None:
+        anchor_path, anchor_bytes = _snapshot_image_meta(current_snapshot)
+        completed_entries = journal[start_step_index:]
+        sash_context.commit_milestone(
+            milestone_id,
+            batch_id=batch_id or milestone_id,
+            observation_id=current_snapshot["observation_id"],
+            summary=milestone_summary or f"Completed {len(completed_entries)} action(s) in {milestone_id}",
+            verified_facts={
+                "steps": len(completed_entries),
+                "actions": [entry["action"] for entry in completed_entries],
+                "verified_steps": sum(1 for entry in completed_entries if entry.get("status") == "verified"),
+            },
+            anchor_image_path=anchor_path,
+            anchor_image_bytes=anchor_bytes,
+        )
     return current_snapshot if capture_final else None
 
 
