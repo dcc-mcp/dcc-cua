@@ -612,6 +612,15 @@ from the native binary. Route browser work as follows:
 4. Call `browser_extension_call` with that `provider_id`, `expected_origin`,
    method, params, and the exact task session credentials. Reuse the same Host
    connection/session until completion or idle expiry.
+5. For user-authorized file uploads on paired logged-in tabs (including visually
+   hidden `<input type="file">` controls such as YouTube Studio, GitHub, Figma,
+   or X), request the independent exact-origin action scope
+   `{"action":"browser_extension_set_input_files","input_kind":"browser","secret_input":false,"authorization_category":"external_effect","browser_origin":"https://..."}`,
+   inspect the fresh `snapshot` for `role: "file_input"` / `actions: ["set_input_files"]`,
+   and call `browser_extension_call` with `method: "set_input_files"` and
+   `params: {"snapshot_id": "...", "ref": "...", "files": ["/abs/path"]}`.
+   Password fields remain a trusted human boundary (`sensitive: true`,
+   `trusted_human_required`).
 
 The extension-owned `browser_dom` route requires that explicit pairing and a
 successful versioned Native Messaging handshake. Never infer installation from

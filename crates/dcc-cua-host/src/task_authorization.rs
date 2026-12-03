@@ -192,8 +192,10 @@ impl TrustedTaskActionScope {
                 (self.action == "browser_type"
                     && self.secret_input
                     && self.authorization_category == "credential"
-                    || self.action == "browser_extension_navigate"
-                        && !self.secret_input
+                    || matches!(
+                        self.action.as_str(),
+                        "browser_extension_navigate" | "browser_extension_set_input_files"
+                    ) && !self.secret_input
                         && self.authorization_category == "external_effect")
                     && self
                         .browser_origin
@@ -243,7 +245,10 @@ impl TrustedTaskActionScope {
             });
         }
         let action = request.action.get("action")?.as_str()?;
-        if action == "browser_extension_navigate" {
+        if matches!(
+            action,
+            "browser_extension_navigate" | "browser_extension_set_input_files"
+        ) {
             return Some(Self {
                 action: action.into(),
                 input_kind: "browser".into(),

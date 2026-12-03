@@ -51,7 +51,7 @@ fn action_schema_exposes_required_fields_and_coordinate_contract() {
 fn task_action_schema_matches_the_closed_runtime_contract() {
     let schema = schema::task_action_scope_schema();
     let variants = schema["oneOf"].as_array().unwrap();
-    assert_eq!(variants.len(), 10);
+    assert_eq!(variants.len(), 11);
     let audio = variants
         .iter()
         .filter(|scope| scope["properties"]["input_kind"]["const"] == "playback_audio")
@@ -175,6 +175,30 @@ fn task_action_schema_matches_the_closed_runtime_contract() {
         navigation["properties"],
         json!({
             "action":{"const":"browser_extension_navigate"},
+            "input_kind":{"const":"browser"}, "secret_input":{"const":false},
+            "authorization_category":{"const":"external_effect"},
+            "browser_origin":{"type":"string", "minLength":1, "maxLength":2048, "pattern":"^https?://[^/?#@]+$"}
+        })
+    );
+    let file_upload = variants
+        .iter()
+        .find(|variant| variant["properties"]["action"]["const"] == "browser_extension_set_input_files")
+        .unwrap();
+    assert_eq!(file_upload["additionalProperties"], false);
+    assert_eq!(
+        file_upload["required"],
+        json!([
+            "action",
+            "input_kind",
+            "secret_input",
+            "authorization_category",
+            "browser_origin"
+        ])
+    );
+    assert_eq!(
+        file_upload["properties"],
+        json!({
+            "action":{"const":"browser_extension_set_input_files"},
             "input_kind":{"const":"browser"}, "secret_input":{"const":false},
             "authorization_category":{"const":"external_effect"},
             "browser_origin":{"type":"string", "minLength":1, "maxLength":2048, "pattern":"^https?://[^/?#@]+$"}

@@ -1,12 +1,20 @@
 //! Native messages stay serialized; a pairing can never migrate between MCP owners.
+use std::io::Read;
+use std::path::Path;
 use std::time::Duration;
 
+use base64::Engine as _;
 use dcc_cua_client::HostClient;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinSet;
 
 use super::{read_native_message, write_native_message};
+
+/// Raw chunk size for Native Messaging uploads (512 KiB raw -> 699,052 chars base64),
+/// safely below Chrome/Edge/Firefox's 1 MiB host-to-extension message limit.
+const UPLOAD_CHUNK_RAW_BYTES: usize = 512 * 1024;
 
 struct Command {
     owner: String,
@@ -75,7 +83,7 @@ pub(super) async fn run(
                     return Err(std::io::Error::other("unsolicited native response").into());
                 }
                 Some(command) = commands.recv() => {
-                    if matches!(command.body["method"].as_str(), Some("click" | "type" | "navigate"))
+                    if matches!(command.body["method"].as_str(), Some("click" | "type" | "navigate" | "set_input_files"))
                         && super::current_browser_window(browser_pid).await.ok() != Some(browser_window) {
                         let _ = command.reply.send(json!({"schema":"dcc-cua.browser-extension.v1","type":"response","request_id":command.body["request_id"],"ok":false,"error":{"code":"target_not_foreground","message":"paired native window is no longer foreground; take a fresh observation"}}));
                         continue;
@@ -209,10 +217,24 @@ async fn dispatch<W: tokio::io::AsyncWrite + Unpin>(
         let _ = command.reply.send(json!({"schema":"dcc-cua.browser-extension.v1","type":"response","request_id":command.body["request_id"],"ok":false,"error":{"code":"pairing_owned","message":"pairing belongs to another task; pair the tab again to change owner"}}));
         return Ok(());
     }
-    owner.get_or_insert(command.owner);
+    owner.get_or_insert(command.owner.clone());
     let deadline =
         tokio::time::Instant::now() + Duration::from_millis((command.deadline - now).min(30_000));
-    tokio::time::timeout_at(deadline, write_native_message(output, &command.body))
+    if command.body["method"].as_str() == Some("set_input_files") {
+        return dispatch_set_input_files(command, deadline, output, responses).await;
+    }
+    let response = exchange_native_message(&command.body, deadline, output, responses).await?;
+    let _ = command.reply.send(response);
+    Ok(())
+}
+
+async fn exchange_native_message<W: tokio::io::AsyncWrite + Unpin>(
+    body: &Value,
+    deadline: tokio::time::Instant,
+    output: &mut W,
+    responses: &mut mpsc::Receiver<Option<Value>>,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    tokio::time::timeout_at(deadline, write_native_message(output, body))
         .await
         .map_err(|_| {
             std::io::Error::other("native write timeout; outcome unknown; do not retry")
@@ -224,12 +246,232 @@ async fn dispatch<W: tokio::io::AsyncWrite + Unpin>(
         })?
         .flatten()
         .ok_or_else(|| std::io::Error::other("extension disconnected; outcome unknown"))?;
-    if response["request_id"] != command.body["request_id"] {
+    if response["request_id"] != body["request_id"] {
         return Err(
             std::io::Error::other("native response correlation mismatch; outcome unknown").into(),
         );
     }
-    let _ = command.reply.send(response);
+    Ok(response)
+}
+
+fn relay_error_response(request_id: &Value, code: &str, message: &str) -> Value {
+    json!({
+        "schema": "dcc-cua.browser-extension.v1",
+        "type": "response",
+        "request_id": request_id,
+        "ok": false,
+        "error": {
+            "code": code,
+            "message": message,
+        }
+    })
+}
+
+async fn dispatch_set_input_files<W: tokio::io::AsyncWrite + Unpin>(
+    mut command: Command,
+    deadline: tokio::time::Instant,
+    output: &mut W,
+    responses: &mut mpsc::Receiver<Option<Value>>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let request_id = command.body["request_id"].clone();
+    let upload_files = command
+        .body
+        .as_object_mut()
+        .and_then(|object| object.remove("_dcc_upload_files"))
+        .and_then(|value| value.as_array().cloned());
+    let Some(upload_files) = upload_files.filter(|files| !files.is_empty()) else {
+        let _ = command.reply.send(relay_error_response(
+            &request_id,
+            "invalid_request",
+            "missing host-validated upload file metadata",
+        ));
+        return Ok(());
+    };
+    let Some(session_nonce) = command.body["session_nonce"].as_str().map(str::to_owned) else {
+        let _ = command.reply.send(relay_error_response(
+            &request_id,
+            "invalid_request",
+            "missing session_nonce for set_input_files",
+        ));
+        return Ok(());
+    };
+    let Some(tab_id) = command.body["tab_id"].as_u64() else {
+        let _ = command.reply.send(relay_error_response(
+            &request_id,
+            "invalid_request",
+            "missing tab_id for set_input_files",
+        ));
+        return Ok(());
+    };
+    let Some(upload_id) = command.body["upload_id"].as_str().map(str::to_owned) else {
+        let _ = command.reply.send(relay_error_response(
+            &request_id,
+            "invalid_request",
+            "missing upload_id for set_input_files",
+        ));
+        return Ok(());
+    };
+
+    for (file_index, entry) in upload_files.iter().enumerate() {
+        let Some(path_str) = entry["path"].as_str().map(str::to_owned) else {
+            let _ = command.reply.send(relay_error_response(
+                &request_id,
+                "invalid_request",
+                "upload file descriptor omitted path",
+            ));
+            return Ok(());
+        };
+        let Some(expected_size) = entry["size"].as_u64() else {
+            let _ = command.reply.send(relay_error_response(
+                &request_id,
+                "invalid_request",
+                "upload file descriptor omitted size",
+            ));
+            return Ok(());
+        };
+        let Some(expected_sha256) = entry["sha256"].as_str().map(str::to_owned) else {
+            let _ = command.reply.send(relay_error_response(
+                &request_id,
+                "invalid_request",
+                "upload file descriptor omitted sha256",
+            ));
+            return Ok(());
+        };
+        let total_chunks = if expected_size == 0 {
+            1_usize
+        } else {
+            usize::try_from(expected_size.div_ceil(UPLOAD_CHUNK_RAW_BYTES as u64)).unwrap_or(0)
+        };
+        if total_chunks == 0 || total_chunks > 256 {
+            let _ = command.reply.send(relay_error_response(
+                &request_id,
+                "upload_size_exceeded",
+                "upload file exceeds chunk count bound",
+            ));
+            return Ok(());
+        }
+        let open_path = path_str.clone();
+        let file = match tokio::task::spawn_blocking(move || -> Result<std::fs::File, String> {
+            let path = Path::new(&open_path);
+            let metadata = std::fs::symlink_metadata(path)
+                .map_err(|_| "authorized upload file is no longer accessible".to_owned())?;
+            if metadata.file_type().is_symlink() || !metadata.is_file() {
+                return Err("authorized upload path is no longer a regular file".into());
+            }
+            if metadata.len() != expected_size {
+                return Err("authorized upload file changed size before staging".into());
+            }
+            std::fs::File::open(path)
+                .map_err(|_| "authorized upload file could not be opened".to_owned())
+        })
+        .await
+        {
+            Ok(Ok(file)) => file,
+            Ok(Err(message)) => {
+                let _ = command.reply.send(relay_error_response(
+                    &request_id,
+                    "upload_source_changed",
+                    &message,
+                ));
+                return Ok(());
+            }
+            Err(_) => {
+                let _ = command.reply.send(relay_error_response(
+                    &request_id,
+                    "upload_source_changed",
+                    "upload file staging worker failed",
+                ));
+                return Ok(());
+            }
+        };
+
+        let mut file_opt = Some(file);
+        let mut hasher = Sha256::new();
+        let mut streamed_bytes: u64 = 0;
+        for chunk_index in 0..total_chunks {
+            let mut active_file = file_opt.take().expect("file handle present");
+            let read_result = tokio::task::spawn_blocking(move || {
+                let mut buffer = vec![0_u8; UPLOAD_CHUNK_RAW_BYTES];
+                let mut filled = 0_usize;
+                while filled < buffer.len() {
+                    match active_file.read(&mut buffer[filled..]) {
+                        Ok(0) => break,
+                        Ok(n) => filled += n,
+                        Err(error) => return Err((active_file, error.to_string())),
+                    }
+                }
+                buffer.truncate(filled);
+                Ok((active_file, buffer))
+            })
+            .await;
+            let bytes = match read_result {
+                Ok(Ok((returned_file, bytes))) => {
+                    file_opt = Some(returned_file);
+                    bytes
+                }
+                Ok(Err(_)) | Err(_) => {
+                    let _ = command.reply.send(relay_error_response(
+                        &request_id,
+                        "upload_read_failed",
+                        "failed reading authorized upload chunk",
+                    ));
+                    return Ok(());
+                }
+            };
+            hasher.update(&bytes);
+            streamed_bytes = streamed_bytes.saturating_add(bytes.len() as u64);
+            let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
+            let chunk_request = json!({
+                "schema": "dcc-cua.browser-extension.v1",
+                "request_id": format!("{upload_id}-f{file_index}-c{chunk_index}"),
+                "method": "upload_chunk",
+                "session_nonce": session_nonce,
+                "tab_id": tab_id,
+                "upload_id": upload_id,
+                "file_index": file_index,
+                "chunk_index": chunk_index,
+                "total_chunks": total_chunks,
+                "data_base64": encoded,
+            });
+            let chunk_response =
+                exchange_native_message(&chunk_request, deadline, output, responses).await?;
+            if chunk_response["ok"] != true {
+                let code = chunk_response["error"]["code"]
+                    .as_str()
+                    .unwrap_or("upload_chunk_failed");
+                let message = chunk_response["error"]["message"]
+                    .as_str()
+                    .unwrap_or("extension rejected upload chunk");
+                let _ = command
+                    .reply
+                    .send(relay_error_response(&request_id, code, message));
+                return Ok(());
+            }
+        }
+        let trailing_bytes = if let Some(mut remaining_file) = file_opt.take() {
+            tokio::task::spawn_blocking(move || {
+                let mut probe = [0_u8; 1];
+                remaining_file.read(&mut probe).unwrap_or(1)
+            })
+            .await
+            .unwrap_or(1)
+        } else {
+            0
+        };
+        let actual_sha256 = format!("{:x}", hasher.finalize());
+        if trailing_bytes != 0 || streamed_bytes != expected_size || actual_sha256 != expected_sha256 {
+            let _ = command.reply.send(relay_error_response(
+                &request_id,
+                "upload_digest_mismatch",
+                "authorized file changed on disk before upload commit",
+            ));
+            return Ok(());
+        }
+    }
+
+    let final_response =
+        exchange_native_message(&command.body, deadline, output, responses).await?;
+    let _ = command.reply.send(final_response);
     Ok(())
 }
 

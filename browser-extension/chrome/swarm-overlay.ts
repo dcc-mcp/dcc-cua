@@ -570,7 +570,7 @@ function colorForAgent(
     hash ^= agentId.charCodeAt(i);
     hash = Math.imul(hash, 16777619);
   }
-  return palette[Math.abs(hash) % palette.length];
+  return palette[Math.abs(hash) % palette.length] ?? skin.palette.primary;
 }
 
 function resolveCoords(
@@ -587,7 +587,7 @@ function resolveCoords(
 function targetSubdRx(signal: SwarmSignalSlot | null, mood: SwarmGoopMood): number {
   if (signal?.subd_level !== undefined) {
     const lvl = Math.max(0, Math.min(3, Math.round(signal.subd_level)));
-    return [3, 6.5, 9.5, 13][lvl];
+    return [3, 6.5, 9.5, 13][lvl] ?? 6.5;
   }
   switch (signal?.impression) {
     case "smooth":
@@ -889,9 +889,11 @@ export class BrowserSwarmOverlay {
     }
     if (event.path && event.path.length >= 2) {
       const last = event.path[event.path.length - 1];
-      const [ex, ey] = resolveCoords(event.space, last[0], last[1]);
-      state.tx = ex;
-      state.ty = ey;
+      if (last) {
+        const [ex, ey] = resolveCoords(event.space, last[0], last[1]);
+        state.tx = ex;
+        state.ty = ey;
+      }
     }
     state.root.style.setProperty("--c", color);
     this.applyVisualSignal(state);
@@ -1205,7 +1207,7 @@ export class BrowserSwarmOverlay {
       const px = document.createElement("div");
       px.className = "voxel-burst";
       px.dataset.kind = burstKind;
-      px.style.setProperty("--c", celebrate ? palette[idx % palette.length] : color);
+      px.style.setProperty("--c", celebrate ? (palette[idx % palette.length] ?? color) : color);
       px.style.setProperty("--dx", `${dx.toFixed(1)}px`);
       px.style.setProperty("--dy", `${dy.toFixed(1)}px`);
       px.style.left = `${x}px`;

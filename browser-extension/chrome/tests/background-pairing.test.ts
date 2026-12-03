@@ -206,6 +206,19 @@ test("background denies extension input after the paired window loses focus", as
   port.onMessage.fire({ schema: protocol.PROTOCOL_SCHEMA, request_id: "input", method: "click", session_nonce: pairing.session_nonce, tab_id: 1, snapshot_id: "fresh", ref: "control" });
   await flush();
   assert.equal(f.responses.at(-1).error.code, "target_not_foreground");
+  port.onMessage.fire({
+    schema: protocol.PROTOCOL_SCHEMA,
+    request_id: "upload-blur",
+    method: "set_input_files",
+    session_nonce: pairing.session_nonce,
+    tab_id: 1,
+    snapshot_id: "fresh",
+    ref: "p1:1",
+    upload_id: "u-1",
+    files: [{ name: "a.mp4", mime_type: "video/mp4", size: 5, sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" }],
+  });
+  await flush();
+  assert.equal(f.responses.at(-1).error.code, "target_not_foreground");
   assert.equal(f.commands(), 1);
 });
 

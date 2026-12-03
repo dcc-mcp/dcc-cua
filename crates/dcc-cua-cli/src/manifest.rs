@@ -341,6 +341,8 @@ pub(crate) fn document_for_platform(exact_window_pixels_available: bool) -> Valu
                     "ordinary_install": "signed_browser_store_with_user_authorization",
                     "silent_sideload": false,
                     "pairing": "explicit_action_click_in_exact_tab",
+                    "hidden_file_input_method": "set_input_files",
+                    "file_upload_capability": "dom_set_input_files_v1",
                 },
             },
         },

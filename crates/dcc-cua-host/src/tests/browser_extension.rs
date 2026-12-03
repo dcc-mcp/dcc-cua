@@ -277,6 +277,101 @@ async fn extension_navigation_requires_provider_capability_and_host_owned_deadli
 }
 
 #[rstest]
+#[case(true)]
+#[case(false)]
+#[tokio::test]
+async fn extension_set_input_files_requires_capability_and_validates_receipt(
+    #[case] valid_receipt: bool,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let file_path = dir.path().join("demo.mp4");
+    std::fs::write(&file_path, b"hello video").unwrap();
+    let registry = BrowserExtensionRegistry::new();
+    let legacy = registry
+        .register(&hello(), "chrome-extension://published-extension/", 42)
+        .await
+        .unwrap();
+    let params = json!({
+        "snapshot_id": "snapshot-1",
+        "ref": "p1:1",
+        "files": [file_path.to_string_lossy()]
+    });
+    let error = registry
+        .call(
+            legacy["provider_id"].as_str().unwrap(),
+            "https://example.com",
+            42,
+            "set_input_files",
+            &params,
+            1000,
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("set_input_files_unsupported"));
+
+    let mut supported = hello();
+    supported["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("dom_set_input_files_v1"));
+    let registered = registry
+        .register(&supported, "chrome-extension://published-extension/", 42)
+        .await
+        .unwrap();
+    let id = registered["provider_id"].as_str().unwrap().to_owned();
+    let secret = registered["provider_secret"].as_str().unwrap().to_owned();
+    let mut forged = params.clone();
+    forged["_dcc_upload_files"] = json!([]);
+    assert!(
+        registry
+            .call(&id, "https://example.com", 42, "set_input_files", &forged, 1000)
+            .await
+            .is_err()
+    );
+    let worker_registry = registry.clone();
+    let worker_id = id.clone();
+    let worker = tokio::spawn(async move {
+        let command = worker_registry
+            .next_command(&worker_id, &secret, 1000)
+            .await
+            .unwrap()["command"]
+            .clone();
+        assert_eq!(command["method"], "set_input_files");
+        assert!(command["upload_id"].as_str().is_some_and(|id| !id.is_empty()));
+        assert_eq!(command["files"][0]["name"], "demo.mp4");
+        assert_eq!(command["files"][0]["mime_type"], "video/mp4");
+        assert_eq!(command["_dcc_upload_files"][0]["size"], 11);
+        worker_registry
+            .complete(
+                &worker_id,
+                &secret,
+                json!({
+                    "schema": "dcc-cua.browser-extension.v1",
+                    "type": "response",
+                    "request_id": command["request_id"],
+                    "ok": true,
+                    "result": {
+                        "action_attempted": true,
+                        "dom_event_dispatched": true,
+                        "physical_input_sent": !valid_receipt,
+                        "file_count": 1,
+                        "total_bytes": 11,
+                        "effect": "unverified",
+                        "fresh_observation_required": true
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+    });
+    let result = registry
+        .call(&id, "https://example.com", 42, "set_input_files", &params, 1000)
+        .await;
+    assert_eq!(result.is_ok(), valid_receipt);
+    worker.await.unwrap();
+}
+
+#[rstest]
 #[tokio::test]
 async fn registration_rejects_origin_identity_mismatch() {
     let registry = BrowserExtensionRegistry::new();

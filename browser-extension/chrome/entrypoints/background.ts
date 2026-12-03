@@ -328,7 +328,7 @@ export default defineBackground(() => {
         port.postMessage(successResponse(request.request_id, { unpaired: true }));
         return;
       }
-      if (request.method === "click" || request.method === "type") {
+      if (request.method === "click" || request.method === "type" || request.method === "set_input_files") {
         const [window, tab] = await Promise.all([browser.windows.get(pairing.window_id), browser.tabs.get(pairing.tab_id)]);
         if (!window.focused || !tab.active || tab.windowId !== pairing.window_id) {
           throw Object.assign(new Error("paired tab must be active in the focused browser window"), { code: "target_not_foreground" });

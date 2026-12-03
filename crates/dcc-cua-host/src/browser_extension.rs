@@ -164,13 +164,18 @@ pub(super) async fn route_host_request(
             if let Err(error) = host.require_allowed_browser_origin(&expected_origin) {
                 return RoutedBrowserExtensionRequest::Handled(Err(error));
             }
-            if !matches!(method.as_str(), "snapshot" | "click" | "type" | "navigate") {
+            if !matches!(
+                method.as_str(),
+                "snapshot" | "click" | "type" | "navigate" | "set_input_files"
+            ) {
                 return RoutedBrowserExtensionRequest::Handled(Err(HostError::Protocol(
                     "unsupported task extension method".into(),
                 )));
             }
-            if matches!(method.as_str(), "click" | "type" | "navigate" | "unpair")
-                && !host.allow_browser_input
+            if matches!(
+                method.as_str(),
+                "click" | "type" | "navigate" | "set_input_files" | "unpair"
+            ) && !host.allow_browser_input
             {
                 return RoutedBrowserExtensionRequest::Handled(Err(HostError::coded_protocol(
                     HostProtocolErrorCode::BrowserInputNotGranted,
@@ -195,6 +200,14 @@ pub(super) async fn route_host_request(
             {
                 return RoutedBrowserExtensionRequest::Handled(Err(error));
             }
+            if method == "set_input_files"
+                && let Err(error) = registry
+                    .require_set_input_files_capability(&provider_id)
+                    .await
+            {
+                return RoutedBrowserExtensionRequest::Handled(Err(error));
+            }
+            let mut validated_upload_files = None;
             if method != "snapshot" {
                 let authorized = async {
                     let state = host.session.window_state().await?;
@@ -215,8 +228,20 @@ pub(super) async fn route_host_request(
                     let observation = host.extension_observation.as_ref().ok_or_else(|| {
                         HostError::Protocol("take a fresh task-owned extension snapshot".into())
                     })?;
-                    let action =
-                        observation.action(&provider_id, &expected_origin, &method, &params)?;
+                    let (action, upload_files) = if method == "set_input_files" {
+                        let (action, files) = observation
+                            .prepare_set_input_files(&provider_id, &expected_origin, &params)
+                            .await?;
+                        (action, Some(files))
+                    } else {
+                        let action = observation.action(
+                            &provider_id,
+                            &expected_origin,
+                            &method,
+                            &params,
+                        )?;
+                        (action, None)
+                    };
                     crate::extension_input::authorize(
                         host,
                         services,
@@ -224,12 +249,16 @@ pub(super) async fn route_host_request(
                         action,
                         params["snapshot_id"].as_str().unwrap_or(""),
                     )
-                    .await
+                    .await?;
+                    Ok(upload_files)
                 }
                 .await;
-                if let Err(error) = authorized {
-                    host.invalidate_observations();
-                    return RoutedBrowserExtensionRequest::Handled(Err(error));
+                match authorized {
+                    Ok(files) => validated_upload_files = files,
+                    Err(error) => {
+                        host.invalidate_observations();
+                        return RoutedBrowserExtensionRequest::Handled(Err(error));
+                    }
                 }
             }
             // Consume evidence even on timeout: a dispatched action may already have happened.
@@ -245,12 +274,13 @@ pub(super) async fn route_host_request(
                 .unwrap_or(timeout_ms);
             let timeout_ms = timeout_ms.min(remaining);
             let response = registry
-                .call(
+                .call_with_upload_files(
                     &provider_id,
                     &expected_origin,
                     host.target_process_id,
                     &method,
                     &params,
+                    validated_upload_files.as_deref(),
                     timeout_ms,
                 )
                 .await;
@@ -314,6 +344,21 @@ impl BrowserExtensionRegistry {
         {
             return Err(HostError::Protocol(
                 "navigation_unsupported: paired extension lacks tab_navigation_v1".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    async fn require_set_input_files_capability(&self, provider_id: &str) -> Result<(), HostError> {
+        if !self
+            .provider(provider_id)
+            .await?
+            .capabilities
+            .iter()
+            .any(|capability| capability == "dom_set_input_files_v1")
+        {
+            return Err(HostError::Protocol(
+                "set_input_files_unsupported: paired extension lacks dom_set_input_files_v1".into(),
             ));
         }
         Ok(())
@@ -491,6 +536,7 @@ impl BrowserExtensionRegistry {
         })
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) async fn call(
         &self,
         provider_id: &str,
@@ -498,6 +544,29 @@ impl BrowserExtensionRegistry {
         expected_process_id: u32,
         method: &str,
         params: &Value,
+        timeout_ms: u64,
+    ) -> Result<Value, HostError> {
+        self.call_with_upload_files(
+            provider_id,
+            expected_origin,
+            expected_process_id,
+            method,
+            params,
+            None,
+            timeout_ms,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn call_with_upload_files(
+        &self,
+        provider_id: &str,
+        expected_origin: &str,
+        expected_process_id: u32,
+        method: &str,
+        params: &Value,
+        validated_upload_files: Option<&[crate::extension_input::ValidatedExtensionUploadFile]>,
         timeout_ms: u64,
     ) -> Result<Value, HostError> {
         if timeout_ms == 0 || timeout_ms > MAX_EXTENSION_CALL_TIMEOUT_MS {
@@ -519,7 +588,7 @@ impl BrowserExtensionRegistry {
         }
         if !matches!(
             method,
-            "snapshot" | "click" | "type" | "navigate" | "unpair"
+            "snapshot" | "click" | "type" | "navigate" | "set_input_files" | "unpair"
         ) {
             return Err(HostError::Protocol(format!(
                 "unsupported browser extension method: {method}"
@@ -527,6 +596,9 @@ impl BrowserExtensionRegistry {
         }
         if method == "navigate" {
             self.require_navigation_capability(provider_id).await?;
+        }
+        if method == "set_input_files" {
+            self.require_set_input_files_capability(provider_id).await?;
         }
         let request_id = Uuid::new_v4().to_string();
         let mut command = params.as_object().cloned().ok_or_else(|| {
@@ -538,8 +610,10 @@ impl BrowserExtensionRegistry {
             "method",
             "session_nonce",
             "tab_id",
+            "upload_id",
             "_dcc_task_owner",
             "_dcc_deadline_unix_ms",
+            "_dcc_upload_files",
             "deadline_unix_ms",
         ] {
             if command.contains_key(forbidden) {
@@ -547,6 +621,58 @@ impl BrowserExtensionRegistry {
                     "browser extension call params cannot override {forbidden}"
                 )));
             }
+        }
+        let mut expected_upload_file_count = 0usize;
+        if method == "set_input_files" {
+            let owned_files;
+            let files = if let Some(validated) = validated_upload_files {
+                validated
+            } else {
+                let raw_paths = command
+                    .get("files")
+                    .and_then(Value::as_array)
+                    .ok_or_else(|| {
+                        HostError::Protocol(
+                            "browser extension set_input_files requires a files array".into(),
+                        )
+                    })?
+                    .iter()
+                    .map(|value| {
+                        value.as_str().map(str::to_owned).ok_or_else(|| {
+                            HostError::Protocol("each upload file path must be a string".into())
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                owned_files = tokio::task::spawn_blocking(move || {
+                    crate::extension_input::validate_extension_upload_files(&raw_paths)
+                })
+                .await
+                .map_err(|_| HostError::Protocol("upload file validation worker failed".into()))??;
+                &owned_files
+            };
+            expected_upload_file_count = files.len();
+            command.insert(
+                "upload_id".into(),
+                Value::String(Uuid::new_v4().to_string()),
+            );
+            command.insert(
+                "files".into(),
+                Value::Array(
+                    files
+                        .iter()
+                        .map(crate::extension_input::ValidatedExtensionUploadFile::descriptor_json)
+                        .collect(),
+                ),
+            );
+            command.insert(
+                "_dcc_upload_files".into(),
+                Value::Array(
+                    files
+                        .iter()
+                        .map(crate::extension_input::ValidatedExtensionUploadFile::relay_json)
+                        .collect(),
+                ),
+            );
         }
         command.insert("schema".into(), Value::String(EXTENSION_SCHEMA.into()));
         command.insert("request_id".into(), Value::String(request_id.clone()));
@@ -640,6 +766,18 @@ impl BrowserExtensionRegistry {
         {
             return Err(HostError::Protocol(
                 "navigation_outcome_unknown: invalid navigation receipt".into(),
+            ));
+        }
+        if method == "set_input_files"
+            && (response["result"]["action_attempted"] != true
+                || response["result"]["dom_event_dispatched"] != true
+                || response["result"]["physical_input_sent"] != false
+                || response["result"]["file_count"].as_u64()
+                    != Some(expected_upload_file_count as u64)
+                || response["result"]["fresh_observation_required"] != true)
+        {
+            return Err(HostError::Protocol(
+                "set_input_files_outcome_unknown: invalid file upload receipt".into(),
             ));
         }
         Ok(json!({

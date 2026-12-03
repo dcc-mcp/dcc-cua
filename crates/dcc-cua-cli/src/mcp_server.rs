@@ -1244,11 +1244,11 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
     if method == "browser_extension_call"
         && !matches!(
             params.get("method").and_then(Value::as_str),
-            Some("snapshot" | "click" | "type" | "navigate")
+            Some("snapshot" | "click" | "type" | "navigate" | "set_input_files")
         )
     {
         return Err(
-            "the task bridge permits only extension snapshot, click, non-secret type, and granted navigation".into(),
+            "the task bridge permits only extension snapshot, click, non-secret type, granted navigation, and granted file upload".into(),
         );
     }
     if method == "browser_extension_call" && params["method"] == "navigate" {
@@ -1265,6 +1265,33 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
         });
         if !valid {
             return Err("extension navigation accepts only bounded snapshot_id and url".into());
+        }
+    }
+    if method == "browser_extension_call" && params["method"] == "set_input_files" {
+        let valid = params["params"].as_object().is_some_and(|object| {
+            object.len() == 3
+                && object
+                    .get("snapshot_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty() && id.len() <= 128)
+                && object
+                    .get("ref")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty() && id.len() <= 128)
+                && object.get("files").and_then(Value::as_array).is_some_and(|files| {
+                    !files.is_empty()
+                        && files.len() <= 32
+                        && files.iter().all(|path| {
+                            path.as_str()
+                                .is_some_and(|value| !value.is_empty() && value.len() <= 4096)
+                        })
+                })
+        });
+        if !valid {
+            return Err(
+                "extension set_input_files accepts only bounded snapshot_id, ref, and 1..32 file paths"
+                    .into(),
+            );
         }
     }
     if method == "capture_preparation_begin" {

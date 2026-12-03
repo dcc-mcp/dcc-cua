@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
+import { createHash, randomUUID, webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
-import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { validateContentCommand } from "../content-protocol.ts";
-import { isObject } from "../protocol.ts";
+import { MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES, isObject } from "../protocol.ts";
 import { snapshotElementName } from "../snapshot-name.ts";
 import {
   BrowserSwarmOverlay,
@@ -14,17 +14,70 @@ import {
   resolvePresetSkin,
 } from "../swarm-overlay.ts";
 
-function fixture() {
+function fixture(options?: {
+  tagName?: string;
+  type?: string;
+  role?: string | null;
+  hidden?: boolean;
+  display?: string;
+  rect?: { top: number; left: number; bottom: number; right: number; width: number; height: number };
+  multiple?: boolean;
+  accept?: string;
+  ariaLabel?: string | null;
+}) {
   let listener: (message: unknown, sender: unknown, response: (value: any) => void) => boolean;
+  class FakeFile {
+    parts: Uint8Array[];
+    name: string;
+    type: string;
+    size: number;
+    constructor(parts: Uint8Array[], name: string, init?: { type?: string }) {
+      this.parts = parts;
+      this.name = name;
+      this.type = init?.type ?? "";
+      this.size = parts.reduce((sum, part) => sum + part.byteLength, 0);
+    }
+  }
+  class FakeDataTransfer {
+    private list: FakeFile[] = [];
+    items = { add: (file: FakeFile) => { this.list.push(file); } };
+    get files() { return this.list; }
+  }
+  class FakeEvent {
+    type: string;
+    bubbles: boolean;
+    constructor(type: string, init?: { bubbles?: boolean }) {
+      this.type = type;
+      this.bubbles = Boolean(init?.bubbles);
+    }
+  }
   class Element {
-    tagName = "BUTTON"; type = "button"; hidden = false; isConnected = true; tabIndex = 0;
-    textContent = "Continue"; innerText = "Continue"; isContentEditable = false;
-    disabled = false; clicks = 0;
-    getAttribute(name: string) { return name === "role" ? "button" : null; }
-    getBoundingClientRect() { return { top: 1, left: 1, bottom: 20, right: 30, width: 29, height: 19 }; }
+    tagName = options?.tagName ?? "BUTTON";
+    type = options?.type ?? "button";
+    hidden = options?.hidden ?? false;
+    isConnected = true;
+    tabIndex = 0;
+    textContent = options?.type === "file" ? "" : "Continue";
+    innerText = options?.type === "file" ? "" : "Continue";
+    isContentEditable = false;
+    disabled = false;
+    multiple = options?.multiple ?? false;
+    accept = options?.accept ?? "";
+    files: FakeFile[] | null = null;
+    clicks = 0;
+    dispatchedEvents: string[] = [];
+    getAttribute(name: string) {
+      if (name === "role") return options?.role === undefined ? "button" : options.role;
+      if (name === "aria-label") return options?.ariaLabel ?? null;
+      return null;
+    }
+    getBoundingClientRect() {
+      return options?.rect ?? { top: 1, left: 1, bottom: 20, right: 30, width: 29, height: 19 };
+    }
     matches(selector: string) { return selector === ":disabled" ? this.disabled : true; }
     hasAttribute() { return false; }
     click() { this.clicks += 1; }
+    dispatchEvent(event: FakeEvent) { this.dispatchedEvents.push(event.type); return true; }
   }
   const element = new Element();
   let source = readFileSync(new URL("../entrypoints/tab-bridge.ts", import.meta.url), "utf8")
@@ -33,20 +86,32 @@ function fixture() {
   runInNewContext(stripTypeScriptTypes(source), {
     browser: { runtime: { onMessage: { addListener(value: typeof listener) { listener = value; } } } },
     defineUnlistedScript: (run: () => void) => run(),
-    validateContentCommand, isObject, snapshotElementName, BrowserSwarmOverlay,
+    validateContentCommand, isObject, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
+    snapshotElementName, BrowserSwarmOverlay, atob,
+    DataTransfer: FakeDataTransfer, File: FakeFile, Event: FakeEvent,
     document: { title: "fixture", querySelectorAll: () => [element] },
     location: { origin: "https://example.com", href: "https://example.com/account" },
-    window: { innerWidth: 800, innerHeight: 600 }, crypto: { randomUUID },
+    window: { innerWidth: 800, innerHeight: 600 },
+    crypto: { randomUUID, subtle: webcrypto.subtle },
     HTMLElement: Element, HTMLInputElement: Element, HTMLTextAreaElement: class {},
-    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    getComputedStyle: () => ({ display: options?.display ?? "block", visibility: "visible", opacity: "1" }),
   });
   function command(data: Record<string, unknown>) {
     let result: any;
     listener({ type: "dcc_cua_command", command: { schema: "dcc-cua.browser-extension.v1", session_nonce: "pair-1", ...data } }, {}, value => { result = value; });
     return result;
   }
+  function commandAsync(data: Record<string, unknown>): Promise<any> {
+    return new Promise((resolve) => {
+      listener(
+        { type: "dcc_cua_command", command: { schema: "dcc-cua.browser-extension.v1", session_nonce: "pair-1", ...data } },
+        {},
+        (value) => resolve(value),
+      );
+    });
+  }
   assert.equal(command({ method: "pair" }).ok, true);
-  return { element, command };
+  return { element, command, commandAsync };
 }
 
 test("real tab bridge consumes one observed click and rejects changed controls", () => {
@@ -153,4 +218,150 @@ test("browser swarm overlay defaults to Voxy skin and honors runtime skin inject
   });
   assert.equal(overlay.getActiveSkin().body_shape, "sprite_atlas");
   assert.equal(overlay.getActiveSkin().sprite_atlas?.format, "codex_v1");
+});
+
+test("tab bridge exposes hidden file inputs and attaches verified multi-chunk uploads", async () => {
+  const { element, command, commandAsync } = fixture({
+    tagName: "INPUT",
+    type: "file",
+    role: null,
+    hidden: true,
+    display: "none",
+    rect: { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 },
+    multiple: true,
+    accept: "video/mp4,.mp4",
+    ariaLabel: "Select video files",
+  });
+  const snapshot = command({ method: "snapshot", max_nodes: 10 });
+  assert.equal(snapshot.ok, true);
+  assert.equal(snapshot.result.refs.length, 1);
+  const refNode = snapshot.result.refs[0];
+  assert.equal(refNode.role, "file_input");
+  assert.deepEqual(Array.from(refNode.actions), ["set_input_files"]);
+  assert.equal(refNode.visibility, "hidden_file_input");
+  assert.equal(refNode.states.sensitive, false);
+  assert.equal(refNode.states.file_input, true);
+  assert.equal(refNode.states.multiple, true);
+  assert.equal(refNode.states.accept, "video/mp4,.mp4");
+
+  const payload = Buffer.from("DCC-CUA authorized video stream payload!");
+  const sha256 = createHash("sha256").update(payload).digest("hex");
+  const firstHalf = payload.subarray(0, 16);
+  const secondHalf = payload.subarray(16);
+
+  assert.equal(
+    command({
+      method: "upload_chunk",
+      upload_id: "upload-1",
+      file_index: 0,
+      chunk_index: 0,
+      total_chunks: 2,
+      data_base64: firstHalf.toString("base64"),
+    }).ok,
+    true,
+  );
+  assert.equal(
+    command({
+      method: "upload_chunk",
+      upload_id: "upload-1",
+      file_index: 0,
+      chunk_index: 1,
+      total_chunks: 2,
+      data_base64: secondHalf.toString("base64"),
+    }).ok,
+    true,
+  );
+
+  const attached = await commandAsync({
+    method: "set_input_files",
+    snapshot_id: snapshot.result.snapshot_id,
+    ref: refNode.ref,
+    upload_id: "upload-1",
+    files: [{ name: "showcase.mp4", mime_type: "video/mp4", size: payload.length, sha256 }],
+  });
+  assert.equal(attached.ok, true);
+  assert.equal(attached.result.action_attempted, true);
+  assert.equal(attached.result.dom_event_dispatched, true);
+  assert.equal(attached.result.physical_input_sent, false);
+  assert.equal(attached.result.file_count, 1);
+  assert.equal(attached.result.total_bytes, payload.length);
+  assert.equal(attached.result.fresh_observation_required, true);
+  assert.equal(element.files?.length, 1);
+  assert.equal(element.files?.[0]?.name, "showcase.mp4");
+  assert.equal(element.files?.[0]?.type, "video/mp4");
+  assert.deepEqual(Array.from(element.dispatchedEvents), ["input", "change"]);
+
+  // Snapshot was consumed one-shot: replay fails closed.
+  const replay = await commandAsync({
+    method: "set_input_files",
+    snapshot_id: snapshot.result.snapshot_id,
+    ref: refNode.ref,
+    upload_id: "upload-1",
+    files: [{ name: "showcase.mp4", mime_type: "video/mp4", size: payload.length, sha256 }],
+  });
+  assert.equal(replay.ok, false);
+  assert.equal(replay.error.code, "stale_observation");
+});
+
+test("tab bridge rejects tampered digest, incomplete chunks, and multi-file on single input", async () => {
+  const payload = Buffer.from("hello world");
+  const goodSha = createHash("sha256").update(payload).digest("hex");
+  const badSha = "0".repeat(64);
+
+  // Tampered digest fails closed without touching element.files.
+  {
+    const { element, command, commandAsync } = fixture({
+      tagName: "INPUT",
+      type: "file",
+      role: null,
+      multiple: false,
+    });
+    const snapshot = command({ method: "snapshot", max_nodes: 10 }).result;
+    assert.equal(
+      command({
+        method: "upload_chunk",
+        upload_id: "u-bad",
+        file_index: 0,
+        chunk_index: 0,
+        total_chunks: 1,
+        data_base64: payload.toString("base64"),
+      }).ok,
+      true,
+    );
+    const result = await commandAsync({
+      method: "set_input_files",
+      snapshot_id: snapshot.snapshot_id,
+      ref: snapshot.refs[0].ref,
+      upload_id: "u-bad",
+      files: [{ name: "a.bin", mime_type: "application/octet-stream", size: payload.length, sha256: badSha }],
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, "upload_digest_mismatch");
+    assert.equal(element.files, null);
+    assert.deepEqual(element.dispatchedEvents, []);
+  }
+
+  // Single-file input refuses multiple files.
+  {
+    const { element, command, commandAsync } = fixture({
+      tagName: "INPUT",
+      type: "file",
+      role: null,
+      multiple: false,
+    });
+    const snapshot = command({ method: "snapshot", max_nodes: 10 }).result;
+    const result = await commandAsync({
+      method: "set_input_files",
+      snapshot_id: snapshot.snapshot_id,
+      ref: snapshot.refs[0].ref,
+      upload_id: "u-multi",
+      files: [
+        { name: "a.mp4", mime_type: "video/mp4", size: payload.length, sha256: goodSha },
+        { name: "b.mp4", mime_type: "video/mp4", size: payload.length, sha256: goodSha },
+      ],
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, "single_file_input_only");
+    assert.equal(element.files, null);
+  }
 });

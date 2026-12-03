@@ -10,6 +10,8 @@
     { "$ref": "#/$defs/click" },
     { "$ref": "#/$defs/type" },
     { "$ref": "#/$defs/navigate" },
+    { "$ref": "#/$defs/upload_chunk" },
+    { "$ref": "#/$defs/set_input_files" },
     { "$ref": "#/$defs/unpair" },
     { "$ref": "#/$defs/success_response" },
     { "$ref": "#/$defs/error_response" }
@@ -146,6 +148,55 @@
         "deadline_unix_ms": { "type": "integer", "minimum": 1 }
       },
       "required": ["schema", "request_id", "method", "session_nonce", "tab_id", "snapshot_id", "url", "deadline_unix_ms"]
+    },
+    "upload_file_descriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "minLength": 1, "maxLength": 255, "pattern": "^[^/\\\\\\u0000-\\u001f\\u007f]+$" },
+        "mime_type": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$" },
+        "size": { "type": "integer", "minimum": 0, "maximum": 134217728 },
+        "sha256": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-f]{64}$" }
+      },
+      "required": ["name", "mime_type", "size", "sha256"]
+    },
+    "upload_chunk": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "$ref": "#/$defs/schema" },
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "method": { "const": "upload_chunk" },
+        "session_nonce": { "$ref": "#/$defs/session_nonce" },
+        "tab_id": { "$ref": "#/$defs/tab_id" },
+        "upload_id": { "$ref": "#/$defs/evidence_id" },
+        "file_index": { "type": "integer", "minimum": 0, "maximum": 31 },
+        "chunk_index": { "type": "integer", "minimum": 0, "maximum": 255 },
+        "total_chunks": { "type": "integer", "minimum": 1, "maximum": 256 },
+        "data_base64": { "type": "string", "maxLength": 700000 }
+      },
+      "required": ["schema", "request_id", "method", "session_nonce", "tab_id", "upload_id", "file_index", "chunk_index", "total_chunks", "data_base64"]
+    },
+    "set_input_files": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "$ref": "#/$defs/schema" },
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "method": { "const": "set_input_files" },
+        "session_nonce": { "$ref": "#/$defs/session_nonce" },
+        "tab_id": { "$ref": "#/$defs/tab_id" },
+        "snapshot_id": { "$ref": "#/$defs/evidence_id" },
+        "ref": { "$ref": "#/$defs/evidence_id" },
+        "upload_id": { "$ref": "#/$defs/evidence_id" },
+        "files": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": { "$ref": "#/$defs/upload_file_descriptor" }
+        }
+      },
+      "required": ["schema", "request_id", "method", "session_nonce", "tab_id", "snapshot_id", "ref", "upload_id", "files"]
     },
     "unpair": {
       "type": "object",
