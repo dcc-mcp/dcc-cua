@@ -94,11 +94,11 @@ async fn live_headless_chromium_cdp_snapshot_click_and_type() {
 
     let mut targets = Vec::new();
     for _ in 0..40 {
-        if let Ok(found) = discover_targets("127.0.0.1", port).await {
-            if !found.is_empty() {
-                targets = found;
-                break;
-            }
+        if let Ok(found) = discover_targets("127.0.0.1", port).await
+            && !found.is_empty()
+        {
+            targets = found;
+            break;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
