@@ -28,6 +28,8 @@ pub enum LaunchError {
     ShellExecuteFailed(i32),
     #[error("ShellExecuteExW succeeded but did not return a process handle")]
     MissingProcessHandle,
+    #[error("failed to confirm termination of dcc-cua-uia.exe (os error {0})")]
+    TerminateFailed(i32),
     #[error("dcc-cua-uia launcher is only supported on Windows")]
     UnsupportedPlatform,
 }
@@ -106,6 +108,12 @@ fn normalize_windows_str(raw: &str) -> String {
         .strip_prefix(r"\\?\")
         .unwrap_or(&replaced)
         .trim_end_matches('\\');
+    if stripped
+        .split('\\')
+        .any(|segment| segment == "." || segment == "..")
+    {
+        return String::new();
+    }
     stripped.to_ascii_lowercase()
 }
 
@@ -250,23 +258,45 @@ pub mod windows_launcher {
             connect_named_pipe(&self.pipe_name, timeout).await
         }
 
-        /// Requests a graceful shutdown over the named pipe and waits up to
-        /// `timeout` for process exit, falling back to `TerminateProcess` if
-        /// the worker does not exit in time.
-        pub async fn shutdown_and_wait(mut self, timeout: Duration) {
-            if let Ok(mut channel) = connect_named_pipe(&self.pipe_name, timeout).await {
-                let _ = channel.shutdown().await;
+        /// Requests a graceful shutdown over the named pipe and waits within
+        /// one shared `timeout` deadline for process exit, falling back to
+        /// `TerminateProcess` and confirming process signaling before returning.
+        pub async fn shutdown_and_wait(mut self, timeout: Duration) -> Result<(), LaunchError> {
+            let deadline = tokio::time::Instant::now() + timeout;
+            let connect_budget = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if let Ok(mut channel) = connect_named_pipe(&self.pipe_name, connect_budget).await {
+                let shutdown_budget =
+                    deadline.saturating_duration_since(tokio::time::Instant::now());
+                let _ = tokio::time::timeout(shutdown_budget, channel.shutdown()).await;
             }
-            let wait_ms = u32::try_from(timeout.as_millis()).unwrap_or(u32::MAX - 1);
+            let wait_budget = deadline.saturating_duration_since(tokio::time::Instant::now());
+            let wait_ms = u32::try_from(wait_budget.as_millis()).unwrap_or(u32::MAX - 1);
             // SAFETY: Waiting on a valid process handle owned by `self`.
             let wait = unsafe { WaitForSingleObject(self.handle, wait_ms) };
-            if wait != WAIT_OBJECT_0 {
-                // SAFETY: Terminating an unresponsive child worker owned by `self`.
-                unsafe {
-                    let _ = TerminateProcess(self.handle, 1);
+            if wait == WAIT_OBJECT_0 {
+                self.terminated = true;
+                return Ok(());
+            }
+            // SAFETY: Terminating an unresponsive child worker owned by `self`.
+            let terminated_ok = unsafe { TerminateProcess(self.handle, 1) };
+            if terminated_ok == 0 {
+                // SAFETY: Re-checking liveness in case the process exited concurrently.
+                let exited = unsafe { WaitForSingleObject(self.handle, 0) };
+                if exited == WAIT_OBJECT_0 {
+                    self.terminated = true;
+                    return Ok(());
                 }
+                let code = unsafe { GetLastError() } as i32;
+                return Err(LaunchError::TerminateFailed(code));
+            }
+            // SAFETY: Waiting up to 5 seconds to confirm forced termination completed.
+            let confirm = unsafe { WaitForSingleObject(self.handle, 5_000) };
+            if confirm != WAIT_OBJECT_0 {
+                let code = unsafe { GetLastError() } as i32;
+                return Err(LaunchError::TerminateFailed(code));
             }
             self.terminated = true;
+            Ok(())
         }
     }
 

@@ -262,6 +262,7 @@ fn windows_command_line_quoting_matches_argv_rules(#[case] input: &[&str], #[cas
 #[case(r"c:\program files (x86)\dcc-cua\dcc-cua-uia.exe", true)]
 #[case(r"\\?\C:\Windows\System32\dcc-cua-uia.exe", true)]
 #[case(r"C:\Program Files Evil\dcc-cua-uia.exe", false)]
+#[case(r"C:\Program Files\..\Users\alice\dcc-cua-uia.exe", false)]
 #[case(r"C:\Users\alice\Downloads\dcc-cua-uia.exe", false)]
 fn trusted_install_root_check_enforces_path_boundary(
     #[case] candidate: &str,
