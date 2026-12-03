@@ -646,7 +646,8 @@ impl BannerInputSuppressionSource {
         let _companion = self
             .companion
             .as_ref()
-            .map(swarm_cursors::SwarmOverlaySuppressionSource::begin);
+            .map(swarm_cursors::SwarmOverlaySuppressionSource::begin)
+            .transpose()?;
         Ok(BannerInputCaptureGuard {
             _platform: self
                 .platform
@@ -666,7 +667,8 @@ impl BannerInputSuppressionSource {
         let _companion = self
             .companion
             .as_ref()
-            .map(swarm_cursors::SwarmOverlaySuppressionSource::begin);
+            .map(swarm_cursors::SwarmOverlaySuppressionSource::begin)
+            .transpose()?;
         Ok(BannerInputSuppressionGuard {
             _platform: self.platform.begin(process_id, window_handle)?,
             _companion,
@@ -693,7 +695,8 @@ impl BannerCaptureExclusionSource {
         let _companion = self
             .companion
             .as_ref()
-            .map(swarm_cursors::SwarmOverlaySuppressionSource::begin);
+            .map(swarm_cursors::SwarmOverlaySuppressionSource::begin)
+            .transpose()?;
         Ok(BannerCaptureExclusionGuard {
             _platform: self.platform.begin()?,
             #[cfg(windows)]
@@ -1004,7 +1007,8 @@ impl ControlBanner {
         let _companion = self
             .companion
             .as_ref()
-            .map(|c| c.suppression_source().begin());
+            .map(|c| c.suppression_source().begin())
+            .transpose()?;
         Ok(BannerCaptureExclusionGuard {
             _platform: self.platform.begin_capture_exclusion()?,
             #[cfg(windows)]

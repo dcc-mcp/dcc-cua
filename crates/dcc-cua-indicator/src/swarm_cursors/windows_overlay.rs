@@ -88,8 +88,12 @@ pub(crate) struct SwarmOverlaySuppressionGuard {
 }
 
 impl SwarmOverlaySuppressionSource {
-    pub(crate) fn begin(&self) -> SwarmOverlaySuppressionGuard {
+    pub(crate) fn begin(&self) -> Result<SwarmOverlaySuppressionGuard, crate::IndicatorError> {
         self.queue.suppressed_count.fetch_add(1, Ordering::AcqRel);
+        let guard = SwarmOverlaySuppressionGuard {
+            hwnd_raw: self.hwnd_raw,
+            queue: Arc::clone(&self.queue),
+        };
         if self.hwnd_raw != 0 {
             unsafe {
                 let _ = PostMessageW(
@@ -100,17 +104,19 @@ impl SwarmOverlaySuppressionSource {
                 );
             }
         }
-        let deadline = Instant::now() + Duration::from_millis(150);
+        let deadline = Instant::now() + Duration::from_secs(1);
         while !self.queue.hidden_ack.load(Ordering::Acquire)
             && !self.queue.stop.load(Ordering::Acquire)
-            && Instant::now() < deadline
         {
+            if Instant::now() >= deadline {
+                drop(guard);
+                return Err(crate::IndicatorError::CaptureExclusion(
+                    "timed out waiting for companion overlay to confirm hidden state".into(),
+                ));
+            }
             thread::sleep(Duration::from_millis(1));
         }
-        SwarmOverlaySuppressionGuard {
-            hwnd_raw: self.hwnd_raw,
-            queue: Arc::clone(&self.queue),
-        }
+        Ok(guard)
     }
 }
 
