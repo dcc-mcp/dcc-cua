@@ -1446,6 +1446,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "dcc-cua-uia"
+version = "1.24.0"
+dependencies = [
+ "cua-driver-sdk",
+ "dcc-cua-workspace-hack",
+ "rstest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.19",
+ "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "dcc-cua-workspace-hack"
 version = "1.24.0"
 dependencies = [
