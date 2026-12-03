@@ -42,6 +42,17 @@ SUPPORTED_TARGETS = {
     "aarch64-apple-darwin": "dcc-cua",
     "x86_64-apple-darwin": "dcc-cua",
 }
+COMPANION_BINARIES: dict[str, tuple[str, ...]] = {
+    "x86_64-pc-windows-msvc": ("dcc-cua-uia.exe",),
+}
+
+
+def required_binaries(target: str) -> tuple[str, ...]:
+    try:
+        binary_name = SUPPORTED_TARGETS[target]
+    except KeyError as exc:
+        raise ValueError(f"unsupported install target: {target}") from exc
+    return (binary_name, *COMPANION_BINARIES.get(target, ()))
 
 
 def _sha256(path: Path) -> str:
@@ -70,13 +81,10 @@ def collect_install_plan(
 ) -> tuple[dict[str, str], set[str]]:
     if not is_regular_unlinked_directory(source_root):
         raise ValueError("install source root must be a regular directory")
-    try:
-        binary_name = SUPPORTED_TARGETS[target]
-    except KeyError as exc:
-        raise ValueError(f"unsupported install target: {target}") from exc
+    binaries = required_binaries(target)
     files: dict[str, str] = {}
     directories: set[str] = set()
-    for name in (binary_name, *PACKAGE_FILES):
+    for name in (*binaries, *PACKAGE_FILES):
         path = source_root / name
         if not is_regular_unlinked_file(path):
             raise ValueError(f"install source is missing a regular file: {name}")

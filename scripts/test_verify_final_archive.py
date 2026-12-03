@@ -53,6 +53,8 @@ class FinalArchiveVerifierTests(unittest.TestCase):
         source = root / "source"
         source.mkdir(parents=True)
         (source / binary_name).write_bytes(b"arbitrary but self-consistent bytes")
+        for companion in MODULE.COMPANION_BINARIES.get(target, ()):
+            (source / companion).write_bytes(b"companion worker bytes")
         for name in MODULE.REQUIRED_FILES:
             (source / name).write_text(name, encoding="utf-8")
         for name in MODULE.REQUIRED_DIRECTORIES:

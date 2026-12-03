@@ -163,3 +163,35 @@ fn github_api_asset_urls_are_normalized_to_official_downloads() {
         format!("https://github.com/dcc-mcp/dcc-cua/releases/download/v1.3.2/{archive}.sha256")
     );
 }
+
+#[cfg(windows)]
+#[rstest]
+fn update_installs_windows_uia_companion_binary_alongside_cli() {
+    let root = tempfile::tempdir().unwrap();
+    let (executable, extracted) = update_fixture(root.path());
+    let companion_src = extracted.join("dcc-cua-uia.exe");
+    let companion_dst = root.path().join("dcc-cua-uia.exe");
+    fs::write(&companion_dst, b"old uia worker").unwrap();
+    fs::write(&companion_src, b"new uia worker").unwrap();
+
+    install_single_with(&executable, &extracted, |replacement| {
+        fs::rename(replacement, &executable)
+    })
+    .unwrap();
+
+    assert_eq!(fs::read(&executable).unwrap(), b"new current");
+    assert_eq!(fs::read(&companion_dst).unwrap(), b"new uia worker");
+}
+
+#[cfg(windows)]
+#[rstest]
+fn invalid_windows_uia_companion_refuses_before_replacing_cli() {
+    let root = tempfile::tempdir().unwrap();
+    let (executable, extracted) = update_fixture(root.path());
+    fs::write(extracted.join("dcc-cua-uia.exe"), b"").unwrap();
+
+    assert!(
+        install_single_with(&executable, &extracted, |_| panic!("must validate first")).is_err()
+    );
+    assert_eq!(fs::read(&executable).unwrap(), b"old current");
+}

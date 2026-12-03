@@ -16,8 +16,7 @@ class InstallManifestTests(unittest.TestCase):
     def _package_source(self, root: Path, target: str) -> Path:
         source = root / "target" / "release"
         source.mkdir(parents=True)
-        binary = MODULE.SUPPORTED_TARGETS[target]
-        for name in (binary, *MODULE.PACKAGE_FILES):
+        for name in (*MODULE.required_binaries(target), *MODULE.PACKAGE_FILES):
             (source / name).write_text(name, encoding="utf-8")
         for name in MODULE.PACKAGE_DIRECTORIES:
             directory = source / name
@@ -108,14 +107,16 @@ class InstallManifestTests(unittest.TestCase):
                 )
 
     def test_single_entry_is_required_on_every_target(self):
-        for target, binary in MODULE.SUPPORTED_TARGETS.items():
-            with self.subTest(target=target), tempfile.TemporaryDirectory() as directory:
-                source = self._package_source(Path(directory), target)
-                files, _ = MODULE.collect_install_plan(source, target)
-                self.assertIn(binary, files)
-                (source / binary).unlink()
-                with self.assertRaisesRegex(ValueError, "missing a regular file"):
-                    MODULE.collect_install_plan(source, target)
+        for target in MODULE.SUPPORTED_TARGETS:
+            binaries = MODULE.required_binaries(target)
+            for binary in binaries:
+                with self.subTest(target=target, binary=binary), tempfile.TemporaryDirectory() as directory:
+                    source = self._package_source(Path(directory), target)
+                    files, _ = MODULE.collect_install_plan(source, target)
+                    self.assertIn(binary, files)
+                    (source / binary).unlink()
+                    with self.assertRaisesRegex(ValueError, "missing a regular file"):
+                        MODULE.collect_install_plan(source, target)
 
 
 if __name__ == "__main__":
