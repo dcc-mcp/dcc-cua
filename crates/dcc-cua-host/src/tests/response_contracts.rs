@@ -856,3 +856,29 @@ async fn raw_input_turn_remains_exclusive_through_post_action_capture() {
     first_turn.await.unwrap();
     waiting_turn.await.unwrap();
 }
+
+#[rstest]
+#[tokio::test]
+async fn raw_input_reject_in_flight_fails_fast_when_busy() {
+    let (held_tx, held_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    let holder = tokio::spawn(async move {
+        let _turn = acquire_raw_input_turn(true).await.expect("raw input lock");
+        held_tx.send(()).unwrap();
+        release_rx.await.unwrap();
+    });
+    held_rx.await.unwrap();
+
+    let err = acquire_raw_input_turn_with_policy(true, ConflictPolicy::RejectInFlight)
+        .await
+        .expect_err("reject_in_flight must fail fast when raw input queue is held");
+    assert_eq!(error_code(&err), "request_in_progress");
+
+    release_tx.send(()).unwrap();
+    holder.await.unwrap();
+
+    let acquired = acquire_raw_input_turn_with_policy(true, ConflictPolicy::RejectInFlight)
+        .await
+        .expect("reject_in_flight succeeds once queue is free");
+    assert!(acquired.is_some());
+}

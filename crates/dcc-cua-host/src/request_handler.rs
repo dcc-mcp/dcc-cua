@@ -1,3 +1,4 @@
+mod action_sequence;
 mod capture_popup;
 use super::*;
 use crate::request_contract::*;
@@ -10,6 +11,7 @@ mod request_timing;
 mod session_helpers;
 mod verification;
 use crate::timing::{HostTimingPhase as Phase, measure_phase as timed};
+pub(crate) use action_sequence::ActionSequenceParams;
 pub(super) use capture_preparation::passive_preparation_snapshot_response;
 pub(super) use capture_preparation::validate_snapshot_capture_diagnostics;
 pub(crate) use confirmation_evidence::*;
@@ -1678,18 +1680,14 @@ async fn handle_request_inner(
             post_snapshot_max_depth,
             post_snapshot_max_nodes,
             post_snapshot_mode,
+            conflict_policy,
         } => {
             let post_snapshot_delay = post_snapshot_delay(capture_after, post_snapshot_delay_ms)?;
             validate_post_snapshot_mode(capture_after, post_snapshot_mode)?;
             let host =
                 authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
                     .await?;
-            if action.input_kind == "raw_input" && !host.allow_raw_input {
-                return Err(denied(
-                    HostProtocolErrorCode::RawInputNotGranted,
-                    "raw input",
-                ));
-            }
+            require_raw_input_grant(&action, host.allow_raw_input)?;
             action.validate_secret_source()?;
             if host.observation_mode == TaskObservationMode::PixelsOnly {
                 host.require_pixels_input_grant(&session_id, &action)?;
@@ -1812,7 +1810,7 @@ async fn handle_request_inner(
             }
             let raw_input = action.input_kind == "raw_input" || action.uses_physical_keyboard();
             let mut action = action.into_computer_use(observation_id)?;
-            let input_turn = acquire_raw_input_turn(raw_input).await;
+            let input_turn = acquire_raw_input_turn_with_policy(raw_input, conflict_policy).await?;
             revalidate_queued_action(host, &mut action).await?;
             let deadline = if action.action == "key_sequence"
                 || (cfg!(any(target_os = "linux", target_os = "macos"))
@@ -2154,19 +2152,15 @@ async fn handle_request_inner(
             tool,
             arguments,
         } => {
-            let host =
-                authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
-                    .await?;
-            let result = {
-                let _input_turn = RAW_INPUT_QUEUE.lock().await;
-                let result = host.session.cursor_tool(&tool, arguments).await;
-                host.finish_observation_sensitive_attempt(result)?
-            };
-            let marker = host.session.status()["marker"].clone();
-            Ok((
-                json!({"type":"cursor_tool_result", "session_id":session_id, "tool":tool, "result":result, "marker":marker}),
-                None,
-            ))
+            handle_cursor_tool(
+                sessions,
+                session_id,
+                task_grant_id,
+                window_capability,
+                tool,
+                arguments,
+            )
+            .await
         }
         Request::EscalateSession {
             session_id,
@@ -2175,21 +2169,24 @@ async fn handle_request_inner(
             reason,
             detail,
         } => {
-            let host =
-                authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
-                    .await?;
-            if !host.allow_session_escalation {
-                return Err(denied(
-                    HostProtocolErrorCode::SessionEscalationNotGranted,
-                    "session escalation",
-                ));
-            }
-            let result = host.session.escalate(&reason, detail.as_deref()).await;
-            let result = host.finish_observation_sensitive_attempt(result)?;
-            Ok((
-                json!({"type":"session_escalated", "session_id":session_id, "result":result}),
-                None,
-            ))
+            handle_escalate_session(
+                sessions,
+                session_id,
+                task_grant_id,
+                window_capability,
+                reason,
+                detail,
+            )
+            .await
+        }
+        Request::ExecuteActionSequence(params) => {
+            action_sequence::handle_execute_action_sequence(
+                security_services,
+                sessions,
+                mode,
+                *params,
+            )
+            .await
         }
         Request::StopSession { session_id } => {
             let mut host = take_connection_session(sessions, &session_id)?;

@@ -346,6 +346,7 @@ pub(crate) fn document_for_platform(exact_window_pixels_available: bool) -> Valu
         },
     });
     document["connection_lifetime"] = crate::lifetime_diagnostics::manifest_contract();
+    document["action_grammar"] = dcc_cua_protocol::action_chunk::compact_action_grammar_schema();
     document["host"]["task_authorization"]["authorization_owner"] = json!("connected_agent_host");
     document["host"]["agent_host_workflows"] = json!({
         "available": exact_window_pixels_available,

@@ -317,7 +317,10 @@ fn response_text(
     if !is_error && projection == ResponseProjection::StructuredOnly {
         return "DCC-CUA returned a receipt. Read status and observation evidence in structuredContent.".into();
     }
-    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+    // Emit compact single-line JSON instead of indented pretty JSON to avoid
+    // 30-50% whitespace token inflation when structuredContent already carries
+    // the full typed payload.
+    serde_json::to_string(value).unwrap_or_else(|_| value.to_string())
 }
 
 fn nested_text_content(value: &Value) -> Option<String> {

@@ -20,6 +20,7 @@ pub const DEFAULT_SESSION_IDLE_TIMEOUT_MS: u64 = 15 * 60 * 1_000;
 pub const MIN_SESSION_IDLE_TIMEOUT_MS: u64 = 1_000;
 pub const MAX_SESSION_IDLE_TIMEOUT_MS: u64 = 24 * 60 * 60 * 1_000;
 
+pub mod action_chunk;
 pub mod activation_probe;
 pub mod capture_preparation;
 pub mod continuity;
@@ -27,6 +28,7 @@ pub mod frame_quality;
 pub mod in_process_qt;
 pub mod native_input_diagnostic;
 pub mod recording_audio;
+pub mod visual_servo;
 
 #[derive(Debug, thiserror::Error, Clone, Copy, PartialEq, Eq)]
 pub enum SecretHandleError {
@@ -156,6 +158,7 @@ pub fn host_method_traits(method: &str) -> HostMethodTraits {
     let action = matches!(
         method,
         "execute_action"
+            | "execute_action_sequence"
             | "execute_desktop_action"
             | "browser_click"
             | "browser_type"

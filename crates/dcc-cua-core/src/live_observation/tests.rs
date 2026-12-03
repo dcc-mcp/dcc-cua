@@ -261,6 +261,7 @@ impl LiveObservation {
                 receiver,
                 shutdown,
                 task,
+                encoded_cache: Arc::new(Mutex::new(None)),
                 #[cfg(windows)]
                 publication: native_publication::channel(Arc::new(|| {})).0,
                 #[cfg(windows)]
@@ -292,6 +293,7 @@ async fn stop_requests_shutdown_and_waits_for_worker_acknowledgement() {
         receiver,
         shutdown,
         task,
+        encoded_cache: Arc::new(Mutex::new(None)),
         #[cfg(windows)]
         publication: native_publication::channel(Arc::new(|| {})).0,
         #[cfg(windows)]

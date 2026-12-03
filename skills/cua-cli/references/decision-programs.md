@@ -110,3 +110,12 @@ the actual focused editor and verify committed Unicode text. A pending IME
 composition calls for a decision boundary.
 
 The repository Blender checkpoint workflow runs two generated batches against a real application fixture on Windows, macOS and Linux. The first coordinator exits after two delivered edits. The next coordinator checks Blender's objects and input receipts, completes the pending edit and generates a final batch from the updated scene. Consult the workflow report's `checkpoint.program`, `dispatched`, `app_events` and `final` fields.
+
+## Two-timescale observation context (SASH)
+
+For long visual DCC or browser workflows, bound the active model context with `SashObservationContext` from `scripts/sash_context.py` instead of accumulating every intermediate screenshot:
+
+- **Episodic milestones (sliding window, default 15)**: store verified batch summaries, verified application facts, and one optional anchor frame per milestone.
+- **Recent observations (sawtooth window, default 8)**: retain fine-grained observation-action steps for the active sub-task.
+- **Sawtooth flush**: pass `sash_context` and `milestone_id` to `window_sequence(...)` (or call `commit_milestone(...)` after a verified batch). Promoting a verified milestone flushes prior recent observations from active context while keeping archived files on disk.
+- **Fail-closed preservation**: if an action or verification fails, `mark_blocked(...)` preserves every recent observation so recovery and diagnosis never lose evidence. Always consume `post_snapshot` from `execute_action(..., capture_after=True)` rather than issuing a duplicate `snapshot`.

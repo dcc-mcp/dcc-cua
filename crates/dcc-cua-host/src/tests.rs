@@ -5,10 +5,12 @@ use crate::endpoint::{prepare_unix_endpoint_parent, stale_unix_socket_error};
 use crate::request_contract::{
     poll_session_events_timeout, post_snapshot_delay, take_connection_session,
 };
-use crate::request_handler::acquire_raw_input_turn;
 use crate::request_handler::bind_launched_process;
 use crate::request_handler::finish_window_mutation_attempt;
 use crate::request_handler::session_stopped_response;
+use crate::request_handler::{
+    ConflictPolicy, acquire_raw_input_turn, acquire_raw_input_turn_with_policy,
+};
 use crate::session_events::SessionInputEventQueue;
 use dcc_cua_browser::BrowserSession;
 use dcc_cua_shm::SharedImageReader;

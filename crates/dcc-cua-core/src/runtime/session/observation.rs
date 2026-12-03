@@ -362,6 +362,11 @@ impl ComputerUseSession {
             .as_ref()
             .expect("live observation was checked")
             .max_dimension();
+        let encoded_cache = self
+            .live_observation
+            .as_ref()
+            .expect("live observation was checked")
+            .encoded_cache();
         let publication = gated_exact_window_publication(
             interactive_desktop::require_exact_window_observation_available,
             || {
@@ -370,38 +375,61 @@ impl ComputerUseSession {
                     .expect("live observation was checked")
                     .latest_after(after_sequence)
             },
-            |frame| async move {
-                let (source_width, source_height) = frame.dimensions();
-                let (width, height) = fit_dimensions_with_bounds(
-                    source_width,
-                    source_height,
-                    max_dimension,
-                    max_dimension,
-                );
-                let encoded_frame = Arc::clone(&frame);
-                let data = tokio::task::spawn_blocking(move || {
-                    if (source_width, source_height) == (width, height)
-                        && let Some(encoded_png) = encoded_frame.encoded_png()
-                    {
-                        return Ok(encoded_png.to_vec());
-                    }
-                    let bgra = resize_bgra_if_needed(
-                        encoded_frame.bgra(),
+            |frame| {
+                let encoded_cache = Arc::clone(&encoded_cache);
+                async move {
+                    let (source_width, source_height) = frame.dimensions();
+                    let (width, height) = fit_dimensions_with_bounds(
                         source_width,
                         source_height,
-                        width,
-                        height,
+                        max_dimension,
+                        max_dimension,
                     );
-                    encode_bgra_to_png(&bgra, width, height)
-                })
-                .await
-                .map_err(|error| {
-                    ComputerUseError::new(
-                        ComputerUseErrorCode::CaptureFailed,
-                        format!("live frame PNG encoding task failed: {error}"),
-                    )
-                })??;
-                Ok((frame, data, source_width, source_height, width, height))
+                    let encoded_frame = Arc::clone(&frame);
+                    let data = tokio::task::spawn_blocking(move || {
+                        if (source_width, source_height) == (width, height)
+                            && let Some(encoded_png) = encoded_frame.encoded_png()
+                        {
+                            return Ok(encoded_png.to_vec());
+                        }
+                        let bgra = resize_bgra_if_needed(
+                            encoded_frame.bgra(),
+                            source_width,
+                            source_height,
+                            width,
+                            height,
+                        );
+                        let digest = dcc_cua_protocol::visual_servo::bgra_rgb_digest(&bgra);
+                        if let Ok(cache) = encoded_cache.lock()
+                            && let Some((cached_digest, cw, ch, cached_png)) = cache.as_ref()
+                            && *cached_digest == digest
+                            && *cw == width
+                            && *ch == height
+                        {
+                            return Ok(cached_png.to_vec());
+                        }
+                        let use_rgb = std::env::var("DCC_CUA_LIVE_RGB_PNG")
+                            .ok()
+                            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+                        let encoded = if use_rgb {
+                            encode_bgra_to_rgb_png(&bgra, width, height)?
+                        } else {
+                            encode_bgra_to_png(&bgra, width, height)?
+                        };
+                        if let Ok(mut cache) = encoded_cache.lock() {
+                            *cache = Some((digest, width, height, Arc::from(encoded.as_slice())));
+                        }
+                        Ok(encoded)
+                    })
+                    .await
+                    .map_err(|error| {
+                        ComputerUseError::new(
+                            ComputerUseErrorCode::CaptureFailed,
+                            format!("live frame PNG encoding task failed: {error}"),
+                        )
+                    })??;
+                    Ok((frame, data, source_width, source_height, width, height))
+                }
             },
             |publication| publication,
         )

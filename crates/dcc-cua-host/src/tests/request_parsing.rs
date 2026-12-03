@@ -322,6 +322,27 @@ fn app_requests_parse_with_host_params_frames() {
     ));
     assert!(matches!(
         serde_json::from_value::<Request>(json!({
+            "method": "execute_action_sequence",
+            "params": {
+                "session_id": "session-1",
+                "task_grant_id": "task-1",
+                "window_capability": "cap-1",
+                "observation_id": "obs-1",
+                "actions": [
+                    {"action": "click", "x": 100.0, "y": 200.0, "observation_width": 1280, "observation_height": 720, "input_kind": "raw_input", "intent": "ordinary_edit"},
+                    {"action": "type", "text": "hello", "input_kind": "raw_input", "intent": "ordinary_edit"}
+                ],
+                "capture_after": true,
+                "conflict_policy": "reject_in_flight"
+            }
+        })),
+        Ok(Request::ExecuteActionSequence(params))
+            if params.actions.len() == 2
+                && params.capture_after
+                && params.conflict_policy == ConflictPolicy::RejectInFlight
+    ));
+    assert!(matches!(
+        serde_json::from_value::<Request>(json!({
             "method": "call_tool",
             "params": {
                 "session_id": "session-1",
