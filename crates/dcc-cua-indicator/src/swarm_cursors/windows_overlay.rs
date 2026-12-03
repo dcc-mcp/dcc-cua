@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use dcc_cua_protocol::swarm_cursors::{
     SwarmBodyShape, SwarmCursorEvent, SwarmCursorLod, SwarmDockMode, SwarmOverlaySettings,
+    parse_hex_rgb,
 };
 use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Gdi::{
@@ -31,13 +32,13 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW, GetWindowRect,
-    HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, KillTimer, MSG, PostMessageW,
-    RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-    SWP_SHOWWINDOW, SetTimer, SetWindowDisplayAffinity, SetWindowPos, ShowWindow, TranslateMessage,
-    ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WM_APP, WM_CLOSE, WM_DESTROY,
-    WM_NCHITTEST, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-    WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWL_EXSTYLE, GetMessageW,
+    GetWindowLongW, GetWindowRect, HWND_TOPMOST, IsIconic, IsWindow, IsWindowVisible, IsZoomed,
+    KillTimer, MSG, PostMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetTimer, SetWindowDisplayAffinity, SetWindowPos,
+    ShowWindow, TranslateMessage, ULW_ALPHA, UpdateLayeredWindow, WDA_EXCLUDEFROMCAPTURE, WDA_NONE,
+    WM_APP, WM_CLOSE, WM_DESTROY, WM_NCHITTEST, WM_TIMER, WNDCLASSW, WS_EX_LAYERED,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::PCWSTR;
 
@@ -666,6 +667,10 @@ fn run_overlay_thread(
             break;
         };
         bounds = next_bounds;
+        scene.target_is_fullscreen_or_topmost = unsafe {
+            IsZoomed(target_hwnd).as_bool()
+                || (GetWindowLongW(target_hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0) != 0
+        };
 
         let pending = queue
             .ops
@@ -681,7 +686,14 @@ fn run_overlay_thread(
                     let (pr, pg, pb) = scene.skin.primary_rgb();
                     crate::platform::set_active_frame_accent_rgb(pr, pg, pb);
                 }
-                PendingOp::Event(event) => scene.apply_event(*event, bounds, now),
+                PendingOp::Event(event) => {
+                    if let Some(hex) = event.color.as_deref()
+                        && let Some((er, eg, eb)) = parse_hex_rgb(hex)
+                    {
+                        crate::platform::set_active_frame_accent_rgb(er, eg, eb);
+                    }
+                    scene.apply_event(*event, bounds, now);
+                }
             }
         }
 
@@ -872,15 +884,20 @@ fn run_overlay_thread(
             let wave = (phase * std::f32::consts::TAU).cos() * 0.5 + 0.5;
             let thickness = ((36.0 * scale).round() as i32).clamp(16, 64);
             let mut primary = scene.skin.primary_rgb();
-            let secondary = scene.skin.secondary_rgb();
-            // If a single lead cursor is operating with a distinct custom/role color, harmonize gently
-            if active_count == 1
-                && let Some(only) = scene.cursors.values().next()
+            let mut secondary = scene.skin.secondary_rgb();
+            // Always follow the active lead Agent's color dynamically so the PID/window
+            // breathing border matches whichever Agent is currently driving the window.
+            if let Some(lead) = scene
+                .cursors
+                .values()
+                .find(|c| c.lifecycle != super::state::CursorLifecycle::Exiting)
+                .or_else(|| scene.cursors.values().next())
             {
-                primary = (
-                    ((u16::from(primary.0) * 3 + u16::from(only.rgb.0)) / 4) as u8,
-                    ((u16::from(primary.1) * 3 + u16::from(only.rgb.1)) / 4) as u8,
-                    ((u16::from(primary.2) * 3 + u16::from(only.rgb.2)) / 4) as u8,
+                primary = lead.rgb;
+                secondary = (
+                    (u16::from(lead.rgb.0) * 2 / 3) as u8,
+                    (u16::from(lead.rgb.1) * 2 / 3) as u8,
+                    (u16::from(lead.rgb.2) * 2 / 3) as u8,
                 );
             }
             canvas.draw_breathing_target_frame(thickness, outer_alpha, primary, secondary, wave);

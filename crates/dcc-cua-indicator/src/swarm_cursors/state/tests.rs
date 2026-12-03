@@ -30,6 +30,12 @@ fn base_event(id: &str, x: f64, y: f64) -> SwarmCursorEvent {
         crown: None,
         latch_anchor: None,
         look_at: None,
+        click_ray_target: None,
+        hold_progress: None,
+        dock_anchor: None,
+        safe_zone_patrol: None,
+        thought: None,
+        portal_from: None,
         radius: None,
         parent_id: None,
         signal: None,
@@ -207,5 +213,99 @@ fn lifecycle_state_machine_animates_enter_wait_complete_and_graceful_exit() {
     assert!(
         scene.cursors.is_empty(),
         "cursor should be pruned after exit animation finishes"
+    );
+}
+
+#[rstest]
+fn click_ray_hold_charge_portal_warp_and_safe_zone_patrol_work_end_to_end() {
+    let mut scene = SwarmSceneState {
+        target_is_fullscreen_or_topmost: true,
+        ..Default::default()
+    };
+    let rect = [200, 100, 1280, 720];
+    let t0 = Instant::now();
+
+    // 1. Cross-window portal entry from a window to the left spawns on the left edge
+    let mut warp_ev = base_event("companion", 0.5, 0.08);
+    warp_ev.portal_from = Some([50.0, 320.0]);
+    warp_ev.latch_anchor = Some([0.5, 0.0]);
+    warp_ev.safe_zone_patrol = Some(true);
+    warp_ev.thought = Some("Arrived from Maya!".into());
+    warp_ev.ttl_ms = Some(30_000);
+    scene.apply_event(warp_ev, rect, t0);
+    let c0 = scene.cursors.get("companion").expect("spawned");
+    assert!(c0.portal_edge_pos.is_some());
+    assert!(
+        c0.x < 30.0,
+        "should spawn near left portal edge, got {}",
+        c0.x
+    );
+    assert_eq!(c0.detail.as_deref(), Some("Arrived from Maya!"));
+
+    // 2. Click laser ray fires toward target + auto-locks gaze + decays cleanly
+    let mut click_ev = base_event("companion", 0.5, 0.08);
+    click_ev.click_ray_target = Some([0.75, 0.60]);
+    click_ev.ttl_ms = Some(30_000);
+    scene.apply_event(click_ev, rect, t0 + Duration::from_millis(500));
+    let c_ray = scene.cursors.get("companion").expect("ray active");
+    assert!(c_ray.click_ray_target.is_some());
+    assert!(c_ray.look_at.is_some());
+    scene.step(0.6, t0 + Duration::from_millis(1100));
+    assert!(
+        scene
+            .cursors
+            .get("companion")
+            .unwrap()
+            .click_ray_target
+            .is_none()
+    );
+
+    // 3. Press-and-hold auto-charges smoothly from initial progress toward 1.0
+    let mut hold_ev = base_event("companion", 0.6, 0.5);
+    hold_ev.signal = Some(SwarmSignalSlot {
+        impression: SwarmCursorImpression::Hold,
+        ..Default::default()
+    });
+    hold_ev.ttl_ms = Some(30_000);
+    let t_hold = t0 + Duration::from_millis(1200);
+    scene.apply_event(hold_ev, rect, t_hold);
+    let p_start = scene
+        .cursors
+        .get("companion")
+        .unwrap()
+        .hold_progress
+        .unwrap();
+    scene.step(0.5, t_hold + Duration::from_millis(500));
+    let p_mid = scene
+        .cursors
+        .get("companion")
+        .unwrap()
+        .hold_progress
+        .unwrap();
+    assert!(
+        p_mid > p_start + 0.25,
+        "hold charge should ramp up: {p_start} -> {p_mid}"
+    );
+
+    // 4. After staying idle on a maximized/topmost window, companion patrols inside safe zone
+    let mut idle_ev = base_event("companion", 0.5, 0.08);
+    idle_ev.safe_zone_patrol = Some(true);
+    idle_ev.ttl_ms = Some(60_000);
+    let t_idle = t_hold + Duration::from_millis(600);
+    scene.apply_event(idle_ev, rect, t_idle);
+    let start_tx = scene.cursors.get("companion").unwrap().target_x;
+    for step in 1..=140 {
+        scene.step(0.05, t_idle + Duration::from_millis(step * 50));
+    }
+    let patrolled = scene.cursors.get("companion").unwrap();
+    assert_eq!(patrolled.lifecycle, CursorLifecycle::Waiting);
+    assert!(
+        (patrolled.target_x - start_tx).abs() > 12.0,
+        "companion should patrol gently along safe zone rail"
+    );
+    assert!(
+        patrolled.target_y <= 60.0,
+        "safe zone patrol should stay near top safe inset, got {}",
+        patrolled.target_y
     );
 }

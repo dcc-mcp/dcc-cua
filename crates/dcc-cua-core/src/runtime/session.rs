@@ -835,6 +835,12 @@ impl ComputerUseSession {
             self.require_observed_input_available()?;
         }
         validate_action_observation(action, &observation)?;
+        companion_bridge::emit_action_companion_event(
+            self.control_banner.as_ref(),
+            &self.agent_name,
+            action,
+            &observation,
+        );
         #[cfg(windows)]
         if self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly) {
             #[cfg(feature = "test-support")]

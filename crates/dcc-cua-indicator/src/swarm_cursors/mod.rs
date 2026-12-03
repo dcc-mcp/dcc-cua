@@ -25,8 +25,8 @@ use dcc_cua_protocol::swarm_cursors::{SwarmCursorEvent, SwarmOverlaySettings, Sw
 pub use config::{
     CliConfigOverrides, DiscoveredSkin, ResolvedCuaConfig, ResolvedOverlayScales,
     compute_adaptive_scales, default_home_config_path, discover_available_skins,
-    load_skin_spec_with_paths, resolve_cua_config, resolve_cua_home_dir, resolve_skin_from_config,
-    write_config_file,
+    load_skin_spec_with_paths, parse_companion_mode_str, resolve_cua_config, resolve_cua_home_dir,
+    resolve_skin_from_config, write_config_file,
 };
 
 /// Window title used by the native Swarm Cursor overlay window.

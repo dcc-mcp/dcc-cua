@@ -4,13 +4,23 @@
 //! separate, non-activating safety banner that tells the operator which app is
 //! under agent control and provides the Escape stop boundary.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use dcc_cua_interrupt::{interrupt_generation, interrupt_generation_changed};
+use dcc_cua_protocol::swarm_cursors::{
+    SwarmCompanionMode, SwarmCursorEffect, SwarmCursorEvent, SwarmCursorImpression,
+    SwarmCursorSpace, SwarmDockMode, SwarmGoopMood, SwarmOverlaySettings, SwarmSignalDomain,
+    SwarmSignalSlot,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+/// Process-wide memory of the last window center a companion occupied, enabling
+/// automatic directional portal jump-in animations when switching between windows
+/// (e.g. Maya main window → Render View / Hypershade, or Maya → VS Code / Chrome).
+static LAST_COMPANION_WINDOW_CENTER: Mutex<Option<(u64, [f64; 2])>> = Mutex::new(None);
 
 #[cfg(any(windows, test))]
 mod input_capture;
@@ -518,7 +528,12 @@ impl From<&IndicatorError> for BannerFailure {
 pub struct ControlBanner {
     generation: u64,
     label: String,
+    agent_name: String,
+    app_name: String,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    window_handle: u64,
     platform: platform::PlatformBanner,
+    companion: Option<swarm_cursors::SwarmOverlayHandle>,
 }
 
 const ACTIVITY_CODE_BITS: u32 = 8;
@@ -695,12 +710,114 @@ impl ControlBanner {
         target.validate()?;
         let generation = interrupt_generation();
         let label = target.identity();
+        let agent_name = display_name(&target.agent_name, "Agent");
+        let app_name = display_name(&target.application_name, "Application");
+        let window_handle = target.window_handle;
+        let resolved_cfg =
+            swarm_cursors::resolve_cua_config(&swarm_cursors::CliConfigOverrides::default()).ok();
+        let resolved_skin = resolved_cfg
+            .as_ref()
+            .and_then(|cfg| swarm_cursors::resolve_skin_from_config(cfg).ok())
+            .map(|(skin, _, _)| skin);
+        let companion_mode = resolved_cfg
+            .as_ref()
+            .and_then(|cfg| cfg.effective.companion_mode)
+            .unwrap_or_default();
+        #[cfg(windows)]
+        if let Some(ref skin) = resolved_skin {
+            let (pr, pg, pb) = skin.primary_rgb();
+            platform::set_active_frame_accent_rgb(pr, pg, pb);
+        }
         let platform = platform::PlatformBanner::start(target, motion, generation)?;
+
+        let companion = if companion_mode != SwarmCompanionMode::Off && cfg!(windows) {
+            let initial_settings = SwarmOverlaySettings {
+                skin: resolved_skin,
+                dock: Some(SwarmDockMode::Off),
+                cursor_scale: resolved_cfg.as_ref().and_then(|c| c.effective.cursor_scale),
+                font_scale: resolved_cfg.as_ref().and_then(|c| c.effective.font_scale),
+                adaptive_resolution: resolved_cfg
+                    .as_ref()
+                    .and_then(|c| c.effective.adaptive_resolution),
+                reference_height: resolved_cfg
+                    .as_ref()
+                    .and_then(|c| c.effective.reference_height),
+                safe_zone_patrol: Some(true),
+                ..SwarmOverlaySettings::default()
+            };
+            match swarm_cursors::SwarmOverlayHandle::start(swarm_cursors::SwarmOverlayConfig {
+                target_window_handle: window_handle,
+                capture_visible: false,
+                export_frame_path: None,
+                initial_settings,
+            }) {
+                Ok(handle) => {
+                    let portal_from = LAST_COMPANION_WINDOW_CENTER
+                        .lock()
+                        .ok()
+                        .and_then(|guard| *guard)
+                        .and_then(|(prev_hwnd, prev_center)| {
+                            (prev_hwnd != window_handle).then_some(prev_center)
+                        });
+                    let thought = if portal_from.is_some() {
+                        format!("Warped into {app_name}")
+                    } else {
+                        format!("Hanging out in {app_name}")
+                    };
+                    let _ = handle.push_event(SwarmCursorEvent {
+                        agent_id: "cua-companion".into(),
+                        name: Some(agent_name.clone()),
+                        space: SwarmCursorSpace::WindowNormalized,
+                        x: 0.5,
+                        y: 0.055,
+                        latch_anchor: Some([0.5, 0.0]),
+                        dock_anchor: Some([0.5, 0.055]),
+                        safe_zone_patrol: Some(true),
+                        portal_from,
+                        mood: Some(SwarmGoopMood::Idle),
+                        effect: if portal_from.is_some() {
+                            SwarmCursorEffect::Pulse
+                        } else {
+                            SwarmCursorEffect::None
+                        },
+                        thought: Some(thought),
+                        signal: Some(SwarmSignalSlot {
+                            domain: SwarmSignalDomain::Generic,
+                            impression: if portal_from.is_some() {
+                                SwarmCursorImpression::SwitchWindow
+                            } else {
+                                SwarmCursorImpression::Patrol
+                            },
+                            ..SwarmSignalSlot::default()
+                        }),
+                        ttl_ms: Some(60_000),
+                        ..SwarmCursorEvent::default()
+                    });
+                    Some(handle)
+                }
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
+
         Ok(Self {
             generation,
             label,
+            agent_name,
+            app_name,
+            window_handle,
             platform,
+            companion,
         })
+    }
+
+    /// Push a fire-and-forget live telemetry update directly into the unified
+    /// window-bound Swarm Companion (zero blocking on action execution).
+    pub fn push_companion_event(&self, event: SwarmCursorEvent) {
+        if let Some(ref companion) = self.companion {
+            let _ = companion.push_event(event);
+        }
     }
 
     #[must_use]
@@ -743,6 +860,73 @@ impl ControlBanner {
 
     pub fn set_activity(&self, activity: BannerActivity) {
         self.platform.set_activity(activity);
+        if let Some(ref companion) = self.companion {
+            let (mood, impression, verb, thought) = match activity {
+                BannerActivity::Observing => (
+                    SwarmGoopMood::Look,
+                    SwarmCursorImpression::Select,
+                    Some("Observing"),
+                    Some(format!("Checking {}", self.app_name)),
+                ),
+                BannerActivity::Navigating => (
+                    SwarmGoopMood::Work,
+                    SwarmCursorImpression::Web,
+                    Some("Navigating"),
+                    Some(format!("Opening {}", self.app_name)),
+                ),
+                BannerActivity::Waiting => (
+                    SwarmGoopMood::Idle,
+                    SwarmCursorImpression::Wait,
+                    Some("Waiting"),
+                    Some(format!("Letting {} cook…", self.app_name)),
+                ),
+                BannerActivity::Recording => (
+                    SwarmGoopMood::Work,
+                    SwarmCursorImpression::Render,
+                    Some("Recording"),
+                    Some("Rolling capture".to_owned()),
+                ),
+                BannerActivity::KeyboardInput => (
+                    SwarmGoopMood::Work,
+                    SwarmCursorImpression::Type,
+                    Some("Typing"),
+                    Some("Typing away…".to_owned()),
+                ),
+                BannerActivity::Stopping => (
+                    SwarmGoopMood::Happy,
+                    SwarmCursorImpression::Done,
+                    Some("Done"),
+                    Some("Wrapping up!".to_owned()),
+                ),
+                BannerActivity::Ready | BannerActivity::Connecting => (
+                    SwarmGoopMood::Idle,
+                    SwarmCursorImpression::Patrol,
+                    None,
+                    None,
+                ),
+                BannerActivity::Operating | BannerActivity::PointerInput => return,
+            };
+            let _ = companion.push_event(SwarmCursorEvent {
+                agent_id: "cua-companion".into(),
+                name: Some(self.agent_name.clone()),
+                space: SwarmCursorSpace::WindowNormalized,
+                x: 0.5,
+                y: 0.055,
+                latch_anchor: Some([0.5, 0.0]),
+                dock_anchor: Some([0.5, 0.055]),
+                safe_zone_patrol: Some(true),
+                mood: Some(mood),
+                verb: verb.map(str::to_owned),
+                thought,
+                signal: Some(SwarmSignalSlot {
+                    domain: SwarmSignalDomain::Generic,
+                    impression,
+                    ..SwarmSignalSlot::default()
+                }),
+                ttl_ms: Some(60_000),
+                ..SwarmCursorEvent::default()
+            });
+        }
     }
 
     pub fn begin_activity(&self, activity: BannerActivity) -> BannerActivityGuard {
@@ -776,6 +960,25 @@ impl ControlBanner {
 
     pub fn set_live_observation(&self, live_observation: bool) {
         self.platform.set_live_observation(live_observation);
+    }
+}
+
+impl Drop for ControlBanner {
+    fn drop(&mut self) {
+        #[cfg(windows)]
+        if let Some(center) = platform::query_window_center(self.window_handle)
+            && let Ok(mut guard) = LAST_COMPANION_WINDOW_CENTER.lock()
+        {
+            *guard = Some((self.window_handle, center));
+        }
+        if let Some(mut companion) = self.companion.take() {
+            let _ = companion.push_event(SwarmCursorEvent {
+                agent_id: "cua-companion".into(),
+                remove: true,
+                ..SwarmCursorEvent::default()
+            });
+            companion.stop();
+        }
     }
 }
 

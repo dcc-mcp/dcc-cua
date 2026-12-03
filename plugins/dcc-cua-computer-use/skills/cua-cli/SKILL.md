@@ -172,29 +172,14 @@ a fresh readback before dispatch. Verified work remains completed. Not-applied
 work may be reconsidered. Unknown or in-flight work blocks replay until the
 application establishes a settled result.
 
-## Visual companion overlay (adaptive foreground policy)
+## Built-in Swarm Companion
 
-Apply an adaptive foreground visual presence rule by default:
-
-- **Long-running / multi-step tasks (≥ 3–5s, batch uploads, multi-page forms, DCC modeling/rendering)**:
-  show the agent live on the foreground (`dcc-cua swarm-cursors --window-id <HWND>` on
-  desktop and the paired extension's built-in Shadow DOM overlay in browsers) so the user
-  gets pleasant, real-time visual feedback.
-- **Quick / simple single-shot actions (< 2–3s, status probes, one-click checks)**: stay
-  silent/headless without launching `dcc-cua swarm-cursors` on desktop (note: paired-tab
-  browser actions emit lightweight built-in Shadow DOM indicator cues automatically).
-- **5-phase lifecycle animations**: both native and browser overlays automatically animate
-  **Entering** (elastic pop-in) → **Working** (60fps glide + progress) → **Waiting**
-  (orbiting 3-dot halo + gentle breathing when `impression: "wait"` or idle > 1.8s) →
-  **Completing** (`mood: "happy"` / `impression: "done"` bounce + confetti + `✓`) →
-  **Exiting** (`remove: true` graceful shrink/fade + border dissolve before `{"cmd":"quit"}`).
-- Default chrome (`--dock frame`) draws a softly breathing 4-edge target border
-  tinted by the active companion skin (`palette.primary` ↔ `palette.secondary`)
-  without a top-right status pill obstructing the UI.
-- Capture exclusion (`WDA_EXCLUDEFROMCAPTURE`) stays enabled by default so VLM
-  observations remain clean; add `--capture-visible` only when recording video.
-- Honors `DCC_CUA_SKIN`, `.dcc-mcp/cua-skin.json`, `~/.dcc-mcp/cua-skin.json`,
-  and `--skin <voxy|orb|prism|path.skin.json|codex:<pet-id>>`.
+Every scoped window session and paired browser tab runs the unified **Swarm Companion**
+automatically by default (replacing the legacy mouse cursor and legacy top-center text
+bar, with real-time Agent-colored PID borders and VLM capture exclusion). Quick metadata
+probes stay silent/headless. Read [references/swarm-companion.md](references/swarm-companion.md)
+for `--companion auto|always|off`, `--skin`, automatic action VFX, and explicit multi-agent
+`dcc-cua swarm-cursors` showcases.
 
 ## Paired-tab browser auto-pairing and file uploads
 

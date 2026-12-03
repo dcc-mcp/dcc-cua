@@ -33,6 +33,7 @@ fn map_showcase_error(error: dcc_cua_showcase::ShowcaseError) -> ComputerUseErro
 }
 
 mod action_result;
+mod companion_bridge;
 mod exact_capture;
 #[cfg(target_os = "linux")]
 mod linux_pixels;

@@ -45,3 +45,34 @@ test("configure normalizes partial skins and strips non-hex palette values", () 
   assert.equal(sanitized.palette.secondary, "#0A74DA");
   assert.equal(sanitized.palette.eye, "#E9F6FB");
 });
+
+test("push accepts rich action telemetry fields cleanly without DOM", () => {
+  const overlay = new BrowserSwarmOverlay();
+  // Headless Node environment has no document; push must cleanly accept all new event
+  // fields (click_ray_target, hold_progress, thought, portal_from, new impressions) and no-op.
+  assert.doesNotThrow(() => {
+    overlay.push({
+      agent_id: "voxy-browser",
+      color: "#A855F7",
+      space: "window_px",
+      x: 120,
+      y: 90,
+      look_at: [180, 120],
+      click_ray_target: [180, 120],
+      hold_progress: 0.72,
+      safe_zone_patrol: true,
+      thought: "Locked on!",
+      portal_from: [0.0, 0.5],
+      signal: { domain: "browser", impression: "hold" },
+    });
+    overlay.push({
+      agent_id: "voxy-browser",
+      x: 200,
+      y: 120,
+      tool: "type",
+      thought: "Typing away…",
+      signal: { domain: "browser", impression: "web" },
+    });
+    overlay.clear();
+  });
+});

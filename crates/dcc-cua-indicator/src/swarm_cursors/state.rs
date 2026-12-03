@@ -21,6 +21,12 @@ const HANDOFF_DURATION_SECS: f32 = 1.65;
 const ENTER_DURATION_SECS: f32 = 0.38;
 const EXIT_DURATION_SECS: f32 = 0.36;
 const AUTO_WAIT_IDLE_SECS: f32 = 1.8;
+pub(crate) const CLICK_RAY_DURATION_SECS: f32 = 0.50;
+pub(crate) const PORTAL_WARP_DURATION_SECS: f32 = 0.65;
+pub(crate) const TYPING_BURST_DURATION_SECS: f32 = 0.90;
+const SAFE_PATROL_WAIT_SECS: f32 = 2.6;
+const SAFE_PATROL_WALK_SECS: f32 = 4.2;
+const SAFE_PATROL_SPEED_PX_S: f32 = 38.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CursorLifecycle {
@@ -97,6 +103,19 @@ pub(crate) struct ActiveSwarmCursor {
     pub crown: SwarmGoopCrown,
     pub latch_anchor: Option<[f32; 2]>,
     pub look_at: Option<[f32; 2]>,
+    pub click_ray_target: Option<[f32; 2]>,
+    pub click_ray_age: f32,
+    pub hold_progress: Option<f32>,
+    pub hold_target: Option<[f32; 2]>,
+    pub dock_anchor: Option<[f32; 2]>,
+    pub safe_zone_patrol: bool,
+    pub patrol_dir: f32,
+    pub patrol_clock: f32,
+    pub deep_wait_secs: f32,
+    pub typing_burst_age: f32,
+    pub portal_edge_pos: Option<[f32; 2]>,
+    pub portal_entry_age: f32,
+    pub window_bounds: [f32; 2],
     pub goop_radius: f32,
     /// Target radius that `goop_radius` smoothly springs toward for dynamic multi-size hierarchies.
     pub target_radius: f32,
@@ -131,6 +150,8 @@ pub(crate) struct SwarmSceneState {
     pub font_scale: f32,
     pub adaptive_resolution: bool,
     pub reference_height: u32,
+    pub safe_zone_patrol_enabled: bool,
+    pub target_is_fullscreen_or_topmost: bool,
 }
 
 impl Default for SwarmSceneState {
@@ -148,6 +169,8 @@ impl Default for SwarmSceneState {
             font_scale: 1.0,
             adaptive_resolution: true,
             reference_height: dcc_cua_protocol::swarm_cursors::DEFAULT_REFERENCE_HEIGHT,
+            safe_zone_patrol_enabled: false,
+            target_is_fullscreen_or_topmost: false,
         }
     }
 }
@@ -278,6 +301,9 @@ impl SwarmSceneState {
         if let Some(cs) = normalized.cursor_scale {
             self.cursor_scale = cs;
         }
+        if let Some(patrol) = normalized.safe_zone_patrol {
+            self.safe_zone_patrol_enabled = patrol;
+        }
         if let Some(fs) = normalized.font_scale {
             self.font_scale = fs;
         }
@@ -386,6 +412,57 @@ impl SwarmSceneState {
             let (px, py) = resolve_point(event.space, lx, ly, overlay_rect);
             [px as f32, py as f32]
         });
+        let click_ray_target = event.click_ray_target.map(|[rx, ry]| {
+            let (px, py) = resolve_point(event.space, rx, ry, overlay_rect);
+            [px as f32, py as f32]
+        });
+        let dock_anchor = event.dock_anchor.map(|[dx, dy]| {
+            let (px, py) = resolve_point(event.space, dx, dy, overlay_rect);
+            [px as f32, py as f32]
+        });
+        let effective_look_at = look_at.or(click_ray_target);
+        let is_hold_signal = event
+            .signal
+            .as_ref()
+            .is_some_and(|s| s.impression == SwarmCursorImpression::Hold);
+        let hold_progress = event
+            .hold_progress
+            .or_else(|| is_hold_signal.then_some(0.12));
+        let hold_target = if hold_progress.is_some() {
+            click_ray_target.or(Some([tx as f32, ty as f32]))
+        } else {
+            None
+        };
+        let win_bounds = [overlay_rect[2].max(1) as f32, overlay_rect[3].max(1) as f32];
+        let portal_edge_pos = event.portal_from.map(|[sx, sy]| {
+            // Project previous window center onto the nearest edge of this window for portal jump-in!
+            let [left, top, width, height] = overlay_rect;
+            let local_x = (sx - f64::from(left)) as f32;
+            let local_y = (sy - f64::from(top)) as f32;
+            let w = width.max(1) as f32;
+            let h = height.max(1) as f32;
+            let cx = local_x.clamp(16.0, (w - 16.0).max(16.0));
+            let cy = local_y.clamp(16.0, (h - 16.0).max(16.0));
+            if local_x < 0.0 {
+                [8.0, cy]
+            } else if local_x > w {
+                [(w - 8.0).max(8.0), cy]
+            } else if local_y < 0.0 {
+                [cx, 8.0]
+            } else if local_y > h {
+                [cx, (h - 8.0).max(8.0)]
+            } else {
+                [cx, 8.0]
+            }
+        });
+        let is_typing_ev = event.tool == SwarmCursorTool::Type
+            || event
+                .signal
+                .as_ref()
+                .is_some_and(|s| s.impression == SwarmCursorImpression::Type)
+            || !event.keys.is_empty();
+        // Expressive cartoon thought bubble supersedes raw detail when supplied.
+        let effective_detail = event.thought.or(event.detail);
         let path_points: Vec<[f64; 2]> = event
             .path
             .iter()
@@ -417,8 +494,8 @@ impl SwarmSceneState {
             if event.verb.is_some() {
                 cursor.verb = event.verb;
             }
-            if event.detail.is_some() {
-                cursor.detail = event.detail;
+            if effective_detail.is_some() {
+                cursor.detail = effective_detail;
                 cursor.detail_updated_at = now;
                 cursor.detail_opacity = 1.0;
             }
@@ -467,8 +544,38 @@ impl SwarmSceneState {
             if latch_anchor.is_some() {
                 cursor.latch_anchor = latch_anchor;
             }
-            if look_at.is_some() {
-                cursor.look_at = look_at;
+            if effective_look_at.is_some() {
+                cursor.look_at = effective_look_at;
+            }
+            if let Some(ray) = click_ray_target {
+                cursor.click_ray_target = Some(ray);
+                cursor.click_ray_age = 0.0;
+                if cursor.pulses.len() >= MAX_PULSES {
+                    cursor.pulses.remove(0);
+                }
+                cursor.pulses.push(PulseWave {
+                    x: ray[0],
+                    y: ray[1],
+                    age_secs: 0.0,
+                });
+            }
+            cursor.hold_progress = hold_progress;
+            cursor.hold_target = hold_target;
+            if dock_anchor.is_some() {
+                cursor.dock_anchor = dock_anchor;
+            }
+            if let Some(patrol) = event.safe_zone_patrol {
+                cursor.safe_zone_patrol = patrol;
+            }
+            cursor.window_bounds = win_bounds;
+            cursor.patrol_clock = 0.0;
+            cursor.deep_wait_secs = 0.0;
+            if is_typing_ev {
+                cursor.typing_burst_age = 0.0;
+            }
+            if let Some(edge) = portal_edge_pos {
+                cursor.portal_edge_pos = Some(edge);
+                cursor.portal_entry_age = 0.0;
             }
             if let Some(radius) = event.radius {
                 cursor.target_radius = (radius * imp_radius_scale).clamp(9.0, 56.0);
@@ -548,6 +655,9 @@ impl SwarmSceneState {
                 (sx, sy, path_points[0][0], path_points[0][1])
             } else if let Some((px, py)) = parent_origin {
                 (px, py, tx, ty)
+            } else if let Some([ex, ey]) = portal_edge_pos {
+                // Warp in from the exact window edge facing the previous window!
+                (f64::from(ex), f64::from(ey), tx, ty)
             } else {
                 (tx, ty, tx, ty)
             };
@@ -594,7 +704,7 @@ impl SwarmSceneState {
                     rgb,
                     tool: event.tool,
                     verb: event.verb,
-                    detail: event.detail,
+                    detail: effective_detail,
                     target_progress,
                     progress_start: init_progress,
                     progress_ramp_elapsed: 0.0,
@@ -635,7 +745,26 @@ impl SwarmSceneState {
                     mood: init_mood,
                     crown: event.crown.unwrap_or(SwarmGoopCrown::None),
                     latch_anchor,
-                    look_at,
+                    look_at: effective_look_at,
+                    click_ray_target,
+                    click_ray_age: 0.0,
+                    hold_progress,
+                    hold_target,
+                    dock_anchor,
+                    safe_zone_patrol: event
+                        .safe_zone_patrol
+                        .unwrap_or(self.safe_zone_patrol_enabled),
+                    patrol_dir: 1.0,
+                    patrol_clock: 0.0,
+                    deep_wait_secs: 0.0,
+                    typing_burst_age: if is_typing_ev {
+                        0.0
+                    } else {
+                        TYPING_BURST_DURATION_SECS + 1.0
+                    },
+                    portal_edge_pos,
+                    portal_entry_age: 0.0,
+                    window_bounds: win_bounds,
                     goop_radius: (event.radius.unwrap_or(default_radius) * imp_radius_scale)
                         .clamp(9.0, 56.0),
                     target_radius: (event.radius.unwrap_or(default_radius) * imp_radius_scale)
@@ -812,11 +941,36 @@ impl SwarmSceneState {
                 }
             }
 
-            // Advance click pulse ripples
+            // Advance click pulse ripples & laser ray beam decay
             for pulse in &mut cursor.pulses {
                 pulse.age_secs += dt_secs;
             }
             cursor.pulses.retain(|p| p.age_secs < PULSE_DURATION_SECS);
+            if cursor.click_ray_target.is_some() {
+                cursor.click_ray_age += dt_secs;
+                if cursor.click_ray_age >= CLICK_RAY_DURATION_SECS {
+                    cursor.click_ray_target = None;
+                }
+            }
+            if cursor.portal_edge_pos.is_some() {
+                cursor.portal_entry_age += dt_secs;
+                if cursor.portal_entry_age >= PORTAL_WARP_DURATION_SECS {
+                    cursor.portal_edge_pos = None;
+                }
+            }
+            cursor.typing_burst_age =
+                (cursor.typing_burst_age + dt_secs).min(TYPING_BURST_DURATION_SECS + 1.0);
+            if cursor
+                .signal
+                .as_ref()
+                .is_some_and(|s| s.impression == SwarmCursorImpression::Hold)
+            {
+                let next_p = (cursor.hold_progress.unwrap_or(0.0) + dt_secs * 0.85).min(1.0);
+                cursor.hold_progress = Some(next_p);
+                if cursor.hold_target.is_none() {
+                    cursor.hold_target = Some([cursor.target_x as f32, cursor.target_y as f32]);
+                }
+            }
 
             // Advance handoff arc fade
             if cursor.handoff_from.is_some() {
@@ -884,15 +1038,83 @@ impl SwarmSceneState {
                     cursor.lifecycle_y_offset = (1.0 - u) * (1.0 - u) * 12.0;
                 }
                 CursorLifecycle::Active | CursorLifecycle::Completing => {
-                    cursor.lifecycle_scale = 1.0;
+                    let is_holding = cursor.hold_progress.is_some()
+                        || cursor
+                            .signal
+                            .as_ref()
+                            .is_some_and(|s| s.impression == SwarmCursorImpression::Hold);
+                    let is_dragging = cursor.rubber_band_from.is_some()
+                        || cursor
+                            .signal
+                            .as_ref()
+                            .is_some_and(|s| s.impression == SwarmCursorImpression::Drag);
+                    if is_holding {
+                        let charge = cursor.hold_progress.unwrap_or(0.5);
+                        cursor.lifecycle_scale =
+                            0.94 + charge * 0.10 + (cursor.elapsed_secs * 24.0).sin() * 0.018;
+                        cursor.lifecycle_y_offset = 2.0 * charge;
+                    } else if is_dragging {
+                        cursor.lifecycle_scale = 0.94;
+                        cursor.lifecycle_y_offset = 1.5;
+                    } else {
+                        cursor.lifecycle_scale = 1.0;
+                        cursor.lifecycle_y_offset = 0.0;
+                    }
                     cursor.opacity = 1.0;
-                    cursor.lifecycle_y_offset = 0.0;
                 }
                 CursorLifecycle::Waiting => {
+                    cursor.deep_wait_secs += dt_secs;
                     let wait_phase = cursor.elapsed_secs * 3.6;
                     cursor.lifecycle_scale = 1.0 + wait_phase.sin() * 0.038;
                     cursor.opacity = 0.92 + 0.08 * wait_phase.cos();
                     cursor.lifecycle_y_offset = wait_phase.sin() * 2.4;
+
+                    // Autonomous Safe-Zone Idle / Patrol Walk / Wait cycle on docked or
+                    // maximized/fullscreen/topmost windows: strolls gently inside safe top
+                    // inset without obstructing central content.
+                    let patrol_on = cursor.safe_zone_patrol
+                        || self.safe_zone_patrol_enabled
+                        || self.target_is_fullscreen_or_topmost;
+                    if patrol_on && cursor.window_bounds[0] >= 280.0 {
+                        let w = f64::from(cursor.window_bounds[0]);
+                        let min_x = (w * 0.22).max(56.0);
+                        let max_x = (w * 0.78).min(w - 56.0).max(min_x + 16.0);
+                        let safe_y = if let Some([_, dy]) = cursor.dock_anchor {
+                            f64::from(dy).clamp(28.0, 68.0)
+                        } else if self.target_is_fullscreen_or_topmost {
+                            46.0
+                        } else {
+                            36.0
+                        };
+                        cursor.patrol_clock = (cursor.patrol_clock + dt_secs)
+                            % (SAFE_PATROL_WAIT_SECS + SAFE_PATROL_WALK_SECS);
+                        if cursor.patrol_clock >= SAFE_PATROL_WAIT_SECS {
+                            let next_x = cursor.target_x
+                                + f64::from(cursor.patrol_dir * SAFE_PATROL_SPEED_PX_S * dt_secs);
+                            if next_x >= max_x {
+                                cursor.target_x = max_x;
+                                cursor.patrol_dir = -1.0;
+                            } else if next_x <= min_x {
+                                cursor.target_x = min_x;
+                                cursor.patrol_dir = 1.0;
+                            } else {
+                                cursor.target_x = next_x;
+                            }
+                            cursor.target_y = safe_y;
+                            cursor.look_at = None;
+                            if cursor.latch_anchor.is_some() {
+                                cursor.latch_anchor = Some([cursor.x as f32, 0.0]);
+                            }
+                        } else {
+                            cursor.target_y = safe_y;
+                            cursor.target_x = cursor.target_x.clamp(min_x, max_x);
+                            cursor.look_dx = (cursor.elapsed_secs * 0.85).sin() * 0.45;
+                            cursor.look_dy = 0.22;
+                            if cursor.latch_anchor.is_some() {
+                                cursor.latch_anchor = Some([cursor.x as f32, 0.0]);
+                            }
+                        }
+                    }
                 }
                 CursorLifecycle::Exiting => {
                     let u = (cursor.lifecycle_age / EXIT_DURATION_SECS).clamp(0.0, 1.0);

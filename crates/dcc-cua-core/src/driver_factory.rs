@@ -170,6 +170,14 @@ pub(crate) fn create_authorized(
         .map(|driver| (driver, UPSTREAM_CURSOR_RENDERER_ENABLED))
 }
 
+fn legacy_upstream_cursor_enabled() -> bool {
+    if std::env::var("DCC_CUA_LEGACY_CURSOR").ok().as_deref() == Some("1") {
+        return UPSTREAM_CURSOR_RENDERER_ENABLED;
+    }
+    // On Windows, the built-in Swarm Companion replaces the legacy default mouse cursor.
+    cfg!(not(windows)) && UPSTREAM_CURSOR_RENDERER_ENABLED
+}
+
 pub(crate) fn driver_host_options() -> DriverHostOptions {
     // Upstream's native renderer is a process-lifetime singleton. Its opaque
     // title token lets our presenter adopt only this configured local instance.
@@ -181,9 +189,8 @@ pub(crate) fn driver_host_options() -> DriverHostOptions {
     });
     DriverHostOptions {
         cursor: CursorConfig {
-            // Embedded Windows and Linux use CUA's native theme renderer;
-            // packaged macOS uses the same renderer through a private worker.
-            enabled: UPSTREAM_CURSOR_RENDERER_ENABLED,
+            // Windows defaults to the built-in Swarm Companion; opt-in via DCC_CUA_LEGACY_CURSOR=1.
+            enabled: legacy_upstream_cursor_enabled(),
             theme_id: MOUSE_CURSOR_THEME.into(),
             #[cfg(windows)]
             cursor_id: cursor_id.clone(),

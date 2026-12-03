@@ -385,18 +385,24 @@ export default defineUnlistedScript(() => {
   function click(command: ClickCommand) {
     const element = resolveRef(command, "click");
     const rect = element.getBoundingClientRect();
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+    const perchX = Math.max(36, Math.min((window.innerWidth || 1280) - 36, cx - 38));
+    const perchY = Math.max(36, Math.min((window.innerHeight || 720) - 36, cy - 30));
     swarmOverlay.push({
       agent_id: "voxy-browser",
       name: "Voxy",
       role: "browser",
       color: "#16B9E6",
       space: "window_px",
-      x: rect.left + rect.width * 0.5,
-      y: rect.top + rect.height * 0.5,
+      x: perchX,
+      y: perchY,
+      look_at: [cx, cy],
+      click_ray_target: [cx, cy],
       highlight_rect: [rect.left, rect.top, rect.width, rect.height],
       tool: "click",
       verb: "Click",
-      detail: `Clicked ${elementName(element) || elementRole(element)}`,
+      thought: `Clicking ${elementName(element) || elementRole(element)}`,
       effect: "pulse",
       signal: { domain: "browser", impression: "click", subd_level: 1, badge: "DOM Click" },
     });
@@ -423,18 +429,22 @@ export default defineUnlistedScript(() => {
       });
     }
     const rect = element.getBoundingClientRect();
+    const cx = rect.left + rect.width * 0.5;
+    const cy = rect.top + rect.height * 0.5;
+    const latchX = Math.max(36, Math.min((window.innerWidth || 1280) - 36, rect.left - 24));
     swarmOverlay.push({
       agent_id: "voxy-browser",
       name: "Voxy",
       role: "browser",
       color: "#16B9E6",
       space: "window_px",
-      x: rect.left + rect.width * 0.5,
-      y: rect.top + rect.height * 0.5,
+      x: latchX,
+      y: cy,
+      look_at: [cx, cy],
       highlight_rect: [rect.left, rect.top, rect.width, rect.height],
       tool: "type",
-      verb: "Type",
-      detail: `Updated ${elementName(element) || elementRole(element)}`,
+      verb: "Typing",
+      thought: `Typing into ${elementName(element) || elementRole(element)}`,
       effect: "pulse",
       signal: { domain: "browser", impression: "type", subd_level: 1, badge: "DOM Type" },
     });

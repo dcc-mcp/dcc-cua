@@ -10,6 +10,21 @@ fn default_config_schema() -> String {
     SWARM_CONFIG_SCHEMA.to_owned()
 }
 
+/// Controls whether the built-in Swarm Companion overlay automatically attaches
+/// to window control sessions (replacing legacy default cursor & top text bar).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwarmCompanionMode {
+    /// Automatically show the unified companion during active window sessions
+    /// and multi-step/interactive work; keep quick read-only probes silent.
+    #[default]
+    Auto,
+    /// Always keep the unified companion visible for every control session.
+    Always,
+    /// Disable the cartoon companion overlay (headless / minimal frame only).
+    Off,
+}
+
 /// Persistent user/workspace configuration stored in `$DCC_CUA_HOME/config.json`
 /// (default `~/.dcc-cua/config.json`) or workspace `.dcc-mcp/cua-config.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,6 +64,9 @@ pub struct SwarmCuaConfig {
     /// Optional custom HUD banner title when `--dock hud|feed` is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hud_title: Option<String>,
+    /// Built-in default companion policy (`auto` | `always` | `off`, default `auto`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion_mode: Option<SwarmCompanionMode>,
 }
 
 impl Default for SwarmCuaConfig {
@@ -66,6 +84,7 @@ impl Default for SwarmCuaConfig {
             adaptive_resolution: None,
             reference_height: None,
             hud_title: None,
+            companion_mode: None,
         }
     }
 }
@@ -179,6 +198,9 @@ impl SwarmCuaConfig {
         }
         if other.hud_title.is_some() {
             self.hud_title = other.hud_title;
+        }
+        if other.companion_mode.is_some() {
+            self.companion_mode = other.companion_mode;
         }
         self.normalized()
     }

@@ -60,6 +60,13 @@ export type SwarmCursorImpression =
   | "pointer"
   | "select"
   | "grab"
+  | "drag"
+  | "hold"
+  | "patrol"
+  | "web"
+  | "switch_window"
+  | "think"
+  | "sleep"
   | "click"
   | "type"
   | "wait"
@@ -228,6 +235,11 @@ export interface SwarmCursorEvent {
   effect?: SwarmCursorEffect;
   mood?: SwarmGoopMood;
   look_at?: [number, number];
+  click_ray_target?: [number, number];
+  hold_progress?: number;
+  safe_zone_patrol?: boolean;
+  thought?: string;
+  portal_from?: [number, number];
   radius?: number;
   signal?: SwarmSignalSlot;
   ttl_ms?: number;
@@ -701,6 +713,7 @@ export class BrowserSwarmOverlay {
   private userFontScale = 1.0;
   private adaptiveResolution = true;
   private referenceHeight = 1080;
+  private activeBorderColor: string | null = null;
   private rafId: number | null = null;
   private lastTick = 0;
 
@@ -774,6 +787,7 @@ export class BrowserSwarmOverlay {
     if (this.host) {
       this.host.setAttribute("data-dcc-cua-skin", this.skin.id);
     }
+    this.activeBorderColor = null;
     this.updateHud();
   }
 
@@ -836,7 +850,12 @@ export class BrowserSwarmOverlay {
       .aura[data-mode="corners"]{display:block;border:1.6px dashed var(--c);border-radius:6px;}
       .aura[data-mode="warn"]{display:block;border:2px solid #F59E0B;box-shadow:0 0 10px rgba(245,158,11,.55);}
       .aura[data-mode="wait"]{display:block;border-radius:999px;border:2px solid transparent;border-top-color:var(--c);border-right-color:color-mix(in srgb,var(--c) 45%,transparent);animation:auraSpin .9s linear infinite;}
+      .aura[data-mode="web"]{display:block;border-radius:999px;border:2px solid var(--c);animation:ringPop 1.15s ease-out infinite;}
+      .aura[data-mode="hold"]{display:block;border-radius:999px;border:2.4px solid var(--c);box-shadow:0 0 12px var(--c);animation:holdPulse .55s ease-in-out infinite alternate;}
       .aura[data-mode="work"]{display:block;border-radius:999px;border:1.8px solid transparent;border-top-color:var(--c);animation:auraSpin 1.35s linear infinite;opacity:.85;}
+      @keyframes holdPulse{from{transform:scale(.92);opacity:.72}to{transform:scale(1.12);opacity:1}}
+      @keyframes laserFade{0%{opacity:1}100%{opacity:0}}
+      .laser-beam{animation:laserFade .48s cubic-bezier(.2,.7,.2,1) forwards;}
       @keyframes auraSpin{to{transform:rotate(360deg)}}
       @keyframes voxyCaret{50%{opacity:0}}
       @keyframes voxyScan{0%{transform:translateY(4px)}100%{transform:translateY(34px)}}
@@ -878,7 +897,8 @@ export class BrowserSwarmOverlay {
   private syncThemeVars(): void {
     if (!this.stage) return;
     const { fontScale } = this.computeAdaptiveScales();
-    this.stage.style.setProperty("--skin-primary", this.skin.palette.primary);
+    const borderPrimary = this.activeBorderColor ?? this.skin.palette.primary;
+    this.stage.style.setProperty("--skin-primary", borderPrimary);
     this.stage.style.setProperty("--skin-secondary", this.skin.palette.secondary);
     this.stage.style.setProperty("--font-scale", fontScale.toFixed(3));
   }
@@ -949,8 +969,13 @@ export class BrowserSwarmOverlay {
     } else if (impOverride?.radius_scale !== undefined) {
       state.targetRadius = Math.max(10, Math.min(48, 23 * radiusMul));
     }
+    const rayTarget = event.click_ray_target
+      ? resolveCoords(event.space, event.click_ray_target[0], event.click_ray_target[1])
+      : null;
     if (event.look_at) {
       state.lookAt = resolveCoords(event.space, event.look_at[0], event.look_at[1]);
+    } else if (rayTarget) {
+      state.lookAt = rayTarget;
     }
     state.tx = tx;
     state.ty = ty;
@@ -966,8 +991,9 @@ export class BrowserSwarmOverlay {
       state.celebrateStartedAt = null;
     }
     if (event.verb !== undefined) state.verb = event.verb.slice(0, 36);
-    if (event.detail !== undefined) {
-      state.detail = event.detail.slice(0, 96);
+    const bubbleText = event.thought ?? event.detail;
+    if (bubbleText !== undefined) {
+      state.detail = bubbleText.slice(0, 96);
       state.detailAt = now;
     }
     if (event.progress_target !== undefined) {
@@ -987,6 +1013,9 @@ export class BrowserSwarmOverlay {
       }
     }
     state.root.style.setProperty("--c", color);
+    if (event.color) {
+      this.activeBorderColor = color;
+    }
     this.applyVisualSignal(state);
 
     if (event.highlight_rect) {
@@ -996,7 +1025,11 @@ export class BrowserSwarmOverlay {
         event.space === "window_px" || event.space === "screen_px"
           ? [rw, rh]
           : [rw * window.innerWidth, rh * window.innerHeight];
-      state.highlightEl.style.cssText = `display:block;left:${hx}px;top:${hy}px;width:${hw}px;height:${hh}px;border:2px solid ${color};background:${color}1a;`;
+      const glow =
+        tool === "type" || event.signal?.impression === "type"
+          ? `box-shadow:0 0 18px ${color}88,inset 0 0 12px ${color}33;`
+          : `box-shadow:0 0 10px ${color}44;`;
+      state.highlightEl.style.cssText = `display:block;left:${hx}px;top:${hy}px;width:${hw}px;height:${hh}px;border:2px solid ${color};background:${color}1a;${glow}`;
     } else {
       state.highlightEl.style.display = "none";
     }
@@ -1011,13 +1044,25 @@ export class BrowserSwarmOverlay {
       state.lineEl.style.display = "none";
     }
 
-    if (
+    if (rayTarget) {
+      this.spawnClickLaserRay(state.tx, state.ty, rayTarget[0], rayTarget[1], color);
+    }
+    if (typeof event.hold_progress === "number" || event.signal?.impression === "hold") {
+      const hp = Math.max(0.08, Math.min(1, event.hold_progress ?? 0.55));
+      const [hx, hy] = rayTarget ?? [tx, ty];
+      this.spawnHoldChargeRing(hx, hy, hp, color);
+    }
+    if (tool === "type" || event.signal?.impression === "type") {
+      const [sx, sy] = state.lookAt ?? [tx + 18, ty - 6];
+      this.spawnVoxelBurst(sx, sy, color);
+    } else if (
       event.effect === "pulse" ||
       tool === "click" ||
       event.signal?.impression === "click" ||
       event.signal?.impression === "extract"
     ) {
-      this.spawnVoxelBurst(tx, ty, color);
+      const [bx, by] = rayTarget ?? [tx, ty];
+      this.spawnVoxelBurst(bx, by, color);
     }
 
     this.updateHud();
@@ -1028,6 +1073,7 @@ export class BrowserSwarmOverlay {
     for (const id of [...this.cursors.keys()]) {
       this.removeCursor(id);
     }
+    this.activeBorderColor = null;
     this.updateHud();
   }
 
@@ -1062,6 +1108,8 @@ export class BrowserSwarmOverlay {
       auraMode = "corners";
     } else {
       if (state.mood === "warn" || imp === "warn") auraMode = "warn";
+      else if (imp === "web") auraMode = "web";
+      else if (imp === "hold") auraMode = "hold";
       else if (imp === "wait") auraMode = "wait";
       else if (imp === "type" || state.tool === "type") auraMode = "type";
       else if (imp === "extract" || imp === "render") auraMode = "scan";
@@ -1337,6 +1385,56 @@ export class BrowserSwarmOverlay {
     ring.style.top = `${y}px`;
     this.stage.appendChild(ring);
     setTimeout(() => ring.remove(), 560);
+  }
+
+  private spawnClickLaserRay(x1: number, y1: number, x2: number, y2: number, color: string): void {
+    if (!this.svgLayer) return;
+    const halo = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    halo.setAttribute("class", "laser-beam");
+    halo.setAttribute("x1", String(x1));
+    halo.setAttribute("y1", String(y1));
+    halo.setAttribute("x2", String(x2));
+    halo.setAttribute("y2", String(y2));
+    halo.setAttribute("stroke", color);
+    halo.setAttribute("stroke-opacity", "0.45");
+    halo.setAttribute("stroke-width", "6");
+    halo.setAttribute("stroke-linecap", "round");
+
+    const core = document.createElementNS("http://www.w3.org/2000/svg", "line");
+    core.setAttribute("class", "laser-beam");
+    core.setAttribute("x1", String(x1));
+    core.setAttribute("y1", String(y1));
+    core.setAttribute("x2", String(x2));
+    core.setAttribute("y2", String(y2));
+    core.setAttribute("stroke", "#FFFFFF");
+    core.setAttribute("stroke-opacity", "0.92");
+    core.setAttribute("stroke-width", "2.1");
+    core.setAttribute("stroke-linecap", "round");
+
+    this.svgLayer.append(halo, core);
+    this.spawnRing(x2, y2, color);
+    setTimeout(() => {
+      halo.remove();
+      core.remove();
+    }, 500);
+  }
+
+  private spawnHoldChargeRing(x: number, y: number, progress: number, color: string): void {
+    if (!this.svgLayer) return;
+    const r = 16;
+    const circ = 2 * Math.PI * r;
+    const circle = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+    circle.setAttribute("class", "laser-beam");
+    circle.setAttribute("cx", String(x));
+    circle.setAttribute("cy", String(y));
+    circle.setAttribute("r", String(r));
+    circle.setAttribute("fill", "none");
+    circle.setAttribute("stroke", color);
+    circle.setAttribute("stroke-width", "3");
+    circle.setAttribute("stroke-dasharray", `${(circ * progress).toFixed(1)} ${circ.toFixed(1)}`);
+    circle.setAttribute("transform", `rotate(-90 ${x} ${y})`);
+    this.svgLayer.appendChild(circle);
+    setTimeout(() => circle.remove(), 520);
   }
 
   private beginExitCursor(id: string): void {
