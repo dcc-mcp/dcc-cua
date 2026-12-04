@@ -854,7 +854,7 @@ fn physical_input_fence_invalid_requests_cannot_enter_native_boundaries() {
     assert_eq!(backend.check_count, 0);
 }
 
-#[test]
+#[rstest]
 fn streaming_text_emits_line_by_line_chunks_and_newline_pauses() {
     let mut backend = FakeBackend::new();
     let outcome = run_text_with_delay(&mut backend, fence(), "Hello world!\nLine two", 20)
