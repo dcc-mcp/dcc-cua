@@ -387,6 +387,11 @@ impl DriverEnvelopeChannel for MockDesktopEnvelopeChannel {
                     "structuredContent": {"screen_size": {"width": 1920, "height": 1080}},
                     "isError": false
                 }),
+                Some("click") => json!({
+                    "content": [{"type": "text", "text": "clicked"}],
+                    "structuredContent": {"effect": "unverifiable", "route": "global_input"},
+                    "isError": false
+                }),
                 _ => json!({
                     "content": [{"type": "text", "text": "ok"}],
                     "structuredContent": {"success": true},
@@ -546,7 +551,7 @@ async fn desktop_capture_handlers_yield_and_restore_overlay_with_none_hwnd() {
                     delivery_mode: Some("foreground".into()),
                     input_backend_id: None,
                     input_kind: "raw_input".into(),
-                    intent: "click desktop".into(),
+                    intent: "navigate".into(),
                     x: Some(12.0),
                     y: Some(24.0),
                     button: Some("left".into()),

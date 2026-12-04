@@ -89,16 +89,16 @@ fn a_known_renderer_cannot_disappear_or_change_instance_during_peer_start(#[case
     let before = complete();
     let mut after = before.clone();
     match variant {
-        "cookie_drift" => after[1].identity.cookie = 90,
+        "cookie_drift" => after[0].identity.cookie = 90,
         "handle_reuse" => {
-            after[1].identity.cookie = 90;
-            after[1].identity.thread = 8;
+            after[0].identity.cookie = 90;
+            after[0].identity.thread = 8;
         }
-        "thread_drift" => after[1].identity.thread = 8,
+        "thread_drift" => after[0].identity.thread = 8,
         "missing_old_frame" => {
-            after.remove(1);
+            after.remove(0);
         }
         _ => unreachable!(),
     }
-    assert!(new_family(42, &before, &after, 2).is_err(), "{variant}");
+    assert!(new_family(42, &before, &after).is_err(), "{variant}");
 }
