@@ -12,6 +12,7 @@ mod capture_preparation_tests;
 mod interaction_recovery_tests;
 mod lifetime_tests;
 mod native_menu_tests;
+mod performance_latency_tests;
 mod response_projection_tests;
 mod task_outcome_tests;
 mod transport_tests;

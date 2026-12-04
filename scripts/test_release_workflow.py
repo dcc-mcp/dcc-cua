@@ -67,7 +67,7 @@ RELEASE_PLEASE_ACTION = (
     "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
 )
 CI_EXECUTABLE_SURFACE_SHA256 = (
-    "7c2dc99b12efc1b80f1c647912858a512a0c262277c55c8edac9a1900fcaba6a"
+    "460501fa8734444728c7ddee87a999b7706076fa3cf9254c3b131f635f9f5060"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
 PYTHON_BYTECODE_SUFFIXES = {".pyc", ".pyo"}
@@ -458,16 +458,17 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertEqual(budget["env"]["GH_TOKEN"], "${{ github.token }}")
                 self.assertEqual(budget["env"]["CI_JOB_MINUTES"], VERIFY_TIMEOUT)
                 script = budget["run"]["text"]
-                self.assertIn("$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs", script)
-                self.assertIn('.runner_name == env.RUNNER_NAME', script)
-                self.assertIn('.status == "in_progress"', script)
-                self.assertIn('verify (macos-26-intel, macos-x86_64, x86_64)', script)
-                self.assertIn('length == 1', script)
-                self.assertIn('[.started_at, .steps[0].started_at] | map(select(type == "string")) | min', script)
+                self.assertIn('bash scripts/resolve_ci_job_start.sh', script)
                 self.assertIn('--job-minutes "$CI_JOB_MINUTES" --reserve-minutes 3', script)
                 self.assertIn(f'--maximum-minutes {maximum}', script)
                 self.assertIn('"$GITHUB_OUTPUT"', script)
                 self.assertNotIn("continue-on-error", budget)
+        resolver = (CI_WORKFLOW.parent.parent.parent / "scripts/resolve_ci_job_start.sh").read_text(encoding="utf-8")
+        for expected in ("$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs",
+                         '.runner_name == env.RUNNER_NAME', '.status == "in_progress"',
+                         'verify (macos-26-intel, macos-x86_64, x86_64)', 'length == 1',
+                         '[.started_at, .steps[0].started_at] | map(select(type == "string")) | min'):
+            self.assertIn(expected, resolver)
         policy = workflow["jobs"]["policy"]["steps"]
         self.assertIn(
             "python -B -m unittest scripts.test_ci_job_budget",

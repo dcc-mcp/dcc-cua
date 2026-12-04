@@ -117,9 +117,9 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use dcc_cua_browser::{
-    BrowserClickRequest, BrowserDialogRequest, BrowserDownloadRequest, BrowserNavigateRequest,
-    BrowserPointerRequest, BrowserPrepareRequest, BrowserSetInputFilesRequest,
-    BrowserSnapshotRequest, BrowserTypeRequest,
+    BrowserActivateTabRequest, BrowserClickRequest, BrowserDialogRequest, BrowserDownloadRequest,
+    BrowserNavigateRequest, BrowserPointerRequest, BrowserPrepareRequest,
+    BrowserSetInputFilesRequest, BrowserSnapshotRequest, BrowserTypeRequest,
 };
 use dcc_cua_core::{
     ComputerUseAction, ComputerUseClipboardWriteRequest, ComputerUseDesktopSnapshot,
@@ -589,6 +589,12 @@ enum Request {
         task_grant_id: String,
         window_capability: String,
         request: BrowserNavigateRequest,
+    },
+    BrowserActivateTab {
+        session_id: String,
+        task_grant_id: String,
+        window_capability: String,
+        request: BrowserActivateTabRequest,
     },
     BrowserClick {
         session_id: String,

@@ -487,7 +487,9 @@ pub(crate) fn live_observation_start_disposition(
 
 pub(crate) fn banner_activity_for_bound_tool(name: &str) -> BannerActivity {
     match name {
-        "browser_navigate" | "browser_prepare" => BannerActivity::Navigating,
+        "browser_navigate" | "browser_activate_tab" | "browser_prepare" => {
+            BannerActivity::Navigating
+        }
         "get_browser_state" => BannerActivity::Observing,
         _ => BannerActivity::Operating,
     }

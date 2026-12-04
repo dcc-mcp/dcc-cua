@@ -1,4 +1,5 @@
 mod action_sequence;
+mod browser_activation;
 mod capture_popup;
 use super::*;
 use crate::request_contract::*;
@@ -85,22 +86,11 @@ async fn handle_request_inner(
         | Request::BrowserExtensionStatus { .. }
         | Request::BrowserExtensionCall { .. }
         | Request::BrowserExtensionPair { .. } => unreachable!("extension request was routed"),
-        Request::InterruptAll {} => {
-            let generation = broadcast_interrupt();
-            let (window_sessions, desktop_sessions, launch_sessions) =
-                stop_sessions(driver, sessions, desktop_sessions, launch_sessions).await;
-            Ok((
-                json!({
-                    "type": "interrupt_broadcast",
-                    "scope": "host_process",
-                    "generation": generation,
-                    "stopped_window_sessions": window_sessions,
-                    "stopped_desktop_sessions": desktop_sessions,
-                    "stopped_launch_sessions": launch_sessions,
-                }),
-                None,
-            ))
-        }
+        Request::InterruptAll {} => Ok((
+            session_helpers::interrupt_all(driver, sessions, desktop_sessions, launch_sessions)
+                .await,
+            None,
+        )),
         Request::Cancel {
             session_id,
             task_grant_id,
@@ -148,32 +138,7 @@ async fn handle_request_inner(
             None,
         )),
         Request::DesktopSnapshot {} => {
-            let snapshot = driver.desktop_snapshot().await?;
-            let (image, attachment) = match mode {
-                SnapshotTransport::SharedMemory => {
-                    let shared = SharedImage::from_bytes(&snapshot.data, "image/png")
-                        .map_err(|error| HostError::Protocol(error.to_string()))?;
-                    let mut descriptor = serde_json::to_value(shared.descriptor())
-                        .map_err(|error| HostError::Protocol(error.to_string()))?;
-                    descriptor["encoding"] = Value::String("shared_memory".into());
-                    *desktop_shared_image = Some(shared);
-                    (descriptor, None)
-                }
-                SnapshotTransport::BinaryFrame => (
-                    json!({
-                        "name": "",
-                        "id": format!("desktop-{}", Uuid::new_v4()),
-                        "length": snapshot.data.len(),
-                        "mime_type": "image/png",
-                        "encoding": "binary_frame",
-                    }),
-                    Some(snapshot.data),
-                ),
-            };
-            Ok((
-                json!({"type":"desktop_snapshot", "state":snapshot.state, "image":image}),
-                attachment,
-            ))
+            session_helpers::desktop_snapshot(driver, mode, desktop_shared_image).await
         }
         Request::ScreenSize {} => Ok((
             json!({"type":"screen_size", "result":driver.screen_size().await?}),
@@ -1435,6 +1400,22 @@ async fn handle_request_inner(
                 mode,
                 &mut host.latest_shared_image,
             )
+        }
+        Request::BrowserActivateTab {
+            session_id,
+            task_grant_id,
+            window_capability,
+            request,
+        } => {
+            browser_activation::activate_tab(
+                sessions,
+                session_id,
+                task_grant_id,
+                window_capability,
+                request,
+                mode,
+            )
+            .await
         }
         Request::BrowserClick {
             session_id,

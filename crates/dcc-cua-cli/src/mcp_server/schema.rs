@@ -115,6 +115,17 @@ pub(super) fn task_action_scope_schema() -> Value {
                 }
             },
             {
+                "title": "Exact-origin browser tab activation",
+                "type": "object", "additionalProperties": false,
+                "required": ["action", "input_kind", "secret_input", "authorization_category", "browser_origin"],
+                "properties": {
+                    "action": {"const": "browser_activate_tab"},
+                    "input_kind": {"const": "browser"}, "secret_input": {"const": false},
+                    "authorization_category": {"const": "external_effect"},
+                    "browser_origin": {"type":"string", "minLength":1, "maxLength":2048, "pattern":"^https?://[^/?#@]+$"}
+                }
+            },
+            {
                 "title": "Semantic exact-window input",
                 "type": "object",
                 "additionalProperties": false,
@@ -204,6 +215,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
         "browser_snapshot",
         "browser_prepare",
         "browser_navigate",
+        "browser_activate_tab",
         "browser_click",
         "browser_type",
         "browser_pointer",
