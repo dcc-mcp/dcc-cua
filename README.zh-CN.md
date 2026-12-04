@@ -25,21 +25,40 @@ curl -fsSL https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-core/main/scripts/i
 powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-core/main/scripts/install-cli.ps1 | iex"
 ```
 
+Windows 安装器会把 `%LOCALAPPDATA%\dcc-mcp\bin` 加入用户 `PATH`，并提示打开
+新终端。**请先打开新终端再运行 `dccmcp`**，使新的 `PATH` 生效。Linux/macOS
+下，如果当前 shell 未包含 `~/.local/bin`，请自行将其加入 `PATH`。
+
+`dccmcp` 安装器只提供 CLI 及其兼容别名。下面的 `.mcp.json` MCP 服务启动的是
+**独立的 `dcc-cua` 运行时可执行文件**，需要单独安装。请从
+[正式发布资产](https://github.com/dcc-mcp/dcc-cua/releases/latest)获取与 Rust target
+匹配的归档及校验文件，验证 SHA-256 后把解压得到的 `dcc-cua` 可执行文件放入
+`PATH`。自更新要求文件名仍为 `dcc-cua`，请勿重命名；之后运行时可就地修复或更新，
+见 [CLI 章节](README.md#cli)与[发布契约](README.md#cicd-and-release)。
+
 官方 DCC-MCP Skill 与插件集成按照
 [Agent 插件安装指南](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install)启用；
 本运行时需启用随仓库提供的 [`dccCuaTaskAuthorization` MCP 服务](.mcp.json)。
-随后验证 CLI 与运行时是否已就绪：
+随后验证 CLI、运行时可执行文件是否可解析，并在 Agent 客户端中确认 MCP 服务注册成功：
 
 ```bash
 dccmcp --version
-dcc-cua manifest
+dcc-cua --version
 ```
 
+```powershell
+# Windows PowerShell：查看已配置的 MCP 服务命令
+(Get-Content .mcp.json -Raw | ConvertFrom-Json).mcpServers.dccCuaTaskAuthorization.command
+```
+
+`dcc-cua manifest` 只描述运行时能力，**不能**证明 Agent 客户端已注册该 MCP 服务；
+请到 Agent 的 MCP 服务列表中确认注册状态。
+
 用 `dccmcp update check` 与 `dccmcp update` 保持官方 CLI 为最新版本。
-`dcc-cua` 可执行文件本身通过 `dcc-cua update --check` 与 `dcc-cua update --apply`
-自我更新（见 [CLI 章节](README.md#cli)）；无需单独安装驱动可执行文件。
-`dcc-cua` 是 Rust 运行时，不绑定 DCC 宿主的 Python 版本；作为使用方，它保留对
-Python 3.7 嵌入式 DCC 宿主的兼容支持（组织红线维持至 2026-12-31）。
+运行时的自我更新流程为 `dcc-cua update --check` 与 `dcc-cua update --apply`；
+无需单独安装驱动可执行文件。`dcc-cua` 是 Rust 运行时，不绑定 DCC 宿主的 Python
+版本；作为使用方，它保留对 Python 3.7 嵌入式 DCC 宿主的兼容支持（组织红线维持至
+2026-12-31）。
 
 ## 真实建模演示
 
