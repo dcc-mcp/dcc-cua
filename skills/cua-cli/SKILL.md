@@ -14,9 +14,9 @@ metadata:
     dcc: computer-use
     layer: infrastructure
     compatibility: dcc-cua 0.2+ on Windows, macOS, or Linux.
-    version: "0.5.1"
-    search-hint: "default general dcc-cua complex workflow automatic bounded long decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA visual control banner"
-    tags: "computer-use, ui-control, infrastructure, read-only"
+    version: "0.6.0"
+    search-hint: "default general dcc-cua complex workflow automatic bounded long decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA visual control banner swarm-cursors voxy companion breathing border custom skin codex pet"
+    tags: "computer-use, ui-control, infrastructure, swarm-cursors, voxy, read-only"
 ---
 
 # Standalone dcc-cua CLI
@@ -39,6 +39,16 @@ For the three-backpack showcase in Blender, Maya or 3ds Max, use the
 It includes the recipe, DCC-specific scripts and instructions for checking the
 saved scene. Use the native batch route for an editable artifact. When a task
 also requires a recording or UI timing, collect exact-window evidence separately.
+
+## Built-in Swarm Companion
+
+Every scoped native window session and paired browser tab runs the unified **Swarm
+Companion** (Voxy / custom skin / Codex Pet) automatically by default, replacing the
+legacy mouse cursor and legacy top-center text bar while syncing the PID-locked border
+to the active Agent color and keeping VLM screenshots excluded. Quick metadata probes
+(`list`, `apps`, `doctor`) remain silent/headless. For configuration (`--companion
+auto|always|off`, `--skin`), automatic action VFX, and explicit multi-agent
+`dcc-cua swarm-cursors` streams, read [references/swarm-companion.md](references/swarm-companion.md).
 
 ## Default complex-task routing
 
@@ -576,12 +586,36 @@ from the native binary. Route browser work as follows:
    run `dcc-cua browser-extension install-native-host --browser BROWSER
    --extension-id PUBLISHED_ID`. This registers the bridge only; it never
    silently sideloads an unpacked extension.
-3. Ask the user to click the extension action in the exact tab. On the existing
+3. Ask the user to click the extension action in the exact tab — or, when the
+   user has explicitly authorized the independent exact-origin scope
+   `{"action":"browser_extension_pair","input_kind":"browser","secret_input":false,"authorization_category":"external_effect","browser_origin":"https://..."}`,
+   call `browser_extension_pair` with `{"expected_origin":"https://..."}`: the
+   runtime verifies Chrome/Edge's address bar (`OmniboxViewViews`) strictly
+   matches the authorized origin before clicking the toolbar icon (or opening
+   the Extensions menu if unpinned), then verifies the browser-reported
+   `pairing.origin` (revoking immediately on mismatch). On the existing
    logical-task Host session, call `browser_extension_status`; select only a
    provider whose paired `origin` matches the task.
 4. Call `browser_extension_call` with that `provider_id`, `expected_origin`,
    method, params, and the exact task session credentials. Reuse the same Host
    connection/session until completion or idle expiry.
+5. For user-authorized file uploads on paired logged-in tabs (including visually
+   hidden `<input type="file">` controls such as YouTube Studio, GitHub, Figma,
+   or X), request the independent exact-origin action scope
+   `{"action":"browser_extension_set_input_files","input_kind":"browser","secret_input":false,"authorization_category":"external_effect","browser_origin":"https://..."}`,
+   inspect the fresh `snapshot` for `role: "file_input"` / `actions: ["set_input_files"]`,
+   and call `browser_extension_call` with `method: "set_input_files"` and
+   `params: {"snapshot_id": "...", "ref": "...", "files": ["/abs/path"]}`.
+   Password fields remain a trusted human boundary (`sensitive: true`,
+   `trusted_human_required`).
+6. For automated unpacked extension upgrades (keeping a stable Extension ID
+   with `silent_sideload: false`), run `dcc-cua browser-extension update --browser
+   chrome|edge|firefox --apply` (which SHA-256 verifies the official release or
+   `--source-dir` bundle, checks MV3 minimal permissions, and atomically swaps
+   the managed directory), then call `browser_extension_call` with
+   `method: "reload_extension"` (`extension_reload_v1`) to hot-reload without
+   visiting `chrome://extensions/`. Signed store installs also auto-reload via
+   `onUpdateAvailable` when idle.
 
 The extension-owned `browser_dom` route requires that explicit pairing and a
 successful versioned Native Messaging handshake. Never infer installation from

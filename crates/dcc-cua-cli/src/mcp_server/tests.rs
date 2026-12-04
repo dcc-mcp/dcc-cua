@@ -164,7 +164,7 @@ fn extension_methods_are_browser_only_and_closed() {
         validate_task_method_params("browser_extension_call", &json!({"method":"snapshot"}))
             .is_ok()
     );
-    for method in ["unpair", "navigate", "unknown"] {
+    for method in ["unpair", "navigate", "set_input_files", "unknown"] {
         assert!(
             validate_task_method_params("browser_extension_call", &json!({"method":method}))
                 .is_err()
@@ -247,6 +247,42 @@ fn extension_navigation_has_independent_origin_scope_and_closed_params() {
         json!({"snapshot_id":"fresh"}),
         json!({"url":"https://example.com/next"}),
         json!({"snapshot_id":"fresh","url":"https://example.com/next","deadline_unix_ms":u64::MAX}),
+    ] {
+        let mut invalid = params.clone();
+        invalid["params"] = change;
+        assert!(validate_task_method_params("browser_extension_call", &invalid).is_err());
+    }
+}
+
+#[rstest]
+fn extension_set_input_files_has_independent_origin_scope_and_closed_params() {
+    let mut task = browser_task();
+    task["allowed_methods"] = json!(["browser_extension_call"]);
+    task["allowed_browser_origins"] = json!(["https://studio.youtube.com"]);
+    task["allowed_actions"] = json!([{
+        "action": "browser_extension_set_input_files",
+        "input_kind": "browser",
+        "secret_input": false,
+        "authorization_category": "external_effect",
+        "browser_origin": "https://studio.youtube.com"
+    }]);
+    assert!(test_server().prepare_task(task.clone()).is_ok());
+    task["allowed_actions"][0]["secret_input"] = json!(true);
+    assert!(test_server().prepare_task(task).is_err());
+    let params = json!({
+        "method": "set_input_files",
+        "params": {
+            "snapshot_id": "fresh",
+            "ref": "p1:12",
+            "files": ["C:/videos/showcase.mp4"]
+        }
+    });
+    assert!(validate_task_method_params("browser_extension_call", &params).is_ok());
+    for change in [
+        json!({"snapshot_id":"fresh","ref":"p1:12"}),
+        json!({"snapshot_id":"fresh","ref":"p1:12","files":[]}),
+        json!({"snapshot_id":"fresh","ref":"p1:12","files":[""]}),
+        json!({"snapshot_id":"fresh","ref":"p1:12","files":["C:/videos/a.mp4"],"upload_id":"forged"}),
     ] {
         let mut invalid = params.clone();
         invalid["params"] = change;
@@ -2111,67 +2147,6 @@ fn task_request_rejects_surface_mismatches_and_duplicate_methods() {
             .unwrap_err()
             .contains("duplicates")
     );
-}
-
-#[rstest]
-#[case("snapshot", json!({}), true)]
-#[case("snapshot", json!({"capture_diagnostics":false}), true)]
-#[case("snapshot", json!({"capture_diagnostics":true}), true)]
-#[case("snapshot", json!({"capture_diagnostics":"true"}), false)]
-#[case("snapshot", json!({"capture_diagnostics":null}), false)]
-#[case("get_window_state", json!({"capture_diagnostics":true}), false)]
-fn capture_diagnostics_public_task_params_are_explicit_and_typed(
-    #[case] method: &str,
-    #[case] params: Value,
-    #[case] allowed: bool,
-) {
-    assert_eq!(
-        validate_task_method_params(method, &params).is_ok(),
-        allowed
-    );
-}
-
-#[rstest]
-fn capture_diagnostics_public_schema_defaults_false_without_an_extra_tool_or_grant() {
-    let start = tool_definitions()
-        .into_iter()
-        .find(|tool| tool["name"] == "start_task")
-        .unwrap();
-    assert_eq!(
-        start["inputSchema"]["properties"]["allowed_actions"]["minItems"],
-        0
-    );
-    let call = tool_definitions()
-        .into_iter()
-        .find(|tool| tool["name"] == "dcc_cua_task_call")
-        .unwrap();
-    let condition = call["inputSchema"]["allOf"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|condition| condition["if"]["properties"]["method"]["const"] == "snapshot")
-        .unwrap();
-    assert_eq!(condition["if"]["properties"]["method"]["const"], "snapshot");
-    let flag = &condition["then"]["properties"]["params"]["properties"]["capture_diagnostics"];
-    assert_eq!(flag["type"], "boolean");
-    assert_eq!(flag["default"], false);
-    let mut task = pixels_task();
-    task["allowed_methods"] = json!([
-        "snapshot",
-        "get_window_state",
-        "change_window_state",
-        "session_health"
-    ]);
-    task["allowed_actions"] = json!([]);
-    let mut server = test_server();
-    let prepared = server.prepare_task(task).unwrap();
-    let proposal = server
-        .proposals
-        .get(prepared["task_id"].as_str().unwrap())
-        .unwrap();
-    let grant = task_session_grant(proposal, proposal.receipt.as_ref().unwrap());
-    assert_eq!(grant["allow_raw_input"], false);
-    assert_eq!(grant["allow_browser_input"], false);
 }
 
 mod capture_diagnostics_tests;

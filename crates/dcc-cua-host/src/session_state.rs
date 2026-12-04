@@ -55,6 +55,9 @@ pub(super) struct HostSession {
     pub(super) allow_recording: bool,
     pub(super) allow_live_observation: bool,
     pub(super) allow_browser_input: bool,
+    pub(super) allow_browser_extension: bool,
+    pub(super) _resident_extension_binding:
+        Option<crate::browser_extension::ResidentExtensionBindingGuard>,
     pub(super) allow_browser_prepare: bool,
     pub(super) allowed_browser_origins: Vec<String>,
     pub(super) allow_browser_download: bool,

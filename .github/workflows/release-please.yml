@@ -326,6 +326,7 @@ jobs:
           swift_runtime="$(cd "$(dirname "$swiftc_path")/../lib/swift/macosx" && pwd)"
           echo "DYLD_LIBRARY_PATH=${swift_runtime}:/usr/lib/swift${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" >> "$GITHUB_ENV"
       - run: cargo build --release --locked -p dcc-cua-cli
+      - run: cargo build --release --locked -p dcc-cua-sdk
       - if: matrix.target == 'x86_64-pc-windows-msvc'
         run: cargo build --release --locked -p dcc-cua-uia
       - name: Package dcc-cua
@@ -352,16 +353,28 @@ jobs:
           cp THIRD_PARTY_LICENSES.md target/release/THIRD_PARTY_LICENSES.md
           cp README.md target/release/README.md
           cp README.zh-CN.md target/release/README.zh-CN.md
-          if [ "${{ matrix.archive }}" = "zip" ]; then
-            archive="dist/dcc-cua-${version}-${host}.zip"
-            (
-              cd target/release
-              7z a "../../$archive" dcc-cua.exe dcc-cua-uia.exe LICENSE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md assets skills plugins .claude-plugin .codex-plugin .mcp.json
-            )
-          else
-            archive="dist/dcc-cua-${version}-${host}.tar.gz"
-            tar -czf "$archive" -C target/release dcc-cua LICENSE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md assets skills plugins .claude-plugin .codex-plugin .mcp.json
-          fi
+          cp crates/dcc-cua-sdk/include/dcc_cua_abi.h target/release/dcc_cua_abi.h
+          case "$host" in
+            x86_64-pc-windows-msvc)
+              archive="dist/dcc-cua-${version}-${host}.zip"
+              (
+                cd target/release
+                7z a "../../$archive" dcc-cua.exe dcc-cua-uia.exe dcc_cua_sdk.dll dcc_cua_abi.h LICENSE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md assets skills plugins .claude-plugin .codex-plugin .mcp.json
+              )
+              ;;
+            x86_64-unknown-linux-gnu)
+              archive="dist/dcc-cua-${version}-${host}.tar.gz"
+              tar -czf "$archive" -C target/release dcc-cua libdcc_cua_sdk.so dcc_cua_abi.h LICENSE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md assets skills plugins .claude-plugin .codex-plugin .mcp.json
+              ;;
+            aarch64-apple-darwin|x86_64-apple-darwin)
+              archive="dist/dcc-cua-${version}-${host}.tar.gz"
+              tar -czf "$archive" -C target/release dcc-cua libdcc_cua_sdk.dylib dcc_cua_abi.h LICENSE THIRD_PARTY_LICENSES.md README.md README.zh-CN.md assets skills plugins .claude-plugin .codex-plugin .mcp.json
+              ;;
+            *)
+              echo "unsupported release host: $host" >&2
+              exit 1
+              ;;
+          esac
           python -B scripts/release_integrity.py verify-native-docs --archive "$archive" --source .
           asset_name="$(basename "$archive")"
           asset_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG_NAME}/${asset_name}"

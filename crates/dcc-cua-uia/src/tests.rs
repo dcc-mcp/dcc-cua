@@ -10,6 +10,10 @@ use crate::auth::{
     validate_windows_sid,
 };
 use crate::client::{UiaWorkerChannel, UiaWorkerLaunchSpec, discover_sibling_worker};
+use crate::integrity::{
+    IntegrityLevel, IntegrityProbe, UipiRoutingDecision, evaluate_uipi_routing,
+    query_current_process_integrity, query_process_integrity,
+};
 use crate::launcher::{
     format_windows_command_line, is_path_under_any_root, probe_worker_readiness,
 };
@@ -17,6 +21,7 @@ use crate::protocol::{
     ProtocolError, WORKER_PROTOCOL_VERSION, WorkerErrorCode, WorkerRequest, WorkerResponse,
     read_bounded_line, write_json_line,
 };
+use crate::supervisor::UiaWorkerSupervisor;
 
 #[rstest]
 fn parse_worker_args_accepts_separate_flags() {
@@ -288,4 +293,84 @@ fn probe_worker_readiness_reports_missing_sibling_without_launching() {
     assert!(!readiness.ready_for_uiaccess);
     assert!(readiness.authenticode_required_by_os);
     assert_eq!(readiness.executable_path, None);
+}
+
+#[rstest]
+#[case(0x0000, Some(IntegrityLevel::Untrusted))]
+#[case(0x1000, Some(IntegrityLevel::Low))]
+#[case(0x2000, Some(IntegrityLevel::Medium))]
+#[case(0x2100, Some(IntegrityLevel::MediumPlus))]
+#[case(0x3000, Some(IntegrityLevel::High))]
+#[case(0x4000, Some(IntegrityLevel::System))]
+#[case(0x9000, None)]
+fn windows_rid_maps_to_expected_integrity_level(
+    #[case] rid: u32,
+    #[case] expected: Option<IntegrityLevel>,
+) {
+    assert_eq!(IntegrityLevel::from_windows_rid(rid), expected);
+}
+
+#[rstest]
+fn uipi_routing_policy_enforces_elevation_and_fail_closed_refusal() {
+    assert_eq!(
+        evaluate_uipi_routing(
+            IntegrityLevel::Medium,
+            IntegrityProbe::Known(IntegrityLevel::Medium),
+            false,
+        ),
+        UipiRoutingDecision::Direct
+    );
+    assert_eq!(
+        evaluate_uipi_routing(
+            IntegrityLevel::Medium,
+            IntegrityProbe::Known(IntegrityLevel::High),
+            true,
+        ),
+        UipiRoutingDecision::RouteViaUiaWorker
+    );
+    assert!(matches!(
+        evaluate_uipi_routing(
+            IntegrityLevel::Medium,
+            IntegrityProbe::Known(IntegrityLevel::High),
+            false,
+        ),
+        UipiRoutingDecision::RefuseRequiresUiaWorker { .. }
+    ));
+    assert_eq!(
+        evaluate_uipi_routing(IntegrityLevel::Medium, IntegrityProbe::AccessDenied, true),
+        UipiRoutingDecision::RouteViaUiaWorker
+    );
+    assert!(matches!(
+        evaluate_uipi_routing(IntegrityLevel::Medium, IntegrityProbe::AccessDenied, false),
+        UipiRoutingDecision::RefuseRequiresUiaWorker { .. }
+    ));
+    assert!(matches!(
+        evaluate_uipi_routing(IntegrityLevel::Medium, IntegrityProbe::NotFound, true),
+        UipiRoutingDecision::RefuseTargetUnavailable { .. }
+    ));
+}
+
+#[rstest]
+fn current_process_integrity_and_supervisor_nonces_work() {
+    let current = query_current_process_integrity();
+    #[cfg(windows)]
+    assert!(matches!(current, IntegrityProbe::Known(_)));
+    #[cfg(not(windows))]
+    assert_eq!(current, IntegrityProbe::Unavailable);
+
+    assert_eq!(
+        query_process_integrity(0),
+        if cfg!(windows) {
+            IntegrityProbe::NotFound
+        } else {
+            IntegrityProbe::Unavailable
+        }
+    );
+
+    let supervisor = UiaWorkerSupervisor::new(PathBuf::from("C:/bin/dcc-cua-uia.exe"), 777);
+    let first = supervisor.next_launch_spec().expect("first spec");
+    let second = supervisor.next_launch_spec().expect("second spec");
+    assert_ne!(first.pipe_name, second.pipe_name);
+    assert_eq!(first.authorized_parent_pid, 777);
+    assert_eq!(second.authorized_parent_pid, 777);
 }

@@ -26,3 +26,16 @@ test("semantic names prefer cheap textContent before innerText", () => {
   assert.ok(textContentRead >= 0);
   assert.ok(innerTextRead > textContentRead);
 });
+
+test("visibility prefers native checkVisibility before getComputedStyle fallback", () => {
+  const checkVisCall = bridgeSource.indexOf("checkVis.call(element");
+  const computedStyleCall = bridgeSource.indexOf("getComputedStyle(element)");
+
+  assert.ok(checkVisCall >= 0);
+  assert.ok(computedStyleCall > checkVisCall);
+});
+
+test("shadow DOM traversal is strictly bounded", () => {
+  assert.match(bridgeSource, /const maxShadowRoots = 64;/);
+  assert.match(bridgeSource, /const hostScanLimit = Math\.min\(all\.length, 400\);/);
+});

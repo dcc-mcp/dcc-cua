@@ -4,6 +4,7 @@ mod recording_audio;
 use recording_audio::bind_recording_request;
 mod task_payload;
 use task_payload::proposal_payload;
+mod browser_extension_bridge;
 mod capture_popup;
 mod frame_recovery;
 mod framing;
@@ -272,6 +273,8 @@ struct TaskProposal {
     session_open_attempted: bool,
     host_task: Option<OwnedHostTask>,
     uses_resident_host: bool,
+    resident_supports_extension_relay: bool,
+    resident_extension: Option<dcc_cua_host::ResidentBrowserExtensionState>,
     revoked: bool,
     cleanup: Option<Value>,
 }
@@ -698,6 +701,8 @@ impl TaskAuthorizationServer {
             session_open_attempted: false,
             host_task: None,
             uses_resident_host: false,
+            resident_supports_extension_relay: false,
+            resident_extension: None,
             revoked: false,
             cleanup: None,
         };
@@ -761,6 +766,7 @@ impl TaskAuthorizationServer {
             .revoke(&receipt.authorization_id)
             .map_err(|error| error.to_string())?;
         proposal.revoked = true;
+        proposal.resident_extension = None;
         crate::extension_transport::revoke(
             &mut self.extension_transport,
             &receipt.window_capability,
@@ -979,17 +985,19 @@ impl TaskAuthorizationServer {
             return Err("the dismiss_menu action scope grants only dismiss_menu, without activation, restoration or close".into());
         }
         capture_popup::validate_call_ceiling(proposal, &params)?;
-        if method == "browser_extension_call"
-            && !proposal
-                .registration
-                .allowed_browser_origins
-                .iter()
-                .any(|origin| {
-                    params.get("expected_origin").and_then(Value::as_str) == Some(origin.as_str())
-                })
+        if matches!(
+            method.as_str(),
+            "browser_extension_call" | "browser_extension_pair"
+        ) && !proposal
+            .registration
+            .allowed_browser_origins
+            .iter()
+            .any(|origin| {
+                params.get("expected_origin").and_then(Value::as_str) == Some(origin.as_str())
+            })
         {
             return Err(
-                "extension snapshot requires an exact task-authorized expected_origin".into(),
+                "extension operation requires an exact task-authorized expected_origin".into(),
             );
         }
         if proposal.session.is_none() {
@@ -1011,6 +1019,35 @@ impl TaskAuthorizationServer {
             params["request"] = json!({});
         }
         let performance_params = params.clone();
+        if proposal.uses_resident_host
+            && matches!(
+                method.as_str(),
+                "browser_extension_status" | "browser_extension_call" | "browser_extension_pair"
+            )
+        {
+            let mut host = browser_extension_bridge::dispatch_resident_extension_method(
+                proposal
+                    .session
+                    .as_mut()
+                    .expect("task session was initialized"),
+                proposal.resident_supports_extension_relay,
+                &mut proposal.resident_extension,
+                self.authority.authorization_host.as_ref(),
+                &method,
+                params,
+            )
+            .await?;
+            host["task_context"] = json!({
+                "provider": "dcc-cua",
+                "runtime_version": env!("CARGO_PKG_VERSION"),
+                "task_id": proposal_id,
+                "target": proposal.session.as_ref().map(LogicalTaskSession::target),
+                "native_action_popups": false,
+            });
+            self.performance
+                .record_task_call(&method, &performance_params, &host);
+            return super::mcp_output::project_tool_result(host, None, summary, projection);
+        }
         let response = proposal
             .session
             .as_mut()
@@ -1068,7 +1105,11 @@ async fn open_task_session(
         .ok_or_else(|| "task runtime lease was not issued".to_owned())?;
     let remote_endpoint = crate::resolve_host_endpoint(host_route).await;
     if let Some(endpoint) = remote_endpoint {
-        let grant = task_session_grant_with_receipt(proposal, None);
+        let mut grant = task_session_grant_with_receipt(proposal, None);
+        let wants_extension = proposal
+            .allowed_methods
+            .iter()
+            .any(|method| method.starts_with("browser_extension_"));
         proposal.uses_resident_host = true;
         proposal.session_open_attempted = true;
         let client = tokio::time::timeout(
@@ -1084,6 +1125,33 @@ async fn open_task_session(
         .map_err(|error| {
             format!("DCC-CUA task startup failed connecting to Resident Host {endpoint}: {error}")
         })?;
+        let resident_relay = client
+            .capabilities()
+            .iter()
+            .any(|cap| cap == "browser_extension_resident_relay_v1");
+        proposal.resident_supports_extension_relay = resident_relay;
+        if wants_extension {
+            if resident_relay {
+                grant["allow_browser_extension"] = json!(true);
+            } else {
+                let driver = ComputerUseDriver::create().map_err(|error| error.to_string())?;
+                tokio::time::timeout(
+                    Duration::from_millis(TASK_STARTUP_TIMEOUT_MS),
+                    crate::extension_transport::ensure(
+                        extension_transport,
+                        &driver,
+                        connection_id,
+                        &proposal.allowed_methods,
+                        &receipt.window_capability,
+                        &proposal.registration.target,
+                    ),
+                )
+                .await
+                .map_err(|_| {
+                    startup_timeout("provider transport readiness", TASK_STARTUP_TIMEOUT_MS)
+                })??;
+            }
+        }
         let open_timeout_ms = match proposal.registration.target {
             TrustedTaskAuthorizationTarget::OwnedBrowser(_) => 45_000,
             TrustedTaskAuthorizationTarget::ExactWindow { .. } => TASK_STARTUP_TIMEOUT_MS,
@@ -1092,18 +1160,43 @@ async fn open_task_session(
             Duration::from_millis(open_timeout_ms),
             client.open_logical_task_session(
                 task_session_id(proposal_id),
-                grant,
+                grant.clone(),
                 DEFAULT_IDLE_TIMEOUT_MS,
             ),
         )
         .await
-        .map_err(|_| startup_timeout("Resident Host open_session", open_timeout_ms))?;
-        return session.map_err(|error| {
+        .map_err(|_| startup_timeout("Resident Host open_session", open_timeout_ms))?
+        .map_err(|error| {
             if let HostClientError::Remote { response, .. } = &error {
                 proposal.cleanup = startup_cleanup_receipt(response);
             }
             format!("DCC-CUA task startup failed during Resident Host open_session: {error}")
-        });
+        })?;
+        if wants_extension
+            && let TrustedTaskAuthorizationTarget::ExactWindow {
+                process_id,
+                window_handle,
+            } = proposal.registration.target
+        {
+            let allow_browser_input = grant["allow_browser_input"].as_bool().unwrap_or(false);
+            let ext_state = dcc_cua_host::ResidentBrowserExtensionState::new(
+                authorization_host.as_ref(),
+                connection_id.unwrap_or("resident-connection"),
+                &receipt.authorization_id,
+                task_session_id(proposal_id),
+                proposal.registration.task_grant_id.clone(),
+                &proposal.registration.application_label,
+                receipt.window_capability.clone(),
+                process_id,
+                window_handle,
+                allow_browser_input,
+                proposal.registration.allowed_browser_origins.clone(),
+            )
+            .await
+            .map_err(|error| format!("resident browser extension lease failed: {error}"))?;
+            proposal.resident_extension = Some(ext_state);
+        }
+        return Ok(session);
     }
 
     let grant = task_session_grant_with_receipt(proposal, Some(receipt));
@@ -1205,9 +1298,10 @@ fn task_session_grant_with_receipt(
 ) -> Value {
     let browser = matches!(proposal.surface, TaskSurface::Browser);
     let allow_raw_input = proposal.registration.allowed_actions.iter().any(|scope| {
-        scope.input_kind == "raw_input"
+        (scope.input_kind == "raw_input"
             && (proposal.observation_mode == TaskObservationMode::Semantic
-                || scope.is_pixels_input())
+                || scope.is_pixels_input()))
+            || (receipt.is_none() && scope.action == "browser_extension_pair")
     });
     let allow_clipboard = proposal
         .registration
@@ -1295,6 +1389,7 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
                 "browser_snapshot"
                     | "browser_extension_status"
                     | "browser_extension_call"
+                    | "browser_extension_pair"
                     | "browser_prepare"
                     | "browser_navigate"
                     | "browser_click"
@@ -1315,12 +1410,22 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
     if method == "browser_extension_call"
         && !matches!(
             params.get("method").and_then(Value::as_str),
-            Some("snapshot" | "click" | "type" | "navigate")
+            Some(
+                "snapshot" | "click" | "type" | "navigate" | "set_input_files" | "reload_extension"
+            )
         )
     {
         return Err(
-            "the task bridge permits only extension snapshot, click, non-secret type, and granted navigation".into(),
+            "the task bridge permits only extension snapshot, click, non-secret type, granted navigation, granted file upload, and granted extension reload".into(),
         );
+    }
+    if method == "browser_extension_call"
+        && params["method"] == "reload_extension"
+        && params
+            .get("params")
+            .is_some_and(|value| !value.as_object().is_some_and(serde_json::Map::is_empty))
+    {
+        return Err("extension reload_extension accepts only an empty params object".into());
     }
     if method == "browser_extension_call" && params["method"] == "navigate" {
         let valid = params["params"].as_object().is_some_and(|object| {
@@ -1336,6 +1441,76 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
         });
         if !valid {
             return Err("extension navigation accepts only bounded snapshot_id and url".into());
+        }
+    }
+    if method == "browser_extension_call" && params["method"] == "set_input_files" {
+        let valid = params["params"].as_object().is_some_and(|object| {
+            object.len() == 3
+                && object
+                    .get("snapshot_id")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty() && id.len() <= 128)
+                && object
+                    .get("ref")
+                    .and_then(Value::as_str)
+                    .is_some_and(|id| !id.is_empty() && id.len() <= 128)
+                && object
+                    .get("files")
+                    .and_then(Value::as_array)
+                    .is_some_and(|files| {
+                        !files.is_empty()
+                            && files.len() <= 32
+                            && files.iter().all(|path| {
+                                path.as_str()
+                                    .is_some_and(|value| !value.is_empty() && value.len() <= 4096)
+                            })
+                    })
+        });
+        if !valid {
+            return Err(
+                "extension set_input_files accepts only bounded snapshot_id, ref, and 1..32 file paths"
+                    .into(),
+            );
+        }
+    }
+    if method == "browser_extension_pair" {
+        let object = params
+            .as_object()
+            .ok_or_else(|| "browser_extension_pair params must be an object".to_owned())?;
+        let allowed_keys = [
+            "expected_origin",
+            "extension_name",
+            "activate_if_needed",
+            "timeout_ms",
+        ];
+        if !object
+            .keys()
+            .all(|key| allowed_keys.contains(&key.as_str()))
+        {
+            return Err("browser_extension_pair contains unsupported fields".into());
+        }
+        let origin_ok = object
+            .get("expected_origin")
+            .and_then(Value::as_str)
+            .is_some_and(|origin| !origin.is_empty() && origin.len() <= 2048);
+        let name_ok = object.get("extension_name").is_none_or(|value| {
+            value
+                .as_str()
+                .is_some_and(|name| !name.trim().is_empty() && name.len() <= 128)
+        });
+        let activate_ok = object
+            .get("activate_if_needed")
+            .is_none_or(Value::is_boolean);
+        let timeout_ok = object.get("timeout_ms").is_none_or(|value| {
+            value
+                .as_u64()
+                .is_some_and(|ms| (1_000..=30_000).contains(&ms))
+        });
+        if !(origin_ok && name_ok && activate_ok && timeout_ok) {
+            return Err(
+                "browser_extension_pair requires a bounded expected_origin and optional extension_name, activate_if_needed, and timeout_ms (1000..=30000)"
+                    .into(),
+            );
         }
     }
     if method == "capture_preparation_begin" {

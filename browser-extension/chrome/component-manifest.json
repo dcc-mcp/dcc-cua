@@ -26,6 +26,8 @@
     "explicit_tab_pairing_v1",
     "semantic_snapshot_v1",
     "dom_click_v1",
-    "dom_replace_text_v1"
+    "dom_replace_text_v1",
+    "tab_navigation_v1",
+    "dom_set_input_files_v1"
   ]
 }

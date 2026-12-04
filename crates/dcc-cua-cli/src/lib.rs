@@ -17,6 +17,7 @@ mod browser_extension;
 mod capture_proof;
 mod cli_args;
 mod connection_diagnostics;
+mod cua_config;
 mod extension_transport;
 mod failure_output;
 mod host_lifecycle;
@@ -34,6 +35,7 @@ mod profile_state;
 mod resident_host;
 mod secret_vault;
 mod semantic_profile;
+mod swarm_cursors;
 mod task_script;
 mod update;
 mod workflow;
@@ -139,12 +141,17 @@ fn terminal_error_output(arguments: &[OsString]) -> TerminalErrorOutput {
     let native_messaging = first_text.is_some_and(|argument| {
         argument.starts_with("chrome-extension://") || argument.starts_with("moz-extension://")
     }) || (arguments.len() >= 2
-        && first
-            .and_then(|argument| std::path::Path::new(argument).extension())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
-        && arguments[1]
-            .to_str()
-            .is_some_and(|argument| !argument.starts_with('-')));
+        && first_text.is_some_and(|argument| argument.starts_with("--parent-window="))
+        && arguments[1].to_str().is_some_and(|argument| {
+            argument.starts_with("chrome-extension://") || argument.starts_with("moz-extension://")
+        }))
+        || (arguments.len() >= 2
+            && first
+                .and_then(|argument| std::path::Path::new(argument).extension())
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+            && arguments[1]
+                .to_str()
+                .is_some_and(|argument| !argument.starts_with('-')));
     let profile_state_watch = first_text == Some("profile-state")
         && arguments
             .iter()
@@ -326,6 +333,14 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
     }
     if command == "host-jsonl" {
         host_jsonl(&flags).await?;
+        return Ok(());
+    }
+    if command == "swarm-cursors" {
+        swarm_cursors::run(&flags)?;
+        return Ok(());
+    }
+    if command == "config" {
+        cua_config::run(&flags)?;
         return Ok(());
     }
     if matches!(command.as_str(), "mcp-server" | "task-jsonl") {

@@ -4,8 +4,32 @@ export const PROTOCOL_MAX = 1;
 export const MAX_REQUEST_ID_CHARS = 128;
 export const MAX_TEXT_CHARS = 4096;
 export const MAX_SNAPSHOT_NODES = 300;
+export const MAX_UPLOAD_FILES = 32;
+export const MAX_UPLOAD_FILE_BYTES = 128 * 1024 * 1024;
+export const MAX_UPLOAD_TOTAL_BYTES = 256 * 1024 * 1024;
+export const MAX_UPLOAD_CHUNK_BASE64_CHARS = 700_000;
+export const MAX_UPLOAD_CHUNKS_PER_FILE = 256;
+export const MAX_UPLOAD_ID_CHARS = 128;
+export const MAX_FILE_NAME_CHARS = 255;
+export const MAX_MIME_TYPE_CHARS = 128;
 
-export type NativeMethod = "ping" | "snapshot" | "click" | "type" | "navigate" | "unpair";
+export type NativeMethod =
+  | "ping"
+  | "snapshot"
+  | "click"
+  | "type"
+  | "navigate"
+  | "upload_chunk"
+  | "set_input_files"
+  | "unpair"
+  | "reload_extension";
+
+export type UploadFileDescriptor = {
+  name: string;
+  mime_type: string;
+  size: number;
+  sha256: string;
+};
 
 export type NativeHelloAck = {
   schema: typeof PROTOCOL_SCHEMA;
@@ -33,7 +57,23 @@ export type NativeRequest =
       text: string;
       replace: true;
     })
-  | (PairedRequestBase & { method: "unpair" });
+  | (PairedRequestBase & {
+      method: "upload_chunk";
+      upload_id: string;
+      file_index: number;
+      chunk_index: number;
+      total_chunks: number;
+      data_base64: string;
+    })
+  | (PairedRequestBase & {
+      method: "set_input_files";
+      snapshot_id: string;
+      ref: string;
+      upload_id: string;
+      files: UploadFileDescriptor[];
+    })
+  | (PairedRequestBase & { method: "unpair" })
+  | (PairedRequestBase & { method: "reload_extension" });
 
 export type Pairing = {
   session_nonce: string;
@@ -43,7 +83,17 @@ export type Pairing = {
   document_id: string;
 };
 
-const METHODS = new Set<NativeMethod>(["ping", "snapshot", "click", "type", "navigate", "unpair"]);
+const METHODS = new Set<NativeMethod>([
+  "ping",
+  "snapshot",
+  "click",
+  "type",
+  "navigate",
+  "upload_chunk",
+  "set_input_files",
+  "unpair",
+  "reload_extension",
+]);
 const COMMON_KEYS = new Set(["schema", "request_id", "method", "session_nonce", "tab_id"]);
 const METHOD_KEYS: Record<NativeMethod, ReadonlySet<string>> = {
   ping: new Set(),
@@ -51,7 +101,10 @@ const METHOD_KEYS: Record<NativeMethod, ReadonlySet<string>> = {
   click: new Set(["snapshot_id", "ref"]),
   type: new Set(["snapshot_id", "ref", "text", "replace"]),
   navigate: new Set(["snapshot_id", "url", "deadline_unix_ms"]),
+  upload_chunk: new Set(["upload_id", "file_index", "chunk_index", "total_chunks", "data_base64"]),
+  set_input_files: new Set(["snapshot_id", "ref", "upload_id", "files"]),
   unpair: new Set(),
+  reload_extension: new Set(),
 };
 
 export function isObject(value: unknown): value is Record<string, unknown> {
@@ -70,6 +123,76 @@ export function positiveInteger(value: unknown, name: string): number {
     throw new Error(`${name} must be a positive safe integer`);
   }
   return value as number;
+}
+
+export function nonNegativeInteger(value: unknown, name: string, maximum: number): number {
+  if (!Number.isSafeInteger(value) || (value as number) < 0 || (value as number) > maximum) {
+    throw new Error(`${name} must be an integer between 0 and ${maximum}`);
+  }
+  return value as number;
+}
+
+const SAFE_MIME_RE = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$/u;
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/u;
+const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/u;
+const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/u;
+
+export function validateUploadChunkPayload(message: Record<string, unknown>) {
+  const upload_id = boundedString(message.upload_id, "upload_id", MAX_UPLOAD_ID_CHARS);
+  const file_index = nonNegativeInteger(message.file_index, "file_index", MAX_UPLOAD_FILES - 1);
+  const total_chunks = positiveInteger(message.total_chunks, "total_chunks");
+  if (total_chunks > MAX_UPLOAD_CHUNKS_PER_FILE) {
+    throw new Error(`total_chunks must be between 1 and ${MAX_UPLOAD_CHUNKS_PER_FILE}`);
+  }
+  const chunk_index = nonNegativeInteger(message.chunk_index, "chunk_index", total_chunks - 1);
+  if (
+    typeof message.data_base64 !== "string" ||
+    message.data_base64.length > MAX_UPLOAD_CHUNK_BASE64_CHARS ||
+    !BASE64_RE.test(message.data_base64)
+  ) {
+    throw new Error(
+      `data_base64 must be valid base64 of at most ${MAX_UPLOAD_CHUNK_BASE64_CHARS} characters`,
+    );
+  }
+  return { upload_id, file_index, chunk_index, total_chunks, data_base64: message.data_base64 };
+}
+
+export function validateUploadFileDescriptors(value: unknown): UploadFileDescriptor[] {
+  if (!Array.isArray(value) || value.length < 1 || value.length > MAX_UPLOAD_FILES) {
+    throw new Error(`files must contain between 1 and ${MAX_UPLOAD_FILES} entries`);
+  }
+  let totalBytes = 0;
+  const descriptors: UploadFileDescriptor[] = [];
+  const allowedKeys = new Set(["name", "mime_type", "size", "sha256"]);
+  for (const item of value) {
+    if (!isObject(item)) {
+      throw new Error("each upload file descriptor must be an object");
+    }
+    for (const key of Object.keys(item)) {
+      if (!allowedKeys.has(key)) {
+        throw new Error(`unexpected upload file descriptor field: ${key}`);
+      }
+    }
+    const name = boundedString(item.name, "file name", MAX_FILE_NAME_CHARS);
+    if (name === "." || name === ".." || name.includes("/") || name.includes("\\") || CONTROL_CHAR_RE.test(name)) {
+      throw new Error("file name must be a safe single basename");
+    }
+    const mime_type = boundedString(item.mime_type, "mime_type", MAX_MIME_TYPE_CHARS);
+    if (!SAFE_MIME_RE.test(mime_type)) {
+      throw new Error("mime_type must be a valid MIME type");
+    }
+    const size = nonNegativeInteger(item.size, "file size", MAX_UPLOAD_FILE_BYTES);
+    totalBytes += size;
+    if (totalBytes > MAX_UPLOAD_TOTAL_BYTES) {
+      throw new Error(`total upload size exceeds ${MAX_UPLOAD_TOTAL_BYTES} bytes`);
+    }
+    const sha256 = boundedString(item.sha256, "sha256", 64);
+    if (!SHA256_HEX_RE.test(sha256)) {
+      throw new Error("sha256 must be 64 lowercase hexadecimal characters");
+    }
+    descriptors.push({ name, mime_type, size, sha256 });
+  }
+  return descriptors;
 }
 
 function nativeMethod(value: unknown): NativeMethod {
@@ -149,8 +272,11 @@ export function validateNativeRequest(message: unknown): NativeRequest {
     return { ...base, method, max_nodes: maxNodes as number };
   }
 
-  if (method === "unpair") {
+  if (method === "unpair" || method === "reload_extension") {
     return { ...base, method };
+  }
+  if (method === "upload_chunk") {
+    return { ...base, method, ...validateUploadChunkPayload(message) };
   }
   if (method === "navigate") {
     const url = new URL(boundedString(message.url, "url", 2048));
@@ -167,6 +293,15 @@ export function validateNativeRequest(message: unknown): NativeRequest {
   };
   if (method === "click") {
     return { ...base, method, ...evidence };
+  }
+  if (method === "set_input_files") {
+    return {
+      ...base,
+      method,
+      ...evidence,
+      upload_id: boundedString(message.upload_id, "upload_id", MAX_UPLOAD_ID_CHARS),
+      files: validateUploadFileDescriptors(message.files),
+    };
   }
   if (typeof message.text !== "string" || message.text.length > MAX_TEXT_CHARS) {
     throw new Error(`text must be a string of at most ${MAX_TEXT_CHARS} characters`);
@@ -192,6 +327,8 @@ export function buildHello(pairing: Pairing, extension: { id: string; version: s
       "dom_click_v1",
       "dom_replace_text_v1",
       "tab_navigation_v1",
+      "dom_set_input_files_v1",
+      "extension_reload_v1",
     ],
     pairing,
   };

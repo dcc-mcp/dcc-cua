@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand/dcc-cua-logo.png" alt="CUA logo" width="900">
+  <img src="assets/brand/dcc-cua-logo.png" alt="DCC-CUA Voxy Logo" width="880">
 </p>
 
 <p align="center">
@@ -25,6 +25,90 @@ Blender 和 Max 串行录像构建的是 Alpine、Transit、Expedition，共 230
 
 安装后的 Blender 配方生成 230 部件版本。Maya 与 Max 的批处理配方使用同一套 41 部件设计，方便比较。
 [运行批处理配方](plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/references/rebuild.md) · [录制区间与素材来源](docs/showcase/README.md#modeling-recordings)。
+
+## Voxy 蜂群光标与自定义皮肤
+
+`dcc-cua` 默认内置 DCC-MCP 专属 **Voxy（2.5D 细分默认立方体）** 伙伴形象，统一覆盖
+Maya、Blender、3ds Max、Houdini 桌面窗口与 Chrome MV3 浏览器扩展（`browser-extension/chrome/swarm-overlay.ts`）。
+
+### 核心特性（全开放可定制形象、动作与特效）
+
+- **声明式动作编排（`motion`）**：无需重新编译 Rust，直接在 JSON 中切换 5 种待机动画（`orbital_hover`、`figure8_float`、`bouncy_hop`、`gentle_bob`、`still`）与 5 种完成庆祝动作（`confetti_hop`、`ring_burst`、`halo_spin`、`sparkle_rise`、`none`），并可自由调节悬浮幅度、跳跃高度、注视转头强度、眨眼间隔、点击弹跳力度与弹簧阻尼（`spring_omega`）。
+- **声明式特效与状态信号绑定（`effects`）**：自由定制点击爆发粒子（`voxels` / `rings` / `sparks` / `stars` / `none`）、庆祝礼花配色与数量、完成徽章（`check_orb` / `star_orb` / `halo_ring` / `none`）、信号光环风格、标签胶囊配色，以及 **`impression_overrides`**（把 `sculpt`、`smooth`、`sim`、`render`、`click` 等任意状态或 DCC 修改器映射到自定义颜色、短徽章文本和尺寸缩放）。
+- **自带透明 PNG 形象一键替换（`body_shape: "custom_sprite"`）**：任意工作室或开发者都可以直接放入自己的透明 PNG 吉祥物/Logo（支持单图 `idle` 或按心情切换 `work`/`look`/`happy`/`warn`），自动继承弹簧物理、待机/庆祝动画、挤压拉伸、视线水平翻转（`flip_with_gaze`）、点击特效与多 Agent 分裂缩放，原生 DCC 窗口与 Chrome 浏览器 1:1 同步生效。
+- **原生兼容 OpenAI Codex 桌面宠物生态（`body_shape: "sprite_atlas"` 与 `codex:<id>`）**：直接零转换复用任意社区 **Codex Pet**（`~/.codex/pets/<id>/pet.json` + `spritesheet.webp`/`.png`，同时支持 v1 `8×9` 与 v2 `8×11` 16 方向视线帧），默认尺寸专为 CUA 鼠标灵巧比例调优（`scale: 0.98`，`mother_radius: 20`，`sub_agent_radius: 15`），并动态完整映射 **9 套 v1 + 2 行 v2 动作状态**：
+  - `Row 0 idle`（待机）、`Row 1 move_right` / `Row 2 move_left`（水平/斜向疾跑）、`Row 3 wave`（入场/交接自动挥手或 `shy`/`wave` 动词）、`Row 4 happy`（完成跳跃）、`Row 5 warn`（异常/重试）、`Row 6 wait`（等待/审批/思考）、`Row 7 work`（活跃 DCC/浏览器工具态）、`Row 8 review`（审视/巡检）、以及 v2 `Rows 9–10`（16 方向顺时针 `look_at` 注视）。
+- **多层动态状态粒子与交互特效**：高速移动自动产生渐隐速度尾迹微粒；`work` 呈现旋转发光能量彗星弧；`wait` 升级为 6 点渐变彗尾加载环；`review` 沿 `look_at` 方向显示聚焦准星；`wave` 弹出四角欢迎星光；`warn` 呈现双层琥珀警戒脉冲；`happy` 爆发带抛物线升腾感的彩色体素与四角星礼花；同时为 `sculpt`、`smooth`、`bevel`、`light`、`sim`、`render`、`mirror`、`array` 等 DCC 信号提供实时专属微粒反馈。
+- **1K / 2K / 4K 分辨率自适应缩放与独立字体/光标调节**：基于 DPI 归一化逻辑视口高度（默认基准 `reference_height: 1080`）自动在 720p / 1K（1080p）/ 2K（1440p）/ 4K（2160p）屏幕间平滑适配光标与文字大小（绝不与系统 DPI 缩放重复叠加），并支持独立配置 `cursor_scale`（`0.5..2.5`）与 `font_scale`（`0.6..2.2`），原生桌面与 Chrome MV3 扩展同步生效。
+- **跟随当前皮肤动态变色的呼吸边框（`--dock frame`，默认）**：Agent 操作期间默认隐藏右上角状态胶囊，沿用经典 4 边呼吸渐隐窗口边框，并自动跟随当前 Voxy / 自定义 PNG / Codex 宠物的 `palette.primary` ↔ `palette.secondary` 实时换色（需要顶部状态栏或 Hive 列表时仍可显式传入 `--dock hud` / `--dock feed`，纯光标用 `--dock off`）。
+- **2.5D 视线与转头追踪（`look_at`）**：传入 `"look_at": [x, y]` 后，伙伴形象会明显转动正面与瞳孔，实时注视参考图、Maya NURBS 控制器滑块、Houdini 节点或浏览器搜索框。
+- **多尺寸动态蜂群层级（`parent_id` + `radius`）**：从主代理 Mother（`radius: 28..34`）动态分裂出专项子代理（`18..22`）与微型侦察体素（`12..15`），尺寸通过弹簧平滑过渡。
+
+### 统一配置体系（`$DCC_CUA_HOME/config.json`）与皮肤搜索路径
+
+`dcc-cua` 采用业内标准的 **五级分层继承配置**（优先级从高到低，JSON Schema 见 [`docs/schemas/cua-config-v1.schema.json`](docs/schemas/cua-config-v1.schema.json)）：
+
+1. **CLI 参数**：`--skin`、`--config`、`--skin-dir`、`--codex-pet-dir`、`--cursor-scale`、`--font-scale`、`--dock`、`--cursor-style`、`--adaptive-resolution` / `--no-adaptive-resolution`、`--reference-height`
+2. **环境变量**：`DCC_CUA_HOME`（默认 `~/.dcc-cua`）、`DCC_CUA_CONFIG`、`DCC_CUA_SKIN_JSON`、`DCC_CUA_SKIN_PATH`、`DCC_CUA_SKIN`、`DCC_CUA_SKIN_PATHS`（Windows 用 `;`、Unix 用 `:` 分隔）、`DCC_CUA_CODEX_PETS_DIR`、`DCC_CUA_CURSOR_SCALE`、`DCC_CUA_FONT_SCALE`、`DCC_CUA_ADAPTIVE_RESOLUTION`、`DCC_CUA_REFERENCE_HEIGHT`、`DCC_CUA_DOCK`、`DCC_CUA_CURSOR_STYLE`
+3. **工作区配置**：`.dcc-mcp/cua-config.json`（及快捷皮肤 `.dcc-mcp/cua-skin.json`）
+4. **用户 Home 统一配置**：`$DCC_CUA_HOME/config.json`（默认 `~/.dcc-cua/config.json`，自动搜索 `$DCC_CUA_HOME/skins/` 与 `$DCC_CUA_HOME/pets/`）
+5. **内置兜底默认值**：`voxy` 皮肤、`dock: "frame"`、`cursor_scale: 1.0`、`font_scale: 1.0`、`adaptive_resolution: true`（`reference_height: 1080`）
+
+通过全新 `dcc-cua config` 子命令直接管理配置、搜索路径与皮肤列表：
+
+```powershell
+# 初始化 ~/.dcc-cua/config.json 与 ~/.dcc-cua/skins/
+dcc-cua config init
+
+# 保存默认皮肤、光标/字体缩放倍率与团队共享皮肤搜索路径
+dcc-cua config set --skin codex:boba --cursor-scale 1.05 --font-scale 1.10 --add-skin-dir D:\studio\cua-skins
+
+# 查看最终生效配置以及每个字段的来源（cli / env / workspace / home / default）
+dcc-cua config show
+
+# 列出所有内置预设、搜索路径中的自定义皮肤及已安装的 Codex 宠物
+dcc-cua config skins
+```
+
+### 内置动画与自定义 Agent 皮肤包（`assets/skins/`）
+
+| 皮肤文件 | 预设别名 | 形态与风格 |
+| --- | --- | --- |
+| `assets/skins/voxy-default.skin.json` | `voxy`（默认） | `voxy_subd` — 品牌青蓝 2.5D SubD 立方体，`orbital_hover` + `confetti_hop` |
+| `assets/skins/voxy-studio-mint.skin.json` | `mint` | `voxy_subd` — 翡翠薄荷工作室配色，3 枚环绕体素 |
+| `assets/skins/voxy-ember-forge.skin.json` | `ember` | `voxy_subd` — 暖橙熔炉主题，`bouncy_hop` + `sparks` + `sparkle_rise` |
+| `assets/skins/voxy-hyper-violet.skin.json` | `violet` | `voxy_subd` — 暗色赛博紫 + 霓虹青护目镜，`halo_spin` + `stars` |
+| `assets/skins/voxy-blueprint-wire.skin.json` | `blueprint` | `voxy_subd` — 低细分 CAD / Maya 蓝图立方体，`corners` 框线 + `ring_burst` |
+| `assets/skins/orb-companion.skin.json` | `orb` | `orb_bot` — 发光 AI 悬浮球体，`figure8_float` + `ring_burst` + `halo_ring` |
+| `assets/skins/prism-fx.skin.json` | `prism` | `diamond_prism` — 切面 FX 晶棱，`gentle_bob` + `sparkle_rise` + `star_orb` |
+| `assets/skins/hexie-protocol.skin.json` | `hexie` | `hexie_protocol` — MCP 协议六边形 + 牵引顶点节点 |
+| `assets/skins/nody-bezier.skin.json` | `nody` | `nody_bezier` — 贝塞尔水滴节点 + 双切线手柄 |
+| `assets/skins/custom-agent-sprite.skin.json` | *（文件路径）* | `custom_sprite` — 社区自带透明 PNG Agent 示例（`Kitsune Bot`） |
+
+### 30 秒替换成你自己的 Agent 形象、动作与特效
+
+1. **一条命令从任意透明 PNG 生成专属 Agent 皮肤包**（自动内嵌 Base64 并完成校验）：
+   ```powershell
+   python skills/cua-skin-authoring/scripts/init_skin.py `
+     --id "studio.my-agent" --name "My Studio Bot" `
+     --from-image path/to/my-agent.png `
+     --idle bouncy_hop --celebrate sparkle_rise --burst stars --done-badge star_orb `
+     --output .dcc-mcp/cua-skin.json
+   ```
+   *（也可用 `--template voxy|orb|prism|hexie|nody` 生成参数化模板，并参考
+   [`docs/schemas/swarm-skin-v1.schema.json`](docs/schemas/swarm-skin-v1.schema.json)
+   与 [`skills/cua-skin-authoring/SKILL.md`](skills/cua-skin-authoring/SKILL.md) 定制 `motion`、`effects` 和 `impression_overrides`。）*
+2. **校验皮肤合规性**：
+   ```powershell
+   python skills/cua-skin-authoring/scripts/validate_skin.py .dcc-mcp/cua-skin.json
+   ```
+3. **通过以下 4 种方式注入或热替换（优先级从高到低）**：
+   - **CLI 参数**：`dcc-cua swarm-cursors --window-id <HWND> --skin assets/skins/custom-agent-sprite.skin.json`（或简写 `--skin orb`）
+   - **运行期 JSONL 热切换**：发送 `{"configure": {"skin": { ... }}}` 或 `{"configure": {"skin_name": "prism"}}`
+   - **环境变量**：`DCC_CUA_SKIN`（预设别名或文件路径）、`DCC_CUA_SKIN_PATH` 或内联 JSON `DCC_CUA_SKIN_JSON`
+   - **项目/全局配置文件**：将校验通过的皮肤放入项目根目录 `.dcc-mcp/cua-skin.json` 或用户目录 `~/.dcc-mcp/cua-skin.json`
+4. **浏览器扩展自动化配置与换肤**：运行
+   `python scripts/setup-browser-extension.py --mode isolated-launch --skin assets/skins/custom-agent-sprite.skin.json`，即可在干净隔离的 Chrome 实例中自动加载 MV3 扩展并同步你的自定义 Agent 形象。
 
 项目最初来自 `dcc-mcp-core`，现在由独立仓库维护通用的 Host 协议、安全边界和
 平台能力。`dcc-mcp-core` 是它的使用方，而不是运行时依赖。发布包内只有一个

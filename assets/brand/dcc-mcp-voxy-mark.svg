@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-label="DCC-CUA Voxy App Icon">
+  <title>DCC-CUA Voxy Official Icon</title>
+  <defs>
+    <linearGradient id="iconBg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#071530"/>
+      <stop offset="55%" stop-color="#0B1F45"/>
+      <stop offset="100%" stop-color="#103066"/>
+    </linearGradient>
+    <radialGradient id="iconGlow" cx="50%" cy="46%" r="52%">
+      <stop offset="0%" stop-color="#16B9E6" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#0B1F45" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="iconRim" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#2DD4BF" stop-opacity="0.65"/>
+    </linearGradient>
+    <linearGradient id="frontFace" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#38D4F8"/>
+      <stop offset="60%" stop-color="#16B9E6"/>
+      <stop offset="100%" stop-color="#0EA5D9"/>
+    </linearGradient>
+    <linearGradient id="sideBevel" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0E84EE"/>
+      <stop offset="100%" stop-color="#0859B8"/>
+    </linearGradient>
+  </defs>
+
+  <!-- Rounded Squircle Icon Container -->
+  <rect x="24" y="24" width="976" height="976" rx="224" fill="url(#iconBg)"/>
+  <rect x="24" y="24" width="976" height="976" rx="224" fill="url(#iconGlow)"/>
+  <rect x="28" y="28" width="968" height="968" rx="220" fill="none" stroke="url(#iconRim)" stroke-width="10"/>
+
+  <!-- Orbiting Voxels (top-left) -->
+  <rect x="138" y="168" width="102" height="102" rx="28" fill="#16B9E6"/>
+  <rect x="92" y="314" width="70" height="70" rx="20" fill="#0A74DA"/>
+  <rect x="786" y="178" width="68" height="68" rx="18" fill="#2DD4BF"/>
+
+  <!-- 2.5D Cobalt side-bevel depth -->
+  <rect x="218" y="256" width="568" height="552" rx="176" fill="url(#sideBevel)"/>
+  <!-- Luminous Cyan front face -->
+  <rect x="296" y="256" width="516" height="552" rx="176" fill="url(#frontFace)"/>
+  <!-- Inner specular pixel -->
+  <rect x="330" y="318" width="68" height="68" rx="18" fill="#E9F6FB" fill-opacity="0.92"/>
+
+  <!-- Expressive Rounded-Square Voxel Eyes (crisp down to 16x16!) -->
+  <rect x="394" y="440" width="124" height="160" rx="42" fill="#E9F6FB"/>
+  <rect x="574" y="440" width="124" height="160" rx="42" fill="#E9F6FB"/>
+  <rect x="432" y="478" width="62" height="92" rx="22" fill="#0B1F45"/>
+  <rect x="612" y="478" width="62" height="92" rx="22" fill="#0B1F45"/>
+  <circle cx="450" cy="500" r="12" fill="#E9F6FB"/>
+  <circle cx="630" cy="500" r="12" fill="#E9F6FB"/>
+
+  <!-- Integrated CUA Precision Pointer Chevron Badge (bottom-right) -->
+  <g transform="translate(684, 650)">
+    <path d="M 24 14 L 194 78 L 116 112 L 82 190 Z" fill="#E9F6FB" stroke="#0B1F45" stroke-width="28" stroke-linejoin="round"/>
+    <path d="M 24 14 L 194 78 L 116 112 L 82 190 Z" fill="#E9F6FB"/>
+  </g>
+</svg>

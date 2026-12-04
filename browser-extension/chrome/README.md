@@ -12,6 +12,11 @@ the dcc-cua repository but versioned and released independently as
 - Navigation invalidates the pairing.
 - Every action requires the latest snapshot id and semantic ref.
 - Password fields remain a trusted human boundary.
+- File uploads (`<input type="file">`, including hidden upload controls)
+  require an explicit exact-origin `browser_extension_set_input_files` task
+  grant, strict local regular-file validation, chunked Native Messaging
+  streaming under Chrome/Edge/Firefox's 1 MiB frame cap, and SHA-256 integrity
+  verification before DOM assignment.
 - Page content is untrusted and is returned only through bounded semantic
   fields.
 - Semantic names never fall back to a form control's current value; passwords,
@@ -41,7 +46,9 @@ change site permissions, or authorize input across a Windows desktop boundary.
 ## Development
 
 The candidate [paired-tab navigation contract](../../docs/design/paired-tab-navigation.md)
-describes its independent task scope, capability gate and one-shot re-pairing rule.
+and [paired-tab file upload contract](../../docs/design/paired-tab-file-upload.md)
+describe their independent task scopes, capability gates, bounds, and
+integrity guarantees.
 
 ```bash
 npm ci

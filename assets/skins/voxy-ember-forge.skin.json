@@ -1,0 +1,61 @@
+{
+  "schema": "dcc-cua.skin.v1",
+  "id": "dcc-mcp.voxy.ember-forge",
+  "name": "Voxy Ember Forge",
+  "author": "DCC-MCP",
+  "version": "1.1.0",
+  "body_shape": "voxy_subd",
+  "palette": {
+    "primary": "#F97316",
+    "secondary": "#C2410C",
+    "accent": "#FACC15",
+    "navy": "#2A1208",
+    "eye": "#FFF7ED",
+    "pupil": "#2A1208",
+    "blush": "#FB7185",
+    "tab": "#3A3D42",
+    "success": "#34D399",
+    "warn": "#FDE047",
+    "swarm_palette": [
+      "#F97316",
+      "#FB923C",
+      "#F43F5E",
+      "#FACC15",
+      "#EA580C",
+      "#E11D48",
+      "#F59E0B",
+      "#EC4899"
+    ],
+    "role_colors": {
+      "sculpt": "#F97316",
+      "smooth": "#FB923C",
+      "modifier": "#EA580C",
+      "rig": "#FACC15",
+      "light": "#FDE047",
+      "uv": "#F43F5E",
+      "browser": "#F97316",
+      "cua": "#E11D48"
+    }
+  },
+  "geometry": {
+    "subd_idle": 0.60,
+    "subd_work": 0.28,
+    "bevel_depth": 0.18,
+    "eye_style": "voxel_square",
+    "smin_pair_k": 0.72,
+    "smin_latch_k": 0.50,
+    "breathing_amp": 0.036,
+    "stretch_max": 0.30,
+    "zero_halo": true
+  },
+  "particles": {
+    "kind": "voxels",
+    "count": 4,
+    "orbit_speed": 4.8
+  },
+  "swarm_split": {
+    "mother_radius": 28.0,
+    "sub_agent_radius": 19.0,
+    "inherit_body_shape": true
+  }
+}

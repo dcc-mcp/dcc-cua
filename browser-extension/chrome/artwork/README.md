@@ -1,18 +1,19 @@
 # Browser artwork provenance
 
-These proposed store assets derive from the repository's existing CUA cursor
-mark. They are original AI-assisted artwork prepared on 2026-08-28, not product
-screenshots or evidence of store approval. The project owner should review the
-artwork before a store submission.
+These store assets derive from the repository's native vector **Voxy × DCC-CUA**
+brand mark (`assets/brand/dcc-mcp-voxy-mark.svg`), rendered deterministically via
+`resvg` on 2026-12-03. They are original brand artwork, not product screenshots
+or evidence of store approval.
 
 | Source | SHA-256 |
 | --- | --- |
-| `browser-icon-source.png` | `aba84d4a4a3b21f669ca3812d6b1081484043170f4c04bce83e7bbf7e2e108cf` |
-| `promo-source.png` | `8356d2a7133c175466d477166dffc2c86c3f7c0342785a844d20d791694671a8` |
+| `browser-icon-source.png` | `a1e4159e0d0016b042ecaf95303e85afad86671c17b8becaafd8b48ea42a8505` |
+| `promo-source.png` | `ea87f047b834d5398fda76da5ea8ff572680474f2c097fd33a29da7cf00c8d74` |
 
-The icon source has a white background. The 128px packaged variant adds 16px
-of real transparent padding; it does not use a painted transparency grid.
-The promotional tile has no product UI, testimonials or approval badges.
+The icon source uses the rounded deep-navy Voxy × CUA squircle on a transparent
+canvas. The 128px packaged variant adds 16px of real transparent padding; it does
+not use a painted transparency grid. The promotional tile has no product UI,
+testimonials, or approval badges.
 
 Regenerate the checked-in PNGs from the repository root:
 

@@ -1,24 +1,83 @@
 import assert from "node:assert/strict";
+import { createHash, randomUUID, webcrypto } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { stripTypeScriptTypes } from "node:module";
 import { runInNewContext } from "node:vm";
-import { randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { validateContentCommand } from "../content-protocol.ts";
-import { isObject } from "../protocol.ts";
+import { MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES, isObject } from "../protocol.ts";
 import { snapshotElementName } from "../snapshot-name.ts";
+import {
+  BrowserSwarmOverlay,
+  VOXY_DEFAULT_SKIN,
+  isSafeSpriteDataUri,
+  resolvePresetSkin,
+} from "../swarm-overlay.ts";
 
-function fixture() {
+function fixture(options?: {
+  tagName?: string;
+  type?: string;
+  role?: string | null;
+  hidden?: boolean;
+  display?: string;
+  rect?: { top: number; left: number; bottom: number; right: number; width: number; height: number };
+  multiple?: boolean;
+  accept?: string;
+  ariaLabel?: string | null;
+}) {
   let listener: (message: unknown, sender: unknown, response: (value: any) => void) => boolean;
+  class FakeFile {
+    parts: Uint8Array[];
+    name: string;
+    type: string;
+    size: number;
+    constructor(parts: Uint8Array[], name: string, init?: { type?: string }) {
+      this.parts = parts;
+      this.name = name;
+      this.type = init?.type ?? "";
+      this.size = parts.reduce((sum, part) => sum + part.byteLength, 0);
+    }
+  }
+  class FakeDataTransfer {
+    private list: FakeFile[] = [];
+    items = { add: (file: FakeFile) => { this.list.push(file); } };
+    get files() { return this.list; }
+  }
+  class FakeEvent {
+    type: string;
+    bubbles: boolean;
+    constructor(type: string, init?: { bubbles?: boolean }) {
+      this.type = type;
+      this.bubbles = Boolean(init?.bubbles);
+    }
+  }
   class Element {
-    tagName = "BUTTON"; type = "button"; hidden = false; isConnected = true; tabIndex = 0;
-    textContent = "Continue"; innerText = "Continue"; isContentEditable = false;
-    disabled = false; clicks = 0;
-    getAttribute(name: string) { return name === "role" ? "button" : null; }
-    getBoundingClientRect() { return { top: 1, left: 1, bottom: 20, right: 30, width: 29, height: 19 }; }
+    tagName = options?.tagName ?? "BUTTON";
+    type = options?.type ?? "button";
+    hidden = options?.hidden ?? false;
+    isConnected = true;
+    tabIndex = 0;
+    textContent = options?.type === "file" ? "" : "Continue";
+    innerText = options?.type === "file" ? "" : "Continue";
+    isContentEditable = false;
+    disabled = false;
+    multiple = options?.multiple ?? false;
+    accept = options?.accept ?? "";
+    files: FakeFile[] | null = null;
+    clicks = 0;
+    dispatchedEvents: string[] = [];
+    getAttribute(name: string) {
+      if (name === "role") return options?.role === undefined ? "button" : options.role;
+      if (name === "aria-label") return options?.ariaLabel ?? null;
+      return null;
+    }
+    getBoundingClientRect() {
+      return options?.rect ?? { top: 1, left: 1, bottom: 20, right: 30, width: 29, height: 19 };
+    }
     matches(selector: string) { return selector === ":disabled" ? this.disabled : true; }
     hasAttribute() { return false; }
     click() { this.clicks += 1; }
+    dispatchEvent(event: FakeEvent) { this.dispatchedEvents.push(event.type); return true; }
   }
   const element = new Element();
   let source = readFileSync(new URL("../entrypoints/tab-bridge.ts", import.meta.url), "utf8")
@@ -27,20 +86,32 @@ function fixture() {
   runInNewContext(stripTypeScriptTypes(source), {
     browser: { runtime: { onMessage: { addListener(value: typeof listener) { listener = value; } } } },
     defineUnlistedScript: (run: () => void) => run(),
-    validateContentCommand, isObject, snapshotElementName,
+    validateContentCommand, isObject, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
+    snapshotElementName, BrowserSwarmOverlay, atob,
+    DataTransfer: FakeDataTransfer, File: FakeFile, Event: FakeEvent,
     document: { title: "fixture", querySelectorAll: () => [element] },
     location: { origin: "https://example.com", href: "https://example.com/account" },
-    window: { innerWidth: 800, innerHeight: 600 }, crypto: { randomUUID },
+    window: { innerWidth: 800, innerHeight: 600 },
+    crypto: { randomUUID, subtle: webcrypto.subtle },
     HTMLElement: Element, HTMLInputElement: Element, HTMLTextAreaElement: class {},
-    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+    getComputedStyle: () => ({ display: options?.display ?? "block", visibility: "visible", opacity: "1" }),
   });
   function command(data: Record<string, unknown>) {
     let result: any;
     listener({ type: "dcc_cua_command", command: { schema: "dcc-cua.browser-extension.v1", session_nonce: "pair-1", ...data } }, {}, value => { result = value; });
     return result;
   }
+  function commandAsync(data: Record<string, unknown>): Promise<any> {
+    return new Promise((resolve) => {
+      listener(
+        { type: "dcc_cua_command", command: { schema: "dcc-cua.browser-extension.v1", session_nonce: "pair-1", ...data } },
+        {},
+        (value) => resolve(value),
+      );
+    });
+  }
   assert.equal(command({ method: "pair" }).ok, true);
-  return { element, command };
+  return { element, command, commandAsync };
 }
 
 test("real tab bridge consumes one observed click and rejects changed controls", () => {
@@ -74,4 +145,408 @@ test("navigation preparation revokes nonce, document and all old snapshot refs",
   assert.equal(command({ method: "click", snapshot_id: snapshot.snapshot_id, ref: snapshot.refs[0].ref }).error.code, "pairing_mismatch");
   assert.equal(command({ method: "pair" }).ok, true);
   assert.notEqual(command({ method: "snapshot", max_nodes: 10 }).result.snapshot_id, snapshot.snapshot_id);
+});
+
+test("browser swarm overlay defaults to Voxy skin and honors runtime skin injection", () => {
+  const overlay = new BrowserSwarmOverlay();
+  assert.equal(overlay.getCursorStyle(), "voxy");
+  assert.equal(overlay.getActiveSkin().id, VOXY_DEFAULT_SKIN.id);
+  assert.equal(overlay.getActiveSkin().body_shape, "voxy_subd");
+
+  const hexie = resolvePresetSkin("hexie");
+  assert.ok(hexie);
+  overlay.configure({ skin: hexie });
+  assert.equal(overlay.getCursorStyle(), "hexie");
+  assert.equal(overlay.getActiveSkin().body_shape, "hexie_protocol");
+
+  // Open presets & declarative custom_sprite skin pack
+  const orb = resolvePresetSkin("orb");
+  assert.ok(orb);
+  assert.equal(orb.body_shape, "orb_bot");
+  assert.equal(orb.motion?.idle_animation, "figure8_float");
+  assert.equal(orb.effects?.click_burst, "rings");
+
+  const prism = resolvePresetSkin("prism");
+  assert.ok(prism);
+  assert.equal(prism.body_shape, "diamond_prism");
+
+  overlay.configure({
+    skin: {
+      schema: "dcc-cua.skin.v1",
+      id: "community.my-agent",
+      name: "My Custom Agent",
+      body_shape: "custom_sprite",
+      palette: { primary: "#FF4D8D", secondary: "#9D174D", eye: "#FFFFFF" },
+      motion: { idle_animation: "bouncy_hop", celebrate_animation: "sparkle_rise", spring_omega: 30 },
+      effects: {
+        click_burst: "stars",
+        done_badge: "star_orb",
+        aura_style: "ring",
+        impression_overrides: { click: { color: "#FACC15", badge: "Tap!" } },
+      },
+      sprites: {
+        idle: "data:image/png;base64,iVBORw0KGgo=",
+        flip_with_gaze: true,
+        accent_ring: true,
+        scale: 1.25,
+      },
+    },
+  });
+  assert.equal(overlay.getActiveSkin().body_shape, "custom_sprite");
+  assert.equal(overlay.getActiveSkin().effects?.click_burst, "stars");
+  assert.equal(isSafeSpriteDataUri("data:image/png;base64,iVBORw0KGgo="), true);
+  assert.equal(isSafeSpriteDataUri("https://evil.example/agent.png"), false);
+  assert.equal(isSafeSpriteDataUri("javascript:alert(1)"), false);
+
+  // Codex Pet v1/v2 multi-frame SpriteAtlas hot-swap
+  overlay.configure({
+    skin: {
+      schema: "dcc-cua.skin.v1",
+      id: "codex.boba",
+      name: "Boba (Codex Pet)",
+      body_shape: "sprite_atlas",
+      palette: { primary: "#C68B59", secondary: "#8F633F", eye: "#F8FAFC" },
+      sprite_atlas: {
+        format: "codex_v1",
+        image: "data:image/webp;base64,UklGRh4AAABXRUJQVlA4",
+        cols: 8,
+        rows: 9,
+        fps: 9,
+        scale: 1.45,
+      },
+    },
+  });
+  assert.equal(overlay.getActiveSkin().body_shape, "sprite_atlas");
+  assert.equal(overlay.getActiveSkin().sprite_atlas?.format, "codex_v1");
+});
+
+test("tab bridge exposes hidden file inputs and attaches verified multi-chunk uploads", async () => {
+  const { element, command, commandAsync } = fixture({
+    tagName: "INPUT",
+    type: "file",
+    role: null,
+    hidden: true,
+    display: "none",
+    rect: { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 },
+    multiple: true,
+    accept: "video/mp4,.mp4",
+    ariaLabel: "Select video files",
+  });
+  const snapshot = command({ method: "snapshot", max_nodes: 10 });
+  assert.equal(snapshot.ok, true);
+  assert.equal(snapshot.result.refs.length, 1);
+  const refNode = snapshot.result.refs[0];
+  assert.equal(refNode.role, "file_input");
+  assert.deepEqual(Array.from(refNode.actions), ["set_input_files"]);
+  assert.equal(refNode.visibility, "hidden_file_input");
+  assert.equal(refNode.states.sensitive, false);
+  assert.equal(refNode.states.file_input, true);
+  assert.equal(refNode.states.multiple, true);
+  assert.equal(refNode.states.accept, "video/mp4,.mp4");
+
+  const payload = Buffer.from("DCC-CUA authorized video stream payload!");
+  const sha256 = createHash("sha256").update(payload).digest("hex");
+  const firstHalf = payload.subarray(0, 16);
+  const secondHalf = payload.subarray(16);
+
+  assert.equal(
+    command({
+      method: "upload_chunk",
+      upload_id: "upload-1",
+      file_index: 0,
+      chunk_index: 0,
+      total_chunks: 2,
+      data_base64: firstHalf.toString("base64"),
+    }).ok,
+    true,
+  );
+  assert.equal(
+    command({
+      method: "upload_chunk",
+      upload_id: "upload-1",
+      file_index: 0,
+      chunk_index: 1,
+      total_chunks: 2,
+      data_base64: secondHalf.toString("base64"),
+    }).ok,
+    true,
+  );
+
+  const attached = await commandAsync({
+    method: "set_input_files",
+    snapshot_id: snapshot.result.snapshot_id,
+    ref: refNode.ref,
+    upload_id: "upload-1",
+    files: [{ name: "showcase.mp4", mime_type: "video/mp4", size: payload.length, sha256 }],
+  });
+  assert.equal(attached.ok, true);
+  assert.equal(attached.result.action_attempted, true);
+  assert.equal(attached.result.dom_event_dispatched, true);
+  assert.equal(attached.result.physical_input_sent, false);
+  assert.equal(attached.result.file_count, 1);
+  assert.equal(attached.result.total_bytes, payload.length);
+  assert.equal(attached.result.fresh_observation_required, true);
+  assert.equal(element.files?.length, 1);
+  assert.equal(element.files?.[0]?.name, "showcase.mp4");
+  assert.equal(element.files?.[0]?.type, "video/mp4");
+  assert.deepEqual(Array.from(element.dispatchedEvents), ["input", "change"]);
+
+  // Snapshot was consumed one-shot: replay fails closed.
+  const replay = await commandAsync({
+    method: "set_input_files",
+    snapshot_id: snapshot.result.snapshot_id,
+    ref: refNode.ref,
+    upload_id: "upload-1",
+    files: [{ name: "showcase.mp4", mime_type: "video/mp4", size: payload.length, sha256 }],
+  });
+  assert.equal(replay.ok, false);
+  assert.equal(replay.error.code, "stale_observation");
+});
+
+test("tab bridge rejects tampered digest, incomplete chunks, and multi-file on single input", async () => {
+  const payload = Buffer.from("hello world");
+  const goodSha = createHash("sha256").update(payload).digest("hex");
+  const badSha = "0".repeat(64);
+
+  // Tampered digest fails closed without touching element.files.
+  {
+    const { element, command, commandAsync } = fixture({
+      tagName: "INPUT",
+      type: "file",
+      role: null,
+      multiple: false,
+    });
+    const snapshot = command({ method: "snapshot", max_nodes: 10 }).result;
+    assert.equal(
+      command({
+        method: "upload_chunk",
+        upload_id: "u-bad",
+        file_index: 0,
+        chunk_index: 0,
+        total_chunks: 1,
+        data_base64: payload.toString("base64"),
+      }).ok,
+      true,
+    );
+    const result = await commandAsync({
+      method: "set_input_files",
+      snapshot_id: snapshot.snapshot_id,
+      ref: snapshot.refs[0].ref,
+      upload_id: "u-bad",
+      files: [{ name: "a.bin", mime_type: "application/octet-stream", size: payload.length, sha256: badSha }],
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, "upload_digest_mismatch");
+    assert.equal(element.files, null);
+    assert.deepEqual(element.dispatchedEvents, []);
+  }
+
+  // Single-file input refuses multiple files.
+  {
+    const { element, command, commandAsync } = fixture({
+      tagName: "INPUT",
+      type: "file",
+      role: null,
+      multiple: false,
+    });
+    const snapshot = command({ method: "snapshot", max_nodes: 10 }).result;
+    const result = await commandAsync({
+      method: "set_input_files",
+      snapshot_id: snapshot.snapshot_id,
+      ref: snapshot.refs[0].ref,
+      upload_id: "u-multi",
+      files: [
+        { name: "a.mp4", mime_type: "video/mp4", size: payload.length, sha256: goodSha },
+        { name: "b.mp4", mime_type: "video/mp4", size: payload.length, sha256: goodSha },
+      ],
+    });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.code, "single_file_input_only");
+    assert.equal(element.files, null);
+  }
+});
+
+test("tab bridge pierces open shadow roots and supports ARIA radio/menuitem clicks", () => {
+  let listener: (message: unknown, sender: unknown, response: (value: any) => void) => boolean;
+  class MockEl {
+    tagName: string;
+    type: string;
+    role: string | null;
+    textContent: string;
+    innerText: string;
+    hidden = false;
+    isConnected = true;
+    tabIndex = 0;
+    isContentEditable = false;
+    disabled = false;
+    multiple = true;
+    accept = "video/*";
+    shadowRoot: { querySelectorAll: (sel: string) => MockEl[] } | null = null;
+    clicks = 0;
+    constructor(tagName: string, type: string, role: string | null, text: string) {
+      this.tagName = tagName;
+      this.type = type;
+      this.role = role;
+      this.textContent = text;
+      this.innerText = text;
+    }
+    getAttribute(name: string) { return name === "role" ? this.role : null; }
+    getBoundingClientRect() {
+      return this.type === "file"
+        ? { top: 0, left: 0, bottom: 0, right: 0, width: 0, height: 0 }
+        : { top: 10, left: 10, bottom: 30, right: 120, width: 110, height: 20 };
+    }
+    matches(selector: string) {
+      if (selector === ":disabled") return this.disabled;
+      return this.tagName === "INPUT" && selector.includes("input");
+    }
+    hasAttribute() { return false; }
+    click() { this.clicks += 1; }
+  }
+  const hiddenFile = new MockEl("INPUT", "file", null, "");
+  const radio = new MockEl("TP-YT-PAPER-RADIO-BUTTON", "", "radio", "Public");
+  const host = new MockEl("YTCP-UPLOADS-DIALOG", "", null, "");
+  host.shadowRoot = {
+    querySelectorAll: (sel: string) => (sel === "*" ? [] : [hiddenFile, radio]),
+  };
+  let source = readFileSync(new URL("../entrypoints/tab-bridge.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?;\r?\n/gm, "")
+    .replace("export default defineUnlistedScript", "defineUnlistedScript");
+  runInNewContext(stripTypeScriptTypes(source), {
+    browser: { runtime: { onMessage: { addListener(value: typeof listener) { listener = value; } } } },
+    defineUnlistedScript: (run: () => void) => run(),
+    validateContentCommand, isObject, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
+    snapshotElementName, BrowserSwarmOverlay, atob,
+    document: { title: "YouTube Studio", querySelectorAll: (sel: string) => (sel === "*" ? [host] : []) },
+    location: { origin: "https://studio.youtube.com", href: "https://studio.youtube.com/channel/UC1" },
+    window: { innerWidth: 1280, innerHeight: 800 },
+    crypto: { randomUUID, subtle: webcrypto.subtle },
+    HTMLElement: MockEl, HTMLInputElement: MockEl, HTMLTextAreaElement: class {},
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+  });
+  function command(data: Record<string, unknown>) {
+    let result: any;
+    listener({ type: "dcc_cua_command", command: { schema: "dcc-cua.browser-extension.v1", session_nonce: "yt-1", ...data } }, {}, (value) => { result = value; });
+    return result;
+  }
+  assert.equal(command({ method: "pair" }).ok, true);
+  const snap = command({ method: "snapshot", max_nodes: 50 });
+  assert.equal(snap.ok, true);
+  assert.equal(snap.result.refs.length, 2);
+  const fileRef = snap.result.refs.find((r: any) => r.role === "file_input");
+  const radioRef = snap.result.refs.find((r: any) => r.role === "radio");
+  assert.ok(fileRef);
+  assert.equal(fileRef.visibility, "hidden_file_input");
+  assert.deepEqual(Array.from(fileRef.actions), ["set_input_files"]);
+  assert.ok(radioRef);
+  assert.deepEqual(Array.from(radioRef.actions), ["click"]);
+  assert.equal(command({ method: "click", snapshot_id: snap.result.snapshot_id, ref: radioRef.ref }).ok, true);
+  assert.equal(radio.clicks, 1);
+});
+
+test("tab bridge uses native checkVisibility fast path without calling getComputedStyle", () => {
+  let listener: (message: unknown, sender: unknown, response: (value: any) => void) => boolean;
+  let computedStyleCalls = 0;
+  let checkVisCalls = 0;
+  class Element {
+    tagName = "BUTTON"; type = "button"; hidden = false; isConnected = true; tabIndex = 0;
+    textContent = "Fast Button"; innerText = "Fast Button"; isContentEditable = false;
+    getAttribute(name: string) { return name === "role" ? "button" : null; }
+    getBoundingClientRect() { return { top: 1, left: 1, bottom: 20, right: 30, width: 29, height: 19 }; }
+    matches(selector: string) { return selector !== ":disabled"; }
+    hasAttribute() { return false; }
+    checkVisibility() { checkVisCalls += 1; return true; }
+    click() {}
+  }
+  const element = new Element();
+  const source = readFileSync(new URL("../entrypoints/tab-bridge.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?;\r?\n/gm, "")
+    .replace("export default defineUnlistedScript", "defineUnlistedScript");
+  runInNewContext(stripTypeScriptTypes(source), {
+    browser: { runtime: { onMessage: { addListener(value: typeof listener) { listener = value; } } } },
+    defineUnlistedScript: (run: () => void) => run(),
+    validateContentCommand, isObject, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
+    snapshotElementName, BrowserSwarmOverlay, atob,
+    document: { title: "perf", querySelectorAll: (sel: string) => sel === "*" ? [] : [element] },
+    location: { origin: "https://example.com", href: "https://example.com/perf" },
+    window: { innerWidth: 800, innerHeight: 600 }, crypto: { randomUUID },
+    HTMLElement: Element, HTMLInputElement: Element, HTMLTextAreaElement: class {},
+    getComputedStyle: () => { computedStyleCalls += 1; return { display: "block", visibility: "visible", opacity: "1" }; },
+  });
+  const call = (data: Record<string, unknown>) => {
+    let result: any;
+    listener!({ type: "dcc_cua_command", command: { schema: "dcc-cua.browser-extension.v1", session_nonce: "pair-fast", ...data } }, {}, value => { result = value; });
+    return result;
+  };
+  assert.equal(call({ method: "pair" }).ok, true);
+  const snap = call({ method: "snapshot", max_nodes: 10 });
+  assert.equal(snap.ok, true);
+  assert.equal(snap.result.refs.length, 1);
+  assert.equal(checkVisCalls, 1);
+  assert.equal(computedStyleCalls, 0);
+});
+
+test("tab bridge pierces Shadow DOM, resolves aria-labelledby, and blocks occluded clicks", () => {
+  let listener: (message: unknown, sender: unknown, response: (value: any) => void) => boolean;
+  class Element {
+    tagName = "BUTTON"; type = "button"; hidden = false; isConnected = true; tabIndex = 0;
+    textContent = ""; innerText = ""; isContentEditable = false; clicks = 0;
+    attrs: Record<string, string>;
+    shadowRoot: any = null;
+    constructor(attrs: Record<string, string> = {}) { this.attrs = attrs; }
+    getAttribute(name: string) { return this.attrs[name] ?? null; }
+    getBoundingClientRect() { return { top: 10, left: 10, bottom: 40, right: 110, width: 100, height: 30 }; }
+    matches(selector: string) { return selector !== ":disabled"; }
+    hasAttribute() { return false; }
+    contains(other: unknown) { return other === this; }
+    click() { this.clicks += 1; }
+  }
+  const shadowButton = new Element({ role: "button", "aria-labelledby": "lbl-1" });
+  const modalOverlay = new Element({ role: "dialog" });
+  const shadowHost = new Element({});
+  shadowHost.shadowRoot = {
+    querySelectorAll: (sel: string) => sel === "*" ? [] : [shadowButton],
+  };
+  let occluded = true;
+  const source = readFileSync(new URL("../entrypoints/tab-bridge.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?;\r?\n/gm, "")
+    .replace("export default defineUnlistedScript", "defineUnlistedScript");
+  runInNewContext(stripTypeScriptTypes(source), {
+    browser: { runtime: { onMessage: { addListener(value: typeof listener) { listener = value; } } } },
+    defineUnlistedScript: (run: () => void) => run(),
+    validateContentCommand, isObject, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
+    snapshotElementName, BrowserSwarmOverlay, atob,
+    document: {
+      title: "shadow",
+      querySelectorAll: (sel: string) => sel === "*" ? [shadowHost] : [],
+      getElementById: (id: string) => id === "lbl-1" ? { textContent: "Shadow Submit" } : null,
+      elementsFromPoint: () => occluded ? [modalOverlay, shadowButton] : [shadowButton],
+    },
+    location: { origin: "https://example.com", href: "https://example.com/shadow" },
+    window: { innerWidth: 800, innerHeight: 600 }, crypto: { randomUUID },
+    HTMLElement: Element, HTMLInputElement: class {}, HTMLTextAreaElement: class {},
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+  });
+  const call = (data: Record<string, unknown>) => {
+    let result: any;
+    listener!({ type: "dcc_cua_command", command: { schema: "dcc-cua.browser-extension.v1", session_nonce: "pair-shadow", ...data } }, {}, value => { result = value; });
+    return result;
+  };
+  assert.equal(call({ method: "pair" }).ok, true);
+  const snap = call({ method: "snapshot", max_nodes: 10 });
+  assert.equal(snap.ok, true);
+  assert.equal(snap.result.refs.length, 1);
+  assert.equal(snap.result.refs[0].name, "Shadow Submit");
+
+  // Occluded click is rejected with element_occluded and does not click the button.
+  const blocked = call({ method: "click", snapshot_id: snap.result.snapshot_id, ref: snap.result.refs[0].ref });
+  assert.equal(blocked.ok, false);
+  assert.equal(blocked.error.code, "element_occluded");
+  assert.equal(shadowButton.clicks, 0);
+
+  // Once modal clears, clicking succeeds.
+  occluded = false;
+  const okClick = call({ method: "click", snapshot_id: snap.result.snapshot_id, ref: snap.result.refs[0].ref });
+  assert.equal(okClick.ok, true);
+  assert.equal(shadowButton.clicks, 1);
 });

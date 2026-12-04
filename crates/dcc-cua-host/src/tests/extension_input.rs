@@ -217,6 +217,188 @@ fn extension_navigation_requires_fresh_same_origin_non_secret_url_without_a_dom_
 
 #[rstest]
 #[tokio::test]
+async fn extension_set_input_files_authorizes_hidden_file_inputs_with_independent_origin_lease() {
+    let dir = tempfile::tempdir().unwrap();
+    let clip_path = dir.path().join("showcase.mp4");
+    std::fs::write(&clip_path, b"dcc-cua-video-bytes").unwrap();
+    let second_path = dir.path().join("short.mp4");
+    std::fs::write(&second_path, b"short-bytes").unwrap();
+
+    let snapshot = json!({
+        "snapshot_id": "snapshot-upload-1",
+        "document": {"origin": "https://studio.youtube.com", "id": "doc-yt"},
+        "refs": [
+            {
+                "ref": "p1:1",
+                "role": "file_input",
+                "actions": ["set_input_files"],
+                "visibility": "hidden_file_input",
+                "states": {"disabled": false, "sensitive": false, "file_input": true, "multiple": false}
+            },
+            {
+                "ref": "p1:2",
+                "role": "file_input",
+                "actions": ["set_input_files"],
+                "visibility": "hidden_file_input",
+                "states": {"disabled": false, "sensitive": false, "file_input": true, "multiple": true}
+            },
+            {
+                "ref": "p1:3",
+                "role": "textbox",
+                "actions": ["type"],
+                "visibility": "in_viewport",
+                "states": {"disabled": false, "sensitive": true}
+            }
+        ]
+    });
+    let evidence =
+        ExtensionObservation::new("provider-1", "https://studio.youtube.com", snapshot).unwrap();
+
+    // Hidden file input works with valid file and records only digest/size, never raw path.
+    let (action, validated) = evidence
+        .prepare_set_input_files(
+            "provider-1",
+            "https://studio.youtube.com",
+            &json!({
+                "snapshot_id": "snapshot-upload-1",
+                "ref": "p1:1",
+                "files": [clip_path.to_string_lossy()]
+            }),
+        )
+        .await
+        .unwrap();
+    assert_eq!(action["action"], "browser_extension_set_input_files");
+    assert_eq!(action["file_count"], 1);
+    assert_eq!(action["total_bytes"], 19);
+    assert_eq!(validated[0].mime_type, "video/mp4");
+    assert_eq!(validated[0].name, "showcase.mp4");
+    assert!(!action.to_string().contains("showcase.mp4"));
+
+    // Multi-file upload into single-file input fails closed; multi-file input succeeds.
+    assert!(
+        evidence
+            .prepare_set_input_files(
+                "provider-1",
+                "https://studio.youtube.com",
+                &json!({
+                    "snapshot_id": "snapshot-upload-1",
+                    "ref": "p1:1",
+                    "files": [clip_path.to_string_lossy(), second_path.to_string_lossy()]
+                }),
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        evidence
+            .prepare_set_input_files(
+                "provider-1",
+                "https://studio.youtube.com",
+                &json!({
+                    "snapshot_id": "snapshot-upload-1",
+                    "ref": "p1:2",
+                    "files": [clip_path.to_string_lossy(), second_path.to_string_lossy()]
+                }),
+            )
+            .await
+            .is_ok()
+    );
+
+    // Password control, directories, relative paths, and extra forged keys are rejected.
+    for invalid in [
+        json!({"snapshot_id":"snapshot-upload-1","ref":"p1:3","files":[clip_path.to_string_lossy()]}),
+        json!({"snapshot_id":"snapshot-upload-1","ref":"p1:1","files":[dir.path().to_string_lossy()]}),
+        json!({"snapshot_id":"snapshot-upload-1","ref":"p1:1","files":["relative.mp4"]}),
+        json!({"snapshot_id":"snapshot-upload-1","ref":"p1:1","files":[clip_path.to_string_lossy()],"upload_id":"forged"}),
+    ] {
+        assert!(
+            evidence
+                .prepare_set_input_files("provider-1", "https://studio.youtube.com", &invalid)
+                .await
+                .is_err()
+        );
+    }
+
+    // Independent exact-origin lease authorizes upload and denies click/navigate-only leases.
+    let (driver, _) = task_authorization::observation_only_test_driver();
+    let mut host = cached_host_session(&driver);
+    let (issuer, authority) = trusted_task_authorization_broker();
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 60_000;
+    let receipt = issuer
+        .register(TrustedTaskAuthorizationRegistration {
+            connection_id: Some("connection-1".into()),
+            task_id: Some("session-1".into()),
+            task_grant_id: "grant-1".into(),
+            application_label: "YouTube Studio Upload".into(),
+            target: TrustedTaskAuthorizationTarget::ExactWindow {
+                process_id: 42,
+                window_handle: 77,
+            },
+            allowed_host_methods: vec!["browser_extension_call".into()],
+            allowed_actions: vec![TrustedTaskActionScope {
+                action: "browser_extension_set_input_files".into(),
+                input_kind: "browser".into(),
+                secret_input: false,
+                authorization_category: "external_effect".into(),
+                browser_origin: Some("https://studio.youtube.com".into()),
+            }],
+            allowed_browser_origins: vec!["https://studio.youtube.com".into()],
+            browser_scope: None,
+            recording_output_dir: None,
+            recording_audio_grant: None,
+            capture_preparation: None,
+            expires_at_unix_ms: expires,
+        })
+        .unwrap();
+    let lease = issue_task_authorization(
+        Some(authority.as_ref()),
+        TaskAuthorizationBinding::window(
+            "connection-1",
+            &receipt.authorization_id,
+            "session-1",
+            "grant-1",
+            "YouTube Studio Upload",
+            &receipt.window_capability,
+            ConfirmationWindowIdentity {
+                process_id: 42,
+                window_handle: 77,
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    host.capability = lease.window_capability.clone();
+    host.task_authorization = Some(lease);
+    let services = HostSecurityServices::default().with_task_authorization_host(authority);
+    crate::extension_input::authorize(
+        &host,
+        &services,
+        "session-1",
+        action.clone(),
+        "snapshot-upload-1",
+    )
+    .await
+    .unwrap();
+    issuer.revoke(&receipt.authorization_id).unwrap();
+    assert!(
+        crate::extension_input::authorize(
+            &host,
+            &services,
+            "session-1",
+            action,
+            "snapshot-upload-1"
+        )
+        .await
+        .is_err()
+    );
+}
+
+#[rstest]
+#[tokio::test]
 async fn provider_transport_cannot_open_sessions_observe_or_issue_authorizations() {
     let (driver, exchanges) = task_authorization::observation_only_test_driver();
     let services = HostSecurityServices::browser_extension_transport();

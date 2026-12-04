@@ -58,6 +58,9 @@ pub fn run(flags: &[String]) -> UpdateResult<()> {
         "dcc-cua installed at v{}; reconnect MCP clients to load the installed runtime",
         release.version
     );
+    for note in crate::browser_extension::sync_existing_managed_extensions() {
+        stdoutln!("{note}");
+    }
     Ok(())
 }
 
@@ -375,11 +378,15 @@ fn bounded_executable(path: &Path) -> io::Result<()> {
 pub(crate) fn companion_binary_names() -> &'static [&'static str] {
     #[cfg(windows)]
     {
-        &["dcc-cua-uia.exe"]
+        &["dcc-cua-uia.exe", "dcc_cua_sdk.dll", "dcc_cua_abi.h"]
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        &[]
+        &["libdcc_cua_sdk.dylib", "dcc_cua_abi.h"]
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        &["libdcc_cua_sdk.so", "dcc_cua_abi.h"]
     }
 }
 
@@ -390,7 +397,21 @@ pub(crate) fn companion_binary_names() -> &'static [&'static str] {
 pub(crate) fn install_single_with(
     executable: &Path,
     extracted: &Path,
-    replace_current: impl FnOnce(&Path) -> io::Result<()>,
+    replace_current: impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    install_single_with_replacer(
+        executable,
+        extracted,
+        replace_current,
+        replace_companion_binary,
+    )
+}
+
+pub(crate) fn install_single_with_replacer(
+    executable: &Path,
+    extracted: &Path,
+    replace_current: impl Fn(&Path) -> io::Result<()>,
+    mut replace_companion: impl FnMut(&Path, &Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let name = update_entry_name(executable)?;
     let install_root = executable
@@ -445,36 +466,55 @@ pub(crate) fn install_single_with(
         return Err(error);
     }
 
-    for (companion_name, source, destination, existed) in &companions {
-        if let Err(error) = replace_companion_binary(source, destination) {
-            if *existed {
-                let restore = fs::copy(backup.path().join(companion_name), destination)
-                    .and_then(|_| bounded_executable(destination));
-                if restore.is_err() {
-                    let _recovery_directory = backup.keep();
-                    return Err(io::Error::other(format!(
-                        "updated dcc-cua but failed to install companion binary {companion_name} and rollback was incomplete; recovery bytes retained; close clients and reinstall dcc-cua"
-                    )));
+    for (index, (companion_name, source, destination, _)) in companions.iter().enumerate() {
+        if let Err(error) = replace_companion(source, destination) {
+            let mut rollback_ok = true;
+            for (prev_name, _, prev_destination, prev_existed) in companions[..=index].iter().rev()
+            {
+                let step_result = if *prev_existed {
+                    replace_companion_binary(&backup.path().join(prev_name), prev_destination)
+                        .and_then(|_| bounded_executable(prev_destination))
+                } else {
+                    match fs::remove_file(prev_destination) {
+                        Ok(()) => Ok(()),
+                        Err(remove_err) if remove_err.kind() == io::ErrorKind::NotFound => Ok(()),
+                        Err(remove_err) => Err(remove_err),
+                    }
+                };
+                if step_result.is_err() {
+                    rollback_ok = false;
                 }
-            } else {
-                let _ = fs::remove_file(destination);
+            }
+            if replace_current(&old_current)
+                .and_then(|_| bounded_executable(executable))
+                .is_err()
+            {
+                rollback_ok = false;
+            }
+            if !rollback_ok {
+                let _recovery_directory = backup.keep();
+                return Err(io::Error::other(format!(
+                    "failed to install companion binary {companion_name} and rollback was incomplete; recovery bytes retained; close clients and reinstall dcc-cua"
+                )));
             }
             return Err(io::Error::other(format!(
-                "updated dcc-cua but failed to install companion binary {companion_name}: {error}"
+                "failed to install companion binary {companion_name}; rolled back update: {error}"
             )));
         }
     }
     Ok(())
 }
 
-fn is_missing_archive_entry(error: &self_update::errors::Error) -> bool {
+pub(crate) fn is_missing_archive_entry(error: &self_update::errors::Error) -> bool {
     match error {
         self_update::errors::Error::Io(io_error) if io_error.kind() == io::ErrorKind::NotFound => {
             true
         }
         other => {
             let message = other.to_string().to_ascii_lowercase();
-            message.contains("specified file not found") || message.contains("not found in archive")
+            message.contains("specified file not found")
+                || message.contains("not found in archive")
+                || message.contains("could not find the required path in the archive")
         }
     }
 }

@@ -67,7 +67,7 @@ RELEASE_PLEASE_ACTION = (
     "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
 )
 CI_EXECUTABLE_SURFACE_SHA256 = (
-    "91ea0cd5137051645819e4e782b0deaef97fd47c59d8c15dd24da064acf1603a"
+    "7c2dc99b12efc1b80f1c647912858a512a0c262277c55c8edac9a1900fcaba6a"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
 PYTHON_BYTECODE_SUFFIXES = {".pyc", ".pyo"}
@@ -1527,7 +1527,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
             selection_text = " ".join(metadata.group(1).lower().split())
 
             links = re.findall(r"\[[^]]+\]\(([^)]+)\)", router)
-            self.assertEqual(links, ["scripts/checkpoint_plan.py"])
+            self.assertEqual(
+                links,
+                ["scripts/checkpoint_plan.py", "references/swarm-companion.md"],
+            )
             for target in links:
                 relative = target.split("#", 1)[0]
                 if not relative or "://" in relative:

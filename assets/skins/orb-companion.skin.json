@@ -1,0 +1,84 @@
+{
+  "schema": "dcc-cua.skin.v1",
+  "id": "dcc-mcp.orb",
+  "name": "Orb Companion (Luminous Core)",
+  "author": "DCC-MCP",
+  "version": "1.2.0",
+  "body_shape": "orb_bot",
+  "palette": {
+    "primary": "#38BDF8",
+    "secondary": "#6366F1",
+    "accent": "#A5F3FC",
+    "navy": "#0F172A",
+    "eye": "#F0F9FF",
+    "pupil": "#0F172A",
+    "blush": "#818CF8",
+    "tab": "#282828",
+    "success": "#34D399",
+    "warn": "#F59E0B",
+    "swarm_palette": [
+      "#38BDF8",
+      "#6366F1",
+      "#22D3EE",
+      "#818CF8",
+      "#34D399",
+      "#F472B6",
+      "#FACC15",
+      "#FB7185"
+    ],
+    "role_colors": {
+      "sculpt": "#38BDF8",
+      "smooth": "#22D3EE",
+      "modifier": "#6366F1",
+      "rig": "#34D399",
+      "light": "#FACC15",
+      "browser": "#38BDF8"
+    }
+  },
+  "geometry": {
+    "subd_idle": 0.72,
+    "subd_work": 0.44,
+    "bevel_depth": 0.16,
+    "eye_style": "visor",
+    "breathing_amp": 0.032,
+    "stretch_max": 0.24,
+    "zero_halo": true
+  },
+  "particles": {
+    "kind": "vertex_node",
+    "count": 2,
+    "orbit_speed": 4.0
+  },
+  "swarm_split": {
+    "mother_radius": 24.0,
+    "sub_agent_radius": 18.0,
+    "inherit_body_shape": true
+  },
+  "motion": {
+    "idle_animation": "figure8_float",
+    "celebrate_animation": "ring_burst",
+    "hover_amp": 1.2,
+    "hop_height": 1.0,
+    "gaze_strength": 1.15,
+    "gaze_ticks": true,
+    "eye_catchlight": true,
+    "focused_brows": false,
+    "blink_interval_secs": 4.0,
+    "spring_omega": 21.0,
+    "pulse_pop_scale": 0.12
+  },
+  "effects": {
+    "click_burst": "rings",
+    "celebrate_colors": ["#38BDF8", "#34D399", "#818CF8", "#A5F3FC"],
+    "celebrate_count": 6,
+    "done_badge": "halo_ring",
+    "aura_style": "adaptive",
+    "show_label_pill": true,
+    "pill_bg": "#0F172A",
+    "pill_text": "#F0F9FF",
+    "impression_overrides": {
+      "sculpt": { "color": "#22D3EE", "badge": "Sculpt+", "radius_scale": 1.1 },
+      "render": { "color": "#818CF8", "badge": "RenderHQ" }
+    }
+  }
+}

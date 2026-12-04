@@ -1,0 +1,137 @@
+---
+name: cua-skin-authoring
+description: >-
+  Author, scaffold, validate, and inject open `dcc-cua.skin.v1` companion skins,
+  custom animations/effects, and bring-your-own-agent PNG sprite packs for
+  DCC-MCP native viewports (Maya, Blender, Houdini, 3ds Max), Chrome browser
+  overlays, and DCC-MCP Desktop. Use when creating a new Voxy, Orb, Prism, or
+  custom PNG mascot agent, customizing idle/celebration motion, click bursts,
+  done badges, or per-impression overrides, configuring `DCC_CUA_SKIN` /
+  `DCC_CUA_SKIN_PATH` / `.dcc-mcp/cua-skin.json`, or validating a community skin pack.
+license: MIT-0
+metadata:
+  dcc-mcp:
+    dcc: computer-use
+    layer: design-system
+    compatibility: dcc-cua 1.24+ on Windows, macOS, Linux, and Chrome extension.
+    version: "1.2.0"
+    search-hint: "dcc-cua skin authoring custom agent sprite png voxy orb prism hexie nody motion idle celebrate click_burst impression_overrides swarm cursors DCC_CUA_SKIN DCC_CUA_SKIN_PATH cua-skin.json browser overlay"
+    tags: "computer-use, skin, custom-agent, sprite, motion, effects, cursor-theme, swarm-cursors, voxy"
+---
+
+# DCC-CUA Open Agent & Skin Authoring
+
+Create fully customizable `dcc-cua.skin.v1` agent packs — covering **appearance
+(parametric SDF shapes OR your own transparent PNG mascot)**, **motion &
+choreography (`motion`)**, and **visual effects & per-impression bindings
+(`effects`)** — shared 1:1 across native DCC overlays (`dcc-cua-indicator`),
+Chrome Shadow DOM (`swarm-overlay.ts`), and `dcc-mcp-desktop` with zero Rust
+recompilation.
+
+## Four Open Customization Levels
+
+1. **Level 1 — Instant Presets & Palette Swap**
+   Pick from built-in aliases (`voxy`, `mint`, `ember`, `violet`, `blueprint`,
+   `orb`, `prism`, `hexie`, `nody`) or override `palette` / `geometry` / `particles`.
+2. **Level 2 — Declarative Motion, Effects & Per-Impression Bindings**
+   Configure `motion` (`idle_animation`, `celebrate_animation`, `hover_amp`,
+   `hop_height`, `gaze_strength`, `gaze_ticks`, `eye_catchlight`, `focused_brows`,
+   `blink_interval_secs`, `spring_omega`, `pulse_pop_scale`) and `effects`
+   (`click_burst`, `celebrate_colors`, `celebrate_count`, `done_badge`,
+   `aura_style`, `show_label_pill`, `pill_bg`, `pill_text`, `impression_overrides`).
+3. **Level 3 — Bring-Your-Own-Agent PNG Sprite (`body_shape: "custom_sprite"`)**
+   Replace the entire agent silhouette with your own transparent PNG mascot or
+   studio logo (`sprites.idle` plus optional mood PNGs `work`, `look`, `happy`,
+   `warn`) while automatically inheriting spring physics, idle/celebration hops,
+   velocity squash-and-stretch, horizontal gaze flip (`flip_with_gaze`), multi-agent
+   `parent_id` split sizing, click bursts, and done badges!
+4. **Level 4 — OpenAI Codex Desktop Pet & Spritesheet Atlas Interop (`body_shape: "sprite_atlas"`)**
+   Reuse ANY community **Codex Pet** (`pet.json` + `spritesheet.webp`/`.png`, v1 `8×9` or v2 `8×11` with 16-angle look directions) OR custom studio spritesheet directly — with **zero conversion** via `--skin codex:<pet-id>` / `$env:DCC_CUA_SKIN="codex:boba"`, OR import & upgrade it into a portable `dcc-cua.skin.v1` pack (adding harmonized colors, click bursts, celebration effects, DCC signal slots, and Chrome extension sync) via `import_codex_pet.py`!
+5. **Level 5 — Declarative Dynamics & Custom FX Elements (`dynamics`, `fx_layers`, `custom_fx`)**
+   Customize soft-body physics (`enter_style`, `exit_style`, `squash_intensity`, `squash_stiffness`, `vfx_scale`) and compose custom animated visual elements (`ring`, `star`, `orbiter`, `spark_burst`, `halo`, `scanline`, `badge_dot`, `diamond`) per impression/mood purely via JSON. Read [references/fx-extensibility.md](references/fx-extensibility.md).
+
+## Codex Desktop Pet Interop (Direct & Import)
+
+### Option A — Use any installed Codex pet directly (zero conversion)
+
+```powershell
+# List all Codex pets installed in ~/.codex/pets
+python skills/cua-skin-authoring/scripts/import_codex_pet.py --list
+
+# Run directly over Maya / Blender / Houdini / 3ds Max / Desktop:
+dcc-cua swarm-cursors --window-id <HWND> --skin codex:boba
+# Or point directly at any pet.json or pet folder:
+dcc-cua swarm-cursors --window-id <HWND> --skin "$env:USERPROFILE\.codex\pets\boba\pet.json"
+# Or set via env:
+$env:DCC_CUA_SKIN = "codex:boba"
+```
+
+### Option B — Convert & upgrade a Codex pet (or custom spritesheet) into a portable `dcc-cua.skin.v1` pack
+
+```powershell
+python skills/cua-skin-authoring/scripts/import_codex_pet.py boba `
+  --burst stars --celebrate confetti_hop --done-badge check_orb `
+  --output .dcc-mcp/cua-skin.json
+```
+
+*(Also supports arbitrary studio spritesheets via `--from-sheet my-sheet.png --cols 8 --rows 4` and lightweight non-embedded output via `--external-png`.)*
+
+## One-Command Scaffolding (`init_skin.py`)
+
+### Bring your own PNG mascot in one command
+
+```powershell
+python skills/cua-skin-authoring/scripts/init_skin.py `
+  --id "studio.my-agent" `
+  --name "My Studio Bot" `
+  --from-image path/to/my-agent.png `
+  --primary "#FF6B4A" --secondary "#D9482B" `
+  --idle bouncy_hop --celebrate sparkle_rise --burst stars --done-badge star_orb `
+  --output .dcc-mcp/cua-skin.json
+```
+
+Optional per-mood PNG overrides: `--work-image`, `--look-image`, `--happy-image`, `--warn-image`.
+
+### Scaffold a customized parametric companion
+
+```powershell
+python skills/cua-skin-authoring/scripts/init_skin.py `
+  --id "studio.orb-cyan" `
+  --name "Studio Orb" `
+  --template orb `
+  --idle figure8_float --celebrate ring_burst --burst rings --done-badge halo_ring `
+  --output .dcc-mcp/cua-skin.json
+```
+
+## Validate & Inject (Zero Recompile)
+
+1. Validate any skin JSON (including PNG header/size/dimension bounds and eye contrast):
+
+```powershell
+python skills/cua-skin-authoring/scripts/validate_skin.py path/to/my-skin.skin.json
+```
+
+2. Activate via any supported override (industry-standard 5-tier precedence, highest first):
+   - **CLI flag**: `dcc-cua swarm-cursors --window-id <HWND> --skin my-skin --skin-dir D:\studio\skins --cursor-scale 1.05 --font-scale 1.1`
+   - **Environment variables**: `DCC_CUA_HOME` (default `~/.dcc-cua`), `DCC_CUA_CONFIG`, `DCC_CUA_SKIN_JSON`, `DCC_CUA_SKIN_PATH`, `DCC_CUA_SKIN`, `DCC_CUA_SKIN_PATHS`, `DCC_CUA_CODEX_PETS_DIR`, `DCC_CUA_CURSOR_SCALE`, `DCC_CUA_FONT_SCALE`, `DCC_CUA_ADAPTIVE_RESOLUTION`, `DCC_CUA_REFERENCE_HEIGHT`, `DCC_CUA_DOCK`
+   - **Workspace config**: `.dcc-mcp/cua-config.json` (schema [`docs/schemas/cua-config-v1.schema.json`](../../docs/schemas/cua-config-v1.schema.json)) or drop-in `.dcc-mcp/cua-skin.json`
+   - **Unified User Home config**: `$DCC_CUA_HOME/config.json` (default `~/.dcc-cua/config.json`, managed via `dcc-cua config init|set|show|skins`, searching `$DCC_CUA_HOME/skins/` & `$DCC_CUA_HOME/pets/`)
+   - **Live NDJSON / Browser hot-swap**: `{"configure": {"skin": { ... }, "cursor_scale": 1.1, "font_scale": 1.05}}` or `{"configure": {"skin_name": "codex:miku"}}`
+
+## Guardrails
+
+- **Security & Size Caps (Fail-Closed)**: Custom sprites only accept bounded
+  `data:image/png;base64,...` (`<= 256 KiB` encoded, `<= 256x256` px) or safe
+  relative `.png` files beside `cua-skin.json` (inlined automatically at load
+  time). Remote HTTP URLs and `..` path traversal are always rejected.
+- **Zero Dark Halo**: Keep `geometry.zero_halo: true` and use clean transparent
+  edges on PNG sprites so agents blend seamlessly over dark DCC viewports and
+  light web pages alike.
+- **Eye Readability**: For parametric shapes, maintain `>= 3.0:1` eye/pupil contrast.
+
+## References
+
+- Full field reference, motion/effects tables, and precedence: [references/skin-contract.md](references/skin-contract.md)
+- Complete 22-state Voxy cursor impression & signal-slot catalog: [references/cursor-impressions.md](references/cursor-impressions.md)
+- Formal JSON Schema: [docs/schemas/swarm-skin-v1.schema.json](../../docs/schemas/swarm-skin-v1.schema.json)
+- Starter custom PNG agent example: [assets/skins/custom-agent-sprite.skin.json](../../assets/skins/custom-agent-sprite.skin.json)

@@ -201,6 +201,41 @@ pub(crate) async fn handle_cursor_tool(
     ))
 }
 
+pub(crate) async fn handle_poll_session_events(
+    sessions: &mut HashMap<String, HostSession>,
+    session_id: String,
+    task_grant_id: String,
+    window_capability: String,
+    after_sequence: u64,
+    timeout_ms: u64,
+) -> Result<(Value, Option<Vec<u8>>), HostError> {
+    let timeout = poll_session_events_timeout(timeout_ms)?;
+    let deadline = tokio::time::Instant::now() + timeout;
+    loop {
+        let deadline_reached = tokio::time::Instant::now() >= deadline;
+        let mut page = {
+            let host =
+                session_with_capability(sessions, &session_id, &task_grant_id, &window_capability)?;
+            ensure_session_not_interrupted(host).await?;
+            host.refresh_input_readiness();
+            let availability = host.session.target_availability().await;
+            if let Ok(availability) = host.finish_observation_sensitive_attempt(availability) {
+                host.observe_target_availability(availability);
+            }
+            host.input_events
+                .page_after(after_sequence, deadline_reached)
+        };
+        if page.resync_required || !page.events.is_empty() {
+            page.timed_out = false;
+        }
+        if page.timed_out || page.resync_required || !page.events.is_empty() {
+            return Ok((session_events_response(&session_id, page)?, None));
+        }
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        tokio::time::sleep(interrupt_poll_slice(remaining)).await;
+    }
+}
+
 pub(crate) fn require_raw_input_grant(
     action: &HostAction,
     allow_raw_input: bool,

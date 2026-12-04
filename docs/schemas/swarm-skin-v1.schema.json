@@ -1,0 +1,231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dcc-mcp.dev/schemas/dcc-cua.skin.v1.schema.json",
+  "title": "DCC-CUA Companion & Swarm Cursor Skin Pack (v1)",
+  "description": "Declarative skin contract shared across dcc-cua native overlays, Chrome browser extension, and dcc-mcp-desktop companions. Default skin: Voxy (SubD Voxel-Puff).",
+  "type": "object",
+  "required": ["schema", "id", "name", "body_shape", "palette"],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "dcc-cua.skin.v1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._-]{1,63}$"
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 48
+    },
+    "author": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([+-][0-9A-Za-z.-]+)?$"
+    },
+    "body_shape": {
+      "type": "string",
+      "enum": [
+        "voxy_subd",
+        "hexie_protocol",
+        "nody_bezier",
+        "orb_bot",
+        "diamond_prism",
+        "custom_sprite",
+        "sprite_atlas",
+        "goop_cat",
+        "classic_pointer"
+      ],
+      "default": "voxy_subd"
+    },
+    "palette": {
+      "type": "object",
+      "required": ["primary", "secondary", "eye"],
+      "additionalProperties": false,
+      "properties": {
+        "primary": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "secondary": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "accent": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "navy": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "eye": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "pupil": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "blush": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "tab": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "success": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "warn": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "swarm_palette": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
+        },
+        "role_colors": {
+          "type": "object",
+          "additionalProperties": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
+        }
+      }
+    },
+    "geometry": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "subd_idle": { "type": "number", "minimum": 0.08, "maximum": 0.92, "default": 0.64 },
+        "subd_work": { "type": "number", "minimum": 0.08, "maximum": 0.92, "default": 0.34 },
+        "bevel_depth": { "type": "number", "minimum": 0.0, "maximum": 0.35, "default": 0.16 },
+        "eye_style": {
+          "type": "string",
+          "enum": ["voxel_square", "pill", "visor"],
+          "default": "voxel_square"
+        },
+        "smin_pair_k": { "type": "number", "minimum": 0.0, "maximum": 1.2, "default": 0.70 },
+        "smin_latch_k": { "type": "number", "minimum": 0.0, "maximum": 1.2, "default": 0.62 },
+        "breathing_amp": { "type": "number", "minimum": 0.0, "maximum": 0.08, "default": 0.022 },
+        "stretch_max": { "type": "number", "minimum": 0.0, "maximum": 0.40, "default": 0.24 },
+        "zero_halo": { "type": "boolean", "default": true }
+      }
+    },
+    "particles": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["voxels", "vertex_node", "bezier_handles", "none"],
+          "default": "voxels"
+        },
+        "count": { "type": "integer", "minimum": 0, "maximum": 4, "default": 2 },
+        "orbit_speed": { "type": "number", "minimum": 0.0, "maximum": 8.0, "default": 3.4 }
+      }
+    },
+    "swarm_split": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "mother_radius": { "type": "number", "minimum": 12.0, "maximum": 40.0, "default": 23.0 },
+        "sub_agent_radius": { "type": "number", "minimum": 10.0, "maximum": 32.0, "default": 18.5 },
+        "inherit_body_shape": { "type": "boolean", "default": true }
+      }
+    },
+    "motion": {
+      "type": "object",
+      "description": "Declarative idle/celebration choreography, gaze tracking, blink, and spring physics.",
+      "additionalProperties": false,
+      "properties": {
+        "idle_animation": {
+          "type": "string",
+          "enum": ["orbital_hover", "figure8_float", "bouncy_hop", "gentle_bob", "still"],
+          "default": "orbital_hover"
+        },
+        "celebrate_animation": {
+          "type": "string",
+          "enum": ["confetti_hop", "ring_burst", "halo_spin", "sparkle_rise", "none"],
+          "default": "confetti_hop"
+        },
+        "hover_amp": { "type": "number", "minimum": 0.0, "maximum": 2.5, "default": 1.0 },
+        "hop_height": { "type": "number", "minimum": 0.0, "maximum": 2.5, "default": 1.0 },
+        "gaze_strength": { "type": "number", "minimum": 0.0, "maximum": 2.0, "default": 1.0 },
+        "gaze_ticks": { "type": "boolean", "default": true },
+        "eye_catchlight": { "type": "boolean", "default": true },
+        "focused_brows": { "type": "boolean", "default": true },
+        "blink_interval_secs": { "type": "number", "minimum": 0.0, "maximum": 12.0, "default": 3.6 },
+        "spring_omega": { "type": "number", "minimum": 8.0, "maximum": 48.0, "default": 24.0 },
+        "pulse_pop_scale": { "type": "number", "minimum": 0.0, "maximum": 0.35, "default": 0.11 }
+      }
+    },
+    "effects": {
+      "type": "object",
+      "description": "Declarative click bursts, celebration palettes, completion badges, pill styles, and per-impression bindings.",
+      "additionalProperties": false,
+      "properties": {
+        "click_burst": {
+          "type": "string",
+          "enum": ["voxels", "rings", "sparks", "stars", "none"],
+          "default": "voxels"
+        },
+        "celebrate_colors": {
+          "type": "array",
+          "maxItems": 8,
+          "items": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" }
+        },
+        "celebrate_count": { "type": "integer", "minimum": 0, "maximum": 12, "default": 6 },
+        "done_badge": {
+          "type": "string",
+          "enum": ["check_orb", "star_orb", "halo_ring", "none"],
+          "default": "check_orb"
+        },
+        "aura_style": {
+          "type": "string",
+          "enum": ["adaptive", "ring", "corners", "none"],
+          "default": "adaptive"
+        },
+        "show_label_pill": { "type": "boolean", "default": true },
+        "pill_bg": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "pill_text": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+        "impression_overrides": {
+          "type": "object",
+          "maxProperties": 32,
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "color": { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$" },
+              "badge": { "type": "string", "minLength": 1, "maxLength": 20 },
+              "radius_scale": { "type": "number", "minimum": 0.5, "maximum": 2.0 }
+            }
+          }
+        }
+      }
+    },
+    "sprites": {
+      "type": "object",
+      "description": "Bring-your-own-agent custom PNG/WebP sprite pack (used when body_shape is 'custom_sprite').",
+      "additionalProperties": false,
+      "properties": {
+        "idle": { "type": "string", "maxLength": 262144 },
+        "work": { "type": "string", "maxLength": 262144 },
+        "look": { "type": "string", "maxLength": 262144 },
+        "happy": { "type": "string", "maxLength": 262144 },
+        "warn": { "type": "string", "maxLength": 262144 },
+        "flip_with_gaze": { "type": "boolean", "default": true },
+        "accent_ring": { "type": "boolean", "default": true },
+        "scale": { "type": "number", "minimum": 0.5, "maximum": 2.0, "default": 1.15 }
+      }
+    },
+    "sprite_atlas": {
+      "type": "object",
+      "description": "Multi-frame animated grid spritesheet atlas (used when body_shape is 'sprite_atlas'; 100% compatible with OpenAI Codex Pet v1 8x9 and v2 8x11 sheets).",
+      "required": ["image"],
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "type": "string",
+          "enum": ["codex_v1", "codex_v2", "custom_grid"],
+          "default": "codex_v1"
+        },
+        "image": { "type": "string", "maxLength": 4194304 },
+        "cols": { "type": "integer", "minimum": 1, "maximum": 32, "default": 8 },
+        "rows": { "type": "integer", "minimum": 1, "maximum": 32, "default": 9 },
+        "fps": { "type": "number", "minimum": 1.0, "maximum": 30.0, "default": 9.0 },
+        "scale": { "type": "number", "minimum": 0.5, "maximum": 2.5, "default": 0.98 },
+        "accent_ring": { "type": "boolean", "default": false },
+        "states": {
+          "type": "object",
+          "maxProperties": 24,
+          "additionalProperties": {
+            "type": "object",
+            "required": ["row", "frames"],
+            "additionalProperties": false,
+            "properties": {
+              "row": { "type": "integer", "minimum": 0, "maximum": 31 },
+              "frames": { "type": "integer", "minimum": 1, "maximum": 32 }
+            }
+          }
+        }
+      }
+    }
+  }
+}

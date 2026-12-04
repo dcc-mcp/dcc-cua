@@ -277,6 +277,119 @@ async fn extension_navigation_requires_provider_capability_and_host_owned_deadli
 }
 
 #[rstest]
+#[case(true)]
+#[case(false)]
+#[tokio::test]
+async fn extension_set_input_files_requires_capability_and_validates_receipt(
+    #[case] valid_receipt: bool,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let file_path = dir.path().join("demo.mp4");
+    std::fs::write(&file_path, b"hello video").unwrap();
+    let registry = BrowserExtensionRegistry::new();
+    let legacy = registry
+        .register(&hello(), "chrome-extension://published-extension/", 42)
+        .await
+        .unwrap();
+    let params = json!({
+        "snapshot_id": "snapshot-1",
+        "ref": "p1:1",
+        "files": [file_path.to_string_lossy()]
+    });
+    let error = registry
+        .call(
+            legacy["provider_id"].as_str().unwrap(),
+            "https://example.com",
+            42,
+            "set_input_files",
+            &params,
+            1000,
+        )
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("set_input_files_unsupported"));
+
+    let mut supported = hello();
+    supported["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("dom_set_input_files_v1"));
+    let registered = registry
+        .register(&supported, "chrome-extension://published-extension/", 42)
+        .await
+        .unwrap();
+    let id = registered["provider_id"].as_str().unwrap().to_owned();
+    let secret = registered["provider_secret"].as_str().unwrap().to_owned();
+    let mut forged = params.clone();
+    forged["_dcc_upload_files"] = json!([]);
+    assert!(
+        registry
+            .call(
+                &id,
+                "https://example.com",
+                42,
+                "set_input_files",
+                &forged,
+                1000
+            )
+            .await
+            .is_err()
+    );
+    let worker_registry = registry.clone();
+    let worker_id = id.clone();
+    let worker = tokio::spawn(async move {
+        let command = worker_registry
+            .next_command(&worker_id, &secret, 1000)
+            .await
+            .unwrap()["command"]
+            .clone();
+        assert_eq!(command["method"], "set_input_files");
+        assert!(
+            command["upload_id"]
+                .as_str()
+                .is_some_and(|id| !id.is_empty())
+        );
+        assert_eq!(command["files"][0]["name"], "demo.mp4");
+        assert_eq!(command["files"][0]["mime_type"], "video/mp4");
+        assert_eq!(command["_dcc_upload_files"][0]["size"], 11);
+        worker_registry
+            .complete(
+                &worker_id,
+                &secret,
+                json!({
+                    "schema": "dcc-cua.browser-extension.v1",
+                    "type": "response",
+                    "request_id": command["request_id"],
+                    "ok": true,
+                    "result": {
+                        "action_attempted": true,
+                        "dom_event_dispatched": true,
+                        "physical_input_sent": !valid_receipt,
+                        "file_count": 1,
+                        "total_bytes": 11,
+                        "effect": "unverified",
+                        "fresh_observation_required": true
+                    }
+                }),
+            )
+            .await
+            .unwrap();
+    });
+    let result = registry
+        .call(
+            &id,
+            "https://example.com",
+            42,
+            "set_input_files",
+            &params,
+            1000,
+        )
+        .await;
+    assert_eq!(result.is_ok(), valid_receipt);
+    worker.await.unwrap();
+}
+
+#[rstest]
 #[tokio::test]
 async fn registration_rejects_origin_identity_mismatch() {
     let registry = BrowserExtensionRegistry::new();
@@ -368,4 +481,285 @@ async fn listener_constructor_claims_pairing_before_any_task_can_race() {
         .claim(id, 42, 77, "https://example.com", "constructor-owner")
         .await
         .unwrap();
+}
+
+#[rstest]
+#[tokio::test]
+async fn resident_browser_extension_state_enforces_foreground_and_revocable_upload_lease() {
+    use crate::browser_extension::browser_extension_registry;
+    use crate::{
+        ResidentBrowserExtensionState, TrustedTaskActionScope,
+        TrustedTaskAuthorizationRegistration, TrustedTaskAuthorizationTarget,
+        trusted_task_authorization_broker,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let clip = dir.path().join("resident_clip.mp4");
+    std::fs::write(&clip, b"resident-upload-test").unwrap();
+
+    let (issuer, authority) = trusted_task_authorization_broker();
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 60_000;
+    let receipt = issuer
+        .register(TrustedTaskAuthorizationRegistration {
+            connection_id: None,
+            task_id: None,
+            task_grant_id: "grant-res-1".into(),
+            application_label: "Resident YouTube Upload".into(),
+            target: TrustedTaskAuthorizationTarget::ExactWindow {
+                process_id: 4242,
+                window_handle: 7777,
+            },
+            allowed_host_methods: vec![
+                "browser_extension_status".into(),
+                "browser_extension_call".into(),
+            ],
+            allowed_actions: vec![TrustedTaskActionScope {
+                action: "browser_extension_set_input_files".into(),
+                input_kind: "browser".into(),
+                secret_input: false,
+                authorization_category: "external_effect".into(),
+                browser_origin: Some("https://studio.youtube.com".into()),
+            }],
+            allowed_browser_origins: vec!["https://studio.youtube.com".into()],
+            browser_scope: None,
+            recording_output_dir: None,
+            recording_audio_grant: None,
+            capture_preparation: None,
+            expires_at_unix_ms: expires,
+        })
+        .unwrap();
+
+    let mut state = ResidentBrowserExtensionState::new(
+        authority.as_ref(),
+        "conn-res-1",
+        &receipt.authorization_id,
+        "session-res-1".into(),
+        "grant-res-1".into(),
+        "Resident YouTube Upload",
+        receipt.window_capability.clone(),
+        4242,
+        7777,
+        true,
+        vec!["https://studio.youtube.com".into()],
+    )
+    .await
+    .unwrap();
+
+    let mut ext_hello = hello();
+    ext_hello["pairing"]["origin"] = json!("https://studio.youtube.com");
+    ext_hello["capabilities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!("dom_set_input_files_v1"));
+    let registry = browser_extension_registry();
+    let registered = registry
+        .register_with_window(
+            &ext_hello,
+            "chrome-extension://published-extension/",
+            4242,
+            Some(7777),
+            Some(&receipt.window_capability),
+        )
+        .await
+        .unwrap();
+    let provider_id = registered["provider_id"].as_str().unwrap().to_owned();
+    let provider_secret = registered["provider_secret"].as_str().unwrap().to_owned();
+
+    let status = state.status().await;
+    assert_eq!(status["available"], true);
+    assert_eq!(status["window_binding"]["process_id"], 4242);
+
+    // Worker handles snapshot -> set_input_files round-trip
+    let worker_id = provider_id.clone();
+    let worker_secret = provider_secret.clone();
+    let worker = tokio::spawn(async move {
+        let reg = browser_extension_registry();
+        let snap_cmd = reg
+            .next_command(&worker_id, &worker_secret, 2_000)
+            .await
+            .unwrap()["command"]
+            .clone();
+        assert_eq!(snap_cmd["method"], "snapshot");
+        reg.complete(
+            &worker_id,
+            &worker_secret,
+            json!({
+                "schema": "dcc-cua.browser-extension.v1",
+                "type": "response",
+                "request_id": snap_cmd["request_id"],
+                "ok": true,
+                "result": {
+                    "snapshot_id": "snap-res-1",
+                    "document": {"origin": "https://studio.youtube.com", "id": "document-1"},
+                    "refs": [{
+                        "ref": "p1:1",
+                        "role": "file_input",
+                        "actions": ["set_input_files"],
+                        "visibility": "hidden_file_input",
+                        "states": {"disabled": false, "sensitive": false, "file_input": true, "multiple": true}
+                    }]
+                }
+            }),
+        )
+        .await
+        .unwrap();
+
+        let snap_cmd_2 = reg
+            .next_command(&worker_id, &worker_secret, 2_000)
+            .await
+            .unwrap()["command"]
+            .clone();
+        assert_eq!(snap_cmd_2["method"], "snapshot");
+        reg.complete(
+            &worker_id,
+            &worker_secret,
+            json!({
+                "schema": "dcc-cua.browser-extension.v1",
+                "type": "response",
+                "request_id": snap_cmd_2["request_id"],
+                "ok": true,
+                "result": {
+                    "snapshot_id": "snap-res-2",
+                    "document": {"origin": "https://studio.youtube.com", "id": "document-1"},
+                    "refs": [{
+                        "ref": "p1:1",
+                        "role": "file_input",
+                        "actions": ["set_input_files"],
+                        "visibility": "hidden_file_input",
+                        "states": {"disabled": false, "sensitive": false, "file_input": true, "multiple": true}
+                    }]
+                }
+            }),
+        )
+        .await
+        .unwrap();
+
+        let upload_cmd = reg
+            .next_command(&worker_id, &worker_secret, 2_000)
+            .await
+            .unwrap()["command"]
+            .clone();
+        assert_eq!(upload_cmd["method"], "set_input_files");
+        reg.complete(
+            &worker_id,
+            &worker_secret,
+            json!({
+                "schema": "dcc-cua.browser-extension.v1",
+                "type": "response",
+                "request_id": upload_cmd["request_id"],
+                "ok": true,
+                "result": {
+                    "action_attempted": true,
+                    "dom_event_dispatched": true,
+                    "physical_input_sent": false,
+                    "file_count": 1,
+                    "total_bytes": 20,
+                    "effect": "unverified",
+                    "fresh_observation_required": true
+                }
+            }),
+        )
+        .await
+        .unwrap();
+    });
+
+    // 1. Snapshot + non-foreground upload fails closed and consumes observation.
+    state
+        .call(
+            authority.as_ref(),
+            true,
+            &provider_id,
+            "https://studio.youtube.com",
+            "snapshot",
+            &json!({"max_nodes": 50}),
+            2_000,
+        )
+        .await
+        .unwrap();
+    let blur_err = state
+        .call(
+            authority.as_ref(),
+            false,
+            &provider_id,
+            "https://studio.youtube.com",
+            "set_input_files",
+            &json!({"snapshot_id": "snap-res-1", "ref": "p1:1", "files": [clip.to_string_lossy()]}),
+            2_000,
+        )
+        .await
+        .unwrap_err();
+    assert!(blur_err.to_string().contains("foreground"));
+
+    // 2. Fresh snapshot + foreground ready upload succeeds.
+    state
+        .call(
+            authority.as_ref(),
+            true,
+            &provider_id,
+            "https://studio.youtube.com",
+            "snapshot",
+            &json!({"max_nodes": 50}),
+            2_000,
+        )
+        .await
+        .unwrap();
+    let uploaded = state
+        .call(
+            authority.as_ref(),
+            true,
+            &provider_id,
+            "https://studio.youtube.com",
+            "set_input_files",
+            &json!({"snapshot_id": "snap-res-2", "ref": "p1:1", "files": [clip.to_string_lossy()]}),
+            2_000,
+        )
+        .await
+        .unwrap();
+    assert_eq!(uploaded["result"]["file_count"], 1);
+    worker.await.unwrap();
+    let _ = registry.unregister(&provider_id, &provider_secret).await;
+}
+
+#[rstest]
+fn resident_extension_binding_guard_is_unique_and_cleans_up_on_drop() {
+    use crate::browser_extension::{
+        register_resident_extension_binding, unique_resident_extension_binding,
+    };
+
+    let pid = 77_311;
+    let hwnd = 99_422;
+    assert!(
+        unique_resident_extension_binding(pid, hwnd)
+            .unwrap()
+            .is_none()
+    );
+
+    let guard_a =
+        register_resident_extension_binding("resident-session-a".into(), pid, hwnd, "cap-a".into());
+    let matched = unique_resident_extension_binding(pid, hwnd)
+        .unwrap()
+        .expect("single binding matches");
+    assert_eq!(matched.window_capability, "cap-a");
+
+    // Duplicate binding for the same browser window fails closed.
+    let guard_b =
+        register_resident_extension_binding("resident-session-b".into(), pid, hwnd, "cap-b".into());
+    assert!(unique_resident_extension_binding(pid, hwnd).is_err());
+
+    drop(guard_b);
+    let matched_after = unique_resident_extension_binding(pid, hwnd)
+        .unwrap()
+        .expect("single remaining binding matches");
+    assert_eq!(matched_after.window_capability, "cap-a");
+
+    drop(guard_a);
+    assert!(
+        unique_resident_extension_binding(pid, hwnd)
+            .unwrap()
+            .is_none()
+    );
 }

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/brand/dcc-cua-logo.png" alt="CUA logo" width="900">
+  <img src="assets/brand/dcc-cua-logo.png" alt="DCC-CUA Voxy Logo" width="880">
 </p>
 
 <p align="center">
@@ -31,6 +31,138 @@ input uses one shared OS keyboard and mouse stream.
 The installed Blender recipe builds the 230-part design. Maya and Max batch
 use the same 41-part design for comparison.
 [Run the batch recipes](plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/references/rebuild.md) · [Recording intervals and provenance](docs/showcase/README.md#modeling-recordings).
+
+## Voxy Swarm Cursors & Custom Skins
+
+`dcc-cua` ships with **Voxy** (the DCC-MCP 2.5D Subdivision Default Cube companion)
+as the default visual cursor across native DCC windows (Maya, Blender, 3ds Max, Houdini)
+and the Chrome MV3 browser extension (`browser-extension/chrome/swarm-overlay.ts`).
+
+### Key capabilities
+
+- **100% original & declarative choreography (`motion`)**: choose from 5 idle
+  loops (`orbital_hover`, `figure8_float`, `bouncy_hop`, `gentle_bob`, `still`),
+  5 celebration styles (`confetti_hop`, `ring_burst`, `halo_spin`, `sparkle_rise`,
+  `none`), plus tunable `hover_amp`, `hop_height`, `gaze_strength`, `spring_omega`,
+  `blink_interval_secs`, and `pulse_pop_scale` — all in JSON with zero recompilation.
+- **Declarative effects & per-impression bindings (`effects`)**: swap `click_burst`
+  (`voxels`, `rings`, `sparks`, `stars`, `none`), `celebrate_colors`, `done_badge`
+  (`check_orb`, `star_orb`, `halo_ring`, `none`), `aura_style`, `pill_bg`/`pill_text`,
+  and `impression_overrides` (map any impression or DCC modifier like `sculpt`,
+  `smooth`, `sim`, `render`, or `click` to a custom color, badge, and size scale).
+- **Bring-Your-Own-Agent PNG Sprites (`body_shape: "custom_sprite"`)**: drop in
+  your own transparent PNG mascot or studio logo (one file or per-mood `idle` /
+  `work` / `look` / `happy` / `warn`) and automatically inherit spring physics,
+  hover/hop, squash-and-stretch, horizontal `flip_with_gaze`, click bursts,
+  celebrations, and multi-agent `parent_id` split sizing across both native DCC
+  viewports and Chrome Shadow DOM.
+- **Native OpenAI Codex Desktop Pet Interop (`body_shape: "sprite_atlas"` & `codex:<id>`)**:
+  reuse ANY community **Codex Pet** (`~/.codex/pets/<id>/pet.json` + `spritesheet.webp`/`.png`,
+  both v1 `8×9` and v2 `8×11` with 16-angle `look-directions`) directly with
+  `--skin codex:<id>` or convert & upgrade it into a portable `dcc-cua.skin.v1`
+  pack via `skills/cua-skin-authoring/scripts/import_codex_pet.py` — sized to nimble
+  CUA mouse-cursor proportions (`scale: 0.98`, `mother_radius: 20`, `sub_agent_radius: 15`)
+  and dynamically mapped across all **9 v1 + 2 v2 Codex animation states**:
+  - `Row 0 idle` (resting/ready), `Row 1 move_right` & `Row 2 move_left` (brisk horizontal/diagonal travel),
+    `Row 3 wave` (automatic greeting on spawn, handoff, or `shy`/`wave` verb),
+    `Row 4 happy` (`happy`/`done`), `Row 5 warn` (`warn`/retry),
+    `Row 6 wait` (`wait` impression or thinking/pause verbs),
+    `Row 7 work` (active DCC/Browser tool impressions),
+    `Row 8 review` (`look`/`extract`/`review` inspection),
+    and `Rows 9–10` (Codex v2 16-angle clockwise `look_at` tracking).
+- **Rich multi-layer state particles & VFX**: brisk cursor motion emits tapering
+  velocity wake motes; `work` renders a rotating luminous energy comet; `wait`
+  displays a smooth 6-dot comet spinner; `review` shows a directional focus reticle
+  locked onto `look_at`; `wave` pops welcoming corner sparkles; `warn` pulses dual
+  amber radar halos; `happy` launches ballistic-arc confetti voxels + 4-point stars
+  + expanding joy rings; and DCC signal impressions (`sculpt`, `smooth`, `bevel`,
+  `light`, `sim`, `render`, `mirror`, `array`) add live domain-specific micro-particles.
+- **1K / 2K / 4K resolution-adaptive scaling & independent typography control**:
+  automatically scales companion size and label typography across 720p, 1080p (1K),
+  1440p (2K), and 2160p (4K) displays without double-scaling OS DPI (`logical_h / reference_height`),
+  with independent `cursor_scale` (`0.5..2.5`) and `font_scale` (`0.6..2.2`)
+  overrides across native Windows overlays and Chrome MV3 Shadow DOM.
+- **Skin-colored breathing window border (`--dock frame`, default)**: replaces the
+  top-right status pill during normal agent operation with a softly breathing
+  4-edge target window glow dynamically colored by the active companion's
+  `palette.primary` ↔ `palette.secondary` (use `--dock hud` or `--dock feed`
+  only when an explicit telemetry bar/dock is needed, or `--dock off` for cursors
+  only).
+- **2.5D eye & head-turn gaze tracking (`look_at`)**: pass `"look_at": [x, y]` so
+  companions visibly turn toward a reference image, Maya NURBS slider, Houdini
+  SOP node, or browser search bar.
+- **Dynamic multi-size swarm hierarchy (`parent_id` + `radius`)**: split sub-agents
+  out of a lead Mother companion (`radius: 28..34`) into specialists (`18..22`) and
+  micro-scouts (`12..15`) with smooth spring-interpolated size transitions.
+
+### Unified Configuration (`$DCC_CUA_HOME/config.json`) & Skin Search Paths
+
+`dcc-cua` follows an industry-standard **5-tier layered inheritance hierarchy**
+(highest priority first, schema: [`docs/schemas/cua-config-v1.schema.json`](docs/schemas/cua-config-v1.schema.json)):
+
+1. **CLI flags**: `--skin`, `--config`, `--skin-dir`, `--codex-pet-dir`, `--cursor-scale`, `--font-scale`, `--dock`, `--cursor-style`, `--adaptive-resolution` / `--no-adaptive-resolution`, `--reference-height`
+2. **Environment variables**: `DCC_CUA_HOME` (default `~/.dcc-cua`), `DCC_CUA_CONFIG`, `DCC_CUA_SKIN_JSON`, `DCC_CUA_SKIN_PATH`, `DCC_CUA_SKIN`, `DCC_CUA_SKIN_PATHS` (`;` / `:` separated), `DCC_CUA_CODEX_PETS_DIR`, `DCC_CUA_CURSOR_SCALE`, `DCC_CUA_FONT_SCALE`, `DCC_CUA_ADAPTIVE_RESOLUTION`, `DCC_CUA_REFERENCE_HEIGHT`, `DCC_CUA_DOCK`, `DCC_CUA_CURSOR_STYLE`
+3. **Workspace config**: `.dcc-mcp/cua-config.json` (and drop-in `.dcc-mcp/cua-skin.json`)
+4. **User Home config**: `$DCC_CUA_HOME/config.json` (default `~/.dcc-cua/config.json`, plus skins under `$DCC_CUA_HOME/skins/` & pets under `$DCC_CUA_HOME/pets/`)
+5. **Built-in defaults**: `voxy`, `dock: "frame"`, `cursor_scale: 1.0`, `font_scale: 1.0`, `adaptive_resolution: true` (`reference_height: 1080`)
+
+Manage persistent settings and inspect resolved paths & provenance directly from the CLI:
+
+```powershell
+# Initialize ~/.dcc-cua/config.json and ~/.dcc-cua/skins/
+dcc-cua config init
+
+# Set default skin, cursor/font scale, and studio skin search path
+dcc-cua config set --skin codex:boba --cursor-scale 1.05 --font-scale 1.10 --add-skin-dir D:\studio\cua-skins
+
+# Inspect effective merged config + exact source provenance for every setting
+dcc-cua config show
+
+# List all discoverable presets, custom skins, and installed Codex Pets
+dcc-cua config skins
+```
+
+### Bundled animated & custom-agent skin packs (`assets/skins/`)
+
+| Skin file | Preset alias | Shape / Style |
+| --- | --- | --- |
+| `assets/skins/voxy-default.skin.json` | `voxy` *(default)* | `voxy_subd` — Cyan 2.5D SubD cube, square voxel eyes, `orbital_hover` + `confetti_hop` |
+| `assets/skins/voxy-studio-mint.skin.json` | `mint` | `voxy_subd` — Emerald-mint studio palette, 3 orbiting voxels |
+| `assets/skins/voxy-ember-forge.skin.json` | `ember` | `voxy_subd` — Warm sunset-amber glow, `bouncy_hop` + `sparks` + `sparkle_rise` |
+| `assets/skins/voxy-hyper-violet.skin.json` | `violet` | `voxy_subd` — Neon dark-studio violet + cyan visor, `halo_spin` + `stars` |
+| `assets/skins/voxy-blueprint-wire.skin.json` | `blueprint` | `voxy_subd` — Low-SubD CAD / Maya wireframe cube, `corners` aura + `ring_burst` |
+| `assets/skins/orb-companion.skin.json` | `orb` | `orb_bot` — Luminous floating AI orb, `figure8_float` + `ring_burst` + `halo_ring` |
+| `assets/skins/prism-fx.skin.json` | `prism` | `diamond_prism` — Faceted FX crystal, `gentle_bob` + `sparkle_rise` + `star_orb` |
+| `assets/skins/hexie-protocol.skin.json` | `hexie` | `hexie_protocol` — MCP protocol hexagon + tethered vertex node |
+| `assets/skins/nody-bezier.skin.json` | `nody` | `nody_bezier` — Bezier pointer-drop + twin tangent handles |
+| `assets/skins/custom-agent-sprite.skin.json` | *(file path)* | `custom_sprite` — Starter Bring-Your-Own-Agent PNG mascot (`Kitsune Bot`) |
+
+### Replace with your own agent, animations, and effects in 30 seconds
+
+1. **One-command scaffold from any transparent PNG mascot** (auto-embeds base64 & validates):
+   ```powershell
+   python skills/cua-skin-authoring/scripts/init_skin.py `
+     --id "studio.my-agent" --name "My Studio Bot" `
+     --from-image path/to/my-agent.png `
+     --idle bouncy_hop --celebrate sparkle_rise --burst stars --done-badge star_orb `
+     --output .dcc-mcp/cua-skin.json
+   ```
+   *(Or scaffold a parametric template with `--template voxy|orb|prism|hexie|nody`,
+   and edit `motion` / `effects` / `impression_overrides` following
+   [`docs/schemas/swarm-skin-v1.schema.json`](docs/schemas/swarm-skin-v1.schema.json)
+   and [`skills/cua-skin-authoring/SKILL.md`](skills/cua-skin-authoring/SKILL.md).)*
+2. **Validate before loading**:
+   ```powershell
+   python skills/cua-skin-authoring/scripts/validate_skin.py .dcc-mcp/cua-skin.json
+   ```
+3. **Inject or hot-swap via any of the 4 supported paths** (highest priority first):
+   - **CLI flag**: `dcc-cua swarm-cursors --window-id <HWND> --skin assets/skins/custom-agent-sprite.skin.json` (or `--skin orb`)
+   - **Runtime JSONL hot-swap**: emit `{"configure": {"skin": { ... }}}` or `{"configure": {"skin_name": "prism"}}`
+   - **Environment variables**: `DCC_CUA_SKIN` (preset alias or path), `DCC_CUA_SKIN_PATH`, or inline `DCC_CUA_SKIN_JSON`
+   - **Project / user settings file**: drop your validated JSON at `.dcc-mcp/cua-skin.json` (workspace) or `~/.dcc-mcp/cua-skin.json` (global default)
+4. **Browser extension setup & skin sync**: run
+   `python scripts/setup-browser-extension.py --mode isolated-launch --skin assets/skins/custom-agent-sprite.skin.json`
+   to launch a clean isolated Chrome profile with the MV3 extension and your custom agent skin pre-loaded.
 
 ## Runtime and integration
 

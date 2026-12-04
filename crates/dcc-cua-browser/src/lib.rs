@@ -16,6 +16,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use url::Url;
 
+pub mod cdp;
 mod prepare_recovery;
 
 const MAX_URL_CHARS: usize = 4_096;

@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -123,6 +123,53 @@ const ACCENT: COLORREF = rgb(
     theme_tokens::ACCENT.1,
     theme_tokens::ACCENT.2,
 );
+/// Runtime-overridable RGB accent (0 = derive from active `dcc-cua.skin.v1` skin pack).
+static ACTIVE_FRAME_ACCENT_RGB: AtomicU32 = AtomicU32::new(0);
+static ACTIVE_FRAME_ACCENT_GEN: AtomicU64 = AtomicU64::new(1);
+
+/// Synchronize the native control-session breathing border color with the active companion skin.
+pub(crate) fn set_active_frame_accent_rgb(r: u8, g: u8, b: u8) {
+    let packed = 0x0100_0000 | (u32::from(r) << 16) | (u32::from(g) << 8) | u32::from(b);
+    let prev = ACTIVE_FRAME_ACCENT_RGB.swap(packed, Ordering::AcqRel);
+    if prev != packed {
+        ACTIVE_FRAME_ACCENT_GEN.fetch_add(1, Ordering::AcqRel);
+    }
+}
+
+fn legacy_text_banner_enabled() -> bool {
+    std::env::var("DCC_CUA_LEGACY_BANNER").ok().as_deref() == Some("1")
+}
+
+pub(crate) fn query_window_center(window_handle: u64) -> Option<[f64; 2]> {
+    let hwnd = HWND(window_handle as usize as *mut _);
+    if hwnd.0.is_null() {
+        return None;
+    }
+    let mut rect = RECT::default();
+    if unsafe { GetWindowRect(hwnd, &mut rect) }.is_err() {
+        return None;
+    }
+    Some([
+        f64::from(rect.left + rect.right) * 0.5,
+        f64::from(rect.top + rect.bottom) * 0.5,
+    ])
+}
+
+fn active_frame_accent_colorref() -> COLORREF {
+    let packed = ACTIVE_FRAME_ACCENT_RGB.load(Ordering::Acquire);
+    if packed != 0 {
+        let r = ((packed >> 16) & 0xFF) as u8;
+        let g = ((packed >> 8) & 0xFF) as u8;
+        let b = (packed & 0xFF) as u8;
+        return rgb(r, g, b);
+    }
+    if let Ok(skin) = crate::swarm_cursors::resolve_skin_spec(None) {
+        let (r, g, b) = skin.primary_rgb();
+        set_active_frame_accent_rgb(r, g, b);
+        return rgb(r, g, b);
+    }
+    ACCENT
+}
 const RECORDING: COLORREF = rgb(
     theme_tokens::RECORDING.0,
     theme_tokens::RECORDING.1,
@@ -1039,6 +1086,7 @@ fn run_banner(
     let mut displayed_live_observation = false;
     let pulse_started = Instant::now();
     let mut frame_alpha = TARGET_FRAME_ALPHA_MAX;
+    let mut displayed_accent_gen = ACTIVE_FRAME_ACCENT_GEN.load(Ordering::Acquire);
     active.store(true, Ordering::Release);
     visible.store(initial_visible, Ordering::Release);
     frame_visible.store(
@@ -1137,6 +1185,13 @@ fn run_banner(
                 displayed_recording = indicators.recording;
                 displayed_live_observation = indicators.live_observation;
             }
+        }
+        let next_accent_gen = ACTIVE_FRAME_ACCENT_GEN.load(Ordering::Acquire);
+        if next_accent_gen != displayed_accent_gen {
+            for frame in &frames {
+                let _ = unsafe { InvalidateRect(Some(frame.0), None, false) };
+            }
+            displayed_accent_gen = next_accent_gen;
         }
         let next_frame_alpha = indicator_frame_alpha(motion, pulse_started.elapsed());
         if next_frame_alpha != frame_alpha {
@@ -1292,7 +1347,12 @@ fn create_overlay(
     activity: BannerActivity,
     icon: Option<HICON>,
 ) -> Result<HWND, IndicatorError> {
-    let window = create_window(BANNER_CLASS, Some(window_proc), identity, BANNER_ALPHA)?;
+    let banner_alpha = if legacy_text_banner_enabled() {
+        BANNER_ALPHA
+    } else {
+        0
+    };
+    let window = create_window(BANNER_CLASS, Some(window_proc), identity, banner_alpha)?;
     let theme = theme_for_identity(identity);
     if let Err(error) = unsafe {
         SetPropW(
@@ -1863,7 +1923,7 @@ unsafe extern "system" fn frame_window_proc(
     if !device.0.is_null() {
         let mut bounds = RECT::default();
         let _ = unsafe { GetClientRect(window, &raw mut bounds) };
-        let brush = unsafe { CreateSolidBrush(ACCENT) };
+        let brush = unsafe { CreateSolidBrush(active_frame_accent_colorref()) };
         let _ = unsafe { FillRect(device, &bounds, brush) };
         let _ = unsafe { DeleteObject(HGDIOBJ(brush.0)) };
     }

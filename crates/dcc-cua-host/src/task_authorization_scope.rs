@@ -247,6 +247,7 @@ pub(crate) fn is_task_authorizable_host_method(method: &str) -> bool {
         method,
         "browser_extension_status"
             | "browser_extension_call"
+            | "browser_extension_pair"
             | "terminate_app"
             | "clipboard_read"
             | "clipboard_capture_secret"
@@ -420,12 +421,14 @@ fn enforce_task_authorized_browser_scope(
         | Request::Ping {}
         | Request::Doctor {}
         | Request::BrowserExtensionTransportBinding {}
+        | Request::BrowserExtensionResidentBinding { .. }
         | Request::RegisterBrowserExtension { .. }
         | Request::BrowserExtensionNext { .. }
         | Request::CompleteBrowserExtension { .. }
         | Request::UnregisterBrowserExtension { .. }
         | Request::BrowserExtensionStatus { .. }
         | Request::BrowserExtensionCall { .. }
+        | Request::BrowserExtensionPair { .. }
         | Request::InterruptAll {}
         | Request::ListApps {}
         | Request::ListTools {}
@@ -898,12 +901,14 @@ impl Request {
             | Self::Ping {}
             | Self::Doctor {}
             | Self::BrowserExtensionTransportBinding {}
+            | Self::BrowserExtensionResidentBinding { .. }
             | Self::RegisterBrowserExtension { .. }
             | Self::BrowserExtensionNext { .. }
             | Self::CompleteBrowserExtension { .. }
             | Self::UnregisterBrowserExtension { .. }
             | Self::BrowserExtensionStatus { .. }
             | Self::BrowserExtensionCall { .. }
+            | Self::BrowserExtensionPair { .. }
             | Self::InterruptAll {}
             | Self::ListApps {}
             | Self::ListTools {}

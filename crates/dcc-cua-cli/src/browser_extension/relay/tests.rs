@@ -58,7 +58,13 @@ async fn cancelled_provider_poll_unregisters_on_a_fresh_verified_connection() {
         .await
         .unwrap_err();
     assert!(old_error.to_string().contains("unusable"));
-    unregister(&record, provider, secret).await.unwrap();
+    unregister(
+        &RelayTarget::TaskEndpoint(Box::new(record.clone())),
+        provider,
+        secret,
+    )
+    .await
+    .unwrap();
     let mut fresh = crate::extension_transport::connect(&record).await.unwrap();
     let removed = fresh
         .request(
@@ -227,4 +233,195 @@ async fn blocked_native_write_obeys_the_command_deadline_without_retry() {
     .unwrap_err();
     assert!(error.to_string().contains("unknown"));
     assert_eq!(owner.as_deref(), Some("task"));
+}
+
+#[rstest]
+#[tokio::test]
+async fn set_input_files_streams_bounded_chunks_under_1mib_and_strips_internal_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let payload: Vec<u8> = (0..(UPLOAD_CHUNK_RAW_BYTES + 1024))
+        .map(|i| (i % 251) as u8)
+        .collect();
+    let expected_sha256 = format!("{:x}", Sha256::digest(&payload));
+    let file_path = dir.path().join("multi_chunk.mp4");
+    std::fs::write(&file_path, &payload).unwrap();
+
+    let (mut output, mut browser) = tokio::io::duplex(2 * 1024 * 1024);
+    let (response_tx, mut responses) = mpsc::channel(4);
+    let (reply, returned) = oneshot::channel();
+    let expected_len = payload.len();
+    let expected_sha_clone = expected_sha256.clone();
+
+    let browser_side = async move {
+        let mut reassembled = Vec::new();
+        for chunk_index in 0..2 {
+            let msg = read_native_message(&mut browser).await.unwrap();
+            let serialized_len = serde_json::to_vec(&msg).unwrap().len();
+            assert!(
+                serialized_len < 1_048_576,
+                "native chunk frame exceeded Chrome's 1 MiB limit: {serialized_len}"
+            );
+            assert_eq!(msg["method"], "upload_chunk");
+            assert_eq!(msg["file_index"], 0);
+            assert_eq!(msg["chunk_index"], chunk_index);
+            assert_eq!(msg["total_chunks"], 2);
+            let chunk_bytes = base64::engine::general_purpose::STANDARD
+                .decode(msg["data_base64"].as_str().unwrap())
+                .unwrap();
+            reassembled.extend_from_slice(&chunk_bytes);
+            response_tx
+                .send(Some(json!({
+                    "schema": "dcc-cua.browser-extension.v1",
+                    "type": "response",
+                    "request_id": msg["request_id"],
+                    "ok": true,
+                    "result": {"staged_bytes": chunk_bytes.len()}
+                })))
+                .await
+                .unwrap();
+        }
+        assert_eq!(reassembled.len(), expected_len);
+        assert_eq!(
+            format!("{:x}", Sha256::digest(&reassembled)),
+            expected_sha_clone
+        );
+
+        let commit = read_native_message(&mut browser).await.unwrap();
+        assert_eq!(commit["method"], "set_input_files");
+        assert!(commit.get("_dcc_upload_files").is_none());
+        assert_eq!(commit["files"][0]["name"], "multi_chunk.mp4");
+        response_tx
+            .send(Some(json!({
+                "schema": "dcc-cua.browser-extension.v1",
+                "type": "response",
+                "request_id": commit["request_id"],
+                "ok": true,
+                "result": {
+                    "action_attempted": true,
+                    "dom_event_dispatched": true,
+                    "physical_input_sent": false,
+                    "file_count": 1,
+                    "total_bytes": expected_len,
+                    "effect": "unverified",
+                    "fresh_observation_required": true
+                }
+            })))
+            .await
+            .unwrap();
+    };
+
+    let mut owner = None;
+    let body = json!({
+        "schema": "dcc-cua.browser-extension.v1",
+        "request_id": "upload-req-1",
+        "method": "set_input_files",
+        "session_nonce": "nonce-1",
+        "tab_id": 7,
+        "snapshot_id": "snap-1",
+        "ref": "p1:1",
+        "upload_id": "upload-uuid-1",
+        "files": [{
+            "name": "multi_chunk.mp4",
+            "mime_type": "video/mp4",
+            "size": payload.len(),
+            "sha256": expected_sha256
+        }],
+        "_dcc_upload_files": [{
+            "path": file_path.to_string_lossy(),
+            "name": "multi_chunk.mp4",
+            "mime_type": "video/mp4",
+            "size": payload.len(),
+            "sha256": expected_sha256
+        }]
+    });
+    let dispatch_future = dispatch(
+        Command {
+            owner: "connection:task".into(),
+            deadline: u64::MAX,
+            body,
+            reply,
+        },
+        &mut owner,
+        &mut output,
+        &mut responses,
+    );
+    let (res, _) = tokio::join!(dispatch_future, browser_side);
+    res.unwrap();
+    let final_resp = returned.await.unwrap();
+    assert_eq!(final_resp["ok"], true);
+    assert_eq!(final_resp["result"]["file_count"], 1);
+}
+
+#[rstest]
+#[tokio::test]
+async fn set_input_files_aborts_before_commit_when_file_digest_changes_on_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let file_path = dir.path().join("tampered.mp4");
+    std::fs::write(&file_path, b"mutated-bytes!").unwrap();
+
+    let (mut output, mut browser) = tokio::io::duplex(65536);
+    let (response_tx, mut responses) = mpsc::channel(4);
+    let (reply, returned) = oneshot::channel();
+
+    let browser_side = async move {
+        let chunk = read_native_message(&mut browser).await.unwrap();
+        assert_eq!(chunk["method"], "upload_chunk");
+        response_tx
+            .send(Some(json!({
+                "schema": "dcc-cua.browser-extension.v1",
+                "type": "response",
+                "request_id": chunk["request_id"],
+                "ok": true,
+                "result": {"staged_bytes": 14}
+            })))
+            .await
+            .unwrap();
+        // No commit message may ever be sent after digest mismatch.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), read_native_message(&mut browser))
+                .await
+                .is_err()
+        );
+    };
+
+    let mut owner = None;
+    let body = json!({
+        "schema": "dcc-cua.browser-extension.v1",
+        "request_id": "upload-tamper-1",
+        "method": "set_input_files",
+        "session_nonce": "nonce-1",
+        "tab_id": 7,
+        "snapshot_id": "snap-1",
+        "ref": "p1:1",
+        "upload_id": "upload-tamper-uuid",
+        "files": [{
+            "name": "tampered.mp4",
+            "mime_type": "video/mp4",
+            "size": 14,
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }],
+        "_dcc_upload_files": [{
+            "path": file_path.to_string_lossy(),
+            "name": "tampered.mp4",
+            "mime_type": "video/mp4",
+            "size": 14,
+            "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }]
+    });
+    let dispatch_future = dispatch(
+        Command {
+            owner: "connection:task".into(),
+            deadline: u64::MAX,
+            body,
+            reply,
+        },
+        &mut owner,
+        &mut output,
+        &mut responses,
+    );
+    let (res, _) = tokio::join!(dispatch_future, browser_side);
+    res.unwrap();
+    let final_resp = returned.await.unwrap();
+    assert_eq!(final_resp["ok"], false);
+    assert_eq!(final_resp["error"]["code"], "upload_digest_mismatch");
 }

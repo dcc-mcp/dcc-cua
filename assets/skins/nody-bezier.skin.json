@@ -1,0 +1,49 @@
+{
+  "schema": "dcc-cua.skin.v1",
+  "id": "dcc-mcp.nody",
+  "name": "Nody (Bezier Node-Drop)",
+  "author": "DCC-MCP",
+  "version": "1.0.0",
+  "body_shape": "nody_bezier",
+  "palette": {
+    "primary": "#0A74DA",
+    "secondary": "#0B1F45",
+    "accent": "#16B9E6",
+    "navy": "#0B1F45",
+    "eye": "#E9F6FB",
+    "pupil": "#0B1F45",
+    "blush": "#5EEAD4",
+    "tab": "#3A3D42",
+    "success": "#34D399",
+    "warn": "#F59E0B",
+    "swarm_palette": ["#0A74DA", "#16B9E6", "#149C9C", "#6366F1", "#10B981", "#F43F5E"],
+    "role_colors": {
+      "sculpt": "#0A74DA",
+      "modifier": "#16B9E6",
+      "rig": "#149C9C",
+      "browser": "#16B9E6",
+      "cua": "#F43F5E"
+    }
+  },
+  "geometry": {
+    "subd_idle": 0.60,
+    "subd_work": 0.36,
+    "bevel_depth": 0.12,
+    "eye_style": "visor",
+    "smin_pair_k": 0.68,
+    "smin_latch_k": 0.60,
+    "breathing_amp": 0.020,
+    "stretch_max": 0.22,
+    "zero_halo": true
+  },
+  "particles": {
+    "kind": "bezier_handles",
+    "count": 2,
+    "orbit_speed": 3.2
+  },
+  "swarm_split": {
+    "mother_radius": 23.0,
+    "sub_agent_radius": 18.5,
+    "inherit_body_shape": true
+  }
+}

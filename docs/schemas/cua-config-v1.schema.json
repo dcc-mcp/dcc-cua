@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dcc-mcp.dev/schemas/cua-config-v1.schema.json",
+  "title": "DCC-CUA Unified Configuration (dcc-cua.config.v1)",
+  "description": "Industry-standard user ($DCC_CUA_HOME/config.json, default ~/.dcc-cua/config.json) and workspace (.dcc-mcp/cua-config.json) configuration for DCC-CUA Swarm Cursors, skins, search paths, typography, and 1K/2K/4K resolution-adaptive scaling. Effective precedence: CLI flags > Environment variables (DCC_CUA_*) > Workspace config > User Home config > Built-in defaults.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "type": "string",
+      "const": "dcc-cua.config.v1",
+      "default": "dcc-cua.config.v1"
+    },
+    "default_skin": {
+      "type": "string",
+      "maxLength": 512,
+      "description": "Default companion skin: built-in preset (voxy, mint, ember, violet, blueprint, orb, prism, hexie, nody, goop), skin slug/ID discovered via skin_search_paths, codex:<pet-id>, or file/directory path."
+    },
+    "skin_search_paths": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      },
+      "description": "Ordered directories searched for <id>.skin.json, <id>.json, <id>/cua-skin.json, or <id>/pet.json. Prepended ahead of built-in defaults (.dcc-mcp/skins, $DCC_CUA_HOME/skins, ~/.dcc-mcp/skins, assets/skins)."
+    },
+    "codex_pet_paths": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 512
+      },
+      "description": "Ordered directories searched for Codex Desktop Pet packages (<pet-id>/pet.json + spritesheet.webp/.png). Prepended ahead of $CODEX_HOME/pets, $DCC_CUA_HOME/pets, and ~/.codex/pets."
+    },
+    "cursor_style": {
+      "type": "string",
+      "enum": ["voxy", "hexie", "nody", "goop", "classic"],
+      "default": "voxy"
+    },
+    "dock": {
+      "type": "string",
+      "enum": ["frame", "off", "hud", "feed"],
+      "default": "frame",
+      "description": "Target window indicator chrome: skin-colored breathing 4-edge frame (default), off, top-right HUD pill, or full command feed."
+    },
+    "lod": {
+      "type": "string",
+      "enum": ["auto", "full", "compact", "hive"],
+      "default": "auto"
+    },
+    "cursor_scale": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 2.5,
+      "default": 1.0,
+      "description": "Multiplier applied to companion/agent cursor size on top of DPI and resolution-adaptive scaling."
+    },
+    "font_scale": {
+      "type": "number",
+      "minimum": 0.6,
+      "maximum": 2.2,
+      "default": 1.0,
+      "description": "Multiplier applied to pill, label, and HUD typography size."
+    },
+    "adaptive_resolution": {
+      "type": "boolean",
+      "default": true,
+      "description": "Automatically scale companion size and typography across 720p/1K (1080p), 2K (1440p), and 4K (2160p) displays without double-scaling OS DPI."
+    },
+    "reference_height": {
+      "type": "integer",
+      "minimum": 480,
+      "maximum": 2160,
+      "default": 1080,
+      "description": "Logical viewport height (in DPI-normalized pixels) where adaptive resolution scale equals 1.0x."
+    },
+    "hud_title": {
+      "type": "string",
+      "maxLength": 96,
+      "description": "Optional custom HUD title banner when dock is set to hud or feed."
+    }
+  }
+}
