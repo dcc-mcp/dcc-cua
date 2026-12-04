@@ -84,7 +84,7 @@ Inside `steps`, you can use either full `tool` + `arguments` calls or concise `o
 ### Line-by-Line Streaming Typing (`delay_ms`)
 
 - Set `"delay_ms": 20..40` on `type` / `type_chars` (max `200ms`) with `"intent": "ordinary_edit"` and `"delivery_mode": "foreground"`.
-- On Windows, `dcc-cua` injects 2-character Unicode chunks via `KEYEVENTF_UNICODE` (immune to Chinese/Japanese IME interception), pauses briefly at every newline (`VK_RETURN`), and re-checks the exact-window fence and `Escape` interrupt before every chunk.
+- On Windows, `dcc-cua` injects 8-character Unicode chunks via `KEYEVENTF_UNICODE` (immune to Chinese/Japanese IME interception), pauses briefly at every newline (`VK_RETURN`), and re-checks the exact-window fence and `Escape` interrupt before every chunk.
 
 ---
 
