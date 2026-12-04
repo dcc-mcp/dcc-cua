@@ -11,6 +11,38 @@
 Cross-platform Computer Use Automation runtime and CLI, backed by the
 open-source [CUA SDK](https://github.com/trycua/cua).
 
+## Install and enable the official CLI
+
+The standard entry point for DCC-MCP tooling is the `dccmcp` CLI (with
+`dcc-mcp-cli` kept as a compatibility alias). Agents should install the
+official build rather than building from source. If `dccmcp` is missing,
+obtain user consent before running the official install commands:
+
+```bash
+# Linux/macOS
+curl -fsSL https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-core/main/scripts/install-cli.sh | sh
+
+# Windows PowerShell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-core/main/scripts/install-cli.ps1 | iex"
+```
+
+The official DCC-MCP Skill and plugin integration is installed from the
+[agent plugins guide](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install).
+For this runtime, enable the `dccCuaTaskAuthorization` MCP server shipped in
+[`.mcp.json`](.mcp.json). Verify the CLI and the registered runtime:
+
+```bash
+dccmcp --version
+dcc-cua manifest
+```
+
+Keep an official CLI build current with `dccmcp update check` and
+`dccmcp update`. The `dcc-cua` executable itself is self-updating through
+`dcc-cua update --check` and `dcc-cua update --apply` (see
+[CLI](#cli)); no separate driver executable is installed. `dcc-cua` is a Rust
+runtime and does not bind a DCC host's Python version; as a consumer of
+Python 3.7 embedded DCC hosts, compatibility is retained through 2026-12-31.
+
 ## Real modeling demos
 
 Three backpack workflows captured from scoped application windows. The GIFs loop

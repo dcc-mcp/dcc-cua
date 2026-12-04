@@ -11,6 +11,36 @@
 `dcc-cua` 是基于开源 [CUA SDK](https://github.com/trycua/cua) 的跨平台
 Computer Use Automation 运行时和命令行工具，支持 Windows、Linux 和 macOS。
 
+## 安装并启用官方 CLI
+
+DCC-MCP 工具链的标准入口是 `dccmcp` CLI（`dcc-mcp-cli` 作为兼容别名保留）。
+Agent 应安装官方构建，而不是从源码构建。如果系统中没有 `dccmcp`，请先征得
+用户同意，再执行官方安装命令：
+
+```bash
+# Linux/macOS
+curl -fsSL https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-core/main/scripts/install-cli.sh | sh
+
+# Windows PowerShell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-core/main/scripts/install-cli.ps1 | iex"
+```
+
+官方 DCC-MCP Skill 与插件集成按照
+[Agent 插件安装指南](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install)启用；
+本运行时需启用随仓库提供的 [`dccCuaTaskAuthorization` MCP 服务](.mcp.json)。
+随后验证 CLI 与运行时是否已就绪：
+
+```bash
+dccmcp --version
+dcc-cua manifest
+```
+
+用 `dccmcp update check` 与 `dccmcp update` 保持官方 CLI 为最新版本。
+`dcc-cua` 可执行文件本身通过 `dcc-cua update --check` 与 `dcc-cua update --apply`
+自我更新（见 [CLI 章节](README.md#cli)）；无需单独安装驱动可执行文件。
+`dcc-cua` 是 Rust 运行时，不绑定 DCC 宿主的 Python 版本；作为使用方，它保留对
+Python 3.7 嵌入式 DCC 宿主的兼容支持（组织红线维持至 2026-12-31）。
+
 ## 真实建模演示
 
 三段背包建模流程均录自绑定的应用窗口。GIF 循环播放，MP4 可在本地检出后播放。
