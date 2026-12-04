@@ -984,6 +984,7 @@ impl LiveObservation {
         state
     }
 
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn is_active(&self) -> bool {
         !self.task.is_finished()
     }

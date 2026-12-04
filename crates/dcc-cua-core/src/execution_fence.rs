@@ -212,6 +212,7 @@ pub enum FenceFailureKind {
 }
 
 impl FenceFailureKind {
+    #[allow(dead_code)]
     #[must_use]
     pub const fn is_session_fatal(self) -> bool {
         !matches!(self, Self::Rendering)
@@ -319,11 +320,13 @@ impl InputSuppressionSource {
 }
 
 /// Cloneable live-capture lease source; it does not extend a control session.
+#[cfg_attr(not(windows), allow(dead_code))]
 #[derive(Clone)]
 pub(crate) struct CaptureExclusionSource {
     platform: windows::PlatformCaptureExclusionSource,
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
 impl CaptureExclusionSource {
     pub(crate) fn validate_active(&self) -> Result<(), FenceError> {
         self.platform.validate_active()
@@ -422,6 +425,7 @@ impl SessionExecutionFence {
 mod windows;
 
 #[cfg(not(windows))]
+#[allow(dead_code)]
 mod windows {
     use super::{
         ExecutionFenceStatus, FenceError, FenceFailure, FenceTarget, IndicatorMotionPolicy,
