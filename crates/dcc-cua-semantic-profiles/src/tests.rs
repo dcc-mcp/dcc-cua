@@ -5,7 +5,7 @@ use serde_json::json;
 #[rstest]
 fn builtins_are_valid_and_have_independent_ids() {
     let profiles = builtin_profiles();
-    assert_eq!(profiles.len(), 10);
+    assert_eq!(profiles.len(), 11);
     assert_eq!(
         profiles
             .iter()
@@ -21,7 +21,8 @@ fn builtins_are_valid_and_have_independent_ids() {
             "houdini",
             "nuke",
             "fab",
-            "steam-chromium"
+            "steam-chromium",
+            "outlook"
         ]
     );
 }

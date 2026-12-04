@@ -825,6 +825,18 @@ fn run_text<B: InputBackend>(
     fence: WindowsPhysicalInputFence,
     text: &str,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
+    run_text_with_delay(backend, fence, text, 0)
+}
+
+/// Stream text line-by-line with bounded per-chunk and per-line pacing when
+/// `delay_ms > 0`, so users can visibly watch the Agent type line by line while
+/// keeping exact-window foreground fencing and instant Escape interruption.
+fn run_text_with_delay<B: InputBackend>(
+    backend: &mut B,
+    fence: WindowsPhysicalInputFence,
+    text: &str,
+    delay_ms: u64,
+) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     let mut transaction = Transaction {
         backend,
         fence,
@@ -832,7 +844,54 @@ fn run_text<B: InputBackend>(
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Text),
         pending_releases: Vec::new(),
     };
-    let result = text_events(text).and_then(|events| transaction.mutate(&events, None));
+    let result = if delay_ms == 0 {
+        text_events(text).and_then(|events| transaction.mutate(&events, None))
+    } else if delay_ms > 200 || text.is_empty() || text.encode_utf16().count() > 4096 {
+        Err(Reason::InvalidRequest)
+    } else {
+        (|| {
+            const CHUNK_CHARS: usize = 2;
+            let line_pause_ms = delay_ms.saturating_mul(4).min(200);
+            let mut previous_cr = false;
+            let mut chunk: Vec<Event> = Vec::with_capacity(CHUNK_CHARS * 4);
+            let mut chars_in_chunk = 0usize;
+            for character in text.chars() {
+                if character == '\n' && previous_cr {
+                    previous_cr = false;
+                    continue;
+                }
+                previous_cr = character == '\r';
+                if matches!(character, '\r' | '\n') {
+                    if !chunk.is_empty() {
+                        transaction.mutate(&chunk, None)?;
+                        chunk.clear();
+                        chars_in_chunk = 0;
+                        transaction.backend.pause(delay_ms);
+                    }
+                    transaction.mutate(
+                        &[Event::Key(VK_RETURN, false), Event::Key(VK_RETURN, true)],
+                        None,
+                    )?;
+                    transaction.backend.pause(line_pause_ms);
+                } else {
+                    for unit in character.encode_utf16(&mut [0; 2]).iter().copied() {
+                        chunk.extend([Event::Unicode(unit, false), Event::Unicode(unit, true)]);
+                    }
+                    chars_in_chunk += 1;
+                    if chars_in_chunk >= CHUNK_CHARS {
+                        transaction.mutate(&chunk, None)?;
+                        chunk.clear();
+                        chars_in_chunk = 0;
+                        transaction.backend.pause(delay_ms);
+                    }
+                }
+            }
+            if !chunk.is_empty() {
+                transaction.mutate(&chunk, None)?;
+            }
+            Ok(())
+        })()
+    };
     transaction.finish(result)
 }
 
@@ -934,11 +993,21 @@ pub fn send_guarded_text(
     input_available: impl FnMut() -> Result<(), UiaError>,
     interrupted: impl FnMut() -> bool,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
+    send_guarded_text_with_delay(fence, text, 0, input_available, interrupted)
+}
+
+pub fn send_guarded_text_with_delay(
+    fence: WindowsPhysicalInputFence,
+    text: &str,
+    delay_ms: u64,
+    input_available: impl FnMut() -> Result<(), UiaError>,
+    interrupted: impl FnMut() -> bool,
+) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     with_native_backend(
         WindowsGuardedInputOperation::Text,
         input_available,
         interrupted,
-        |backend| run_text(backend, fence, text),
+        |backend| run_text_with_delay(backend, fence, text, delay_ms),
     )
 }
 

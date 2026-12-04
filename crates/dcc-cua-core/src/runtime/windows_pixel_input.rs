@@ -487,9 +487,10 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
                             interrupted,
                         )
                     } else {
-                        dcc_cua_platform_windows::send_guarded_text(
+                        dcc_cua_platform_windows::send_guarded_text_with_delay(
                             fence,
                             action.text.as_deref().unwrap_or_default(),
+                            action.delay_ms.unwrap_or(0),
                             gate,
                             interrupted,
                         )
