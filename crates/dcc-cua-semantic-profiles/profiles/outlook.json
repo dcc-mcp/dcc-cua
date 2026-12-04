@@ -76,7 +76,11 @@
             "zh-CN": ["全部答复", "全部回复"],
             "zh-TW": ["全部回覆"],
             "ja-JP": ["全員に返信"],
-            "ko-KR": ["전체 회신"]
+            "ko-KR": ["전체 회신"],
+            "de-DE": ["Allen antworten"],
+            "fr-FR": ["Répondre à tous"],
+            "es-ES": ["Responder a todos"],
+            "pt-BR": ["Responder a todos"]
           },
           "supported_actions": ["inspect", "click", "verify"]
         },
@@ -89,7 +93,11 @@
             "zh-CN": ["转发"],
             "zh-TW": ["轉寄"],
             "ja-JP": ["転送"],
-            "ko-KR": ["전달"]
+            "ko-KR": ["전달"],
+            "de-DE": ["Weiterleiten"],
+            "fr-FR": ["Transférer"],
+            "es-ES": ["Reenviar"],
+            "pt-BR": ["Encaminhar"]
           },
           "supported_actions": ["inspect", "click", "verify"]
         }
@@ -110,7 +118,11 @@
             "zh-CN": ["收件人"],
             "zh-TW": ["收件者"],
             "ja-JP": ["宛先"],
-            "ko-KR": ["받는 사람"]
+            "ko-KR": ["받는 사람"],
+            "de-DE": ["An"],
+            "fr-FR": ["À"],
+            "es-ES": ["Para"],
+            "pt-BR": ["Para"]
           },
           "supported_actions": ["inspect", "verify"]
         },
@@ -123,7 +135,11 @@
             "zh-CN": ["添加主题", "主题"],
             "zh-TW": ["新增主旨", "主旨"],
             "ja-JP": ["件名を追加", "件名"],
-            "ko-KR": ["제목 추가", "제목"]
+            "ko-KR": ["제목 추가", "제목"],
+            "de-DE": ["Betreff hinzufügen", "Betreff"],
+            "fr-FR": ["Ajouter un objet", "Objet"],
+            "es-ES": ["Agregar un asunto", "Asunto"],
+            "pt-BR": ["Adicionar um assunto", "Assunto"]
           },
           "supported_actions": ["inspect", "verify"]
         },
@@ -136,7 +152,11 @@
             "zh-CN": ["邮件正文", "键入 / 以插入文件等"],
             "zh-TW": ["郵件內文"],
             "ja-JP": ["メッセージ本文"],
-            "ko-KR": ["메시지 본문"]
+            "ko-KR": ["메시지 본문"],
+            "de-DE": ["Nachrichtentext"],
+            "fr-FR": ["Corps du message"],
+            "es-ES": ["Cuerpo del mensaje"],
+            "pt-BR": ["Corpo da mensagem"]
           },
           "supported_actions": ["inspect", "click", "type", "verify"]
         },
@@ -166,7 +186,11 @@
             "zh-CN": ["你已在", "已发送"],
             "zh-TW": ["您已於", "已傳送"],
             "ja-JP": ["返信済み", "送信済み"],
-            "ko-KR": ["회신함", "보낸 편지함"]
+            "ko-KR": ["회신함", "보낸 편지함"],
+            "de-DE": ["Sie haben geantwortet am", "Gesendet"],
+            "fr-FR": ["Vous avez répondu le", "Envoyé"],
+            "es-ES": ["Usted respondió el", "Enviado"],
+            "pt-BR": ["Você respondeu em", "Enviado"]
           },
           "supported_actions": ["inspect", "verify"]
         }
