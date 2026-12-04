@@ -857,13 +857,13 @@ fn physical_input_fence_invalid_requests_cannot_enter_native_boundaries() {
 #[test]
 fn streaming_text_emits_line_by_line_chunks_and_newline_pauses() {
     let mut backend = FakeBackend::new();
-    let outcome = run_text_with_delay(&mut backend, fence(), "Hello\nWorld", 20)
+    let outcome = run_text_with_delay(&mut backend, fence(), "Hello world!\nLine two", 20)
         .expect("streaming multiline text succeeds");
     assert!(outcome.delivery_completed);
-    // "He", "ll", "o", "\n", "Wo", "rl", "d" => 7 distinct chunk mutations.
-    assert_eq!(backend.mutations.len(), 7);
-    assert!(backend.mutations[3].1.contains(&Event::Key(VK_RETURN, false)));
-    assert!(backend.mutations[3].1.contains(&Event::Key(VK_RETURN, true)));
+    // "Hello wo", "rld!", "\n", "Line two" => 4 distinct chunk mutations.
+    assert_eq!(backend.mutations.len(), 4);
+    assert!(backend.mutations[2].1.contains(&Event::Key(VK_RETURN, false)));
+    assert!(backend.mutations[2].1.contains(&Event::Key(VK_RETURN, true)));
 }
 
 #[rstest]

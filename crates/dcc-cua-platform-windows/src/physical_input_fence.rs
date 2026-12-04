@@ -850,8 +850,8 @@ fn run_text_with_delay<B: InputBackend>(
         Err(Reason::InvalidRequest)
     } else {
         (|| {
-            const CHUNK_CHARS: usize = 2;
-            let line_pause_ms = delay_ms.saturating_mul(4).min(200);
+            const CHUNK_CHARS: usize = 8;
+            let line_pause_ms = delay_ms.saturating_mul(3).min(200);
             let mut previous_cr = false;
             let mut chunk: Vec<Event> = Vec::with_capacity(CHUNK_CHARS * 4);
             let mut chars_in_chunk = 0usize;
