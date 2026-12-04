@@ -209,6 +209,7 @@ pub(crate) fn expand_step_tool_and_arguments(step: &ScriptStep) -> (String, Valu
             "type" => {
                 let mut action = serde_json::Map::new();
                 action.insert("action".into(), json!("type_chars"));
+                action.insert("type_chars_only".into(), json!(true));
                 action.insert("input_kind".into(), json!("raw_input"));
                 action.insert(
                     "delivery_mode".into(),
