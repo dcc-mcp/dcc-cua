@@ -44,8 +44,7 @@ type NativePublicationProofValidator = fn(
     &crate::window_target::WindowTarget,
 ) -> ComputerUseResult<()>;
 #[cfg(windows)]
-type NativePublicationExclusionErrorMapper =
-    fn(crate::FenceError) -> ComputerUseError;
+type NativePublicationExclusionErrorMapper = fn(crate::FenceError) -> ComputerUseError;
 
 /// A single-use internal request; its proof and target are the caller's original evidence.
 #[cfg(windows)]

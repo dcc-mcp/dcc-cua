@@ -22,10 +22,7 @@ pub(super) struct RendererSuppression {
 }
 
 impl RendererSuppression {
-    pub(super) fn acquire(
-        self: &Arc<Self>,
-        valid: impl Fn() -> bool,
-    ) -> Result<Guard, FenceError> {
+    pub(super) fn acquire(self: &Arc<Self>, valid: impl Fn() -> bool) -> Result<Guard, FenceError> {
         self.acquire_until(valid, Instant::now() + ACK_TIMEOUT)
     }
 

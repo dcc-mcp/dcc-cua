@@ -55,7 +55,8 @@ pub(super) fn begin_capture(
             ));
         }
         if let Some(guard) = pool.borrow()?
-            && (allow_input_borrow || matches!(guard.resources(), ExclusionResources::Capture { .. }))
+            && (allow_input_borrow
+                || matches!(guard.resources(), ExclusionResources::Capture { .. }))
         {
             capture_exclusion::confirm_overlays_hidden()?;
             return Ok(CaptureGuard::Borrowed { _guard: guard });

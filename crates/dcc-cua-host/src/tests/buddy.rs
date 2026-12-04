@@ -20,13 +20,13 @@ use rstest::rstest;
 use serde_json::json;
 
 use super::handle_request;
+use crate::TaskObservationMode;
 use crate::request_handler::buddy::{
     InteractionGuard, ObserveGuard, OverlayYieldGuard, emit_desktop_session_start,
     emit_session_end, emit_window_session_start,
 };
 use crate::session_state::ConnectionSessions;
 use crate::{CancellationRegistry, HostAction, Request, SnapshotTransport, TaskGrant};
-use crate::TaskObservationMode;
 
 struct MockEmitTransport {
     commands: Arc<Mutex<Vec<BuddyCommand>>>,
@@ -378,8 +378,7 @@ impl DriverEnvelopeChannel for MockDesktopEnvelopeChannel {
     {
         Box::pin(async move {
             // 1x1 transparent PNG
-            const TINY_PNG_B64: &str =
-                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+            const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
             let result = match request.name.as_deref() {
                 Some("get_desktop_state" | "screenshot") => json!({
                     "content": [

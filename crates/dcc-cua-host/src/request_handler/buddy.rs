@@ -15,11 +15,7 @@ use serde_json::Value;
 
 use crate::{HostSession, TaskObservationMode};
 
-pub(crate) fn target_ref_from_window(
-    pid: u32,
-    hwnd: u64,
-    target: Option<&Value>,
-) -> TargetRef {
+pub(crate) fn target_ref_from_window(pid: u32, hwnd: u64, target: Option<&Value>) -> TargetRef {
     let app = target
         .and_then(|value| value.get("app_name").and_then(Value::as_str))
         .filter(|value| !value.trim().is_empty())
@@ -260,7 +256,12 @@ impl<'a> InteractionGuard<'a> {
         if !buddy.is_connected() {
             return None;
         }
-        Self::begin(buddy, session_id, interaction_kind_from_action(action), target)
+        Self::begin(
+            buddy,
+            session_id,
+            interaction_kind_from_action(action),
+            target,
+        )
     }
 
     pub(crate) fn begin_browser_click(
@@ -294,7 +295,12 @@ impl<'a> InteractionGuard<'a> {
             return None;
         }
         target.element_ref = Some(element_ref);
-        Self::begin(buddy, session_id, InteractionKind::Type { text_len }, target)
+        Self::begin(
+            buddy,
+            session_id,
+            InteractionKind::Type { text_len },
+            target,
+        )
     }
 
     pub(crate) fn begin_browser_pointer(
@@ -392,10 +398,7 @@ fn interaction_kind_from_action(action: &ComputerUseAction) -> InteractionKind {
                 InteractionKind::LongPress { hold_ms }
             } else {
                 InteractionKind::Click {
-                    button: action
-                        .button
-                        .clone()
-                        .unwrap_or_else(|| "left".to_owned()),
+                    button: action.button.clone().unwrap_or_else(|| "left".to_owned()),
                 }
             }
         }

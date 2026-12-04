@@ -3,11 +3,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
-use base64::Engine;
-use cua_driver_sdk::CuaDriver;
 use crate::FenceError;
 use crate::contracts::*;
 use crate::execution_fence::{FenceTarget, SessionExecutionFence, localized_control_label};
+use base64::Engine;
+use cua_driver_sdk::CuaDriver;
 use serde_json::{Value, json};
 
 use crate::interactive_desktop;

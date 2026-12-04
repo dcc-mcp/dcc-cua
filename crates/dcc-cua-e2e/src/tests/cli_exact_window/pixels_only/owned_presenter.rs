@@ -203,8 +203,7 @@ pub(super) fn new_family(
     }
     eprintln!(
         "owned-presenter bound exterior_frame={} thread={thread} auxiliary={:?}",
-        frames[0].identity.hwnd,
-        auxiliary
+        frames[0].identity.hwnd, auxiliary
     );
     Ok((
         new.iter()

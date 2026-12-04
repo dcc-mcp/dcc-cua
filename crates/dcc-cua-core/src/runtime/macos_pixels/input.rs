@@ -1,8 +1,8 @@
 use super::*;
+use crate::macos_frame::{ExecutionFrame, require_exposure};
 use core_graphics::event::{CGEvent, CGEventFlags, CGEventType, CGMouseButton, EventField};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
-use crate::macos_frame::{ExecutionFrame, require_exposure};
 use foreign_types::ForeignType;
 use platform_macos::input::keyboard;
 use std::sync::atomic::AtomicBool;
@@ -285,11 +285,7 @@ impl MacPixels {
                     .map_err(frame_error)?;
                 let global_x = f64::from(rect[0]) + x;
                 let global_y = f64::from(rect[1]) + y;
-                if !crate::macos_frame::point_hits_window(
-                    self.window,
-                    global_x,
-                    global_y,
-                ) {
+                if !crate::macos_frame::point_hits_window(self.window, global_x, global_y) {
                     return Err(unavailable(
                         "macOS pointer sample does not hit the bound window",
                     ));

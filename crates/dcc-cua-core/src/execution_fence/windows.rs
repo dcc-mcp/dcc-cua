@@ -24,14 +24,14 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetClientRect, GetMessageW, GetPropW, GetWindowRect, GetWindowThreadProcessId, HC_ACTION,
     HHOOK, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsWindowVisible, KBDLLHOOKSTRUCT,
     KillTimer, LLKHF_INJECTED, LWA_ALPHA, MA_NOACTIVATE, MSG, PM_NOREMOVE, PeekMessageW,
-    PostThreadMessageW, RegisterClassW, RemovePropW, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE,
-    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    PostThreadMessageW, RegisterClassW, RemovePropW, SPI_GETCLIENTAREAANIMATION, SW_HIDE,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetLayeredWindowAttributes, SetPropW, SetTimer,
     SetWindowPos, SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TranslateMessage,
     UnhookWindowsHookEx, WH_KEYBOARD_LL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_KEYDOWN, WM_KEYUP,
     WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
     WNDCLASSW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-    WS_POPUP, SPI_GETCLIENTAREAANIMATION,
+    WS_POPUP,
 };
 use windows::core::{BOOL, HRESULT, PCWSTR, w};
 
@@ -640,9 +640,10 @@ impl EscapeHubLease {
                 .expect("Escape hub is initialized before leasing")
                 .active,
         );
-        state.leases = state.leases.checked_add(1).ok_or_else(|| {
-            FenceError::Backend("Escape hub lease limit was exhausted".into())
-        })?;
+        state.leases = state
+            .leases
+            .checked_add(1)
+            .ok_or_else(|| FenceError::Backend("Escape hub lease limit was exhausted".into()))?;
         ACTIVE_FENCES.fetch_add(1, Ordering::AcqRel);
         Ok(Self { active })
     }
@@ -797,7 +798,8 @@ impl ThreadDpiAwareness {
             unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
         if previous.0.is_null() {
             return Err(FenceError::Backend(
-                "Windows refused per-monitor-v2 DPI awareness for the execution fence thread".into(),
+                "Windows refused per-monitor-v2 DPI awareness for the execution fence thread"
+                    .into(),
             ));
         }
         Ok(Self { previous })
@@ -843,7 +845,9 @@ fn run_fence(
         Ok(frame) => Some(frame),
         Err(error) => {
             if let Ok(mut stored) = rendering_failure.lock() {
-                *stored = Some(FenceFailure::from(&FenceError::Rendering(error.to_string())));
+                *stored = Some(FenceFailure::from(&FenceError::Rendering(
+                    error.to_string(),
+                )));
             }
             None
         }
@@ -857,9 +861,9 @@ fn run_fence(
     let _ = read_monitor_geometry(target_window)?;
 
     active.store(true, Ordering::Release);
-    ready
-        .try_send(Ok(()))
-        .map_err(|error| FenceError::Backend(format!("signal execution fence readiness: {error}")))?;
+    ready.try_send(Ok(())).map_err(|error| {
+        FenceError::Backend(format!("signal execution fence readiness: {error}"))
+    })?;
 
     let mut acknowledged_capture_request = 0_u64;
     let mut cursor_exclusion = capture_exclusion::CursorSuppression::default();
@@ -887,9 +891,11 @@ fn run_fence(
             )?,
             None => None,
         };
-        *input_suppression.execution_frame.lock().map_err(|_| {
-            FenceError::Backend("execution frame state is unavailable".into())
-        })? = exposure;
+        *input_suppression
+            .execution_frame
+            .lock()
+            .map_err(|_| FenceError::Backend("execution frame state is unavailable".into()))? =
+            exposure;
         let owned_input_hidden = input_suppression.hide_if_requested(|| true)?;
         let capture_hidden = capture_exclusion::hide_and_acknowledge(
             capture_exclusion,
@@ -972,7 +978,9 @@ fn register_class(class_name: PCWSTR, procedure: WNDPROC) -> Result<(), FenceErr
     let atom = unsafe { RegisterClassW(&class) };
     if atom == 0 {
         let error = windows::core::Error::from_win32();
-        if error.code() != HRESULT::from_win32(windows::Win32::Foundation::ERROR_CLASS_ALREADY_EXISTS.0) {
+        if error.code()
+            != HRESULT::from_win32(windows::Win32::Foundation::ERROR_CLASS_ALREADY_EXISTS.0)
+        {
             return Err(FenceError::Backend(format!(
                 "register execution frame window class: {error}"
             )));

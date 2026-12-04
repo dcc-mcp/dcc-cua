@@ -340,8 +340,7 @@ impl ComputerUseSession {
         // so no other session can be inside an input action while this final
         // settlement drains every pending native restoration obligation.
         self.local_cleanup.cursor_pending = true;
-        if let Err(error) =
-            await_blocking_cursor_restore(crate::wait_for_cursor_restorations).await
+        if let Err(error) = await_blocking_cursor_restore(crate::wait_for_cursor_restorations).await
         {
             self.local_cleanup
                 .remember(ComputerUseCleanupPhase::CursorRestore, error);

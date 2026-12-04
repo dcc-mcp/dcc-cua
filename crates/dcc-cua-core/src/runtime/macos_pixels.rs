@@ -182,11 +182,8 @@ impl MacPixels {
             "native_bounds_units":"display_points","coordinate_units":"image_pixels",
             "process_start":self.process_start,"capture_generation":self.generation});
         if self.input_lease.is_some() {
-            let (exposure, blocker) = crate::macos_frame::exposure_diagnostic(
-                self.pid,
-                self.window,
-                &after.bounds,
-            );
+            let (exposure, blocker) =
+                crate::macos_frame::exposure_diagnostic(self.pid, self.window, &after.bounds);
             provenance["input_exposure"] = json!(exposure);
             if let Some(blocker) = blocker {
                 provenance["input_blocker"] = json!(blocker);

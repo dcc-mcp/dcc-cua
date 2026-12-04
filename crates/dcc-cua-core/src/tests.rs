@@ -115,13 +115,14 @@ use crate::runtime::{
     CombinedDownDragAfterDown, CombinedDownDragCleanup, CombinedDownDragPrelude,
     CombinedDownInjection, LiveObservationStartDisposition, RecordingHealth, RecordingKeepalive,
     SingleInputInjection, WindowWaitProbeOutcome, aggregate_recording_state, attach_banner_status,
-    attach_indicator_motion_to_activation, diagnostic_tool_check, ensure_target_available_for_action,
-    gated_cursor_operation, gated_exact_window_observation, gated_exact_window_publication,
-    held_coordinate_click_as_drag, live_observation_start_disposition, map_indicator_error,
-    preflight_live_observation_start, run_windows_combined_down_drag_sequence,
-    run_windows_fenced_absolute_path, run_windows_fenced_absolute_path_with_trace,
-    run_windows_fenced_absolute_waypoints_with_trace, run_windows_separated_raw_drag_sequence,
-    tool_schema_from_inventory, wait_for_window_probe_until, windows_input_dispatch_unknown,
+    attach_indicator_motion_to_activation, diagnostic_tool_check,
+    ensure_target_available_for_action, gated_cursor_operation, gated_exact_window_observation,
+    gated_exact_window_publication, held_coordinate_click_as_drag,
+    live_observation_start_disposition, map_indicator_error, preflight_live_observation_start,
+    run_windows_combined_down_drag_sequence, run_windows_fenced_absolute_path,
+    run_windows_fenced_absolute_path_with_trace, run_windows_fenced_absolute_waypoints_with_trace,
+    run_windows_separated_raw_drag_sequence, tool_schema_from_inventory,
+    wait_for_window_probe_until, windows_input_dispatch_unknown,
 };
 #[cfg(windows)]
 use crate::runtime::{
@@ -234,7 +235,10 @@ fn indicator_errors_keep_typed_core_failure_semantics(
     #[case] error: FenceError,
     #[case] expected: ComputerUseErrorCode,
 ) {
-    assert_eq!(map_indicator_error("start execution fence", error).code, expected);
+    assert_eq!(
+        map_indicator_error("start execution fence", error).code,
+        expected
+    );
 }
 
 #[rstest]

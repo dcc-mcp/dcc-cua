@@ -39,11 +39,11 @@ pub use context_only::context_only_diagnostics;
 pub use contracts::*;
 pub use dcc_cua_showcase::RecordingAuthorization;
 pub use diagnostics_only::diagnostics_only;
-#[cfg(windows)]
-pub use execution_fence::{register_cursor_renderer_id, wait_for_cursor_restorations};
 pub use execution_fence::{
     FenceError, IndicatorMotionSource, IndicatorMotionStatus, ResolvedIndicatorMotion,
 };
+#[cfg(windows)]
+pub use execution_fence::{register_cursor_renderer_id, wait_for_cursor_restorations};
 pub use input_state::*;
 pub use native_task_authorization::NativeTaskAuthorization;
 pub use private_worker::run_private_worker;

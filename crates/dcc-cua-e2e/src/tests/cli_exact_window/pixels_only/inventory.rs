@@ -310,7 +310,11 @@ fn pixels_only_inventory_controls_reject_resource_identity_mutations() {
     let mut contract = Contract::new(fixtures.clone(), "opaque-id");
     assert!(contract.check(&fixtures, None, false, false).is_ok());
     assert!(contract.check(&baseline, None, true, false).is_ok());
-    let active = [baseline.clone(), vec![exterior_frame.clone(), frame.clone()]].concat();
+    let active = [
+        baseline.clone(),
+        vec![exterior_frame.clone(), frame.clone()],
+    ]
+    .concat();
     assert!(
         contract
             .check(&active, Some("session label"), true, false)

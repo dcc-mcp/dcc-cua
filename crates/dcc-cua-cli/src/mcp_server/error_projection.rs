@@ -87,7 +87,10 @@ struct TaskRemoteErrorDetails {
     suggested_delivery_mode: Option<TaskRemoteSuggestedDeliveryMode>,
 }
 
-pub(super) fn remote_error_field<T: serde::de::DeserializeOwned>(details: &Value, name: &str) -> Option<T> {
+pub(super) fn remote_error_field<T: serde::de::DeserializeOwned>(
+    details: &Value,
+    name: &str,
+) -> Option<T> {
     serde_json::from_value(details.get(name)?.clone()).ok()
 }
 

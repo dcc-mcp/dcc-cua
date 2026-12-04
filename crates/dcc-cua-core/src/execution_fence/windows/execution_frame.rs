@@ -108,12 +108,7 @@ impl ExecutionFrame {
         }
     }
 
-    fn place(
-        &self,
-        target: HWND,
-        geometry: TargetGeometry,
-        depth: i32,
-    ) -> Result<(), FenceError> {
+    fn place(&self, target: HWND, geometry: TargetGeometry, depth: i32) -> Result<(), FenceError> {
         let width = geometry.width.saturating_add(2 * depth);
         let height = geometry.height.saturating_add(2 * depth);
         unsafe {
