@@ -1189,17 +1189,17 @@ checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 [[package]]
 name = "dcc-buddy-client"
 version = "0.2.0"
-source = "git+https://github.com/dcc-mcp/dcc-buddy.git?branch=main#56192f0566224440a00214ab8e0b8d0edfb72b6a"
+source = "git+https://github.com/dcc-mcp/dcc-buddy.git?branch=main#451bf9067381d0583027fb188881f118ce5fadff"
 dependencies = [
  "dcc-buddy-protocol",
+ "ipckit 0.1.12 (git+https://github.com/loonghao/ipckit.git?branch=main)",
  "serde_json",
- "windows 0.61.3",
 ]
 
 [[package]]
 name = "dcc-buddy-protocol"
 version = "0.2.0"
-source = "git+https://github.com/dcc-mcp/dcc-buddy.git?branch=main#56192f0566224440a00214ab8e0b8d0edfb72b6a"
+source = "git+https://github.com/dcc-mcp/dcc-buddy.git?branch=main#451bf9067381d0583027fb188881f118ce5fadff"
 dependencies = [
  "serde",
  "serde_json",
@@ -1441,7 +1441,7 @@ version = "1.24.0"
 dependencies = [
  "dcc-cua-protocol",
  "dcc-cua-workspace-hack",
- "ipckit",
+ "ipckit 0.1.12 (registry+https://github.com/rust-lang/crates.io-index)",
  "rstest",
  "serde",
  "thiserror 2.0.19",
@@ -2613,6 +2613,23 @@ checksum = "38304f8823625b26a4bc6d4266da0da762d220afb3cd0bcf5c4069a65c60e305"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "crossbeam-channel",
+ "libc",
+ "parking_lot",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.19",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ipckit"
+version = "0.1.12"
+source = "git+https://github.com/loonghao/ipckit.git?branch=main#21877d3457c7488f69a609bcb050cb52f0b86e3a"
+dependencies = [
+ "base64 0.23.1",
  "crossbeam-channel",
  "libc",
  "parking_lot",
