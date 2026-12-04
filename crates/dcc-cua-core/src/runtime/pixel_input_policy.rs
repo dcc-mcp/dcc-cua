@@ -52,8 +52,10 @@ pub(super) fn validate_pixel_action(action: &ComputerUseAction) -> ComputerUseRe
         || action.scroll_y.is_some()
         || action.scroll_by.is_some()
         || (action.action != "drag" && action.steps.is_some())
-        || (!matches!(action.action.as_str(), "key_sequence" | "type" | "type_chars")
-            && action.delay_ms.is_some_and(|delay| delay != 0))
+        || (!matches!(
+            action.action.as_str(),
+            "key_sequence" | "type" | "type_chars"
+        ) && action.delay_ms.is_some_and(|delay| delay != 0))
         || (matches!(action.action.as_str(), "type" | "type_chars")
             && action.delay_ms.is_some_and(|delay| delay > 200))
     {

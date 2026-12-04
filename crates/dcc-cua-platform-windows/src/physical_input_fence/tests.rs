@@ -862,8 +862,16 @@ fn streaming_text_emits_line_by_line_chunks_and_newline_pauses() {
     assert!(outcome.delivery_completed);
     // "Hello wo", "rld!", "\n", "Line two" => 4 distinct chunk mutations.
     assert_eq!(backend.mutations.len(), 4);
-    assert!(backend.mutations[2].1.contains(&Event::Key(VK_RETURN, false)));
-    assert!(backend.mutations[2].1.contains(&Event::Key(VK_RETURN, true)));
+    assert!(
+        backend.mutations[2]
+            .1
+            .contains(&Event::Key(VK_RETURN, false))
+    );
+    assert!(
+        backend.mutations[2]
+            .1
+            .contains(&Event::Key(VK_RETURN, true))
+    );
 }
 
 #[rstest]
