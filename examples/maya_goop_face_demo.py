@@ -47,24 +47,28 @@ DEFAULT_DCC_MCP_CLI = os.environ.get(
     "DCC_MCP_CLI",
     str(pathlib.Path.home() / "AppData" / "Local" / "dcc-mcp" / "bin" / "dcc-mcp-cli.exe"),
 )
-DEFAULT_DCC_CUA_BIN = os.environ.get(
-    "DCC_CUA_BIN",
-    str(pathlib.Path(__file__).resolve().parents[1] / "target" / "release" / ("dcc-cua.exe" if os.name == "nt" else "dcc-cua")),
+DEFAULT_DCC_BUDDY_BIN = (
+    os.environ.get("DCC_BUDDY_BIN")
+    or shutil.which("dcc-buddy")
+    or shutil.which("dcc-buddy-daemon")
+    or str(pathlib.Path.home() / "AppData" / "Local" / "dcc-mcp" / "bin" / ("dcc-buddy.exe" if os.name == "nt" else "dcc-buddy"))
 )
 DEFAULT_HANDOFF_DIR = os.environ.get("DCC_CUA_HANDOFF_DIR", "")
 DEFAULT_MALE_PORTRAIT = os.environ.get("DCC_CUA_REF_PORTRAIT", "")
 
 
-def find_exe(explicit: str | None, fallbacks: list[str], name: str) -> str:
+def find_exe(explicit: str | None, fallbacks: list[str], name: str, required: bool = True) -> str | None:
     if explicit and pathlib.Path(explicit).exists():
         return explicit
     for c in fallbacks:
-        if pathlib.Path(c).exists():
+        if c and pathlib.Path(c).exists():
             return c
     found = shutil.which(name)
     if found:
         return found
-    raise FileNotFoundError(f"Could not locate {name}")
+    if required:
+        raise FileNotFoundError(f"Could not locate {name}")
+    return None
 
 
 class DccMcpClient:
@@ -126,7 +130,7 @@ class DccMcpClient:
 def build_maya_setup_script(cfg: dict[str, Any]) -> str:
     cfg_json = json.dumps(cfg, ensure_ascii=False)
     return f"""
-import ctypes, json, math, os, struct, subprocess, sys, time
+import ctypes, json, math, os, pathlib, shutil, struct, subprocess, sys, time
 import maya.cmds as cmds
 import maya.mel as mel
 import maya.api.OpenMaya as om
@@ -149,8 +153,12 @@ for _k in ("stage_timer", "stage_win", "cua_dock", "cua_proc"):
             _old.stop()
         elif _k in ("stage_win", "cua_dock"):
             _old.close(); _old.deleteLater()
-        elif _k == "cua_proc" and _old.poll() is None:
-            _old.stdin.write('{{"cmd":"quit"}}\\n'); _old.stdin.flush(); _old.wait(timeout=2)
+        elif _k == "cua_proc":
+            _send = _prev.get("send")
+            if callable(_send):
+                _send({{"cmd": "quit"}})
+            if _old.poll() is None:
+                _old.terminate(); _old.wait(timeout=2)
     except Exception:
         pass
 _S = {{}}
@@ -770,33 +778,78 @@ stage_info = None
 vp_diag = {{"vp_ok": True, "vp_size": [0, 0], "vp_err": None, "p2_span_x": _p2_span_x, "latch_anchor": [vp_center_x, vp_top_y]}}
 
 if _CFG["visual_mode"] == "showcase":
-    cua_cmd = [
-        _CFG["cua_bin"], "swarm-cursors",
-        "--window-id", str(maya_hwnd),
-        "--capture-visible",
-        "--cursor-style", _CFG.get("cursor_style") or "voxy",
-        "--dock", "hud",
-        "--hud-title", "VOXY · BLENDER->MAYA · ICT-FACS + DCC-CUA",
-    ]
-    if _CFG.get("skin"):
-        cua_cmd.extend(["--skin", _CFG["skin"]])
-    if _CFG["export_frame_path"]:
-        cua_cmd.extend(["--export-frame", _CFG["export_frame_path"]])
-    proc = subprocess.Popen(
-        cua_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-        text=True, encoding="utf-8", bufsize=1,
+    _buddy_bin = _CFG.get("buddy_bin")
+    if _buddy_bin and (os.path.exists(_buddy_bin) or shutil.which(_buddy_bin)):
+        buddy_cmd = [_buddy_bin, "daemon"]
+        if _CFG.get("skin"):
+            buddy_cmd.extend(["--skin", _CFG["skin"]])
+        proc = subprocess.Popen(
+            buddy_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding="utf-8",
+        )
+        overlay_ready = {{"pid": proc.pid, "overlay_window_handle": 0, "managed_by": "dcc-buddy"}}
+        _S["cua_proc"] = proc
+
+    _buddy_started = set()
+    _buddy_endpoint = os.environ.get("DCC_BUDDY_ENDPOINT") or (
+        r"\\\\.\\pipe\\dcc-buddy-v1" if os.name == "nt" else str(pathlib.Path.home() / ".dcc-mcp" / "buddy.sock")
     )
-    line = proc.stdout.readline().strip()
-    if not line:
-        raise RuntimeError("dcc-cua swarm-cursors failed: " + proc.stderr.read())
-    overlay_ready = json.loads(line)
-    _S["cua_proc"] = proc
+
+    def _emit_buddy(event):
+        line = json.dumps({{"cmd": "emit", "protocol_version": 2, "event": event}}, ensure_ascii=False) + "\\n"
+        try:
+            if os.name == "nt":
+                with open(_buddy_endpoint, "w", encoding="utf-8") as pipe:
+                    pipe.write(line)
+            else:
+                import socket as _sock
+                with _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM) as s:
+                    s.settimeout(0.05)
+                    s.connect(_buddy_endpoint)
+                    s.sendall(line.encode("utf-8"))
+        except OSError:
+            pass
 
     def _send(payload):
-        pr = sys.modules["__main__"].__dict__.get("_dcc_goop_face", {{}}).get("cua_proc")
-        if pr is not None and pr.poll() is None and pr.stdin is not None:
-            pr.stdin.write(json.dumps(payload, ensure_ascii=False) + "\\n")
-            pr.stdin.flush()
+        if "batch" in payload and isinstance(payload["batch"], list):
+            for item in payload["batch"]:
+                if isinstance(item, dict):
+                    _send(item)
+            return
+        if payload.get("cmd") == "quit":
+            for sid in list(_buddy_started):
+                _emit_buddy({{"type": "session_end", "session": sid}})
+            _buddy_started.clear()
+            return
+        sid = str(payload.get("agent_id") or "")
+        if not sid:
+            return
+        if payload.get("remove"):
+            if sid in _buddy_started:
+                _emit_buddy({{"type": "session_end", "session": sid}})
+                _buddy_started.discard(sid)
+            return
+        if sid not in _buddy_started:
+            _buddy_started.add(sid)
+            _emit_buddy({{
+                "type": "session_start",
+                "session": sid,
+                "role": "sub" if payload.get("parent_id") else "lead",
+                "parent": payload.get("parent_id"),
+                "label": str(payload.get("name") or sid),
+                "dcc_type": "maya",
+                "target": {{"pid": os.getpid(), "hwnd": maya_hwnd}},
+            }})
+        mood = payload.get("mood")
+        status = "done" if mood == "happy" else ("search" if mood == "look" else "busy")
+        _emit_buddy({{
+            "type": "status",
+            "session": sid,
+            "status": status,
+            "detail": payload.get("verb"),
+            "progress": payload.get("progress"),
+            "target": {{"pid": os.getpid(), "hwnd": maya_hwnd}},
+        }})
     _S["send"] = _send
 
     if _CFG["stage_mirror"]:
@@ -1255,8 +1308,12 @@ for k in ("stage_timer", "stage_win", "cua_dock", "cua_proc"):
     try:
         if k == "stage_timer": old.stop()
         elif k in ("stage_win", "cua_dock"): old.close(); old.deleteLater()
-        elif k == "cua_proc" and old.poll() is None:
-            old.stdin.write('{"cmd":"quit"}\n'); old.stdin.flush(); old.wait(timeout=2)
+        elif k == "cua_proc":
+            _send = _S.get("send")
+            if callable(_send):
+                _send({"cmd": "quit"})
+            if old.poll() is None:
+                old.terminate(); old.wait(timeout=2)
     except Exception:
         pass
 json.dumps({"cleaned": True})
@@ -1325,10 +1382,10 @@ def configure_obs(
         if iid:
             fit(int(iid), int(c.get("clientWidth") or 1920), int(c.get("clientHeight") or 1112))
     else:
-        for sname, exe, hwnd, pid in [
-            (f"GoopICT1to1 Maya {ts_tag}", "maya.exe", maya_hwnd, maya_pid),
-            (f"GoopICT1to1 Overlay {ts_tag}", "dcc-cua.exe", overlay_hwnd, overlay_pid),
-        ]:
+        targets = [("GoopICT1to1 Maya " + str(ts_tag), "maya.exe", maya_hwnd, maya_pid)]
+        if overlay_hwnd and overlay_pid:
+            targets.append(("GoopICT1to1 Buddy " + str(ts_tag), "dcc-buddy.exe", overlay_hwnd, overlay_pid))
+        for sname, exe, hwnd, pid in targets:
             c = find_cand(exe, hwnd, pid)
             r = cli.call(
                 f"obs.{obs_short}.obs_control__create_window_capture_source",
@@ -1361,7 +1418,7 @@ def main() -> int:
     args = parser.parse_args()
 
     cli = DccMcpClient(find_exe(None, [DEFAULT_DCC_MCP_CLI], "dcc-mcp-cli"))
-    cua_bin = find_exe(None, [DEFAULT_DCC_CUA_BIN], "dcc-cua")
+    buddy_bin = find_exe(None, [DEFAULT_DCC_BUDDY_BIN], "dcc-buddy", required=False)
     insts = cli.list_instances()
     maya_inst = next((i for i in insts if i.get("dcc_type") == "maya"), None)
     if not maya_inst:
@@ -1381,7 +1438,7 @@ def main() -> int:
         maya_short,
         build_maya_setup_script(
             {
-                "cua_bin": cua_bin,
+                "buddy_bin": buddy_bin,
                 "visual_mode": args.visual_mode,
                 "cursor_style": args.cursor_style,
                 "skin": args.skin,

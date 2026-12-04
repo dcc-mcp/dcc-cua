@@ -22,6 +22,7 @@ import json
 import math
 import os
 import pathlib
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -29,9 +30,11 @@ import time
 from typing import Any
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
-DEFAULT_DCC_CUA_BIN = os.environ.get(
-    "DCC_CUA_BIN",
-    str(REPO_ROOT / "target" / "release" / ("dcc-cua.exe" if os.name == "nt" else "dcc-cua")),
+DEFAULT_DCC_BUDDY_BIN = (
+    os.environ.get("DCC_BUDDY_BIN")
+    or shutil.which("dcc-buddy")
+    or shutil.which("dcc-buddy-daemon")
+    or str(pathlib.Path.home() / "AppData" / "Local" / "dcc-mcp" / "bin" / ("dcc-buddy.exe" if os.name == "nt" else "dcc-buddy"))
 )
 DEFAULT_DCC_MCP_CLI = os.environ.get(
     "DCC_MCP_CLI",
@@ -50,8 +53,8 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Blender Voxy Swarm Cyber-Outpost Showcase")
     parser.add_argument("--visual-mode", default="showcase", choices=["fast", "showcase"])
     parser.add_argument("--cursor-style", default="voxy", choices=["voxy", "hexie", "nody", "goop", "classic"])
-    parser.add_argument("--skin", default=None, help="Optional dcc-cua.skin.v1 preset or JSON path")
-    parser.add_argument("--dcc-cua-bin", default=DEFAULT_DCC_CUA_BIN)
+    parser.add_argument("--skin", default=None, help="Optional dcc-buddy skin preset or JSON path")
+    parser.add_argument("--dcc-buddy-bin", default=DEFAULT_DCC_BUDDY_BIN)
     parser.add_argument("--dcc-mcp-cli", default=DEFAULT_DCC_MCP_CLI)
     parser.add_argument("--host-python", default=DEFAULT_HOST_PY)
     parser.add_argument("--obs-record", action="store_true")
@@ -381,7 +384,7 @@ def run_in_blender(args: argparse.Namespace) -> int:
         "materials": len(bpy.data.materials),
     }
 
-    if args.visual_mode == "showcase" and not bpy.app.background and pathlib.Path(args.dcc_cua_bin).exists():
+    if args.visual_mode == "showcase" and not bpy.app.background:
         hwnd = find_and_size_blender_hwnd(args.width, args.height)
         bpy.ops.wm.redraw_timer(type="DRAW_WIN_SWAP", iterations=2)
         if hwnd:
@@ -450,23 +453,18 @@ def run_in_blender(args: argparse.Namespace) -> int:
                     print(f"[blender-showcase] stage ready hwnd={stage_hwnd}", flush=True)
                     time.sleep(0.45)
 
-                cua_cmd = [
-                    args.dcc_cua_bin, "swarm-cursors",
-                    "--window-id", str(overlay_target_hwnd),
-                    "--capture-visible",
-                    "--cursor-style", args.cursor_style,
-                    "--dock", "hud",
-                    "--hud-title", "VOXY · BLENDER 5.1 · SUBD + GEONODES + EEVEE",
-                    "--export-frame", str(export_frame),
-                ]
-                if args.skin:
-                    cua_cmd.extend(["--skin", args.skin])
-                proc = subprocess.Popen(
-                    cua_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    text=True, encoding="utf-8", bufsize=1,
-                )
-                _ready = proc.stdout.readline().strip()
-                print(f"[blender-showcase] dcc-cua ready: {_ready}", flush=True)
+                buddy_bin = args.dcc_buddy_bin if pathlib.Path(args.dcc_buddy_bin).exists() else (shutil.which("dcc-buddy") or shutil.which("dcc-buddy-daemon"))
+                if buddy_bin:
+                    buddy_cmd = [buddy_bin, "daemon"]
+                    if args.skin:
+                        buddy_cmd.extend(["--skin", args.skin])
+                    proc = subprocess.Popen(
+                        buddy_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        text=True, encoding="utf-8",
+                    )
+                    print("[blender-showcase] dcc-buddy daemon launched", flush=True)
+                else:
+                    print("[blender-showcase] dcc-buddy not found; running headless showcase", flush=True)
 
                 if args.obs_record:
                     obs_short = find_obs_short(args.dcc_mcp_cli)
@@ -549,10 +547,66 @@ def run_in_blender(args: argparse.Namespace) -> int:
                 latch_x = round((((region.x + region.width * 0.50) / max(1.0, float(win.width))) * args.width) if region else args.width * 0.42, 1)
                 latch_y = round((((win.height - (region.y + region.height)) / max(1.0, float(win.height))) * args.height + 24.0) if region else 68.0, 1)
 
+                _buddy_started: set[str] = set()
+                _buddy_endpoint = os.environ.get("DCC_BUDDY_ENDPOINT") or (
+                    r"\\.\pipe\dcc-buddy-v1" if os.name == "nt" else str(pathlib.Path.home() / ".dcc-mcp" / "buddy.sock")
+                )
+
+                def _emit_buddy_frame(event: dict[str, Any]) -> None:
+                    line = json.dumps({"cmd": "emit", "protocol_version": 2, "event": event}, ensure_ascii=False) + "\n"
+                    try:
+                        if os.name == "nt":
+                            with open(_buddy_endpoint, "w", encoding="utf-8") as pipe:
+                                pipe.write(line)
+                        else:
+                            import socket as _sock
+                            with _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM) as s:
+                                s.settimeout(0.05)
+                                s.connect(_buddy_endpoint)
+                                s.sendall(line.encode("utf-8"))
+                    except OSError:
+                        pass
+
                 def send(obj: dict[str, Any]) -> None:
-                    if proc and proc.poll() is None and proc.stdin:
-                        proc.stdin.write(json.dumps(obj, ensure_ascii=False) + "\n")
-                        proc.stdin.flush()
+                    if "batch" in obj and isinstance(obj["batch"], list):
+                        for item in obj["batch"]:
+                            if isinstance(item, dict):
+                                send(item)
+                        return
+                    if obj.get("cmd") == "quit":
+                        for sid in list(_buddy_started):
+                            _emit_buddy_frame({"type": "session_end", "session": sid})
+                        _buddy_started.clear()
+                        return
+                    sid = str(obj.get("agent_id") or "")
+                    if not sid:
+                        return
+                    if obj.get("remove"):
+                        if sid in _buddy_started:
+                            _emit_buddy_frame({"type": "session_end", "session": sid})
+                            _buddy_started.discard(sid)
+                        return
+                    if sid not in _buddy_started:
+                        _buddy_started.add(sid)
+                        _emit_buddy_frame({
+                            "type": "session_start",
+                            "session": sid,
+                            "role": "sub" if obj.get("parent_id") else "lead",
+                            "parent": obj.get("parent_id"),
+                            "label": str(obj.get("name") or sid),
+                            "dcc_type": "blender",
+                            "target": {"pid": os.getpid(), "hwnd": overlay_target_hwnd},
+                        })
+                    mood = obj.get("mood")
+                    status = "done" if mood == "happy" else ("search" if mood == "look" else "busy")
+                    _emit_buddy_frame({
+                        "type": "status",
+                        "session": sid,
+                        "status": status,
+                        "detail": obj.get("verb"),
+                        "progress": obj.get("progress"),
+                        "target": {"pid": os.getpid(), "hwnd": overlay_target_hwnd},
+                    })
 
                 steps = 44
                 step_dt = args.duration_secs / float(steps)
@@ -676,9 +730,10 @@ def run_in_blender(args: argparse.Namespace) -> int:
                     stop_file.write_text("stop", encoding="utf-8")
                 except Exception:
                     pass
+                send({"cmd": "quit"})
                 if proc and proc.poll() is None:
                     try:
-                        proc.stdin.write('{"cmd":"quit"}\n'); proc.stdin.flush(); proc.wait(timeout=3)
+                        proc.terminate(); proc.wait(timeout=3)
                     except Exception:
                         proc.kill()
                 if stage_proc and stage_proc.poll() is None:

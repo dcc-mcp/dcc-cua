@@ -120,10 +120,21 @@ impl<'a> OverlayYieldGuard<'a> {
         observation_mode: TaskObservationMode,
         hwnd: u64,
     ) -> Option<Self> {
-        if observation_mode != TaskObservationMode::PixelsOnly || !buddy.is_connected() {
+        if observation_mode != TaskObservationMode::PixelsOnly {
             return None;
         }
-        let ack = buddy.yield_overlay_default((hwnd != 0).then_some(hwnd));
+        Self::yield_target(buddy, (hwnd != 0).then_some(hwnd))
+    }
+
+    pub(crate) fn yield_desktop(buddy: &'a BuddyClient) -> Option<Self> {
+        Self::yield_target(buddy, None)
+    }
+
+    fn yield_target(buddy: &'a BuddyClient, hwnd: Option<u64>) -> Option<Self> {
+        if !buddy.is_connected() {
+            return None;
+        }
+        let ack = buddy.yield_overlay_default(hwnd);
         ack.yielded.then_some(Self {
             buddy,
             token: Some(ack.token),

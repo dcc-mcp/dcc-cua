@@ -1,21 +1,32 @@
 use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use cua_driver_sdk::TrustedSessionOptions;
+use cua_driver_sdk::remote::{
+    DRIVER_ENVELOPE_VERSION, DriverChannelCapabilities, DriverEnvelopeChannel,
+    DriverRequestEnvelope, DriverResponseEnvelope,
+};
 use dcc_buddy_client::{BuddyClient, BuddyTransport};
 use dcc_buddy_protocol::{
     BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, InteractionKind, InteractionPhase, OravPhase,
     TargetRef,
 };
-use dcc_cua_core::ComputerUseAction;
+use dcc_cua_core::{ComputerUseAction, ComputerUseDriver};
+use dcc_cua_shm::SharedImage;
 use rstest::rstest;
+use serde_json::json;
 
-use crate::TaskObservationMode;
+use super::handle_request;
 use crate::request_handler::buddy::{
     InteractionGuard, ObserveGuard, OverlayYieldGuard, emit_desktop_session_start,
     emit_session_end, emit_window_session_start,
 };
 use crate::session_state::ConnectionSessions;
+use crate::{CancellationRegistry, HostAction, Request, SnapshotTransport, TaskGrant};
+use crate::TaskObservationMode;
 
 struct MockEmitTransport {
     commands: Arc<Mutex<Vec<BuddyCommand>>>,
@@ -102,6 +113,10 @@ fn noop_client_when_daemon_absent_is_fast_and_does_not_yield_or_fail() {
         )
         .is_none(),
         "disconnected buddy must short-circuit OverlayYieldGuard"
+    );
+    assert!(
+        OverlayYieldGuard::yield_desktop(&sessions.buddy).is_none(),
+        "disconnected buddy must short-circuit desktop OverlayYieldGuard"
     );
     assert!(
         InteractionGuard::begin_action(
@@ -329,4 +344,283 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
     if let BuddyCommand::YieldOverlay { request, .. } = &sync_cmds[0] {
         assert_eq!(restores, vec![request.token]);
     }
+}
+
+#[derive(Clone, Default)]
+struct MockDesktopEnvelopeChannel;
+
+impl DriverEnvelopeChannel for MockDesktopEnvelopeChannel {
+    fn negotiate<'life0, 'async_trait>(
+        &'life0 self,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<DriverChannelCapabilities, String>> + Send + 'async_trait>,
+    >
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async {
+            Ok(DriverChannelCapabilities {
+                minimum_envelope_version: DRIVER_ENVELOPE_VERSION,
+                maximum_envelope_version: DRIVER_ENVELOPE_VERSION,
+                supports_cancellation: true,
+            })
+        })
+    }
+
+    fn exchange<'life0, 'async_trait>(
+        &'life0 self,
+        request: DriverRequestEnvelope,
+    ) -> Pin<Box<dyn Future<Output = Result<DriverResponseEnvelope, String>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move {
+            // 1x1 transparent PNG
+            const TINY_PNG_B64: &str =
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+            let result = match request.name.as_deref() {
+                Some("get_desktop_state" | "screenshot") => json!({
+                    "content": [
+                        {"type": "image", "data": TINY_PNG_B64, "mimeType": "image/png"}
+                    ],
+                    "structuredContent": {"screen_size": {"width": 1920, "height": 1080}},
+                    "isError": false
+                }),
+                _ => json!({
+                    "content": [{"type": "text", "text": "ok"}],
+                    "structuredContent": {"success": true},
+                    "isError": false
+                }),
+            };
+            Ok(DriverResponseEnvelope {
+                envelope_version: DRIVER_ENVELOPE_VERSION,
+                request_id: request.request_id,
+                ok: true,
+                result: Some(result),
+                error: None,
+                error_code: None,
+                completion_known: true,
+            })
+        })
+    }
+
+    fn bind_session<'life0, 'async_trait>(
+        &'life0 self,
+        _options: TrustedSessionOptions,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Arc<dyn DriverEnvelopeChannel>, String>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move { Ok(Arc::new(self.clone()) as Arc<dyn DriverEnvelopeChannel>) })
+    }
+
+    fn close<'life0, 'async_trait>(
+        &'life0 self,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn cancel<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _request_id: &'life1 str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn authenticated_principal(&self) -> &str {
+        "buddy-desktop-test"
+    }
+
+    fn connection_generation(&self) -> &str {
+        "generation-1"
+    }
+}
+
+#[rstest]
+#[tokio::test]
+async fn desktop_capture_handlers_yield_and_restore_overlay_with_none_hwnd() {
+    let (client, emitted, synced) = mock_buddy_pair();
+    let mut sessions = ConnectionSessions::with_buddy_client(client);
+    let driver =
+        ComputerUseDriver::from_test_remote_channel(Arc::new(MockDesktopEnvelopeChannel)).unwrap();
+    let mut transport = Some(SnapshotTransport::BinaryFrame);
+    let mut desktop_shared_image: Option<SharedImage> = None;
+    let cancellations = CancellationRegistry::default();
+
+    // 0. Direct OverlayYieldGuard::yield_desktop exercises desktop (`hwnd = None`) yield + RAII restore.
+    {
+        let _observe = ObserveGuard::begin(&sessions.buddy, "desktop", None).expect("observe");
+        let _yield_guard =
+            OverlayYieldGuard::yield_desktop(&sessions.buddy).expect("desktop yield guard");
+    }
+
+    // 1. DesktopSnapshot yields before capture regardless of interactive desktop readiness.
+    let _ = handle_request(
+        &driver,
+        &mut sessions,
+        &mut transport,
+        &mut desktop_shared_image,
+        &cancellations,
+        Request::DesktopSnapshot {},
+    )
+    .await;
+
+    // 2. When interactive desktop is available, also exercise DesktopSessionSnapshot and
+    //    ExecuteDesktopAction(capture_after = true).
+    let mut expected_yields = 2usize;
+    if let Ok((open_res, _)) = handle_request(
+        &driver,
+        &mut sessions,
+        &mut transport,
+        &mut desktop_shared_image,
+        &cancellations,
+        Request::OpenDesktopSession {
+            session_id: "desk-1".into(),
+            grant: serde_json::from_value::<TaskGrant>(json!({
+                "task_grant_id": "grant-desk-1",
+                "application_label": "desktop",
+                "allow_raw_input": true,
+            }))
+            .expect("task grant"),
+        },
+    )
+    .await
+    {
+        let desktop_capability = open_res["desktop_capability"]
+            .as_str()
+            .expect("desktop capability")
+            .to_owned();
+
+        let (sess_snap_res, _) = handle_request(
+            &driver,
+            &mut sessions,
+            &mut transport,
+            &mut desktop_shared_image,
+            &cancellations,
+            Request::DesktopSessionSnapshot {
+                session_id: "desk-1".into(),
+                task_grant_id: "grant-desk-1".into(),
+                desktop_capability: desktop_capability.clone(),
+            },
+        )
+        .await
+        .expect("desktop session snapshot succeeds");
+        let observation_id = sess_snap_res["observation_id"]
+            .as_str()
+            .expect("observation_id")
+            .to_owned();
+        expected_yields += 1;
+
+        let (exec_res, _) = handle_request(
+            &driver,
+            &mut sessions,
+            &mut transport,
+            &mut desktop_shared_image,
+            &cancellations,
+            Request::ExecuteDesktopAction {
+                session_id: "desk-1".into(),
+                task_grant_id: "grant-desk-1".into(),
+                desktop_capability,
+                observation_id,
+                action: HostAction {
+                    action: "click".into(),
+                    element_index: None,
+                    element_token: None,
+                    delivery_mode: Some("foreground".into()),
+                    input_backend_id: None,
+                    input_kind: "raw_input".into(),
+                    intent: "click desktop".into(),
+                    x: Some(12.0),
+                    y: Some(24.0),
+                    button: Some("left".into()),
+                    scroll_x: None,
+                    scroll_y: None,
+                    scroll_by: None,
+                    path: Vec::new(),
+                    text: None,
+                    secret_handle: None,
+                    delay_ms: None,
+                    type_chars_only: false,
+                    checked: None,
+                    keys: Vec::new(),
+                    modifiers: Vec::new(),
+                    duration_ms: None,
+                    steps: None,
+                },
+                capture_after: true,
+                post_snapshot_delay_ms: 0,
+            },
+        )
+        .await
+        .expect("desktop action with capture_after succeeds");
+        assert_eq!(exec_res["type"], "action_completed");
+        expected_yields += 1;
+
+        let _ = handle_request(
+            &driver,
+            &mut sessions,
+            &mut transport,
+            &mut desktop_shared_image,
+            &cancellations,
+            Request::StopDesktopSession {
+                session_id: "desk-1".into(),
+            },
+        )
+        .await
+        .expect("stop desktop session succeeds");
+    }
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let restores: Vec<u64> = loop {
+        let guard = emitted.lock().unwrap();
+        let restores: Vec<u64> = guard
+            .iter()
+            .filter_map(|cmd| match cmd {
+                BuddyCommand::RestoreOverlay { token, .. } => Some(*token),
+                _ => None,
+            })
+            .collect();
+        if restores.len() >= expected_yields {
+            break restores;
+        }
+        drop(guard);
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {expected_yields} RestoreOverlay commands for desktop captures (got {})",
+            restores.len()
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+
+    let sync_cmds = synced.lock().unwrap();
+    assert_eq!(sync_cmds.len(), expected_yields);
+    let expected_tokens: Vec<u64> = sync_cmds
+        .iter()
+        .map(|cmd| match cmd {
+            BuddyCommand::YieldOverlay { request, .. } => {
+                assert_eq!(request.hwnd, None);
+                request.token
+            }
+            other => panic!("unexpected sync command: {other:?}"),
+        })
+        .collect();
+    assert_eq!(restores, expected_tokens);
 }

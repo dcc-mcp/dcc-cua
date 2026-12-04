@@ -3,7 +3,7 @@
 use dcc_buddy_client::BuddyClient;
 use dcc_buddy_protocol::TargetRef;
 
-use super::buddy::{self, InteractionGuard, ObserveGuard};
+use super::buddy::{self, InteractionGuard, ObserveGuard, OverlayYieldGuard};
 use super::*;
 
 pub(super) async fn handle_desktop_snapshot(
@@ -13,7 +13,10 @@ pub(super) async fn handle_desktop_snapshot(
     buddy_client: &BuddyClient,
 ) -> Result<(Value, Option<Vec<u8>>), HostError> {
     let observe = ObserveGuard::begin(buddy_client, "desktop", None);
-    let snapshot = match driver.desktop_snapshot().await {
+    let yield_guard = OverlayYieldGuard::yield_desktop(buddy_client);
+    let snapshot = driver.desktop_snapshot().await;
+    drop(yield_guard);
+    let snapshot = match snapshot {
         Ok(snapshot) => {
             if let Some(guard) = observe {
                 guard.finish(true);
@@ -118,7 +121,10 @@ pub(super) async fn handle_desktop_session_snapshot(
     )
     .await?;
     let observe = ObserveGuard::begin(buddy_client, &session_id, None);
-    let snapshot = match host.session.screenshot().await {
+    let yield_guard = OverlayYieldGuard::yield_desktop(buddy_client);
+    let snapshot = host.session.screenshot().await;
+    drop(yield_guard);
+    let snapshot = match snapshot {
         Ok(snapshot) => {
             if let Some(guard) = observe {
                 guard.finish(true);
@@ -273,7 +279,9 @@ pub(super) async fn handle_execute_desktop_action(
             return Ok((response, attachment));
         }
         let observe = ObserveGuard::begin(buddy_client, &session_id, None);
+        let yield_guard = OverlayYieldGuard::yield_desktop(buddy_client);
         let snapshot = timed(Phase::PostObservation, host.session.screenshot()).await;
+        drop(yield_guard);
         drop(input_turn);
         return match snapshot {
             Ok(snapshot) => {
