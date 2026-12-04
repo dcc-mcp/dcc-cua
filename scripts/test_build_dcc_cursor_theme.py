@@ -17,12 +17,11 @@ SPEC.loader.exec_module(builder)
 
 
 class CursorThemeContractTests(unittest.TestCase):
-    def test_canonical_contract_is_packaged_with_the_indicator_crate(self) -> None:
+    def test_canonical_contract_is_packaged_under_assets_cursor_theme(self) -> None:
         expected = (
             ROOT
-            / "crates"
-            / "dcc-cua-indicator"
-            / "theme"
+            / "assets"
+            / "cursor-theme"
             / "dcc-cua-theme.json"
         )
         self.assertEqual(builder.THEME_SPEC, expected)
