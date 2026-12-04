@@ -3,11 +3,14 @@
 
 use std::collections::HashMap;
 
+use dcc_buddy_client::BuddyClient;
 use dcc_cua_core::{ComputerUseError, ComputerUseErrorCode, ComputerUseToolResult};
 use dcc_cua_protocol::action_chunk::MAX_ACTION_SEQUENCE_STEPS;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use zeroize::Zeroize;
+
+use super::buddy::{self, InteractionGuard, ObserveGuard, OverlayYieldGuard};
 
 use super::session_helpers::{
     ConflictPolicy, acquire_raw_input_turn_with_policy, require_raw_input_grant,
@@ -49,6 +52,7 @@ pub(super) async fn handle_execute_action_sequence(
     sessions: &mut HashMap<String, HostSession>,
     mode: SnapshotTransport,
     params: ActionSequenceParams,
+    buddy_client: &BuddyClient,
 ) -> Result<(Value, Option<Vec<u8>>), HostError> {
     if params.actions.is_empty() || params.actions.len() > MAX_ACTION_SEQUENCE_STEPS {
         return Err(HostError::ComputerUse(ComputerUseError::new(
@@ -126,6 +130,12 @@ pub(super) async fn handle_execute_action_sequence(
             host.invalidate_observations();
             return Err(error);
         }
+        let interaction = InteractionGuard::begin_action(
+            buddy_client,
+            &params.session_id,
+            buddy::host_target_ref(host),
+            &action,
+        );
         let step_result = timed(
             Phase::NativeAction,
             host.session.perform_action_with_deadline(&action, None),
@@ -138,6 +148,9 @@ pub(super) async fn handle_execute_action_sequence(
         } else {
             step_result
         };
+        if let Some(guard) = interaction {
+            guard.finish(step_result.is_ok());
+        }
         match step_result {
             Ok(result) => {
                 completed_steps += 1;
@@ -166,6 +179,16 @@ pub(super) async fn handle_execute_action_sequence(
             host.invalidate_observations();
             return Err(error);
         }
+        let observe = ObserveGuard::begin(
+            buddy_client,
+            &params.session_id,
+            Some(buddy::host_target_ref(host)),
+        );
+        let _yield_guard = OverlayYieldGuard::yield_if_pixels_only(
+            buddy_client,
+            host.observation_mode,
+            host.target_window_handle,
+        );
         let screenshot = timed(Phase::PostObservation, async {
             if host.observation_mode == TaskObservationMode::PixelsOnly {
                 host.session.screenshot_pixels_only().await
@@ -180,6 +203,10 @@ pub(super) async fn handle_execute_action_sequence(
         })
         .await;
         let screenshot = host.finish_observation_sensitive_attempt(screenshot);
+        drop(_yield_guard);
+        if let Some(guard) = observe {
+            guard.finish(screenshot.is_ok());
+        }
         drop(input_turn);
         let screenshot = screenshot?;
         let observation_id = screenshot.observation.observation_id.clone();

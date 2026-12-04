@@ -35,7 +35,6 @@ mod profile_state;
 mod resident_host;
 mod secret_vault;
 mod semantic_profile;
-mod swarm_cursors;
 mod task_script;
 mod update;
 mod workflow;
@@ -247,9 +246,7 @@ fn run_platform_command(arguments: Vec<String>) -> Result<(), Box<dyn std::error
             .first()
             .is_some_and(|arg| arg == "__macos-execution-frame")
         {
-            std::process::exit(dcc_cua_indicator::macos_frame::run_renderer(
-                &arguments[1..],
-            ));
+            std::process::exit(dcc_cua_core::macos_frame::run_renderer(&arguments[1..]));
         }
         if let Some(generation) = private_worker_generation_from(&arguments)? {
             dcc_cua_core::run_private_worker_with_appkit(generation)
@@ -333,10 +330,6 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
     }
     if command == "host-jsonl" {
         host_jsonl(&flags).await?;
-        return Ok(());
-    }
-    if command == "swarm-cursors" {
-        swarm_cursors::run(&flags)?;
         return Ok(());
     }
     if command == "config" {

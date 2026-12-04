@@ -56,8 +56,12 @@ fn controlled_wpf_frames_for_screen(
 
 pub(super) fn assert_banner_visible(opened: &Value) {
     assert_eq!(
-        opened["banner"]["visible"], true,
-        "each independent Host must present its own DCC-CUA banner before the cross-process exact-window capture regression: {opened}"
+        opened["banner"]["managed_by"], "dcc-buddy",
+        "session_opened must report dcc-buddy overlay management: {opened}"
+    );
+    assert_eq!(
+        opened["banner"]["target_frame_visible"], true,
+        "each independent Host must present its own exterior execution frame before the cross-process exact-window capture regression: {opened}"
     );
 }
 

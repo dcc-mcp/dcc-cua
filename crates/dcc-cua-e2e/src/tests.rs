@@ -614,12 +614,13 @@ async fn controlled_electron_round_trip() {
     )
     .await;
     assert_eq!(opened.value["marker"]["visible"], true);
-    assert_eq!(opened.value["banner"]["visible"], cfg!(windows));
+    assert_eq!(opened.value["banner"]["managed_by"], "dcc-buddy");
     assert_eq!(
         opened.value["banner"]["target_frame_visible"],
         cfg!(windows)
     );
     assert_eq!(opened.value["banner"]["stop_key"], "Escape");
+    assert!(opened.value["banner"]["motion"].is_object());
     assert_eq!(opened.value["cursor"]["visible"], true);
     assert_eq!(opened.value["cursor"]["shape"], "mouse_pointer");
     assert_eq!(opened.value["cursor"]["theme"], "com.dcc-mcp.cursor");

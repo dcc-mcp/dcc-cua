@@ -1,32 +1,33 @@
 ---
 name: cua-skin-authoring
 description: >-
-  Author, scaffold, validate, and inject open `dcc-cua.skin.v1` companion skins,
-  custom animations/effects, and bring-your-own-agent PNG sprite packs for
-  DCC-MCP native viewports (Maya, Blender, Houdini, 3ds Max), Chrome browser
-  overlays, and DCC-MCP Desktop. Use when creating a new Voxy, Orb, Prism, or
-  custom PNG mascot agent, customizing idle/celebration motion, click bursts,
-  done badges, or per-impression overrides, configuring `DCC_CUA_SKIN` /
-  `DCC_CUA_SKIN_PATH` / `.dcc-mcp/cua-skin.json`, or validating a community skin pack.
+  Author, scaffold, validate, and inject open `dcc-cua.skin.v1` / `dcc-buddy.skin.v1`
+  companion skins, custom animations/effects, and bring-your-own-agent PNG sprite
+  packs for DCC-MCP native viewports (Maya, Blender, Houdini, 3ds Max) via
+  `dcc-buddy-daemon`, Chrome browser overlays, and **DCC Buddy** (`dcc-mcp-desktop`).
+  Use when creating a new Voxy, Orb, Prism, or custom PNG mascot agent, customizing
+  idle/celebration motion, click bursts, done badges, or per-impression overrides,
+  configuring `DCC_CUA_SKIN` / `DCC_CUA_SKIN_PATH` / `.dcc-mcp/cua-skin.json`, or
+  validating a community skin pack.
 license: MIT-0
 metadata:
   dcc-mcp:
     dcc: computer-use
     layer: design-system
-    compatibility: dcc-cua 1.24+ on Windows, macOS, Linux, and Chrome extension.
+    compatibility: dcc-buddy-daemon 0.2+ / dcc-cua 1.24+ on Windows, macOS, Linux, and Chrome extension.
     version: "1.2.0"
-    search-hint: "dcc-cua skin authoring custom agent sprite png voxy orb prism hexie nody motion idle celebrate click_burst impression_overrides swarm cursors DCC_CUA_SKIN DCC_CUA_SKIN_PATH cua-skin.json browser overlay"
-    tags: "computer-use, skin, custom-agent, sprite, motion, effects, cursor-theme, swarm-cursors, voxy"
+    search-hint: "dcc-buddy dcc-cua skin authoring custom agent sprite png voxy orb prism hexie nody motion idle celebrate click_burst impression_overrides DCC_CUA_SKIN DCC_CUA_SKIN_PATH cua-skin.json browser overlay"
+    tags: "computer-use, dcc-buddy, skin, custom-agent, sprite, motion, effects, cursor-theme, voxy"
 ---
 
-# DCC-CUA Open Agent & Skin Authoring
+# DCC Buddy / DCC-CUA Open Agent & Skin Authoring
 
-Create fully customizable `dcc-cua.skin.v1` agent packs — covering **appearance
-(parametric SDF shapes OR your own transparent PNG mascot)**, **motion &
-choreography (`motion`)**, and **visual effects & per-impression bindings
-(`effects`)** — shared 1:1 across native DCC overlays (`dcc-cua-indicator`),
-Chrome Shadow DOM (`swarm-overlay.ts`), and `dcc-mcp-desktop` with zero Rust
-recompilation.
+Create fully customizable `dcc-cua.skin.v1` (and `dcc-buddy.skin.v1`) agent packs —
+covering **appearance (parametric SDF shapes OR your own transparent PNG mascot)**,
+**motion & choreography (`motion`)**, and **visual effects & per-impression bindings
+(`effects`)** — shared 1:1 across native DCC overlays (`dcc-buddy-daemon`),
+Chrome Shadow DOM (`swarm-overlay.ts`), and **DCC Buddy** (`dcc-mcp-desktop`) with
+zero Rust recompilation.
 
 ## Four Open Customization Levels
 
@@ -58,10 +59,10 @@ recompilation.
 # List all Codex pets installed in ~/.codex/pets
 python skills/cua-skin-authoring/scripts/import_codex_pet.py --list
 
-# Run directly over Maya / Blender / Houdini / 3ds Max / Desktop:
-dcc-cua swarm-cursors --window-id <HWND> --skin codex:boba
+# Run directly with dcc-buddy-daemon over Maya / Blender / Houdini / 3ds Max / Desktop:
+dcc-buddy daemon --skin codex:boba
 # Or point directly at any pet.json or pet folder:
-dcc-cua swarm-cursors --window-id <HWND> --skin "$env:USERPROFILE\.codex\pets\boba\pet.json"
+dcc-buddy daemon --skin "$env:USERPROFILE\.codex\pets\boba\pet.json"
 # Or set via env:
 $env:DCC_CUA_SKIN = "codex:boba"
 ```
@@ -112,7 +113,7 @@ python skills/cua-skin-authoring/scripts/validate_skin.py path/to/my-skin.skin.j
 ```
 
 2. Activate via any supported override (industry-standard 5-tier precedence, highest first):
-   - **CLI flag**: `dcc-cua swarm-cursors --window-id <HWND> --skin my-skin --skin-dir D:\studio\skins --cursor-scale 1.05 --font-scale 1.1`
+   - **CLI flag**: `dcc-buddy daemon --skin my-skin` (and `dcc-buddy-daemon --skin path/to/my-skin.skin.json`)
    - **Environment variables**: `DCC_CUA_HOME` (default `~/.dcc-cua`), `DCC_CUA_CONFIG`, `DCC_CUA_SKIN_JSON`, `DCC_CUA_SKIN_PATH`, `DCC_CUA_SKIN`, `DCC_CUA_SKIN_PATHS`, `DCC_CUA_CODEX_PETS_DIR`, `DCC_CUA_CURSOR_SCALE`, `DCC_CUA_FONT_SCALE`, `DCC_CUA_ADAPTIVE_RESOLUTION`, `DCC_CUA_REFERENCE_HEIGHT`, `DCC_CUA_DOCK`
    - **Workspace config**: `.dcc-mcp/cua-config.json` (schema [`docs/schemas/cua-config-v1.schema.json`](../../docs/schemas/cua-config-v1.schema.json)) or drop-in `.dcc-mcp/cua-skin.json`
    - **Unified User Home config**: `$DCC_CUA_HOME/config.json` (default `~/.dcc-cua/config.json`, managed via `dcc-cua config init|set|show|skins`, searching `$DCC_CUA_HOME/skins/` & `$DCC_CUA_HOME/pets/`)
@@ -134,4 +135,4 @@ python skills/cua-skin-authoring/scripts/validate_skin.py path/to/my-skin.skin.j
 - Full field reference, motion/effects tables, and precedence: [references/skin-contract.md](references/skin-contract.md)
 - Complete 22-state Voxy cursor impression & signal-slot catalog: [references/cursor-impressions.md](references/cursor-impressions.md)
 - Formal JSON Schema: [docs/schemas/swarm-skin-v1.schema.json](../../docs/schemas/swarm-skin-v1.schema.json)
-- Starter custom PNG agent example: [assets/skins/custom-agent-sprite.skin.json](../../assets/skins/custom-agent-sprite.skin.json)
+- Starter custom PNG agent example: `assets/skins/custom-agent-sprite.skin.json` in `dcc-buddy`

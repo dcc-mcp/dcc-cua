@@ -2,7 +2,7 @@
 name: game-cua-acceptance
 description: >-
   Test a packaged Windows game through the standalone dcc-cua exact-window
-  Host, including persistent ControlBanner sessions, held WASD movement,
+  Host, including persistent execution-frame sessions, held WASD movement,
   checkpoint verification, upgrade selection, failure recovery, and final
   gameplay evidence. Use for black-box game acceptance; use a typed engine
   adapter when an authoritative engine API exists.
@@ -13,7 +13,7 @@ metadata:
     layer: example
     compatibility: dcc-cua 0.4+
     version: "0.1.0"
-    search-hint: "packaged Windows game CUA acceptance WASD held keypress persistent host-jsonl ControlBanner snapshot upgrade survive victory evidence"
+    search-hint: "packaged Windows game CUA acceptance WASD held keypress persistent host-jsonl execution_frame dcc-buddy snapshot upgrade survive victory evidence"
     tags: "computer-use, game-testing, acceptance, destructive"
 ---
 
@@ -39,9 +39,9 @@ maintenance refresh.
    treat that as permission to act.
 3. For a task longer than one turn, start one persistent `host-jsonl` session
    and call `open_session` with the exact PID/HWND and a task grant. Confirm:
-   `banner.visible=true`, `banner.target_frame_visible=true`, and
-   `input_state.status=ready`. Keep this connection and banner alive until the
-   terminal result.
+   `banner.target_frame_visible=true` (with `banner.managed_by="dcc-buddy"` when
+   bridged to `dcc-buddy-daemon`) and `input_state.status=ready`. Keep this
+   connection and execution frame alive until the terminal result.
 4. For a custom-rendered real-time game, start `live_observation` immediately
    after `open_session`, even if the initial accessibility snapshot contains a
    title bar. UIA title-bar nodes are not gameplay evidence and can otherwise
@@ -108,10 +108,12 @@ Save exact-window PNGs and structured responses for:
 - meaningful progress checkpoints;
 - the final victory/survival screen, score, timer, or explicit success state.
 
-Record the capture provenance, PID, HWND, observation ID, and structured banner
-state with the evidence. The banner is an external Host-owned overlay, so its
-label need not be present in an exact-window PNG; use the returned banner
-fields and a physical-desktop check for overlay visibility. A local build or a
+Record the capture provenance, PID, HWND, observation ID, and structured execution
+frame / banner state (`target_frame_visible`, `banner.managed_by="dcc-buddy"`)
+with the evidence. When `dcc-buddy-daemon` is running, its external overlay is
+yielded (`YieldOverlay`, 15 ms budget) around `pixels_only` captures and need not
+appear in an exact-window PNG; use the returned frame fields and a
+physical-desktop check for overlay visibility. A local build or a
 successful input response is not final proof.
 If CUA lacks a required capability, first preserve the reproduction and
 structured error, then make the smallest regression-safe fix in this project,

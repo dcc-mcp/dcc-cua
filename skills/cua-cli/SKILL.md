@@ -15,8 +15,8 @@ metadata:
     layer: infrastructure
     compatibility: dcc-cua 0.2+ on Windows, macOS, or Linux.
     version: "0.6.0"
-    search-hint: "default general dcc-cua complex workflow automatic bounded long decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA visual control banner swarm-cursors voxy companion breathing border custom skin codex pet"
-    tags: "computer-use, ui-control, infrastructure, swarm-cursors, voxy, read-only"
+    search-hint: "default general dcc-cua complex workflow automatic bounded long decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA execution frame dcc-buddy yield-overlay voxy companion"
+    tags: "computer-use, ui-control, infrastructure, dcc-buddy, voxy, read-only"
 ---
 
 # Standalone dcc-cua CLI
@@ -40,15 +40,40 @@ It includes the recipe, DCC-specific scripts and instructions for checking the
 saved scene. Use the native batch route for an editable artifact. When a task
 also requires a recording or UI timing, collect exact-window evidence separately.
 
-## Built-in Swarm Companion
+## Visual Companion (`dcc-buddy`)
 
-Every scoped native window session and paired browser tab runs the unified **Swarm
-Companion** (Voxy / custom skin / Codex Pet) automatically by default, replacing the
-legacy mouse cursor and legacy top-center text bar while syncing the PID-locked border
-to the active Agent color and keeping VLM screenshots excluded. Quick metadata probes
-(`list`, `apps`, `doctor`) remain silent/headless. For configuration (`--companion
-auto|always|off`, `--skin`), automatic action VFX, and explicit multi-agent
-`dcc-cua swarm-cursors` streams, read [references/swarm-companion.md](references/swarm-companion.md).
+When the user is watching an interactive multi-step DCC or browser workflow (or
+asks for a showcase / visual demonstration / companion overlay), visual rendering
+is handled out-of-process by **`dcc-buddy-daemon`** (installed via
+`dccmcp components ensure dcc-buddy` or hosted/adopted by **DCC Buddy**,
+`dcc-mcp-desktop`):
+
+```powershell
+dcc-buddy daemon [--skin <voxy|orb|prism|path.skin.json|codex:<pet-id>>]
+dcc-buddy status --json
+```
+
+- **Automatic `dcc-cua-host` telemetry**: `OpenSession` / `OpenDesktopSession`
+  emits `SessionStart`, `StopSession` / `StopDesktopSession` emits `SessionEnd`,
+  `Snapshot` / `DesktopSnapshot` emits `Status(capture)` + `Orav(observe)`, and
+  input actions emit session-attributed `Interaction` (`type|click|long_press|drag|scrub`)
+  so the overlay draws the acting agent's paw and role hue.
+- **Zero-cost headless no-op (`< 2 ns`)**: When `dcc-buddy-daemon` is absent or
+  `DCC_BUDDY_DISABLE=1` is set, all client hooks inside `dcc-cua-host` no-op in
+  `< 2 ns` with zero blocking and no legacy in-process cursor/banner fallback.
+- **Atomic `YieldOverlay` 15 ms handoff**: Before every `pixels_only` capture,
+  `dcc-cua-host` calls `YieldOverlay` (`15 ms` timeout budget, `500 ms` auto-restore
+  TTL) and invokes `RestoreOverlay` via RAII drop guard right after capture so
+  zero-trust screenshots stay clean alongside `WDA_EXCLUDEFROMCAPTURE`.
+- **Open skins & Codex Pet interop**: `dcc-buddy-daemon` honors `.dcc-mcp/cua-skin.json`,
+  `~/.dcc-mcp/cua-skin.json`, `DCC_CUA_SKIN`, or explicit `--skin <...>`.
+- **Fire-and-forget Protocol v2 stream** (never sleep/block on animations):
+  - `dcc-buddy emit --session lead --role lead --status busy --detail "Smooth SubD 2"`
+  - Or write Protocol v2 JSONL to `dcc-buddy daemon --stdio` / pipe `\\.\pipe\dcc-buddy-v1`
+    (Unix `~/.dcc-mcp/buddy.sock`): `SessionStart`, `Status`, `Interaction`, `Orav`,
+    `Focus`, `Spotlight`, `SessionEnd`.
+
+Keep quick read-only probes (`list`, `apps`, `doctor`) silent.
 
 ## Default complex-task routing
 
@@ -346,8 +371,9 @@ starting another Host or borrowing a different connection's capability.
 
    Add `--activate` when explicitly authorized to bring this exact target to
    the foreground. Activation and capture use the same PID/HWND session and
-   skip UIA; capture still requires fresh native identity, geometry, overlay
-   hide/acknowledgement, and occlusion proof. Activation does not waive capture
+   skip UIA; capture still requires fresh native identity, geometry, `dcc-buddy`
+   `YieldOverlay` handoff (15 ms budget, restored via `RestoreOverlay` after
+   capture when the daemon is running), and occlusion proof. Activation does not waive capture
    or input checks. Do not combine
    `--pixels-only` with `--escalate`. A refused native capture reports typed,
    content-free `error.details.capture` metadata; raw backend errors and
@@ -496,11 +522,12 @@ input authorization keeps its `host-jsonl` session open and sets one bounded
 session request renews it. If it expires, open a fresh session and take a fresh
 observation—never replay the previous action. Embedders should prefer
 `dcc_cua_client::LogicalTaskSession`, which owns one negotiated connection and
-injects the exact session credentials into every request. The Host-owned ControlBanner and
-target frame are the user-visible control lease; keep them visible for the whole
-task and close the session only at a checkpoint or terminal result. Do not
+injects the exact session credentials into every request. Keep the Host-owned
+execution frame and session alive for the whole task and close the session only
+at a checkpoint or terminal result (`session_opened` reports `"banner": {"managed_by": "dcc-buddy", ...}`
+when visual companion state is bridged to `dcc-buddy-daemon`). Do not
 replace a long task with repeated one-shot CLI processes, because that drops the
-same-session banner and loses observation/session continuity. Prefer the
+persistent task session and loses observation/session continuity. Prefer the
 `snapshot → execute_action → snapshot` loop on that one connection. If the
 Host reports a suspended input state, take a fresh snapshot and inspect the
 structured reason; never blind-retry an input whose dispatch status is unknown.
@@ -515,9 +542,9 @@ For real-time games and other held-key controls, use a bounded held keypress:
 seconds). It accepts one or two unique WASD/arrow keys with no modifiers, so a
 game that supports diagonal movement may use `{"keys":["W","D"]}`. A plain
 `keypress` is a tap and is not a substitute for a held WASD movement input.
-The Host watches the shared Escape interrupt while the key is held, releases
-every key it pressed, and returns `user_interrupted`; this makes the visible
-ControlBanner stop control effective even during a long interval. After every
+The Host watches the shared Escape interrupt (`dcc-cua-interrupt`) while the key is held,
+releases every key it pressed, and returns `user_interrupted`, keeping interruption
+effective even during a long interval. After every
 held interval, take a fresh exact-window snapshot and verify the game state;
 prefer short intervals and stop or release input at a checkpoint rather than
 leaving a key logically held.
@@ -698,12 +725,14 @@ path after recovery. Verified IDs are skipped after fresh confirmation. Any
 unresolved ID raises `CheckpointBlocked`, and retry preserves each lane's action
 order. A competing coordinator raises `CheckpointBusy` before any callback.
 
-The ControlBanner is visible on the physical desktop and its structured status
-(`visible`, `healthy`, `target_frame_visible`, and `interrupted`) is returned by
-the Host so users and agents can verify that control is active. Exact-window
-WGC frames intentionally contain only the target window; the external banner
-is not expected to appear in those PNG pixels. The banner remains owned by the
-Host and must not be painted into game content or synthesized by the client.
+The Host-owned execution frame (`execution_frame`) and structured status
+(`visible`, `healthy`, `target_frame_visible`, `interrupted`, and
+`banner.managed_by="dcc-buddy"`) are returned by the Host so users and agents can
+verify that control is active while `dcc-buddy-daemon` renders any visual companion
+overlay externally. Exact-window WGC frames intentionally contain only the target
+window; external overlays (`dcc-buddy-daemon`) are yielded (`YieldOverlay`) and
+excluded (`WDA_EXCLUDEFROMCAPTURE`) from those PNG pixels. Visual companion
+presence must not be painted into game content or synthesized by the client.
 
 For native capture overlays that obscure an otherwise exact foreground/focused
 main window, the owner can independently enable

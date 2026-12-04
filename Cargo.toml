@@ -5,7 +5,6 @@ members = [
     "crates/dcc-cua-core",
     "crates/dcc-cua-e2e",
     "crates/dcc-cua-host",
-    "crates/dcc-cua-indicator",
     "crates/dcc-cua-interrupt",
     "crates/dcc-cua-platform-windows",
     "crates/dcc-cua-protocol",

@@ -1,11 +1,13 @@
 mod action_sequence;
 mod browser_activation;
+pub(crate) mod buddy;
 mod capture_popup;
 use super::*;
 use crate::request_contract::*;
 use zeroize::Zeroize;
 mod capture_preparation;
 mod confirmation_evidence;
+mod desktop_session;
 mod evidence_epoch;
 pub(crate) mod native_menu;
 mod request_timing;
@@ -29,7 +31,6 @@ async fn handle_request_inner(
     cancellation_registry: &CancellationRegistry,
     request: Request,
 ) -> Result<(Value, Option<Vec<u8>>), HostError> {
-    let confirmation_host = security_services.confirmation_host.as_deref();
     security_services.require_provider_transport_request(&request)?;
     if let Request::Hello(params) = &request {
         if snapshot_transport.is_some() {
@@ -67,6 +68,7 @@ async fn handle_request_inner(
         windows: sessions,
         desktops: desktop_sessions,
         launches: launch_sessions,
+        buddy: buddy_client,
     } = sessions;
     let request =
         match browser_extension::route_host_request(request, sessions, security_services).await {
@@ -87,8 +89,14 @@ async fn handle_request_inner(
         | Request::BrowserExtensionCall { .. }
         | Request::BrowserExtensionPair { .. } => unreachable!("extension request was routed"),
         Request::InterruptAll {} => Ok((
-            session_helpers::interrupt_all(driver, sessions, desktop_sessions, launch_sessions)
-                .await,
+            session_helpers::interrupt_all(
+                driver,
+                sessions,
+                desktop_sessions,
+                launch_sessions,
+                buddy_client,
+            )
+            .await,
             None,
         )),
         Request::Cancel {
@@ -138,7 +146,13 @@ async fn handle_request_inner(
             None,
         )),
         Request::DesktopSnapshot {} => {
-            session_helpers::desktop_snapshot(driver, mode, desktop_shared_image).await
+            desktop_session::handle_desktop_snapshot(
+                driver,
+                mode,
+                desktop_shared_image,
+                buddy_client,
+            )
+            .await
         }
         Request::ScreenSize {} => Ok((
             json!({"type":"screen_size", "result":driver.screen_size().await?}),
@@ -149,238 +163,63 @@ async fn handle_request_inner(
             None,
         )),
         Request::OpenDesktopSession { session_id, grant } => {
-            if desktop_sessions.contains_key(&session_id) {
-                return Err(HostError::Protocol("desktop session already exists".into()));
-            }
-            ensure_connection_session_capacity(
+            desktop_session::handle_open_desktop_session(
+                driver,
+                desktop_sessions,
                 sessions.len() + desktop_sessions.len() + launch_sessions.len(),
-            )?;
-            grant.validate_identity()?;
-            grant.reject_task_authorization("open_desktop_session")?;
-            let session_generation = interrupt_generation();
-            let runtime_session_id = new_runtime_session_id("desktop");
-            let mut session = driver
-                .desktop_session_with_agent(agent_name.clone(), runtime_session_id.clone())?;
-            let started = session.start().await?;
-            let capability = format!("cua-desktop-{}", Uuid::new_v4());
-            desktop_sessions.insert(
-                session_id.clone(),
-                HostDesktopSession {
-                    runtime_session_id,
-                    task_grant_id: grant.task_grant_id,
-                    allow_raw_input: grant.allow_raw_input,
-                    allow_trusted_confirmation: grant.allow_trusted_confirmation,
-                    capability: capability.clone(),
-                    interrupt_generation: session_generation,
-                    interrupted: false,
-                    session,
-                    latest_shared_image: None,
-                },
-            );
-            Ok((
-                json!({
-                    "type":"desktop_session_opened",
-                    "session_id":session_id,
-                    "desktop_capability":capability,
-                    "started":started,
-                }),
-                None,
-            ))
+                &agent_name,
+                session_id,
+                grant,
+                buddy_client,
+            )
+            .await
         }
         Request::DesktopSessionSnapshot {
             session_id,
             task_grant_id,
             desktop_capability,
         } => {
-            let host = authorized_desktop_session(
+            desktop_session::handle_desktop_session_snapshot(
                 desktop_sessions,
-                &session_id,
-                &task_grant_id,
-                &desktop_capability,
+                mode,
+                session_id,
+                task_grant_id,
+                desktop_capability,
+                buddy_client,
             )
-            .await?;
-            let snapshot = host.session.screenshot().await?;
-            let current_observation_id = snapshot.observation_id.clone();
-            let (image, attachment) = match mode {
-                SnapshotTransport::SharedMemory => {
-                    let shared = SharedImage::from_bytes(&snapshot.data, "image/png")
-                        .map_err(|error| HostError::Protocol(error.to_string()))?;
-                    let mut descriptor = serde_json::to_value(shared.descriptor())
-                        .map_err(|error| HostError::Protocol(error.to_string()))?;
-                    descriptor["encoding"] = Value::String("shared_memory".into());
-                    host.latest_shared_image = Some(shared);
-                    (descriptor, None)
-                }
-                SnapshotTransport::BinaryFrame => (
-                    json!({
-                        "name": "",
-                        "id": current_observation_id,
-                        "length": snapshot.data.len(),
-                        "mime_type": "image/png",
-                        "encoding": "binary_frame",
-                    }),
-                    Some(snapshot.data),
-                ),
-            };
-            Ok((
-                json!({
-                    "type":"desktop_snapshot",
-                    "session_id":session_id,
-                    "observation_id":snapshot.observation_id,
-                    "state":snapshot.state,
-                    "image":image,
-                }),
-                attachment,
-            ))
+            .await
         }
         Request::ExecuteDesktopAction {
             session_id,
             task_grant_id,
             desktop_capability,
             observation_id,
-            mut action,
+            action,
             capture_after,
             post_snapshot_delay_ms,
         } => {
-            let post_snapshot_delay = post_snapshot_delay(capture_after, post_snapshot_delay_ms)?;
-            let host = authorized_desktop_session(
+            desktop_session::handle_execute_desktop_action(
+                security_services,
                 desktop_sessions,
-                &session_id,
-                &task_grant_id,
-                &desktop_capability,
-            )
-            .await?;
-            if !host.allow_raw_input {
-                return Err(denied(
-                    HostProtocolErrorCode::RawInputNotGranted,
-                    "raw input",
-                ));
-            }
-            action.validate_secret_source()?;
-            let safety_tier = action.safety_tier(None);
-            if let Some((policy_tier, code, message)) = safety_tier.rejection() {
-                return Ok((
-                    json!({
-                        "type":"action_completed",
-                        "success":false,
-                        "policy_tier":policy_tier,
-                        "message":message,
-                        "error":code,
-                    }),
-                    None,
-                ));
-            }
-            if safety_tier.requires_confirmation() {
-                let request = TrustedActionConfirmationRequest::for_desktop_action(
-                    &session_id,
-                    &task_grant_id,
-                    &desktop_capability,
-                    &observation_id,
-                    &action,
-                )?;
-                let outcome = authorize_action_confirmation(
-                    confirmation_host,
-                    host.allow_trusted_confirmation,
-                    request,
-                )
-                .await;
-                if outcome != ActionConfirmationOutcome::Allowed {
-                    return Ok(action_confirmation_refusal(outcome));
-                }
-            }
-            if let Some(handle) = action.secret_handle.clone() {
-                let secret = require_secret_vault(security_services)?
-                    .resolve(&handle)
-                    .await
-                    .map_err(secret_vault_error)?;
-                action.text = Some(secret.expose().to_owned());
-                action.secret_handle = None;
-            }
-            let mut action = action.into_computer_use(observation_id)?;
-            let input_turn = acquire_raw_input_turn(true).await;
-            let result = timed(Phase::NativeAction, host.session.perform_action(&action)).await;
-            action.text.zeroize();
-            let result = result?;
-            let action_id = format!("cua-desktop-action-{}", Uuid::new_v4());
-            if capture_after {
-                if let Err(error) = timed(
-                    Phase::PostActionWait,
-                    wait_for_desktop_post_snapshot_delay(host, post_snapshot_delay),
-                )
-                .await
-                {
-                    drop(input_turn);
-                    let failure = host_error_response(&error);
-                    let (mut response, attachment) = action_completed_response(
-                        &session_id,
-                        action_id,
-                        "desktop CUA action completed, but the post-action snapshot was interrupted",
-                        result,
-                        mode,
-                        &mut host.latest_shared_image,
-                    )?;
-                    response["post_snapshot"] = json!({
-                        "success": false,
-                        "action_was_executed": true,
-                        "code": failure["code"].clone(),
-                        "message": failure["message"].clone(),
-                    });
-                    response["observation_required"] = Value::Bool(true);
-                    return Ok((response, attachment));
-                }
-                let snapshot = timed(Phase::PostObservation, host.session.screenshot()).await;
-                drop(input_turn);
-                return match snapshot {
-                    Ok(snapshot) => desktop_action_completed_with_snapshot_response(
-                        &session_id,
-                        action_id,
-                        result,
-                        snapshot,
-                        mode,
-                        &mut host.latest_shared_image,
-                    ),
-                    Err(error) => {
-                        let code = error_code(&HostError::ComputerUse(error.clone()));
-                        let (mut response, attachment) = action_completed_response(
-                            &session_id,
-                            action_id,
-                            "desktop CUA action completed, but the post-action snapshot failed",
-                            result,
-                            mode,
-                            &mut host.latest_shared_image,
-                        )?;
-                        response["post_snapshot"] = json!({
-                            "success": false,
-                            "action_was_executed": true,
-                            "code": code,
-                            "message": error.message,
-                        });
-                        response["observation_required"] = Value::Bool(true);
-                        Ok((response, attachment))
-                    }
-                };
-            }
-            drop(input_turn);
-            let (mut response, attachment) = action_completed_response(
-                &session_id,
-                action_id,
-                "desktop CUA action completed",
-                result,
                 mode,
-                &mut host.latest_shared_image,
-            )?;
-            response["observation_required"] = Value::Bool(true);
-            Ok((response, attachment))
+                session_id,
+                task_grant_id,
+                desktop_capability,
+                observation_id,
+                action,
+                capture_after,
+                post_snapshot_delay_ms,
+                buddy_client,
+            )
+            .await
         }
         Request::StopDesktopSession { session_id } => {
-            let mut host = desktop_sessions
-                .remove(&session_id)
-                .ok_or_else(HostError::session_not_found)?;
-            let result = host.session.stop().await?;
-            Ok((
-                json!({"type":"desktop_session_stopped", "session_id":session_id, "result":result}),
-                None,
-            ))
+            desktop_session::handle_stop_desktop_session(
+                desktop_sessions,
+                session_id,
+                buddy_client,
+            )
+            .await
         }
         Request::LaunchApp {
             session_id,
@@ -456,6 +295,7 @@ async fn handle_request_inner(
                 host.finish_observation_sensitive_attempt(result)?
             };
             sessions.remove(&session_id);
+            buddy::emit_session_end(buddy_client, &session_id);
             Ok((
                 json!({
                     "type":"app_terminated",
@@ -539,7 +379,7 @@ async fn handle_request_inner(
             capture_preparation::stop(sessions, params).await
         }
         Request::CapturePreparationSnapshot(params) => {
-            capture_preparation::snapshot(sessions, mode, params).await
+            capture_preparation::snapshot(sessions, mode, params, buddy_client).await
         }
         Request::RecordingStart {
             session_id,
@@ -864,6 +704,14 @@ async fn handle_request_inner(
                     last_activity: Instant::now(),
                 },
             );
+            buddy::emit_window_session_start(
+                buddy_client,
+                &session_id,
+                target_process_id,
+                target_window_handle,
+                &agent_name,
+                &target,
+            );
             let mut response = json!({
                 "type": "session_opened",
                 "session_id": session_id,
@@ -1151,6 +999,7 @@ async fn handle_request_inner(
                 capture_diagnostics,
                 max_nodes,
                 max_depth,
+                buddy_client,
             )
             .await?;
             let observation_id = screenshot.observation.observation_id.clone();
@@ -1434,8 +1283,18 @@ async fn handle_request_inner(
             }
             host.require_current_browser_evidence_epoch()?;
             host.require_current_allowed_browser_origin()?;
+            let interaction = buddy::InteractionGuard::begin_browser_click(
+                buddy_client,
+                &session_id,
+                buddy::host_target_ref(host),
+                &request,
+            );
             let result = host.browser.click(&mut host.session, request).await;
-            let result = host.finish_observation_sensitive_attempt(result)?;
+            let result = host.finish_observation_sensitive_attempt(result);
+            if let Some(guard) = interaction {
+                guard.finish(result.is_ok());
+            }
+            let result = result?;
             browser_response(
                 "browser_clicked",
                 session_id,
@@ -1461,6 +1320,8 @@ async fn handle_request_inner(
             }
             host.require_current_browser_evidence_epoch()?;
             host.require_current_allowed_browser_origin()?;
+            let browser_element_ref = request.element_ref.clone();
+            let browser_text_len = request.text.as_deref().map_or(0, |s| s.chars().count());
             let request = match resolve_browser_type_request(
                 host,
                 security_services,
@@ -1472,8 +1333,19 @@ async fn handle_request_inner(
                 BrowserTypeResolution::Resolved(request) => request,
                 BrowserTypeResolution::Refused(response) => return Ok((response, None)),
             };
+            let interaction = buddy::InteractionGuard::begin_browser_type(
+                buddy_client,
+                &session_id,
+                buddy::host_target_ref(host),
+                browser_element_ref,
+                browser_text_len,
+            );
             let result = host.browser.type_text(&mut host.session, request).await;
-            let result = host.finish_observation_sensitive_attempt(result)?;
+            let result = host.finish_observation_sensitive_attempt(result);
+            if let Some(guard) = interaction {
+                guard.finish(result.is_ok());
+            }
+            let result = result?;
             browser_response(
                 "browser_typed",
                 session_id,
@@ -1499,8 +1371,18 @@ async fn handle_request_inner(
             }
             host.require_current_browser_evidence_epoch()?;
             host.require_current_allowed_browser_origin()?;
+            let interaction = buddy::InteractionGuard::begin_browser_pointer(
+                buddy_client,
+                &session_id,
+                buddy::host_target_ref(host),
+                &request,
+            );
             let result = host.browser.pointer(&mut host.session, request).await;
-            let result = host.finish_observation_sensitive_attempt(result)?;
+            let result = host.finish_observation_sensitive_attempt(result);
+            if let Some(guard) = interaction {
+                guard.finish(result.is_ok());
+            }
+            let result = result?;
             browser_response(
                 "browser_pointer_completed",
                 session_id,
@@ -1828,6 +1710,12 @@ async fn handle_request_inner(
             } else {
                 None
             };
+            let interaction = buddy::InteractionGuard::begin_action(
+                buddy_client,
+                &session_id,
+                buddy::host_target_ref(host),
+                &action,
+            );
             let result = timed(
                 Phase::NativeAction,
                 host.session.perform_action_with_deadline(&action, deadline),
@@ -1839,7 +1727,11 @@ async fn handle_request_inner(
                 finish_window_mutation_attempt(result, || host.invalidate_observations())
             } else {
                 result
-            }?;
+            };
+            if let Some(guard) = interaction {
+                guard.finish(result.is_ok());
+            }
+            let result = result?;
             let action_id = format!("cua-action-{}", Uuid::new_v4());
             if capture_after {
                 if let Err(error) = timed(
@@ -1928,6 +1820,16 @@ async fn handle_request_inner(
                         }
                     };
                 }
+                let observe = buddy::ObserveGuard::begin(
+                    buddy_client,
+                    &session_id,
+                    Some(buddy::host_target_ref(host)),
+                );
+                let _yield_guard = buddy::OverlayYieldGuard::yield_if_pixels_only(
+                    buddy_client,
+                    host.observation_mode,
+                    host.target_window_handle,
+                );
                 let screenshot = timed(Phase::PostObservation, async {
                     if host.observation_mode == TaskObservationMode::PixelsOnly {
                         host.session.screenshot_pixels_only().await
@@ -1942,6 +1844,10 @@ async fn handle_request_inner(
                 })
                 .await;
                 let screenshot = host.finish_observation_sensitive_attempt(screenshot);
+                drop(_yield_guard);
+                if let Some(guard) = observe {
+                    guard.finish(screenshot.is_ok());
+                }
                 drop(input_turn);
                 return match screenshot {
                     Ok(screenshot) => {
@@ -2078,8 +1984,8 @@ async fn handle_request_inner(
             let action_evidence_epoch = host.session.action_evidence_epoch();
             let transition_sequence = host.input_events.latest_sequence();
             let interrupted = host.interrupted
-                || host.session.control_banner_interrupted()
-                || host.session.control_banner_failure().is_some();
+                || host.session.execution_fence_interrupted()
+                || host.session.execution_fence_failure().is_some();
             let health = ComputerUseSessionHealth::evaluate(ComputerUseSessionHealthEvaluation {
                 policy,
                 input_state: host.input_events.current().clone(),
@@ -2158,12 +2064,14 @@ async fn handle_request_inner(
                 sessions,
                 mode,
                 *params,
+                buddy_client,
             )
             .await
         }
         Request::StopSession { session_id } => {
             let mut host = take_connection_session(sessions, &session_id)?;
             let result = timed(Phase::SessionCleanup, host.session.stop()).await?;
+            buddy::emit_session_end(buddy_client, &session_id);
             Ok((session_stopped_response(&session_id, result), None))
         }
     }

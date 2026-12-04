@@ -63,7 +63,7 @@ fn validate_restored_native_state(
 struct RestoreCancellation {
     generation: u64,
     interrupted: bool,
-    presentation: Option<dcc_cua_indicator::BannerInputSuppressionSource>,
+    presentation: Option<crate::execution_fence::InputSuppressionSource>,
 }
 
 #[cfg(windows)]
@@ -116,15 +116,15 @@ impl ComputerUseSession {
             )));
         }
         self.require_observed_input_available()?;
-        let _banner_activity = self.begin_banner_activity(BannerActivity::Navigating);
+        // restoring window focus
         #[cfg(windows)]
         let cancellation = RestoreCancellation {
             generation: dcc_cua_interrupt::interrupt_generation(),
-            interrupted: self.control_banner_interrupted(),
+            interrupted: self.execution_fence_interrupted(),
             presentation: self
-                .control_banner
+                .execution_fence
                 .as_ref()
-                .map(ControlBanner::input_suppression_source),
+                .map(SessionExecutionFence::input_suppression_source),
         };
         #[cfg(windows)]
         let cancellation_error = std::cell::RefCell::new(None);
@@ -195,7 +195,6 @@ impl ComputerUseSession {
                 }
                 Ok(target)
             }, || cancellation.check()).await?;
-            self.set_banner_activity(BannerActivity::Ready);
             Ok(json!({
                 "success": true,
                 "automatic_input": false,

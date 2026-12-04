@@ -113,7 +113,7 @@ impl ComputerUseSession {
                 label,
                 backend: "cua-driver-sdk",
             },
-            control_banner: None,
+            execution_fence: None,
             target: None,
             observation: None,
             sdk_element_tokens: None,
@@ -442,7 +442,7 @@ impl ComputerUseSession {
         self.ensure_active()?;
         self.require_current_upstream_session_for_evidence()?;
         self.require_observed_input_available()?;
-        let _banner_activity = self.begin_banner_activity(banner_activity_for_bound_tool(name));
+        let _ = name;
         let target = self.require_observed_target_available().await?;
         let schema = self.driver.tool_schema(name).await?;
         let mut object = arguments.as_object().cloned().ok_or_else(|| {
@@ -559,7 +559,6 @@ impl ComputerUseSession {
         &mut self,
         request: &ComputerUseRecordingStartRequest,
     ) -> ComputerUseResult<Value> {
-        let _banner_activity = self.begin_banner_activity(BannerActivity::Recording);
         let trajectory = self
             .call_bound_tool_value(
                 "start_recording",
@@ -570,7 +569,6 @@ impl ComputerUseSession {
             )
             .await?;
         self.recording_active = true;
-        self.set_banner_recording(true);
         if !request.record_video {
             self.last_recording_video.take();
             self.start_recording_keepalive(false, &trajectory);
@@ -593,8 +591,6 @@ impl ComputerUseSession {
                     .call_bound_tool_value("stop_recording", json!({}))
                     .await;
                 self.recording_active = false;
-                self.set_banner_recording(false);
-                self.set_banner_activity(BannerActivity::Ready);
                 return Err(error);
             }
         };
@@ -629,8 +625,6 @@ impl ComputerUseSession {
                 if owns_live_observation {
                     self.stop_live_observation().await;
                 }
-                self.set_banner_recording(false);
-                self.set_banner_activity(BannerActivity::Ready);
                 Err(map_showcase_error(error))
             }
         }
@@ -649,7 +643,6 @@ impl ComputerUseSession {
             ));
         }
         self.stop_recording_keepalive().await;
-        let _banner_activity = self.begin_banner_activity(BannerActivity::Waiting);
         let video = match self.showcase.take() {
             Some(showcase) => {
                 let owns_live_observation = showcase.owns_live_observation;
@@ -693,9 +686,7 @@ impl ComputerUseSession {
         };
         if trajectory.is_ok() {
             self.recording_active = false;
-            self.set_banner_recording(false);
         }
-        self.set_banner_activity(BannerActivity::Ready);
         let video = video?;
         if let Some(video) = video.as_ref() {
             self.last_recording_video = Some(RecordingVideoTerminalEvidence::try_from_finalized(
@@ -773,10 +764,6 @@ impl ComputerUseSession {
         #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         let pixel_started_generation = dcc_cua_interrupt::interrupt_generation();
         self.ensure_active()?;
-        let _preparing_activity = self.begin_banner_activity(banner_activity_for_action_phase(
-            action,
-            ActionBannerPhase::Preparing,
-        ));
         #[cfg(windows)]
         let exact_windows_pixels =
             self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly);
@@ -835,12 +822,6 @@ impl ComputerUseSession {
             self.require_observed_input_available()?;
         }
         validate_action_observation(action, &observation)?;
-        companion_bridge::emit_action_companion_event(
-            self.control_banner.as_ref(),
-            &self.agent_name,
-            action,
-            &observation,
-        );
         #[cfg(windows)]
         if self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly) {
             #[cfg(feature = "test-support")]
@@ -984,12 +965,10 @@ impl ComputerUseSession {
                 effective_action,
                 &self.session_id,
                 &target,
-                self.control_banner.as_ref(),
             )
             .await;
             let fast_result = self.finish_local_mutation_attempt(fast_result);
             if let Some(mut result) = self.finish_observation_sensitive_attempt(fast_result)? {
-                self.set_banner_activity(BannerActivity::Operating);
                 let success = result.status == ComputerUseToolStatus::Succeeded;
                 result.value = json!({
                     "success": success,
@@ -1043,10 +1022,6 @@ impl ComputerUseSession {
                 })
             })?;
             {
-                let _input_activity = self.begin_banner_activity(banner_activity_for_action_phase(
-                    action,
-                    ActionBannerPhase::Injecting,
-                ));
                 let result = dcc_cua_platform_windows::move_cursor_desktop(x, y).map_err(|error| {
                     ComputerUseError::new(
                         ComputerUseErrorCode::BackendUnavailable,
@@ -1055,7 +1030,6 @@ impl ComputerUseSession {
                 });
                 self.finish_local_mutation_attempt(result)?;
             }
-            self.set_banner_activity(BannerActivity::Operating);
             return Ok(self.complete_mutating_action(ComputerUseToolResult {
                 status: ComputerUseToolStatus::Succeeded,
                 value: json!({
@@ -1111,7 +1085,6 @@ impl ComputerUseSession {
             .live_observation
             .as_ref()
             .and_then(LiveObservation::latest_fence);
-        self.set_banner_activity(BannerActivity::Ready);
         result.value = attach_banner_status(result.value, self.banner_status());
         result
     }
@@ -1478,7 +1451,6 @@ impl ComputerUseSession {
             self.invalidate_local_session().await;
             return Ok(self.local_stop_result());
         }
-        self.set_banner_activity(BannerActivity::Stopping);
         let result = if self.target.is_some()
             && matches!(self.upstream_session_state, UpstreamSessionState::Active)
         {
@@ -1517,9 +1489,7 @@ impl ComputerUseSession {
         self.post_action_live_sequence_fence = None;
         self.observation_transition_live_sequence_fence = None;
         self.recording_active = false;
-        self.set_banner_recording(false);
-        self.set_banner_live_observation(false);
-        self.control_banner.take();
+        self.execution_fence.take();
         self.stop_recording_keepalive().await;
         if self.showcase.is_some() {
             let _ = self.finalize_owned_recording_video(None).await;
@@ -1644,7 +1614,6 @@ impl ComputerUseSession {
             moves_cursor,
             || input_availability,
             || async move {
-                let _banner_activity = self.begin_banner_activity(BannerActivity::Operating);
                 let target = if moves_cursor {
                     self.preflight_mutating_bound_tool().await?
                 } else {
@@ -1673,7 +1642,6 @@ impl ComputerUseSession {
                 if let Some(enabled) = enabled {
                     self.marker.visible = enabled;
                 }
-                self.set_banner_activity(BannerActivity::Ready);
                 Ok(result)
             },
         )
@@ -1950,7 +1918,6 @@ impl ComputerUseSession {
     pub async fn activate(&mut self) -> ComputerUseResult<Value> {
         self.ensure_active()?;
         self.require_observed_window_activation_available()?;
-        let _banner_activity = self.begin_banner_activity(BannerActivity::Navigating);
         let target = self.require_observed_target_available().await?;
         #[cfg(windows)]
         {
@@ -1985,7 +1952,6 @@ impl ComputerUseSession {
                 }));
             }
             self.target = Some(target.clone());
-            self.set_banner_activity(BannerActivity::Ready);
             let mut activation_path = json!({"path":"windows_exact_foreground"});
             if let Some(diagnostic) = root_focus_diagnostic {
                 activation_path["semantic_root_focus"] = json!(diagnostic);
@@ -2029,7 +1995,6 @@ impl ComputerUseSession {
             let (target, activation) = self
                 .finish_exact_activation(&target, activation, "session activation")
                 .await?;
-            self.set_banner_activity(BannerActivity::Ready);
             Ok(json!({
                 "success": true,
                 "target": target,

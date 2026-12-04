@@ -19,7 +19,7 @@ use crate::{
 
 #[cfg(windows)]
 pub(super) async fn await_blocking_cursor_restore(
-    wait: impl FnOnce() -> Result<(), dcc_cua_indicator::IndicatorError> + Send + 'static,
+    wait: impl FnOnce() -> Result<(), crate::FenceError> + Send + 'static,
 ) -> ComputerUseResult<()> {
     tokio::task::spawn_blocking(wait)
         .await
@@ -341,7 +341,7 @@ impl ComputerUseSession {
         // settlement drains every pending native restoration obligation.
         self.local_cleanup.cursor_pending = true;
         if let Err(error) =
-            await_blocking_cursor_restore(dcc_cua_indicator::wait_for_cursor_restorations).await
+            await_blocking_cursor_restore(crate::wait_for_cursor_restorations).await
         {
             self.local_cleanup
                 .remember(ComputerUseCleanupPhase::CursorRestore, error);

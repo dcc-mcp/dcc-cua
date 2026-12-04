@@ -54,7 +54,7 @@ impl ComputerUseSession {
                 self.require_current_upstream_session_for_evidence()?;
             }
         }
-        let _banner_activity = self.begin_banner_activity(banner_activity_for_bound_tool(name));
+        let _ = name;
         let target = self.require_observed_target_available().await?;
         if browser_tool_requires_input(name, &arguments) {
             self.require_observed_input_available()?;
@@ -85,7 +85,6 @@ impl ComputerUseSession {
                 format!("CUA {name} returned invalid JSON: {error}"),
             )
         })?;
-        self.set_banner_activity(BannerActivity::Ready);
         Ok(value)
     }
 

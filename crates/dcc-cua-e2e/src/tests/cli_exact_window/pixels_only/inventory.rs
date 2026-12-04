@@ -62,13 +62,13 @@ impl Contract {
                 && window.identity.title == self.cursor_title
             {
                 Some(Lifetime::Driver)
-            } else if label.is_some_and(|label| {
-                (window.identity.class == "DccCuaControlBanner" && window.identity.title == label)
-                    || (matches!(
-                        window.identity.class.as_str(),
-                        "DccCuaControlFrame" | "DccCuaExteriorControlFrame"
-                    ) && window.identity.title.is_empty())
-            }) {
+            } else if label.is_some()
+                && matches!(
+                    window.identity.class.as_str(),
+                    "DccCuaControlFrame" | "DccCuaExteriorControlFrame"
+                )
+                && window.identity.title.is_empty()
+            {
                 Some(Lifetime::Presenter)
             } else {
                 None
@@ -199,23 +199,21 @@ impl Contract {
             (None, Some(_)) => return Err("new cursor appeared only after stop"),
             (None, None) => {}
         }
-        let mut banner_count = 0;
-        let mut frame_count = 0;
+        let mut exterior_count = 0;
         let mut presenter_thread = None;
         for window in extras
             .into_iter()
             .filter(|window| candidate.is_none_or(|cursor| cursor.identity != window.identity))
         {
-            let Some(label) = active_label else {
+            if active_label.is_none() {
                 return Err("unexplained or retained session resource after stop");
-            };
+            }
             match (
                 window.identity.class.as_str(),
                 window.identity.title.as_str(),
             ) {
-                ("DccCuaControlBanner", title) if title == label => banner_count += 1,
-                ("DccCuaControlFrame", "") => frame_count += 1,
-                ("DccCuaExteriorControlFrame", "") => {}
+                ("DccCuaExteriorControlFrame", "") => exterior_count += 1,
+                ("DccCuaControlFrame", "") => {}
                 _ => return Err("unexplained active owner resource"),
             }
             let thread = window.identity.thread;
@@ -227,7 +225,7 @@ impl Contract {
             }
             presenter_thread = Some(thread);
         }
-        if active_label.is_some() && (banner_count != 1 || frame_count == 0) {
+        if active_label.is_some() && exterior_count != 1 {
             return Err("active session presenter inventory incomplete");
         }
         if self.cursor.is_none() {
@@ -306,13 +304,13 @@ fn pixels_only_inventory_controls_reject_resource_identity_mutations() {
         "Cua.AgentCursorOverlay.opaque-id",
         true,
     );
-    let banner = window(5, 30, "DccCuaControlBanner", "session label", true);
+    let exterior_frame = window(5, 30, "DccCuaExteriorControlFrame", "", true);
     let frame = window(6, 30, "DccCuaControlFrame", "", false);
     let baseline = [fixtures.to_vec(), vec![cursor.clone()]].concat();
     let mut contract = Contract::new(fixtures.clone(), "opaque-id");
     assert!(contract.check(&fixtures, None, false, false).is_ok());
     assert!(contract.check(&baseline, None, true, false).is_ok());
-    let active = [baseline.clone(), vec![banner.clone(), frame.clone()]].concat();
+    let active = [baseline.clone(), vec![exterior_frame.clone(), frame.clone()]].concat();
     assert!(
         contract
             .check(&active, Some("session label"), true, false)

@@ -70,7 +70,7 @@ impl ComputerUseSession {
                 .and_then(LiveObservation::latest_fence);
             self.require_observed_exact_window_observation_available()?;
             let target = self.require_observed_target_available().await?;
-            let _banner_activity = self.begin_banner_activity(BannerActivity::Recording);
+            // recording active
             let outcome = self
                 .ensure_live_observation(&ComputerUseLiveObservationStartRequest {
                     // Video recording needs the same cadence with or without
@@ -181,14 +181,12 @@ impl ComputerUseSession {
                     self.recording_expected_video = true;
                     self.recording_health = None;
                     debug_assert!(self.recording_keepalive.is_none());
-                    self.set_banner_recording(true);
                     Ok(self.native_recording_state())
                 }
                 Err(error) => {
                     if owns_live_observation && self.live_observation.is_some() {
                         self.stop_live_observation().await;
                     }
-                    self.set_banner_recording(false);
                     self.last_recording_video =
                         Some(RecordingVideoTerminalEvidence::from_failed_stop(
                             json!({"startup_error":{"code":error.code,"message":error.message}}),
@@ -308,7 +306,7 @@ impl ComputerUseSession {
 
     #[cfg(windows)]
     fn require_native_recording_not_interrupted(&self, started: u64) -> ComputerUseResult<()> {
-        if self.control_banner_interrupted()
+        if self.execution_fence_interrupted()
             || dcc_cua_interrupt::interrupt_generation_changed(
                 started,
                 dcc_cua_interrupt::interrupt_generation(),
@@ -379,7 +377,6 @@ impl ComputerUseSession {
         // Teardown is owned by this session even after the target disappears.
         // It deliberately performs no target, accessibility or upstream probe.
         self.stop_recording_keepalive().await;
-        let _activity = self.begin_banner_activity(BannerActivity::Waiting);
         self.finalize_owned_recording_video(None).await?;
         Ok(self.native_recording_state())
     }
@@ -389,7 +386,6 @@ impl ComputerUseSession {
         startup_error: Option<&ComputerUseError>,
     ) -> ComputerUseResult<()> {
         self.recording_active = false;
-        self.set_banner_recording(false);
         // Keep actual partial paths/progress before consuming the owner. If
         // this future is cancelled, no later stop may claim it was finalized.
         if let Some(showcase) = self.showcase.as_ref() {
@@ -455,7 +451,6 @@ impl ComputerUseSession {
                 ));
             }
         }
-        self.set_banner_activity(BannerActivity::Ready);
         result
     }
 

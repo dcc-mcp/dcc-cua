@@ -79,8 +79,8 @@ struct WindowTarget {
     is_minimized: bool,
     is_on_screen: bool,
 }
-struct ControlBanner;
-impl ControlBanner {
+struct SessionExecutionFence;
+impl SessionExecutionFence {
     fn begin_capture_exclusion(&self) -> Result<(), String> {
         Ok(())
     }
@@ -130,7 +130,7 @@ pub(crate) mod capture_diagnostics {
     }
 }
 struct ComputerUseSession {
-    control_banner: Option<ControlBanner>,
+    execution_fence: Option<SessionExecutionFence>,
     escalated: bool,
     target: Option<WindowTarget>,
     publications: usize,
@@ -188,7 +188,7 @@ fn session() -> (ComputerUseSession, WindowTarget) {
     };
     (
         ComputerUseSession {
-            control_banner: None,
+            execution_fence: None,
             escalated: true,
             target: Some(target.clone()),
             publications: 0,

@@ -15,6 +15,7 @@ use crate::session_events::SessionInputEventQueue;
 use dcc_cua_browser::BrowserSession;
 use dcc_cua_shm::SharedImageReader;
 use rstest::rstest;
+mod buddy;
 mod extension_input;
 mod request_timing;
 use serde_json::Value;

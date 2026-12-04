@@ -1187,6 +1187,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
+name = "dcc-buddy-client"
+version = "0.2.0"
+dependencies = [
+ "dcc-buddy-protocol",
+ "serde_json",
+ "windows 0.61.3",
+]
+
+[[package]]
+name = "dcc-buddy-protocol"
+version = "0.2.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dcc-cua-browser"
 version = "1.24.0"
 dependencies = [
@@ -1212,7 +1229,6 @@ dependencies = [
  "dcc-cua-client",
  "dcc-cua-core",
  "dcc-cua-host",
- "dcc-cua-indicator",
  "dcc-cua-platform-windows",
  "dcc-cua-profiles",
  "dcc-cua-protocol",
@@ -1256,11 +1272,11 @@ version = "1.24.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "cc",
  "core-graphics",
  "cua-driver-contract",
  "cua-driver-sdk",
  "cursor-overlay",
- "dcc-cua-indicator",
  "dcc-cua-interrupt",
  "dcc-cua-platform-windows",
  "dcc-cua-protocol",
@@ -1279,6 +1295,7 @@ dependencies = [
  "thiserror 2.0.19",
  "tokio",
  "uuid",
+ "windows 0.61.3",
  "windows-sys 0.61.2",
  "x11rb",
 ]
@@ -1290,7 +1307,6 @@ dependencies = [
  "cua-driver-testkit",
  "dcc-cua-client",
  "dcc-cua-core",
- "dcc-cua-indicator",
  "dcc-cua-platform-windows",
  "dcc-cua-workspace-hack",
  "png 0.17.16",
@@ -1308,9 +1324,10 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "cua-driver-sdk",
+ "dcc-buddy-client",
+ "dcc-buddy-protocol",
  "dcc-cua-browser",
  "dcc-cua-core",
- "dcc-cua-indicator",
  "dcc-cua-interrupt",
  "dcc-cua-protocol",
  "dcc-cua-shm",
@@ -1328,23 +1345,6 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "zeroize",
-]
-
-[[package]]
-name = "dcc-cua-indicator"
-version = "1.24.0"
-dependencies = [
- "base64 0.22.1",
- "cc",
- "dcc-cua-interrupt",
- "dcc-cua-protocol",
- "dcc-cua-workspace-hack",
- "png 0.17.16",
- "rstest",
- "serde",
- "serde_json",
- "thiserror 2.0.19",
- "windows 0.61.3",
 ]
 
 [[package]]
@@ -6867,3 +6867,71 @@ dependencies = [
  "syn 2.0.119",
  "winnow 1.0.4",
 ]
+
+[[patch.unused]]
+name = "dcc-mcp-actions"
+version = "0.22.2"
+
+[[patch.unused]]
+name = "dcc-mcp-attestation"
+version = "0.22.2"
+
+[[patch.unused]]
+name = "dcc-mcp-catalog"
+version = "0.22.2"
+
+[[patch.unused]]
+name = "dcc-mcp-client"
+version = "0.22.2"
+
+[[patch.unused]]
+name = "dcc-mcp-core"
+version = "0.22.2"
+
+[[patch.unused]]
+name = "dcc-mcp-gateway"
+version = "0.22.2"
+
+[[patch.unused]]
+name = "dcc-mcp-gateway-ensure"
+version = "0.22.2"
+
+[[patch.unused]]
+name = "dcc-mcp-http"
+version = "0.22.2"
+
+[[patch.unused]]
+name = "dcc-mcp-http-server"
+version = "0.22.2"
+
+[[patch.unused]]
+name = "dcc-mcp-jsonrpc"
+version = "0.22.2"
+
+[[patch.unused]]
+name = "dcc-mcp-marketplace"
+version = "0.22.2"
+
+[[patch.unused]]
+name = "dcc-mcp-models"
+version = "0.22.2"
+
+[[patch.unused]]
+name = "dcc-mcp-sdk"
+version = "0.22.2"
+
+[[patch.unused]]
+name = "dcc-mcp-sidecar"
+version = "0.22.2"
+
+[[patch.unused]]
+name = "dcc-mcp-skills"
+version = "0.22.2"
+
+[[patch.unused]]
+name = "dcc-mcp-transport"
+version = "0.22.2"
+
+[[patch.unused]]
+name = "dcc-mcp-updater"
+version = "0.22.2"

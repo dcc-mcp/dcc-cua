@@ -694,16 +694,24 @@ pub(super) struct ConnectionSessions {
     pub(super) windows: HashMap<String, HostSession>,
     pub(super) desktops: HashMap<String, HostDesktopSession>,
     pub(super) launches: HashMap<String, HostLaunchSession>,
+    pub(super) buddy: dcc_buddy_client::BuddyClient,
 }
 
-impl Default for ConnectionSessions {
-    fn default() -> Self {
+impl ConnectionSessions {
+    pub(crate) fn with_buddy_client(buddy: dcc_buddy_client::BuddyClient) -> Self {
         Self {
             connection_id: format!("host-connection-{}", uuid::Uuid::new_v4()),
             agent_name: String::new(),
             windows: HashMap::new(),
             desktops: HashMap::new(),
             launches: HashMap::new(),
+            buddy,
         }
+    }
+}
+
+impl Default for ConnectionSessions {
+    fn default() -> Self {
+        Self::with_buddy_client(dcc_buddy_client::BuddyClient::try_connect())
     }
 }

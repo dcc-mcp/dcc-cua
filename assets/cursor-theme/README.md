@@ -7,7 +7,7 @@ palette; application identity remains the real executable icon in the dynamic
 control banner.
 
 Palette and motion tokens come from
-`crates/dcc-cua-indicator/theme/dcc-cua-theme.json`. Do not
+`assets/cursor-theme/dcc-cua-theme.json`. Do not
 hard-code a second accent in this builder or in a platform presenter.
 
 Rebuild from a compatible CUA v2 `.lottie` source:

@@ -17,7 +17,7 @@ fn root(hwnd: u64, class: &str, cookie: usize) -> Root {
 }
 
 fn complete() -> Vec<Root> {
-    let mut roots = vec![root(10, BANNER, 1), root(11, FRAME, 2), root(12, FRAME, 3)];
+    let mut roots = vec![root(10, EXTERIOR, 1)];
     roots.push(Root {
         visible: false,
         size: [1, 1],
@@ -29,9 +29,9 @@ fn complete() -> Vec<Root> {
 #[rstest]
 fn metadata_locator_requires_complete_exact_renderer_and_excludes_auxiliary() {
     let roots = complete();
-    let (family, bands) = new_family(42, &[], &roots, 2).unwrap();
-    assert_eq!(family, [10, 11, 12]);
-    assert_eq!(bands, [11, 12]);
+    let (family, frames) = new_family(42, &[], &roots).unwrap();
+    assert_eq!(family, [10]);
+    assert_eq!(frames, [10]);
     let mut with_peer = roots.clone();
     let mut peer = complete();
     for root in &mut peer {
@@ -42,19 +42,15 @@ fn metadata_locator_requires_complete_exact_renderer_and_excludes_auxiliary() {
         }
     }
     with_peer.extend(peer);
-    assert_eq!(
-        new_family(42, &roots, &with_peer, 2).unwrap().0,
-        [20, 21, 22]
-    );
+    assert_eq!(new_family(42, &roots, &with_peer).unwrap().0, [20]);
 }
 
 #[rstest]
-#[case("missing_band")]
-#[case("extra_band")]
-#[case("second_banner")]
+#[case("missing_frame")]
+#[case("second_frame")]
 #[case("foreign_pid")]
 #[case("foreign_thread")]
-#[case("zero_banner_cookie")]
+#[case("zero_frame_cookie")]
 #[case("duplicate_cookie")]
 #[case("visible_auxiliary")]
 #[case("non_probe_unbound_surface")]
@@ -62,17 +58,18 @@ fn metadata_locator_requires_complete_exact_renderer_and_excludes_auxiliary() {
 fn metadata_locator_never_turns_incomplete_or_ambiguous_roots_into_a_family(#[case] variant: &str) {
     let mut roots = complete();
     match variant {
-        "missing_band" => {
-            roots.remove(1);
+        "missing_frame" => {
+            roots.remove(0);
         }
-        "extra_band" => roots.push(root(14, FRAME, 4)),
-        "second_banner" => roots.push(root(14, BANNER, 4)),
-        "foreign_pid" => roots[1].identity.pid = 43,
-        "foreign_thread" => roots[1].identity.thread = 8,
-        "zero_banner_cookie" => roots[0].identity.cookie = 0,
-        "duplicate_cookie" => roots[1].identity.cookie = 1,
-        "visible_auxiliary" => roots[3].visible = true,
-        "non_probe_unbound_surface" => roots[3].size = [820, 520],
+        "second_frame" => roots.push(root(14, EXTERIOR, 4)),
+        "foreign_pid" => roots[0].identity.pid = 43,
+        "foreign_thread" => roots[0].identity.thread = 8,
+        "zero_frame_cookie" => roots[0].identity.cookie = 0,
+        "duplicate_cookie" => {
+            roots.push(root(14, FRAME, 1));
+        }
+        "visible_auxiliary" => roots[1].visible = true,
+        "non_probe_unbound_surface" => roots[1].size = [820, 520],
         "extra_auxiliary" => roots.push(Root {
             visible: false,
             size: [1, 1],
@@ -80,7 +77,7 @@ fn metadata_locator_never_turns_incomplete_or_ambiguous_roots_into_a_family(#[ca
         }),
         _ => unreachable!(),
     }
-    assert!(new_family(42, &[], &roots, 2).is_err(), "{variant}");
+    assert!(new_family(42, &[], &roots).is_err(), "{variant}");
 }
 
 #[rstest]

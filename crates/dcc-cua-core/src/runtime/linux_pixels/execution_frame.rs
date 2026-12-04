@@ -25,7 +25,7 @@ impl ExecutionFrame {
             return Err(native("execution frame requires the bound 24-bit display"));
         }
         let [x, y, w, h] = bounds;
-        let color = BannerActivity::Operating.color();
+        let color = crate::theme_tokens::STATUS_ACTION;
         let pixel = u32::from_be_bytes([0, color.red, color.green, color.blue]);
         let attrs = CreateWindowAux::new()
             .override_redirect(1)

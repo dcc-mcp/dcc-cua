@@ -182,7 +182,7 @@ impl MacPixels {
             "native_bounds_units":"display_points","coordinate_units":"image_pixels",
             "process_start":self.process_start,"capture_generation":self.generation});
         if self.input_lease.is_some() {
-            let (exposure, blocker) = dcc_cua_indicator::macos_frame::exposure_diagnostic(
+            let (exposure, blocker) = crate::macos_frame::exposure_diagnostic(
                 self.pid,
                 self.window,
                 &after.bounds,

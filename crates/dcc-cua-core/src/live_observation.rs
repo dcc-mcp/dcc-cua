@@ -45,7 +45,7 @@ type NativePublicationProofValidator = fn(
 ) -> ComputerUseResult<()>;
 #[cfg(windows)]
 type NativePublicationExclusionErrorMapper =
-    fn(dcc_cua_indicator::IndicatorError) -> ComputerUseError;
+    fn(crate::FenceError) -> ComputerUseError;
 
 /// A single-use internal request; its proof and target are the caller's original evidence.
 #[cfg(windows)]
@@ -761,7 +761,7 @@ impl LiveObservation {
         process_id: u32,
         window_handle: u64,
         request: &ComputerUseLiveObservationStartRequest,
-        capture_exclusion: Option<dcc_cua_indicator::BannerCaptureExclusionSource>,
+        capture_exclusion: Option<crate::execution_fence::CaptureExclusionSource>,
         recording_authorization: Option<Arc<dcc_cua_showcase::RecordingAuthorization>>,
     ) -> ComputerUseResult<Self> {
         #[cfg(windows)]
@@ -797,7 +797,7 @@ impl LiveObservation {
         process_id: u32,
         window_handle: u64,
         request: &ComputerUseLiveObservationStartRequest,
-        capture_exclusion: Option<dcc_cua_indicator::BannerCaptureExclusionSource>,
+        capture_exclusion: Option<crate::execution_fence::CaptureExclusionSource>,
         recording_authorization: Option<Arc<dcc_cua_showcase::RecordingAuthorization>>,
         preparation: dcc_cua_platform_windows::capture_preparation::PreparedEvidenceGuard,
     ) -> ComputerUseResult<Self> {
@@ -821,7 +821,7 @@ impl LiveObservation {
         process_id: u32,
         window_handle: u64,
         request: &ComputerUseLiveObservationStartRequest,
-        capture_exclusion: Option<dcc_cua_indicator::BannerCaptureExclusionSource>,
+        capture_exclusion: Option<crate::execution_fence::CaptureExclusionSource>,
         recording_authorization: Option<Arc<dcc_cua_showcase::RecordingAuthorization>>,
         #[cfg(windows)] preparation: Option<
             dcc_cua_platform_windows::capture_preparation::PreparedEvidenceGuard,
@@ -1274,7 +1274,7 @@ impl Drop for LiveObservation {
 struct NativeCaptureLoop {
     target: WindowsLiveTarget,
     preparation: Option<dcc_cua_platform_windows::capture_preparation::PreparedEvidenceGuard>,
-    capture_exclusion: Option<dcc_cua_indicator::BannerCaptureExclusionSource>,
+    capture_exclusion: Option<crate::execution_fence::CaptureExclusionSource>,
     recording_authorization: Option<Arc<dcc_cua_showcase::RecordingAuthorization>>,
     fps: u32,
     started_interrupt_generation: u64,

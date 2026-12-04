@@ -29,7 +29,7 @@ pub fn bgra_rgb_digest(bgra: &[u8]) -> u64 {
     const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0100_0000_01b3;
     let mut hash = FNV_OFFSET_BASIS;
-    for pixel in bgra.chunks_exact(4) {
+    for pixel in bgra.as_chunks::<4>().0 {
         // Feed R, G, B in order, skipping pixel[3].
         hash ^= u64::from(pixel[2]);
         hash = hash.wrapping_mul(FNV_PRIME);

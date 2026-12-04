@@ -211,7 +211,7 @@ impl ComputerUseSession {
                 if target.pid != metadata.proof.popup.process_id || target.window_id != metadata.proof.popup.window_handle {
                     return Err(ComputerUseError::new(ComputerUseErrorCode::StaleObservation, "native menu target changed before dismissal"));
                 }
-                let lifecycle = self.control_banner.as_ref().map(ControlBanner::input_suppression_source)
+                let lifecycle = self.execution_fence.as_ref().map(SessionExecutionFence::input_suppression_source)
                     .ok_or_else(|| ComputerUseError::new(ComputerUseErrorCode::UserInterrupted, "native menu dismissal requires its active control session"))?;
                 let scope = &self.scope;
                 let session_id = &self.session_id;
