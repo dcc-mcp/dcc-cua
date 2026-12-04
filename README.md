@@ -122,20 +122,24 @@ dcc-cua config show
 dcc-cua config skins
 ```
 
-### Bundled animated & custom-agent skin packs (`assets/skins/`)
+### Bundled animated & custom-agent skin packs (hosted in `dcc-buddy`)
 
-| Skin file | Preset alias | Shape / Style |
-| --- | --- | --- |
-| `assets/skins/voxy-default.skin.json` | `voxy` *(default)* | `voxy_subd` — Cyan 2.5D SubD cube, square voxel eyes, `orbital_hover` + `confetti_hop` |
-| `assets/skins/voxy-studio-mint.skin.json` | `mint` | `voxy_subd` — Emerald-mint studio palette, 3 orbiting voxels |
-| `assets/skins/voxy-ember-forge.skin.json` | `ember` | `voxy_subd` — Warm sunset-amber glow, `bouncy_hop` + `sparks` + `sparkle_rise` |
-| `assets/skins/voxy-hyper-violet.skin.json` | `violet` | `voxy_subd` — Neon dark-studio violet + cyan visor, `halo_spin` + `stars` |
-| `assets/skins/voxy-blueprint-wire.skin.json` | `blueprint` | `voxy_subd` — Low-SubD CAD / Maya wireframe cube, `corners` aura + `ring_burst` |
-| `assets/skins/orb-companion.skin.json` | `orb` | `orb_bot` — Luminous floating AI orb, `figure8_float` + `ring_burst` + `halo_ring` |
-| `assets/skins/prism-fx.skin.json` | `prism` | `diamond_prism` — Faceted FX crystal, `gentle_bob` + `sparkle_rise` + `star_orb` |
-| `assets/skins/hexie-protocol.skin.json` | `hexie` | `hexie_protocol` — MCP protocol hexagon + tethered vertex node |
-| `assets/skins/nody-bezier.skin.json` | `nody` | `nody_bezier` — Bezier pointer-drop + twin tangent handles |
-| `assets/skins/custom-agent-sprite.skin.json` | *(file path)* | `custom_sprite` — Starter Bring-Your-Own-Agent PNG mascot (`Kitsune Bot`) |
+Built-in animated skin packs (`voxy`, `mint`, `ember`, `violet`, `blueprint`,
+`orb`, `prism`, `hexie`, `nody`, and the starter `custom-agent-sprite` PNG
+mascot) are bundled with [`dcc-buddy`](https://github.com/dcc-mcp/dcc-buddy):
+
+| Preset alias | Shape / Style |
+| --- | --- |
+| `voxy` *(default)* | `voxy_subd` — Cyan 2.5D SubD cube, square voxel eyes, `orbital_hover` + `confetti_hop` |
+| `mint` | `voxy_subd` — Emerald-mint studio palette, 3 orbiting voxels |
+| `ember` | `voxy_subd` — Warm sunset-amber glow, `bouncy_hop` + `sparks` + `sparkle_rise` |
+| `violet` | `voxy_subd` — Neon dark-studio violet + cyan visor, `halo_spin` + `stars` |
+| `blueprint` | `voxy_subd` — Low-SubD CAD / Maya wireframe cube, `corners` aura + `ring_burst` |
+| `orb` | `orb_bot` — Luminous floating AI orb, `figure8_float` + `ring_burst` + `halo_ring` |
+| `prism` | `diamond_prism` — Faceted FX crystal, `gentle_bob` + `sparkle_rise` + `star_orb` |
+| `hexie` | `hexie_protocol` — MCP protocol hexagon + tethered vertex node |
+| `nody` | `nody_bezier` — Bezier pointer-drop + twin tangent handles |
+| *(file path)* | `custom_sprite` — Starter Bring-Your-Own-Agent PNG mascot (`Kitsune Bot`) |
 
 ### Replace with your own agent, animations, and effects in 30 seconds
 
@@ -156,13 +160,13 @@ dcc-cua config skins
    python skills/cua-skin-authoring/scripts/validate_skin.py .dcc-mcp/cua-skin.json
    ```
 3. **Inject or hot-swap via any of the 4 supported paths** (highest priority first):
-   - **CLI flag**: `dcc-cua swarm-cursors --window-id <HWND> --skin assets/skins/custom-agent-sprite.skin.json` (or `--skin orb`)
-   - **Runtime JSONL hot-swap**: emit `{"configure": {"skin": { ... }}}` or `{"configure": {"skin_name": "prism"}}`
+   - **CLI flag**: `dcc-buddy daemon --skin path/to/my-agent.skin.json` (or `--skin orb`)
+   - **Protocol v2 event stream**: `dcc-buddy emit --session lead --role lead --status busy --detail "Working"` (or write JSONL to `dcc-buddy daemon --stdio` / pipe `\\.\pipe\dcc-buddy-v1`)
    - **Environment variables**: `DCC_CUA_SKIN` (preset alias or path), `DCC_CUA_SKIN_PATH`, or inline `DCC_CUA_SKIN_JSON`
    - **Project / user settings file**: drop your validated JSON at `.dcc-mcp/cua-skin.json` (workspace) or `~/.dcc-mcp/cua-skin.json` (global default)
 4. **Browser extension setup & skin sync**: run
-   `python scripts/setup-browser-extension.py --mode isolated-launch --skin assets/skins/custom-agent-sprite.skin.json`
-   to launch a clean isolated Chrome profile with the MV3 extension and your custom agent skin pre-loaded.
+   `python scripts/setup-browser-extension.py --mode isolated-launch --skin path/to/my-agent.skin.json`
+   to launch a clean isolated Chrome profile with the MV3 extension and your custom agent skin pre-loaded (omitting `--skin` delegates skin selection to `dcc-buddy`).
 
 ## Runtime and integration
 
@@ -216,19 +220,19 @@ window styles, and target-scoped z-order contract are all observed.
 The repository is a Cargo workspace with thirteen product responsibilities plus
 the Hakari dependency-unification support crate:
 
-- `dcc-cua-core`: scoped Computer Use domain, safety policy, and
-  CUA execution boundary;
+- `dcc-cua-core`: scoped Computer Use domain, safety policy, execution fences
+  (`execution_frame`, `macos_frame`, capture-exclusion / input-suppression
+  guards, Host-process stop generation and Windows physical Escape boundary),
+  and CUA execution boundary;
 - `dcc-cua-e2e`: opt-in controlled GUI tests against the upstream CUA
   Electron fixture and the public Host IPC contract;
 - `dcc-cua-browser`: exact-window browser binding, tab snapshots, typed
   browser actions, and bounded file transfer;
 - `dcc-cua-client`: reusable Core-side Host IPC client with request
   correlation and binary image attachments;
-- `dcc-cua-host`: long-lived versioned IPC and request
-  routing;
-- `dcc-cua-indicator`: Host-process stop generation plus the Windows control
-  banner/frame and physical Escape boundary; cursor/badge rendering stays in
-  the CUA SDK, while the packaged macOS Host uses its self-hosted private-worker overlay;
+- `dcc-cua-host`: long-lived versioned IPC, request routing, and non-blocking
+  `dcc-buddy-client` telemetry / `YieldOverlay` integration (`< 2 ns` no-op
+  when `dcc-buddy-daemon` is absent);
 - `dcc-cua-platform-windows`: the single Windows execution adapter for exact
   PID/HWND UI Automation fallback, input injection, foreground fencing, and
   upstream Windows platform integration;
@@ -745,13 +749,13 @@ session alive and returns a typed no-blind-retry result. Only a timeout after an
 action was actually dispatched is completion-unknown and invalidates that exact
 local window session.
 
-The shared Core window session owns this ControlBanner, so direct `dcc-cua`
-window actions and Host IPC sessions use the same visible banner and target
-frame. The Host's Hello `client_name` is shown as the agent name; the text
-follows the operating-system language and the color is stable for that agent's
-session while avoiding the default banner hue. Desktop-scope sessions have no
-single PID/HWND to frame and therefore retain the localized CUA desktop marker
-instead.
+The shared Core window session owns this execution frame (`execution_frame`), so
+direct `dcc-cua` window actions and Host IPC sessions keep the same target-window
+frame and capture-exclusion fence while delegating optional visual companion
+rendering out-of-process to `dcc-buddy-daemon` (`"banner": {"managed_by": "dcc-buddy", ...}`).
+Desktop-scope sessions have no single PID/HWND to frame and therefore retain the
+localized CUA desktop marker instead (and still yield external `dcc-buddy`
+overlays during desktop pixel captures).
 
 For common controls, `click`, `double-click`, `right-click`, `move`, `scroll`,
 `press`, `hotkey`, and `type` build the same fenced CUA actions without manual

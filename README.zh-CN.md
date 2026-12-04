@@ -70,20 +70,22 @@ dcc-cua config show
 dcc-cua config skins
 ```
 
-### 内置动画与自定义 Agent 皮肤包（`assets/skins/`）
+### 内置动画与自定义 Agent 皮肤包（托管于 `dcc-buddy`）
 
-| 皮肤文件 | 预设别名 | 形态与风格 |
-| --- | --- | --- |
-| `assets/skins/voxy-default.skin.json` | `voxy`（默认） | `voxy_subd` — 品牌青蓝 2.5D SubD 立方体，`orbital_hover` + `confetti_hop` |
-| `assets/skins/voxy-studio-mint.skin.json` | `mint` | `voxy_subd` — 翡翠薄荷工作室配色，3 枚环绕体素 |
-| `assets/skins/voxy-ember-forge.skin.json` | `ember` | `voxy_subd` — 暖橙熔炉主题，`bouncy_hop` + `sparks` + `sparkle_rise` |
-| `assets/skins/voxy-hyper-violet.skin.json` | `violet` | `voxy_subd` — 暗色赛博紫 + 霓虹青护目镜，`halo_spin` + `stars` |
-| `assets/skins/voxy-blueprint-wire.skin.json` | `blueprint` | `voxy_subd` — 低细分 CAD / Maya 蓝图立方体，`corners` 框线 + `ring_burst` |
-| `assets/skins/orb-companion.skin.json` | `orb` | `orb_bot` — 发光 AI 悬浮球体，`figure8_float` + `ring_burst` + `halo_ring` |
-| `assets/skins/prism-fx.skin.json` | `prism` | `diamond_prism` — 切面 FX 晶棱，`gentle_bob` + `sparkle_rise` + `star_orb` |
-| `assets/skins/hexie-protocol.skin.json` | `hexie` | `hexie_protocol` — MCP 协议六边形 + 牵引顶点节点 |
-| `assets/skins/nody-bezier.skin.json` | `nody` | `nody_bezier` — 贝塞尔水滴节点 + 双切线手柄 |
-| `assets/skins/custom-agent-sprite.skin.json` | *（文件路径）* | `custom_sprite` — 社区自带透明 PNG Agent 示例（`Kitsune Bot`） |
+内置动画皮肤包（`voxy`、`mint`、`ember`、`violet`、`blueprint`、`orb`、`prism`、`hexie`、`nody` 以及示例 PNG 吉祥物 `custom-agent-sprite`）随 [`dcc-buddy`](https://github.com/dcc-mcp/dcc-buddy) 分发：
+
+| 预设别名 | 形态与风格 |
+| --- | --- |
+| `voxy`（默认） | `voxy_subd` — 品牌青蓝 2.5D SubD 立方体，`orbital_hover` + `confetti_hop` |
+| `mint` | `voxy_subd` — 翡翠薄荷工作室配色，3 枚环绕体素 |
+| `ember` | `voxy_subd` — 暖橙熔炉主题，`bouncy_hop` + `sparks` + `sparkle_rise` |
+| `violet` | `voxy_subd` — 暗色赛博紫 + 霓虹青护目镜，`halo_spin` + `stars` |
+| `blueprint` | `voxy_subd` — 低细分 CAD / Maya 蓝图立方体，`corners` 框线 + `ring_burst` |
+| `orb` | `orb_bot` — 发光 AI 悬浮球体，`figure8_float` + `ring_burst` + `halo_ring` |
+| `prism` | `diamond_prism` — 切面 FX 晶棱，`gentle_bob` + `sparkle_rise` + `star_orb` |
+| `hexie` | `hexie_protocol` — MCP 协议六边形 + 牵引顶点节点 |
+| `nody` | `nody_bezier` — 贝塞尔水滴节点 + 双切线手柄 |
+| *（文件路径）* | `custom_sprite` — 社区自带透明 PNG Agent 示例（`Kitsune Bot`） |
 
 ### 30 秒替换成你自己的 Agent 形象、动作与特效
 
@@ -102,13 +104,13 @@ dcc-cua config skins
    ```powershell
    python skills/cua-skin-authoring/scripts/validate_skin.py .dcc-mcp/cua-skin.json
    ```
-3. **通过以下 4 种方式注入或热替换（优先级从高到低）**：
-   - **CLI 参数**：`dcc-cua swarm-cursors --window-id <HWND> --skin assets/skins/custom-agent-sprite.skin.json`（或简写 `--skin orb`）
-   - **运行期 JSONL 热切换**：发送 `{"configure": {"skin": { ... }}}` 或 `{"configure": {"skin_name": "prism"}}`
+3. **通过以下 4 种方式注入或配置皮肤（优先级从高到低）**：
+   - **CLI 参数**：`dcc-buddy daemon --skin path/to/my-agent.skin.json`（或简写 `--skin orb`）
+   - **Protocol v2 事件流**：`dcc-buddy emit --session lead --role lead --status busy --detail "Working"`（或向 `dcc-buddy daemon --stdio` / `\\.\pipe\dcc-buddy-v1` 写入 JSONL）
    - **环境变量**：`DCC_CUA_SKIN`（预设别名或文件路径）、`DCC_CUA_SKIN_PATH` 或内联 JSON `DCC_CUA_SKIN_JSON`
    - **项目/全局配置文件**：将校验通过的皮肤放入项目根目录 `.dcc-mcp/cua-skin.json` 或用户目录 `~/.dcc-mcp/cua-skin.json`
 4. **浏览器扩展自动化配置与换肤**：运行
-   `python scripts/setup-browser-extension.py --mode isolated-launch --skin assets/skins/custom-agent-sprite.skin.json`，即可在干净隔离的 Chrome 实例中自动加载 MV3 扩展并同步你的自定义 Agent 形象。
+   `python scripts/setup-browser-extension.py --mode isolated-launch --skin path/to/my-agent.skin.json`，即可在干净隔离的 Chrome 实例中自动加载 MV3 扩展并同步你的自定义 Agent 形象（不传 `--skin` 时由 `dcc-buddy` 统一管理）。
 
 项目最初来自 `dcc-mcp-core`，现在由独立仓库维护通用的 Host 协议、安全边界和
 平台能力。`dcc-mcp-core` 是它的使用方，而不是运行时依赖。发布包内只有一个
@@ -179,12 +181,11 @@ dcc-cua config skins
 
 | crate | 职责 |
 | --- | --- |
-| `dcc-cua-core` | 作用域、观察、策略、会话和 CUA 执行边界 |
-| `dcc-cua-host` | 长生命周期、版本化 IPC 和请求路由 |
+| `dcc-cua-core` | 作用域、观察、策略、会话、执行边框/捕获隔离与 Windows 物理 Escape 边界 |
+| `dcc-cua-host` | 长生命周期、版本化 IPC、请求路由与非阻塞 `dcc-buddy-client` 遥测桥接 |
 | `dcc-cua-client` | 供 `dcc-mcp-core` 等调用方复用的 Host 客户端 |
 | `dcc-cua-browser` | 精确窗口浏览器绑定、CDP 操作和受限文件传输 |
 | `dcc-cua-semantic-profiles` | 应用选择器、语义表面、目标、路由和回退声明 |
-| `dcc-cua-indicator` | 控制提示、停止代次和 Windows 物理 Escape 边界 |
 | `dcc-cua-cli` | 组合工作区能力的单一命令行入口 |
 
 应用专用适配器位于本工作区之上。DCC 操作应优先使用 Maya、Houdini、Unreal 等

@@ -168,8 +168,8 @@ window, including pause/resume and same-executable ambiguity cases.
 ## Owned presentation during Windows pixel input
 
 Foreground `pixels_only` input obtains an opaque capability from its exact
-session's `ControlBanner`. The renderer's owning thread physically hides and
-confirms only its own banner/frame handles. This input lease does not request
+session's owned execution frame. The renderer's owning thread physically hides
+and confirms only its own frame handles. This input lease does not request
 global capture exclusion, enumerate or hide peer renderers, suppress the shared
 SDK cursor, or change the strict native occlusion collector. A peer presenter,
 unfamiliar window or shared cursor that still overlaps remains a blocker.
