@@ -214,12 +214,8 @@ async fn handle_request_inner(
             .await
         }
         Request::StopDesktopSession { session_id } => {
-            desktop_session::handle_stop_desktop_session(
-                desktop_sessions,
-                session_id,
-                buddy_client,
-            )
-            .await
+            desktop_session::handle_stop_desktop_session(desktop_sessions, session_id, buddy_client)
+                .await
         }
         Request::LaunchApp {
             session_id,
