@@ -1,9 +1,8 @@
 //! Shared protocol contract for non-blocking, multi-agent Swarm Cursor overlays.
 //!
-//! Designed to be consumed identically by the native desktop overlay
-//! (`dcc-cua-indicator`), local CLI/Host streaming (`dcc-cua swarm-cursors`),
-//! DCC script bridges (e.g. Maya `M3dView.worldToView`), and the browser
-//! extension Shadow DOM overlay (`browser-extension/chrome/swarm-overlay.ts`).
+//! Designed to be consumed identically by the out-of-process desktop overlay
+//! (`dcc-buddy-daemon`), DCC script bridges (e.g. Maya `M3dView.worldToView`),
+//! and the browser extension Shadow DOM overlay (`browser-extension/chrome/swarm-overlay.ts`).
 
 use std::collections::BTreeMap;
 
@@ -1907,7 +1906,7 @@ impl SwarmOverlaySettings {
 }
 
 mod cua_config;
-pub use cua_config::{SwarmCompanionMode, SwarmCuaConfig};
+pub use cua_config::SwarmCuaConfig;
 
 /// Coordinate space of a Swarm Cursor event.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -2041,7 +2040,7 @@ pub struct SwarmCursorEvent {
     pub remove: bool,
 }
 
-/// JSONL stream message accepted by `dcc-cua swarm-cursors` and browser bridges.
+/// JSONL stream message accepted by companion overlay streams and browser bridges.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SwarmCursorCommand {

@@ -61,6 +61,11 @@ dcc-buddy status --json
 - **Zero-cost headless no-op (`< 2 ns`)**: When `dcc-buddy-daemon` is absent or
   `DCC_BUDDY_DISABLE=1` is set, all client hooks inside `dcc-cua-host` no-op in
   `< 2 ns` with zero blocking and no legacy in-process cursor/banner fallback.
+- **Headless CI / Docker / Cloud Personal Agent containers**: In headless CI,
+  Docker, SSH, or cloud personal-agent containers without an interactive desktop
+  display, do **not** install or start `dcc-buddy-daemon`; `dcc-cua-host`
+  automatically degrades to a `< 2 ns` zero-cost no-op (or set
+  `DCC_BUDDY_DISABLE=1` explicitly to guarantee zero overlay IPC probes).
 - **Atomic `YieldOverlay` 15 ms handoff**: Before every `pixels_only` capture,
   `dcc-cua-host` calls `YieldOverlay` (`15 ms` timeout budget, `500 ms` auto-restore
   TTL) and invokes `RestoreOverlay` via RAII drop guard right after capture so

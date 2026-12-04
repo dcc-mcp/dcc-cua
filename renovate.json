@@ -1,0 +1,77 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended"
+  ],
+  "ignorePaths": [
+    "crates/dcc-cua-workspace-hack/Cargo.toml"
+  ],
+  "packageRules": [
+    {
+      "description": "Prioritize out-of-process dcc-buddy companion telemetry and protocol updates",
+      "matchPackageNames": [
+        "dcc-buddy-client",
+        "dcc-buddy-protocol",
+        "dcc-mcp/dcc-buddy",
+        "https://github.com/dcc-mcp/dcc-buddy.git"
+      ],
+      "groupName": "dcc-buddy",
+      "prPriority": 10,
+      "schedule": ["at any time"]
+    },
+    {
+      "description": "Prioritize pinned CUA driver SDK ecosystem updates together",
+      "matchPackageNames": [
+        "cua-driver-contract",
+        "cua-driver-sdk",
+        "cua-driver-testkit",
+        "cursor-overlay",
+        "platform-macos",
+        "platform-windows",
+        "loonghao/cua",
+        "https://github.com/loonghao/cua.git"
+      ],
+      "groupName": "cua-sdk",
+      "prPriority": 10,
+      "schedule": ["at any time"]
+    },
+    {
+      "matchManagers": ["cargo"],
+      "excludePackageNames": [
+        "dcc-buddy-client",
+        "dcc-buddy-protocol",
+        "cua-driver-contract",
+        "cua-driver-sdk",
+        "cua-driver-testkit",
+        "cursor-overlay",
+        "platform-macos",
+        "platform-windows"
+      ],
+      "groupName": "rust dependencies",
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
+      "matchManagers": ["npm"],
+      "groupName": "browser-extension npm dependencies",
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
+      "matchManagers": ["pep621", "pip_requirements"],
+      "groupName": "python dependencies",
+      "matchUpdateTypes": ["minor", "patch"],
+      "automerge": true,
+      "automergeType": "pr"
+    },
+    {
+      "matchManagers": ["github-actions"],
+      "groupName": "github actions",
+      "matchUpdateTypes": ["minor", "patch", "digest"],
+      "automerge": true,
+      "automergeType": "pr"
+    }
+  ]
+}
