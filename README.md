@@ -53,6 +53,10 @@ dccmcp --version
 dcc-cua --version
 ```
 
+Run this check from the directory that contains `.mcp.json` — either the root
+of a repository checkout or the root of an extracted release archive. PowerShell
+reports a missing file if you run it from anywhere else:
+
 ```powershell
 # Windows PowerShell: show the configured MCP server command
 (Get-Content .mcp.json -Raw | ConvertFrom-Json).mcpServers.dccCuaTaskAuthorization.command

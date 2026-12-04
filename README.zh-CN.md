@@ -46,6 +46,9 @@ dccmcp --version
 dcc-cua --version
 ```
 
+请在包含 `.mcp.json` 的目录下运行此检查，即仓库检出的根目录或发行包解压后的
+根目录；在其他目录运行会提示文件不存在：
+
 ```powershell
 # Windows PowerShell：查看已配置的 MCP 服务命令
 (Get-Content .mcp.json -Raw | ConvertFrom-Json).mcpServers.dccCuaTaskAuthorization.command
