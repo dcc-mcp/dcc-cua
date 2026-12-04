@@ -169,7 +169,10 @@ pub(crate) fn install(flags: &[String]) -> Result<Value, Box<dyn Error>> {
         let unit_dir = Path::new(&home).join(".config/systemd/user");
         std::fs::create_dir_all(&unit_dir)?;
         let unit_path = unit_dir.join(LINUX_SYSTEMD_UNIT);
-        std::fs::write(&unit_path, build_linux_systemd_unit(&exe, endpoint.as_deref()))?;
+        std::fs::write(
+            &unit_path,
+            build_linux_systemd_unit(&exe, endpoint.as_deref()),
+        )?;
         let _ = Command::new("systemctl")
             .args(["--user", "daemon-reload"])
             .output();
@@ -213,8 +216,9 @@ pub(crate) fn uninstall() -> Result<Value, Box<dyn Error>> {
     #[cfg(target_os = "macos")]
     {
         let home = std::env::var("HOME")?;
-        let plist_path =
-            Path::new(&home).join(format!("Library/LaunchAgents/{MACOS_LAUNCH_AGENT_LABEL}.plist"));
+        let plist_path = Path::new(&home).join(format!(
+            "Library/LaunchAgents/{MACOS_LAUNCH_AGENT_LABEL}.plist"
+        ));
         let _ = Command::new("launchctl")
             .args(["unload", "-w", &plist_path.display().to_string()])
             .output();

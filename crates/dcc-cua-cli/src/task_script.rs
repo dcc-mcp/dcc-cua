@@ -126,9 +126,7 @@ pub(crate) fn parse_task_script(raw: &str) -> Result<TaskScript, String> {
             .as_deref()
             .is_some_and(|name| !name.trim().is_empty());
         if has_tool && has_op {
-            return Err(format!(
-                "step {index} cannot specify both tool and op"
-            ));
+            return Err(format!("step {index} cannot specify both tool and op"));
         }
         if !has_tool && !has_op && step.sleep_ms.is_none() {
             return Err(format!(
@@ -136,7 +134,10 @@ pub(crate) fn parse_task_script(raw: &str) -> Result<TaskScript, String> {
             ));
         }
         if let Some(op) = step.op.as_deref()
-            && !matches!(op, "snapshot" | "activate" | "click" | "right_click" | "type")
+            && !matches!(
+                op,
+                "snapshot" | "activate" | "click" | "right_click" | "type"
+            )
         {
             return Err(format!(
                 "step {index} has unsupported op `{op}` (expected snapshot, activate, click, right_click, or type)"
