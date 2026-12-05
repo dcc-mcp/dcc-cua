@@ -623,6 +623,26 @@ pub(super) struct RootZOrderEnumeration {
     pub(super) trace: Option<Vec<RootProofTraceEntry>>,
 }
 
+const DCC_BUDDY_OVERLAY_CLASS: &str = "DCC.Buddy.Overlay.v1";
+
+fn is_click_through_buddy_overlay(window: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TRANSPARENT,
+    };
+    let ex_style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
+    let required = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0;
+    if (ex_style & required) != required {
+        return false;
+    }
+    let mut buf = [0_u16; 64];
+    let len = unsafe { GetClassNameW(window, &mut buf) };
+    if len <= 0 || (len as usize) > buf.len() {
+        return false;
+    }
+    String::from_utf16_lossy(&buf[..len as usize]) == DCC_BUDDY_OVERLAY_CLASS
+}
+
 unsafe extern "system" fn collect_root_z_order(window: HWND, context: LPARAM) -> BOOL {
     let enumeration = unsafe { &mut *(context.0 as *mut RootZOrderEnumeration) };
     if enumeration.roots.len() >= MAX_ROOT_WINDOWS {
@@ -634,6 +654,13 @@ unsafe extern "system" fn collect_root_z_order(window: HWND, context: LPARAM) ->
     }
     let visible = unsafe { IsWindowVisible(window) }.as_bool();
     let window_handle = window.0 as usize as u64;
+    if visible
+        && window_handle != enumeration.target_window_handle
+        && is_click_through_buddy_overlay(window)
+    {
+        enumeration.roots.push((window_handle, [0; 4], false));
+        return BOOL(1);
+    }
     let mut trace = enumeration
         .trace
         .as_ref()
