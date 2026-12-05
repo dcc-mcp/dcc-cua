@@ -146,7 +146,7 @@ impl ComputerUseSession {
                     )
                     .map_err(|_| PreparationError::new(PreparationFailure::InvalidBinding))?;
                 if dcc_cua_interrupt::interrupt_generation() != generation
-                    || self.control_banner_interrupted()
+                    || self.execution_fence_interrupted()
                 {
                     return Err(PreparationError::new(PreparationFailure::Stopped));
                 }
@@ -203,12 +203,12 @@ impl ComputerUseSession {
                 .prepared_guard()
                 .map_err(preparation_error)?;
             let _exclusion = self
-                .control_banner
+                .execution_fence
                 .as_ref()
-                .map(ControlBanner::begin_capture_exclusion)
+                .map(SessionExecutionFence::begin_capture_exclusion)
                 .transpose()
                 .map_err(|error| {
-                    map_indicator_error("exclude indicator from prepared evidence", error)
+                    map_indicator_error("exclude execution fence from prepared evidence", error)
                 })?;
             self.require_observed_exact_window_observation_available()?;
             let frame = guard.capture_frame().map_err(preparation_error)?;

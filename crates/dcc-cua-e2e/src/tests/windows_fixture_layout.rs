@@ -56,8 +56,17 @@ fn controlled_wpf_frames_for_screen(
 
 pub(super) fn assert_banner_visible(opened: &Value) {
     assert_eq!(
-        opened["banner"]["visible"], true,
-        "each independent Host must present its own DCC-CUA banner before the cross-process exact-window capture regression: {opened}"
+        opened["banner"]["managed_by"], "dcc-buddy",
+        "session_opened must report dcc-buddy overlay management: {opened}"
+    );
+    // The exterior execution frame is a live fence state exposed only while
+    // the exact target is foreground. These background-target fixtures can
+    // open before their frame is exposed, so session_opened reports the stable
+    // contract (a boolean frame flag), not a guaranteed true frame snapshot.
+    // The cross-process capture regression below fences the live frame itself.
+    assert!(
+        opened["banner"]["target_frame_visible"].is_boolean(),
+        "session_opened must report a boolean exterior-frame state: {opened}"
     );
 }
 

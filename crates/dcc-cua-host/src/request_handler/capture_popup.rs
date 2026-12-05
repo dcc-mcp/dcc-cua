@@ -1,4 +1,7 @@
 //! Snapshot orchestration for independently authorized secondary roots.
+use dcc_buddy_client::BuddyClient;
+
+use super::buddy::{self, ObserveGuard, OverlayYieldGuard};
 use super::*;
 
 pub(super) async fn capture_snapshot(
@@ -8,6 +11,7 @@ pub(super) async fn capture_snapshot(
     capture_diagnostics: bool,
     max_nodes: u32,
     max_depth: u32,
+    buddy_client: &BuddyClient,
 ) -> Result<(ComputerUseScreenshot, Vec<ComputerUseScreenshot>, Value), HostError> {
     timed(
         Phase::Snapshot,
@@ -18,6 +22,7 @@ pub(super) async fn capture_snapshot(
             capture_diagnostics,
             max_nodes,
             max_depth,
+            buddy_client,
         ),
     )
     .await
@@ -30,7 +35,14 @@ async fn capture_snapshot_inner(
     capture_diagnostics: bool,
     max_nodes: u32,
     max_depth: u32,
+    buddy_client: &BuddyClient,
 ) -> Result<(ComputerUseScreenshot, Vec<ComputerUseScreenshot>, Value), HostError> {
+    let observe = ObserveGuard::begin(buddy_client, session_id, Some(buddy::host_target_ref(host)));
+    let _yield_guard = OverlayYieldGuard::yield_if_pixels_only(
+        buddy_client,
+        host.observation_mode,
+        host.target_window_handle,
+    );
     let screenshots = if !selected.is_empty() {
         let expires = host.require_native_capture_popup_keyboard_grant(session_id)?;
         let deadline = std::time::Instant::now()
@@ -51,6 +63,9 @@ async fn capture_snapshot_inner(
             .await
             .map(|root| (root, Vec::new(), Value::Null))
     };
-    let result = host.finish_observation_sensitive_attempt(screenshots)?;
-    Ok(result)
+    let result = host.finish_observation_sensitive_attempt(screenshots);
+    if let Some(guard) = observe {
+        guard.finish(result.is_ok());
+    }
+    Ok(result?)
 }

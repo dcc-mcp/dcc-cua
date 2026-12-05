@@ -3,7 +3,7 @@
 
 Demonstrates 3 parallel AI agents collaborating simultaneously in a live
 Autodesk Maya 2026 viewport, driving our zero-blocking native 60fps Windows
-Swarm Cursor overlay (`dcc-cua swarm-cursors`) with real 3D->2D projected
+Swarm Companion overlay (`dcc-buddy`) with real 3D->2D projected
 coordinates, vector bot avatars, live progress rings/bars (`Smooth 50%`),
 auto-fading action annotations (`Moved to (x, y)` / `Clicked ...`), click
 pulse ripples, and dashed rubber-band guide lines.
@@ -12,9 +12,9 @@ Records the live session via OBS Studio controlled through `dcc-mcp-obs`
 (`dcc-mcp-cli`), supporting both:
   - Direct dual-window WGC capture on interactive Windows desktops (default)
   - `--obs-stage-mirror` live GDI composite stage (`Maya Qt UI` + real
-    `M3dView.readColorBuffer()` VP2 OpenGL + real Rust `dcc-cua swarm-cursors`
-    rendered BGRA32 overlay) for non-DWM / isolated-desktop environments where
-    Windows Graphics Capture (WGC) is inactive.
+    `M3dView.readColorBuffer()` VP2 OpenGL + `dcc-buddy` companion overlay)
+    for non-DWM / isolated-desktop environments where Windows Graphics Capture
+    (WGC) is inactive.
 
 Usage (interactive desktop with Maya 2026 + OBS Studio):
     python examples/maya_swarm_cursors_demo.py --obs-record
@@ -42,22 +42,26 @@ DEFAULT_DCC_MCP_CLI = os.environ.get(
     "DCC_MCP_CLI",
     str(pathlib.Path.home() / "AppData" / "Local" / "dcc-mcp" / "bin" / "dcc-mcp-cli.exe"),
 )
-DEFAULT_DCC_CUA_BIN = os.environ.get(
-    "DCC_CUA_BIN",
-    str(pathlib.Path(__file__).resolve().parents[1] / "target" / "release" / ("dcc-cua.exe" if os.name == "nt" else "dcc-cua")),
+DEFAULT_DCC_BUDDY_BIN = (
+    os.environ.get("DCC_BUDDY_BIN")
+    or shutil.which("dcc-buddy")
+    or shutil.which("dcc-buddy-daemon")
+    or str(pathlib.Path.home() / "AppData" / "Local" / "dcc-mcp" / "bin" / ("dcc-buddy.exe" if os.name == "nt" else "dcc-buddy"))
 )
 
 
-def find_executable(explicit: str | None, fallbacks: list[str], name: str) -> str:
+def find_executable(explicit: str | None, fallbacks: list[str], name: str, required: bool = True) -> str | None:
     if explicit and pathlib.Path(explicit).exists():
         return explicit
     for candidate in fallbacks:
-        if pathlib.Path(candidate).exists():
+        if candidate and pathlib.Path(candidate).exists():
             return candidate
     found = shutil.which(name)
     if found:
         return found
-    raise FileNotFoundError(f"Could not locate {name}; pass explicit path.")
+    if required:
+        raise FileNotFoundError(f"Could not locate {name}; pass explicit path.")
+    return None
 
 
 def _extract_last_json(text: str) -> dict[str, Any]:
@@ -140,16 +144,16 @@ class DccMcpClient:
 
 
 def make_maya_bootstrap_code(
-    cua_bin: str,
+    buddy_bin: str | None,
     export_frame_path: str | None,
     stage_mirror: bool,
     stage_w: int,
     stage_h: int,
 ) -> str:
-    """Build Maya-side scene setup, 3D->2D projector, Rust overlay launcher & optional OBS stage."""
+    """Build Maya-side scene setup, 3D->2D projector, dcc-buddy launcher & optional OBS stage."""
     cfg_json = json.dumps(
         {
-            "cua_bin": cua_bin,
+            "buddy_bin": buddy_bin,
             "export_frame_path": export_frame_path,
             "stage_mirror": stage_mirror,
             "stage_w": stage_w,
@@ -157,7 +161,7 @@ def make_maya_bootstrap_code(
         }
     )
     return f"""
-import json, math, os, struct, subprocess, sys, time
+import json, math, os, pathlib, shutil, struct, subprocess, sys, time
 import maya.cmds as cmds
 import maya.api.OpenMayaUI as omui
 import maya.api.OpenMaya as om
@@ -182,10 +186,15 @@ if _old_stage is not None:
     except Exception:
         pass
 _old_proc = _S.pop("cua_proc", None)
+_old_send = _S.pop("send", None)
+if callable(_old_send):
+    try:
+        _old_send({{"cmd": "quit"}})
+    except Exception:
+        pass
 if _old_proc is not None and _old_proc.poll() is None:
     try:
-        _old_proc.stdin.write('{{"cmd":"quit"}}\\n')
-        _old_proc.stdin.flush()
+        _old_proc.terminate()
         _old_proc.wait(timeout=2)
     except Exception:
         _old_proc.kill()
@@ -302,30 +311,79 @@ app.processEvents()
 
 maya_hwnd = int(mw.winId())
 
-# Spawn our real Rust `dcc-cua swarm-cursors` overlay on Maya's exact HWND & desktop
-cua_cmd = [_CFG["cua_bin"], "swarm-cursors", "--window-id", str(maya_hwnd), "--capture-visible"]
-if _CFG["export_frame_path"]:
-    cua_cmd.extend(["--export-frame", _CFG["export_frame_path"]])
-cua_proc = subprocess.Popen(
-    cua_cmd,
-    stdin=subprocess.PIPE,
-    stdout=subprocess.PIPE,
-    stderr=subprocess.PIPE,
-    text=True,
-    encoding="utf-8",
-    bufsize=1,
+# Launch optional `dcc-buddy daemon` and stream Protocol v2 events for Maya's HWND
+cua_ready = {{"pid": 0, "overlay_window_handle": 0, "managed_by": "dcc-buddy"}}
+_buddy_bin = _CFG.get("buddy_bin")
+if _buddy_bin and (os.path.exists(_buddy_bin) or shutil.which(_buddy_bin)):
+    cua_proc = subprocess.Popen(
+        [_buddy_bin, "daemon"],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+    )
+    cua_ready["pid"] = cua_proc.pid
+    _S["cua_proc"] = cua_proc
+
+_buddy_started = set()
+_buddy_endpoint = os.environ.get("DCC_BUDDY_ENDPOINT") or (
+    r"\\\\.\\pipe\\dcc-buddy-v1" if os.name == "nt" else str(pathlib.Path.home() / ".dcc-mcp" / "buddy.sock")
 )
-ready_line = cua_proc.stdout.readline().strip()
-if not ready_line:
-    raise RuntimeError("dcc-cua swarm-cursors failed to start: " + cua_proc.stderr.read())
-cua_ready = json.loads(ready_line)
-_S["cua_proc"] = cua_proc
+
+def _emit_buddy(event):
+    line = json.dumps({{"cmd": "emit", "protocol_version": 2, "event": event}}, ensure_ascii=False) + "\\n"
+    try:
+        if os.name == "nt":
+            with open(_buddy_endpoint, "w", encoding="utf-8") as pipe:
+                pipe.write(line)
+        else:
+            import socket as _sock
+            with _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM) as s:
+                s.settimeout(0.05)
+                s.connect(_buddy_endpoint)
+                s.sendall(line.encode("utf-8"))
+    except OSError:
+        pass
 
 def _swarm_send(payload):
-    proc = sys.modules["__main__"].__dict__.get("_dcc_cua_swarm_state", {{}}).get("cua_proc")
-    if proc is not None and proc.poll() is None and proc.stdin is not None:
-        proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\\n")
-        proc.stdin.flush()
+    if "batch" in payload and isinstance(payload["batch"], list):
+        for item in payload["batch"]:
+            if isinstance(item, dict):
+                _swarm_send(item)
+        return
+    if payload.get("cmd") == "quit":
+        for sid in list(_buddy_started):
+            _emit_buddy({{"type": "session_end", "session": sid}})
+        _buddy_started.clear()
+        return
+    sid = str(payload.get("agent_id") or "")
+    if not sid:
+        return
+    if payload.get("remove"):
+        if sid in _buddy_started:
+            _emit_buddy({{"type": "session_end", "session": sid}})
+            _buddy_started.discard(sid)
+        return
+    if sid not in _buddy_started:
+        _buddy_started.add(sid)
+        _emit_buddy({{
+            "type": "session_start",
+            "session": sid,
+            "role": "sub" if payload.get("parent_id") else "lead",
+            "parent": payload.get("parent_id"),
+            "label": str(payload.get("name") or sid),
+            "dcc_type": "maya",
+            "target": {{"pid": os.getpid(), "hwnd": maya_hwnd}},
+        }})
+    _emit_buddy({{
+        "type": "status",
+        "session": sid,
+        "status": "busy",
+        "detail": payload.get("verb"),
+        "progress": payload.get("progress"),
+        "target": {{"pid": os.getpid(), "hwnd": maya_hwnd}},
+    }})
 
 def _swarm_project_points(world_points):
     view = omui.M3dView.active3dView()
@@ -405,7 +463,7 @@ if _CFG["stage_mirror"]:
                 except Exception:
                     pass
 
-            # Read live premultiplied BGRA32 overlay rendered by Rust `dcc-cua swarm-cursors`
+            # Optional exported premultiplied BGRA32 overlay surface (when provided by companion renderer)
             if self._export_path and os.path.exists(self._export_path):
                 try:
                     with open(self._export_path, "rb") as fh:
@@ -598,8 +656,6 @@ def configure_obs_scene(
         return {"mode": "stage_mirror_bitblt", "source": src}
 
     maya_cand = find_obs_candidate(cli, obs_short, "maya.exe", maya_hwnd, maya_pid)
-    overlay_cand = find_obs_candidate(cli, obs_short, "dcc-cua.exe", overlay_hwnd, overlay_pid)
-
     maya_src = cli.call(
         f"obs.{obs_short}.obs_control__create_window_capture_source",
         {
@@ -615,22 +671,27 @@ def configure_obs_scene(
             "enabled": True,
         },
     )
-    overlay_src = cli.call(
-        f"obs.{obs_short}.obs_control__create_window_capture_source",
-        {
-            "scene_name": scene_name,
-            "source_name": "DCC-CUA Swarm Cursors Overlay Capture",
-            "process_id": int(overlay_cand["processId"]),
-            "window_handle": int(overlay_cand["windowHandle"]),
-            "window_title": str(overlay_cand["windowTitle"]),
-            "capture_cursor": False,
-            "client_area": False,
-            "capture_audio": False,
-            "capture_method": capture_method,
-            "enabled": True,
-        },
-    )
-    for src_resp, cand in ((maya_src, maya_cand), (overlay_src, overlay_cand)):
+    items = [(maya_src, maya_cand)]
+    overlay_src = None
+    if overlay_hwnd and overlay_pid:
+        overlay_cand = find_obs_candidate(cli, obs_short, "dcc-buddy.exe", overlay_hwnd, overlay_pid)
+        overlay_src = cli.call(
+            f"obs.{obs_short}.obs_control__create_window_capture_source",
+            {
+                "scene_name": scene_name,
+                "source_name": "DCC-Buddy Companion Overlay Capture",
+                "process_id": int(overlay_cand["processId"]),
+                "window_handle": int(overlay_cand["windowHandle"]),
+                "window_title": str(overlay_cand["windowTitle"]),
+                "capture_cursor": False,
+                "client_area": False,
+                "capture_audio": False,
+                "capture_method": capture_method,
+                "enabled": True,
+            },
+        )
+        items.append((overlay_src, overlay_cand))
+    for src_resp, cand in items:
         ctx = src_resp.get("context") or {}
         item_id = ctx.get("sceneItemId") or ctx.get("scene_item_id")
         if item_id:
@@ -1172,10 +1233,16 @@ w = _S.pop("stage_win", None)
 if w is not None:
     w.close()
     w.deleteLater()
+s = _S.pop("send", None)
+if callable(s):
+    try:
+        s({"cmd": "quit"})
+    except Exception:
+        pass
 p = _S.pop("cua_proc", None)
 if p is not None and p.poll() is None:
     try:
-        p.stdin.write('{"cmd":"quit"}\n'); p.stdin.flush(); p.wait(timeout=2)
+        p.terminate(); p.wait(timeout=2)
     except Exception:
         p.kill()
 json.dumps({"cleaned": True})
@@ -1189,7 +1256,7 @@ json.dumps({"cleaned": True})
 def main() -> int:
     parser = argparse.ArgumentParser(description="Live Maya 2026 Swarm Cursors Parallel Demo")
     parser.add_argument("--dcc-mcp-cli", default=None)
-    parser.add_argument("--dcc-cua-bin", default=None)
+    parser.add_argument("--dcc-buddy-bin", default=None)
     parser.add_argument("--obs-record", action="store_true", help="Record live video via dcc-mcp-obs")
     parser.add_argument(
         "--obs-capture-method",
@@ -1209,10 +1276,11 @@ def main() -> int:
     args = parser.parse_args()
 
     cli_path = find_executable(args.dcc_mcp_cli, [DEFAULT_DCC_MCP_CLI], "dcc-mcp-cli")
-    cua_bin = find_executable(
-        args.dcc_cua_bin,
-        [DEFAULT_DCC_CUA_BIN, str(pathlib.Path.cwd() / "target" / "release" / "dcc-cua.exe")],
-        "dcc-cua",
+    buddy_bin = find_executable(
+        args.dcc_buddy_bin,
+        [DEFAULT_DCC_BUDDY_BIN],
+        "dcc-buddy",
+        required=False,
     )
     cli = DccMcpClient(cli_path)
 
@@ -1237,7 +1305,7 @@ def main() -> int:
     boot = cli.maya_exec(
         maya_short,
         make_maya_bootstrap_code(
-            cua_bin=cua_bin,
+            buddy_bin=buddy_bin,
             export_frame_path=export_frame_path,
             stage_mirror=args.obs_stage_mirror,
             stage_w=args.stage_width,

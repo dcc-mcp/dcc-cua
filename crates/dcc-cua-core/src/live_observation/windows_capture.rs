@@ -563,7 +563,7 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
             let exclusion = if capture.requires_capture_exclusion() {
                 capture_exclusion
                     .as_ref()
-                    .map(dcc_cua_indicator::BannerCaptureExclusionSource::begin)
+                    .map(crate::execution_fence::CaptureExclusionSource::begin)
                     .transpose()
                     .map_err(|error| {
                         ComputerUseError::new(
@@ -763,8 +763,8 @@ fn service_native_publication(
     mut work: native_publication::PublicationWork<NativePublicationCheck, ComputerUseResult<()>>,
     target: WindowsLiveTarget,
     preparation: Option<&dcc_cua_platform_windows::capture_preparation::PreparedEvidenceGuard>,
-    capture_exclusion: Option<&dcc_cua_indicator::BannerCaptureExclusionSource>,
-    held_exclusion: Option<&dcc_cua_indicator::BannerCaptureExclusionGuard>,
+    capture_exclusion: Option<&crate::execution_fence::CaptureExclusionSource>,
+    held_exclusion: Option<&crate::execution_fence::CaptureExclusionGuard>,
     sender: &watch::Sender<LiveObservationStatus>,
     shutdown: &LiveObservationShutdown,
 ) {

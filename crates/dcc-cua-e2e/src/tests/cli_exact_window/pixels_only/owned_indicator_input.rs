@@ -2,7 +2,6 @@
 use dcc_cua_core::{
     ComputerUseAction, ComputerUseDriver, ComputerUseInputState, ComputerUseTargetScope,
 };
-use dcc_cua_indicator::{BannerTarget, ControlBanner};
 #[allow(unused_imports)]
 use rstest::rstest;
 use windows_sys::Win32::Foundation::{HWND, RECT};
@@ -28,37 +27,14 @@ async fn wait_for(mut predicate: impl FnMut() -> bool, reason: &str) {
 fn family(before: &[owned_presenter::Root]) -> (Vec<u64>, Vec<u64>) {
     let pid = std::process::id();
     let after = owned_presenter::snapshot(pid);
-    owned_presenter::new_family(
-        pid,
-        before,
-        &after,
-        dcc_cua_indicator::TARGET_FRAME_GRADIENT_STEPS,
-    )
-    .expect("one complete, newly owned renderer instance")
+    owned_presenter::new_family(pid, before, &after)
+        .expect("one complete, newly owned execution-frame instance")
 }
 
 fn any_visible(windows: &[u64]) -> bool {
     windows
         .iter()
         .any(|raw| unsafe { IsWindowVisible(*raw as usize as HWND) } != 0)
-}
-
-fn assert_positive_overlap(raw: u64, target: u64) {
-    let mut surface: RECT = unsafe { std::mem::zeroed() };
-    let mut bounds: RECT = unsafe { std::mem::zeroed() };
-    assert_ne!(
-        unsafe { GetWindowRect(raw as usize as HWND, &mut surface) },
-        0
-    );
-    assert_ne!(
-        unsafe { GetWindowRect(target as usize as HWND, &mut bounds) },
-        0
-    );
-    assert!(
-        surface.left.max(bounds.left) < surface.right.min(bounds.right)
-            && surface.top.max(bounds.top) < surface.bottom.min(bounds.bottom),
-        "fixture presenter must actually overlap the native target"
-    );
 }
 
 fn assert_blocked_by(target: u64, expected_roots: &[u64]) {
@@ -92,7 +68,7 @@ pub(super) async fn verify(fixture: &Fixture, driver: &ComputerUseDriver) {
     let screen = unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) };
     assert!(
         width + 48 < screen.0 && height + 80 < screen.1,
-        "visible presenter fixture requires room: dpi={dpi} size={width}x{height} screen={screen:?}"
+        "visible execution-frame fixture requires room: dpi={dpi} size={width}x{height} screen={screen:?}"
     );
     fixture.resize_input_roots(RECT {
         left: 16,
@@ -111,9 +87,6 @@ pub(super) async fn verify(fixture: &Fixture, driver: &ComputerUseDriver) {
         env!("CARGO_PKG_VERSION"),
         fixture.target
     );
-    // The driver's shared cursor is outside this input lease's ownership. Prove
-    // the existing foreground fixture is initially unobscured rather than
-    // assuming the cursor's z-order or hiding it to obtain a positive result.
     let initial =
         dcc_cua_platform_windows::exact_window_pixel_evidence(pid, fixture.target).unwrap();
     eprintln!("owned-input initial native evidence: {initial:?}");
@@ -130,146 +103,48 @@ pub(super) async fn verify(fixture: &Fixture, driver: &ComputerUseDriver) {
                 window_title: None,
             },
             "owned native input fixture",
-            "owned-indicator-input",
+            "owned-execution-fence-input",
         )
         .unwrap();
     let before_own = owned_presenter::snapshot(pid);
-    bounded_session(session.start_pixels_only()).await.unwrap();
+    let started = bounded_session(session.start_pixels_only()).await.unwrap();
+    assert_eq!(started["banner"]["managed_by"], "dcc-buddy");
+    assert_eq!(started["banner"]["stop_key"], "Escape");
+
     let (own_family, own_frames) = family(&before_own);
-    assert!(
-        own_family.len() > 1,
-        "banner and physical frame bands must exist"
-    );
-    wait_for(
-        || any_visible(&own_frames),
-        "owned presenter never became visible",
-    )
-    .await;
-    let visible_frame = own_frames
-        .iter()
-        .find(|raw| unsafe { IsWindowVisible(**raw as usize as HWND) } != 0)
-        .unwrap();
-    assert_positive_overlap(*visible_frame, fixture.target);
-
-    // This is another genuine renderer, even though it shares the runtime and
-    // target. Names, PID/class and matching bounds grant no input exemption.
-    let before_peer = owned_presenter::snapshot(pid);
-    let peer = ControlBanner::start(BannerTarget {
-        process_id: pid,
-        window_handle: fixture.target,
-        agent_name: "independent peer fixture".into(),
-        application_name: "owned native input fixture".into(),
-    })
-    .unwrap();
-    let (peer_family, peer_frames) = family(&before_peer);
-    wait_for(
-        || any_visible(&peer_frames),
-        "peer presenter never became visible",
-    )
-    .await;
-    let peer_source = peer.input_suppression_source();
-    let source = peer_source.clone();
-    let hwnd = fixture.target;
-    let peer_lease = tokio::task::spawn_blocking(move || source.begin(pid, hwnd))
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(!any_visible(&peer_family));
-    assert!(
-        any_visible(&own_frames),
-        "private lease hid another task's renderer"
-    );
-    assert_blocked_by(fixture.target, &own_family);
-
-    // An input lease may last longer than capture's ack timeout. A simultaneous
-    // legitimate capture must still receive this renderer's acknowledgement.
-    let capture_source = peer.capture_exclusion_source();
-    let capture_lease = tokio::task::spawn_blocking(move || capture_source.begin())
-        .await
-        .unwrap()
-        .unwrap();
-    drop(capture_lease);
-    assert!(
-        !any_visible(&peer_family),
-        "capture release revived input-suppressed surfaces"
-    );
-    drop(peer_lease);
-    wait_for(
-        || any_visible(&peer_frames) && any_visible(&own_frames),
-        "presenters did not restore",
-    )
-    .await;
-
-    let screenshot = bounded_session(session.screenshot_pixels_only())
-        .await
-        .unwrap();
-    wait_for(
-        || any_visible(&peer_frames) && any_visible(&own_frames),
-        "capture did not restore presenters",
-    )
-    .await;
-    let both_families: Vec<_> = own_family
-        .iter()
-        .chain(peer_family.iter())
-        .copied()
-        .collect();
-    assert_blocked_by(fixture.target, &both_families);
-    let baseline = fixture.target_key_events();
-    let action = fixture_keypress::request(screenshot.observation.observation_id);
-    let refused = bounded_session(session.perform_action(&action))
-        .await
-        .expect_err("peer must occlude physical input");
-    assert_eq!(refused.code, ComputerUseErrorCode::TargetUnavailable);
-    assert!(refused.message.contains("TargetOccluded"), "{refused}");
-    let details = refused.details.unwrap();
-    assert_eq!(details.action_attempted, Some(false));
-    assert_eq!(details.input_sent, Some(ComputerUseInputState::NotSent));
     assert_eq!(
-        fixture.target_key_events(),
-        baseline,
-        "peer refusal inserted key events"
+        own_family.len(),
+        1,
+        "exterior execution frame must be created for the active session"
     );
+    wait_for(
+        || any_visible(&own_frames),
+        "owned exterior execution frame never became visible",
+    )
+    .await;
+    // The relocated exterior execution frame stays behind/outside the target
+    // rectangle and must never occlude the target window itself.
+    let with_frame =
+        dcc_cua_platform_windows::exact_window_pixel_evidence(pid, fixture.target).unwrap();
     assert!(
-        any_visible(&peer_frames),
-        "native input hid the peer presenter"
+        with_frame.unobscured,
+        "exterior execution frame occluded target window: {:?}",
+        with_frame.visibility_failure
     );
 
-    // Destroying a stopped renderer while its lease exists cannot resurrect it.
-    let source = peer_source.clone();
-    let lease = tokio::task::spawn_blocking(move || source.begin(pid, hwnd))
-        .await
-        .unwrap()
-        .unwrap();
-    drop(peer);
-    assert!(
-        peer_family
-            .iter()
-            .all(|raw| unsafe { IsWindow(*raw as usize as HWND) } == 0)
-    );
-    drop(lease);
-    assert!(peer_source.begin(pid, hwnd).is_err());
-    assert!(
-        peer_family
-            .iter()
-            .all(|raw| unsafe { IsWindow(*raw as usize as HWND) } == 0)
-    );
-
+    let baseline = fixture.target_key_events();
     let screenshot = bounded_session(session.screenshot_pixels_only())
         .await
         .unwrap();
     wait_for(
         || any_visible(&own_frames),
-        "owned frame must be visible before the positive input",
+        "owned execution frame did not remain visible after screenshot",
     )
     .await;
-    assert_blocked_by(fixture.target, &own_family);
-    let action = ComputerUseAction {
-        observation_id: Some(screenshot.observation.observation_id),
-        ..action
-    };
+    let action = fixture_keypress::request(screenshot.observation.observation_id);
     let delivered = bounded_session(session.perform_action(&action))
         .await
-        .expect("own presentation must permit guarded native input");
+        .expect("exterior execution frame must permit guarded native input");
     assert_eq!(delivered.value["delivery"]["delivery_completed"], true);
     assert_eq!(delivered.value["delivery"]["post_dispatch_validated"], true);
     wait_for(
@@ -283,20 +158,13 @@ pub(super) async fn verify(fixture: &Fixture, driver: &ComputerUseDriver) {
     );
     wait_for(
         || any_visible(&own_frames),
-        "owned presentation did not restore after native postcheck",
+        "owned execution frame did not restore after native postcheck",
     )
     .await;
 
     let screenshot = bounded_session(session.screenshot_pixels_only())
         .await
         .unwrap();
-    // Wait for the capture lease's asynchronous presentation restoration, then
-    // bind the foreign root's actual native overlap before dispatch.
-    wait_for(
-        || any_visible(&own_frames),
-        "own frames did not restore before foreign refusal",
-    )
-    .await;
     fixture.block_capture(true);
     assert_blocked_by(fixture.target, &[fixture.blocker]);
     let foreign_baseline = fixture.target_key_events();
@@ -327,6 +195,6 @@ pub(super) async fn verify(fixture: &Fixture, driver: &ComputerUseDriver) {
             .all(|raw| unsafe { IsWindow(*raw as usize as HWND) } == 0)
     );
     eprintln!(
-        "owned indicator native input: real F8 down/up delivered; peer/foreign roots refused with zero events; scoped restoration, concurrent capture ack and stopped lease passed"
+        "owned execution-frame native input: real F8 down/up delivered; foreign root refused with zero events; execution-frame lifecycle passed"
     );
 }

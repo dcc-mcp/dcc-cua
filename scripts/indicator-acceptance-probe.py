@@ -2736,9 +2736,8 @@ def _utc_timestamp() -> str:
 def _argument_parser() -> argparse.ArgumentParser:
     default_theme = (
         Path(__file__).resolve().parents[1]
-        / "crates"
-        / "dcc-cua-indicator"
-        / "theme"
+        / "assets"
+        / "cursor-theme"
         / "dcc-cua-theme.json"
     )
     parser = argparse.ArgumentParser(

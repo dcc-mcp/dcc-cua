@@ -1,15 +1,16 @@
-# DCC-CUA Open Skin & Custom Agent Contract (`dcc-cua.skin.v1`)
+# DCC Buddy / DCC-CUA Open Skin & Custom Agent Contract (`dcc-cua.skin.v1` / `dcc-buddy.skin.v1`)
 
 Every built-in, community, or custom-sprite companion pack conforms to
 `docs/schemas/swarm-skin-v1.schema.json` so native Rust overlays
-(`dcc-cua-indicator`), the Chrome extension Shadow DOM (`swarm-overlay.ts`), and
-`dcc-mcp-desktop` render the exact same agent identity, choreography, and
-effects without recompilation. All new `motion`, `effects`, and `sprites` blocks
-are optional (`#[serde(default)]`) so legacy v1 skin packs stay 100% compatible.
+(`dcc-buddy-daemon`), the Chrome extension Shadow DOM (`swarm-overlay.ts`), and
+**DCC Buddy** (`dcc-mcp-desktop`) render the exact same agent identity,
+choreography, and effects without recompilation. All new `motion`, `effects`, and
+`sprites` blocks are optional (`#[serde(default)]`) so legacy v1 skin packs stay
+100% compatible.
 
 ## Resolution Precedence
 
-`dcc-cua-indicator::swarm_cursors::resolve_skin_spec()` resolves the active pack
+`dcc-buddy-daemon` (`renderer::swarm_cursors::resolve_skin_spec()`) resolves the active pack
 in strict top-down priority:
 
 1. CLI `--skin <preset|path|json>`

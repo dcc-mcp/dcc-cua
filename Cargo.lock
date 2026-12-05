@@ -1187,6 +1187,25 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
 
 [[package]]
+name = "dcc-buddy-client"
+version = "0.2.0"
+source = "git+https://github.com/dcc-mcp/dcc-buddy.git?branch=main#451bf9067381d0583027fb188881f118ce5fadff"
+dependencies = [
+ "dcc-buddy-protocol",
+ "ipckit 0.1.12 (git+https://github.com/loonghao/ipckit.git?branch=main)",
+ "serde_json",
+]
+
+[[package]]
+name = "dcc-buddy-protocol"
+version = "0.2.0"
+source = "git+https://github.com/dcc-mcp/dcc-buddy.git?branch=main#451bf9067381d0583027fb188881f118ce5fadff"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "dcc-cua-browser"
 version = "1.24.0"
 dependencies = [
@@ -1212,7 +1231,6 @@ dependencies = [
  "dcc-cua-client",
  "dcc-cua-core",
  "dcc-cua-host",
- "dcc-cua-indicator",
  "dcc-cua-platform-windows",
  "dcc-cua-profiles",
  "dcc-cua-protocol",
@@ -1256,11 +1274,11 @@ version = "1.24.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "cc",
  "core-graphics",
  "cua-driver-contract",
  "cua-driver-sdk",
  "cursor-overlay",
- "dcc-cua-indicator",
  "dcc-cua-interrupt",
  "dcc-cua-platform-windows",
  "dcc-cua-protocol",
@@ -1279,6 +1297,7 @@ dependencies = [
  "thiserror 2.0.19",
  "tokio",
  "uuid",
+ "windows 0.61.3",
  "windows-sys 0.61.2",
  "x11rb",
 ]
@@ -1290,7 +1309,6 @@ dependencies = [
  "cua-driver-testkit",
  "dcc-cua-client",
  "dcc-cua-core",
- "dcc-cua-indicator",
  "dcc-cua-platform-windows",
  "dcc-cua-workspace-hack",
  "png 0.17.16",
@@ -1308,9 +1326,10 @@ dependencies = [
  "async-trait",
  "base64 0.22.1",
  "cua-driver-sdk",
+ "dcc-buddy-client",
+ "dcc-buddy-protocol",
  "dcc-cua-browser",
  "dcc-cua-core",
- "dcc-cua-indicator",
  "dcc-cua-interrupt",
  "dcc-cua-protocol",
  "dcc-cua-shm",
@@ -1328,23 +1347,6 @@ dependencies = [
  "uuid",
  "windows-sys 0.61.2",
  "zeroize",
-]
-
-[[package]]
-name = "dcc-cua-indicator"
-version = "1.24.0"
-dependencies = [
- "base64 0.22.1",
- "cc",
- "dcc-cua-interrupt",
- "dcc-cua-protocol",
- "dcc-cua-workspace-hack",
- "png 0.17.16",
- "rstest",
- "serde",
- "serde_json",
- "thiserror 2.0.19",
- "windows 0.61.3",
 ]
 
 [[package]]
@@ -1439,7 +1441,7 @@ version = "1.24.0"
 dependencies = [
  "dcc-cua-protocol",
  "dcc-cua-workspace-hack",
- "ipckit",
+ "ipckit 0.1.12 (registry+https://github.com/rust-lang/crates.io-index)",
  "rstest",
  "serde",
  "thiserror 2.0.19",
@@ -1543,6 +1545,7 @@ dependencies = [
  "uniffi_core",
  "uuid",
  "windows 0.61.3",
+ "windows-sys 0.52.0",
  "windows-sys 0.61.2",
  "winnow 1.0.4",
  "x11rb",
@@ -1776,7 +1779,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2611,6 +2614,23 @@ checksum = "38304f8823625b26a4bc6d4266da0da762d220afb3cd0bcf5c4069a65c60e305"
 dependencies = [
  "base64 0.23.1",
  "bytes",
+ "crossbeam-channel",
+ "libc",
+ "parking_lot",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.19",
+ "tracing",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "ipckit"
+version = "0.1.12"
+source = "git+https://github.com/loonghao/ipckit.git?branch=main#21877d3457c7488f69a609bcb050cb52f0b86e3a"
+dependencies = [
+ "base64 0.23.1",
  "crossbeam-channel",
  "libc",
  "parking_lot",
@@ -3483,7 +3503,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]
@@ -3898,7 +3918,7 @@ dependencies = [
  "once_cell",
  "socket2",
  "tracing",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4255,7 +4275,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4314,7 +4334,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -4880,7 +4900,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5848,7 +5868,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.48.0",
 ]
 
 [[package]]

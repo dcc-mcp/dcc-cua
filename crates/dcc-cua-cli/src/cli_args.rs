@@ -71,8 +71,6 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--action-json",
     "--activate",
     "--adaptive-resolution",
-    "--add-codex-dir",
-    "--add-skin-dir",
     "--agent-name",
     "--allow-external",
     "--app",
@@ -85,18 +83,14 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--by",
     "--capture-visible",
     "--check",
-    "--codex-pet-dir",
-    "--companion",
     "--config",
     "--confirm",
     "--cdp-state",
     "--cursor-scale",
-    "--cursor-style",
     "--delay-ms",
     "--delivery-mode",
     "--diagnostics-dir",
     "--diagnostics-only",
-    "--dock",
     "--context-only",
     "--duration-ms",
     "--element-index",
@@ -119,7 +113,6 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--grant",
     "--height",
     "--help",
-    "--hud-title",
     "--id",
     "--identity",
     "--image-path",
@@ -130,7 +123,6 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--key",
     "--knowledge-root",
     "--launch-path",
-    "--lod",
     "--max-depth",
     "--max-elements",
     "--max-updates",
@@ -165,8 +157,6 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--session",
     "--showcase",
     "--showcase-dir",
-    "--skin",
-    "--skin-dir",
     "--snapshot-transport",
     "--source",
     "--source-dir",
@@ -519,8 +509,7 @@ pub(super) fn print_help() -> std::io::Result<()> {
   host-ensure [--endpoint PATH] [--grant existing-profile]
   browser-extension plan|status|install-native-host --browser chrome|edge|firefox --extension-id PUBLISHED_ID [--cdp-state available|unavailable]
   browser-extension update --browser chrome|edge|firefox [--check|--apply] [--source-dir PATH] [--target-dir PATH] [--extension-id ID] [--register-native-host]
-  config show|init|set|skins [--skin ID] [--companion auto|always|off] [--dock frame|off|hud|feed] [--cursor-scale F] [--font-scale F]
-  swarm-cursors --window-id HWND [--skin ID] [--dock frame|off|hud|feed] [--lod auto|full|compact|hive] [--capture-visible]
+  config show|init|set [--config PATH] [--cursor-scale F] [--font-scale F] [--adaptive-resolution|--no-adaptive-resolution] [--reference-height PX]
   manifest
   profiles [--state valid|invalid|all] [--profile-store DIR]
                                    # default: list only usable built-in and installed profiles; invalid shows package diagnostics

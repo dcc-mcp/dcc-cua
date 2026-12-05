@@ -4,8 +4,8 @@
 Supports three production workflows:
   1. `--mode isolated-launch` (Zero-Touch Privacy-Safe Mode):
      - Builds `browser-extension/chrome/.output/chrome-mv3` if needed.
-     - Injects the configured `dcc-cua.skin.v1` skin (default: Voxy) into
-       `~/.dcc-mcp/cua-skin.json`.
+     - Optionally validates and installs an explicit `dcc-cua.skin.v1` JSON
+       file into `~/.dcc-mcp/cua-skin.json` (preset skins live in `dcc-buddy`).
      - Launches a completely isolated temporary Chrome profile (`--user-data-dir`)
        with ZERO personal bookmarks, cookies, history, Google sync, or local
        username/path leaks, auto-loading `--load-extension=<.output/chrome-mv3>`.
@@ -44,7 +44,6 @@ from typing import Any
 REPO_ROOT = pathlib.Path(__file__).resolve().parents[1]
 EXT_ROOT = REPO_ROOT / "browser-extension" / "chrome"
 EXT_OUT_DIR = EXT_ROOT / ".output" / "chrome-mv3"
-ASSETS_SKINS_DIR = REPO_ROOT / "assets" / "skins"
 
 DEFAULT_DCC_CUA_CANDIDATES = [
     os.environ.get("DCC_CUA_BIN", ""),
@@ -56,15 +55,6 @@ DEFAULT_CHROME_CANDIDATES = [
     r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
     os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
 ]
-
-SKIN_PRESETS = {
-    "voxy": ASSETS_SKINS_DIR / "voxy-default.skin.json",
-    "default": ASSETS_SKINS_DIR / "voxy-default.skin.json",
-    "hexie": ASSETS_SKINS_DIR / "hexie-protocol.skin.json",
-    "nody": ASSETS_SKINS_DIR / "nody-bezier.skin.json",
-    "mint": ASSETS_SKINS_DIR / "voxy-studio-mint.skin.json",
-    "voxy-studio-mint": ASSETS_SKINS_DIR / "voxy-studio-mint.skin.json",
-}
 
 
 def find_executable(explicit: str | None, candidates: list[str], which_name: str) -> str:
@@ -115,11 +105,10 @@ def ensure_extension_built(rebuild: bool = False) -> dict[str, Any]:
 
 
 def inject_skin_config(skin_arg: str, target_path: pathlib.Path | None = None) -> dict[str, Any]:
-    """Validate and install a `dcc-cua.skin.v1` pack to `~/.dcc-mcp/cua-skin.json`."""
-    key = skin_arg.strip().lower()
-    src = SKIN_PRESETS.get(key, pathlib.Path(skin_arg))
+    """Validate and install an explicit `dcc-cua.skin.v1` JSON file to `~/.dcc-mcp/cua-skin.json`."""
+    src = pathlib.Path(skin_arg)
     if not src.exists():
-        raise FileNotFoundError(f"Skin preset or JSON file not found: {skin_arg}")
+        raise FileNotFoundError(f"Skin JSON file not found (preset skins are managed by dcc-buddy): {skin_arg}")
     spec = json.loads(src.read_text(encoding="utf-8"))
     if spec.get("schema") != "dcc-cua.skin.v1":
         raise ValueError(f"Invalid skin schema (expected dcc-cua.skin.v1): {spec.get('schema')}")
@@ -481,7 +470,7 @@ def main() -> int:
         choices=["plan", "isolated-launch", "cua-ui"],
         help="plan: verify build + print plan; isolated-launch: zero-touch sanitized Chrome with auto-loaded extension; cua-ui: drive chrome://extensions via dcc-cua",
     )
-    parser.add_argument("--skin", default="voxy", help="Default dcc-cua.skin.v1 preset (voxy|hexie|nody|mint) or JSON path")
+    parser.add_argument("--skin", default=None, help="Optional explicit dcc-cua.skin.v1 JSON path (preset skins live in dcc-buddy)")
     parser.add_argument("--no-skin-config", action="store_true", help="Skip writing ~/.dcc-mcp/cua-skin.json")
     parser.add_argument("--rebuild", action="store_true", help="Force rebuild browser-extension/chrome/.output/chrome-mv3")
     parser.add_argument("--install-native-host", action="store_true", help="Register Chrome native messaging host via dcc-cua")
@@ -498,7 +487,11 @@ def main() -> int:
     chrome_bin = find_executable(args.chrome_bin, DEFAULT_CHROME_CANDIDATES, "chrome")
 
     build_info = ensure_extension_built(rebuild=args.rebuild)
-    skin_info = None if args.no_skin_config else inject_skin_config(args.skin)
+    skin_info = (
+        {"managed_by": "dcc-buddy"}
+        if (args.no_skin_config or not args.skin)
+        else inject_skin_config(args.skin)
+    )
     ext_id = args.extension_id or build_info["deterministic_id"]
 
     if args.mode == "plan":

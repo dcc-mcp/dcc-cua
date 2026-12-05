@@ -411,7 +411,7 @@ async fn external_pixels_only_cli_covers_provider_free_capture_failure_and_clean
 
     // Exercise the same public session methods with the owner still alive, so
     // cleanup cannot be satisfied merely by OS teardown of the CLI process.
-    let renderer_id = dcc_cua_indicator::register_cursor_renderer_id(format!(
+    let renderer_id = dcc_cua_core::register_cursor_renderer_id(format!(
         "pixels-only-{}",
         directory.path().file_name().unwrap().to_string_lossy()
     ));
@@ -468,9 +468,11 @@ async fn external_pixels_only_cli_covers_provider_free_capture_failure_and_clean
             before
         );
     }
-    let label = started["banner"]["label"]
+    assert_eq!(started["banner"]["managed_by"], "dcc-buddy");
+    assert_eq!(started["banner"]["stop_key"], "Escape");
+    let label = started["marker"]["label"]
         .as_str()
-        .expect("exact presenter label");
+        .expect("exact session marker label");
     ownership
         .check_native(
             pid,
@@ -514,9 +516,10 @@ async fn external_pixels_only_cli_covers_provider_free_capture_failure_and_clean
         .await
         .expect("restart same exact session");
     fixture.block_capture(true);
-    let label = restarted["banner"]["label"]
+    assert_eq!(restarted["banner"]["managed_by"], "dcc-buddy");
+    let label = restarted["marker"]["label"]
         .as_str()
-        .expect("exact restarted presenter label");
+        .expect("exact restarted session marker label");
     ownership
         .check_native(
             pid,

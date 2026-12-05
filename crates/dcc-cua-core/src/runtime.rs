@@ -3,15 +3,13 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use crate::FenceError;
+use crate::contracts::*;
+use crate::execution_fence::{FenceTarget, SessionExecutionFence, localized_control_label};
 use base64::Engine;
 use cua_driver_sdk::CuaDriver;
-use dcc_cua_indicator::{
-    BannerActivity, BannerActivityGuard, BannerFailureKind, BannerTarget, ControlBanner,
-    IndicatorError, localized_control_label,
-};
 use serde_json::{Value, json};
 
-use crate::contracts::*;
 use crate::interactive_desktop;
 use crate::live_observation::{LiveObservation, LiveObservationFence, observation_sequence_fence};
 use crate::observation::semantic_observation;
@@ -33,7 +31,6 @@ fn map_showcase_error(error: dcc_cua_showcase::ShowcaseError) -> ComputerUseErro
 }
 
 mod action_result;
-mod companion_bridge;
 mod exact_capture;
 #[cfg(target_os = "linux")]
 mod linux_pixels;
@@ -448,28 +445,6 @@ pub(crate) fn input_backend_rejection_result(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ActionBannerPhase {
-    Preparing,
-    #[cfg(any(windows, test))]
-    Injecting,
-}
-
-pub(crate) fn banner_activity_for_action_phase(
-    _action: &ComputerUseAction,
-    phase: ActionBannerPhase,
-) -> BannerActivity {
-    match phase {
-        ActionBannerPhase::Preparing => BannerActivity::Operating,
-        #[cfg(any(windows, test))]
-        ActionBannerPhase::Injecting => match _action.action.as_str() {
-            "type" | "type_chars" | "set_text" | "set_value" | "key_sequence" | "keypress"
-            | "keyboard_shortcut" => BannerActivity::KeyboardInput,
-            _ => BannerActivity::PointerInput,
-        },
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LiveObservationStartDisposition {
     ReuseExisting,
     StartedNew,
@@ -482,16 +457,6 @@ pub(crate) fn live_observation_start_disposition(
         LiveObservationStartDisposition::ReuseExisting
     } else {
         LiveObservationStartDisposition::StartedNew
-    }
-}
-
-pub(crate) fn banner_activity_for_bound_tool(name: &str) -> BannerActivity {
-    match name {
-        "browser_navigate" | "browser_activate_tab" | "browser_prepare" => {
-            BannerActivity::Navigating
-        }
-        "get_browser_state" => BannerActivity::Observing,
-        _ => BannerActivity::Operating,
     }
 }
 
@@ -519,11 +484,11 @@ pub(crate) fn attach_indicator_motion_to_activation(
     }
 }
 
-pub(crate) fn map_indicator_error(context: &str, error: IndicatorError) -> ComputerUseError {
+pub(crate) fn map_indicator_error(context: &str, error: FenceError) -> ComputerUseError {
     let code = match error {
-        IndicatorError::InvalidTarget(_) => ComputerUseErrorCode::InvalidTarget,
-        IndicatorError::CaptureExclusion(_) => ComputerUseErrorCode::OverlayExclusionUnavailable,
-        IndicatorError::Backend(_) | IndicatorError::Rendering(_) => {
+        FenceError::InvalidTarget(_) => ComputerUseErrorCode::InvalidTarget,
+        FenceError::CaptureExclusion(_) => ComputerUseErrorCode::OverlayExclusionUnavailable,
+        FenceError::Backend(_) | FenceError::Rendering(_) => {
             ComputerUseErrorCode::BackendUnavailable
         }
     };
@@ -1534,9 +1499,7 @@ async fn enable_session_marker(
     session_id: &str,
     context: &str,
 ) -> ComputerUseResult<()> {
-    if !driver.upstream_cursor_renderer_enabled()
-        || !crate::driver_factory::legacy_upstream_cursor_enabled()
-    {
+    if !driver.upstream_cursor_renderer_enabled() {
         return Ok(());
     }
 
@@ -1641,7 +1604,7 @@ pub struct ComputerUseSession {
     agent_name: String,
     session_id: String,
     marker: ComputerUseMarker,
-    control_banner: Option<ControlBanner>,
+    execution_fence: Option<SessionExecutionFence>,
     target: Option<WindowTarget>,
     pub(crate) observation: Option<ComputerUseObservation>,
     sdk_element_tokens: Option<sdk_action_compat::ObservedSdkElementTokens>,
@@ -1735,28 +1698,21 @@ impl ComputerUseSession {
         }
         self.app_name = resolved_application_name(&self.app_name, &target);
         self.marker.label = localized_control_label(&self.agent_name, &self.app_name);
-        let banner_target = BannerTarget {
-            process_id: target.pid,
-            window_handle: target.window_id,
-            agent_name: self.agent_name.clone(),
-            application_name: self.app_name.clone(),
-        };
-        let control_banner_result =
-            if self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly) {
-                ControlBanner::start_with_motion(banner_target, request.indicator_motion)
-            } else {
-                ControlBanner::start_with_companion(banner_target, request.indicator_motion)
-            };
-        let control_banner = match control_banner_result {
-            Ok(banner) => banner,
+        let execution_fence = match SessionExecutionFence::start_with_motion(
+            FenceTarget {
+                process_id: target.pid,
+                window_handle: target.window_id,
+            },
+            request.indicator_motion,
+        ) {
+            Ok(fence) => fence,
             Err(error) => {
                 cleanup_started_session(&self.driver, &self.session_id).await;
-                return Err(map_indicator_error("start visible control banner", error));
+                return Err(map_indicator_error("start execution fence", error));
             }
         };
         self.target = Some(target.clone());
-        self.control_banner = Some(control_banner);
-        self.set_banner_activity(BannerActivity::Ready);
+        self.execution_fence = Some(execution_fence);
         #[cfg(windows)]
         {
             self.windows_uia = None;

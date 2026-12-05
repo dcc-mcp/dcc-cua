@@ -142,6 +142,7 @@ pub(super) async fn snapshot(
     sessions: &mut std::collections::HashMap<String, HostSession>,
     mode: SnapshotTransport,
     params: CapturePreparationBindings,
+    buddy_client: &dcc_buddy_client::BuddyClient,
 ) -> Result<(Value, Option<Vec<u8>>), HostError> {
     let CapturePreparationBindings {
         session_id,
@@ -151,8 +152,22 @@ pub(super) async fn snapshot(
     let host =
         authorized_session(sessions, &session_id, &task_grant_id, &window_capability).await?;
     host.require_capture_preparation_grant(&session_id, "capture_preparation_snapshot")?;
+    let observe = super::buddy::ObserveGuard::begin(
+        buddy_client,
+        &session_id,
+        Some(super::buddy::host_target_ref(host)),
+    );
+    let _yield_guard = super::buddy::OverlayYieldGuard::yield_if_pixels_only(
+        buddy_client,
+        host.observation_mode,
+        host.target_window_handle,
+    );
     let result = host.session.capture_preparation_snapshot().await;
     let result = host.finish_observation_sensitive_attempt(result);
+    drop(_yield_guard);
+    if let Some(guard) = observe {
+        guard.finish(result.is_ok());
+    }
     host.invalidate_observations();
     let (image, metadata) = result?;
     let image = prepare_image_transport(vec![image], mode, &mut host.latest_preparation_image)?;

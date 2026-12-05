@@ -1411,7 +1411,6 @@ pub(crate) async fn perform_windows_foreground_fast_action(
     action: &ComputerUseAction,
     session_id: &str,
     target: &WindowTarget,
-    control_banner: Option<&ControlBanner>,
 ) -> ComputerUseResult<Option<ComputerUseToolResult>> {
     if !uses_windows_foreground_fast_path(action) {
         return Ok(None);
@@ -1474,12 +1473,6 @@ pub(crate) async fn perform_windows_foreground_fast_action(
             window_handle: target.window_id,
         };
         {
-            let _input_activity = control_banner.map(|banner| {
-                banner.begin_activity(banner_activity_for_action_phase(
-                    action,
-                    ActionBannerPhase::Injecting,
-                ))
-            });
             let hold_duration_ms = action.duration_ms;
             tokio::task::spawn_blocking(move || {
                 activate_windows_with_interrupt_gate(key_target, || {
@@ -1574,12 +1567,6 @@ pub(crate) async fn perform_windows_foreground_fast_action(
         };
         if backend == WindowsForegroundDragBackend::SyntheticTouch {
             let result = {
-                let _input_activity = control_banner.map(|banner| {
-                    banner.begin_activity(banner_activity_for_action_phase(
-                        action,
-                        ActionBannerPhase::Injecting,
-                    ))
-                });
                 let result_target = target.clone();
                 tokio::task::spawn_blocking(move || {
                     let input_gate = activate_windows_with_interrupt_gate(drag_target, || {
@@ -1617,13 +1604,6 @@ pub(crate) async fn perform_windows_foreground_fast_action(
             return Ok(Some(result));
         }
         let outcome = {
-            let _input_activity = control_banner.map(|banner| {
-                banner.begin_activity(banner_activity_for_action_phase(
-                    action,
-                    ActionBannerPhase::Injecting,
-                ))
-            });
-
             tokio::task::spawn_blocking(move || {
                 activate_windows_with_interrupt_gate(drag_target, || {
                     windows_platform_input_gate("foreground_raw_drag_dispatch")
@@ -1753,12 +1733,6 @@ pub(crate) async fn perform_windows_foreground_fast_action(
             window_handle: target.window_id,
         };
         let sent = {
-            let _input_activity = control_banner.map(|banner| {
-                banner.begin_activity(banner_activity_for_action_phase(
-                    action,
-                    ActionBannerPhase::Injecting,
-                ))
-            });
             tokio::task::spawn_blocking(move || {
                 let modifiers: Vec<&str> = modifiers.iter().map(String::as_str).collect();
                 dcc_cua_platform_windows::send_click_exact_foreground_mods(
@@ -1787,9 +1761,6 @@ pub(crate) async fn perform_windows_foreground_fast_action(
             Err(error) => return Err(map_windows_foreground_click_error(error)),
         }
     };
-
-    let _finishing_activity =
-        control_banner.map(|banner| banner.begin_activity(BannerActivity::Operating));
 
     let (delivery, effect, degraded) = if let Some(outcome) = raw_drag_outcome.as_ref() {
         (

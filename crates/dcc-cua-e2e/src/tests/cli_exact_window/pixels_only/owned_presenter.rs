@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, RECT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
-const BANNER: &str = "DccCuaControlBanner";
+const EXTERIOR: &str = "DccCuaExteriorControlFrame";
 const FRAME: &str = "DccCuaControlFrame";
 const MAX_ROOTS: usize = 64;
 
@@ -28,7 +28,7 @@ pub(super) struct Root {
 
 impl Identity {
     fn presenter(&self) -> bool {
-        matches!(self.class.as_str(), BANNER | FRAME)
+        matches!(self.class.as_str(), EXTERIOR | FRAME)
     }
 }
 
@@ -140,7 +140,6 @@ pub(super) fn new_family(
     pid: u32,
     before: &[Root],
     after: &[Root],
-    bands: usize,
 ) -> Result<(Vec<u64>, Vec<u64>), &'static str> {
     let presenters: Vec<_> = after
         .iter()
@@ -166,15 +165,15 @@ pub(super) fn new_family(
                 .any(|previous| previous.identity == root.identity)
         })
         .collect();
-    let banners: Vec<_> = new
+    let frames: Vec<_> = new
         .iter()
         .copied()
-        .filter(|root| root.identity.class == BANNER)
+        .filter(|root| root.identity.class == EXTERIOR && root.identity.cookie != 0)
         .collect();
-    if banners.len() != 1 || banners[0].identity.cookie == 0 {
-        return Err("exactly one new owned banner required");
+    if frames.len() != 1 || frames[0].identity.cookie == 0 {
+        return Err("exactly one new owned exterior frame required");
     }
-    let thread = banners[0].identity.thread;
+    let thread = frames[0].identity.thread;
     if before.iter().any(|root| root.identity.thread == thread)
         || new.iter().any(|root| root.identity.thread != thread)
     {
@@ -188,21 +187,13 @@ pub(super) fn new_family(
     {
         return Err("duplicate presenter instance cookie");
     }
-    let frames: Vec<_> = new
-        .iter()
-        .copied()
-        .filter(|root| root.identity.class == FRAME && root.identity.cookie != 0)
-        .collect();
-    if frames.len() != bands {
-        return Err("complete owned frame bands required");
-    }
     let auxiliary: Vec<_> = new
         .iter()
         .copied()
         .filter(|root| root.identity.cookie == 0)
         .collect();
     // The optional DpiProbeWindow is a hidden, unbound 1x1 frame-class window.
-    // It is never counted as a presentation band or accepted as input authority.
+    // It is never counted as a presentation surface or accepted as input authority.
     if auxiliary.len() > 1
         || auxiliary
             .iter()
@@ -211,10 +202,8 @@ pub(super) fn new_family(
         return Err("unexpected unbound renderer surface");
     }
     eprintln!(
-        "owned-presenter bound banner={} thread={thread} bands={} auxiliary={:?}",
-        banners[0].identity.hwnd,
-        frames.len(),
-        auxiliary
+        "owned-presenter bound exterior_frame={} thread={thread} auxiliary={:?}",
+        frames[0].identity.hwnd, auxiliary
     );
     Ok((
         new.iter()

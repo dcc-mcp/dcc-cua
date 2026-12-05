@@ -24,7 +24,7 @@
         "minLength": 1,
         "maxLength": 512
       },
-      "description": "Ordered directories searched for <id>.skin.json, <id>.json, <id>/cua-skin.json, or <id>/pet.json. Prepended ahead of built-in defaults (.dcc-mcp/skins, $DCC_CUA_HOME/skins, ~/.dcc-mcp/skins, assets/skins)."
+      "description": "Ordered directories searched for <id>.skin.json, <id>.json, <id>/cua-skin.json, or <id>/pet.json. Prepended ahead of built-in defaults (.dcc-mcp/skins, $DCC_CUA_HOME/skins, ~/.dcc-mcp/skins, and dcc-buddy bundled skins)."
     },
     "codex_pet_paths": {
       "type": "array",

@@ -5,7 +5,7 @@ use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use dcc_cua_indicator::{BannerActivity, IndicatorError};
+use crate::FenceError;
 use rstest::rstest;
 use serde_json::{Value, json};
 
@@ -112,17 +112,17 @@ fn windows_test_build_uses_the_production_interactive_desktop_probe() {
 #[cfg(windows)]
 use crate::runtime::RawDragSequenceOutcome;
 use crate::runtime::{
-    ActionBannerPhase, CombinedDownDragAfterDown, CombinedDownDragCleanup, CombinedDownDragPrelude,
+    CombinedDownDragAfterDown, CombinedDownDragCleanup, CombinedDownDragPrelude,
     CombinedDownInjection, LiveObservationStartDisposition, RecordingHealth, RecordingKeepalive,
     SingleInputInjection, WindowWaitProbeOutcome, aggregate_recording_state, attach_banner_status,
-    attach_indicator_motion_to_activation, banner_activity_for_action_phase,
-    banner_activity_for_bound_tool, diagnostic_tool_check, ensure_target_available_for_action,
-    gated_cursor_operation, gated_exact_window_observation, gated_exact_window_publication,
-    held_coordinate_click_as_drag, live_observation_start_disposition, map_indicator_error,
-    preflight_live_observation_start, run_windows_combined_down_drag_sequence,
-    run_windows_fenced_absolute_path, run_windows_fenced_absolute_path_with_trace,
-    run_windows_fenced_absolute_waypoints_with_trace, run_windows_separated_raw_drag_sequence,
-    tool_schema_from_inventory, wait_for_window_probe_until, windows_input_dispatch_unknown,
+    attach_indicator_motion_to_activation, diagnostic_tool_check,
+    ensure_target_available_for_action, gated_cursor_operation, gated_exact_window_observation,
+    gated_exact_window_publication, held_coordinate_click_as_drag,
+    live_observation_start_disposition, map_indicator_error, preflight_live_observation_start,
+    run_windows_combined_down_drag_sequence, run_windows_fenced_absolute_path,
+    run_windows_fenced_absolute_path_with_trace, run_windows_fenced_absolute_waypoints_with_trace,
+    run_windows_separated_raw_drag_sequence, tool_schema_from_inventory,
+    wait_for_window_probe_until, windows_input_dispatch_unknown,
 };
 #[cfg(windows)]
 use crate::runtime::{
@@ -183,40 +183,6 @@ async fn window_wait_probe_obeys_the_absolute_request_deadline() {
 }
 
 #[rstest]
-#[case("click", ActionBannerPhase::Preparing, BannerActivity::Operating)]
-#[case("type", ActionBannerPhase::Preparing, BannerActivity::Operating)]
-#[case("click", ActionBannerPhase::Injecting, BannerActivity::PointerInput)]
-#[case("type", ActionBannerPhase::Injecting, BannerActivity::KeyboardInput)]
-fn action_banner_activity_distinguishes_preparation_from_real_injection(
-    #[case] action: &str,
-    #[case] phase: ActionBannerPhase,
-    #[case] expected: BannerActivity,
-) {
-    assert_eq!(
-        banner_activity_for_action_phase(
-            &ComputerUseAction {
-                action: action.into(),
-                ..Default::default()
-            },
-            phase,
-        ),
-        expected
-    );
-}
-
-#[rstest]
-#[case("browser_navigate", BannerActivity::Navigating)]
-#[case("get_browser_state", BannerActivity::Observing)]
-#[case("browser_type", BannerActivity::Operating)]
-#[case("unknown_extension", BannerActivity::Operating)]
-fn opaque_input_tools_never_claim_a_specific_injection_state(
-    #[case] name: &str,
-    #[case] expected: BannerActivity,
-) {
-    assert_eq!(banner_activity_for_bound_tool(name), expected);
-}
-
-#[rstest]
 #[tokio::test]
 async fn cursor_input_gate_blocks_only_real_pointer_movement_before_backend_execution() {
     let move_called = Cell::new(false);
@@ -250,26 +216,29 @@ async fn cursor_input_gate_blocks_only_real_pointer_movement_before_backend_exec
 
 #[rstest]
 #[case(
-    IndicatorError::InvalidTarget("gone".into()),
+    FenceError::InvalidTarget("gone".into()),
     ComputerUseErrorCode::InvalidTarget
 )]
 #[case(
-    IndicatorError::Backend("paint failed".into()),
+    FenceError::Backend("paint failed".into()),
     ComputerUseErrorCode::BackendUnavailable
 )]
 #[case(
-    IndicatorError::CaptureExclusion("peer did not acknowledge".into()),
+    FenceError::CaptureExclusion("peer did not acknowledge".into()),
     ComputerUseErrorCode::OverlayExclusionUnavailable
 )]
 #[case(
-    IndicatorError::Rendering("initial paint failed".into()),
+    FenceError::Rendering("initial paint failed".into()),
     ComputerUseErrorCode::BackendUnavailable
 )]
 fn indicator_errors_keep_typed_core_failure_semantics(
-    #[case] error: IndicatorError,
+    #[case] error: FenceError,
     #[case] expected: ComputerUseErrorCode,
 ) {
-    assert_eq!(map_indicator_error("start banner", error).code, expected);
+    assert_eq!(
+        map_indicator_error("start execution fence", error).code,
+        expected
+    );
 }
 
 #[rstest]

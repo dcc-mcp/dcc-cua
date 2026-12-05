@@ -12,9 +12,12 @@ mod contracts;
 mod desktop_context;
 mod diagnostics_only;
 mod driver_factory;
+mod execution_fence;
 mod input_state;
 mod interactive_desktop;
 mod live_observation;
+#[cfg(target_os = "macos")]
+pub mod macos_frame;
 mod native_task_authorization;
 mod observation;
 mod platform_process;
@@ -25,6 +28,10 @@ mod runtime;
 mod semantic_root_activation;
 mod sensitive_target_policy;
 mod session_health;
+#[allow(dead_code)]
+pub(crate) mod theme_tokens {
+    include!(concat!(env!("OUT_DIR"), "/theme_tokens.rs"));
+}
 mod window_target;
 mod windows_uia_fallback;
 
@@ -32,6 +39,11 @@ pub use context_only::context_only_diagnostics;
 pub use contracts::*;
 pub use dcc_cua_showcase::RecordingAuthorization;
 pub use diagnostics_only::diagnostics_only;
+pub use execution_fence::{
+    FenceError, IndicatorMotionSource, IndicatorMotionStatus, ResolvedIndicatorMotion,
+};
+#[cfg(windows)]
+pub use execution_fence::{register_cursor_renderer_id, wait_for_cursor_restorations};
 pub use input_state::*;
 pub use native_task_authorization::NativeTaskAuthorization;
 pub use private_worker::run_private_worker;
