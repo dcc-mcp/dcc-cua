@@ -168,20 +168,17 @@ and the Chrome MV3 browser extension (`browser-extension/chrome/swarm-overlay.ts
 4. **User Home config**: `$DCC_CUA_HOME/config.json` (default `~/.dcc-cua/config.json`, plus skins under `$DCC_CUA_HOME/skins/` & pets under `$DCC_CUA_HOME/pets/`)
 5. **Built-in defaults**: `voxy`, `dock: "frame"`, `cursor_scale: 1.0`, `font_scale: 1.0`, `adaptive_resolution: true` (`reference_height: 1080`)
 
-Manage persistent settings and inspect resolved paths & provenance directly from the CLI:
+Start or verify the zero-console Guardian-supervised companion daemon directly from the CLI:
 
 ```powershell
-# Initialize ~/.dcc-cua/config.json and ~/.dcc-cua/skins/
-dcc-cua config init
+# Idempotently start or adopt dcc-buddy-daemon (zero black console + Guardian keepalive)
+dcc-buddy ensure --skin voxy --json
 
-# Set default skin, cursor/font scale, and studio skin search path
-dcc-cua config set --skin codex:boba --cursor-scale 1.05 --font-scale 1.10 --add-skin-dir D:\studio\cua-skins
+# Switch to a Codex Pet or custom studio skin pack
+dcc-buddy ensure --skin codex:boba --json
 
-# Inspect effective merged config + exact source provenance for every setting
-dcc-cua config show
-
-# List all discoverable presets, custom skins, and installed Codex Pets
-dcc-cua config skins
+# Inspect live daemon health, active sessions, and Protocol v2 snapshot
+dcc-buddy status --json
 ```
 
 ### Bundled animated & custom-agent skin packs (hosted in `dcc-buddy`)
