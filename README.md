@@ -11,6 +11,68 @@
 Cross-platform Computer Use Automation runtime and CLI, backed by the
 open-source [CUA SDK](https://github.com/trycua/cua).
 
+## Install and enable the official CLI
+
+The standard entry point for DCC-MCP tooling is the `dccmcp` CLI (with
+`dcc-mcp-cli` kept as a compatibility alias). Agents should install the
+official build rather than building from source. If `dccmcp` is missing,
+obtain user consent before running the official install commands:
+
+```bash
+# Linux/macOS
+curl -fsSL https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-core/main/scripts/install-cli.sh | sh
+
+# Windows PowerShell
+powershell -ExecutionPolicy Bypass -c "irm https://raw.githubusercontent.com/dcc-mcp/dcc-mcp-core/main/scripts/install-cli.ps1 | iex"
+```
+
+On Windows the installer adds `%LOCALAPPDATA%\dcc-mcp\bin` to the user `PATH`
+and prints a reminder to open a new terminal. **Open a new terminal before
+running `dccmcp`** so the updated `PATH` takes effect. On Linux/macOS, add the
+`~/.local/bin` install directory to `PATH` yourself if the shell does not
+already include it.
+
+The `dccmcp` installer provides only the CLI and its compatibility alias.
+The `.mcp.json` MCP server below launches a **separate `dcc-cua` runtime
+executable**, which must be installed independently. Obtain it from the
+[official release assets](https://github.com/dcc-mcp/dcc-cua/releases/latest):
+download the archive and checksum for your Rust target, verify the SHA-256,
+then put the extracted `dcc-cua` executable on `PATH`. A self-update requires
+an executable still named `dcc-cua`, so do not rename it. The runtime can then
+repair or update itself in place; see the [CLI section](#cli) and the
+[release contract](#cicd-and-release).
+
+The official DCC-MCP Skill and plugin integration is installed from the
+[agent plugins guide](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install).
+For this runtime, enable the `dccCuaTaskAuthorization` MCP server shipped in
+[`.mcp.json`](.mcp.json). Verify the CLI and that the runtime executable is
+resolvable, then confirm the MCP server is registered in your agent client:
+
+```bash
+dccmcp --version
+dcc-cua --version
+```
+
+Run this check from the directory that contains `.mcp.json` — either the root
+of a repository checkout or the root of an extracted release archive. PowerShell
+reports a missing file if you run it from anywhere else:
+
+```powershell
+# Windows PowerShell: show the configured MCP server command
+(Get-Content .mcp.json -Raw | ConvertFrom-Json).mcpServers.dccCuaTaskAuthorization.command
+```
+
+`dcc-cua manifest` describes runtime capabilities, but it does **not** prove
+that an agent client registered the MCP server; confirm registration in the
+agent's MCP server list.
+
+Keep an official CLI build current with `dccmcp update check` and
+`dccmcp update`. The runtime's own update flow uses `dcc-cua update --check`
+and `dcc-cua update --apply`. No separate driver executable is installed.
+`dcc-cua` is a Rust runtime and does not bind a DCC host's Python version; as
+a consumer of Python 3.7 embedded DCC hosts, compatibility is retained through
+2026-12-31.
+
 ## Real modeling demos
 
 Three backpack workflows captured from scoped application windows. The GIFs loop
