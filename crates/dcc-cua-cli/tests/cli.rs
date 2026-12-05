@@ -111,6 +111,68 @@ fn help_routes_remain_successful_and_do_not_write_diagnostics() {
 }
 
 #[rstest]
+fn action_help_routes_print_action_specific_flags_without_diagnostics() {
+    for (arguments, expected) in [
+        (
+            &["click", "--help"][..],
+            &[
+                "dcc-cua click",
+                "--button left|middle|right",
+                "--duration-ms N",
+                "--observation-width W",
+                "snapshot.coordinate_space",
+                "--delivery-mode background|foreground",
+                "Example:",
+            ][..],
+        ),
+        (
+            &["set-value", "--help"][..],
+            &[
+                "dcc-cua set-value",
+                "--value VALUE",
+                "--element-index N | --element-token TOKEN",
+                "Semantic-only action",
+            ][..],
+        ),
+        (
+            &["type", "--help"][..],
+            &["dcc-cua type", "--text TEXT", "--focused", "--delay-ms N"][..],
+        ),
+        (
+            &["hotkey", "--help"][..],
+            &["dcc-cua hotkey", "--key K", "at least twice"][..],
+        ),
+        (
+            &["help", "click"][..],
+            &[
+                "dcc-cua click",
+                "Target selectors:",
+                "--app APP | --pid PID --window-id ID | --title TITLE",
+                "Coordinate space rules:",
+            ][..],
+        ),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
+            .args(arguments)
+            .output()
+            .expect("dcc-cua should start");
+        assert!(output.status.success(), "{arguments:?} failed");
+        let stdout = std::str::from_utf8(&output.stdout).expect("help output should be UTF-8");
+        for snippet in expected {
+            assert!(
+                stdout.contains(snippet),
+                "{arguments:?} output missing `{snippet}`: {stdout}"
+            );
+        }
+        assert!(
+            !stdout.contains("version | --version | -V"),
+            "{arguments:?} should not print global CLI help"
+        );
+        assert!(output.stderr.is_empty());
+    }
+}
+
+#[rstest]
 fn profiles_default_to_usable_entries_and_offer_an_explicit_invalid_diagnostic_view() {
     let store = tempfile::tempdir().expect("Profile store");
     std::fs::create_dir(store.path().join("artstation")).expect("invalid Profile directory");

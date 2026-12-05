@@ -484,8 +484,210 @@ pub(super) fn is_help_request(command: &str, flags: &[String]) -> bool {
         || has_flag_from_indices(flags, flag_indices_for_command(command, flags), "-h")
 }
 
-pub(super) fn print_help() -> std::io::Result<()> {
-    stdoutln!(
+pub(super) fn print_help_for(command: &str, flags: &[String]) -> std::io::Result<()> {
+    stdoutln!("{}", help_text_for(command, flags));
+    Ok(())
+}
+
+pub(super) fn help_text_for(command: &str, flags: &[String]) -> String {
+    let target = if command == "help" {
+        flags.first().map(String::as_str)
+    } else {
+        Some(command)
+    };
+    if let Some(help) = target.and_then(action_help) {
+        return help;
+    }
+    global_help_text()
+}
+
+pub(super) fn action_help(action: &str) -> Option<String> {
+    ACTION_HELP_SPECS
+        .iter()
+        .find(|spec| spec.name == action)
+        .map(ActionHelpSpec::render)
+}
+
+struct ActionHelpSpec {
+    name: &'static str,
+    usage: &'static str,
+    action_flags: &'static [&'static str],
+    target_selectors: &'static str,
+    coordinate_rules: &'static str,
+    example: &'static str,
+}
+
+impl ActionHelpSpec {
+    fn render(&self) -> String {
+        let mut lines = vec![
+            format!("dcc-cua {}", self.name),
+            String::new(),
+            "Usage:".to_owned(),
+            format!("  {}", self.usage),
+        ];
+        if !self.action_flags.is_empty() {
+            lines.push(String::new());
+            lines.push("Action flags:".to_owned());
+            for flag in self.action_flags {
+                lines.push(format!("  {flag}"));
+            }
+        }
+        lines.extend([
+            String::new(),
+            "Target selectors:".to_owned(),
+            format!("  {}", self.target_selectors),
+            format!("  {ACTION_WINDOW_SCOPE_HELP}"),
+            String::new(),
+            "Coordinate space rules:".to_owned(),
+            format!("  {}", self.coordinate_rules),
+            String::new(),
+            "Delivery modes:".to_owned(),
+            format!("  {ACTION_DELIVERY_MODE_HELP}"),
+            String::new(),
+            "Example:".to_owned(),
+            format!("  {}", self.example),
+        ]);
+        lines.join("\n")
+    }
+}
+
+const ACTION_WINDOW_SCOPE_HELP: &str = "Window scope: --app APP | --pid PID --window-id ID | --title TITLE [--on-screen] [--activate] [--session ID] [--output FILE]";
+const ACTION_DELIVERY_MODE_HELP: &str = "--delivery-mode background|foreground (--activate defaults an omitted delivery mode to foreground)";
+const COORD_OPTIONAL_SEMANTIC_RULES: &str = "--x/--y are non-negative pixel coordinates in the latest exact-window screenshot (not UIA virtual-desktop bounds). Coordinate actions require --observation-width W and --observation-height H from snapshot.coordinate_space; element selectors do not.";
+const COORD_ONLY_XY_RULES: &str = "--x/--y are non-negative pixel coordinates in the latest exact-window screenshot (not UIA virtual-desktop bounds). Requires --observation-width W and --observation-height H from snapshot.coordinate_space.";
+const COORD_ONLY_DRAG_RULES: &str = "--from-x/--from-y and --to-x/--to-y are non-negative pixel coordinates in the latest exact-window screenshot (not UIA virtual-desktop bounds). Requires --observation-width W and --observation-height H from snapshot.coordinate_space.";
+const SEMANTIC_ONLY_RULES: &str = "Semantic-only action: targets an accessibility element via --element-index or --element-token; --x/--y and --observation-width/--observation-height are not accepted.";
+
+const ACTION_HELP_SPECS: &[ActionHelpSpec] = &[
+    ActionHelpSpec {
+        name: "click",
+        usage: "dcc-cua click (--x X --y Y --observation-width W --observation-height H | --element-index N | --element-token TOKEN) [--button left|middle|right] [--duration-ms N] [--delivery-mode background|foreground] [WINDOW_FLAGS]",
+        action_flags: &[
+            "--button left|middle|right   Mouse button to click",
+            "--duration-ms N              Hold duration in milliseconds",
+        ],
+        target_selectors: "--x X --y Y | --element-index N | --element-token TOKEN (mutually exclusive)",
+        coordinate_rules: COORD_OPTIONAL_SEMANTIC_RULES,
+        example: "dcc-cua click --app chrome.exe --x 100 --y 100 --observation-width 1568 --observation-height 931",
+    },
+    ActionHelpSpec {
+        name: "double-click",
+        usage: "dcc-cua double-click (--x X --y Y --observation-width W --observation-height H | --element-index N | --element-token TOKEN) [--button left|middle|right] [--delivery-mode background|foreground] [WINDOW_FLAGS]",
+        action_flags: &["--button left|middle|right   Mouse button to double-click"],
+        target_selectors: "--x X --y Y | --element-index N | --element-token TOKEN (mutually exclusive)",
+        coordinate_rules: COORD_OPTIONAL_SEMANTIC_RULES,
+        example: "dcc-cua double-click --app chrome.exe --x 100 --y 100 --observation-width 1568 --observation-height 931",
+    },
+    ActionHelpSpec {
+        name: "right-click",
+        usage: "dcc-cua right-click (--x X --y Y --observation-width W --observation-height H | --element-index N | --element-token TOKEN) [--button left|middle|right] [--delivery-mode background|foreground] [WINDOW_FLAGS]",
+        action_flags: &["--button left|middle|right   Mouse button override (default: right)"],
+        target_selectors: "--x X --y Y | --element-index N | --element-token TOKEN (mutually exclusive)",
+        coordinate_rules: COORD_OPTIONAL_SEMANTIC_RULES,
+        example: "dcc-cua right-click --app chrome.exe --x 100 --y 100 --observation-width 1568 --observation-height 931",
+    },
+    ActionHelpSpec {
+        name: "toggle",
+        usage: "dcc-cua toggle (--x X --y Y --observation-width W --observation-height H | --element-index N | --element-token TOKEN) [--button left|middle|right] [--delivery-mode background|foreground] [WINDOW_FLAGS]",
+        action_flags: &["--button left|middle|right   Mouse button when toggling coordinates"],
+        target_selectors: "--x X --y Y | --element-index N | --element-token TOKEN (mutually exclusive)",
+        coordinate_rules: COORD_OPTIONAL_SEMANTIC_RULES,
+        example: "dcc-cua toggle --app chrome.exe --element-index 14",
+    },
+    ActionHelpSpec {
+        name: "drag",
+        usage: "dcc-cua drag --from-x X --from-y Y --to-x X --to-y Y --observation-width W --observation-height H [--button B] [--modifier M ...] [--duration-ms N] [--steps N] [--delivery-mode background|foreground] [WINDOW_FLAGS]",
+        action_flags: &[
+            "--from-x X --from-y Y        Drag start coordinates (required)",
+            "--to-x X --to-y Y            Drag end coordinates (required)",
+            "--button B                   Mouse button to hold during drag",
+            "--modifier M                 Repeatable modifier key (e.g. CTRL, SHIFT, ALT)",
+            "--duration-ms N              Total drag duration in milliseconds",
+            "--steps N                    Number of intermediate move steps",
+        ],
+        target_selectors: "--from-x X --from-y Y --to-x X --to-y Y (coordinate-only; element selectors are not accepted)",
+        coordinate_rules: COORD_ONLY_DRAG_RULES,
+        example: "dcc-cua drag --app chrome.exe --from-x 100 --from-y 100 --to-x 300 --to-y 200 --observation-width 1568 --observation-height 931 --duration-ms 750 --steps 32",
+    },
+    ActionHelpSpec {
+        name: "type",
+        usage: "dcc-cua type --text TEXT (--focused | --x X --y Y --observation-width W --observation-height H | --element-index N | --element-token TOKEN) [--delay-ms N] [--delivery-mode background|foreground] [WINDOW_FLAGS]",
+        action_flags: &[
+            "--text TEXT                  Text to type (required)",
+            "--focused                    Type into the currently focused control",
+            "--delay-ms N                 Inter-character delay in ms (not supported with --x/--y)",
+        ],
+        target_selectors: "--focused | --x X --y Y | --element-index N | --element-token TOKEN (mutually exclusive; one required)",
+        coordinate_rules: COORD_OPTIONAL_SEMANTIC_RULES,
+        example: "dcc-cua type --app chrome.exe --text \"hello\" --focused",
+    },
+    ActionHelpSpec {
+        name: "set-text",
+        usage: "dcc-cua set-text --text TEXT (--element-index N | --element-token TOKEN) [--delivery-mode background|foreground] [WINDOW_FLAGS]",
+        action_flags: &[
+            "--text TEXT                  Text to assign to the target element (required)",
+        ],
+        target_selectors: "--element-index N | --element-token TOKEN (mutually exclusive; one required)",
+        coordinate_rules: SEMANTIC_ONLY_RULES,
+        example: "dcc-cua set-text --app chrome.exe --element-index 15 --text \"Published\"",
+    },
+    ActionHelpSpec {
+        name: "set-value",
+        usage: "dcc-cua set-value --value VALUE (--element-index N | --element-token TOKEN) [--delivery-mode background|foreground] [WINDOW_FLAGS]",
+        action_flags: &[
+            "--value VALUE                Value to assign to the target element (required)",
+        ],
+        target_selectors: "--element-index N | --element-token TOKEN (mutually exclusive; one required)",
+        coordinate_rules: SEMANTIC_ONLY_RULES,
+        example: "dcc-cua set-value --app chrome.exe --element-index 15 --value Published",
+    },
+    ActionHelpSpec {
+        name: "press",
+        usage: "dcc-cua press --key K [--modifier M ...] [--x X --y Y --observation-width W --observation-height H | --element-index N | --element-token TOKEN] [--delivery-mode background|foreground] [WINDOW_FLAGS]",
+        action_flags: &[
+            "--key K                      Key name to press (required)",
+            "--modifier M                 Repeatable modifier key (e.g. CTRL, SHIFT, ALT)",
+        ],
+        target_selectors: "optional [--x X --y Y | --element-index N | --element-token TOKEN] (mutually exclusive)",
+        coordinate_rules: COORD_OPTIONAL_SEMANTIC_RULES,
+        example: "dcc-cua press --app chrome.exe --key S --modifier CTRL",
+    },
+    ActionHelpSpec {
+        name: "hotkey",
+        usage: "dcc-cua hotkey --key K --key K ... [--x X --y Y --observation-width W --observation-height H | --element-index N | --element-token TOKEN] [--delivery-mode background|foreground] [WINDOW_FLAGS]",
+        action_flags: &[
+            "--key K                      Key in the chord (repeat at least twice, e.g. --key CTRL --key L)",
+        ],
+        target_selectors: "optional [--x X --y Y | --element-index N | --element-token TOKEN] (mutually exclusive)",
+        coordinate_rules: COORD_OPTIONAL_SEMANTIC_RULES,
+        example: "dcc-cua hotkey --app chrome.exe --key CTRL --key L",
+    },
+    ActionHelpSpec {
+        name: "scroll",
+        usage: "dcc-cua scroll [--scroll-x N] [--scroll-y N] [--by line|page] [--x X --y Y --observation-width W --observation-height H | --element-index N | --element-token TOKEN] [--delivery-mode background|foreground] [WINDOW_FLAGS]",
+        action_flags: &[
+            "--scroll-x N                 Horizontal scroll ticks (negative=left, positive=right)",
+            "--scroll-y N                 Vertical scroll ticks (negative=up, positive=down)",
+            "--by line|page               Scroll unit granularity",
+        ],
+        target_selectors: "--x X --y Y | --element-index N | --element-token TOKEN (mutually exclusive; scroll requires --scroll-x/--scroll-y, coordinates, or an element selector)",
+        coordinate_rules: COORD_OPTIONAL_SEMANTIC_RULES,
+        example: "dcc-cua scroll --app UE5Editor.exe --scroll-x 4 --by page --x 600 --y 900 --observation-width 1568 --observation-height 931",
+    },
+    ActionHelpSpec {
+        name: "move",
+        usage: "dcc-cua move --x X --y Y --observation-width W --observation-height H [--delivery-mode background|foreground] [WINDOW_FLAGS]",
+        action_flags: &[
+            "--x X --y Y                  Target cursor coordinates in exact-window space (required)",
+        ],
+        target_selectors: "--x X --y Y (coordinate-only; element selectors are not accepted)",
+        coordinate_rules: COORD_ONLY_XY_RULES,
+        example: "dcc-cua move --app chrome.exe --x 100 --y 100 --observation-width 1568 --observation-height 931",
+    },
+];
+
+pub(super) fn global_help_text() -> String {
+    [
         r#"dcc-cua
 
   version | --version | -V
@@ -545,28 +747,18 @@ pub(super) fn print_help() -> std::io::Result<()> {
 Connection lifetime: keep one mcp-server stdio connection open from start_task through stop_task. Task IDs and opaque observation refs cannot resume after reconnecting. Separate CLI/host-call invocations do not share sessions; host-ensure does not issue task grants. See manifest.connection_lifetime.
 
 Host uses versioned big-endian JSON frames. Hello version 1 negotiates binary-frame or shared-memory snapshots and supports request_id correlation."#
-    );
-    stdoutln!(
-        "Profiles are built-in, installed from ~/.dcc-cua/profiles, or loaded explicitly from JSON; package installation copies declarative content only and never launches bundled code. snapshot --pid PID --window-id ID --pixels-only skips accessibility and captures only that exact native window; it never falls back to a whole-desktop screenshot. Add --activate to activate and then capture the same exact PID/HWND in one session; native identity, geometry, overlay-exclusion and occlusion proofs still apply. --pixels-only cannot combine with --escalate. Window snapshots/actions accept --escalate --escalation-reason REASON for legacy visual fallback routes."
-    );
-    stdoutln!(
-        "terminate defaults to runtime-owned processes. --allow-external is an explicit risk acknowledgement for terminating one externally launched exact target; it still requires --confirm and revalidates the live PID/window and process fingerprint immediately before termination."
-    );
-    stdoutln!("{}", escalation_reason_help());
-    stdoutln!("Zoom: zoom --app APP --x1 N --y1 N --x2 N --y2 N [--output FILE].");
-    stdoutln!(
-        "Friendly window actions accept --delivery-mode background|foreground. x/y and drag paths are non-negative coordinates in the latest exact-window screenshot (not UIA virtual-desktop bounds). Coordinate actions require --observation-width and --observation-height from snapshot.coordinate_space. Desktop actions use signed virtual-desktop coordinates. Actions: click [--x X --y Y|--element-index N|--element-token TOKEN] [--button left|middle|right --duration-ms N], double-click/right-click/toggle [--x X --y Y|--element-index N|--element-token TOKEN] [--button left|middle|right], drag --from-x X --from-y Y --to-x X --to-y Y [--button B --modifier M --duration-ms N --steps N], type [--text TEXT] [--focused|--x X --y Y|--element-index N], set-text/set-value, press [--key K] [--modifier M] [--x X --y Y|--element-index N], hotkey [--key K ...] [--x X --y Y], scroll [--scroll-x N|--scroll-y N] [--by line|page] [--x X --y Y|--element-index N], move."
-    );
-    stdoutln!(
-        "Coordinate mapping: snapshot.coordinate_space width/height are the encoded PNG pixel dimensions. screen_x = bounds.x + x * bounds.width / observation_width; screen_y = bounds.y + y * bounds.height / observation_height. window-state bounds are already device pixels. Do not apply screen-size scale_factor to them."
-    );
-    stdoutln!(
-        "Snapshot activation: when snapshot --activate receives foreground_activation_refused with background_delivery_viable=true, it preserves the exact PID/HWND session, captures without foreground activation, and reports activation.status=refused_fallback_background. Every other activation error remains fatal."
-    );
-    stdoutln!(
-        "Semantic tree: accessibility --app APP [--max-elements N] [--max-depth N]. no_accessibility_provider is permanent for that window class: do not retry accessibility; use snapshot --pixels-only plus OCR or another perception layer. Window: window-state|activate|restore-activate|set-window-frame|invoke-menu. restore-activate requires an exact --pid/--window-id pair."
-    );
-    Ok(())
+            .to_owned(),
+        "Profiles are built-in, installed from ~/.dcc-cua/profiles, or loaded explicitly from JSON; package installation copies declarative content only and never launches bundled code. snapshot --pid PID --window-id ID --pixels-only skips accessibility and captures only that exact native window; it never falls back to a whole-desktop screenshot. Add --activate to activate and then capture the same exact PID/HWND in one session; native identity, geometry, overlay-exclusion and occlusion proofs still apply. --pixels-only cannot combine with --escalate. Window snapshots/actions accept --escalate --escalation-reason REASON for legacy visual fallback routes.".to_owned(),
+        "terminate defaults to runtime-owned processes. --allow-external is an explicit risk acknowledgement for terminating one externally launched exact target; it still requires --confirm and revalidates the live PID/window and process fingerprint immediately before termination.".to_owned(),
+        escalation_reason_help(),
+        "Zoom: zoom --app APP --x1 N --y1 N --x2 N --y2 N [--output FILE].".to_owned(),
+        "Friendly window actions accept --delivery-mode background|foreground. x/y and drag paths are non-negative coordinates in the latest exact-window screenshot (not UIA virtual-desktop bounds). Coordinate actions require --observation-width and --observation-height from snapshot.coordinate_space. Desktop actions use signed virtual-desktop coordinates. Actions: click [--x X --y Y|--element-index N|--element-token TOKEN] [--button left|middle|right --duration-ms N], double-click/right-click/toggle [--x X --y Y|--element-index N|--element-token TOKEN] [--button left|middle|right], drag --from-x X --from-y Y --to-x X --to-y Y [--button B --modifier M --duration-ms N --steps N], type [--text TEXT] [--focused|--x X --y Y|--element-index N], set-text/set-value, press [--key K] [--modifier M] [--x X --y Y|--element-index N], hotkey [--key K ...] [--x X --y Y], scroll [--scroll-x N|--scroll-y N] [--by line|page] [--x X --y Y|--element-index N], move.".to_owned(),
+        "Action help: run dcc-cua <action> --help (or dcc-cua help <action>) for action-specific flags, accepted target selectors, coordinate space rules, delivery modes, and an example.".to_owned(),
+        "Coordinate mapping: snapshot.coordinate_space width/height are the encoded PNG pixel dimensions. screen_x = bounds.x + x * bounds.width / observation_width; screen_y = bounds.y + y * bounds.height / observation_height. window-state bounds are already device pixels. Do not apply screen-size scale_factor to them.".to_owned(),
+        "Snapshot activation: when snapshot --activate receives foreground_activation_refused with background_delivery_viable=true, it preserves the exact PID/HWND session, captures without foreground activation, and reports activation.status=refused_fallback_background. Every other activation error remains fatal.".to_owned(),
+        "Semantic tree: accessibility --app APP [--max-elements N] [--max-depth N]. no_accessibility_provider is permanent for that window class: do not retry accessibility; use snapshot --pixels-only plus OCR or another perception layer. Window: window-state|activate|restore-activate|set-window-frame|invoke-menu. restore-activate requires an exact --pid/--window-id pair.".to_owned(),
+    ]
+    .join("\n")
 }
 
 pub(super) fn escalation_reason_help() -> String {

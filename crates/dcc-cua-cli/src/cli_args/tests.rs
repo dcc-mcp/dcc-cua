@@ -55,3 +55,126 @@ fn diagnostics_only_finishes_with_no_platform_or_sdk_constructor_available() {
     })
     .unwrap();
 }
+
+#[rstest]
+fn every_friendly_action_provides_structured_action_help() {
+    let actions = [
+        "click",
+        "double-click",
+        "right-click",
+        "toggle",
+        "drag",
+        "type",
+        "set-text",
+        "set-value",
+        "press",
+        "hotkey",
+        "scroll",
+        "move",
+    ];
+    for action in actions {
+        assert!(crate::actions::is_friendly_action(action));
+        for request in [
+            super::help_text_for(action, &strings(&["--help"])),
+            super::help_text_for(action, &strings(&["-h"])),
+            super::help_text_for("help", &strings(&[action])),
+        ] {
+            assert!(
+                request.starts_with(&format!("dcc-cua {action}\n")),
+                "{action} help should start with action header"
+            );
+            assert!(request.contains("Target selectors:"));
+            assert!(request.contains("--app APP | --pid PID --window-id ID | --title TITLE"));
+            assert!(request.contains("Coordinate space rules:"));
+            assert!(request.contains("Delivery modes:"));
+            assert!(request.contains("--delivery-mode background|foreground"));
+            assert!(request.contains("Example:"));
+            assert!(request.contains(&format!("dcc-cua {action}")));
+            assert!(!request.contains("version | --version | -V"));
+        }
+    }
+}
+
+#[rstest]
+fn click_help_lists_click_flags_selectors_and_coordinate_rules() {
+    let help = super::help_text_for("click", &strings(&["--help"]));
+    for expected in [
+        "--x X --y Y",
+        "--element-index N",
+        "--element-token TOKEN",
+        "--observation-width W",
+        "--observation-height H",
+        "snapshot.coordinate_space",
+        "--button left|middle|right",
+        "--duration-ms N",
+        "--delivery-mode background|foreground",
+        "--activate",
+    ] {
+        assert!(help.contains(expected), "click help missing `{expected}`");
+    }
+}
+
+#[rstest]
+#[case("set-value", "--value VALUE")]
+#[case("set-text", "--text TEXT")]
+fn semantic_only_action_help_explains_element_requirement_and_no_coordinates(
+    #[case] action: &str,
+    #[case] value_flag: &str,
+) {
+    let help = super::help_text_for(action, &strings(&["--help"]));
+    assert!(help.contains(value_flag));
+    assert!(help.contains("--element-index N | --element-token TOKEN"));
+    assert!(help.contains("Semantic-only action"));
+}
+
+#[rstest]
+fn type_hotkey_and_drag_help_list_action_specific_flags() {
+    let type_help = super::help_text_for("type", &strings(&["--help"]));
+    assert!(type_help.contains("--text TEXT"));
+    assert!(type_help.contains("--focused"));
+    assert!(type_help.contains("--delay-ms N"));
+
+    let hotkey_help = super::help_text_for("hotkey", &strings(&["--help"]));
+    assert!(hotkey_help.contains("--key K"));
+    assert!(hotkey_help.contains("at least twice"));
+
+    let drag_help = super::help_text_for("drag", &strings(&["--help"]));
+    for flag in [
+        "--from-x",
+        "--from-y",
+        "--to-x",
+        "--to-y",
+        "--button",
+        "--modifier",
+        "--duration-ms",
+        "--steps",
+    ] {
+        assert!(drag_help.contains(flag), "drag help missing `{flag}`");
+    }
+}
+
+#[rstest]
+#[case("--help", &[])]
+#[case("-h", &[])]
+#[case("help", &[])]
+#[case("host-jsonl", &["--help"])]
+#[case("profile", &["-h"])]
+fn global_and_non_action_help_requests_return_global_overview_and_action_link(
+    #[case] command: &str,
+    #[case] flags: &[&str],
+) {
+    let flags = strings(flags);
+    let help = super::help_text_for(command, &flags);
+    assert!(help.contains("version | --version | -V"));
+    assert!(help.contains("Friendly window actions accept --delivery-mode background|foreground."));
+    assert!(help.contains("dcc-cua <action> --help"));
+}
+
+#[rstest]
+#[tokio::test]
+async fn dispatch_handles_action_help_without_driver_startup() {
+    crate::dispatch(strings(&["click", "--help"]))
+        .await
+        .unwrap();
+    crate::dispatch(strings(&["--help"])).await.unwrap();
+}
