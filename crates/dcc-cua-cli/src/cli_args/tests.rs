@@ -84,6 +84,7 @@ fn every_friendly_action_provides_structured_action_help() {
                 "{action} help should start with action header"
             );
             assert!(request.contains("Target selectors:"));
+            assert!(request.contains("--app APP | --pid PID --window-id ID | --title TITLE"));
             assert!(request.contains("Coordinate space rules:"));
             assert!(request.contains("Delivery modes:"));
             assert!(request.contains("--delivery-mode background|foreground"));

@@ -551,7 +551,7 @@ impl ActionHelpSpec {
     }
 }
 
-const ACTION_WINDOW_SCOPE_HELP: &str = "Window scope: --app APP | --pid PID --window-id ID [--title TITLE] [--on-screen] [--activate] [--session ID] [--output FILE]";
+const ACTION_WINDOW_SCOPE_HELP: &str = "Window scope: --app APP | --pid PID --window-id ID | --title TITLE [--on-screen] [--activate] [--session ID] [--output FILE]";
 const ACTION_DELIVERY_MODE_HELP: &str = "--delivery-mode background|foreground (--activate defaults an omitted delivery mode to foreground)";
 const COORD_OPTIONAL_SEMANTIC_RULES: &str = "--x/--y are non-negative pixel coordinates in the latest exact-window screenshot (not UIA virtual-desktop bounds). Coordinate actions require --observation-width W and --observation-height H from snapshot.coordinate_space; element selectors do not.";
 const COORD_ONLY_XY_RULES: &str = "--x/--y are non-negative pixel coordinates in the latest exact-window screenshot (not UIA virtual-desktop bounds). Requires --observation-width W and --observation-height H from snapshot.coordinate_space.";

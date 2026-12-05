@@ -147,6 +147,7 @@ fn action_help_routes_print_action_specific_flags_without_diagnostics() {
             &[
                 "dcc-cua click",
                 "Target selectors:",
+                "--app APP | --pid PID --window-id ID | --title TITLE",
                 "Coordinate space rules:",
             ][..],
         ),
