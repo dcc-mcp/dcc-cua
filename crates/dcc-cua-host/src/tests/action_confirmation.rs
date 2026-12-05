@@ -668,6 +668,39 @@ fn navigation_text_actions_still_require_action_confirmation(#[case] action: &st
 }
 
 #[rstest]
+#[case("type")]
+#[case("type_chars")]
+fn ordinary_edit_foreground_text_uses_existing_task_grant(#[case] action: &str) {
+    let mut action = raw_input_action(action, "ordinary_edit");
+    action.x = None;
+    action.y = None;
+    action.button = None;
+    action.path.clear();
+    action.duration_ms = None;
+    action.steps = None;
+    action.delivery_mode = Some("foreground".into());
+    action.text = Some("Hi Emily,\n\nThanks for reaching out.".into());
+    action.delay_ms = Some(20);
+
+    assert_eq!(action.safety_tier(None), HostActionSafetyTier::TaskGrant);
+
+    // Excessive delay or secret handle still escalates to ActionConfirmation.
+    let mut slow = action.clone();
+    slow.delay_ms = Some(250);
+    assert_eq!(
+        slow.safety_tier(None),
+        HostActionSafetyTier::ActionConfirmation
+    );
+
+    let mut secret = action;
+    secret.secret_handle = Some("vault-secret-1".into());
+    assert_eq!(
+        secret.safety_tier(None),
+        HostActionSafetyTier::ActionConfirmation
+    );
+}
+
+#[rstest]
 #[case("windows_security_or_privacy")]
 #[case("human_verification")]
 fn trusted_confirmation_intents_require_the_explicit_grant(#[case] intent: &str) {

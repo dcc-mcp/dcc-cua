@@ -26,6 +26,9 @@ impl HostAction {
                 {
                     HostActionSafetyTier::TaskGrant
                 }
+                "type" | "type_chars" if self.is_task_granted_text_input() => {
+                    HostActionSafetyTier::TaskGrant
+                }
                 "click" | "double_click" | "right_click" | "toggle" | "drag" | "type"
                 | "type_chars" | "set_text" | "set_value" | "set_checked" => {
                     HostActionSafetyTier::ActionConfirmation
@@ -48,6 +51,34 @@ impl HostAction {
             "keypress" | "press" | "press_key" | "keyboard_shortcut" | "hotkey"
         ) || !self.keys.is_empty()
             || !self.modifiers.is_empty()
+    }
+
+    fn is_task_granted_text_input(&self) -> bool {
+        if self.intent != "ordinary_edit"
+            || self.delivery_mode.as_deref() != Some("foreground")
+            || self.secret_handle.is_some()
+            || self.input_backend_id.is_some()
+            || self.element_index.is_some()
+            || self.element_token.is_some()
+            || self.x.is_some()
+            || self.y.is_some()
+            || self.button.is_some()
+            || self.scroll_x.is_some()
+            || self.scroll_y.is_some()
+            || self.scroll_by.is_some()
+            || !self.path.is_empty()
+            || !self.keys.is_empty()
+            || !self.modifiers.is_empty()
+            || self.duration_ms.is_some()
+            || self.delay_ms.is_some_and(|delay| delay > 200)
+            || self.checked.is_some()
+            || self.steps.is_some()
+        {
+            return false;
+        }
+        self.text
+            .as_deref()
+            .is_some_and(|text| !text.is_empty() && text.encode_utf16().count() <= 4096)
     }
 
     fn is_task_granted_pointer_input(&self) -> bool {

@@ -46,10 +46,32 @@ pub(crate) struct RetryPolicy {
 pub(crate) struct ScriptStep {
     #[serde(default)]
     pub(crate) id: Option<String>,
+    /// Concise AutoHotkey-style operation sugar: `snapshot`, `activate`,
+    /// `click`, `right_click`, `type` (expands to `dcc_cua_task_call`).
+    #[serde(default)]
+    pub(crate) op: Option<String>,
     #[serde(default)]
     pub(crate) tool: Option<String>,
     #[serde(default = "default_object")]
     pub(crate) arguments: Value,
+    #[serde(default)]
+    pub(crate) x: Option<f64>,
+    #[serde(default)]
+    pub(crate) y: Option<f64>,
+    #[serde(default)]
+    pub(crate) observation_width: Option<u32>,
+    #[serde(default)]
+    pub(crate) observation_height: Option<u32>,
+    #[serde(default)]
+    pub(crate) element_token: Option<String>,
+    #[serde(default)]
+    pub(crate) text: Option<String>,
+    #[serde(default)]
+    pub(crate) delay_ms: Option<u64>,
+    #[serde(default)]
+    pub(crate) intent: Option<String>,
+    #[serde(default)]
+    pub(crate) delivery_mode: Option<String>,
     #[serde(default)]
     pub(crate) sleep_ms: Option<u64>,
     #[serde(default)]
@@ -95,14 +117,30 @@ pub(crate) fn parse_task_script(raw: &str) -> Result<TaskScript, String> {
         ));
     }
     for (index, step) in script.steps.iter().enumerate() {
-        if step
+        let has_tool = step
             .tool
             .as_deref()
-            .is_none_or(|name| name.trim().is_empty())
-            && step.sleep_ms.is_none()
+            .is_some_and(|name| !name.trim().is_empty());
+        let has_op = step
+            .op
+            .as_deref()
+            .is_some_and(|name| !name.trim().is_empty());
+        if has_tool && has_op {
+            return Err(format!("step {index} cannot specify both tool and op"));
+        }
+        if !has_tool && !has_op && step.sleep_ms.is_none() {
+            return Err(format!(
+                "step {index} must specify either tool, op, or sleep_ms"
+            ));
+        }
+        if let Some(op) = step.op.as_deref()
+            && !matches!(
+                op,
+                "snapshot" | "activate" | "click" | "right_click" | "type"
+            )
         {
             return Err(format!(
-                "step {index} must specify either a non-empty tool or sleep_ms"
+                "step {index} has unsupported op `{op}` (expected snapshot, activate, click, right_click, or type)"
             ));
         }
         if let Some(sleep_ms) = step.sleep_ms
@@ -129,6 +167,90 @@ pub(crate) fn parse_task_script(raw: &str) -> Result<TaskScript, String> {
         }
     }
     Ok(script)
+}
+
+pub(crate) fn expand_step_tool_and_arguments(step: &ScriptStep) -> (String, Value) {
+    if let Some(op) = step.op.as_deref() {
+        let params = match op {
+            "snapshot" => json!({}),
+            "activate" => json!({"operation": "activate"}),
+            "click" | "right_click" => {
+                let mut action = serde_json::Map::new();
+                action.insert("action".into(), json!(op));
+                if let Some(tok) = &step.element_token {
+                    action.insert("input_kind".into(), json!("semantic"));
+                    action.insert("element_token".into(), json!(tok));
+                } else {
+                    action.insert("input_kind".into(), json!("raw_input"));
+                    if let Some(x) = step.x {
+                        action.insert("x".into(), json!(x));
+                    }
+                    if let Some(y) = step.y {
+                        action.insert("y".into(), json!(y));
+                    }
+                    if let Some(w) = step.observation_width {
+                        action.insert("observation_width".into(), json!(w));
+                    }
+                    if let Some(h) = step.observation_height {
+                        action.insert("observation_height".into(), json!(h));
+                    }
+                }
+                action.insert(
+                    "intent".into(),
+                    json!(step.intent.as_deref().unwrap_or("navigate")),
+                );
+                if let Some(mode) = &step.delivery_mode {
+                    action.insert("delivery_mode".into(), json!(mode));
+                }
+                json!({
+                    "observation_id": "$last_observation",
+                    "action": Value::Object(action),
+                })
+            }
+            "type" => {
+                let mut action = serde_json::Map::new();
+                action.insert("action".into(), json!("type_chars"));
+                action.insert("type_chars_only".into(), json!(true));
+                action.insert("input_kind".into(), json!("raw_input"));
+                action.insert(
+                    "delivery_mode".into(),
+                    json!(step.delivery_mode.as_deref().unwrap_or("foreground")),
+                );
+                action.insert(
+                    "intent".into(),
+                    json!(step.intent.as_deref().unwrap_or("ordinary_edit")),
+                );
+                if let Some(text) = &step.text {
+                    action.insert("text".into(), json!(text));
+                }
+                if let Some(delay) = step.delay_ms {
+                    action.insert("delay_ms".into(), json!(delay));
+                }
+                json!({
+                    "observation_id": "$last_observation",
+                    "action": Value::Object(action),
+                })
+            }
+            _ => unreachable!("validated op"),
+        };
+        let method = match op {
+            "snapshot" => "snapshot",
+            "activate" => "change_window_state",
+            _ => "execute_action",
+        };
+        return (
+            "dcc_cua_task_call".to_string(),
+            json!({
+                "task_id": "$task_id",
+                "method": method,
+                "params": params,
+            }),
+        );
+    }
+    (
+        step.tool.clone().expect("validated tool step"),
+        step.arguments.clone(),
+    )
 }
 
 pub(crate) fn prepare_step_arguments(
@@ -274,6 +396,7 @@ async fn run_script(
             .unwrap_or_else(|| format!("step-{}", index + 1));
         if let Some(sleep_ms) = step.sleep_ms
             && step.tool.is_none()
+            && step.op.is_none()
         {
             tokio::time::sleep(Duration::from_millis(sleep_ms)).await;
             results.push(json!({
@@ -285,7 +408,8 @@ async fn run_script(
             }));
             continue;
         }
-        let tool = step.tool.as_deref().expect("validated tool step");
+        let (tool_owned, raw_arguments) = expand_step_tool_and_arguments(step);
+        let tool = tool_owned.as_str();
         let max_attempts = step.retry.as_ref().map_or(1, |retry| retry.max_attempts);
         let delay_ms = step.retry.as_ref().map_or(0, |retry| retry.delay_ms);
         let mut last_outcome = json!({});
@@ -294,7 +418,7 @@ async fn run_script(
         for attempt in 1..=max_attempts {
             let prepared = prepare_step_arguments(
                 tool,
-                step.arguments.clone(),
+                raw_arguments.clone(),
                 task_id.as_deref(),
                 last_observation.as_deref(),
                 script.default_delivery_mode,

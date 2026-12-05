@@ -982,6 +982,7 @@ pub fn builtin_profiles() -> &'static [SemanticProfile] {
                 include_str!("../profiles/nuke.json"),
                 include_str!("../profiles/fab.json"),
                 include_str!("../profiles/steam-chromium.json"),
+                include_str!("../profiles/outlook.json"),
             ]
             .into_iter()
             .map(|profile| parse_profile(profile).expect("built-in semantic profile is valid"))

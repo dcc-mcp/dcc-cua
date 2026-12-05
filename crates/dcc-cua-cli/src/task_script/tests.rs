@@ -2,7 +2,8 @@ use rstest::rstest;
 use serde_json::json;
 
 use super::{
-    DeliveryModeDefault, missing_expected_substrings, parse_task_script, prepare_step_arguments,
+    DeliveryModeDefault, expand_step_tool_and_arguments, missing_expected_substrings,
+    parse_task_script, prepare_step_arguments,
 };
 
 #[rstest]
@@ -78,4 +79,105 @@ fn missing_expected_substrings_checks_result_text() {
         missing_expected_substrings(&payload, &["completed".into(), "missing".into()]),
         vec!["missing".to_owned()]
     );
+}
+
+#[rstest]
+fn parse_task_script_accepts_op_steps_and_rejects_invalid_combinations() {
+    let valid = json!({
+        "version": 1,
+        "steps": [
+            {"op": "snapshot"},
+            {"op": "activate"},
+            {"op": "click", "x": 10, "y": 20},
+            {"op": "right_click", "x": 10, "y": 20},
+            {"op": "type", "text": "hello", "delay_ms": 20},
+            {"sleep_ms": 100}
+        ]
+    });
+    let script = parse_task_script(&valid.to_string()).expect("op steps are valid");
+    assert_eq!(script.steps.len(), 6);
+
+    let both = json!({
+        "version": 1,
+        "steps": [{"op": "click", "tool": "dcc_cua_metrics"}]
+    });
+    assert!(parse_task_script(&both.to_string()).is_err());
+
+    let unsupported = json!({"version": 1, "steps": [{"op": "teleport"}]});
+    assert!(parse_task_script(&unsupported.to_string()).is_err());
+
+    let empty = json!({"version": 1, "steps": [{}]});
+    assert!(parse_task_script(&empty.to_string()).is_err());
+}
+
+#[rstest]
+fn op_sugar_expands_to_task_call_with_correct_method_and_action() {
+    let cases = [
+        (json!({"op": "snapshot"}), "snapshot"),
+        (json!({"op": "activate"}), "change_window_state"),
+        (json!({"op": "click", "x": 1.0, "y": 2.0}), "execute_action"),
+        (
+            json!({"op": "right_click", "x": 3.0, "y": 4.0}),
+            "execute_action",
+        ),
+        (json!({"op": "type", "text": "hi"}), "execute_action"),
+    ];
+    for (step_json, expected_method) in cases {
+        let step: super::ScriptStep = serde_json::from_value(step_json).unwrap();
+        let (tool, arguments) = expand_step_tool_and_arguments(&step);
+        assert_eq!(tool, "dcc_cua_task_call");
+        assert_eq!(arguments["task_id"], "$task_id");
+        assert_eq!(arguments["method"], expected_method);
+    }
+}
+
+#[rstest]
+fn op_click_uses_raw_coordinates_or_semantic_element_token() {
+    let step: super::ScriptStep = serde_json::from_value(json!({
+        "op": "click", "x": 12.0, "y": 34.0,
+        "observation_width": 800, "observation_height": 600,
+        "intent": "ordinary_edit", "delivery_mode": "foreground"
+    }))
+    .unwrap();
+    let (_, arguments) = expand_step_tool_and_arguments(&step);
+    let action = &arguments["params"]["action"];
+    assert_eq!(action["action"], "click");
+    assert_eq!(action["input_kind"], "raw_input");
+    assert_eq!(action["x"], 12.0);
+    assert_eq!(action["y"], 34.0);
+    assert_eq!(action["observation_width"], 800);
+    assert_eq!(action["observation_height"], 600);
+    assert_eq!(action["intent"], "ordinary_edit");
+    assert_eq!(action["delivery_mode"], "foreground");
+    assert_eq!(arguments["params"]["observation_id"], "$last_observation");
+
+    let semantic: super::ScriptStep = serde_json::from_value(json!({
+        "op": "right_click", "element_token": "tok-7"
+    }))
+    .unwrap();
+    let (_, arguments) = expand_step_tool_and_arguments(&semantic);
+    let action = &arguments["params"]["action"];
+    assert_eq!(action["action"], "right_click");
+    assert_eq!(action["input_kind"], "semantic");
+    assert_eq!(action["element_token"], "tok-7");
+    assert!(action.get("x").is_none());
+}
+
+#[rstest]
+fn op_type_sets_type_chars_only_and_defaults_to_foreground_ordinary_edit() {
+    let step: super::ScriptStep = serde_json::from_value(json!({
+        "op": "type", "text": "Hello\nWorld", "delay_ms": 25
+    }))
+    .unwrap();
+    let (tool, arguments) = expand_step_tool_and_arguments(&step);
+    assert_eq!(tool, "dcc_cua_task_call");
+    assert_eq!(arguments["method"], "execute_action");
+    let action = &arguments["params"]["action"];
+    assert_eq!(action["action"], "type_chars");
+    assert_eq!(action["type_chars_only"], true);
+    assert_eq!(action["text"], "Hello\nWorld");
+    assert_eq!(action["delay_ms"], 25);
+    assert_eq!(action["input_kind"], "raw_input");
+    assert_eq!(action["delivery_mode"], "foreground");
+    assert_eq!(action["intent"], "ordinary_edit");
 }

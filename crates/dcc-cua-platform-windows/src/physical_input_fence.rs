@@ -2,7 +2,10 @@
 //! No activation, upstream input delegation, semantic provider or fallback.
 mod capture_popup;
 mod diagnostic;
-pub use capture_popup::{send_guarded_capture_popup_keypress, send_guarded_capture_popup_text};
+pub use capture_popup::{
+    send_guarded_capture_popup_keypress, send_guarded_capture_popup_text,
+    send_guarded_capture_popup_text_with_delay,
+};
 use diagnostic::RejectedFenceDiagnostic;
 use serde::Serialize;
 use std::time::{Duration, Instant};
@@ -820,10 +823,51 @@ fn text_events(text: &str) -> Result<Vec<Event>, Reason> {
     Ok(result)
 }
 
-fn run_text<B: InputBackend>(
+/// Total wall-clock budget for paced text delivery, including every chunk and
+/// line-break pause. Keeps a single typing request bounded even for dense
+/// newline input (see `MAX_PACED_TEXT_TOTAL_MS`).
+const MAX_PACED_TEXT_TOTAL_MS: u64 = 30_000;
+
+/// Sum the pauses the streaming state machine will actually issue, without
+/// delivering anything. Mirrors the chunk flush and newline branches below so
+/// the pre-dispatch budget check cannot undercount partial-chunk flushes
+/// (e.g. `"a\n"` repeated flushes one chunk per line, not one per eight chars).
+fn paced_text_budget_ms(text: &str, delay_ms: u64, line_pause_ms: u64) -> u64 {
+    const CHUNK_CHARS: usize = 8;
+    let mut total = 0u64;
+    let mut previous_cr = false;
+    let mut chars_in_chunk = 0usize;
+    for character in text.chars() {
+        if character == '\n' && previous_cr {
+            previous_cr = false;
+            continue;
+        }
+        previous_cr = character == '\r';
+        if matches!(character, '\r' | '\n') {
+            if chars_in_chunk > 0 {
+                total = total.saturating_add(delay_ms);
+                chars_in_chunk = 0;
+            }
+            total = total.saturating_add(line_pause_ms);
+        } else {
+            chars_in_chunk += 1;
+            if chars_in_chunk >= CHUNK_CHARS {
+                total = total.saturating_add(delay_ms);
+                chars_in_chunk = 0;
+            }
+        }
+    }
+    total
+}
+
+/// Stream text line-by-line with bounded per-chunk and per-line pacing when
+/// `delay_ms > 0`, so users can visibly watch the Agent type line by line while
+/// keeping exact-window foreground fencing and instant Escape interruption.
+fn run_text_with_delay<B: InputBackend>(
     backend: &mut B,
     fence: WindowsPhysicalInputFence,
     text: &str,
+    delay_ms: u64,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     let mut transaction = Transaction {
         backend,
@@ -832,8 +876,80 @@ fn run_text<B: InputBackend>(
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Text),
         pending_releases: Vec::new(),
     };
-    let result = text_events(text).and_then(|events| transaction.mutate(&events, None));
+    let result = if delay_ms == 0 {
+        text_events(text).and_then(|events| transaction.mutate(&events, None))
+    } else if delay_ms > 200 || text.is_empty() || text.encode_utf16().count() > 4096 {
+        Err(Reason::InvalidRequest)
+    } else {
+        (|| {
+            const CHUNK_CHARS: usize = 8;
+            let line_pause_ms = delay_ms.saturating_mul(3).min(200);
+            // Reject up front when the exact sum of pacing pauses would exceed
+            // the total budget, so a newline-dense string cannot stream for
+            // minutes (the old code accumulated up to ~819s with no limit).
+            if paced_text_budget_ms(text, delay_ms, line_pause_ms) > MAX_PACED_TEXT_TOTAL_MS {
+                return Err(Reason::InvalidRequest);
+            }
+            let mut previous_cr = false;
+            let mut chunk: Vec<Event> = Vec::with_capacity(CHUNK_CHARS * 4);
+            let mut chars_in_chunk = 0usize;
+            for character in text.chars() {
+                if character == '\n' && previous_cr {
+                    previous_cr = false;
+                    continue;
+                }
+                previous_cr = character == '\r';
+                if matches!(character, '\r' | '\n') {
+                    if !chunk.is_empty() {
+                        transaction.mutate(&chunk, None)?;
+                        chunk.clear();
+                        chars_in_chunk = 0;
+                        pause_interruptible(transaction.backend, delay_ms)?;
+                    }
+                    transaction.mutate(
+                        &[Event::Key(VK_RETURN, false), Event::Key(VK_RETURN, true)],
+                        None,
+                    )?;
+                    pause_interruptible(transaction.backend, line_pause_ms)?;
+                } else {
+                    for unit in character.encode_utf16(&mut [0; 2]).iter().copied() {
+                        chunk.extend([Event::Unicode(unit, false), Event::Unicode(unit, true)]);
+                    }
+                    chars_in_chunk += 1;
+                    if chars_in_chunk >= CHUNK_CHARS {
+                        transaction.mutate(&chunk, None)?;
+                        chunk.clear();
+                        chars_in_chunk = 0;
+                        pause_interruptible(transaction.backend, delay_ms)?;
+                    }
+                }
+            }
+            if !chunk.is_empty() {
+                transaction.mutate(&chunk, None)?;
+            }
+            Ok(())
+        })()
+    };
     transaction.finish(result)
+}
+
+/// Sleep in short slices so an Escape/cancel request is observed during a
+/// pacing pause rather than only at the next fence check or mutation.
+fn pause_interruptible<B: InputBackend>(backend: &mut B, milliseconds: u64) -> Result<(), Reason> {
+    const SLICE_MS: u64 = 20;
+    let mut remaining = milliseconds;
+    while remaining > 0 {
+        if backend.interrupted() {
+            return Err(Reason::Interrupted);
+        }
+        let slice = remaining.min(SLICE_MS);
+        backend.pause(slice);
+        remaining -= slice;
+    }
+    if backend.interrupted() {
+        return Err(Reason::Interrupted);
+    }
+    Ok(())
 }
 
 fn with_native_backend<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool>(
@@ -934,11 +1050,21 @@ pub fn send_guarded_text(
     input_available: impl FnMut() -> Result<(), UiaError>,
     interrupted: impl FnMut() -> bool,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
+    send_guarded_text_with_delay(fence, text, 0, input_available, interrupted)
+}
+
+pub fn send_guarded_text_with_delay(
+    fence: WindowsPhysicalInputFence,
+    text: &str,
+    delay_ms: u64,
+    input_available: impl FnMut() -> Result<(), UiaError>,
+    interrupted: impl FnMut() -> bool,
+) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     with_native_backend(
         WindowsGuardedInputOperation::Text,
         input_available,
         interrupted,
-        |backend| run_text(backend, fence, text),
+        |backend| run_text_with_delay(backend, fence, text, delay_ms),
     )
 }
 

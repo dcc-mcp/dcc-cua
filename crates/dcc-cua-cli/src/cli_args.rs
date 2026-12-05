@@ -133,6 +133,7 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--name",
     "--new-instance",
     "--no-adaptive-resolution",
+    "--no-start",
     "--observation-height",
     "--observation-width",
     "--on-screen",
@@ -507,6 +508,9 @@ pub(super) fn print_help() -> std::io::Result<()> {
                                    # automation-first stdio MCP bridge; auto-routes to Resident Host on non-interactive desktops
   connections [--diagnostics-dir PATH] # read-only local MCP connection records; no Host/UI startup
   host-ensure [--endpoint PATH] [--grant existing-profile]
+  host-install [--endpoint PATH] [--no-start]
+                                   # register Resident Host logon auto-start (Windows schtasks / macOS launchd / Linux systemd)
+  host-uninstall                   # remove Resident Host logon auto-start service
   browser-extension plan|status|install-native-host --browser chrome|edge|firefox --extension-id PUBLISHED_ID [--cdp-state available|unavailable]
   browser-extension update --browser chrome|edge|firefox [--check|--apply] [--source-dir PATH] [--target-dir PATH] [--extension-id ID] [--register-native-host]
   config show|init|set [--config PATH] [--cursor-scale F] [--font-scale F] [--adaptive-resolution|--no-adaptive-resolution] [--reference-height PX]
@@ -516,10 +520,9 @@ pub(super) fn print_help() -> std::io::Result<()> {
   profile validate PACKAGE_DIR [--profile-store DIR]
   profile install PACKAGE_DIR [--replace] [--profile-store DIR]
   profile uninstall ID --confirm [--profile-store DIR]
-  profile match --app APP [--title TITLE]
-  profile context --id PROFILE [--identity NAMESPACE=VALUE]... [--selector KEY=VALUE]... [--profile-store DIR] [--knowledge-root DIR]
-  profile --id ue|maya|3dsmax|blender|houdini|nuke|fab|... [--profile-file PATH] [--app APP] [--surface ID] [--query TARGET] [--action ACTION] [--activate] [--max-elements N] [--max-depth N]
   profile match --app APP [--title TITLE] [--version VERSION]
+  profile context --id PROFILE [--identity NAMESPACE=VALUE]... [--selector KEY=VALUE]... [--profile-store DIR] [--knowledge-root DIR]
+  profile --id ue|maya|3dsmax|blender|houdini|nuke|fab|outlook|... [--profile-file PATH] [--app APP] [--surface ID] [--query TARGET] [--action ACTION] [--activate] [--max-elements N] [--max-depth N]
   profile-state --id PROFILE|--profile-file PATH [--source ID] [--etag ETAG] [--watch] [--poll-ms N] [--max-updates N]
   update [--check|--apply]
   desktop-snapshot [--output FILE]

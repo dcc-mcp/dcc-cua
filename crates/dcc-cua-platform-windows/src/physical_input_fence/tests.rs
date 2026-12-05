@@ -90,6 +90,8 @@ struct FakeBackend {
     partial_mutation: Option<(usize, u32)>,
     interrupt_after_mutation: bool,
     interrupt_after_mutations: Option<usize>,
+    pause_calls: usize,
+    interrupt_after_pause_calls: Option<usize>,
     mutations: Vec<RecordedMutation>,
     trace: Rc<RefCell<Vec<&'static str>>>,
     clock: u64,
@@ -134,6 +136,8 @@ impl FakeBackend {
             partial_mutation: None,
             interrupt_after_mutation: false,
             interrupt_after_mutations: None,
+            pause_calls: 0,
+            interrupt_after_pause_calls: None,
             mutations: Vec::new(),
             trace: Rc::new(RefCell::new(Vec::new())),
             clock: 0,
@@ -228,12 +232,16 @@ impl InputBackend for FakeBackend {
             || self
                 .interrupt_after_mutations
                 .is_some_and(|count| self.mutations.len() >= count)
+            || self
+                .interrupt_after_pause_calls
+                .is_some_and(|count| self.pause_calls >= count)
     }
     fn elapsed_ms(&self) -> u64 {
         self.clock
     }
     fn pause(&mut self, milliseconds: u64) {
         self.trace.borrow_mut().push("pause");
+        self.pause_calls += 1;
         self.clock += milliseconds;
     }
 }
@@ -518,7 +526,7 @@ fn physical_input_fence_dwm_motion_refuses_every_supported_dispatch_family(#[cas
             &["Control".into(), "F6".into()],
             None,
         ),
-        "type" | "type_chars" => run_text(&mut backend, fence(), "aurora"),
+        "type" | "type_chars" => run_text_with_delay(&mut backend, fence(), "aurora", 0),
         _ => unreachable!(),
     }
     .unwrap_err();
@@ -622,7 +630,7 @@ fn physical_input_fence_partial_key_or_unicode_batch_releases_only_inserted_down
     let mut backend = FakeBackend::new();
     backend.partial_mutation = Some((0, 1));
     let error = if text {
-        run_text(&mut backend, fence(), "Hi")
+        run_text_with_delay(&mut backend, fence(), "Hi", 0)
     } else {
         run_keypress(&mut backend, fence(), &["Control".into(), "A".into()], None)
     }
@@ -784,7 +792,7 @@ fn physical_input_fence_long_shift_hold_keeps_twenty_ms_checks_and_key_release(
 fn physical_input_fence_post_dispatch_drift_is_not_reported_as_completed() {
     let mut backend = FakeBackend::new();
     backend.fail_check = Some(2);
-    let error = run_text(&mut backend, fence(), "a").unwrap_err();
+    let error = run_text_with_delay(&mut backend, fence(), "a", 0).unwrap_err();
     assert!(error.outcome.mutation_attempted);
     assert_eq!(error.outcome.inserted_events, 2);
     assert!(!error.outcome.delivery_completed || error.outcome.post_dispatch_validated);
@@ -848,9 +856,82 @@ fn physical_input_fence_invalid_requests_cannot_enter_native_boundaries() {
         )
         .is_err()
     );
-    assert!(run_text(&mut backend, fence(), &"a".repeat(4097)).is_err());
+    assert!(run_text_with_delay(&mut backend, fence(), &"a".repeat(4097), 0).is_err());
+    assert!(run_text_with_delay(&mut backend, fence(), "hi", 201).is_err());
     assert!(backend.mutations.is_empty());
     assert_eq!(backend.check_count, 0);
+}
+
+#[rstest]
+fn streaming_text_emits_line_by_line_chunks_and_newline_pauses() {
+    let mut backend = FakeBackend::new();
+    let outcome = run_text_with_delay(&mut backend, fence(), "Hello world!\nLine two", 20)
+        .expect("streaming multiline text succeeds");
+    assert!(outcome.delivery_completed);
+    // "Hello wo", "rld!", "\n", "Line two" => 4 distinct chunk mutations.
+    assert_eq!(backend.mutations.len(), 4);
+    assert!(
+        backend.mutations[2]
+            .1
+            .contains(&Event::Key(VK_RETURN, false))
+    );
+    assert!(
+        backend.mutations[2]
+            .1
+            .contains(&Event::Key(VK_RETURN, true))
+    );
+}
+
+#[rstest]
+fn streaming_text_rejects_pacing_that_exceeds_the_total_budget_before_any_mutation() {
+    let mut backend = FakeBackend::new();
+    // 4096 newlines at delay_ms=200 would pause for 819.2s under the old code.
+    let dense = "\n".repeat(4096);
+    let err = run_text_with_delay(&mut backend, fence(), &dense, 200)
+        .expect_err("newline-dense pacing must be rejected up front");
+    assert_eq!(err.reason, Reason::InvalidRequest);
+    assert!(backend.mutations.is_empty(), "no input may be delivered");
+
+    // Alternating single-char/newline lines flush a partial chunk per line,
+    // producing two pauses per line. A char-count-only estimate would treat
+    // this as one chunk per eight chars and let ~40s of pacing through.
+    let mut backend = FakeBackend::new();
+    let alternating = "a\n".repeat(100);
+    let err = run_text_with_delay(&mut backend, fence(), &alternating, 200)
+        .expect_err("alternating text must also respect the total budget");
+    assert_eq!(err.reason, Reason::InvalidRequest);
+    assert!(backend.mutations.is_empty(), "no input may be delivered");
+}
+
+#[rstest]
+fn streaming_text_accepts_pacing_within_the_total_budget() {
+    let mut backend = FakeBackend::new();
+    let outcome = run_text_with_delay(&mut backend, fence(), "Hello\nWorld", 50)
+        .expect("bounded streaming text succeeds");
+    assert!(outcome.delivery_completed);
+    assert_eq!(backend.mutations.len(), 3);
+}
+
+#[rstest]
+fn streaming_pause_stops_when_interrupted_mid_pause() {
+    // 24 chars => three 8-char chunks, each followed by a 200ms pause. The
+    // old code slept 200ms in one uninterruptible call; pacing now slices the
+    // pause into 20ms steps and rechecks the flag between slices. A mid-pause
+    // cancel must abort before the remaining chunks are delivered.
+    let mut backend = FakeBackend::new();
+    backend.interrupt_after_pause_calls = Some(2);
+    let err = run_text_with_delay(&mut backend, fence(), "abcdefghijklmnopqrstuvwx", 200)
+        .expect_err("interrupt during a pacing pause must abort delivery");
+    assert_eq!(err.reason, Reason::Interrupted);
+    assert_eq!(
+        backend.mutations.len(),
+        1,
+        "only the first chunk may be delivered before the mid-pause cancel"
+    );
+    assert!(
+        backend.pause_calls < 10,
+        "the pause must stop early, not sleep through all 200ms slices"
+    );
 }
 
 #[rstest]
