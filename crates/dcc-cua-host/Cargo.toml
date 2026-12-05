@@ -18,8 +18,8 @@ async-trait.workspace = true
 base64 = "0.22"
 dcc-cua-browser = { path = "../dcc-cua-browser" }
 dcc-cua-core = { path = "../dcc-cua-core" }
-dcc-buddy-protocol = { git = "https://github.com/dcc-mcp/dcc-buddy.git", branch = "main" }
-dcc-buddy-client = { git = "https://github.com/dcc-mcp/dcc-buddy.git", branch = "main" }
+dcc-buddy-protocol = "0.2.2"
+dcc-buddy-client = "0.2.2"
 dcc-cua-interrupt = { path = "../dcc-cua-interrupt" }
 dcc-cua-protocol = { path = "../dcc-cua-protocol" }
 dcc-cua-shm = { path = "../dcc-cua-shm" }
