@@ -975,9 +975,13 @@ impl ComputerUseSession {
         };
         #[cfg(windows)]
         if uses_local_windows_fast_path {
-            let fast_result =
-                perform_windows_foreground_fast_action(effective_action, &self.session_id, &target)
-                    .await;
+            let fast_result = perform_windows_foreground_fast_action(
+                effective_action,
+                &self.session_id,
+                &target,
+                self.suppress_upstream_cursor_marker,
+            )
+            .await;
             let fast_result = self.finish_local_mutation_attempt(fast_result);
             if let Some(mut result) = self.finish_observation_sensitive_attempt(fast_result)? {
                 let success = result.status == ComputerUseToolStatus::Succeeded;

@@ -1411,6 +1411,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
     action: &ComputerUseAction,
     session_id: &str,
     target: &WindowTarget,
+    suppress_upstream_cursor_marker: bool,
 ) -> ComputerUseResult<Option<ComputerUseToolResult>> {
     if !uses_windows_foreground_fast_path(action) {
         return Ok(None);
@@ -1440,12 +1441,15 @@ pub(crate) async fn perform_windows_foreground_fast_action(
     let [left, top, _, _] = target.bounds;
     let screen_point =
         |point: ComputerUsePoint| (left + point.x.round() as i32, top + point.y.round() as i32);
-    let animate_to = |x: i32, y: i32| {
+    let animate_to = |x: i32, y: i32| async move {
+        if suppress_upstream_cursor_marker {
+            return;
+        }
         dcc_cua_platform_windows::send_overlay_command(
             session_id.to_owned(),
             dcc_cua_platform_windows::WindowsOverlayCommand::PinAbove(target.window_id),
         );
-        tokio::time::timeout(
+        let _ = tokio::time::timeout(
             Duration::from_millis(cursor_glide_ms() + 70),
             dcc_cua_platform_windows::animate_cursor_to(
                 session_id.to_owned(),
@@ -1453,6 +1457,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
                 f64::from(y),
             ),
         )
+        .await;
     };
     let mut raw_drag_outcome = None;
 
@@ -1524,22 +1529,24 @@ pub(crate) async fn perform_windows_foreground_fast_action(
                 .map(|point| screen_point(*point))
                 .collect::<Vec<_>>()
         });
-        let _ = animate_to(from_x, from_y).await;
-        dcc_cua_platform_windows::send_overlay_command(
-            session_id.to_owned(),
-            dcc_cua_platform_windows::WindowsOverlayCommand::ClickPulse {
-                x: f64::from(from_x),
-                y: f64::from(from_y),
-            },
-        );
-        dcc_cua_platform_windows::send_overlay_command(
-            session_id.to_owned(),
-            dcc_cua_platform_windows::WindowsOverlayCommand::MoveTo {
-                x: f64::from(to_x),
-                y: f64::from(to_y),
-                heading: std::f64::consts::FRAC_PI_4,
-            },
-        );
+        animate_to(from_x, from_y).await;
+        if !suppress_upstream_cursor_marker {
+            dcc_cua_platform_windows::send_overlay_command(
+                session_id.to_owned(),
+                dcc_cua_platform_windows::WindowsOverlayCommand::ClickPulse {
+                    x: f64::from(from_x),
+                    y: f64::from(from_y),
+                },
+            );
+            dcc_cua_platform_windows::send_overlay_command(
+                session_id.to_owned(),
+                dcc_cua_platform_windows::WindowsOverlayCommand::MoveTo {
+                    x: f64::from(to_x),
+                    y: f64::from(to_y),
+                    heading: std::f64::consts::FRAC_PI_4,
+                },
+            );
+        }
         let duration_ms = action.duration_ms.unwrap_or(500);
         let steps = action.steps.unwrap_or(20);
         let button = action.button.as_deref().unwrap_or("left").to_owned();
@@ -1709,14 +1716,16 @@ pub(crate) async fn perform_windows_foreground_fast_action(
             x: action.x.unwrap_or_default(),
             y: action.y.unwrap_or_default(),
         });
-        let _ = animate_to(x, y).await;
-        dcc_cua_platform_windows::send_overlay_command(
-            session_id.to_owned(),
-            dcc_cua_platform_windows::WindowsOverlayCommand::ClickPulse {
-                x: f64::from(x),
-                y: f64::from(y),
-            },
-        );
+        animate_to(x, y).await;
+        if !suppress_upstream_cursor_marker {
+            dcc_cua_platform_windows::send_overlay_command(
+                session_id.to_owned(),
+                dcc_cua_platform_windows::WindowsOverlayCommand::ClickPulse {
+                    x: f64::from(x),
+                    y: f64::from(y),
+                },
+            );
+        }
         let count = usize::from(action.action == "double_click") + 1;
         let button = action
             .button
