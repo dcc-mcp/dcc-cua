@@ -463,7 +463,10 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
                 )
             };
             let security_services = HostSecurityServices::default()
-                .with_secret_vault(secret_vault::native_secret_vault());
+                .with_secret_vault(secret_vault::native_secret_vault())
+                .with_confirmation_host(std::sync::Arc::new(
+                    dcc_cua_host::PolicyBackedConfirmationHost::from_default_location(None),
+                ));
             run_with_security_services(driver, transport, security_services).await?;
         }
         "snapshot" => snapshot(&driver, &flags).await?,
