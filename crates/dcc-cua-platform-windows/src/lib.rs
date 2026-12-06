@@ -141,7 +141,8 @@ pub use visible_capture::{
     RootBoundsFailureDiagnostic, RootBoundsRole, VisibleWindowCapture,
     VisibleWindowCaptureDiagnostic, VisibleWindowCaptureError, VisibleWindowCaptureReason,
     capture_redacted_visible_window, capture_visible_window, exact_window_pixel_evidence,
-    exact_window_point_visible, set_trusted_buddy_overlay_pid, trusted_buddy_overlay_pid,
+    exact_window_point_visible, is_trusted_buddy_overlay_pid,
+    set_connection_trusted_buddy_overlay_pid, trusted_buddy_overlay_pid_for_connection,
 };
 #[cfg(windows)]
 pub use wgc::{

@@ -56,40 +56,43 @@ pub(crate) fn host_target_ref(host: &HostSession) -> TargetRef {
     }
 }
 
-pub(crate) fn clear_trusted_overlay_pid() {
+pub(crate) fn clear_trusted_overlay_pid(connection_id: &str) {
     #[cfg(windows)]
-    dcc_cua_core::set_trusted_buddy_overlay_pid(None);
+    dcc_cua_core::set_connection_trusted_buddy_overlay_pid(connection_id, None);
+    #[cfg(not(windows))]
+    let _ = connection_id;
 }
 
-pub(crate) fn clear_trusted_overlay_pid_if_disconnected(buddy: &BuddyClient) {
+pub(crate) fn clear_trusted_overlay_pid_if_disconnected(buddy: &BuddyClient, connection_id: &str) {
     if !buddy.is_connected() {
-        clear_trusted_overlay_pid();
+        clear_trusted_overlay_pid(connection_id);
     }
 }
 
-fn confirm_trusted_buddy_overlay_pid(buddy: &BuddyClient, ok: bool) -> bool {
+fn confirm_trusted_buddy_overlay_pid(buddy: &BuddyClient, connection_id: &str, ok: bool) -> bool {
     if !ok {
-        clear_trusted_overlay_pid();
+        clear_trusted_overlay_pid(connection_id);
         return false;
     }
     let Some(ack) = buddy.ping_default() else {
-        clear_trusted_overlay_pid();
+        clear_trusted_overlay_pid(connection_id);
         return false;
     };
     #[cfg(windows)]
     {
         if ack.pid == 0 {
-            clear_trusted_overlay_pid();
+            clear_trusted_overlay_pid(connection_id);
             return false;
         }
-        dcc_cua_core::set_trusted_buddy_overlay_pid(Some(ack.pid));
+        dcc_cua_core::set_connection_trusted_buddy_overlay_pid(connection_id, Some(ack.pid));
     }
-    let _ = ack.pid;
+    let _ = (connection_id, ack.pid);
     true
 }
 
 pub(crate) fn emit_window_session_start(
     buddy: &BuddyClient,
+    connection_id: &str,
     session_id: &str,
     pid: u32,
     hwnd: u64,
@@ -97,7 +100,7 @@ pub(crate) fn emit_window_session_start(
     target: &Value,
 ) -> bool {
     if !buddy.is_connected() {
-        clear_trusted_overlay_pid();
+        clear_trusted_overlay_pid(connection_id);
         return false;
     }
     let target_ref = target_ref_from_window(pid, hwnd, Some(target));
@@ -118,12 +121,16 @@ pub(crate) fn emit_window_session_start(
         },
         Duration::from_millis(DEFAULT_QUERY_TIMEOUT_MS),
     );
-    confirm_trusted_buddy_overlay_pid(buddy, ok)
+    confirm_trusted_buddy_overlay_pid(buddy, connection_id, ok)
 }
 
-pub(crate) fn emit_desktop_session_start(buddy: &BuddyClient, session_id: &str) -> bool {
+pub(crate) fn emit_desktop_session_start(
+    buddy: &BuddyClient,
+    connection_id: &str,
+    session_id: &str,
+) -> bool {
     if !buddy.is_connected() {
-        clear_trusted_overlay_pid();
+        clear_trusted_overlay_pid(connection_id);
         return false;
     }
     let ok = buddy.emit_sync(
@@ -137,12 +144,12 @@ pub(crate) fn emit_desktop_session_start(buddy: &BuddyClient, session_id: &str) 
         },
         Duration::from_millis(DEFAULT_QUERY_TIMEOUT_MS),
     );
-    confirm_trusted_buddy_overlay_pid(buddy, ok)
+    confirm_trusted_buddy_overlay_pid(buddy, connection_id, ok)
 }
 
-pub(crate) fn emit_session_end(buddy: &BuddyClient, session_id: &str) {
+pub(crate) fn emit_session_end(buddy: &BuddyClient, connection_id: &str, session_id: &str) {
     if !buddy.is_connected() {
-        clear_trusted_overlay_pid();
+        clear_trusted_overlay_pid(connection_id);
         return;
     }
     let _ = buddy.session_end(session_id);
@@ -173,13 +180,9 @@ impl<'a> OverlayYieldGuard<'a> {
 
     fn yield_target(buddy: &'a BuddyClient, hwnd: Option<u64>) -> Option<Self> {
         if !buddy.is_connected() {
-            clear_trusted_overlay_pid();
             return None;
         }
         let ack = buddy.yield_overlay_default(hwnd);
-        if !buddy.is_connected() {
-            clear_trusted_overlay_pid();
-        }
         ack.yielded.then_some(Self {
             buddy,
             token: Some(ack.token),

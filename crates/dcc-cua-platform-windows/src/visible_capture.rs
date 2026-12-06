@@ -625,19 +625,48 @@ pub(super) struct RootZOrderEnumeration {
 
 const DCC_BUDDY_OVERLAY_CLASS: &str = "DCC.Buddy.Overlay.v1";
 
-static TRUSTED_BUDDY_OVERLAY_PID: std::sync::atomic::AtomicU32 =
-    std::sync::atomic::AtomicU32::new(0);
+static TRUSTED_BUDDY_OVERLAY_PIDS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, u32>>,
+> = std::sync::OnceLock::new();
 
-/// Bind the live `dcc-buddy-daemon` process ID whose `DCC.Buddy.Overlay.v1`
-/// window is trusted for click-through exemption. Passing `None` clears the
-/// exemption so no foreign or stale overlay process is exempted.
-pub fn set_trusted_buddy_overlay_pid(pid: Option<u32>) {
-    TRUSTED_BUDDY_OVERLAY_PID.store(pid.unwrap_or(0), std::sync::atomic::Ordering::Release);
+fn trusted_buddy_overlay_pids() -> &'static std::sync::Mutex<std::collections::HashMap<String, u32>>
+{
+    TRUSTED_BUDDY_OVERLAY_PIDS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
 }
 
-pub fn trusted_buddy_overlay_pid() -> Option<u32> {
-    let pid = TRUSTED_BUDDY_OVERLAY_PID.load(std::sync::atomic::Ordering::Acquire);
-    (pid != 0).then_some(pid)
+/// Bind or clear the live `dcc-buddy-daemon` process ID verified by a specific
+/// host connection. Disconnecting one connection removes only its own entry so
+/// healthy peer connections keep their verified overlay exemption.
+pub fn set_connection_trusted_buddy_overlay_pid(connection_id: &str, pid: Option<u32>) {
+    let Ok(mut map) = trusted_buddy_overlay_pids().lock() else {
+        return;
+    };
+    match pid.filter(|&p| p != 0) {
+        Some(p) => {
+            map.insert(connection_id.to_owned(), p);
+        }
+        None => {
+            map.remove(connection_id);
+        }
+    }
+}
+
+pub fn trusted_buddy_overlay_pid_for_connection(connection_id: &str) -> Option<u32> {
+    trusted_buddy_overlay_pids()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(connection_id).copied())
+}
+
+pub fn is_trusted_buddy_overlay_pid(pid: u32) -> bool {
+    if pid == 0 {
+        return false;
+    }
+    trusted_buddy_overlay_pids()
+        .lock()
+        .ok()
+        .is_some_and(|map| map.values().any(|&p| p == pid))
 }
 
 fn is_trusted_buddy_process_name(image_path: &str) -> bool {
@@ -654,12 +683,9 @@ fn window_belongs_to_trusted_buddy(window: HWND) -> bool {
         QueryFullProcessImageNameW,
     };
 
-    let Some(expected_pid) = trusted_buddy_overlay_pid() else {
-        return false;
-    };
     let mut pid = 0_u32;
     unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
-    if pid == 0 || pid != expected_pid {
+    if !is_trusted_buddy_overlay_pid(pid) {
         return false;
     }
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
@@ -1336,7 +1362,8 @@ fn capture_desktop_window(
 #[cfg(test)]
 mod buddy_overlay_tests {
     use super::{
-        is_trusted_buddy_process_name, set_trusted_buddy_overlay_pid, trusted_buddy_overlay_pid,
+        is_trusted_buddy_overlay_pid, is_trusted_buddy_process_name,
+        set_connection_trusted_buddy_overlay_pid, trusted_buddy_overlay_pid_for_connection,
     };
 
     #[test]
@@ -1355,17 +1382,31 @@ mod buddy_overlay_tests {
     }
 
     #[test]
-    fn trusted_buddy_overlay_pid_requires_nonzero_binding() {
-        set_trusted_buddy_overlay_pid(None);
-        assert_eq!(trusted_buddy_overlay_pid(), None);
+    fn trusted_buddy_overlay_pid_is_scoped_per_connection() {
+        set_connection_trusted_buddy_overlay_pid("conn-a", Some(4242));
+        set_connection_trusted_buddy_overlay_pid("conn-b", Some(4242));
+        assert_eq!(
+            trusted_buddy_overlay_pid_for_connection("conn-a"),
+            Some(4242)
+        );
+        assert_eq!(
+            trusted_buddy_overlay_pid_for_connection("conn-b"),
+            Some(4242)
+        );
+        assert!(is_trusted_buddy_overlay_pid(4242));
 
-        set_trusted_buddy_overlay_pid(Some(0));
-        assert_eq!(trusted_buddy_overlay_pid(), None);
+        // Disconnecting conn-b must not clear conn-a's verified binding.
+        set_connection_trusted_buddy_overlay_pid("conn-b", None);
+        assert_eq!(trusted_buddy_overlay_pid_for_connection("conn-b"), None);
+        assert_eq!(
+            trusted_buddy_overlay_pid_for_connection("conn-a"),
+            Some(4242)
+        );
+        assert!(is_trusted_buddy_overlay_pid(4242));
 
-        set_trusted_buddy_overlay_pid(Some(4242));
-        assert_eq!(trusted_buddy_overlay_pid(), Some(4242));
-
-        set_trusted_buddy_overlay_pid(None);
-        assert_eq!(trusted_buddy_overlay_pid(), None);
+        // Zero PID is rejected and clearing conn-a removes the last binding.
+        set_connection_trusted_buddy_overlay_pid("conn-a", Some(0));
+        assert_eq!(trusted_buddy_overlay_pid_for_connection("conn-a"), None);
+        assert!(!is_trusted_buddy_overlay_pid(4242));
     }
 }

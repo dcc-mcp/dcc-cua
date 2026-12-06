@@ -103,13 +103,14 @@ fn noop_client_when_daemon_absent_is_fast_and_does_not_yield_or_fail() {
 
     emit_window_session_start(
         &sessions.buddy,
+        &sessions.connection_id,
         "sess-noop",
         42,
         99,
         "maya.exe",
         &serde_json::json!({"title": "Maya", "bounds": [0, 0, 800, 600]}),
     );
-    emit_desktop_session_start(&sessions.buddy, "desktop-noop");
+    emit_desktop_session_start(&sessions.buddy, &sessions.connection_id, "desktop-noop");
     assert!(
         ObserveGuard::begin(&sessions.buddy, "sess-noop", None).is_none(),
         "disconnected buddy must short-circuit ObserveGuard before allocating"
@@ -140,7 +141,7 @@ fn noop_client_when_daemon_absent_is_fast_and_does_not_yield_or_fail() {
         .is_none(),
         "disconnected buddy must short-circuit InteractionGuard"
     );
-    emit_session_end(&sessions.buddy, "sess-noop");
+    emit_session_end(&sessions.buddy, &sessions.connection_id, "sess-noop");
 
     // Verify atomic disconnected guard remains sub-microsecond per call across a batch.
     let started = Instant::now();
@@ -162,6 +163,7 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
 
     assert!(emit_window_session_start(
         &sessions.buddy,
+        &sessions.connection_id,
         "sess-1",
         101,
         0xDEAD,
@@ -229,7 +231,7 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
         .expect("unfinished interaction guard");
     }
 
-    emit_session_end(&sessions.buddy, "sess-1");
+    emit_session_end(&sessions.buddy, &sessions.connection_id, "sess-1");
 
     let deadline = Instant::now() + Duration::from_secs(2);
     let (events, restores): (Vec<BuddyEvent>, Vec<u64>) = loop {
@@ -386,6 +388,7 @@ fn sync_session_start_failure_returns_false_and_disconnects() {
     assert!(client.is_connected());
     assert!(!emit_window_session_start(
         &client,
+        "conn-fail",
         "sess-fail",
         101,
         0xDEAD,
@@ -393,7 +396,11 @@ fn sync_session_start_failure_returns_false_and_disconnects() {
         &serde_json::json!({"title": "Maya"}),
     ));
     assert!(!client.is_connected());
-    assert!(!emit_desktop_session_start(&client, "desktop-fail"));
+    assert!(!emit_desktop_session_start(
+        &client,
+        "conn-fail",
+        "desktop-fail"
+    ));
 }
 
 struct DisconnectOnSecondPingSyncTransport {
@@ -430,7 +437,7 @@ impl BuddyTransport for DisconnectOnSecondPingSyncTransport {
 #[rstest]
 fn ping_failure_after_emit_sync_returns_false_and_clears_overlay_pid() {
     #[cfg(windows)]
-    dcc_cua_core::set_trusted_buddy_overlay_pid(Some(4242));
+    dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-win", Some(4242));
 
     let window_client = BuddyClient::from_transports(
         "mock://disconnect-second-ping-win",
@@ -444,6 +451,7 @@ fn ping_failure_after_emit_sync_returns_false_and_clears_overlay_pid() {
     );
     assert!(!emit_window_session_start(
         &window_client,
+        "conn-win",
         "sess-disconnect",
         101,
         0xDEAD,
@@ -452,10 +460,13 @@ fn ping_failure_after_emit_sync_returns_false_and_clears_overlay_pid() {
     ));
     assert!(!window_client.is_connected());
     #[cfg(windows)]
-    assert_eq!(dcc_cua_core::trusted_buddy_overlay_pid(), None);
+    assert_eq!(
+        dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-win"),
+        None
+    );
 
     #[cfg(windows)]
-    dcc_cua_core::set_trusted_buddy_overlay_pid(Some(4242));
+    dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-desktop", Some(4242));
 
     let desktop_client = BuddyClient::from_transports(
         "mock://disconnect-second-ping-desktop",
@@ -469,21 +480,41 @@ fn ping_failure_after_emit_sync_returns_false_and_clears_overlay_pid() {
     );
     assert!(!emit_desktop_session_start(
         &desktop_client,
+        "conn-desktop",
         "desktop-disconnect"
     ));
     assert!(!desktop_client.is_connected());
     #[cfg(windows)]
-    assert_eq!(dcc_cua_core::trusted_buddy_overlay_pid(), None);
+    assert_eq!(
+        dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-desktop"),
+        None
+    );
 }
 
 #[rstest]
-fn disconnected_session_clears_stale_overlay_pid() {
+fn disconnected_session_clears_only_its_own_overlay_pid() {
     #[cfg(windows)]
     {
-        dcc_cua_core::set_trusted_buddy_overlay_pid(Some(4242));
-        assert_eq!(dcc_cua_core::trusted_buddy_overlay_pid(), Some(4242));
-        clear_trusted_overlay_pid_if_disconnected(&BuddyClient::noop());
-        assert_eq!(dcc_cua_core::trusted_buddy_overlay_pid(), None);
+        dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-healthy", Some(994_242));
+        dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-stale", Some(994_242));
+    }
+
+    clear_trusted_overlay_pid_if_disconnected(&BuddyClient::noop(), "conn-stale");
+
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-stale"),
+            None
+        );
+        assert_eq!(
+            dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-healthy"),
+            Some(994_242)
+        );
+        assert!(dcc_cua_core::is_trusted_buddy_overlay_pid(994_242));
+
+        clear_trusted_overlay_pid_if_disconnected(&BuddyClient::noop(), "conn-healthy");
+        assert!(!dcc_cua_core::is_trusted_buddy_overlay_pid(994_242));
     }
 }
 

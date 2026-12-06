@@ -70,6 +70,7 @@ async fn handle_request_inner(
         launches: launch_sessions,
         buddy: buddy_client,
     } = sessions;
+    buddy::clear_trusted_overlay_pid_if_disconnected(buddy_client, connection_id);
     let request =
         match browser_extension::route_host_request(request, sessions, security_services).await {
             browser_extension::RoutedBrowserExtensionRequest::Unhandled(request) => *request,
@@ -167,6 +168,7 @@ async fn handle_request_inner(
                 driver,
                 desktop_sessions,
                 sessions.len() + desktop_sessions.len() + launch_sessions.len(),
+                connection_id,
                 &agent_name,
                 session_id,
                 grant,
@@ -214,8 +216,13 @@ async fn handle_request_inner(
             .await
         }
         Request::StopDesktopSession { session_id } => {
-            desktop_session::handle_stop_desktop_session(desktop_sessions, session_id, buddy_client)
-                .await
+            desktop_session::handle_stop_desktop_session(
+                desktop_sessions,
+                connection_id,
+                session_id,
+                buddy_client,
+            )
+            .await
         }
         Request::LaunchApp {
             session_id,
@@ -291,7 +298,7 @@ async fn handle_request_inner(
                 host.finish_observation_sensitive_attempt(result)?
             };
             sessions.remove(&session_id);
-            buddy::emit_session_end(buddy_client, &session_id);
+            buddy::emit_session_end(buddy_client, connection_id, &session_id);
             Ok((
                 json!({
                     "type":"app_terminated",
@@ -622,9 +629,10 @@ async fn handle_request_inner(
             )
             .await?;
             if !buddy_owns_cursor {
-                buddy::clear_trusted_overlay_pid_if_disconnected(buddy_client);
+                buddy::clear_trusted_overlay_pid_if_disconnected(buddy_client, connection_id);
             } else if !buddy::emit_window_session_start(
                 buddy_client,
+                connection_id,
                 &session_id,
                 target_process_id,
                 target_window_handle,
@@ -2079,7 +2087,7 @@ async fn handle_request_inner(
         Request::StopSession { session_id } => {
             let mut host = take_connection_session(sessions, &session_id)?;
             let result = timed(Phase::SessionCleanup, host.session.stop()).await?;
-            buddy::emit_session_end(buddy_client, &session_id);
+            buddy::emit_session_end(buddy_client, connection_id, &session_id);
             Ok((session_stopped_response(&session_id, result), None))
         }
     }

@@ -1709,6 +1709,7 @@ async fn cleanup_sessions(
     driver: &ComputerUseDriver,
     mut sessions: ConnectionSessions,
 ) -> Result<(), HostError> {
+    request_handler::buddy::clear_trusted_overlay_pid(&sessions.connection_id);
     stop_sessions(
         driver,
         &mut sessions.windows,
