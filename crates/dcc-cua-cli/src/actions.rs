@@ -406,16 +406,28 @@ async fn execute_action(
                 )
             })?;
             action.observation_id = Some(observation.observation_id.clone());
-            let action_result = session.perform_action(&action).await?;
+            let before_windows = session.capture_window_list_snapshot();
+            let mut action_result = session.perform_action(&action).await?;
             let post_snapshot = semantic_post_snapshot_value(
                 session
                     .accessibility_snapshot(max_elements, max_depth)
                     .await,
                 flag_value(flags, "--output"),
             );
+            let after_windows = session.capture_window_list_snapshot();
+            let effect_report = dcc_cua_core::build_action_effect_report(
+                observation.window_handle,
+                None,
+                None,
+                before_windows.as_deref(),
+                after_windows.as_deref(),
+            );
+            dcc_cua_core::apply_action_effect_report(&mut action_result, &effect_report);
             (observation, action_result, post_snapshot)
         } else {
             let screenshot = session.screenshot().await?;
+            let before_frame_digest = session.latest_target_frame_digest();
+            let before_windows = session.capture_window_list_snapshot();
             map_visible_snapshot_coordinates(
                 &mut action,
                 visible_dimensions,
@@ -425,11 +437,23 @@ async fn execute_action(
                 ComputerUseError::new(ComputerUseErrorCode::InvalidAction, message)
             })?;
             action.observation_id = Some(screenshot.observation.observation_id.clone());
-            let action_result = session.perform_action(&action).await?;
-            let post_snapshot = window_post_snapshot_value(
-                session.screenshot().await,
-                flag_value(flags, "--output"),
+            let mut action_result = session.perform_action(&action).await?;
+            let post_screenshot = session.screenshot().await;
+            let after_frame_digest = post_screenshot
+                .is_ok()
+                .then(|| session.latest_target_frame_digest())
+                .flatten();
+            let after_windows = session.capture_window_list_snapshot();
+            let effect_report = dcc_cua_core::build_action_effect_report(
+                screenshot.observation.window_handle,
+                before_frame_digest,
+                after_frame_digest,
+                before_windows.as_deref(),
+                after_windows.as_deref(),
             );
+            dcc_cua_core::apply_action_effect_report(&mut action_result, &effect_report);
+            let post_snapshot =
+                window_post_snapshot_value(post_screenshot, flag_value(flags, "--output"));
             (screenshot.observation, action_result, post_snapshot)
         };
         Ok::<_, dcc_cua_core::ComputerUseError>((
