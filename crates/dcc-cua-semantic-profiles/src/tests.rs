@@ -5,7 +5,7 @@ use serde_json::json;
 #[rstest]
 fn builtins_are_valid_and_have_independent_ids() {
     let profiles = builtin_profiles();
-    assert_eq!(profiles.len(), 10);
+    assert_eq!(profiles.len(), 11);
     assert_eq!(
         profiles
             .iter()
@@ -21,7 +21,8 @@ fn builtins_are_valid_and_have_independent_ids() {
             "houdini",
             "nuke",
             "fab",
-            "steam-chromium"
+            "steam-chromium",
+            "outlook"
         ]
     );
 }
@@ -93,6 +94,59 @@ fn maya_profile_uses_os_native_dialogs() {
         1
     );
     assert!(profile.supported_locales().contains(&"ja-JP"));
+}
+
+#[rstest]
+fn outlook_targets_cover_all_declared_locales_and_match_localized_elements() {
+    let profile = builtin_profile("outlook").expect("Outlook profile");
+    assert!(
+        profile.capability_probes.iter().all(|probe| probe.optional),
+        "Outlook probes must remain optional so native Outlook is not blocked by a missing browser bridge"
+    );
+    let expected = [
+        "zh-CN", "zh-TW", "ja-JP", "ko-KR", "de-DE", "fr-FR", "es-ES", "pt-BR",
+    ];
+    let mut targets = 0;
+    for surface in &profile.surfaces {
+        for target in &surface.targets {
+            targets += 1;
+            for locale in expected {
+                assert!(
+                    target
+                        .localized_names
+                        .get(locale)
+                        .is_some_and(|aliases| !aliases.is_empty()),
+                    "Outlook target '{}' is missing locale {} aliases",
+                    target.id,
+                    locale
+                );
+            }
+        }
+    }
+    assert_eq!(targets, 8, "all Outlook targets must be locale-complete");
+    // Every declared locale version of a common target must match its semantic
+    // element, so localized interfaces do not fail closed on verification.
+    for (locale, alias) in [
+        ("de-DE", "Antworten"),
+        ("fr-FR", "Répondre"),
+        ("es-ES", "Responder"),
+        ("pt-BR", "Responder"),
+    ] {
+        let target = profile
+            .resolve_target("reading_pane", "reply_button")
+            .expect("reply button target");
+        assert!(
+            target.localized_names[locale]
+                .iter()
+                .any(|name| name == alias),
+            "reply_button must declare the verified {} alias",
+            locale
+        );
+        assert!(target.matches_element(&json!({
+            "role": "button",
+            "name": alias
+        })));
+    }
 }
 
 #[rstest]

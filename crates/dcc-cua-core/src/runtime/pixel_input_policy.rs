@@ -52,7 +52,13 @@ pub(super) fn validate_pixel_action(action: &ComputerUseAction) -> ComputerUseRe
         || action.scroll_y.is_some()
         || action.scroll_by.is_some()
         || (action.action != "drag" && action.steps.is_some())
-        || (action.action != "key_sequence" && action.delay_ms.is_some_and(|delay| delay != 0))
+        || (!(action.action == "key_sequence"
+            || (cfg!(target_os = "windows")
+                && matches!(action.action.as_str(), "type" | "type_chars")))
+            && action.delay_ms.is_some_and(|delay| delay != 0))
+        || (cfg!(target_os = "windows")
+            && matches!(action.action.as_str(), "type" | "type_chars")
+            && action.delay_ms.is_some_and(|delay| delay > 200))
     {
         return Err(ComputerUseError::new(
             ComputerUseErrorCode::InvalidAction,

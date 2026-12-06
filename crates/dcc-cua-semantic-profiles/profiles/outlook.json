@@ -1,0 +1,231 @@
+{
+  "schema_version": 3,
+  "id": "outlook",
+  "profile_version": "1.0.0",
+  "application": {
+    "family": "microsoft-outlook",
+    "versions": []
+  },
+  "display_name": "Microsoft Outlook",
+  "selectors": [
+    {
+      "application_names": ["olk.exe"],
+      "window_title_contains": ["Outlook"]
+    },
+    {
+      "application_names": ["OUTLOOK.EXE", "outlook.exe"],
+      "window_title_contains": ["Outlook"]
+    },
+    {
+      "url_hosts": [
+        "outlook.live.com",
+        "outlook.office.com",
+        "outlook.office365.com"
+      ]
+    }
+  ],
+  "binding": {
+    "require_exact_pid": true,
+    "require_exact_window_handle": true,
+    "require_window_version_match": true,
+    "fail_closed_on_ambiguity": true
+  },
+  "capability_probes": [
+    {
+      "id": "outlook-browser-dom",
+      "route": "browser_dom",
+      "capabilities": ["browser_dom_v1", "exact_tab_binding_v1"],
+      "optional": true
+    },
+    {
+      "id": "outlook-uia",
+      "route": "accessibility",
+      "capabilities": ["accessibility_snapshot_v1"],
+      "optional": true
+    }
+  ],
+  "surfaces": [
+    {
+      "id": "reading_pane",
+      "label": "Reading pane",
+      "role": "reading_pane",
+      "route": "accessibility",
+      "targets": [
+        {
+          "id": "reply_button",
+          "label": "Reply",
+          "role": "button",
+          "names": ["Reply"],
+          "localized_names": {
+            "zh-CN": ["答复", "回复"],
+            "zh-TW": ["回覆"],
+            "ja-JP": ["返信"],
+            "ko-KR": ["회신"],
+            "de-DE": ["Antworten"],
+            "fr-FR": ["Répondre"],
+            "es-ES": ["Responder"],
+            "pt-BR": ["Responder"]
+          },
+          "supported_actions": ["inspect", "click", "verify"]
+        },
+        {
+          "id": "reply_all_button",
+          "label": "Reply all",
+          "role": "button",
+          "names": ["Reply all"],
+          "localized_names": {
+            "zh-CN": ["全部答复", "全部回复"],
+            "zh-TW": ["全部回覆"],
+            "ja-JP": ["全員に返信"],
+            "ko-KR": ["전체 회신"],
+            "de-DE": ["Allen antworten"],
+            "fr-FR": ["Répondre à tous"],
+            "es-ES": ["Responder a todos"],
+            "pt-BR": ["Responder a todos"]
+          },
+          "supported_actions": ["inspect", "click", "verify"]
+        },
+        {
+          "id": "forward_button",
+          "label": "Forward",
+          "role": "button",
+          "names": ["Forward"],
+          "localized_names": {
+            "zh-CN": ["转发"],
+            "zh-TW": ["轉寄"],
+            "ja-JP": ["転送"],
+            "ko-KR": ["전달"],
+            "de-DE": ["Weiterleiten"],
+            "fr-FR": ["Transférer"],
+            "es-ES": ["Reenviar"],
+            "pt-BR": ["Encaminhar"]
+          },
+          "supported_actions": ["inspect", "click", "verify"]
+        }
+      ]
+    },
+    {
+      "id": "compose_pane",
+      "label": "Compose pane",
+      "role": "compose_pane",
+      "route": "accessibility",
+      "targets": [
+        {
+          "id": "to_field",
+          "label": "To",
+          "role": "textbox",
+          "names": ["To"],
+          "localized_names": {
+            "zh-CN": ["收件人"],
+            "zh-TW": ["收件者"],
+            "ja-JP": ["宛先"],
+            "ko-KR": ["받는 사람"],
+            "de-DE": ["An"],
+            "fr-FR": ["À"],
+            "es-ES": ["Para"],
+            "pt-BR": ["Para"]
+          },
+          "supported_actions": ["inspect", "verify"]
+        },
+        {
+          "id": "subject_field",
+          "label": "Subject",
+          "role": "textbox",
+          "names": ["Add a subject", "Subject"],
+          "localized_names": {
+            "zh-CN": ["添加主题", "主题"],
+            "zh-TW": ["新增主旨", "主旨"],
+            "ja-JP": ["件名を追加", "件名"],
+            "ko-KR": ["제목 추가", "제목"],
+            "de-DE": ["Betreff hinzufügen", "Betreff"],
+            "fr-FR": ["Ajouter un objet", "Objet"],
+            "es-ES": ["Agregar un asunto", "Asunto"],
+            "pt-BR": ["Adicionar um assunto", "Assunto"]
+          },
+          "supported_actions": ["inspect", "verify"]
+        },
+        {
+          "id": "body_editor",
+          "label": "Message body",
+          "role": "textbox",
+          "names": ["Message body", "Type / to insert files and more"],
+          "localized_names": {
+            "zh-CN": ["邮件正文", "键入 / 以插入文件等"],
+            "zh-TW": ["郵件內文"],
+            "ja-JP": ["メッセージ本文"],
+            "ko-KR": ["메시지 본문"],
+            "de-DE": ["Nachrichtentext"],
+            "fr-FR": ["Corps du message"],
+            "es-ES": ["Cuerpo del mensaje"],
+            "pt-BR": ["Corpo da mensagem"]
+          },
+          "supported_actions": ["inspect", "click", "type", "verify"]
+        },
+        {
+          "id": "send_button",
+          "label": "Send",
+          "role": "button",
+          "names": ["Send"],
+          "localized_names": {
+            "zh-CN": ["发送"],
+            "zh-TW": ["傳送"],
+            "ja-JP": ["送信"],
+            "ko-KR": ["보내기"],
+            "de-DE": ["Senden"],
+            "fr-FR": ["Envoyer"],
+            "es-ES": ["Enviar"],
+            "pt-BR": ["Enviar"]
+          },
+          "supported_actions": ["inspect", "request_confirmation", "click", "verify"]
+        },
+        {
+          "id": "sent_status",
+          "label": "Replied status",
+          "role": "status",
+          "names": ["You replied on", "Sent"],
+          "localized_names": {
+            "zh-CN": ["你已在", "已发送"],
+            "zh-TW": ["您已於", "已傳送"],
+            "ja-JP": ["返信済み", "送信済み"],
+            "ko-KR": ["회신함", "보낸 편지함"],
+            "de-DE": ["Sie haben geantwortet am", "Gesendet"],
+            "fr-FR": ["Vous avez répondu le", "Envoyé"],
+            "es-ES": ["Usted respondió el", "Enviado"],
+            "pt-BR": ["Você respondeu em", "Enviado"]
+          },
+          "supported_actions": ["inspect", "verify"]
+        }
+      ]
+    }
+  ],
+  "flows": [
+    {
+      "id": "open_reply_draft",
+      "surface_id": "reading_pane",
+      "action_target_id": "reply_button",
+      "verify_target_id": "reply_button",
+      "route": "accessibility",
+      "requires_fresh_snapshot": true,
+      "requires_post_action_verification": true,
+      "prohibit_coordinates": true,
+      "prohibit_keyboard_shortcuts": true
+    },
+    {
+      "id": "send_reply",
+      "surface_id": "compose_pane",
+      "action_target_id": "send_button",
+      "verify_target_id": "sent_status",
+      "route": "accessibility",
+      "requires_fresh_snapshot": true,
+      "requires_post_action_verification": true,
+      "prohibit_coordinates": true,
+      "prohibit_keyboard_shortcuts": true
+    }
+  ],
+  "settings": {
+    "dialog_style": "application_rendered",
+    "preferred_route": "accessibility",
+    "default_locale": "en",
+    "destructive_confirmation_required": true
+  }
+}

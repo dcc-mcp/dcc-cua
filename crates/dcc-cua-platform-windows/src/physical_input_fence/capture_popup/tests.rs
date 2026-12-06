@@ -8,6 +8,8 @@ struct ClosingEnterBackend {
     batches: Vec<Vec<Event>>,
     reads: usize,
     now: Cell<Duration>,
+    pauses: Cell<usize>,
+    paused_ms: Cell<u64>,
 }
 
 impl InputBackend for ClosingEnterBackend {
@@ -69,7 +71,10 @@ impl InputBackend for ClosingEnterBackend {
     fn elapsed_ms(&self) -> u64 {
         0
     }
-    fn pause(&mut self, _milliseconds: u64) {}
+    fn pause(&mut self, milliseconds: u64) {
+        self.pauses.set(self.pauses.get() + 1);
+        self.paused_ms.set(self.paused_ms.get() + milliseconds);
+    }
 }
 
 #[rstest]
@@ -85,6 +90,8 @@ fn enter_balanced_batch_waits_read_only_for_the_same_popup_to_finish_closing(
         batches: vec![],
         reads: 0,
         now: Cell::new(Duration::ZERO),
+        pauses: Cell::new(0),
+        paused_ms: Cell::new(0),
     };
     let outcome = run_keypress(&mut backend, fixture().0, &["Enter".into()], None)
         .expect("balanced Enter may finish closing before the read-only root postcheck");
@@ -303,7 +310,7 @@ fn completion_resizing_after_balanced_text_does_not_report_unsent_input(
         released: false,
         sent_events: 0,
     };
-    let result = run_text(&mut backend, fence, "NoOp");
+    let result = run_text_with_delay(&mut backend, fence, "NoOp", 0);
     if changed_before_delivery {
         assert!(result.unwrap_err().is_pre_dispatch());
         assert_eq!(backend.sent_events, 0);
@@ -318,6 +325,40 @@ fn completion_resizing_after_balanced_text_does_not_report_unsent_input(
                 .is_err()
         );
         assert_eq!(backend.sent_events, sent);
+    }
+}
+
+#[rstest]
+#[case(0)]
+#[case(40)]
+fn capture_popup_text_applies_the_requested_pacing(#[case] delay_ms: u64) {
+    let mut backend = ClosingEnterBackend {
+        first_refusal: NativeCapturePopupRefusal::PopupNotUsable,
+        balanced: false,
+        batches: vec![],
+        reads: 0,
+        now: Cell::new(Duration::ZERO),
+        pauses: Cell::new(0),
+        paused_ms: Cell::new(0),
+    };
+    // 24 chars => three 8-char chunks, each followed by a pacing pause.
+    run_text_with_delay(
+        &mut backend,
+        fixture().0,
+        "abcdefghijklmnopqrstuvwx",
+        delay_ms,
+    )
+    .expect("paced capture-popup text succeeds");
+    if delay_ms == 0 {
+        assert_eq!(backend.paused_ms.get(), 0);
+    } else {
+        assert!(
+            backend.pauses.get() > 0,
+            "nonzero delay must produce pacing pauses on the popup route"
+        );
+        // Pacing is sliced for interruptibility, so assert on the total time
+        // rather than the raw number of pause() calls.
+        assert_eq!(backend.paused_ms.get(), 3 * delay_ms);
     }
 }
 

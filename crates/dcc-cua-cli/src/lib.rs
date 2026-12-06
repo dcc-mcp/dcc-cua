@@ -21,6 +21,7 @@ mod cua_config;
 mod extension_transport;
 mod failure_output;
 mod host_lifecycle;
+mod host_service;
 mod keep_awake;
 mod lifetime_diagnostics;
 mod manifest;
@@ -359,6 +360,16 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         let endpoint =
             flag_value(&flags, "--endpoint").unwrap_or_else(HostTransport::default_endpoint);
         let response = host_lifecycle::ensure(endpoint, &flags).await?;
+        stdoutln!("{}", serde_json::to_string_pretty(&response)?);
+        return Ok(());
+    }
+    if command == "host-install" {
+        let response = host_service::install(&flags)?;
+        stdoutln!("{}", serde_json::to_string_pretty(&response)?);
+        return Ok(());
+    }
+    if command == "host-uninstall" {
+        let response = host_service::uninstall()?;
         stdoutln!("{}", serde_json::to_string_pretty(&response)?);
         return Ok(());
     }

@@ -24,6 +24,7 @@ mod action_tool_contract;
 mod async_runtime;
 mod coordinate_space;
 mod host_jsonl;
+mod host_service;
 mod issue_228_window_pixels;
 mod login_acceptance;
 mod owned_process;
