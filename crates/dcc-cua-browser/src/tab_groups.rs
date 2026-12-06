@@ -179,12 +179,48 @@ pub fn validate_http_url_hint(raw: &str) -> ComputerUseResult<String> {
     Ok(parsed.into())
 }
 
+/// Validate a bounded HTTP(S) origin or URL prefix pattern with no embedded credentials.
+pub fn validate_origin_pattern(raw: &str) -> ComputerUseResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || raw.chars().count() > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS
+        || has_control_chars(raw)
+    {
+        return Err(invalid(format!(
+            "origin_pattern must be 1..={MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS} printable characters"
+        )));
+    }
+    let parsed = Url::parse(trimmed)
+        .map_err(|_| invalid("origin_pattern must be a valid HTTP(S) origin or URL prefix"))?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(invalid(
+            "origin_pattern requires an HTTP(S) URL without embedded credentials",
+        ));
+    }
+    let path = parsed.path().trim_end_matches('/');
+    let origin = parsed.origin().ascii_serialization();
+    let normalized = if path.is_empty() {
+        origin
+    } else {
+        format!("{origin}{path}")
+    };
+    if normalized.chars().count() > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS {
+        return Err(invalid(format!(
+            "origin_pattern exceeds {MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS} characters"
+        )));
+    }
+    Ok(normalized)
+}
+
 /// Resolve a tab inside a semantic group using deterministic group-first order:
-/// 1. Currently paired tab if it belongs to the group (`requires_explicit_pairing = false`)
+/// 1. Currently paired tab if it belongs to the group AND is present in `candidates` (`requires_explicit_pairing = false`)
 /// 2. Best `url_hint` match (exact URL > path prefix > same origin)
 /// 3. Case-insensitive `title_hint` substring match
 /// 4. Active or first tab in the group (when no unmatched hint was given)
-/// 5. `None` (caller may explicitly request creation via the bridge)
+/// 5. `None` (this helper is pure and never creates tabs; creation is extension-only)
 pub fn resolve_candidate_in_group(
     group: &SemanticTabGroup,
     candidates: &[TabCandidate],
@@ -198,23 +234,21 @@ pub fn resolve_candidate_in_group(
         .filter(|value| !value.is_empty())
         .map(str::to_lowercase);
 
-    // Priority 1: paired tab already belongs to this group.
+    // Priority 1: paired tab already belongs to this group AND is proven live in `candidates`.
     if let Some(paired_id) = paired_tab_id
         && (group.paired_tab_ids.contains(&paired_id) || group.tab_ids.contains(&paired_id))
+        && let Some(paired_candidate) = candidates.iter().find(|tab| tab.tab_id == paired_id)
     {
-        let paired_candidate = candidates.iter().find(|tab| tab.tab_id == paired_id);
-        if paired_candidate.is_some() || candidates.is_empty() {
-            return Ok(TabGroupResolution {
-                group: group.clone(),
-                track: group.track,
-                matched_by: TabGroupMatchKind::PairedTab,
-                tab_id: Some(paired_id),
-                url: paired_candidate.and_then(|tab| tab.url.clone()),
-                title: paired_candidate.and_then(|tab| tab.title.clone()),
-                requires_explicit_pairing: false,
-                created: false,
-            });
-        }
+        return Ok(TabGroupResolution {
+            group: group.clone(),
+            track: group.track,
+            matched_by: TabGroupMatchKind::PairedTab,
+            tab_id: Some(paired_id),
+            url: paired_candidate.url.clone(),
+            title: paired_candidate.title.clone(),
+            requires_explicit_pairing: false,
+            created: false,
+        });
     }
 
     let group_tabs: Vec<&TabCandidate> = candidates
@@ -340,22 +374,18 @@ pub fn frame_ensure_tab_group_request(
     request: &EnsureTabGroupRequest,
 ) -> ComputerUseResult<Value> {
     validate_bridge_envelope(request_id, pairing)?;
+    validate_raw_bounded_printable(&request.title, "title", MAX_TAB_GROUP_TITLE_CHARS)?;
     let _ = normalize_group_key(&request.title)?;
     if request.origin_patterns.len() > MAX_TAB_GROUP_ORIGIN_PATTERNS {
         return Err(invalid(format!(
             "origin_patterns must contain at most {MAX_TAB_GROUP_ORIGIN_PATTERNS} entries"
         )));
     }
-    for pattern in &request.origin_patterns {
-        if pattern.trim().is_empty()
-            || pattern.chars().count() > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS
-            || has_control_chars(pattern)
-        {
-            return Err(invalid(format!(
-                "origin_pattern must be 1..={MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS} printable characters"
-            )));
-        }
-    }
+    let validated_patterns = request
+        .origin_patterns
+        .iter()
+        .map(|pattern| validate_origin_pattern(pattern))
+        .collect::<ComputerUseResult<Vec<_>>>()?;
     let mut payload = json!({
         "schema": BROWSER_EXTENSION_PROTOCOL_SCHEMA,
         "request_id": request_id,
@@ -367,8 +397,8 @@ pub fn frame_ensure_tab_group_request(
     if let Some(color) = request.color {
         payload["color"] = json!(color);
     }
-    if !request.origin_patterns.is_empty() {
-        payload["origin_patterns"] = json!(request.origin_patterns);
+    if !validated_patterns.is_empty() {
+        payload["origin_patterns"] = json!(validated_patterns);
     }
     Ok(payload)
 }
@@ -379,21 +409,18 @@ pub fn frame_assign_tab_to_group_request(
     request: &AssignTabToGroupRequest,
 ) -> ComputerUseResult<Value> {
     validate_bridge_envelope(request_id, pairing)?;
+    validate_raw_bounded_printable(&request.group, "group", MAX_TAB_GROUP_TITLE_CHARS)?;
     let _ = normalize_group_key(&request.group)?;
     if let Some(target_tab_id) = request.target_tab_id
         && target_tab_id == 0
     {
         return Err(invalid("target_tab_id must be a positive integer"));
     }
-    if let Some(pattern) = request.origin_pattern.as_deref()
-        && (pattern.trim().is_empty()
-            || pattern.chars().count() > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS
-            || has_control_chars(pattern))
-    {
-        return Err(invalid(format!(
-            "origin_pattern must be 1..={MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS} printable characters"
-        )));
-    }
+    let validated_pattern = request
+        .origin_pattern
+        .as_deref()
+        .map(validate_origin_pattern)
+        .transpose()?;
     let mut payload = json!({
         "schema": BROWSER_EXTENSION_PROTOCOL_SCHEMA,
         "request_id": request_id,
@@ -408,7 +435,7 @@ pub fn frame_assign_tab_to_group_request(
     if let Some(color) = request.color {
         payload["color"] = json!(color);
     }
-    if let Some(pattern) = request.origin_pattern.as_deref() {
+    if let Some(pattern) = validated_pattern {
         payload["origin_pattern"] = json!(pattern);
     }
     Ok(payload)
@@ -420,20 +447,15 @@ pub fn frame_resolve_tab_in_group_request(
     request: &ResolveTabInGroupRequest,
 ) -> ComputerUseResult<Value> {
     validate_bridge_envelope(request_id, pairing)?;
+    validate_raw_bounded_printable(&request.group, "group", MAX_TAB_GROUP_TITLE_CHARS)?;
     let _ = normalize_group_key(&request.group)?;
     let validated_url = request
         .url_hint
         .as_deref()
         .map(validate_http_url_hint)
         .transpose()?;
-    if let Some(title_hint) = request.title_hint.as_deref()
-        && (title_hint.trim().is_empty()
-            || title_hint.chars().count() > MAX_TAB_GROUP_TITLE_CHARS
-            || has_control_chars(title_hint))
-    {
-        return Err(invalid(format!(
-            "title_hint must be 1..={MAX_TAB_GROUP_TITLE_CHARS} printable characters"
-        )));
+    if let Some(title_hint) = request.title_hint.as_deref() {
+        validate_raw_bounded_printable(title_hint, "title_hint", MAX_TAB_GROUP_TITLE_CHARS)?;
     }
     let mut payload = json!({
         "schema": BROWSER_EXTENSION_PROTOCOL_SCHEMA,
@@ -499,6 +521,19 @@ fn url_match_score(tab_url: Option<&str>, hint: &str) -> u8 {
         return 2;
     }
     1
+}
+
+fn validate_raw_bounded_printable(
+    raw: &str,
+    field: &str,
+    max_chars: usize,
+) -> ComputerUseResult<()> {
+    if raw.trim().is_empty() || raw.chars().count() > max_chars || has_control_chars(raw) {
+        return Err(invalid(format!(
+            "{field} must be 1..={max_chars} printable characters"
+        )));
+    }
+    Ok(())
 }
 
 fn has_control_chars(value: &str) -> bool {

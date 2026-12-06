@@ -5,6 +5,7 @@ import {
   MAX_TAB_GROUP_URL_HINT_CHARS,
   isTabGroupColor,
   validateHttpUrlHint,
+  validateOriginPattern,
   type TabGroupColor,
 } from "./tab-groups.ts";
 
@@ -350,10 +351,7 @@ export function validateNativeRequest(message: unknown): NativeRequest {
                 "origin_pattern",
                 MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS,
               );
-              if (CONTROL_CHAR_RE.test(pattern)) {
-                throw new Error("origin_pattern must not contain control characters");
-              }
-              return pattern;
+              return validateOriginPattern(pattern);
             });
           })()
         : undefined;
@@ -385,17 +383,13 @@ export function validateNativeRequest(message: unknown): NativeRequest {
         : undefined;
     const origin_pattern =
       message.origin_pattern !== undefined
-        ? (() => {
-            const pattern = boundedString(
+        ? validateOriginPattern(
+            boundedString(
               message.origin_pattern,
               "origin_pattern",
               MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS,
-            );
-            if (CONTROL_CHAR_RE.test(pattern)) {
-              throw new Error("origin_pattern must not contain control characters");
-            }
-            return pattern;
-          })()
+            ),
+          )
         : undefined;
     return {
       ...base,

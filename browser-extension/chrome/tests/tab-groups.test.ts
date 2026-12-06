@@ -10,7 +10,9 @@ import {
   VIRTUAL_TAB_GROUPS_STORAGE_KEY,
   createTabGroupsController,
   normalizeGroupKey,
+  urlMatchesOriginPattern,
   validateHttpUrlHint,
+  validateOriginPattern,
   type BrowserTabLike,
   type NativeTabGroupLike,
   type TabGroupColor,
@@ -405,4 +407,203 @@ test("protocol validation enforces pairing and fail-closed bounds on tab group m
       bypass_pairing: true,
     }),
   );
+  // Credential-bearing origin patterns must fail closed before storage.
+  assert.throws(() =>
+    validateNativeRequest({
+      ...base,
+      method: "ensure_tab_group",
+      title: "Orange CI",
+      origin_patterns: ["https://user:secret@ci.example.test"],
+    }),
+  );
+  assert.throws(() =>
+    validateNativeRequest({
+      ...base,
+      method: "assign_tab_to_group",
+      group: "Orange CI",
+      origin_pattern: "https://user:secret@ci.example.test",
+    }),
+  );
+});
+
+test("regression: strict origin pattern matching and prototype-safe native metadata lookup", async () => {
+  assert.equal(validateOriginPattern("https://ci.example.test/"), "https://ci.example.test");
+  assert.throws(() => validateOriginPattern("https://user:pass@ci.example.test"));
+  assert.equal(urlMatchesOriginPattern("https://ci.example.test/runs/1", "https://ci.example.test"), true);
+  assert.equal(urlMatchesOriginPattern("https://ci.example.test.evil.com/runs/1", "https://ci.example.test"), false);
+  assert.equal(urlMatchesOriginPattern("https://ci.example.test/runs2", "https://ci.example.test/runs"), false);
+  assert.equal(urlMatchesOriginPattern("https://ci.example.test/runs/2", "https://ci.example.test/runs"), true);
+
+  // Native group named "Constructor" must not hit Object.prototype.constructor.
+  const harness = createNativeHarness({
+    permissionGranted: true,
+    initialGroups: [{ id: 1, title: "Constructor", color: "purple", windowId: 1, collapsed: false }],
+    initialTabs: [{ id: 10, windowId: 1, groupId: 1, url: "https://example.test", title: "Ctor", active: true }],
+  });
+  const listed = await harness.controller.listGroups();
+  assert.equal(listed.groups.length, 1);
+  assert.equal(listed.groups[0]!.group_key, "constructor");
+  assert.deepEqual(listed.groups[0]!.origin_patterns, []);
+});
+
+test("regression: metadata-only groups in native mode are discoverable and idempotent", async () => {
+  const harness = createNativeHarness({ permissionGranted: true });
+  const first = await harness.controller.ensureGroup({ title: "Pending Group", color: "cyan" });
+  assert.equal(first.track, "native");
+  assert.equal(first.created, true);
+  assert.equal(first.group.native_group_id, null);
+  assert.equal(first.group.color, "cyan");
+
+  const listed = await harness.controller.listGroups();
+  assert.equal(listed.groups.length, 1);
+  assert.equal(listed.groups[0]!.group_key, "pending-group");
+  assert.equal(listed.groups[0]!.native_group_id, null);
+  assert.equal(listed.groups[0]!.color, "cyan");
+
+  const second = await harness.controller.ensureGroup({ title: "Pending Group" });
+  assert.equal(second.created, false);
+  assert.equal(second.group.color, "cyan");
+});
+
+test("regression: virtual member_tab_ids persist separately from pairing and missing tabs reject", async () => {
+  const harness = createNativeHarness({
+    permissionGranted: false,
+    initialTabs: [
+      { id: 70, windowId: 1, active: false }, // live tab without readable url/title under activeTab
+    ],
+  });
+
+  // Non-existent target tab must be rejected before writing metadata.
+  await assert.rejects(
+    () => harness.controller.assignTabToGroup({ tab_id: 999, group: "Ghost Group", is_paired: false }),
+    (err: unknown) => (err as { code?: string }).code === "tab_not_found",
+  );
+  assert.equal((await harness.controller.listGroups()).groups.length, 0);
+
+  // Live unpaired tab without URL metadata remains assignable and discoverable,
+  // while still requiring explicit pairing.
+  await harness.controller.assignTabToGroup({ tab_id: 70, group: "Silent Group", is_paired: false });
+  const listed = await harness.controller.listGroups();
+  assert.equal(listed.groups.length, 1);
+  assert.deepEqual(listed.groups[0]!.tab_ids, [70]);
+  assert.deepEqual(listed.groups[0]!.paired_tab_ids, []);
+
+  // Unreadable tab metadata under activeTab sets metadata_unavailable and does NOT spawn a duplicate.
+  const unresolved = await harness.controller.resolveTabInGroup({
+    group: "Silent Group",
+    paired_tab_id: 1,
+    url_hint: "https://ci.example.test/runs",
+    create_if_missing: true,
+  });
+  assert.equal(unresolved.matched_by, "none");
+  assert.equal(unresolved.created, false);
+  assert.equal(unresolved.metadata_unavailable, true);
+  assert.equal(harness.tabs.length, 1);
+
+  // Removal prunes member_tab_ids too.
+  await harness.controller.removeTabFromVirtualGroups(70);
+  const stored = harness.storage.data[VIRTUAL_TAB_GROUPS_STORAGE_KEY] as Record<
+    string,
+    VirtualTabGroupRecord
+  >;
+  assert.deepEqual(stored["silent-group"]!.member_tab_ids, []);
+});
+
+test("regression: assertAuthorized aborts mutations after unpair and create_if_missing rolls back ungrouped tabs", async () => {
+  const removedTabs: number[] = [];
+  const harness = createNativeHarness({ permissionGranted: true });
+  harness.api.tabs!.remove = async (tabId: number) => {
+    removedTabs.push(tabId);
+    const idx = harness.tabs.findIndex((t) => t.id === tabId);
+    if (idx >= 0) harness.tabs.splice(idx, 1);
+  };
+
+  // Pairing revoked before mutation aborts ensureGroup without writing storage.
+  await assert.rejects(
+    () =>
+      harness.controller.ensureGroup({
+        title: "Revoked Group",
+        assertAuthorized: async () => {
+          throw Object.assign(new Error("unpaired"), { code: "pairing_mismatch" });
+        },
+      }),
+    (err: unknown) => (err as { code?: string }).code === "pairing_mismatch",
+  );
+  assert.equal((await harness.controller.listGroups()).groups.length, 0);
+
+  // If tabs.group rejects after tabs.create, the newly created ungrouped tab is closed.
+  harness.api.tabs!.group = async () => {
+    throw new Error("group rejected");
+  };
+  await assert.rejects(() =>
+    harness.controller.resolveTabInGroup({
+      group: "Rollback Group",
+      paired_tab_id: 1,
+      url_hint: "https://ci.example.test/new",
+      create_if_missing: true,
+    }),
+  );
+  assert.equal(removedTabs.length, 1);
+  assert.equal(harness.tabs.length, 0);
+});
+
+test("regression: virtual store read-modify-write operations are serialized and recover from write failures", async () => {
+  const data: Record<string, unknown> = {};
+  let failNextSet = false;
+  let pauseNextGet = false;
+  let releasePausedGet: (() => void) | null = null;
+
+  const controller = createTabGroupsController({
+    storage: {
+      local: {
+        async get(key: string) {
+          if (pauseNextGet) {
+            pauseNextGet = false;
+            await new Promise<void>((resolve) => {
+              releasePausedGet = resolve;
+            });
+          }
+          return { [key]: structuredClone(data[key]) };
+        },
+        async set(items: Record<string, unknown>) {
+          if (failNextSet) {
+            failNextSet = false;
+            throw new Error("transient storage error");
+          }
+          Object.assign(data, structuredClone(items));
+        },
+      },
+    },
+    tabs: {
+      async query() {
+        return [{ id: 10, url: "https://ci.example.test", title: "CI", active: true }];
+      },
+      async get(id) {
+        return { id, url: "https://ci.example.test", title: "CI", active: true };
+      },
+    },
+  });
+
+  await controller.assignTabToGroup({ tab_id: 10, group: "Group A", is_paired: true });
+
+  // Start ensureGroup (which pauses inside storage.local.get) and concurrently start
+  // removeTabFromVirtualGroups(10); serialization ensures neither clobbers the other.
+  pauseNextGet = true;
+  const p1 = controller.ensureGroup({ title: "Group X" });
+  await new Promise((r) => setImmediate(r));
+  const p2 = controller.removeTabFromVirtualGroups(10);
+  await new Promise((r) => setImmediate(r));
+  releasePausedGet!();
+  await Promise.all([p1, p2]);
+
+  const stored = data[VIRTUAL_TAB_GROUPS_STORAGE_KEY] as Record<string, VirtualTabGroupRecord>;
+  assert.ok(stored["group-x"]);
+  assert.deepEqual(stored["group-a"]!.paired_tab_ids, []);
+  assert.deepEqual(stored["group-a"]!.member_tab_ids, []);
+
+  // A failed write does not poison the queue.
+  failNextSet = true;
+  await assert.rejects(() => controller.ensureGroup({ title: "Group B" }));
+  const afterRecovery = await controller.ensureGroup({ title: "Group C" });
+  assert.equal(afterRecovery.group.group_key, "group-c");
 });

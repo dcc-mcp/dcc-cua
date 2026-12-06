@@ -211,4 +211,69 @@ fn bridge_request_framing_emits_protocol_v1_envelopes_and_rejects_invalid_inputs
         )
         .is_err()
     );
+
+    // Fail-closed on raw strings exceeding protocol limits (even when trimmed fits).
+    let padded_over_limit = format!("{}A", " ".repeat(128));
+    assert!(
+        frame_ensure_tab_group_request(
+            "req-padded-title",
+            &pairing,
+            &EnsureTabGroupRequest {
+                title: padded_over_limit.clone(),
+                color: None,
+                origin_patterns: vec![],
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        frame_assign_tab_to_group_request(
+            "req-padded-group",
+            &pairing,
+            &AssignTabToGroupRequest {
+                group: padded_over_limit.clone(),
+                target_tab_id: None,
+                color: None,
+                origin_pattern: None,
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        frame_resolve_tab_in_group_request(
+            "req-padded-resolve",
+            &pairing,
+            &ResolveTabInGroupRequest {
+                group: padded_over_limit,
+                url_hint: None,
+                title_hint: None,
+                create_if_missing: false,
+                color: None,
+            },
+        )
+        .is_err()
+    );
+
+    // Fail-closed on credential-bearing origin patterns.
+    assert!(
+        frame_ensure_tab_group_request(
+            "req-cred-pattern",
+            &pairing,
+            &EnsureTabGroupRequest {
+                title: "Orange CI".to_string(),
+                color: None,
+                origin_patterns: vec!["https://user:secret@ci.example.test".to_string()],
+            },
+        )
+        .is_err()
+    );
+}
+
+#[rstest]
+fn resolve_candidate_does_not_resolve_paired_tab_from_empty_candidates() {
+    let group = sample_group(TabGroupTrack::Native);
+    let empty_res = resolve_candidate_in_group(&group, &[], Some(42), None, None).unwrap();
+    assert_eq!(empty_res.matched_by, TabGroupMatchKind::None);
+    assert_eq!(empty_res.tab_id, None);
+    assert!(empty_res.requires_explicit_pairing);
 }

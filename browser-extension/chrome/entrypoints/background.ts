@@ -353,8 +353,18 @@ export default defineBackground(() => {
         port.postMessage(successResponse(request.request_id, result));
         return;
       }
+      const dispatchGeneration = nativePortGeneration;
+      const assertTabGroupAuthorized = async () => {
+        if (nativePort !== port || !nativeHandshakeComplete || nativePortGeneration !== dispatchGeneration) {
+          throw Object.assign(new Error("pairing replaced before tab group mutation"), {
+            code: "pairing_mismatch",
+          });
+        }
+        await pairings.requireMatch(request);
+      };
       if (request.method === "list_tab_groups") {
         const result = await tabGroups.listGroups();
+        await assertTabGroupAuthorized();
         recordAction("list_tab_groups", pairing.origin, `${result.track}:${result.groups.length}`, "ok");
         port.postMessage(successResponse(request.request_id, result));
         return;
@@ -364,6 +374,7 @@ export default defineBackground(() => {
           title: request.title,
           color: request.color,
           origin_patterns: request.origin_patterns,
+          assertAuthorized: assertTabGroupAuthorized,
         });
         recordAction("ensure_tab_group", pairing.origin, result.group.title, "ok");
         port.postMessage(successResponse(request.request_id, result));
@@ -377,6 +388,7 @@ export default defineBackground(() => {
           color: request.color,
           origin_pattern: request.origin_pattern,
           is_paired: targetTabId === pairing.tab_id,
+          assertAuthorized: assertTabGroupAuthorized,
         });
         recordAction("assign_tab_to_group", pairing.origin, `${result.group.title}#${targetTabId}`, "ok");
         port.postMessage(successResponse(request.request_id, result));
@@ -390,6 +402,7 @@ export default defineBackground(() => {
           title_hint: request.title_hint,
           create_if_missing: request.create_if_missing,
           color: request.color,
+          assertAuthorized: assertTabGroupAuthorized,
         });
         recordAction("resolve_tab_in_group", pairing.origin, `${result.group.title}:${result.matched_by}`, "ok");
         port.postMessage(successResponse(request.request_id, result));

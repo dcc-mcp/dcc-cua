@@ -303,6 +303,33 @@ async function copyText(text: string, label: string): Promise<void> {
   showToast(`已复制 ${label}`);
 }
 
+async function syncTabGroupsPermissionState(): Promise<void> {
+  const checkbox = byId<HTMLInputElement>("chk-native-tab-groups");
+  const statusEl = byId<HTMLSpanElement>("tab-groups-status");
+  const permsApi = browser.permissions as {
+    contains?: (query: { permissions: string[] }) => Promise<boolean>;
+    request?: (query: { permissions: string[] }) => Promise<boolean>;
+    remove?: (query: { permissions: string[] }) => Promise<boolean>;
+  } | undefined;
+  if (typeof permsApi?.contains !== "function") {
+    checkbox.checked = false;
+    checkbox.disabled = true;
+    statusEl.textContent = "当前浏览器不支持可选 tabGroups 权限，已自动启用虚拟分组模式";
+    return;
+  }
+  try {
+    const granted = await permsApi.contains({ permissions: ["tabGroups"] });
+    checkbox.checked = granted;
+    checkbox.disabled = false;
+    statusEl.textContent = granted
+      ? "已启用原生标签页分组（Native Track），标签页将按语义工作区自动归组"
+      : "当前使用本地虚拟分组（Virtual Track）；点击开启可向浏览器申请可选 tabGroups 权限";
+  } catch {
+    checkbox.checked = false;
+    statusEl.textContent = "当前使用本地虚拟分组（Virtual Track）";
+  }
+}
+
 async function init(): Promise<void> {
   const stored = await browser.storage.local.get(POLICY_DRAFTS_STORAGE_KEY);
   drafts = normalizePolicyDrafts(stored[POLICY_DRAFTS_STORAGE_KEY]);
@@ -329,6 +356,31 @@ async function init(): Promise<void> {
   byId<HTMLInputElement>("chk-frame-border").addEventListener("change", (ev) => {
     prefs = { ...prefs, showFrameBorder: (ev.target as HTMLInputElement).checked };
     void savePreferences();
+  });
+
+  byId<HTMLInputElement>("chk-native-tab-groups").addEventListener("change", async (ev) => {
+    const checkbox = ev.target as HTMLInputElement;
+    const permsApi = browser.permissions as {
+      request?: (query: { permissions: string[] }) => Promise<boolean>;
+      remove?: (query: { permissions: string[] }) => Promise<boolean>;
+    } | undefined;
+    try {
+      if (checkbox.checked) {
+        const granted =
+          typeof permsApi?.request === "function"
+            ? await permsApi.request({ permissions: ["tabGroups"] })
+            : false;
+        showToast(granted ? "已开启原生标签页分组" : "未授予 tabGroups 权限，继续使用虚拟分组");
+      } else {
+        if (typeof permsApi?.remove === "function") {
+          await permsApi.remove({ permissions: ["tabGroups"] });
+        }
+        showToast("已撤回原生分组权限，切换回虚拟分组");
+      }
+    } catch {
+      showToast("切换原生标签页分组权限失败，继续使用虚拟分组");
+    }
+    await syncTabGroupsPermissionState();
   });
 
   byId<HTMLButtonElement>("btn-pause").addEventListener("click", async () => {
@@ -374,7 +426,7 @@ async function init(): Promise<void> {
     void copyText(cmds.bash, "Bash 写入命令");
   });
 
-  await refreshState();
+  await Promise.all([refreshState(), syncTabGroupsPermissionState()]);
 }
 
 void init();

@@ -40,6 +40,7 @@ Browser support for native tab groups spans Chromium-based browsers (Chrome, Edg
     "color": "orange",
     "origin_patterns": ["https://ci.example.com"],
     "paired_tab_ids": [42],
+    "member_tab_ids": [42, 43],
     "updated_at": 1765000000000
   }
 }
@@ -47,37 +48,43 @@ Browser support for native tab groups spans Chromium-based browsers (Chrome, Edg
 
 - `group_key` is a deterministic normalized slug derived from the group title (trimmed, lowercased, non-alphanumeric runs collapsed to `-`, bounded to 128 chars).
 - Supported colors match the cross-browser `tabGroups.ColorEnum`: `grey`, `blue`, `red`, `yellow`, `green`, `pink`, `purple`, `cyan`, `orange`.
-- Closed tabs are pruned from `paired_tab_ids` via `browser.tabs.onRemoved`.
+- Explicit virtual group membership (`member_tab_ids`) is persisted separately from `paired_tab_ids` so unpaired assigned tabs survive listing/lookup without gaining pairing authority.
+- Closed tabs are pruned from both `paired_tab_ids` and `member_tab_ids` via `browser.tabs.onRemoved` inside a serialized read–modify–write queue.
+- Users can opt in or out of the optional `tabGroups` permission from the extension Options panel (`browser.permissions.request({ permissions: ["tabGroups"] })`).
 
 ### 2.2 Bridge & Protocol Primitives (`dcc-cua.browser-extension.v1`)
 
-All four methods are added to `dcc-cua.browser-extension.v1` and advertised via the `semantic_tab_groups_v1` capability in `hello`:
+All four methods are implemented in the browser extension under `dcc-cua.browser-extension.v1` and advertised by the extension via the `semantic_tab_groups_v1` capability in `hello`.
+
+> **Extension capability vs. task-host routing**: `semantic_tab_groups_v1` indicates that the browser extension and `dcc-cua-browser` framing layer support these four methods. Forwarding them through the default `dcc-cua-host` task route (`crates/dcc-cua-host/src/browser_extension.rs`) is tracked as a separate host-routing integration so the host's allowlisted command surface remains explicitly gated until wired end-to-end.
 
 | Method | Request Parameters (beyond `session_nonce` + `tab_id`) | Result Summary |
 | --- | --- | --- |
-| `list_tab_groups` | *(none)* | `{ track, groups: SemanticTabGroup[] }` |
+| `list_tab_groups` | *(none)* | `{ track, groups: SemanticTabGroup[] }` (in native mode, includes pending metadata-only groups with `native_group_id: null`) |
 | `ensure_tab_group` | `title`, optional `color`, optional `origin_patterns` | `{ track, group, created }` |
 | `assign_tab_to_group` | `group`, optional `target_tab_id` (defaults to paired `tab_id`), optional `color`, optional `origin_pattern` | `{ track, group, tab_id }` |
-| `resolve_tab_in_group` | `group`, optional `url_hint`, optional `title_hint`, optional `create_if_missing`, optional `color` | `{ group, track, matched_by, tab_id, url, title, requires_explicit_pairing, created }` |
+| `resolve_tab_in_group` | `group`, optional `url_hint`, optional `title_hint`, optional `create_if_missing`, optional `color` | `{ group, track, matched_by, tab_id, url, title, requires_explicit_pairing, created, metadata_unavailable? }` |
 
 ### 2.3 Group-First Lookup Order
 
-When resolving a tab for a named workspace group (`resolve_tab_in_group`), both the browser extension (`tab-groups.ts`) and the Rust bridge helper (`dcc_cua_browser::tab_groups::resolve_candidate_in_group`) apply the exact same deterministic priority:
+When resolving a tab for a named workspace group (`resolve_tab_in_group`), the extension (`tab-groups.ts`) builds group membership and candidate details from a single tab snapshot and applies deterministic priority:
 
-1. **`paired_tab`**: If the currently paired `tab_id` belongs to the matching group (and still exists), return it immediately with `requires_explicit_pairing: false`.
-2. **`origin_hint`**: Among tabs in the matching group, prefer an exact URL match, then a same-origin match against `url_hint` (or URL prefix match when `url_hint` includes a path).
+1. **`paired_tab`**: If the currently paired `tab_id` belongs to the matching group and is live in the tab snapshot, return it immediately with `requires_explicit_pairing: false`.
+2. **`origin_hint`**: Among tabs in the matching group, compare parsed URL origins strictly before checking path prefixes, preferring exact URL > path prefix > same origin.
 3. **`title_hint`**: Among tabs in the matching group, match a case-insensitive substring of `title_hint` against the tab title.
 4. **`group_tab`**: If no hint was supplied and the group already contains tabs, prefer the active tab in the group, otherwise the first tab in the group.
-5. **`created_tab`**: Only when `create_if_missing: true` and `url_hint` is a valid credential-free `http://` or `https://` URL, create a new tab at `url_hint` and assign it to the group.
-6. **`none`**: Otherwise return `tab_id: null` without spawning an orphan tab.
+5. **`created_tab` (extension-only)**: Only when `create_if_missing: true`, `url_hint` is a valid credential-free `http://` or `https://` URL, **and** no existing group member had unreadable metadata under `activeTab` (`metadata_unavailable !== true`), create a new tab at `url_hint` and assign it to the group (closing the newly created tab if grouping fails before assignment).
+6. **`none`**: Otherwise return `tab_id: null` (with `metadata_unavailable: true` if group members existed whose URL/title could not be read under `activeTab`) without spawning an orphan or duplicate tab.
 
 ### 2.4 Rust Bridge Integration (`crates/dcc-cua-browser`)
 
 `dcc_cua_browser::tab_groups` provides:
 
 - Strongly typed models (`SemanticTabGroup`, `TabGroupColor`, `TabGroupTrack`, `TabGroupMatchKind`, `TabGroupResolution`, `TabCandidate`) serialized identically to the extension protocol.
-- Fail-closed request validation and native-host request framing helpers (`frame_list_tab_groups_request`, `frame_ensure_tab_group_request`, `frame_assign_tab_to_group_request`, `frame_resolve_tab_in_group_request`) bound to a `BridgePairingContext { session_nonce, tab_id }`.
-- Pure group-first resolution (`resolve_candidate_in_group`) so `dcc-cua-core` and `dcc-cua-host` can evaluate group lookup results deterministically and enforce pairing boundaries before issuing tab mutations.
+- Fail-closed request validation (enforcing protocol bounds on the raw emitted strings and rejecting credential-bearing `url_hint` / `origin_pattern` values) and native-host request framing helpers (`frame_list_tab_groups_request`, `frame_ensure_tab_group_request`, `frame_assign_tab_to_group_request`, `frame_resolve_tab_in_group_request`) bound to a `BridgePairingContext { session_nonce, tab_id }`.
+- Pure, side-effect-free group-first resolution (`resolve_candidate_in_group`):
+  - **No creation path**: `resolve_candidate_in_group` never creates browser tabs (`created_tab` is extension-only); when no candidate matches, it returns `TabGroupMatchKind::None`.
+  - **Live-tab proof required**: returning `TabGroupMatchKind::PairedTab` requires `candidates` to contain the live `TabCandidate` for `paired_tab_id`; an empty `candidates` slice never resolves a paired tab.
 
 ---
 
