@@ -291,7 +291,7 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
     }
     reject_unknown_flags(&command, &flags)?;
     if is_help_request(&command, &flags) {
-        print_help()?;
+        print_help_for(&command, &flags)?;
         return Ok(());
     }
     if command == "__private-worker" {
