@@ -91,6 +91,7 @@ fn post_snapshot_publishes_image_coordinates_separate_from_native_bounds(#[case]
         json!({
             "kind":"exact_window_image_pixels", "origin":"top_left", "width":1568, "height":960,
             "dimensions_source":"encoded_png_ihdr", "source_rect":bounds,
+            "source_rect_coordinate_space":"physical_desktop_pixels",
         })
     );
     assert_eq!(response["observation_required"], false);
