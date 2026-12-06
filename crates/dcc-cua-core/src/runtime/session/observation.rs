@@ -263,13 +263,11 @@ impl ComputerUseSession {
                 "CUA returned a non-PNG or truncated screenshot",
             )
         })?;
-        let accessibility = result
+        let mut accessibility = result
             .structured_json
             .as_deref()
             .and_then(|json| serde_json::from_str(json).ok())
             .unwrap_or_else(|| json!({}));
-        #[cfg(windows)]
-        let mut accessibility = accessibility;
         #[cfg(windows)]
         if !crate::windows_uia_fallback::accessibility_has_closed_policy_tiers(&accessibility) {
             match self
@@ -318,6 +316,10 @@ impl ComputerUseSession {
             }),
             session_id: self.session_id.clone(),
         };
+        crate::observation_bounds::enrich_accessibility_observation_bounds(
+            &mut accessibility,
+            &observation,
+        );
         self.remember_sdk_element_tokens(&accessibility, &observation);
         self.target = Some(target);
         self.observation = Some(observation.clone());
@@ -809,7 +811,7 @@ impl ComputerUseSession {
         .await;
         let captured = self.finish_observation_sensitive_attempt(exact_capture)?;
         let fallback = captured.fallback;
-        let accessibility = self
+        let mut accessibility = self
             .visual_fallback_accessibility(target, max_elements, max_depth, fallback)
             .await;
         let final_target = self
@@ -939,6 +941,10 @@ impl ComputerUseSession {
             capture_provenance,
             session_id: self.session_id.clone(),
         };
+        crate::observation_bounds::enrich_accessibility_observation_bounds(
+            &mut accessibility,
+            &observation,
+        );
         self.target = Some(final_target);
         self.observation = Some(observation.clone());
         Ok(ComputerUseScreenshot {
@@ -1178,11 +1184,11 @@ impl ComputerUseSession {
         let target = self.require_observed_target_available().await?;
         self.require_observed_exact_window_observation_available()?;
         #[cfg(windows)]
-        let accessibility = self
+        let mut accessibility = self
             .windows_accessibility_snapshot(&target, max_elements, max_depth)
             .await?;
         #[cfg(not(windows))]
-        let accessibility = {
+        let mut accessibility = {
             let result = call_driver_tool(
                 &self.driver.driver,
                 "get_window_state",
@@ -1215,6 +1221,10 @@ impl ComputerUseSession {
         self.require_observed_exact_window_observation_available()?;
         let target = self.require_observed_target_available().await?;
         let observation = semantic_observation(&self.session_id, &target, &accessibility);
+        crate::observation_bounds::enrich_accessibility_observation_bounds(
+            &mut accessibility,
+            &observation,
+        );
         self.remember_sdk_element_tokens(&accessibility, &observation);
         self.observation = Some(observation);
         self.target = Some(target);
