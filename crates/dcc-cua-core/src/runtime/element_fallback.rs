@@ -9,6 +9,8 @@
 //! `UnsupportedAction` click errors. It never dispatches pixel input
 //! automatically.
 
+#![cfg_attr(not(windows), allow(dead_code, unused_imports))]
+
 use std::collections::HashMap;
 
 use serde_json::Value;
