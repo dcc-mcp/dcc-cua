@@ -532,3 +532,68 @@ fn logical_coordinate_mapper_scales_reversibly_and_bounds_zoom() {
         }
     );
 }
+
+#[rstest]
+fn user_policy_matches_pypi_rule_and_respects_ttl_and_disabled_mode() {
+    use crate::user_policy::{
+        PolicyDecision, PolicyEnforcementMode, PolicyRequest, UserPolicyConfig, UserPolicyEngine,
+        UserPolicyMatch, UserPolicyRule,
+    };
+
+    let now = 1_765_000_000;
+    let engine = UserPolicyEngine::new(UserPolicyConfig {
+        rules: vec![UserPolicyRule {
+            id: "allow-pypi-dcc-mcp".to_owned(),
+            matcher: UserPolicyMatch {
+                app: Some("chrome.exe".to_owned()),
+                origin: Some("https://pypi.org".to_owned()),
+                title_contains: Some("dcc-mcp".to_owned()),
+                categories: vec!["publishing".to_owned()],
+                actions: vec!["click".to_owned(), "type".to_owned()],
+            },
+            decision: PolicyDecision::Allow,
+            expires_at_unix: Some(now + 600),
+            note: None,
+        }],
+        ..Default::default()
+    });
+
+    let ok = engine.evaluate(
+        &PolicyRequest {
+            app: Some("chrome.exe".to_owned()),
+            origin: Some("https://pypi.org/manage/organization/dcc-mcp/publishing/".to_owned()),
+            title: Some("Trusted Publisher Management for 'dcc-mcp' · PyPI".to_owned()),
+            category: "publishing".to_owned(),
+            action: "click".to_owned(),
+        },
+        now,
+    );
+    assert_eq!(ok.decision, PolicyDecision::Allow);
+
+    let expired = engine.evaluate(
+        &PolicyRequest {
+            app: Some("chrome.exe".to_owned()),
+            origin: Some("https://pypi.org/manage/organization/dcc-mcp/publishing/".to_owned()),
+            title: Some("Trusted Publisher Management for 'dcc-mcp' · PyPI".to_owned()),
+            category: "publishing".to_owned(),
+            action: "click".to_owned(),
+        },
+        now + 601,
+    );
+    assert_eq!(expired.decision, PolicyDecision::Ask);
+
+    let disabled = UserPolicyEngine::new(UserPolicyConfig {
+        enforcement: PolicyEnforcementMode::Disabled,
+        default_decision: PolicyDecision::Deny,
+        ..Default::default()
+    })
+    .evaluate(
+        &PolicyRequest {
+            category: "publishing".to_owned(),
+            action: "click".to_owned(),
+            ..Default::default()
+        },
+        now,
+    );
+    assert_eq!(disabled.decision, PolicyDecision::Allow);
+}
