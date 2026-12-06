@@ -14,6 +14,7 @@ mod cross_client_task_authorization;
 mod endpoint;
 mod error_contract;
 mod extension_input;
+mod policy_confirmation;
 mod recording_audio;
 mod request_contract;
 mod request_handler;
@@ -66,6 +67,7 @@ pub use dcc_cua_protocol::{
     MAX_SESSIONS_PER_CONNECTION, MIN_SESSION_IDLE_TIMEOUT_MS,
 };
 pub use error_contract::{HostError, HostProtocolErrorCode, HostTransport};
+pub use policy_confirmation::PolicyBackedConfirmationHost;
 use request_handler::handle_request_with_security_services;
 use secret_vault::{
     BoundSecretRequest, BrowserTypeResolution, capture_clipboard_secret, require_secret_vault,
