@@ -37,6 +37,8 @@ mod windows_uia_fallback;
 
 pub use context_only::context_only_diagnostics;
 pub use contracts::*;
+#[cfg(windows)]
+pub use dcc_cua_platform_windows::set_trusted_buddy_overlay_pid;
 pub use dcc_cua_showcase::RecordingAuthorization;
 pub use diagnostics_only::diagnostics_only;
 pub use execution_fence::{

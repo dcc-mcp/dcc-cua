@@ -54,11 +54,20 @@ impl BuddyTransport for MockSyncTransport {
     fn write_frame(&mut self, jsonl: &str) -> std::io::Result<()> {
         let cmd = BuddyCommand::from_jsonl(jsonl)
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-        if let BuddyCommand::YieldOverlay { request, .. } = &cmd {
-            self.responses.push_back(format!(
-                "{{\"token\":{},\"yielded\":true,\"elapsed_ms\":1}}\n",
-                request.token
-            ));
+        match &cmd {
+            BuddyCommand::YieldOverlay { request, .. } => {
+                self.responses.push_back(format!(
+                    "{{\"token\":{},\"yielded\":true,\"elapsed_ms\":1}}\n",
+                    request.token
+                ));
+            }
+            BuddyCommand::Ping { token } => {
+                self.responses.push_back(format!(
+                    "{{\"pong\":{},\"version\":\"0.2.2\",\"protocol_version\":2,\"pid\":4242}}\n",
+                    token
+                ));
+            }
+            _ => {}
         }
         self.commands.lock().unwrap().push(cmd);
         Ok(())
@@ -151,7 +160,7 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
     let sessions = ConnectionSessions::with_buddy_client(client);
     assert!(sessions.buddy.is_connected());
 
-    emit_window_session_start(
+    assert!(emit_window_session_start(
         &sessions.buddy,
         "sess-1",
         101,
@@ -162,7 +171,7 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
             "title": "Autodesk Maya",
             "bounds": [10, 20, 800, 600]
         }),
-    );
+    ));
 
     // Semantic snapshots do not trigger YieldOverlay.
     assert!(
@@ -225,7 +234,7 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
     let deadline = Instant::now() + Duration::from_secs(2);
     let (events, restores): (Vec<BuddyEvent>, Vec<u64>) = loop {
         let guard = emitted.lock().unwrap();
-        if guard.len() >= 11 {
+        if guard.len() >= 10 {
             let events = guard
                 .iter()
                 .filter_map(|cmd| match cmd {
@@ -245,23 +254,26 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
         drop(guard);
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for 11 emitted buddy commands"
+            "timed out waiting for 10 emitted buddy commands"
         );
         std::thread::sleep(Duration::from_millis(5));
     };
-    assert_eq!(events.len(), 10);
-    assert!(matches!(
-        &events[0],
-        BuddyEvent::SessionStart {
-            session,
-            role: BuddyRole::Lead,
-            label,
-            target: Some(t),
+    assert_eq!(events.len(), 9);
+    assert!(synced.lock().unwrap().iter().any(|cmd| matches!(
+        cmd,
+        BuddyCommand::Emit {
+            event: BuddyEvent::SessionStart {
+                session,
+                role: BuddyRole::Lead,
+                label,
+                target: Some(t),
+                ..
+            },
             ..
         } if session == "sess-1" && label == "CUA: Autodesk Maya" && t.hwnd == Some(0xDEAD)
-    ));
+    )));
     assert!(matches!(
-        &events[1],
+        &events[0],
         BuddyEvent::Status {
             session,
             status: BuddyStatus::Capture,
@@ -269,7 +281,7 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
         } if session == "sess-1"
     ));
     assert!(matches!(
-        &events[2],
+        &events[1],
         BuddyEvent::Orav {
             session,
             phase: OravPhase::Observe,
@@ -278,7 +290,7 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
         } if session == "sess-1"
     ));
     assert!(matches!(
-        &events[3],
+        &events[2],
         BuddyEvent::Orav {
             session,
             phase: OravPhase::Observe,
@@ -287,10 +299,19 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
         } if session == "sess-1"
     ));
     assert!(matches!(
-        &events[4],
+        &events[3],
         BuddyEvent::Status {
             session,
             status: BuddyStatus::Done,
+            ..
+        } if session == "sess-1"
+    ));
+    assert!(matches!(
+        &events[4],
+        BuddyEvent::Interaction {
+            session,
+            kind: InteractionKind::Type { text_len: 5 },
+            phase: InteractionPhase::Begin,
             ..
         } if session == "sess-1"
     ));
@@ -299,7 +320,7 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
         BuddyEvent::Interaction {
             session,
             kind: InteractionKind::Type { text_len: 5 },
-            phase: InteractionPhase::Begin,
+            phase: InteractionPhase::End,
             ..
         } if session == "sess-1"
     ));
@@ -307,8 +328,8 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
         &events[6],
         BuddyEvent::Interaction {
             session,
-            kind: InteractionKind::Type { text_len: 5 },
-            phase: InteractionPhase::End,
+            kind: InteractionKind::Click { .. },
+            phase: InteractionPhase::Begin,
             ..
         } if session == "sess-1"
     ));
@@ -317,33 +338,62 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
         BuddyEvent::Interaction {
             session,
             kind: InteractionKind::Click { .. },
-            phase: InteractionPhase::Begin,
-            ..
-        } if session == "sess-1"
-    ));
-    assert!(matches!(
-        &events[8],
-        BuddyEvent::Interaction {
-            session,
-            kind: InteractionKind::Click { .. },
             phase: InteractionPhase::Cancel,
             ..
         } if session == "sess-1"
     ));
     assert!(matches!(
-        &events[9],
+        &events[8],
         BuddyEvent::SessionEnd { session } if session == "sess-1"
     ));
 
     let sync_cmds = synced.lock().unwrap();
-    assert_eq!(sync_cmds.len(), 1);
-    assert!(matches!(
-        &sync_cmds[0],
-        BuddyCommand::YieldOverlay { request, .. } if request.hwnd == Some(0xDEAD)
-    ));
-    if let BuddyCommand::YieldOverlay { request, .. } = &sync_cmds[0] {
-        assert_eq!(restores, vec![request.token]);
+    let yield_req = sync_cmds
+        .iter()
+        .find_map(|cmd| match cmd {
+            BuddyCommand::YieldOverlay { request, .. } => Some(request),
+            _ => None,
+        })
+        .expect("YieldOverlay must be sent over sync transport");
+    assert_eq!(yield_req.hwnd, Some(0xDEAD));
+    assert_eq!(restores, vec![yield_req.token]);
+}
+
+struct FailingSyncTransport;
+
+impl BuddyTransport for FailingSyncTransport {
+    fn write_frame(&mut self, _jsonl: &str) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "simulated daemon disconnect",
+        ))
     }
+
+    fn read_line_timeout(&mut self, _timeout: Duration) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+#[rstest]
+fn sync_session_start_failure_returns_false_and_disconnects() {
+    let client = BuddyClient::from_transports(
+        "mock://failing-buddy",
+        Box::new(MockEmitTransport {
+            commands: Arc::new(Mutex::new(Vec::new())),
+        }),
+        Box::new(FailingSyncTransport),
+    );
+    assert!(client.is_connected());
+    assert!(!emit_window_session_start(
+        &client,
+        "sess-fail",
+        101,
+        0xDEAD,
+        "maya.exe",
+        &serde_json::json!({"title": "Maya"}),
+    ));
+    assert!(!client.is_connected());
+    assert!(!emit_desktop_session_start(&client, "desktop-fail"));
 }
 
 #[derive(Clone, Default)]
@@ -615,16 +665,23 @@ async fn desktop_capture_handlers_yield_and_restore_overlay_with_none_hwnd() {
     };
 
     let sync_cmds = synced.lock().unwrap();
-    assert_eq!(sync_cmds.len(), expected_yields);
+    assert!(sync_cmds.iter().any(|cmd| matches!(
+        cmd,
+        BuddyCommand::Emit {
+            event: BuddyEvent::SessionStart { .. },
+            ..
+        }
+    )));
     let expected_tokens: Vec<u64> = sync_cmds
         .iter()
-        .map(|cmd| match cmd {
+        .filter_map(|cmd| match cmd {
             BuddyCommand::YieldOverlay { request, .. } => {
                 assert_eq!(request.hwnd, None);
-                request.token
+                Some(request.token)
             }
-            other => panic!("unexpected sync command: {other:?}"),
+            _ => None,
         })
         .collect();
+    assert_eq!(expected_tokens.len(), expected_yields);
     assert_eq!(restores, expected_tokens);
 }

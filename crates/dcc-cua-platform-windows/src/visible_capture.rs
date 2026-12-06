@@ -625,6 +625,21 @@ pub(super) struct RootZOrderEnumeration {
 
 const DCC_BUDDY_OVERLAY_CLASS: &str = "DCC.Buddy.Overlay.v1";
 
+static TRUSTED_BUDDY_OVERLAY_PID: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(0);
+
+/// Bind the live `dcc-buddy-daemon` process ID whose `DCC.Buddy.Overlay.v1`
+/// window is trusted for click-through exemption. Passing `None` clears the
+/// exemption so no foreign or stale overlay process is exempted.
+pub fn set_trusted_buddy_overlay_pid(pid: Option<u32>) {
+    TRUSTED_BUDDY_OVERLAY_PID.store(pid.unwrap_or(0), std::sync::atomic::Ordering::Release);
+}
+
+fn trusted_buddy_overlay_pid() -> Option<u32> {
+    let pid = TRUSTED_BUDDY_OVERLAY_PID.load(std::sync::atomic::Ordering::Acquire);
+    (pid != 0).then_some(pid)
+}
+
 fn is_trusted_buddy_process_name(image_path: &str) -> bool {
     let file_name = image_path.rsplit(['\\', '/']).next().unwrap_or(image_path);
     file_name.eq_ignore_ascii_case("dcc-buddy-daemon.exe")
@@ -639,9 +654,12 @@ fn window_belongs_to_trusted_buddy(window: HWND) -> bool {
         QueryFullProcessImageNameW,
     };
 
+    let Some(expected_pid) = trusted_buddy_overlay_pid() else {
+        return false;
+    };
     let mut pid = 0_u32;
     unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
-    if pid == 0 {
+    if pid == 0 || pid != expected_pid {
         return false;
     }
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
@@ -1317,7 +1335,9 @@ fn capture_desktop_window(
 
 #[cfg(test)]
 mod buddy_overlay_tests {
-    use super::is_trusted_buddy_process_name;
+    use super::{
+        is_trusted_buddy_process_name, set_trusted_buddy_overlay_pid, trusted_buddy_overlay_pid,
+    };
 
     #[test]
     fn trusted_buddy_process_names_require_exact_executable_match() {
@@ -1332,5 +1352,20 @@ mod buddy_overlay_tests {
             r"C:\Windows\System32\notepad.exe"
         ));
         assert!(!is_trusted_buddy_process_name("dcc-buddy-daemon-spoof.exe"));
+    }
+
+    #[test]
+    fn trusted_buddy_overlay_pid_requires_nonzero_binding() {
+        set_trusted_buddy_overlay_pid(None);
+        assert_eq!(trusted_buddy_overlay_pid(), None);
+
+        set_trusted_buddy_overlay_pid(Some(0));
+        assert_eq!(trusted_buddy_overlay_pid(), None);
+
+        set_trusted_buddy_overlay_pid(Some(4242));
+        assert_eq!(trusted_buddy_overlay_pid(), Some(4242));
+
+        set_trusted_buddy_overlay_pid(None);
+        assert_eq!(trusted_buddy_overlay_pid(), None);
     }
 }

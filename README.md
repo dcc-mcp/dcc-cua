@@ -171,10 +171,10 @@ and the Chrome MV3 browser extension (`browser-extension/chrome/swarm-overlay.ts
 Start or verify the companion overlay daemon directly from the CLI:
 
 ```powershell
-# Start dcc-buddy-daemon (requires dcc-buddy v0.2.2+)
+# Start dcc-buddy-daemon with the default voxy skin (requires dcc-buddy v0.2.2+)
 dcc-buddy daemon --skin voxy
 
-# Switch to a Codex Pet or custom studio skin pack
+# Or start a fresh daemon with a Codex Pet / custom skin pack (stop any existing daemon first)
 dcc-buddy daemon --skin codex:boba
 
 # Inspect live daemon health, active sessions, and Protocol v2 snapshot

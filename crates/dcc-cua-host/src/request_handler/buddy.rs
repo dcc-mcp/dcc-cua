@@ -4,10 +4,12 @@
 //! helper reduces to an inline atomic load (`< 2 ns`) with zero heap allocation
 //! and zero blocking I/O.
 
+use std::time::Duration;
+
 use dcc_buddy_client::BuddyClient;
 use dcc_buddy_protocol::{
-    BuddyRole, BuddyStatus, InteractionKind, InteractionPhase, OravPhase, ScreenPoint, ScreenRect,
-    TargetRef,
+    BuddyEvent, BuddyRole, BuddyStatus, DEFAULT_QUERY_TIMEOUT_MS, InteractionKind,
+    InteractionPhase, OravPhase, ScreenPoint, ScreenRect, TargetRef,
 };
 use dcc_cua_browser::{BrowserClickRequest, BrowserPointerRequest};
 use dcc_cua_core::ComputerUseAction;
@@ -54,6 +56,22 @@ pub(crate) fn host_target_ref(host: &HostSession) -> TargetRef {
     }
 }
 
+fn refresh_trusted_buddy_overlay_pid(buddy: &BuddyClient, active: bool) {
+    #[cfg(windows)]
+    {
+        let pid = if active {
+            buddy
+                .ping_default()
+                .and_then(|ack| (ack.pid != 0).then_some(ack.pid))
+        } else {
+            None
+        };
+        dcc_cua_core::set_trusted_buddy_overlay_pid(pid);
+    }
+    #[cfg(not(windows))]
+    let _ = (buddy, active);
+}
+
 pub(crate) fn emit_window_session_start(
     buddy: &BuddyClient,
     session_id: &str,
@@ -63,6 +81,7 @@ pub(crate) fn emit_window_session_start(
     target: &Value,
 ) -> bool {
     if !buddy.is_connected() {
+        refresh_trusted_buddy_overlay_pid(buddy, false);
         return false;
     }
     let target_ref = target_ref_from_window(pid, hwnd, Some(target));
@@ -72,28 +91,39 @@ pub(crate) fn emit_window_session_start(
         .or(target_ref.app.as_deref())
         .filter(|s| !s.is_empty())
         .unwrap_or(app_name);
-    buddy.session_start(
-        session_id,
-        BuddyRole::Lead,
-        None,
-        &format!("CUA: {label}"),
-        None,
-        Some(target_ref),
-    )
+    let ok = buddy.emit_sync(
+        BuddyEvent::SessionStart {
+            session: session_id.to_owned(),
+            role: BuddyRole::Lead,
+            parent: None,
+            label: format!("CUA: {label}"),
+            dcc_type: None,
+            target: Some(target_ref),
+        },
+        Duration::from_millis(DEFAULT_QUERY_TIMEOUT_MS),
+    );
+    refresh_trusted_buddy_overlay_pid(buddy, ok);
+    ok
 }
 
 pub(crate) fn emit_desktop_session_start(buddy: &BuddyClient, session_id: &str) -> bool {
     if !buddy.is_connected() {
+        refresh_trusted_buddy_overlay_pid(buddy, false);
         return false;
     }
-    buddy.session_start(
-        session_id,
-        BuddyRole::Lead,
-        None,
-        "CUA: Desktop",
-        None,
-        None,
-    )
+    let ok = buddy.emit_sync(
+        BuddyEvent::SessionStart {
+            session: session_id.to_owned(),
+            role: BuddyRole::Lead,
+            parent: None,
+            label: "CUA: Desktop".to_owned(),
+            dcc_type: None,
+            target: None,
+        },
+        Duration::from_millis(DEFAULT_QUERY_TIMEOUT_MS),
+    );
+    refresh_trusted_buddy_overlay_pid(buddy, ok);
+    ok
 }
 
 pub(crate) fn emit_session_end(buddy: &BuddyClient, session_id: &str) {
