@@ -236,3 +236,31 @@ fn filter_inventory_strips_ghost_ime_and_zero_area_rows_while_keeping_real_windo
         .unwrap();
     assert_eq!(filtered, vec![real_notepad, minimized_ue]);
 }
+
+#[cfg(windows)]
+#[rstest]
+fn physical_dpi_scope_switches_to_per_monitor_v2_and_restores_caller_context() {
+    use windows_sys::Win32::UI::HiDpi::{
+        AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        DPI_AWARENESS_CONTEXT_UNAWARE, GetThreadDpiAwarenessContext, SetThreadDpiAwarenessContext,
+    };
+
+    let original = unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_UNAWARE) };
+    assert!(!original.is_null());
+    {
+        let _guard = PhysicalDpiScope::enter().expect("PerMonitorV2 context available");
+        let active = unsafe { GetThreadDpiAwarenessContext() };
+        assert_ne!(
+            unsafe {
+                AreDpiAwarenessContextsEqual(active, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+            },
+            0
+        );
+    }
+    let after = unsafe { GetThreadDpiAwarenessContext() };
+    assert_ne!(
+        unsafe { AreDpiAwarenessContextsEqual(after, DPI_AWARENESS_CONTEXT_UNAWARE) },
+        0
+    );
+    let _ = unsafe { SetThreadDpiAwarenessContext(original) };
+}

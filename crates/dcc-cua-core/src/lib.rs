@@ -20,6 +20,7 @@ mod live_observation;
 pub mod macos_frame;
 mod native_task_authorization;
 mod observation;
+pub mod observation_bounds;
 mod platform_process;
 mod policy;
 mod private_worker;
@@ -95,6 +96,12 @@ pub use execution_fence::{
 pub use execution_fence::{register_cursor_renderer_id, wait_for_cursor_restorations};
 pub use input_state::*;
 pub use native_task_authorization::NativeTaskAuthorization;
+pub use observation_bounds::{
+    BOUNDS_OBSERVATION_COORDINATE_SPACE, BoundsConfidence, ElementObservationBounds,
+    ObservationPoint, ObservationRect, PHYSICAL_DESKTOP_COORDINATE_SPACE, dpi_scale_from_dpi,
+    enrich_accessibility_elements_for_space, enrich_accessibility_observation_bounds,
+    map_rect_to_observation, parse_element_bounds, read_element_observation_bounds, rect_center,
+};
 pub use private_worker::run_private_worker;
 #[cfg(target_os = "macos")]
 pub use private_worker::run_private_worker_with_appkit;
