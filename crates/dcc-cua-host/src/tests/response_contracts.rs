@@ -35,6 +35,61 @@ fn host_error_response_serializes_typed_computer_use_details() {
 }
 
 #[rstest]
+#[case::high_confidence(dcc_cua_core::BoundsConfidence::High, false, None, Some("pixel_click"))]
+#[case::low_confidence(dcc_cua_core::BoundsConfidence::Low, true, Some(1.5), None)]
+fn host_error_response_serializes_unsupported_action_observation_fallback(
+    #[case] confidence: dcc_cua_core::BoundsConfidence,
+    #[case] mismatch: bool,
+    #[case] scale: Option<f64>,
+    #[case] expected_fallback: Option<&str>,
+) {
+    let error = HostError::ComputerUse(
+        ComputerUseError::new(
+            ComputerUseErrorCode::UnsupportedAction,
+            "click requires InvokePattern",
+        )
+        .with_details(dcc_cua_core::ComputerUseErrorDetails {
+            bounds_observation: Some(dcc_cua_core::ObservationRect {
+                x: 120.0,
+                y: 240.0,
+                width: 80.0,
+                height: 30.0,
+            }),
+            center_observation: Some(dcc_cua_core::ObservationPoint { x: 160.0, y: 255.0 }),
+            observation_width: Some(1280),
+            observation_height: Some(720),
+            bounds_confidence: Some(confidence),
+            bounds_coordinate_mismatch: Some(mismatch),
+            bounds_estimated_scale: scale,
+            suggested_fallback: expected_fallback.map(str::to_owned),
+            ..Default::default()
+        }),
+    );
+
+    let response = host_error_response(&error);
+
+    assert_eq!(response["code"], "unsupported_action");
+    assert_eq!(
+        response["details"]["bounds_observation"],
+        json!({"x": 120.0, "y": 240.0, "width": 80.0, "height": 30.0})
+    );
+    assert_eq!(
+        response["details"]["center_observation"],
+        json!({"x": 160.0, "y": 255.0})
+    );
+    assert_eq!(response["details"]["observation_width"], 1280);
+    assert_eq!(response["details"]["observation_height"], 720);
+    assert_eq!(response["details"]["bounds_confidence"], json!(confidence));
+    assert_eq!(response["details"]["bounds_coordinate_mismatch"], mismatch);
+    assert_eq!(
+        response["details"]
+            .get("suggested_fallback")
+            .and_then(Value::as_str),
+        expected_fallback
+    );
+}
+
+#[rstest]
 fn host_error_response_preserves_root_bounds_failure_without_minting_observation() {
     let capture: dcc_cua_core::ComputerUseCaptureDiagnostic = serde_json::from_value(json!({
         "stage":"visible_desktop_proof", "reason":"root_bounds_invalid",

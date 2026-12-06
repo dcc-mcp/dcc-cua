@@ -1535,6 +1535,19 @@ fn missing_accessibility_provider_is_a_typed_terminal_worker_error() {
 
 #[cfg(windows)]
 #[rstest]
+fn unsupported_action_is_a_typed_worker_error() {
+    let error = ensure_ok(&json!({
+        "ok": false,
+        "error": "unsupported_action",
+        "message": "click requires InvokePattern, TogglePattern, ExpandCollapsePattern, LegacyIAccessiblePattern, or a native button handle",
+    }))
+    .unwrap_err();
+
+    assert!(matches!(error, super::UiaError::UnsupportedAction(_)));
+}
+
+#[cfg(windows)]
+#[rstest]
 fn powershell_root_failure_classification_distinguishes_provider_absence_from_failure() {
     let _guard = policy_fixture_test_guard();
     let mut worker = UiaWorker::start().expect("start accessibility failure fixture worker");

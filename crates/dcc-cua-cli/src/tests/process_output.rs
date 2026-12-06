@@ -541,3 +541,96 @@ fn completion_unknown_guidance_precedes_unrelated_capture_proof() {
     );
     assert!(!value.to_string().contains("PRIVATE_"));
 }
+
+#[rstest]
+fn unsupported_action_high_confidence_projects_observation_center_and_pixel_click_fallback() {
+    use dcc_cua_core::{
+        BoundsConfidence, ComputerUseErrorDetails, ObservationPoint, ObservationRect,
+    };
+    let error = ComputerUseError::new(
+        ComputerUseErrorCode::UnsupportedAction,
+        "PRIVATE_ELEMENT_TEXT click requires InvokePattern",
+    )
+    .with_details(ComputerUseErrorDetails {
+        bounds_observation: Some(ObservationRect {
+            x: 100.0,
+            y: 200.0,
+            width: 160.0,
+            height: 40.0,
+        }),
+        center_observation: Some(ObservationPoint { x: 180.0, y: 220.0 }),
+        observation_width: Some(1280),
+        observation_height: Some(720),
+        bounds_confidence: Some(BoundsConfidence::High),
+        bounds_coordinate_mismatch: Some(false),
+        suggested_fallback: Some("pixel_click".into()),
+        ..Default::default()
+    });
+
+    let value = fatal_error_value(&error);
+
+    assert_eq!(value["success"], false);
+    assert_eq!(value["error"]["code"], "unsupported_action");
+    assert_eq!(
+        value["error"]["details"],
+        json!({
+            "bounds_observation": {"x": 100.0, "y": 200.0, "width": 160.0, "height": 40.0},
+            "center_observation": {"x": 180.0, "y": 220.0},
+            "observation_width": 1280,
+            "observation_height": 720,
+            "bounds_confidence": "high",
+            "bounds_coordinate_mismatch": false,
+            "suggested_fallback": "pixel_click",
+        })
+    );
+    assert!(!value.to_string().contains("PRIVATE_"));
+}
+
+#[rstest]
+fn unsupported_action_low_confidence_omits_pixel_click_fallback_even_if_set() {
+    use dcc_cua_core::{
+        BoundsConfidence, ComputerUseErrorDetails, ObservationPoint, ObservationRect,
+    };
+    let error = ComputerUseError::new(
+        ComputerUseErrorCode::UnsupportedAction,
+        "PRIVATE_ELEMENT_TEXT click requires InvokePattern",
+    )
+    .with_details(ComputerUseErrorDetails {
+        bounds_observation: Some(ObservationRect {
+            x: 300.0,
+            y: 400.0,
+            width: 200.0,
+            height: 60.0,
+        }),
+        center_observation: Some(ObservationPoint { x: 400.0, y: 430.0 }),
+        observation_width: Some(1000),
+        observation_height: Some(800),
+        bounds_confidence: Some(BoundsConfidence::Low),
+        bounds_coordinate_mismatch: Some(true),
+        bounds_estimated_scale: Some(1.5),
+        // Even if a caller somehow sets suggested_fallback, low confidence must drop it.
+        suggested_fallback: Some("pixel_click".into()),
+        ..Default::default()
+    });
+
+    let value = fatal_error_value(&error);
+
+    assert_eq!(value["success"], false);
+    assert_eq!(value["error"]["code"], "unsupported_action");
+    assert_eq!(value["error"]["details"]["bounds_confidence"], "low");
+    assert_eq!(
+        value["error"]["details"]["bounds_coordinate_mismatch"],
+        true
+    );
+    assert_eq!(value["error"]["details"]["bounds_estimated_scale"], 1.5);
+    assert_eq!(
+        value["error"]["details"]["center_observation"],
+        json!({"x": 400.0, "y": 430.0})
+    );
+    assert!(
+        value["error"]["details"]
+            .get("suggested_fallback")
+            .is_none()
+    );
+    assert!(!value.to_string().contains("PRIVATE_"));
+}

@@ -44,6 +44,12 @@ enum TaskRemoteSuggestedDeliveryMode {
     Background,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum TaskRemoteSuggestedFallback {
+    PixelClick,
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, Deserialize)]
 struct TaskRemoteErrorDetails {
     #[serde(flatten)]
@@ -85,6 +91,22 @@ struct TaskRemoteErrorDetails {
     background_delivery_viable: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     suggested_delivery_mode: Option<TaskRemoteSuggestedDeliveryMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bounds_observation: Option<dcc_cua_core::ObservationRect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    center_observation: Option<dcc_cua_core::ObservationPoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    observation_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bounds_confidence: Option<dcc_cua_core::BoundsConfidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bounds_coordinate_mismatch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bounds_estimated_scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    suggested_fallback: Option<TaskRemoteSuggestedFallback>,
 }
 
 pub(super) fn remote_error_field<T: serde::de::DeserializeOwned>(
@@ -113,6 +135,24 @@ pub(super) fn project_task_remote_error(
         activation_probe: remote_error_field(remote_details, "activation_probe"),
         capture_preparation: remote_error_field(remote_details, "capture_preparation"),
     };
+    let bounds_confidence: Option<dcc_cua_core::BoundsConfidence> =
+        remote_error_field(remote_details, "bounds_confidence");
+    let bounds_observation =
+        remote_error_field::<dcc_cua_core::ObservationRect>(remote_details, "bounds_observation")
+            .filter(|rect| {
+                rect.x.is_finite()
+                    && rect.y.is_finite()
+                    && rect.width.is_finite()
+                    && rect.height.is_finite()
+                    && rect.width > 0.0
+                    && rect.height > 0.0
+            });
+    let center_observation =
+        remote_error_field::<dcc_cua_core::ObservationPoint>(remote_details, "center_observation")
+            .filter(|point| point.x.is_finite() && point.y.is_finite());
+    let suggested_fallback = (bounds_confidence == Some(dcc_cua_core::BoundsConfidence::High))
+        .then(|| remote_error_field(remote_details, "suggested_fallback"))
+        .flatten();
     let mut details = TaskRemoteErrorDetails {
         diagnostic: diagnostic.clone(),
         native_input_fence: remote_error_field(remote_details, "native_input_fence")
@@ -146,6 +186,23 @@ pub(super) fn project_task_remote_error(
             "background_delivery_viable",
         ),
         suggested_delivery_mode: remote_error_field(remote_details, "suggested_delivery_mode"),
+        bounds_observation,
+        center_observation,
+        observation_width: remote_error_field::<u32>(remote_details, "observation_width")
+            .filter(|width| *width > 0),
+        observation_height: remote_error_field::<u32>(remote_details, "observation_height")
+            .filter(|height| *height > 0),
+        bounds_confidence,
+        bounds_coordinate_mismatch: remote_error_field(
+            remote_details,
+            "bounds_coordinate_mismatch",
+        ),
+        bounds_estimated_scale: remote_error_field::<f64>(
+            remote_details,
+            "bounds_estimated_scale",
+        )
+        .filter(|scale| scale.is_finite() && *scale > 0.0),
+        suggested_fallback,
     };
     if method == "set_window_frame" {
         details = native_frame_failure_projection(remote_details)

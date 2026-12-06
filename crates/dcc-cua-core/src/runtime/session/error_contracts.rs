@@ -55,6 +55,7 @@ pub(super) fn mutation_known_failure(
 
 #[cfg(any(windows, test))]
 pub(super) fn local_mutation_attempt_failure(error: ComputerUseError) -> ComputerUseError {
+    let original_details = error.details.map(|details| *details).unwrap_or_default();
     ComputerUseError::new(error.code, error.message).with_details(ComputerUseErrorDetails {
         phase: Some(ComputerUseErrorPhase::LocalMutationDispatch),
         action_attempted: Some(true),
@@ -66,7 +67,7 @@ pub(super) fn local_mutation_attempt_failure(error: ComputerUseError) -> Compute
         automatic_input: Some(false),
         blind_retry: Some(false),
         fresh_observation_required: Some(true),
-        ..Default::default()
+        ..original_details
     })
 }
 

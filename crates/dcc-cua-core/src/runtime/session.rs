@@ -156,6 +156,7 @@ impl ComputerUseSession {
             target: None,
             observation: None,
             sdk_element_tokens: None,
+            observed_element_bounds: None,
             #[cfg(windows)]
             native_frame_metadata: None,
             #[cfg(windows)]
@@ -921,7 +922,9 @@ impl ComputerUseSession {
             // UIA Invoke/Toggle/Value patterns are semantic automation, not
             // physical pointer or keyboard injection. Keep the truthful
             // generic activity while the platform adapter performs them.
-            let result = fallback.perform(action).await;
+            let result = fallback.perform(action).await.map_err(|error| {
+                self.enrich_unsupported_element_click_error(action, &observation, error)
+            });
             let result = self.finish_local_mutation_attempt(result);
             let mut result = self.finish_observation_sensitive_attempt(result)?;
             result.value = json!({
@@ -1161,7 +1164,7 @@ impl ComputerUseSession {
     }
 
     #[cfg(any(windows, test))]
-    fn finish_local_mutation_attempt<T>(
+    pub(super) fn finish_local_mutation_attempt<T>(
         &mut self,
         result: ComputerUseResult<T>,
     ) -> ComputerUseResult<T> {
@@ -1184,6 +1187,7 @@ impl ComputerUseSession {
             self.capture_popup_metadata = None;
         }
         self.sdk_element_tokens = None;
+        self.observed_element_bounds = None;
         self.action_evidence_epoch = self.action_evidence_epoch.advanced();
         if let Some(fence) = self
             .live_observation

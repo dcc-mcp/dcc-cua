@@ -216,6 +216,7 @@ fn map_error(error: UiaError) -> ComputerUseError {
         UiaError::PermissionDenied(_) | UiaError::InvalidAction(_) => {
             ComputerUseErrorCode::InvalidAction
         }
+        UiaError::UnsupportedAction(_) => ComputerUseErrorCode::UnsupportedAction,
         UiaError::NoAccessibilityProvider(_) => ComputerUseErrorCode::NoAccessibilityProvider,
         UiaError::Unsupported
         | UiaError::BackendUnavailable(_)

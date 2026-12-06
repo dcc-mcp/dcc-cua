@@ -575,6 +575,7 @@ fn error_detail(error: &UiaError) -> &str {
         | UiaError::StaleSnapshot(message)
         | UiaError::PermissionDenied(message)
         | UiaError::InvalidAction(message)
+        | UiaError::UnsupportedAction(message)
         | UiaError::NoAccessibilityProvider(message)
         | UiaError::BackendUnavailable(message)
         | UiaError::OperationFailed(message) => message,
@@ -1288,7 +1289,7 @@ pub(crate) fn ensure_ok(value: &Value) -> Result<(), UiaError> {
         "stale_observation" | "not_found" => Err(UiaError::StaleSnapshot(message)),
         "permission_denied" => Err(UiaError::PermissionDenied(message)),
         "invalid_target" | "missing_window" => Err(UiaError::InvalidTarget(message)),
-        "unsupported_action" => Err(UiaError::InvalidAction(message)),
+        "unsupported_action" => Err(UiaError::UnsupportedAction(message)),
         "no_accessibility_provider" => Err(UiaError::NoAccessibilityProvider(message)),
         _ => Err(UiaError::OperationFailed(message)),
     }

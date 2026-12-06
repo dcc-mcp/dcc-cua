@@ -1,7 +1,10 @@
 //! Fixed, allowlisted one-shot terminal failure envelopes.
 
 use dcc_cua_client::HostClientError;
-use dcc_cua_core::{ComputerUseError, ComputerUseErrorCode};
+use dcc_cua_core::{
+    BoundsConfidence, ComputerUseError, ComputerUseErrorCode, ComputerUseErrorDetails,
+    ObservationPoint, ObservationRect,
+};
 use serde_json::{Value, json};
 
 use crate::cli_args::CliUsageError;
@@ -15,6 +18,85 @@ pub(super) const OVERLAY_EXCLUSION_MESSAGE: &str =
     "Another DCC-CUA cursor overlay did not acknowledge capture exclusion.";
 pub(super) const CAPTURE_PROOF_MESSAGE: &str =
     "Exact-window capture was refused; see the content-free native proof details.";
+pub(super) const UNSUPPORTED_ACTION_MESSAGE: &str =
+    "The target element does not support the requested semantic action.";
+
+fn finite_observation_rect(rect: ObservationRect) -> Option<ObservationRect> {
+    (rect.x.is_finite()
+        && rect.y.is_finite()
+        && rect.width.is_finite()
+        && rect.height.is_finite()
+        && rect.width > 0.0
+        && rect.height > 0.0)
+        .then_some(rect)
+}
+
+fn finite_observation_point(point: ObservationPoint) -> Option<ObservationPoint> {
+    (point.x.is_finite() && point.y.is_finite()).then_some(point)
+}
+
+fn unsupported_action_fallback_details(
+    details: &ComputerUseErrorDetails,
+) -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::new();
+    if let Some(rect) = details.bounds_observation.and_then(finite_observation_rect) {
+        map.insert("bounds_observation".into(), json!(rect));
+    }
+    if let Some(center) = details
+        .center_observation
+        .and_then(finite_observation_point)
+    {
+        map.insert("center_observation".into(), json!(center));
+    }
+    if let Some(width) = details.observation_width.filter(|width| *width > 0) {
+        map.insert("observation_width".into(), json!(width));
+    }
+    if let Some(height) = details.observation_height.filter(|height| *height > 0) {
+        map.insert("observation_height".into(), json!(height));
+    }
+    if let Some(confidence) = details.bounds_confidence {
+        map.insert("bounds_confidence".into(), json!(confidence));
+    }
+    if let Some(mismatch) = details.bounds_coordinate_mismatch {
+        map.insert("bounds_coordinate_mismatch".into(), json!(mismatch));
+    }
+    if let Some(scale) = details
+        .bounds_estimated_scale
+        .filter(|scale| scale.is_finite() && *scale > 0.0)
+    {
+        map.insert("bounds_estimated_scale".into(), json!(scale));
+    }
+    if details.bounds_confidence == Some(BoundsConfidence::High)
+        && details.suggested_fallback.as_deref() == Some("pixel_click")
+    {
+        map.insert("suggested_fallback".into(), json!("pixel_click"));
+    }
+    map
+}
+
+fn unsupported_action_failure(details: Option<&ComputerUseErrorDetails>) -> Value {
+    let mut error_obj = json!({
+        "code": "unsupported_action",
+        "message": UNSUPPORTED_ACTION_MESSAGE,
+    });
+    if let Some(details) = details {
+        let projected = unsupported_action_fallback_details(details);
+        if !projected.is_empty() {
+            error_obj["details"] = Value::Object(projected);
+        }
+    }
+    json!({
+        "success": false,
+        "error": error_obj,
+    })
+}
+
+fn remote_unsupported_action_failure(response: &Value) -> Value {
+    let details = response
+        .get("details")
+        .and_then(|value| serde_json::from_value::<ComputerUseErrorDetails>(value.clone()).ok());
+    unsupported_action_failure(details.as_ref())
+}
 
 fn overlay_exclusion_failure() -> Value {
     json!({
@@ -156,6 +238,9 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
             return crate::lifetime_diagnostics::one_shot_failure("stale_observation")
                 .expect("stale observation has fixed guidance");
         }
+        if error.code == ComputerUseErrorCode::UnsupportedAction {
+            return unsupported_action_failure(error.details.as_deref());
+        }
         return json!({
             "success": false,
             "error": {
@@ -175,6 +260,11 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
             HostClientError::Remote { code, .. } if code == "overlay_exclusion_unavailable"
         ) {
             return overlay_exclusion_failure();
+        }
+        if let HostClientError::Remote { code, response, .. } = error
+            && code == "unsupported_action"
+        {
+            return remote_unsupported_action_failure(response);
         }
         if matches!(
             error,

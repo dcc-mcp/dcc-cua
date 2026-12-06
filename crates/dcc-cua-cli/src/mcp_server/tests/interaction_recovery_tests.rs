@@ -363,6 +363,57 @@ async fn native_background_hints_are_not_needed_to_explain_closed_input(#[case] 
 }
 
 #[rstest]
+#[case::high_confidence("high", false, Some("pixel_click"))]
+#[case::low_confidence("low", true, None)]
+fn unsupported_action_projection_preserves_bounds_and_gates_pixel_click_on_confidence(
+    #[case] confidence: &str,
+    #[case] mismatch: bool,
+    #[case] expected_fallback: Option<&str>,
+) {
+    let error = HostClientError::Remote {
+        code: "unsupported_action".into(),
+        message: "click requires InvokePattern".into(),
+        response: json!({
+            "type": "error",
+            "code": "unsupported_action",
+            "message": "click requires InvokePattern",
+            "details": {
+                "bounds_observation": {"x": 50.0, "y": 60.0, "width": 120.0, "height": 30.0},
+                "center_observation": {"x": 110.0, "y": 75.0},
+                "observation_width": 1280,
+                "observation_height": 720,
+                "bounds_confidence": confidence,
+                "bounds_coordinate_mismatch": mismatch,
+                "suggested_fallback": "pixel_click",
+                "PRIVATE_FIELD": "PRIVATE_VALUE",
+            }
+        }),
+    };
+    let projected = project_task_remote_error(&error, "execute_action").unwrap();
+    let result = serde_json::to_value(projected).unwrap();
+    assert_eq!(result["code"], "unsupported_action");
+    assert_eq!(
+        result["details"]["bounds_observation"],
+        json!({"x": 50.0, "y": 60.0, "width": 120.0, "height": 30.0})
+    );
+    assert_eq!(
+        result["details"]["center_observation"],
+        json!({"x": 110.0, "y": 75.0})
+    );
+    assert_eq!(result["details"]["observation_width"], 1280);
+    assert_eq!(result["details"]["observation_height"], 720);
+    assert_eq!(result["details"]["bounds_confidence"], confidence);
+    assert_eq!(result["details"]["bounds_coordinate_mismatch"], mismatch);
+    assert_eq!(
+        result["details"]
+            .get("suggested_fallback")
+            .and_then(Value::as_str),
+        expected_fallback
+    );
+    assert!(!result.to_string().contains("PRIVATE_"));
+}
+
+#[rstest]
 #[tokio::test]
 async fn observation_only_and_menu_only_tasks_do_not_gain_input_or_activation() {
     let mut task = input_task(true, true);
