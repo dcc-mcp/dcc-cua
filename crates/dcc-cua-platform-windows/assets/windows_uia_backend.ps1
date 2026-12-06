@@ -907,15 +907,12 @@ function Evaluate-SetText-Readback-From-Facts($facts) {
   }
 }
 
-function Verify-SetText-Readback(
+function Read-SetText-Readback-Sample(
   [System.Windows.Automation.AutomationElement]$element,
   $valuePattern,
-  [string]$requestedValue
+  [string]$requestedValue,
+  [bool]$redactValue
 ) {
-  $isPassword = $false
-  try { $isPassword = [bool]$element.Current.IsPassword } catch { $isPassword = $true }
-  $redactValue = $isPassword -or (Has-Authentication-Secret-Marker $element)
-
   $valuePatternAvailable = $false
   $valuePatternValue = $null
   try {
@@ -952,6 +949,31 @@ function Verify-SetText-Readback(
     text_pattern_value = $textPatternValue
     redact_value = $redactValue
   })
+}
+
+function Verify-SetText-Readback(
+  [System.Windows.Automation.AutomationElement]$element,
+  $valuePattern,
+  [string]$requestedValue,
+  [int]$settleTimeoutMs = 750,
+  [int]$pollIntervalMs = 25
+) {
+  $isPassword = $false
+  try { $isPassword = [bool]$element.Current.IsPassword } catch { $isPassword = $true }
+  $redactValue = $isPassword -or (Has-Authentication-Secret-Marker $element)
+
+  # Synchronous controls match immediately at 0ms; deferred/async controls
+  # (such as WPF dispatcher-committed inputs) get a short bounded settle window.
+  $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+  $result = Read-SetText-Readback-Sample $element $valuePattern $requestedValue $redactValue
+  while (-not [bool]$result.ok -and $stopwatch.ElapsedMilliseconds -lt $settleTimeoutMs) {
+    $remainingMs = $settleTimeoutMs - [int]$stopwatch.ElapsedMilliseconds
+    if ($remainingMs -le 0) { break }
+    $sleepMs = [Math]::Min($pollIntervalMs, $remainingMs)
+    Start-Sleep -Milliseconds $sleepMs
+    $result = Read-SetText-Readback-Sample $element $valuePattern $requestedValue $redactValue
+  }
+  return $result
 }
 
 function Invoke-Action($element) {
