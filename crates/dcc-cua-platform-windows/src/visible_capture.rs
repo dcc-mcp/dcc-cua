@@ -659,14 +659,36 @@ pub fn trusted_buddy_overlay_pid_for_connection(connection_id: &str) -> Option<u
         .and_then(|map| map.get(connection_id).copied())
 }
 
-pub fn is_trusted_buddy_overlay_pid(pid: u32) -> bool {
-    if pid == 0 {
-        return false;
+std::thread_local! {
+    static SCOPED_TRUSTED_BUDDY_PID: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+struct TrustedBuddyPidScopeGuard(Option<u32>);
+
+impl Drop for TrustedBuddyPidScopeGuard {
+    fn drop(&mut self) {
+        SCOPED_TRUSTED_BUDDY_PID.with(|cell| cell.set(self.0));
     }
-    trusted_buddy_overlay_pids()
-        .lock()
-        .ok()
-        .is_some_and(|map| map.values().any(|&p| p == pid))
+}
+
+/// Scope the trusted `dcc-buddy-daemon` PID for the current thread's
+/// capture/occlusion check, restoring the previous scope on exit.
+pub fn with_trusted_buddy_overlay_pid<F, R>(pid: Option<u32>, f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    let normalized = pid.filter(|&p| p != 0);
+    let prev = SCOPED_TRUSTED_BUDDY_PID.with(|cell| cell.replace(normalized));
+    let _guard = TrustedBuddyPidScopeGuard(prev);
+    f()
+}
+
+pub fn current_trusted_buddy_overlay_pid() -> Option<u32> {
+    SCOPED_TRUSTED_BUDDY_PID.with(|cell| cell.get())
+}
+
+pub fn is_trusted_buddy_overlay_pid(pid: u32) -> bool {
+    pid != 0 && current_trusted_buddy_overlay_pid() == Some(pid)
 }
 
 fn is_trusted_buddy_process_name(image_path: &str) -> bool {
@@ -1382,7 +1404,7 @@ mod buddy_overlay_tests {
     }
 
     #[test]
-    fn trusted_buddy_overlay_pid_is_scoped_per_connection() {
+    fn trusted_buddy_overlay_pid_is_scoped_per_connection_and_request() {
         set_connection_trusted_buddy_overlay_pid("conn-a", Some(4242));
         set_connection_trusted_buddy_overlay_pid("conn-b", Some(4242));
         assert_eq!(
@@ -1393,7 +1415,9 @@ mod buddy_overlay_tests {
             trusted_buddy_overlay_pid_for_connection("conn-b"),
             Some(4242)
         );
-        assert!(is_trusted_buddy_overlay_pid(4242));
+
+        // Without an active request scope, no overlay PID is exempted.
+        assert!(!is_trusted_buddy_overlay_pid(4242));
 
         // Disconnecting conn-b must not clear conn-a's verified binding.
         set_connection_trusted_buddy_overlay_pid("conn-b", None);
@@ -1402,11 +1426,20 @@ mod buddy_overlay_tests {
             trusted_buddy_overlay_pid_for_connection("conn-a"),
             Some(4242)
         );
-        assert!(is_trusted_buddy_overlay_pid(4242));
 
-        // Zero PID is rejected and clearing conn-a removes the last binding.
+        // Inside conn-a's request scope, PID 4242 is trusted; inside conn-b's
+        // unverified/disconnected scope, the same PID 4242 is NOT trusted.
+        super::with_trusted_buddy_overlay_pid(
+            trusted_buddy_overlay_pid_for_connection("conn-a"),
+            || assert!(is_trusted_buddy_overlay_pid(4242)),
+        );
+        super::with_trusted_buddy_overlay_pid(
+            trusted_buddy_overlay_pid_for_connection("conn-b"),
+            || assert!(!is_trusted_buddy_overlay_pid(4242)),
+        );
+
+        // Zero PID is rejected.
         set_connection_trusted_buddy_overlay_pid("conn-a", Some(0));
         assert_eq!(trusted_buddy_overlay_pid_for_connection("conn-a"), None);
-        assert!(!is_trusted_buddy_overlay_pid(4242));
     }
 }

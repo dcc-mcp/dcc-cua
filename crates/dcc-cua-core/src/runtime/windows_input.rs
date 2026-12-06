@@ -1479,7 +1479,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
         };
         {
             let hold_duration_ms = action.duration_ms;
-            tokio::task::spawn_blocking(move || {
+            crate::spawn_blocking_with_trusted_buddy_pid(move || {
                 activate_windows_with_interrupt_gate(key_target, || {
                     windows_platform_input_gate("foreground_keypress")
                 })
@@ -1575,7 +1575,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
         if backend == WindowsForegroundDragBackend::SyntheticTouch {
             let result = {
                 let result_target = target.clone();
-                tokio::task::spawn_blocking(move || {
+                crate::spawn_blocking_with_trusted_buddy_pid(move || {
                     let input_gate = activate_windows_with_interrupt_gate(drag_target, || {
                         windows_platform_input_gate("synthetic_touch_activation")
                     })
@@ -1611,7 +1611,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
             return Ok(Some(result));
         }
         let outcome = {
-            tokio::task::spawn_blocking(move || {
+            crate::spawn_blocking_with_trusted_buddy_pid(move || {
                 activate_windows_with_interrupt_gate(drag_target, || {
                     windows_platform_input_gate("foreground_raw_drag_dispatch")
                 })
@@ -1742,7 +1742,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
             window_handle: target.window_id,
         };
         let sent = {
-            tokio::task::spawn_blocking(move || {
+            crate::spawn_blocking_with_trusted_buddy_pid(move || {
                 let modifiers: Vec<&str> = modifiers.iter().map(String::as_str).collect();
                 dcc_cua_platform_windows::send_click_exact_foreground_mods(
                     click_target,

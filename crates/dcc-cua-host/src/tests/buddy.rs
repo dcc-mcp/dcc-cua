@@ -511,10 +511,54 @@ fn disconnected_session_clears_only_its_own_overlay_pid() {
             dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-healthy"),
             Some(994_242)
         );
-        assert!(dcc_cua_core::is_trusted_buddy_overlay_pid(994_242));
+        dcc_cua_core::with_trusted_buddy_overlay_pid(
+            dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-healthy"),
+            || assert!(dcc_cua_core::is_trusted_buddy_overlay_pid(994_242)),
+        );
+        dcc_cua_core::with_trusted_buddy_overlay_pid(
+            dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-stale"),
+            || assert!(!dcc_cua_core::is_trusted_buddy_overlay_pid(994_242)),
+        );
 
         clear_trusted_overlay_pid_if_disconnected(&BuddyClient::noop(), "conn-healthy");
-        assert!(!dcc_cua_core::is_trusted_buddy_overlay_pid(994_242));
+        assert_eq!(
+            dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-healthy"),
+            None
+        );
+    }
+}
+
+#[rstest]
+#[tokio::test]
+async fn two_connections_yield_distinct_overlay_decisions_for_same_window_pid() {
+    #[cfg(windows)]
+    {
+        dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-verified", Some(774_242));
+        dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-unverified", None);
+
+        let verified_pid = dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-verified");
+        let unverified_pid =
+            dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-unverified");
+
+        let verified_decision =
+            dcc_cua_core::scope_trusted_buddy_overlay_pid(verified_pid, async {
+                dcc_cua_core::with_trusted_buddy_overlay_pid(verified_pid, || {
+                    dcc_cua_core::is_trusted_buddy_overlay_pid(774_242)
+                })
+            })
+            .await;
+        let unverified_decision =
+            dcc_cua_core::scope_trusted_buddy_overlay_pid(unverified_pid, async {
+                dcc_cua_core::with_trusted_buddy_overlay_pid(unverified_pid, || {
+                    dcc_cua_core::is_trusted_buddy_overlay_pid(774_242)
+                })
+            })
+            .await;
+
+        assert!(verified_decision);
+        assert!(!unverified_decision);
+
+        dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-verified", None);
     }
 }
 

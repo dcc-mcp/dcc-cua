@@ -522,10 +522,19 @@ where
     Lease: Send + 'static,
     Outcome: Send + 'static,
 {
-    tokio::task::spawn_blocking(move || {
+    #[cfg(windows)]
+    let worker_result = crate::spawn_blocking_with_trusted_buddy_pid(move || {
         let _owned_presentation_and_cursor = acquire()?;
         dispatch()
-    }).await.map_err(|_| ComputerUseError::new(ComputerUseErrorCode::CompletionUnknown,
+    })
+    .await;
+    #[cfg(not(windows))]
+    let worker_result = tokio::task::spawn_blocking(move || {
+        let _owned_presentation_and_cursor = acquire()?;
+        dispatch()
+    })
+    .await;
+    worker_result.map_err(|_| ComputerUseError::new(ComputerUseErrorCode::CompletionUnknown,
         "the guarded native input worker did not return; take a fresh observation before any further input")
         .with_details(ComputerUseErrorDetails { phase: Some(ComputerUseErrorPhase::LocalMutationDispatch),
             action_attempted: Some(true), input_sent: Some(ComputerUseInputState::Unknown),

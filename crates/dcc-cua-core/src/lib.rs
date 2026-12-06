@@ -39,9 +39,53 @@ pub use context_only::context_only_diagnostics;
 pub use contracts::*;
 #[cfg(windows)]
 pub use dcc_cua_platform_windows::{
-    is_trusted_buddy_overlay_pid, set_connection_trusted_buddy_overlay_pid,
-    trusted_buddy_overlay_pid_for_connection,
+    current_trusted_buddy_overlay_pid, is_trusted_buddy_overlay_pid,
+    set_connection_trusted_buddy_overlay_pid, trusted_buddy_overlay_pid_for_connection,
+    with_trusted_buddy_overlay_pid,
 };
+#[cfg(windows)]
+tokio::task_local! {
+    static TASK_TRUSTED_BUDDY_PID: Option<u32>;
+}
+
+#[cfg(windows)]
+pub async fn scope_trusted_buddy_overlay_pid<F>(pid: Option<u32>, future: F) -> F::Output
+where
+    F: std::future::Future,
+{
+    TASK_TRUSTED_BUDDY_PID
+        .scope(pid.filter(|&p| p != 0), future)
+        .await
+}
+
+#[cfg(windows)]
+pub(crate) fn current_task_trusted_buddy_overlay_pid() -> Option<u32> {
+    TASK_TRUSTED_BUDDY_PID
+        .try_with(|pid| *pid)
+        .ok()
+        .flatten()
+        .or_else(current_trusted_buddy_overlay_pid)
+}
+
+#[cfg(windows)]
+pub(crate) fn with_current_task_trusted_buddy_overlay_pid<F, R>(f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    with_trusted_buddy_overlay_pid(current_task_trusted_buddy_overlay_pid(), f)
+}
+
+#[cfg(windows)]
+pub(crate) async fn spawn_blocking_with_trusted_buddy_pid<F, R>(
+    f: F,
+) -> Result<R, tokio::task::JoinError>
+where
+    F: FnOnce() -> R + Send + 'static,
+    R: Send + 'static,
+{
+    let pid = current_task_trusted_buddy_overlay_pid();
+    tokio::task::spawn_blocking(move || with_trusted_buddy_overlay_pid(pid, f)).await
+}
 pub use dcc_cua_showcase::RecordingAuthorization;
 pub use diagnostics_only::diagnostics_only;
 pub use execution_fence::{
