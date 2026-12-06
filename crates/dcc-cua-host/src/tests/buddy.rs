@@ -22,8 +22,8 @@ use serde_json::json;
 use super::handle_request;
 use crate::TaskObservationMode;
 use crate::request_handler::buddy::{
-    InteractionGuard, ObserveGuard, OverlayYieldGuard, emit_desktop_session_start,
-    emit_session_end, emit_window_session_start,
+    InteractionGuard, ObserveGuard, OverlayYieldGuard, clear_trusted_overlay_pid_if_disconnected,
+    emit_desktop_session_start, emit_session_end, emit_window_session_start,
 };
 use crate::session_state::ConnectionSessions;
 use crate::{CancellationRegistry, HostAction, Request, SnapshotTransport, TaskGrant};
@@ -394,6 +394,97 @@ fn sync_session_start_failure_returns_false_and_disconnects() {
     ));
     assert!(!client.is_connected());
     assert!(!emit_desktop_session_start(&client, "desktop-fail"));
+}
+
+struct DisconnectOnSecondPingSyncTransport {
+    pings_seen: usize,
+    responses: VecDeque<String>,
+}
+
+impl BuddyTransport for DisconnectOnSecondPingSyncTransport {
+    fn write_frame(&mut self, jsonl: &str) -> std::io::Result<()> {
+        let cmd = BuddyCommand::from_jsonl(jsonl)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        if let BuddyCommand::Ping { token } = cmd {
+            self.pings_seen += 1;
+            if self.pings_seen == 1 {
+                self.responses.push_back(format!(
+                    "{{\"pong\":{},\"version\":\"0.2.2\",\"protocol_version\":2,\"pid\":4242}}\n",
+                    token
+                ));
+                return Ok(());
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "simulated disconnect before second ping",
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_line_timeout(&mut self, _timeout: Duration) -> std::io::Result<Option<String>> {
+        Ok(self.responses.pop_front())
+    }
+}
+
+#[rstest]
+fn ping_failure_after_emit_sync_returns_false_and_clears_overlay_pid() {
+    #[cfg(windows)]
+    dcc_cua_core::set_trusted_buddy_overlay_pid(Some(4242));
+
+    let window_client = BuddyClient::from_transports(
+        "mock://disconnect-second-ping-win",
+        Box::new(MockEmitTransport {
+            commands: Arc::new(Mutex::new(Vec::new())),
+        }),
+        Box::new(DisconnectOnSecondPingSyncTransport {
+            pings_seen: 0,
+            responses: VecDeque::new(),
+        }),
+    );
+    assert!(!emit_window_session_start(
+        &window_client,
+        "sess-disconnect",
+        101,
+        0xDEAD,
+        "maya.exe",
+        &serde_json::json!({"title": "Maya"}),
+    ));
+    assert!(!window_client.is_connected());
+    #[cfg(windows)]
+    assert_eq!(dcc_cua_core::trusted_buddy_overlay_pid(), None);
+
+    #[cfg(windows)]
+    dcc_cua_core::set_trusted_buddy_overlay_pid(Some(4242));
+
+    let desktop_client = BuddyClient::from_transports(
+        "mock://disconnect-second-ping-desktop",
+        Box::new(MockEmitTransport {
+            commands: Arc::new(Mutex::new(Vec::new())),
+        }),
+        Box::new(DisconnectOnSecondPingSyncTransport {
+            pings_seen: 0,
+            responses: VecDeque::new(),
+        }),
+    );
+    assert!(!emit_desktop_session_start(
+        &desktop_client,
+        "desktop-disconnect"
+    ));
+    assert!(!desktop_client.is_connected());
+    #[cfg(windows)]
+    assert_eq!(dcc_cua_core::trusted_buddy_overlay_pid(), None);
+}
+
+#[rstest]
+fn disconnected_session_clears_stale_overlay_pid() {
+    #[cfg(windows)]
+    {
+        dcc_cua_core::set_trusted_buddy_overlay_pid(Some(4242));
+        assert_eq!(dcc_cua_core::trusted_buddy_overlay_pid(), Some(4242));
+        clear_trusted_overlay_pid_if_disconnected(&BuddyClient::noop());
+        assert_eq!(dcc_cua_core::trusted_buddy_overlay_pid(), None);
+    }
 }
 
 #[derive(Clone, Default)]

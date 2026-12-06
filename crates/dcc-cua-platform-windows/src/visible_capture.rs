@@ -635,7 +635,7 @@ pub fn set_trusted_buddy_overlay_pid(pid: Option<u32>) {
     TRUSTED_BUDDY_OVERLAY_PID.store(pid.unwrap_or(0), std::sync::atomic::Ordering::Release);
 }
 
-fn trusted_buddy_overlay_pid() -> Option<u32> {
+pub fn trusted_buddy_overlay_pid() -> Option<u32> {
     let pid = TRUSTED_BUDDY_OVERLAY_PID.load(std::sync::atomic::Ordering::Acquire);
     (pid != 0).then_some(pid)
 }

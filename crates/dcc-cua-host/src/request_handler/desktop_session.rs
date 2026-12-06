@@ -80,7 +80,9 @@ pub(super) async fn handle_open_desktop_session(
     let buddy_requested = buddy_client.is_connected();
     session.set_suppress_upstream_cursor_marker(buddy_requested)?;
     let mut started = session.start().await?;
-    if buddy_requested && !buddy::emit_desktop_session_start(buddy_client, &session_id) {
+    if !buddy_requested {
+        buddy::clear_trusted_overlay_pid_if_disconnected(buddy_client);
+    } else if !buddy::emit_desktop_session_start(buddy_client, &session_id) {
         if let Err(error) = session.restore_upstream_cursor_marker().await {
             let _ = session.stop().await;
             return Err(error.into());

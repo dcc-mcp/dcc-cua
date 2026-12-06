@@ -621,16 +621,16 @@ async fn handle_request_inner(
                 &mut session,
             )
             .await?;
-            if buddy_owns_cursor
-                && !buddy::emit_window_session_start(
-                    buddy_client,
-                    &session_id,
-                    target_process_id,
-                    target_window_handle,
-                    &agent_name,
-                    &target,
-                )
-            {
+            if !buddy_owns_cursor {
+                buddy::clear_trusted_overlay_pid_if_disconnected(buddy_client);
+            } else if !buddy::emit_window_session_start(
+                buddy_client,
+                &session_id,
+                target_process_id,
+                target_window_handle,
+                &agent_name,
+                &target,
+            ) {
                 if let Err(error) = session.restore_upstream_cursor_marker().await {
                     let _ = session.stop().await;
                     return Err(error.into());
