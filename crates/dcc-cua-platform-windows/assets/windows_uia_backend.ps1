@@ -866,29 +866,44 @@ function Invoke-Exact-Root-Focus() {
   }
 }
 
+function Test-SetText-Readback-OrdinalEqual([string]$left, [string]$right) {
+  # PowerShell -ceq is culture-aware and can treat canonically equivalent
+  # Unicode (e.g. "e" + combining acute vs precomposed U+00E9) as equal.
+  # UIA set-value verification needs exact code-unit equality.
+  return [string]::Equals($left, $right, [System.StringComparison]::Ordinal)
+}
+
+function Remove-One-Trailing-Newline([string]$value) {
+  # Remove one complete newline unit, not one character: CRLF must go as a
+  # pair. TextPattern may expose one extra renderer newline after the value.
+  if ($value.EndsWith("`r`n")) { return $value.Substring(0, $value.Length - 2) }
+  if ($value.EndsWith("`r") -or $value.EndsWith("`n")) { return $value.Substring(0, $value.Length - 1) }
+  return $value
+}
+
 function Evaluate-SetText-Readback-From-Facts($facts) {
   $requested = if ($null -eq $facts.requested_value) { "" } else { [string]$facts.requested_value }
   $redact = [bool]$facts.redact_value
   $hasValuePattern = [bool]$facts.value_pattern_available -and ($facts.value_pattern_value -is [string])
   $hasTextPattern = [bool]$facts.text_pattern_available -and ($facts.text_pattern_value -is [string])
 
-  if ($hasValuePattern -and ([string]$facts.value_pattern_value -ceq $requested)) {
-    return @{ok = $true; message = "set text"}
+  if ($hasValuePattern -and (Test-SetText-Readback-OrdinalEqual ([string]$facts.value_pattern_value) $requested)) {
+    return @{ok = $true; message = "set text"; readable = $true}
   }
   if ($hasTextPattern) {
     $textValue = [string]$facts.text_pattern_value
-    if ($textValue -ceq $requested) {
-      return @{ok = $true; message = "set text"}
+    if (Test-SetText-Readback-OrdinalEqual $textValue $requested) {
+      return @{ok = $true; message = "set text"; readable = $true}
     }
     if (-not $requested.EndsWith("`r") -and -not $requested.EndsWith("`n")) {
-      $trimmedOneNewline = $textValue -replace '(\r\n|\r|\n)$', ''
-      if ($trimmedOneNewline -ceq $requested) {
-        return @{ok = $true; message = "set text"}
+      $trimmedOneNewline = Remove-One-Trailing-Newline $textValue
+      if (Test-SetText-Readback-OrdinalEqual $trimmedOneNewline $requested) {
+        return @{ok = $true; message = "set text"; readable = $true}
       }
     }
   }
   if (-not $hasValuePattern -and -not $hasTextPattern) {
-    return @{ok = $true; message = "set text"}
+    return @{ok = $true; message = "set text"; readable = $false}
   }
   $observed = if ($hasValuePattern) {
     [string]$facts.value_pattern_value
@@ -904,6 +919,7 @@ function Evaluate-SetText-Readback-From-Facts($facts) {
     requested_value = $reportedRequested
     observed_value = $reportedObserved
     suggested_fallback = "type --focused"
+    readable = $true
   }
 }
 
@@ -925,7 +941,7 @@ function Read-SetText-Readback-Sample(
 
   $textPatternAvailable = $false
   $textPatternValue = $null
-  if (-not ($valuePatternAvailable -and ($valuePatternValue -ceq $requestedValue))) {
+  if (-not ($valuePatternAvailable -and (Test-SetText-Readback-OrdinalEqual $valuePatternValue $requestedValue))) {
     try {
       $textPattern = $null
       if ($element.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$textPattern)) {
@@ -951,6 +967,32 @@ function Read-SetText-Readback-Sample(
   })
 }
 
+function Select-SetText-Readback-PollResult($current, $lastReadableMismatch, [bool]$currentReadable) {
+  # A transient unreadable sample evaluates as ok, but must not erase a
+  # mismatch already confirmed from a readable sample. Keep the last readable
+  # mismatch until a later readable sample matches (or the window expires).
+  if (-not $currentReadable) {
+    if ($null -ne $lastReadableMismatch) { return $lastReadableMismatch }
+    return $current
+  }
+  return $current
+}
+
+function Resolve-SetText-Readback-Poll-From-Samples($samples) {
+  # Deterministic projection of the bounded settle loop for regression tests.
+  # Each sample is a fact set with a `readable` flag and shares the same
+  # evaluation + selection helpers used by the live polling loop.
+  $lastMismatch = $null
+  $result = @{ok = $true; message = "set text"}
+  foreach ($sample in (As-Array $samples)) {
+    $readable = [bool]$sample.readable
+    $current = Evaluate-SetText-Readback-From-Facts $sample
+    $result = Select-SetText-Readback-PollResult $current $lastMismatch $readable
+    if (-not [bool]$result.ok) { $lastMismatch = $result }
+  }
+  return $result
+}
+
 function Verify-SetText-Readback(
   [System.Windows.Automation.AutomationElement]$element,
   $valuePattern,
@@ -966,13 +1008,19 @@ function Verify-SetText-Readback(
   # (such as WPF dispatcher-committed inputs) get a short bounded settle window.
   $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
   $result = Read-SetText-Readback-Sample $element $valuePattern $requestedValue $redactValue
+  $lastReadableMismatch = if (-not [bool]$result.ok -and [bool]$result.readable) { $result } else { $null }
   while (-not [bool]$result.ok -and $stopwatch.ElapsedMilliseconds -lt $settleTimeoutMs) {
     $remainingMs = $settleTimeoutMs - [int]$stopwatch.ElapsedMilliseconds
     if ($remainingMs -le 0) { break }
     $sleepMs = [Math]::Min($pollIntervalMs, $remainingMs)
     Start-Sleep -Milliseconds $sleepMs
-    $result = Read-SetText-Readback-Sample $element $valuePattern $requestedValue $redactValue
+    $sample = Read-SetText-Readback-Sample $element $valuePattern $requestedValue $redactValue
+    $sampleReadable = [bool]$sample.readable
+    $result = Select-SetText-Readback-PollResult $sample $lastReadableMismatch $sampleReadable
+    if (-not [bool]$result.ok -and $sampleReadable) { $lastReadableMismatch = $result }
   }
+  # `readable` is an internal polling marker; do not expose it on the wire.
+  if ($result.ContainsKey("readable")) { $result.Remove("readable") }
   return $result
 }
 
@@ -1116,6 +1164,9 @@ function Invoke-UiaRequest($requestPayload) {
         }
         "evaluate_set_text_readback" {
           return @{ok = $true; result = Evaluate-SetText-Readback-From-Facts $requestPayload.facts}
+        }
+        "resolve_set_text_readback_poll" {
+          return @{ok = $true; result = Resolve-SetText-Readback-Poll-From-Samples $requestPayload.samples}
         }
         default {
           return @{ok = $false; error = "unsupported_action"; message = "Unknown policy fixture operation."}
