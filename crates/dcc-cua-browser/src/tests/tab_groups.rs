@@ -1,0 +1,214 @@
+use rstest::rstest;
+
+use crate::tab_groups::{
+    AssignTabToGroupRequest, BROWSER_EXTENSION_PROTOCOL_SCHEMA, BridgePairingContext,
+    EnsureTabGroupRequest, ResolveTabInGroupRequest, SemanticTabGroup, TabCandidate, TabGroupColor,
+    TabGroupMatchKind, TabGroupTrack, frame_assign_tab_to_group_request,
+    frame_ensure_tab_group_request, frame_list_tab_groups_request,
+    frame_resolve_tab_in_group_request, normalize_group_key, resolve_candidate_in_group,
+    validate_http_url_hint,
+};
+
+fn sample_pairing() -> BridgePairingContext {
+    BridgePairingContext {
+        session_nonce: "nonce-1".to_string(),
+        tab_id: 42,
+    }
+}
+
+fn sample_group(track: TabGroupTrack) -> SemanticTabGroup {
+    SemanticTabGroup {
+        group_key: "orange-ci".to_string(),
+        title: "Orange CI".to_string(),
+        color: TabGroupColor::Orange,
+        track,
+        native_group_id: (track == TabGroupTrack::Native).then_some(101),
+        window_id: (track == TabGroupTrack::Native).then_some(7),
+        collapsed: false,
+        origin_patterns: vec!["https://ci.example.test".to_string()],
+        paired_tab_ids: vec![42],
+        tab_ids: vec![42, 43],
+        updated_at: 1_765_000_000_000,
+    }
+}
+
+#[rstest]
+#[case("Orange CI", "orange-ci")]
+#[case("  LB-549  Markdown  ", "lb-549-markdown")]
+#[case("PyPI Release", "pypi-release")]
+fn normalize_group_key_produces_deterministic_slugs(#[case] raw: &str, #[case] expected: &str) {
+    assert_eq!(normalize_group_key(raw).unwrap(), expected);
+}
+
+#[rstest]
+#[case("")]
+#[case("   ")]
+#[case("bad\nname")]
+fn normalize_group_key_rejects_invalid_names(#[case] raw: &str) {
+    assert!(normalize_group_key(raw).is_err());
+}
+
+#[rstest]
+#[case("https://ci.example.test/runs", true)]
+#[case("http://localhost:8080/status", true)]
+#[case("file:///etc/passwd", false)]
+#[case("javascript:alert(1)", false)]
+#[case("https://user:pass@ci.example.test/runs", false)]
+fn validate_http_url_hint_is_fail_closed(#[case] raw: &str, #[case] ok: bool) {
+    assert_eq!(validate_http_url_hint(raw).is_ok(), ok);
+}
+
+#[rstest]
+#[case(TabGroupTrack::Native)]
+#[case(TabGroupTrack::Virtual)]
+fn resolve_candidate_follows_group_first_priority_and_pairing_boundary(
+    #[case] track: TabGroupTrack,
+) {
+    let group = sample_group(track);
+    let candidates = vec![
+        TabCandidate {
+            tab_id: 42,
+            url: Some("https://ci.example.test/overview".to_string()),
+            title: Some("Orange CI Overview".to_string()),
+            active: false,
+        },
+        TabCandidate {
+            tab_id: 43,
+            url: Some("https://ci.example.test/runs/99".to_string()),
+            title: Some("Orange CI Run 99".to_string()),
+            active: true,
+        },
+        TabCandidate {
+            tab_id: 99,
+            url: Some("https://other.example.test/".to_string()),
+            title: Some("Other Tab".to_string()),
+            active: false,
+        },
+    ];
+
+    // 1. Paired tab in matching group wins with requires_explicit_pairing = false.
+    let paired = resolve_candidate_in_group(
+        &group,
+        &candidates,
+        Some(42),
+        Some("https://ci.example.test/runs/99"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(paired.matched_by, TabGroupMatchKind::PairedTab);
+    assert_eq!(paired.tab_id, Some(42));
+    assert!(!paired.requires_explicit_pairing);
+
+    // 2. When paired tab is outside the group, origin_hint selects tab 43 and requires pairing.
+    let origin = resolve_candidate_in_group(
+        &group,
+        &candidates,
+        Some(99),
+        Some("https://ci.example.test/runs/99"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(origin.matched_by, TabGroupMatchKind::OriginHint);
+    assert_eq!(origin.tab_id, Some(43));
+    assert!(origin.requires_explicit_pairing);
+
+    // 3. Title hint selects tab 42 when paired tab is outside the group.
+    let title =
+        resolve_candidate_in_group(&group, &candidates, Some(99), None, Some("overview")).unwrap();
+    assert_eq!(title.matched_by, TabGroupMatchKind::TitleHint);
+    assert_eq!(title.tab_id, Some(42));
+    assert!(title.requires_explicit_pairing);
+
+    // 4. No hint picks active tab in group.
+    let fallback = resolve_candidate_in_group(&group, &candidates, Some(99), None, None).unwrap();
+    assert_eq!(fallback.matched_by, TabGroupMatchKind::GroupTab);
+    assert_eq!(fallback.tab_id, Some(43));
+    assert!(fallback.requires_explicit_pairing);
+
+    // 5. Unmatched URL hint returns None rather than escaping the group.
+    let miss = resolve_candidate_in_group(
+        &group,
+        &candidates,
+        Some(99),
+        Some("https://pypi.org/project/dcc-cua/"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(miss.matched_by, TabGroupMatchKind::None);
+    assert_eq!(miss.tab_id, None);
+    assert!(miss.requires_explicit_pairing);
+}
+
+#[rstest]
+fn bridge_request_framing_emits_protocol_v1_envelopes_and_rejects_invalid_inputs() {
+    let pairing = sample_pairing();
+
+    let list_frame = frame_list_tab_groups_request("req-list", &pairing).unwrap();
+    assert_eq!(list_frame["schema"], BROWSER_EXTENSION_PROTOCOL_SCHEMA);
+    assert_eq!(list_frame["method"], "list_tab_groups");
+    assert_eq!(list_frame["session_nonce"], "nonce-1");
+    assert_eq!(list_frame["tab_id"], 42);
+
+    let ensure_frame = frame_ensure_tab_group_request(
+        "req-ensure",
+        &pairing,
+        &EnsureTabGroupRequest {
+            title: "Orange CI".to_string(),
+            color: Some(TabGroupColor::Orange),
+            origin_patterns: vec!["https://ci.example.test".to_string()],
+        },
+    )
+    .unwrap();
+    assert_eq!(ensure_frame["method"], "ensure_tab_group");
+    assert_eq!(ensure_frame["color"], "orange");
+
+    let assign_frame = frame_assign_tab_to_group_request(
+        "req-assign",
+        &pairing,
+        &AssignTabToGroupRequest {
+            group: "Orange CI".to_string(),
+            target_tab_id: Some(42),
+            color: Some(TabGroupColor::Orange),
+            origin_pattern: Some("https://ci.example.test".to_string()),
+        },
+    )
+    .unwrap();
+    assert_eq!(assign_frame["method"], "assign_tab_to_group");
+    assert_eq!(assign_frame["target_tab_id"], 42);
+
+    let resolve_frame = frame_resolve_tab_in_group_request(
+        "req-resolve",
+        &pairing,
+        &ResolveTabInGroupRequest {
+            group: "Orange CI".to_string(),
+            url_hint: Some("https://ci.example.test/runs".to_string()),
+            title_hint: Some("Orange CI".to_string()),
+            create_if_missing: false,
+            color: Some(TabGroupColor::Orange),
+        },
+    )
+    .unwrap();
+    assert_eq!(resolve_frame["method"], "resolve_tab_in_group");
+    assert_eq!(resolve_frame["create_if_missing"], false);
+
+    // Fail-closed on zero tab_id or unsafe url_hint.
+    let bad_pairing = BridgePairingContext {
+        session_nonce: "nonce-1".to_string(),
+        tab_id: 0,
+    };
+    assert!(frame_list_tab_groups_request("req-bad", &bad_pairing).is_err());
+    assert!(
+        frame_resolve_tab_in_group_request(
+            "req-bad-url",
+            &pairing,
+            &ResolveTabInGroupRequest {
+                group: "Orange CI".to_string(),
+                url_hint: Some("file:///etc/passwd".to_string()),
+                title_hint: None,
+                create_if_missing: false,
+                color: None,
+            },
+        )
+        .is_err()
+    );
+}

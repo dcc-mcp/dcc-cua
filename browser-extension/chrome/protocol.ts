@@ -1,3 +1,13 @@
+import {
+  MAX_TAB_GROUP_ORIGIN_PATTERNS,
+  MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS,
+  MAX_TAB_GROUP_TITLE_CHARS,
+  MAX_TAB_GROUP_URL_HINT_CHARS,
+  isTabGroupColor,
+  validateHttpUrlHint,
+  type TabGroupColor,
+} from "./tab-groups.ts";
+
 export const PROTOCOL_SCHEMA = "dcc-cua.browser-extension.v1";
 export const PROTOCOL_MIN = 1;
 export const PROTOCOL_MAX = 1;
@@ -21,6 +31,10 @@ export type NativeMethod =
   | "navigate"
   | "upload_chunk"
   | "set_input_files"
+  | "list_tab_groups"
+  | "ensure_tab_group"
+  | "assign_tab_to_group"
+  | "resolve_tab_in_group"
   | "unpair"
   | "reload_extension";
 
@@ -72,6 +86,28 @@ export type NativeRequest =
       upload_id: string;
       files: UploadFileDescriptor[];
     })
+  | (PairedRequestBase & { method: "list_tab_groups" })
+  | (PairedRequestBase & {
+      method: "ensure_tab_group";
+      title: string;
+      color?: TabGroupColor;
+      origin_patterns?: string[];
+    })
+  | (PairedRequestBase & {
+      method: "assign_tab_to_group";
+      group: string;
+      target_tab_id?: number;
+      color?: TabGroupColor;
+      origin_pattern?: string;
+    })
+  | (PairedRequestBase & {
+      method: "resolve_tab_in_group";
+      group: string;
+      url_hint?: string;
+      title_hint?: string;
+      create_if_missing?: boolean;
+      color?: TabGroupColor;
+    })
   | (PairedRequestBase & { method: "unpair" })
   | (PairedRequestBase & { method: "reload_extension" });
 
@@ -91,6 +127,10 @@ const METHODS = new Set<NativeMethod>([
   "navigate",
   "upload_chunk",
   "set_input_files",
+  "list_tab_groups",
+  "ensure_tab_group",
+  "assign_tab_to_group",
+  "resolve_tab_in_group",
   "unpair",
   "reload_extension",
 ]);
@@ -103,6 +143,10 @@ const METHOD_KEYS: Record<NativeMethod, ReadonlySet<string>> = {
   navigate: new Set(["snapshot_id", "url", "deadline_unix_ms"]),
   upload_chunk: new Set(["upload_id", "file_index", "chunk_index", "total_chunks", "data_base64"]),
   set_input_files: new Set(["snapshot_id", "ref", "upload_id", "files"]),
+  list_tab_groups: new Set(),
+  ensure_tab_group: new Set(["title", "color", "origin_patterns"]),
+  assign_tab_to_group: new Set(["group", "target_tab_id", "color", "origin_pattern"]),
+  resolve_tab_in_group: new Set(["group", "url_hint", "title_hint", "create_if_missing", "color"]),
   unpair: new Set(),
   reload_extension: new Set(),
 };
@@ -272,8 +316,144 @@ export function validateNativeRequest(message: unknown): NativeRequest {
     return { ...base, method, max_nodes: maxNodes as number };
   }
 
-  if (method === "unpair" || method === "reload_extension") {
+  if (method === "unpair" || method === "reload_extension" || method === "list_tab_groups") {
     return { ...base, method };
+  }
+  if (method === "ensure_tab_group") {
+    const title = boundedString(message.title, "title", MAX_TAB_GROUP_TITLE_CHARS);
+    if (CONTROL_CHAR_RE.test(title) || title.trim().length === 0) {
+      throw new Error("title must contain non-empty printable characters");
+    }
+    const color =
+      message.color !== undefined
+        ? (() => {
+            if (!isTabGroupColor(message.color)) {
+              throw new Error("color must be a valid tab group color");
+            }
+            return message.color;
+          })()
+        : undefined;
+    const origin_patterns =
+      message.origin_patterns !== undefined
+        ? (() => {
+            if (
+              !Array.isArray(message.origin_patterns) ||
+              message.origin_patterns.length > MAX_TAB_GROUP_ORIGIN_PATTERNS
+            ) {
+              throw new Error(
+                `origin_patterns must be an array of at most ${MAX_TAB_GROUP_ORIGIN_PATTERNS} entries`,
+              );
+            }
+            return message.origin_patterns.map((entry) => {
+              const pattern = boundedString(
+                entry,
+                "origin_pattern",
+                MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS,
+              );
+              if (CONTROL_CHAR_RE.test(pattern)) {
+                throw new Error("origin_pattern must not contain control characters");
+              }
+              return pattern;
+            });
+          })()
+        : undefined;
+    return {
+      ...base,
+      method,
+      title,
+      ...(color !== undefined ? { color } : {}),
+      ...(origin_patterns !== undefined ? { origin_patterns } : {}),
+    };
+  }
+  if (method === "assign_tab_to_group") {
+    const group = boundedString(message.group, "group", MAX_TAB_GROUP_TITLE_CHARS);
+    if (CONTROL_CHAR_RE.test(group) || group.trim().length === 0) {
+      throw new Error("group must contain non-empty printable characters");
+    }
+    const target_tab_id =
+      message.target_tab_id !== undefined
+        ? positiveInteger(message.target_tab_id, "target_tab_id")
+        : undefined;
+    const color =
+      message.color !== undefined
+        ? (() => {
+            if (!isTabGroupColor(message.color)) {
+              throw new Error("color must be a valid tab group color");
+            }
+            return message.color;
+          })()
+        : undefined;
+    const origin_pattern =
+      message.origin_pattern !== undefined
+        ? (() => {
+            const pattern = boundedString(
+              message.origin_pattern,
+              "origin_pattern",
+              MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS,
+            );
+            if (CONTROL_CHAR_RE.test(pattern)) {
+              throw new Error("origin_pattern must not contain control characters");
+            }
+            return pattern;
+          })()
+        : undefined;
+    return {
+      ...base,
+      method,
+      group,
+      ...(target_tab_id !== undefined ? { target_tab_id } : {}),
+      ...(color !== undefined ? { color } : {}),
+      ...(origin_pattern !== undefined ? { origin_pattern } : {}),
+    };
+  }
+  if (method === "resolve_tab_in_group") {
+    const group = boundedString(message.group, "group", MAX_TAB_GROUP_TITLE_CHARS);
+    if (CONTROL_CHAR_RE.test(group) || group.trim().length === 0) {
+      throw new Error("group must contain non-empty printable characters");
+    }
+    const url_hint =
+      message.url_hint !== undefined
+        ? validateHttpUrlHint(
+            boundedString(message.url_hint, "url_hint", MAX_TAB_GROUP_URL_HINT_CHARS),
+          )
+        : undefined;
+    const title_hint =
+      message.title_hint !== undefined
+        ? (() => {
+            const hint = boundedString(message.title_hint, "title_hint", MAX_TAB_GROUP_TITLE_CHARS);
+            if (CONTROL_CHAR_RE.test(hint)) {
+              throw new Error("title_hint must not contain control characters");
+            }
+            return hint;
+          })()
+        : undefined;
+    const create_if_missing =
+      message.create_if_missing !== undefined
+        ? (() => {
+            if (typeof message.create_if_missing !== "boolean") {
+              throw new Error("create_if_missing must be a boolean");
+            }
+            return message.create_if_missing;
+          })()
+        : undefined;
+    const color =
+      message.color !== undefined
+        ? (() => {
+            if (!isTabGroupColor(message.color)) {
+              throw new Error("color must be a valid tab group color");
+            }
+            return message.color;
+          })()
+        : undefined;
+    return {
+      ...base,
+      method,
+      group,
+      ...(url_hint !== undefined ? { url_hint } : {}),
+      ...(title_hint !== undefined ? { title_hint } : {}),
+      ...(create_if_missing !== undefined ? { create_if_missing } : {}),
+      ...(color !== undefined ? { color } : {}),
+    };
   }
   if (method === "upload_chunk") {
     return { ...base, method, ...validateUploadChunkPayload(message) };
@@ -328,6 +508,7 @@ export function buildHello(pairing: Pairing, extension: { id: string; version: s
       "dom_replace_text_v1",
       "tab_navigation_v1",
       "dom_set_input_files_v1",
+      "semantic_tab_groups_v1",
       "extension_reload_v1",
     ],
     pairing,

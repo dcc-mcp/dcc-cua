@@ -15,6 +15,7 @@ import {
 } from "../content-protocol.ts";
 import { PairingLifecycle } from "../pairing.ts";
 import { navigatePairedTab } from "../navigation.ts";
+import { createTabGroupsController, type TabGroupsBrowserApi } from "../tab-groups.ts";
 import { browser, type Browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import type { ExtensionUxPreferences, SessionActionEntry } from "../ux-preferences.ts";
@@ -175,6 +176,7 @@ export default defineBackground(() => {
       files: ["/tab-bridge.js"],
     });
   });
+  const tabGroups = createTabGroupsController(browser as unknown as TabGroupsBrowserApi);
 
   async function setStatus(status: NativeStatus): Promise<void> {
     currentStatus = status;
@@ -351,6 +353,48 @@ export default defineBackground(() => {
         port.postMessage(successResponse(request.request_id, result));
         return;
       }
+      if (request.method === "list_tab_groups") {
+        const result = await tabGroups.listGroups();
+        recordAction("list_tab_groups", pairing.origin, `${result.track}:${result.groups.length}`, "ok");
+        port.postMessage(successResponse(request.request_id, result));
+        return;
+      }
+      if (request.method === "ensure_tab_group") {
+        const result = await tabGroups.ensureGroup({
+          title: request.title,
+          color: request.color,
+          origin_patterns: request.origin_patterns,
+        });
+        recordAction("ensure_tab_group", pairing.origin, result.group.title, "ok");
+        port.postMessage(successResponse(request.request_id, result));
+        return;
+      }
+      if (request.method === "assign_tab_to_group") {
+        const targetTabId = request.target_tab_id ?? pairing.tab_id;
+        const result = await tabGroups.assignTabToGroup({
+          tab_id: targetTabId,
+          group: request.group,
+          color: request.color,
+          origin_pattern: request.origin_pattern,
+          is_paired: targetTabId === pairing.tab_id,
+        });
+        recordAction("assign_tab_to_group", pairing.origin, `${result.group.title}#${targetTabId}`, "ok");
+        port.postMessage(successResponse(request.request_id, result));
+        return;
+      }
+      if (request.method === "resolve_tab_in_group") {
+        const result = await tabGroups.resolveTabInGroup({
+          group: request.group,
+          paired_tab_id: pairing.tab_id,
+          url_hint: request.url_hint,
+          title_hint: request.title_hint,
+          create_if_missing: request.create_if_missing,
+          color: request.color,
+        });
+        recordAction("resolve_tab_in_group", pairing.origin, `${result.group.title}:${result.matched_by}`, "ok");
+        port.postMessage(successResponse(request.request_id, result));
+        return;
+      }
       if (request.method === "unpair") {
         const pairedTabId = pairing.tab_id;
         await pairings.clear();
@@ -475,6 +519,7 @@ export default defineBackground(() => {
   browser.tabs.onRemoved.addListener((tabId) => {
     contentScripts.remove(tabId);
     clearTabPairing(tabId);
+    void tabGroups.removeTabFromVirtualGroups(tabId).catch(() => {});
   });
 
   browser.storage.onChanged.addListener((changes, areaName) => {

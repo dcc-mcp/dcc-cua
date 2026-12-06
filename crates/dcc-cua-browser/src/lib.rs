@@ -18,6 +18,7 @@ use url::Url;
 
 pub mod cdp;
 mod prepare_recovery;
+pub mod tab_groups;
 
 const MAX_URL_CHARS: usize = 4_096;
 const MAX_TEXT_CHARS: usize = 4_096;

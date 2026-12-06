@@ -100,6 +100,42 @@
     },
     {
       "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "list-groups-1",
+      "method": "list_tab_groups",
+      "session_nonce": "nonce-1",
+      "tab_id": 42
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "ensure-group-1",
+      "method": "ensure_tab_group",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "title": "Orange CI",
+      "color": "orange",
+      "origin_patterns": ["https://ci.example.test"]
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "assign-group-1",
+      "method": "assign_tab_to_group",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "group": "Orange CI",
+      "color": "orange"
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "resolve-group-1",
+      "method": "resolve_tab_in_group",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "group": "Orange CI",
+      "url_hint": "https://ci.example.test/runs",
+      "create_if_missing": false
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
       "request_id": "unpair-1",
       "method": "unpair",
       "session_nonce": "nonce-1",
@@ -238,6 +274,24 @@
       "type": "response",
       "request_id": "ping-1",
       "ok": true
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "ensure-group-bad-color",
+      "method": "ensure_tab_group",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "title": "Orange CI",
+      "color": "neon"
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "resolve-group-file-url",
+      "method": "resolve_tab_in_group",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "group": "Orange CI",
+      "url_hint": "file:///etc/passwd"
     },
     {
       "schema": "dcc-cua.browser-extension.v1",

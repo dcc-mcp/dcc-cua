@@ -1,0 +1,510 @@
+//! Cross-platform semantic tab group models, group-first lookup, and
+//! browser-extension bridge request framing.
+//!
+//! Tab groups are strictly an indexing and lookup layer: they never grant
+//! DOM interaction authority or bypass `exact_tab_binding` / `policy.json`.
+
+use dcc_cua_core::{ComputerUseError, ComputerUseErrorCode, ComputerUseResult};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use url::Url;
+
+pub const BROWSER_EXTENSION_PROTOCOL_SCHEMA: &str = "dcc-cua.browser-extension.v1";
+pub const MAX_TAB_GROUP_TITLE_CHARS: usize = 128;
+pub const MAX_TAB_GROUP_KEY_CHARS: usize = 128;
+pub const MAX_TAB_GROUP_ORIGIN_PATTERNS: usize = 16;
+pub const MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS: usize = 256;
+pub const MAX_TAB_GROUP_URL_HINT_CHARS: usize = 2_048;
+pub const MAX_REQUEST_ID_CHARS: usize = 128;
+pub const MAX_SESSION_NONCE_CHARS: usize = 64;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabGroupColor {
+    #[default]
+    Grey,
+    Blue,
+    Red,
+    Yellow,
+    Green,
+    Pink,
+    Purple,
+    Cyan,
+    Orange,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabGroupTrack {
+    Native,
+    Virtual,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TabGroupMatchKind {
+    PairedTab,
+    OriginHint,
+    TitleHint,
+    GroupTab,
+    CreatedTab,
+    None,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SemanticTabGroup {
+    pub group_key: String,
+    pub title: String,
+    pub color: TabGroupColor,
+    pub track: TabGroupTrack,
+    pub native_group_id: Option<i64>,
+    pub window_id: Option<i64>,
+    pub collapsed: bool,
+    pub origin_patterns: Vec<String>,
+    pub paired_tab_ids: Vec<u64>,
+    pub tab_ids: Vec<u64>,
+    pub updated_at: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabGroupResolution {
+    pub group: SemanticTabGroup,
+    pub track: TabGroupTrack,
+    pub matched_by: TabGroupMatchKind,
+    pub tab_id: Option<u64>,
+    pub url: Option<String>,
+    pub title: Option<String>,
+    pub requires_explicit_pairing: bool,
+    pub created: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TabCandidate {
+    pub tab_id: u64,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub active: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BridgePairingContext {
+    pub session_nonce: String,
+    pub tab_id: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnsureTabGroupRequest {
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<TabGroupColor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub origin_patterns: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AssignTabToGroupRequest {
+    pub group: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_tab_id: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<TabGroupColor>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin_pattern: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolveTabInGroupRequest {
+    pub group: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_hint: Option<String>,
+    #[serde(default)]
+    pub create_if_missing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<TabGroupColor>,
+}
+
+/// Normalize a human-readable group title or key into a deterministic slug.
+pub fn normalize_group_key(raw: &str) -> ComputerUseResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().count() > MAX_TAB_GROUP_TITLE_CHARS
+        || has_control_chars(trimmed)
+    {
+        return Err(invalid(format!(
+            "tab group name must be 1..={MAX_TAB_GROUP_TITLE_CHARS} printable characters"
+        )));
+    }
+    let mut slug = String::with_capacity(trimmed.len());
+    let mut prev_dash = false;
+    for ch in trimmed.chars().flat_map(char::to_lowercase) {
+        if ch.is_ascii_alphanumeric() || ('\u{4e00}'..='\u{9fff}').contains(&ch) {
+            slug.push(ch);
+            prev_dash = false;
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        slug = trimmed.to_lowercase();
+    }
+    let bounded: String = slug.chars().take(MAX_TAB_GROUP_KEY_CHARS).collect();
+    Ok(bounded)
+}
+
+/// Validate a bounded HTTP(S) URL hint with no embedded credentials.
+pub fn validate_http_url_hint(raw: &str) -> ComputerUseResult<String> {
+    if raw.is_empty() || raw.chars().count() > MAX_TAB_GROUP_URL_HINT_CHARS {
+        return Err(invalid(format!(
+            "url_hint must be 1..={MAX_TAB_GROUP_URL_HINT_CHARS} characters"
+        )));
+    }
+    let parsed = Url::parse(raw).map_err(|_| invalid("url_hint must be a valid HTTP(S) URL"))?;
+    if !matches!(parsed.scheme(), "http" | "https")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return Err(invalid(
+            "url_hint requires an HTTP(S) URL without embedded credentials",
+        ));
+    }
+    Ok(parsed.into())
+}
+
+/// Resolve a tab inside a semantic group using deterministic group-first order:
+/// 1. Currently paired tab if it belongs to the group (`requires_explicit_pairing = false`)
+/// 2. Best `url_hint` match (exact URL > path prefix > same origin)
+/// 3. Case-insensitive `title_hint` substring match
+/// 4. Active or first tab in the group (when no unmatched hint was given)
+/// 5. `None` (caller may explicitly request creation via the bridge)
+pub fn resolve_candidate_in_group(
+    group: &SemanticTabGroup,
+    candidates: &[TabCandidate],
+    paired_tab_id: Option<u64>,
+    url_hint: Option<&str>,
+    title_hint: Option<&str>,
+) -> ComputerUseResult<TabGroupResolution> {
+    let validated_url = url_hint.map(validate_http_url_hint).transpose()?;
+    let normalized_title = title_hint
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_lowercase);
+
+    // Priority 1: paired tab already belongs to this group.
+    if let Some(paired_id) = paired_tab_id
+        && (group.paired_tab_ids.contains(&paired_id) || group.tab_ids.contains(&paired_id))
+    {
+        let paired_candidate = candidates.iter().find(|tab| tab.tab_id == paired_id);
+        if paired_candidate.is_some() || candidates.is_empty() {
+            return Ok(TabGroupResolution {
+                group: group.clone(),
+                track: group.track,
+                matched_by: TabGroupMatchKind::PairedTab,
+                tab_id: Some(paired_id),
+                url: paired_candidate.and_then(|tab| tab.url.clone()),
+                title: paired_candidate.and_then(|tab| tab.title.clone()),
+                requires_explicit_pairing: false,
+                created: false,
+            });
+        }
+    }
+
+    let group_tabs: Vec<&TabCandidate> = candidates
+        .iter()
+        .filter(|tab| group.tab_ids.contains(&tab.tab_id))
+        .collect();
+
+    // Priority 2: matching URL / origin hint within the group.
+    if let Some(ref hint) = validated_url {
+        let mut best: Option<(&TabCandidate, u8)> = None;
+        for tab in &group_tabs {
+            let score = url_match_score(tab.url.as_deref(), hint);
+            if score == 0 {
+                continue;
+            }
+            let replace = match best {
+                None => true,
+                Some((prev, prev_score)) => {
+                    score > prev_score || (score == prev_score && tab.active && !prev.active)
+                }
+            };
+            if replace {
+                best = Some((tab, score));
+            }
+        }
+        if let Some((tab, _)) = best {
+            return Ok(TabGroupResolution {
+                group: group.clone(),
+                track: group.track,
+                matched_by: TabGroupMatchKind::OriginHint,
+                tab_id: Some(tab.tab_id),
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+                requires_explicit_pairing: Some(tab.tab_id) != paired_tab_id,
+                created: false,
+            });
+        }
+    }
+
+    // Priority 3: matching title hint within the group.
+    if let Some(ref needle) = normalized_title {
+        let matched = group_tabs
+            .iter()
+            .copied()
+            .find(|tab| {
+                tab.active
+                    && tab
+                        .title
+                        .as_deref()
+                        .is_some_and(|title| title.to_lowercase().contains(needle))
+            })
+            .or_else(|| {
+                group_tabs.iter().copied().find(|tab| {
+                    tab.title
+                        .as_deref()
+                        .is_some_and(|title| title.to_lowercase().contains(needle))
+                })
+            });
+        if let Some(tab) = matched {
+            return Ok(TabGroupResolution {
+                group: group.clone(),
+                track: group.track,
+                matched_by: TabGroupMatchKind::TitleHint,
+                tab_id: Some(tab.tab_id),
+                url: tab.url.clone(),
+                title: tab.title.clone(),
+                requires_explicit_pairing: Some(tab.tab_id) != paired_tab_id,
+                created: false,
+            });
+        }
+    }
+
+    // Priority 4: existing tab in group when no unmatched hint was requested.
+    if validated_url.is_none()
+        && normalized_title.is_none()
+        && let Some(tab) = group_tabs
+            .iter()
+            .copied()
+            .find(|tab| tab.active)
+            .or_else(|| group_tabs.first().copied())
+    {
+        return Ok(TabGroupResolution {
+            group: group.clone(),
+            track: group.track,
+            matched_by: TabGroupMatchKind::GroupTab,
+            tab_id: Some(tab.tab_id),
+            url: tab.url.clone(),
+            title: tab.title.clone(),
+            requires_explicit_pairing: Some(tab.tab_id) != paired_tab_id,
+            created: false,
+        });
+    }
+
+    Ok(TabGroupResolution {
+        group: group.clone(),
+        track: group.track,
+        matched_by: TabGroupMatchKind::None,
+        tab_id: None,
+        url: None,
+        title: None,
+        requires_explicit_pairing: true,
+        created: false,
+    })
+}
+
+pub fn frame_list_tab_groups_request(
+    request_id: &str,
+    pairing: &BridgePairingContext,
+) -> ComputerUseResult<Value> {
+    validate_bridge_envelope(request_id, pairing)?;
+    Ok(json!({
+        "schema": BROWSER_EXTENSION_PROTOCOL_SCHEMA,
+        "request_id": request_id,
+        "method": "list_tab_groups",
+        "session_nonce": pairing.session_nonce,
+        "tab_id": pairing.tab_id,
+    }))
+}
+
+pub fn frame_ensure_tab_group_request(
+    request_id: &str,
+    pairing: &BridgePairingContext,
+    request: &EnsureTabGroupRequest,
+) -> ComputerUseResult<Value> {
+    validate_bridge_envelope(request_id, pairing)?;
+    let _ = normalize_group_key(&request.title)?;
+    if request.origin_patterns.len() > MAX_TAB_GROUP_ORIGIN_PATTERNS {
+        return Err(invalid(format!(
+            "origin_patterns must contain at most {MAX_TAB_GROUP_ORIGIN_PATTERNS} entries"
+        )));
+    }
+    for pattern in &request.origin_patterns {
+        if pattern.trim().is_empty()
+            || pattern.chars().count() > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS
+            || has_control_chars(pattern)
+        {
+            return Err(invalid(format!(
+                "origin_pattern must be 1..={MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS} printable characters"
+            )));
+        }
+    }
+    let mut payload = json!({
+        "schema": BROWSER_EXTENSION_PROTOCOL_SCHEMA,
+        "request_id": request_id,
+        "method": "ensure_tab_group",
+        "session_nonce": pairing.session_nonce,
+        "tab_id": pairing.tab_id,
+        "title": request.title,
+    });
+    if let Some(color) = request.color {
+        payload["color"] = json!(color);
+    }
+    if !request.origin_patterns.is_empty() {
+        payload["origin_patterns"] = json!(request.origin_patterns);
+    }
+    Ok(payload)
+}
+
+pub fn frame_assign_tab_to_group_request(
+    request_id: &str,
+    pairing: &BridgePairingContext,
+    request: &AssignTabToGroupRequest,
+) -> ComputerUseResult<Value> {
+    validate_bridge_envelope(request_id, pairing)?;
+    let _ = normalize_group_key(&request.group)?;
+    if let Some(target_tab_id) = request.target_tab_id
+        && target_tab_id == 0
+    {
+        return Err(invalid("target_tab_id must be a positive integer"));
+    }
+    if let Some(pattern) = request.origin_pattern.as_deref()
+        && (pattern.trim().is_empty()
+            || pattern.chars().count() > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS
+            || has_control_chars(pattern))
+    {
+        return Err(invalid(format!(
+            "origin_pattern must be 1..={MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS} printable characters"
+        )));
+    }
+    let mut payload = json!({
+        "schema": BROWSER_EXTENSION_PROTOCOL_SCHEMA,
+        "request_id": request_id,
+        "method": "assign_tab_to_group",
+        "session_nonce": pairing.session_nonce,
+        "tab_id": pairing.tab_id,
+        "group": request.group,
+    });
+    if let Some(target_tab_id) = request.target_tab_id {
+        payload["target_tab_id"] = json!(target_tab_id);
+    }
+    if let Some(color) = request.color {
+        payload["color"] = json!(color);
+    }
+    if let Some(pattern) = request.origin_pattern.as_deref() {
+        payload["origin_pattern"] = json!(pattern);
+    }
+    Ok(payload)
+}
+
+pub fn frame_resolve_tab_in_group_request(
+    request_id: &str,
+    pairing: &BridgePairingContext,
+    request: &ResolveTabInGroupRequest,
+) -> ComputerUseResult<Value> {
+    validate_bridge_envelope(request_id, pairing)?;
+    let _ = normalize_group_key(&request.group)?;
+    let validated_url = request
+        .url_hint
+        .as_deref()
+        .map(validate_http_url_hint)
+        .transpose()?;
+    if let Some(title_hint) = request.title_hint.as_deref()
+        && (title_hint.trim().is_empty()
+            || title_hint.chars().count() > MAX_TAB_GROUP_TITLE_CHARS
+            || has_control_chars(title_hint))
+    {
+        return Err(invalid(format!(
+            "title_hint must be 1..={MAX_TAB_GROUP_TITLE_CHARS} printable characters"
+        )));
+    }
+    let mut payload = json!({
+        "schema": BROWSER_EXTENSION_PROTOCOL_SCHEMA,
+        "request_id": request_id,
+        "method": "resolve_tab_in_group",
+        "session_nonce": pairing.session_nonce,
+        "tab_id": pairing.tab_id,
+        "group": request.group,
+        "create_if_missing": request.create_if_missing,
+    });
+    if let Some(url_hint) = validated_url {
+        payload["url_hint"] = json!(url_hint);
+    }
+    if let Some(title_hint) = request.title_hint.as_deref() {
+        payload["title_hint"] = json!(title_hint);
+    }
+    if let Some(color) = request.color {
+        payload["color"] = json!(color);
+    }
+    Ok(payload)
+}
+
+fn validate_bridge_envelope(
+    request_id: &str,
+    pairing: &BridgePairingContext,
+) -> ComputerUseResult<()> {
+    if request_id.is_empty()
+        || request_id.chars().count() > MAX_REQUEST_ID_CHARS
+        || has_control_chars(request_id)
+    {
+        return Err(invalid(format!(
+            "request_id must be 1..={MAX_REQUEST_ID_CHARS} printable characters"
+        )));
+    }
+    if pairing.session_nonce.is_empty()
+        || pairing.session_nonce.chars().count() > MAX_SESSION_NONCE_CHARS
+        || has_control_chars(&pairing.session_nonce)
+    {
+        return Err(invalid(format!(
+            "session_nonce must be 1..={MAX_SESSION_NONCE_CHARS} printable characters"
+        )));
+    }
+    if pairing.tab_id == 0 {
+        return Err(invalid("pairing tab_id must be a positive integer"));
+    }
+    Ok(())
+}
+
+fn url_match_score(tab_url: Option<&str>, hint: &str) -> u8 {
+    let Some(tab_url) = tab_url else {
+        return 0;
+    };
+    let (Ok(candidate), Ok(hint_url)) = (Url::parse(tab_url), Url::parse(hint)) else {
+        return 0;
+    };
+    if candidate.as_str() == hint_url.as_str() {
+        return 3;
+    }
+    if candidate.origin() != hint_url.origin() {
+        return 0;
+    }
+    if hint_url.path() != "/" && candidate.path().starts_with(hint_url.path()) {
+        return 2;
+    }
+    1
+}
+
+fn has_control_chars(value: &str) -> bool {
+    value.chars().any(char::is_control)
+}
+
+fn invalid(message: impl Into<String>) -> ComputerUseError {
+    ComputerUseError::new(ComputerUseErrorCode::InvalidAction, message)
+}

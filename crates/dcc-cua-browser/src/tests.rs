@@ -3,6 +3,7 @@ use rstest::rstest;
 use super::*;
 
 mod prepare_recovery;
+mod tab_groups;
 
 #[rstest]
 #[case("foreground")]

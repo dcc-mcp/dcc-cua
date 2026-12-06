@@ -56,7 +56,19 @@ export type ContentCommand =
   | SetInputFilesCommand
   | PrepareNavigationCommand;
 
-type ForwardedNativeRequest = Exclude<NativeRequest, { method: "ping" | "unpair" | "reload_extension" }>;
+type ForwardedNativeRequest = Exclude<
+  NativeRequest,
+  {
+    method:
+      | "ping"
+      | "unpair"
+      | "reload_extension"
+      | "list_tab_groups"
+      | "ensure_tab_group"
+      | "assign_tab_to_group"
+      | "resolve_tab_in_group";
+  }
+>;
 type ContentMethod = ContentCommand["method"];
 
 const METHODS = new Set<ContentMethod>([
