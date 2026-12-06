@@ -9,7 +9,7 @@
 
 use std::path::PathBuf;
 
-use dcc_cua_core::{SemanticMemoryStore, WorkspaceCandidate};
+use dcc_cua_core::{CheapVerifyVerdict, SemanticMemoryStore, WorkspaceCandidate};
 use serde_json::{Value, json};
 
 use crate::cli_args::flag_value;
@@ -41,21 +41,40 @@ pub(crate) fn run(flags: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
-/// Hint-only reordering of window list rows when `--workspace-tag` is supplied.
-/// Never filters out windows and never grants target authorization.
-pub(crate) fn rank_windows_by_workspace_tag(windows: Vec<Value>, flags: &[String]) -> Vec<Value> {
+/// Cheap-verify result for a `list --workspace-tag` invocation.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FastPathVerdict {
+    pub tag: String,
+    pub cheap_verify: CheapVerifyVerdict,
+    /// True when the cache hit: the reordered rows can be used directly. A miss
+    /// means the caller must still run full observation and permission checks.
+    pub cache_hit: bool,
+}
+
+/// Cheap-verify and hint-only reordering of window list rows when
+/// `--workspace-tag` is supplied. Records the hit/miss in the store, persists
+/// the updated confidence, and never filters out windows or grants target
+/// authorization. A cache miss leaves rows in observation order so the caller
+/// falls back to the full observation and permission-check path.
+pub(crate) fn fast_path_windows(
+    windows: Vec<Value>,
+    flags: &[String],
+) -> Result<(Vec<Value>, Option<FastPathVerdict>), Box<dyn std::error::Error>> {
     let Some(tag) = flag_value(flags, "--workspace-tag").filter(|v| !v.trim().is_empty()) else {
-        return windows;
+        return Ok((windows, None));
     };
+    // Fail closed: an unreadable or invalid memory file disables the shortcut and
+    // keeps the caller on the full observation and permission-check path.
     let Ok(path) = resolve_memory_path(flags) else {
-        return windows;
+        return Ok((windows, None));
     };
-    let Ok(store) = SemanticMemoryStore::load_or_default(&path) else {
-        return windows;
+    let mut store = match SemanticMemoryStore::load_or_default(&path) {
+        Ok(store) => store,
+        Err(error) => {
+            eprintln!("semantic_memory_fast_path disabled: {error}");
+            return Ok((windows, None));
+        }
     };
-    if store.query_workspace(&tag).is_none() {
-        return windows;
-    }
 
     let candidates: Vec<WorkspaceCandidate> = windows
         .iter()
@@ -92,15 +111,39 @@ pub(crate) fn rank_windows_by_workspace_tag(windows: Vec<Value>, flags: &[String
         })
         .collect();
 
-    let ranked = store.rank_candidates(&tag, &candidates);
-    let mut indexed_windows: Vec<Option<Value>> = windows.into_iter().map(Some).collect();
-    let mut ordered = Vec::with_capacity(indexed_windows.len());
-    for item in ranked {
-        if let Some(row) = indexed_windows.get_mut(item.index).and_then(Option::take) {
-            ordered.push(row);
-        }
+    let verdict = store.cheap_verify_workspace(&tag, &candidates);
+    // Persist hit/miss confidence even when the entry was just evicted, so the
+    // next invocation observes the updated store. A persistence failure is
+    // non-fatal: the live inventory rows are still returned to the caller.
+    if let Err(error) = store.save() {
+        eprintln!("semantic_memory_fast_path could not persist verify outcome: {error}");
     }
-    ordered
+
+    let cache_hit = matches!(verdict, CheapVerifyVerdict::Matched { .. });
+    let reordered = if cache_hit {
+        let ranked = store.rank_candidates(&tag, &candidates);
+        let mut indexed_windows: Vec<Option<Value>> = windows.into_iter().map(Some).collect();
+        let mut ordered = Vec::with_capacity(indexed_windows.len());
+        for item in ranked {
+            if let Some(row) = indexed_windows.get_mut(item.index).and_then(Option::take) {
+                ordered.push(row);
+            }
+        }
+        ordered
+    } else {
+        // Cache miss / no entry / expired: keep live observation order and let
+        // the caller apply the full observation and permission check.
+        windows
+    };
+
+    Ok((
+        reordered,
+        Some(FastPathVerdict {
+            tag,
+            cheap_verify: verdict,
+            cache_hit,
+        }),
+    ))
 }
 
 pub(crate) fn resolve_memory_path(flags: &[String]) -> Result<PathBuf, Box<dyn std::error::Error>> {
@@ -177,6 +220,14 @@ pub(crate) fn query_report(flags: &[String]) -> Result<Value, Box<dyn std::error
 }
 
 pub(crate) fn clear_report(flags: &[String]) -> Result<Value, Box<dyn std::error::Error>> {
+    // An explicitly present but empty/blank --tag must not be mistaken for an
+    // omitted tag, which would silently clear all three tiers.
+    if let Some(tag) = flag_value(flags, "--tag").or_else(|| flag_value(flags, "--workspace-tag"))
+        && tag.trim().is_empty()
+    {
+        return Err("memory clear --tag requires a non-empty value; use `memory clear` without --tag to clear all".into());
+    }
+
     let path = resolve_memory_path(flags)?;
     let mut store = SemanticMemoryStore::load_or_default(&path)?;
 

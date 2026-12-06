@@ -745,6 +745,61 @@ impl SemanticMemoryStore {
         ranked
     }
 
+    /// Cheap-verify a remembered workspace target against live window candidates.
+    ///
+    /// Uses only the hint signals already stored in L1 (no full-tree observation and
+    /// no authorization grant). A hit or miss is recorded through
+    /// [`Self::record_verify_outcome`], so confidence decays and stale entries are
+    /// evicted automatically. The returned verdict tells the caller whether a
+    /// full observation and permission check is still required (`Mismatched`,
+    /// `NoEntry`, or `Expired`).
+    pub fn cheap_verify_workspace(
+        &mut self,
+        tag: &str,
+        candidates: &[WorkspaceCandidate],
+    ) -> CheapVerifyVerdict {
+        self.cheap_verify_workspace_at(tag, candidates, current_unix_secs())
+    }
+
+    /// Deterministic variant of [`Self::cheap_verify_workspace`] at `now_unix`.
+    pub fn cheap_verify_workspace_at(
+        &mut self,
+        tag: &str,
+        candidates: &[WorkspaceCandidate],
+        now_unix: u64,
+    ) -> CheapVerifyVerdict {
+        let Some(memory) = self.query_workspace_at(tag, now_unix) else {
+            if self.document.workspaces.contains_key(tag) {
+                // Present but expired: evict it so repeated calls stay bounded.
+                self.document.workspaces.remove(tag);
+                return CheapVerifyVerdict::Expired;
+            }
+            return CheapVerifyVerdict::NoEntry;
+        };
+
+        let matched = candidates
+            .iter()
+            .enumerate()
+            .find(|(_, candidate)| {
+                let (score, _) = score_candidate_against_workspace(memory, candidate);
+                score > 0.0
+            })
+            .map(|(index, _)| index);
+
+        let key = MemoryKey::Workspace {
+            workspace_tag: tag.to_owned(),
+        };
+        let effect = self.record_verify_outcome_at(&key, matched.is_some(), now_unix);
+        if matches!(effect, VerifyOutcomeEffect::Evicted { .. }) {
+            return CheapVerifyVerdict::Mismatched;
+        }
+        matched.map_or(CheapVerifyVerdict::Mismatched, |index| {
+            CheapVerifyVerdict::Matched {
+                matched_candidate_index: index,
+            }
+        })
+    }
+
     /// Insert or update an L2 element/quirk entry after validating privacy rules and bounds.
     pub fn upsert_element_hint(
         &mut self,
@@ -1012,13 +1067,19 @@ impl SemanticMemoryStore {
     }
 
     fn validate_document(&self) -> Result<(), SemanticMemoryError> {
-        for entry in self.document.workspaces.values() {
+        // Map keys are persisted fields too: validate them explicitly so sensitive
+        // text cannot survive in a key and be re-serialized by `save()` or shown
+        // verbatim by `memory list`.
+        for (key, entry) in &self.document.workspaces {
+            validate_map_key("workspaces.key", key)?;
             validate_workspace_entry(entry)?;
         }
-        for entry in self.document.elements.values() {
+        for (key, entry) in &self.document.elements {
+            validate_map_key("elements.key", key)?;
             validate_element_entry(entry)?;
         }
-        for entry in self.document.procedures.values() {
+        for (key, entry) in &self.document.procedures {
+            validate_map_key("procedures.key", key)?;
             validate_procedure_entry(entry)?;
         }
         Ok(())
@@ -1086,6 +1147,20 @@ impl SemanticMemoryStore {
             }
         }
     }
+}
+
+/// Outcome of a cheap workspace verification against live, hint-only signals.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "verdict", rename_all = "snake_case")]
+pub enum CheapVerifyVerdict {
+    /// No stored entry for the tag: no cheap shortcut is possible.
+    NoEntry,
+    /// The remembered target matched at least one live candidate.
+    Matched { matched_candidate_index: usize },
+    /// The stored entry matched nothing live: fall back to full observation.
+    Mismatched,
+    /// The stored entry was expired and evicted during verification.
+    Expired,
 }
 
 /// Canonical composite key for L2 element entries.
@@ -1236,6 +1311,15 @@ fn score_candidate_against_workspace(
     }
 
     (score, signals)
+}
+
+/// Validate a map key as a persisted field. Composite element keys encode the
+/// three safe components separated by `::`; each component must be safe too.
+fn validate_map_key(field: &str, key: &str) -> Result<(), SemanticMemoryError> {
+    for part in key.split("::") {
+        validate_safe_text(field, part)?;
+    }
+    Ok(())
 }
 
 fn validate_non_empty_safe_field(field: &str, value: &str) -> Result<(), SemanticMemoryError> {
@@ -1436,14 +1520,18 @@ fn validate_procedure_entry(entry: &ProcedureMemoryEntry) -> Result<(), Semantic
             step.expected_state_digest.as_deref(),
         )?;
         for (meta_key, meta_val) in &step.metadata {
+            let meta_field = format!("steps[{idx}].metadata.{meta_key}");
+            // Screen the key's own content, not just the value: a sensitive name
+            // must be rejected even when its paired value is harmless.
+            validate_safe_text(&meta_field, meta_key)?;
             if is_sensitive_field_name(meta_key) {
                 return Err(SemanticMemoryError::PrivacyViolation {
-                    field: format!("steps[{idx}].metadata.{meta_key}"),
+                    field: meta_field.clone(),
                     reason: "sensitive or raw text metadata key is forbidden in semantic memory"
                         .to_owned(),
                 });
             }
-            validate_safe_text(&format!("steps[{idx}].metadata.{meta_key}"), meta_val)?;
+            validate_safe_text(&meta_field, meta_val)?;
         }
     }
     Ok(())

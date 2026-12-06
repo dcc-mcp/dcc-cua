@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use dcc_cua_core::{
-    ElementQuirkMemoryEntry, KnownTargetQuirk, ProcedureMemoryEntry, SemanticMemoryStore,
-    WorkspaceMemoryEntry,
+    CheapVerifyVerdict, ElementQuirkMemoryEntry, KnownTargetQuirk, ProcedureMemoryEntry,
+    SemanticMemoryStore, WorkspaceMemoryEntry,
 };
 use rstest::rstest;
 use serde_json::json;
@@ -127,7 +127,7 @@ fn memory_list_query_and_clear_round_trip() {
 }
 
 #[rstest]
-fn rank_windows_by_workspace_tag_promotes_matching_window_without_dropping_rows() {
+fn fast_path_windows_promotes_matching_window_and_records_hit() {
     let path = temp_file("cli_rank");
     let now = now_unix();
     let mut store = SemanticMemoryStore::new(&path);
@@ -144,13 +144,77 @@ fn rank_windows_by_workspace_tag_promotes_matching_window_without_dropping_rows(
         json!({"window_id": "2", "app": "chrome.exe", "title": "dcc-cua PR #513"}),
     ];
 
-    let ranked = rank_windows_by_workspace_tag(
+    let (ranked, verdict) = fast_path_windows(
         windows,
         &strings(&["--workspace-tag", "dcc-docs", "--memory-file", &path_str]),
-    );
+    )
+    .unwrap();
     assert_eq!(ranked.len(), 2);
     assert_eq!(ranked[0]["window_id"], json!("2"));
     assert_eq!(ranked[1]["window_id"], json!("1"));
+    let verdict = verdict.unwrap();
+    assert!(verdict.cache_hit);
+    assert!(matches!(
+        verdict.cheap_verify,
+        CheapVerifyVerdict::Matched { .. }
+    ));
+
+    // The hit was persisted: reloading shows an increased hit count (seeded 3 + 1).
+    let reloaded = SemanticMemoryStore::load_or_default(&path).unwrap();
+    assert_eq!(reloaded.query_workspace("dcc-docs").unwrap().hits, 4);
+
+    let _ = fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[rstest]
+fn fast_path_windows_cache_miss_keeps_observation_order() {
+    let path = temp_file("cli_miss");
+    let now = now_unix();
+    let mut store = SemanticMemoryStore::new(&path);
+    let mut ws = WorkspaceMemoryEntry::new("maya", now);
+    ws.app_profile = Some("maya".to_owned());
+    store.upsert_workspace(ws).unwrap();
+    store.save().unwrap();
+
+    let path_str = path.to_string_lossy().into_owned();
+    let windows = vec![
+        json!({"window_id": "1", "app": "notepad.exe"}),
+        json!({"window_id": "2", "app": "chrome.exe"}),
+    ];
+    let (ranked, verdict) = fast_path_windows(
+        windows,
+        &strings(&["--workspace-tag", "maya", "--memory-file", &path_str]),
+    )
+    .unwrap();
+    assert_eq!(ranked[0]["window_id"], json!("1"));
+    let verdict = verdict.unwrap();
+    assert!(!verdict.cache_hit);
+    assert_eq!(verdict.cheap_verify, CheapVerifyVerdict::Mismatched);
+
+    let reloaded = SemanticMemoryStore::load_or_default(&path).unwrap();
+    assert_eq!(reloaded.query_workspace("maya").unwrap().misses, 1);
+
+    let _ = fs::remove_dir_all(path.parent().unwrap());
+}
+
+#[rstest]
+fn clear_rejects_empty_or_blank_tag_without_touching_store() {
+    let path = temp_file("cli_clear_empty");
+    let now = now_unix();
+    let mut store = SemanticMemoryStore::new(&path);
+    let ws = WorkspaceMemoryEntry::new("keep-me", now);
+    store.upsert_workspace(ws).unwrap();
+    store.save().unwrap();
+
+    let path_str = path.to_string_lossy().into_owned();
+    for tag in ["", "   "] {
+        let err = clear_report(&strings(&["--tag", tag, "--memory-file", &path_str])).unwrap_err();
+        assert!(err.to_string().contains("non-empty"), "{err}");
+    }
+
+    // Store is untouched: the workspace entry remains on disk.
+    let reloaded = SemanticMemoryStore::load_or_default(&path).unwrap();
+    assert!(reloaded.query_workspace("keep-me").is_some());
 
     let _ = fs::remove_dir_all(path.parent().unwrap());
 }

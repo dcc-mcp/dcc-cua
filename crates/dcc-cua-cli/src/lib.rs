@@ -433,7 +433,8 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
             dcc_cua_core::native_window_inventory(query.process_id, query.on_screen_only)
         {
             let windows = query.filter_inventory(windows?)?;
-            let windows = semantic_memory::rank_windows_by_workspace_tag(windows, &flags);
+            let (windows, fast_path) = semantic_memory::fast_path_windows(windows, &flags)?;
+            report_fast_path_verdict(fast_path);
             stdoutln!("{}", serde_json::to_string_pretty(&windows)?);
             return Ok(());
         }
@@ -507,6 +508,20 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
     Ok(())
 }
 
+/// Report the cheap-verify fast-path outcome as a bounded diagnostic line on
+/// stderr, leaving the machine-readable `list` stdout unchanged as a bare array.
+fn report_fast_path_verdict(verdict: Option<semantic_memory::FastPathVerdict>) {
+    if let Some(verdict) = verdict {
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "semantic_memory_fast_path: tag={} cache_hit={} verdict={:?}",
+            verdict.tag,
+            verdict.cache_hit,
+            verdict.cheap_verify
+        );
+    }
+}
+
 #[cfg(any(target_os = "macos", test))]
 fn private_worker_generation_from(arguments: &[String]) -> Result<Option<String>, String> {
     if arguments.first().map(String::as_str) != Some("__private-worker") {
@@ -540,7 +555,8 @@ async fn list_windows(
         .list_windows_filtered(query.process_id, query.on_screen_only)
         .await?;
     let windows = query.filter_inventory(windows)?;
-    let windows = semantic_memory::rank_windows_by_workspace_tag(windows, flags);
+    let (windows, fast_path) = semantic_memory::fast_path_windows(windows, flags)?;
+    report_fast_path_verdict(fast_path);
     stdoutln!("{}", serde_json::to_string_pretty(&windows)?);
     Ok(())
 }

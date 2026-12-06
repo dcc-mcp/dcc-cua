@@ -3,6 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use rstest::rstest;
+use serde_json::json;
 use uuid::Uuid;
 
 use super::*;
@@ -460,4 +461,120 @@ fn store_enforces_entry_count_and_file_size_bounds() {
     // Saving exceeds 256-byte limit -> FileTooLarge
     let err = store.save().unwrap_err();
     assert!(matches!(err, SemanticMemoryError::FileTooLarge { .. }));
+}
+
+#[rstest]
+fn cheap_verify_workspace_records_hit_and_falls_back_on_mismatch() {
+    let path = temp_memory_path("cheap_verify");
+    let now = 1_700_000_000;
+    let mut store = SemanticMemoryStore::new(&path);
+
+    let mut ws = WorkspaceMemoryEntry::new("maya-anim", now);
+    ws.app_profile = Some("maya".to_owned());
+    store.upsert_workspace(ws).unwrap();
+
+    let matched_candidate = WorkspaceCandidate {
+        id: "win-maya".to_owned(),
+        app_profile: Some("maya".to_owned()),
+        ..WorkspaceCandidate::default()
+    };
+    let unrelated = WorkspaceCandidate {
+        id: "win-other".to_owned(),
+        app_profile: Some("notepad".to_owned()),
+        ..WorkspaceCandidate::default()
+    };
+
+    // A cheap hit boosts confidence in the stored entry.
+    let verdict = store.cheap_verify_workspace_at(
+        "maya-anim",
+        &[unrelated.clone(), matched_candidate],
+        now + 5,
+    );
+    assert_eq!(
+        verdict,
+        CheapVerifyVerdict::Matched {
+            matched_candidate_index: 1
+        }
+    );
+    let entry = store.query_workspace_at("maya-anim", now + 5).unwrap();
+    assert_eq!(entry.hits, 1);
+    assert_eq!(entry.consecutive_misses, 0);
+
+    // A mismatch with no live matching target records a miss and signals fallback.
+    let verdict = store.cheap_verify_workspace_at("maya-anim", &[unrelated], now + 10);
+    assert_eq!(verdict, CheapVerifyVerdict::Mismatched);
+    let entry = store.query_workspace_at("maya-anim", now + 10).unwrap();
+    assert_eq!(entry.misses, 1);
+    assert_eq!(entry.consecutive_misses, 1);
+}
+
+#[rstest]
+fn cheap_verify_workspace_reports_no_entry_and_expired() {
+    let path = temp_memory_path("cheap_verify_edges");
+    let now = 1_700_000_000;
+    let mut store = SemanticMemoryStore::new(&path);
+
+    let candidates = [WorkspaceCandidate {
+        id: "win".to_owned(),
+        ..WorkspaceCandidate::default()
+    }];
+    assert_eq!(
+        store.cheap_verify_workspace_at("missing", &candidates, now),
+        CheapVerifyVerdict::NoEntry
+    );
+
+    let mut ws = WorkspaceMemoryEntry::new("expired-tag", now);
+    ws.ttl_secs = 10;
+    store.upsert_workspace(ws).unwrap();
+    assert_eq!(
+        store.cheap_verify_workspace_at("expired-tag", &candidates, now + 20),
+        CheapVerifyVerdict::Expired
+    );
+    assert!(store.query_workspace_at("expired-tag", now + 20).is_none());
+}
+
+#[rstest]
+fn document_validation_rejects_sensitive_persisted_map_keys() {
+    let path = temp_memory_path("privacy_keys");
+    let now = 1_700_000_000;
+
+    // A sensitive workspace map key is rejected on load (and on save).
+    let payload = json!({
+        "schema": SEMANTIC_MEMORY_SCHEMA_V1,
+        "workspaces": {
+            "ghp_1234567890abcdefghijklmnopqrstuv": {
+                "workspace_tag": "ghp_1234567890abcdefghijklmnopqrstuv",
+                "updated_at": now
+            }
+        },
+        "elements": {},
+        "procedures": {}
+    });
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, serde_json::to_vec_pretty(&payload).unwrap()).unwrap();
+    let err = SemanticMemoryStore::load_or_default(&path).unwrap_err();
+    assert!(matches!(err, SemanticMemoryError::PrivacyViolation { .. }));
+}
+
+#[rstest]
+fn document_validation_rejects_sensitive_metadata_key_content() {
+    let path = temp_memory_path("privacy_meta_key_content");
+    let now = 1_700_000_000;
+    let mut store = SemanticMemoryStore::new(&path);
+
+    let mut proc_entry = ProcedureMemoryEntry::new("flow", "chrome", now);
+    proc_entry.steps.push(ProcedureStepTemplate {
+        step_id: "s1".to_owned(),
+        action: "type".to_owned(),
+        surface_id: None,
+        semantic_intent: None,
+        selector_signature: None,
+        expected_state_digest: None,
+        metadata: BTreeMap::from([(
+            "bearer ghp_1234567890abcdefghijklmnopqrstuv".to_owned(),
+            "harmless".to_owned(),
+        )]),
+    });
+    let err = store.upsert_procedure(proc_entry).unwrap_err();
+    assert!(matches!(err, SemanticMemoryError::PrivacyViolation { .. }));
 }
