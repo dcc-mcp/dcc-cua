@@ -20,6 +20,7 @@ import {
   type SwarmCursorEvent,
   type SwarmOverlaySettings,
 } from "../swarm-overlay";
+import type { ExtensionUxPreferences } from "../ux-preferences";
 
 declare global {
   var __dccCuaContentBridgeV1: boolean | undefined;
@@ -47,7 +48,157 @@ export default defineUnlistedScript(() => {
   if (globalThis.__dccCuaContentBridgeV1) return;
 
   const MAX_NAME_CHARS = 256;
+  const UX_PREFS_KEY = "dcc_cua_ux_prefs_v1";
+  const PACE_DELAY_MS: Record<ExtensionUxPreferences["pace"], number> = {
+    fast: 0,
+    smooth: 140,
+    showcase: 280,
+  };
+  let uxPrefs: ExtensionUxPreferences = {
+    character: "fold_dango",
+    islandMode: "auto",
+    pace: "fast",
+    humanYield: true,
+    showFrameBorder: false,
+  };
+  let humanPaused = false;
+  let humanYieldTimer: ReturnType<typeof setTimeout> | null = null;
   const swarmOverlay = new BrowserSwarmOverlay();
+
+  function parseUxPrefs(raw: unknown): ExtensionUxPreferences {
+    if (!isObject(raw)) return { ...uxPrefs };
+    return {
+      character:
+        raw.character === "fold_dango" || raw.character === "voxy" || raw.character === "minimal"
+          ? raw.character
+          : uxPrefs.character,
+      islandMode:
+        raw.islandMode === "auto" || raw.islandMode === "always" || raw.islandMode === "off"
+          ? raw.islandMode
+          : uxPrefs.islandMode,
+      pace:
+        raw.pace === "fast" || raw.pace === "smooth" || raw.pace === "showcase"
+          ? raw.pace
+          : uxPrefs.pace,
+      humanYield: typeof raw.humanYield === "boolean" ? raw.humanYield : uxPrefs.humanYield,
+      showFrameBorder:
+        typeof raw.showFrameBorder === "boolean" ? raw.showFrameBorder : uxPrefs.showFrameBorder,
+    };
+  }
+
+  function applyUxPrefs(next: ExtensionUxPreferences): void {
+    uxPrefs = next;
+    const skinName =
+      next.character === "voxy"
+        ? "voxy"
+        : next.character === "minimal"
+          ? "minimal"
+          : "fold_dango";
+    swarmOverlay.configure({
+      skin_name: skinName,
+      dock: "island",
+      island_mode: next.islandMode,
+      show_frame_border: next.showFrameBorder,
+    });
+  }
+
+  applyUxPrefs(uxPrefs);
+
+  function notifyBackground(payload: Record<string, unknown>): void {
+    const send = (browser.runtime as { sendMessage?: (msg: unknown) => Promise<unknown> | void })
+      ?.sendMessage;
+    if (typeof send === "function") {
+      try {
+        void Promise.resolve(send(payload)).catch(() => {});
+      } catch {
+        // Ignore when running inside unit test fixtures without background messaging.
+      }
+    }
+  }
+
+  swarmOverlay.setCallbacks({
+    onPauseToggle(nextPaused) {
+      humanPaused = nextPaused;
+      swarmOverlay.setIslandState({
+        paused: nextPaused,
+        tone: nextPaused ? "paused" : "active",
+      });
+      notifyBackground({ type: "dcc_cua_tab_pause_changed", paused: nextPaused });
+    },
+    onUnpairRequest() {
+      humanPaused = false;
+      swarmOverlay.setIslandState({ paired: false, paused: false, progress: null, statusText: "" });
+      swarmOverlay.clear();
+      notifyBackground({ type: "dcc_cua_user_unpair" });
+    },
+    onOpenPanel() {
+      notifyBackground({ type: "dcc_cua_open_panel" });
+    },
+  });
+
+  // Load persisted UX preferences asynchronously when chrome.storage.local is available.
+  const localStorageArea = (
+    browser as { storage?: { local?: { get?: (key: string) => Promise<Record<string, unknown>> } } }
+  ).storage?.local;
+  if (typeof localStorageArea?.get === "function") {
+    void Promise.resolve(localStorageArea.get(UX_PREFS_KEY))
+      .then((stored) => {
+        if (stored && stored[UX_PREFS_KEY] !== undefined) {
+          applyUxPrefs(parseUxPrefs(stored[UX_PREFS_KEY]));
+        }
+      })
+      .catch(() => {});
+  }
+
+  // Human-yield: gracefully soften Dango & retract paws on real user input (never intercepts events).
+  if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+    const onHumanActivity = (ev: Event) => {
+      if (!uxPrefs.humanYield || !ev.isTrusted || !state.sessionNonce) return;
+      const target = ev.target as { getAttribute?: (k: string) => string | null } | null;
+      if (target?.getAttribute?.("data-dcc-cua-overlay") === "true") {
+        return;
+      }
+      swarmOverlay.setHumanYield(true);
+      if (humanYieldTimer !== null) clearTimeout(humanYieldTimer);
+      humanYieldTimer = setTimeout(() => {
+        humanYieldTimer = null;
+        swarmOverlay.setHumanYield(false);
+      }, 1800);
+    };
+    window.addEventListener("pointerdown", onHumanActivity, { capture: true, passive: true });
+    window.addEventListener("keydown", onHumanActivity, { capture: true, passive: true });
+  }
+
+  function assertNotPausedByHuman(): void {
+    if (humanPaused) {
+      throw Object.assign(
+        new Error("automation is paused by user takeover in the browser tab"),
+        { code: "paused_by_human" },
+      );
+    }
+  }
+
+  function computeStandoffPerch(rect: { left: number; top: number; width: number; height: number }): [number, number] {
+    const vw = window.innerWidth || 1280;
+    const vh = window.innerHeight || 720;
+    const standoff = 46;
+    const cy = Math.max(66, Math.min(vh - 44, rect.top + rect.height * 0.5));
+    // Prefer sitting outside the left edge, or flip to right edge if target hugs the left border.
+    const leftCandidate = rect.left - standoff;
+    const rightCandidate = rect.left + rect.width + standoff;
+    const x =
+      leftCandidate >= 44
+        ? leftCandidate
+        : rightCandidate <= vw - 44
+          ? rightCandidate
+          : Math.max(44, Math.min(vw - 44, rect.left + rect.width * 0.5));
+    return [x, cy];
+  }
+
+  function shortTargetLabel(element: HTMLElement): string {
+    const raw = elementName(element) || elementRole(element);
+    return raw.length > 20 ? `${raw.slice(0, 19)}…` : raw;
+  }
   const state: BridgeState = {
     sessionNonce: null,
     documentId: null,
@@ -263,7 +414,12 @@ export default defineUnlistedScript(() => {
     if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) return false;
     const stack = document.elementsFromPoint(cx, cy);
     if (!Array.isArray(stack) || stack.length === 0) return false;
-    const top = stack[0];
+    const top = stack.find(
+      (node) =>
+        (node as { getAttribute?: (k: string) => string | null } | null)?.getAttribute?.(
+          "data-dcc-cua-overlay",
+        ) !== "true",
+    );
     if (!top || top === element) return false;
     if (typeof element.contains === "function" && element.contains(top)) return false;
     if (typeof top.contains === "function" && top.contains(element)) return false;
@@ -325,6 +481,7 @@ export default defineUnlistedScript(() => {
 
     function enqueueShadowRoot(sr: ShadowRoot | null | undefined, inModal: boolean): void {
       if (!sr || seenRoots.has(sr) || roots.length + visitedRoots >= maxRoots) return;
+      if (sr.host?.getAttribute?.("data-dcc-cua-overlay") === "true") return;
       seenRoots.add(sr);
       if (inModal) {
         roots.unshift({ root: sr, inModal: true });
@@ -516,18 +673,63 @@ export default defineUnlistedScript(() => {
     return entry.element;
   }
 
+  function revalidateDeferredTarget(
+    sessionNonce: string,
+    element: HTMLElement,
+    action: "click" | "type",
+    expectedName: string,
+    expectedRole: string,
+  ): void {
+    assertNotPausedByHuman();
+    if (!state.sessionNonce || state.sessionNonce !== sessionNonce || state.documentUrl !== location.href) {
+      throw Object.assign(new Error("pairing ended before deferred action dispatch"), {
+        code: "pairing_mismatch",
+      });
+    }
+    const vis = visibility(element);
+    const visOk = vis === "in_viewport" || vis === "offscreen";
+    if (
+      !element.isConnected ||
+      !visOk ||
+      !elementActions(element).includes(action) ||
+      elementName(element) !== expectedName ||
+      elementRole(element) !== expectedRole
+    ) {
+      throw Object.assign(new Error("target changed or detached during action lead-in"), {
+        code: "stale_observation",
+      });
+    }
+    if (action === "click" && isOccluded(element)) {
+      throw Object.assign(new Error("target element became occluded before click"), {
+        code: "element_occluded",
+      });
+    }
+  }
+
   function click(command: ClickCommand) {
+    assertNotPausedByHuman();
     const element = resolveRef(command, "click");
+    const expectedName = elementName(element);
+    const expectedRole = elementRole(element);
     const rect = element.getBoundingClientRect();
     const cx = rect.left + rect.width * 0.5;
     const cy = rect.top + rect.height * 0.5;
-    const perchX = Math.max(36, Math.min((window.innerWidth || 1280) - 36, cx - 38));
-    const perchY = Math.max(36, Math.min((window.innerHeight || 720) - 36, cy - 30));
+    const [perchX, perchY] = computeStandoffPerch(rect);
+    const label = shortTargetLabel(element);
+    const agentColor = uxPrefs.character === "voxy" ? "#16B9E6" : "#62C6D2";
+    swarmOverlay.setIslandState({
+      paired: true,
+      origin: location.origin,
+      paused: false,
+      progress: null,
+      tone: "active",
+      statusText: label ? `点击「${label}」` : "点击目标",
+    });
     swarmOverlay.push({
       agent_id: "voxy-browser",
-      name: "Voxy",
+      name: uxPrefs.character === "voxy" ? "Voxy" : "Dango",
       role: "browser",
-      color: "#16B9E6",
+      color: agentColor,
       space: "window_px",
       x: perchX,
       y: perchY,
@@ -535,43 +737,62 @@ export default defineUnlistedScript(() => {
       click_ray_target: [cx, cy],
       highlight_rect: [rect.left, rect.top, rect.width, rect.height],
       tool: "click",
-      verb: "Click",
-      thought: `Clicking ${elementName(element) || elementRole(element)}`,
+      verb: "点击",
       effect: "pulse",
-      signal: { domain: "browser", impression: "click", subd_level: 1, badge: "DOM Click" },
+      ttl_ms: 4500,
+      signal: { domain: "browser", impression: "click", subd_level: 1 },
     });
-    if (typeof element.dispatchEvent === "function") {
-      const coords = {
-        bubbles: true,
-        cancelable: true,
-        clientX: rect.left + rect.width / 2,
-        clientY: rect.top + rect.height / 2,
+    const dispatchClick = () => {
+      if (typeof element.dispatchEvent === "function") {
+        const coords = {
+          bubbles: true,
+          cancelable: true,
+          clientX: rect.left + rect.width / 2,
+          clientY: rect.top + rect.height / 2,
+        };
+        if (typeof PointerEvent === "function") {
+          element.dispatchEvent(new PointerEvent("pointerdown", { ...coords, pointerId: 1, isPrimary: true }));
+        }
+        if (typeof MouseEvent === "function") {
+          element.dispatchEvent(new MouseEvent("mousedown", coords));
+        }
+        if (typeof PointerEvent === "function") {
+          element.dispatchEvent(new PointerEvent("pointerup", { ...coords, pointerId: 1, isPrimary: true }));
+        }
+        if (typeof MouseEvent === "function") {
+          element.dispatchEvent(new MouseEvent("mouseup", coords));
+        }
+      }
+      element.click();
+      return {
+        action_attempted: true,
+        dom_event_dispatched: true,
+        physical_input_sent: false,
+        effect: "unverified",
+        fresh_observation_required: true,
       };
-      if (typeof PointerEvent === "function") {
-        element.dispatchEvent(new PointerEvent("pointerdown", { ...coords, pointerId: 1, isPrimary: true }));
-      }
-      if (typeof MouseEvent === "function") {
-        element.dispatchEvent(new MouseEvent("mousedown", coords));
-      }
-      if (typeof PointerEvent === "function") {
-        element.dispatchEvent(new PointerEvent("pointerup", { ...coords, pointerId: 1, isPrimary: true }));
-      }
-      if (typeof MouseEvent === "function") {
-        element.dispatchEvent(new MouseEvent("mouseup", coords));
-      }
-    }
-    element.click();
-    return {
-      action_attempted: true,
-      dom_event_dispatched: true,
-      physical_input_sent: false,
-      effect: "unverified",
-      fresh_observation_required: true,
     };
+    const leadIn = PACE_DELAY_MS[uxPrefs.pace];
+    if (leadIn > 0) {
+      return new Promise((resolve, reject) => {
+        setTimeout(() => {
+          try {
+            revalidateDeferredTarget(command.session_nonce, element, "click", expectedName, expectedRole);
+            resolve(dispatchClick());
+          } catch (err) {
+            reject(err);
+          }
+        }, leadIn);
+      });
+    }
+    return dispatchClick();
   }
 
   function replaceText(command: TypeCommand) {
+    assertNotPausedByHuman();
     const element = resolveRef(command, "type");
+    const expectedName = elementName(element);
+    const expectedRole = elementRole(element);
     if (element instanceof HTMLInputElement && ["password", "hidden"].includes(element.type)) {
       throw Object.assign(new Error("password fields remain a trusted human boundary"), {
         code: "trusted_human_required",
@@ -585,63 +806,89 @@ export default defineUnlistedScript(() => {
     const rect = element.getBoundingClientRect();
     const cx = rect.left + rect.width * 0.5;
     const cy = rect.top + rect.height * 0.5;
-    const latchX = Math.max(36, Math.min((window.innerWidth || 1280) - 36, rect.left - 24));
+    const [latchX, latchY] = computeStandoffPerch(rect);
+    const label = shortTargetLabel(element);
+    const agentColor = uxPrefs.character === "voxy" ? "#16B9E6" : "#62C6D2";
+    swarmOverlay.setIslandState({
+      paired: true,
+      origin: location.origin,
+      paused: false,
+      progress: null,
+      tone: "active",
+      statusText: label ? `输入「${label}」` : "正在输入",
+    });
     swarmOverlay.push({
       agent_id: "voxy-browser",
-      name: "Voxy",
+      name: uxPrefs.character === "voxy" ? "Voxy" : "Dango",
       role: "browser",
-      color: "#16B9E6",
+      color: agentColor,
       space: "window_px",
       x: latchX,
-      y: cy,
+      y: latchY,
       look_at: [cx, cy],
       highlight_rect: [rect.left, rect.top, rect.width, rect.height],
       tool: "type",
-      verb: "Typing",
-      thought: `Typing into ${elementName(element) || elementRole(element)}`,
+      verb: "输入",
       effect: "pulse",
-      signal: { domain: "browser", impression: "type", subd_level: 1, badge: "DOM Type" },
+      ttl_ms: 4500,
+      signal: { domain: "browser", impression: "type", subd_level: 1 },
     });
-    if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
-      const prototype =
-        element instanceof HTMLTextAreaElement
-          ? HTMLTextAreaElement.prototype
-          : HTMLInputElement.prototype;
-      const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
-      if (!setter) {
-        throw Object.assign(new Error("text control has no native value setter"), {
+    const dispatchType = () => {
+      if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
+        const prototype =
+          element instanceof HTMLTextAreaElement
+            ? HTMLTextAreaElement.prototype
+            : HTMLInputElement.prototype;
+        const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
+        if (!setter) {
+          throw Object.assign(new Error("text control has no native value setter"), {
+            code: "unsupported_control",
+          });
+        }
+        setter.call(element, command.text);
+      } else if (element.isContentEditable) {
+        if (typeof element.focus === "function") element.focus();
+        let inserted = false;
+        if (typeof document.execCommand === "function") {
+          try {
+            document.execCommand("selectAll", false);
+            inserted = document.execCommand("insertText", false, command.text);
+          } catch {
+            inserted = false;
+          }
+        }
+        if (!inserted) {
+          element.textContent = command.text;
+        }
+      } else {
+        throw Object.assign(new Error("semantic ref is not a supported text control"), {
           code: "unsupported_control",
         });
       }
-      setter.call(element, command.text);
-    } else if (element.isContentEditable) {
-      if (typeof element.focus === "function") element.focus();
-      let inserted = false;
-      if (typeof document.execCommand === "function") {
-        try {
-          document.execCommand("selectAll", false);
-          inserted = document.execCommand("insertText", false, command.text);
-        } catch {
-          inserted = false;
-        }
-      }
-      if (!inserted) {
-        element.textContent = command.text;
-      }
-    } else {
-      throw Object.assign(new Error("semantic ref is not a supported text control"), {
-        code: "unsupported_control",
+      element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: command.text }));
+      element.dispatchEvent(new Event("change", { bubbles: true }));
+      return {
+        action_attempted: true,
+        dom_event_dispatched: true,
+        physical_input_sent: false,
+        effect: "unverified",
+        fresh_observation_required: true,
+      };
+    };
+    const leadIn = PACE_DELAY_MS[uxPrefs.pace];
+    if (leadIn > 0) {
+      return new Promise((resolve, reject) => {
+        setTimeout(() => {
+          try {
+            revalidateDeferredTarget(command.session_nonce, element, "type", expectedName, expectedRole);
+            resolve(dispatchType());
+          } catch (err) {
+            reject(err);
+          }
+        }, leadIn);
       });
     }
-    element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: command.text }));
-    element.dispatchEvent(new Event("change", { bubbles: true }));
-    return {
-      action_attempted: true,
-      dom_event_dispatched: true,
-      physical_input_sent: false,
-      effect: "unverified",
-      fresh_observation_required: true,
-    };
+    return dispatchType();
   }
 
   function stageUploadChunk(command: UploadChunkCommand) {
@@ -686,20 +933,16 @@ export default defineUnlistedScript(() => {
       command.chunk_index % 2 === 0;
     if (isMilestone && typeof window !== "undefined") {
       const progress = Math.min(1, Math.max(0.02, (command.chunk_index + 1) / Math.max(1, command.total_chunks)));
-      swarmOverlay.push({
-        agent_id: "voxy-browser",
-        name: "Voxy",
-        role: "browser",
-        color: "#16B9E6",
-        space: "window_px",
-        x: window.innerWidth * 0.5,
-        y: window.innerHeight * 0.5,
-        tool: "inspect",
-        verb: "Uploading",
-        detail: `Streaming chunk ${command.chunk_index + 1}/${command.total_chunks}`,
+      const pct = Math.round(progress * 100);
+      // Route long-running upload progress cleanly to the restrained top Dynamic Island
+      // instead of pinning the mascot dead-center over page content.
+      swarmOverlay.setIslandState({
+        paired: true,
+        origin: location.origin,
+        paused: humanPaused,
         progress,
-        ttl_ms: 9000,
-        signal: { domain: "browser", impression: "wait", subd_level: 1, badge: "Upload" },
+        tone: "active",
+        statusText: `上传文件 ${pct}% (${command.chunk_index + 1}/${command.total_chunks})`,
       });
     }
     return {
@@ -711,6 +954,7 @@ export default defineUnlistedScript(() => {
   }
 
   async function setInputFiles(command: SetInputFilesCommand) {
+    assertNotPausedByHuman();
     try {
       const element = resolveRef(command, "set_input_files");
       if (!isFileInput(element)) {
@@ -793,25 +1037,35 @@ export default defineUnlistedScript(() => {
           ? rect
           : (element.labels?.[0]?.getBoundingClientRect() ??
             element.closest?.("label,button,[role=button]")?.getBoundingClientRect() ??
-            { left: window.innerWidth * 0.5 - 40, top: window.innerHeight * 0.5 - 20, width: 80, height: 40 });
-      swarmOverlay.push({
-        agent_id: "voxy-browser",
-        name: "Voxy",
-        role: "browser",
-        color: "#16B9E6",
-        space: "window_px",
-        x: targetRect.left + targetRect.width * 0.5,
-        y: targetRect.top + targetRect.height * 0.5,
-        highlight_rect: [targetRect.left, targetRect.top, targetRect.width, targetRect.height],
-        tool: "click",
-        mood: "happy",
-        verb: "Uploaded",
-        detail: `Attached ${command.files.length} file${command.files.length === 1 ? "" : "s"}`,
-        progress: 1,
-        ttl_ms: 6000,
-        effect: "pulse",
-        signal: { domain: "browser", impression: "done", subd_level: 2, badge: "Done" },
+            null);
+      swarmOverlay.setIslandState({
+        paired: true,
+        origin: location.origin,
+        paused: false,
+        progress: null,
+        tone: "done",
+        statusText: `✓ 已附加 ${command.files.length} 个文件`,
       });
+      if (targetRect && targetRect.width > 0 && targetRect.height > 0) {
+        const [px, py] = computeStandoffPerch(targetRect);
+        swarmOverlay.push({
+          agent_id: "voxy-browser",
+          name: uxPrefs.character === "voxy" ? "Voxy" : "Dango",
+          role: "browser",
+          color: "#10B981",
+          space: "window_px",
+          x: px,
+          y: py,
+          look_at: [targetRect.left + targetRect.width * 0.5, targetRect.top + targetRect.height * 0.5],
+          highlight_rect: [targetRect.left, targetRect.top, targetRect.width, targetRect.height],
+          tool: "click",
+          mood: "happy",
+          verb: "完成",
+          ttl_ms: 4000,
+          effect: "pulse",
+          signal: { domain: "browser", impression: "done", subd_level: 2 },
+        });
+      }
       element.dispatchEvent(new Event("input", { bubbles: true }));
       element.dispatchEvent(new Event("change", { bubbles: true }));
       return {
@@ -839,6 +1093,15 @@ export default defineUnlistedScript(() => {
       state.refs.clear();
       state.snapshotId = null;
       state.stagedUpload = null;
+      humanPaused = false;
+      swarmOverlay.setIslandState({
+        paired: true,
+        origin: location.origin,
+        paused: false,
+        progress: null,
+        tone: "active",
+        statusText: "",
+      });
       return {
         paired: true,
         document: {
@@ -856,6 +1119,7 @@ export default defineUnlistedScript(() => {
     if (command.method === "snapshot") return semanticSnapshot(command.max_nodes);
     if (command.method === "upload_chunk") return stageUploadChunk(command);
     if (command.method === "prepare_navigation") {
+      assertNotPausedByHuman();
       if (state.documentUrl !== location.href || command.snapshot_id !== state.snapshotId) {
         throw Object.assign(new Error("snapshot is no longer current"), { code: "stale_observation" });
       }
@@ -865,6 +1129,8 @@ export default defineUnlistedScript(() => {
       state.snapshotId = null;
       state.stagedUpload = null;
       state.refs.clear();
+      humanPaused = false;
+      swarmOverlay.setIslandState({ paired: false, paused: false, progress: null, statusText: "" });
       swarmOverlay.push({ agent_id: "voxy-browser", x: 0, y: 0, remove: true });
       return { invalidated: true, pairing_required: true };
     }
@@ -874,6 +1140,31 @@ export default defineUnlistedScript(() => {
   }
 
   browser.runtime.onMessage.addListener((message: unknown, _sender, sendResponse) => {
+    if (isObject(message) && message.type === "dcc_cua_ux_prefs_update") {
+      applyUxPrefs(parseUxPrefs(message.prefs));
+      sendResponse({ ok: true });
+      return false;
+    }
+    if (isObject(message) && message.type === "dcc_cua_set_paused") {
+      humanPaused = Boolean(message.paused);
+      swarmOverlay.setIslandState({
+        paired: Boolean(state.sessionNonce),
+        paused: humanPaused,
+        tone: humanPaused ? "paused" : "active",
+      });
+      sendResponse({ ok: true, paused: humanPaused });
+      return false;
+    }
+    if (isObject(message) && message.type === "dcc_cua_session_unpaired") {
+      humanPaused = false;
+      state.sessionNonce = null;
+      state.refs.clear();
+      state.snapshotId = null;
+      swarmOverlay.setIslandState({ paired: false, paused: false, progress: null, statusText: "" });
+      swarmOverlay.clear();
+      sendResponse({ ok: true });
+      return false;
+    }
     if (isObject(message) && message.type === "dcc_cua_swarm_cursor") {
       if (isObject(message.configure)) {
         swarmOverlay.configure(message.configure as unknown as SwarmOverlaySettings);

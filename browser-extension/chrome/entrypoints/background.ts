@@ -17,6 +17,7 @@ import { PairingLifecycle } from "../pairing.ts";
 import { navigatePairedTab } from "../navigation.ts";
 import { browser, type Browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
+import type { ExtensionUxPreferences, SessionActionEntry } from "../ux-preferences.ts";
 
 const NATIVE_HOST = "com.dcc_mcp.dcc_cua";
 const PAIRING_STORAGE_KEY = "dcc_cua_pairing_v1";
@@ -127,13 +128,34 @@ function tabResponse(value: unknown): TabResponse {
 }
 
 export default defineBackground(() => {
+  const UX_PREFS_STORAGE_KEY = "dcc_cua_ux_prefs_v1";
   let nativePort: Browser.runtime.Port | null = null;
   let nativePortTabId: number | null = null;
   let nativePortGeneration = 0;
   let nativeHandshakeComplete = false;
   let pendingStoreReload = false;
+  let currentStatus: NativeStatus = "unpaired";
+  let humanPaused = false;
+  let actionLog: SessionActionEntry[] = [];
   let requestQueue: Promise<void> = Promise.resolve();
   let pairingUpdates: Promise<void> = Promise.resolve();
+
+  function recordAction(
+    method: string,
+    origin: string,
+    target: string,
+    status: "ok" | "paused" | "error",
+  ): void {
+    const entry: SessionActionEntry = {
+      id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      timestampMs: Date.now(),
+      method: method.slice(0, 32),
+      target: target.replace(/\s+/gu, " ").trim().slice(0, 72),
+      origin: origin.slice(0, 128),
+      status,
+    };
+    actionLog = [entry, ...actionLog].slice(0, 24);
+  }
   const pairings = new PairingLifecycle({
     async read(): Promise<unknown> {
       const stored = await browser.storage.session.get(PAIRING_STORAGE_KEY);
@@ -155,11 +177,17 @@ export default defineBackground(() => {
   });
 
   async function setStatus(status: NativeStatus): Promise<void> {
+    currentStatus = status;
+    if (status !== "native_compatible") {
+      humanPaused = false;
+    }
     const [text, description] = NATIVE_STATUS[status];
     // Never reflect page content, browser error text or protocol payloads here.
     await browser.action.setTitle({ title: `DCC-CUA: ${status} — ${description}` });
-    await browser.action.setBadgeText({ text });
-    if (text) {
+    await browser.action.setBadgeText({ text: humanPaused && status === "native_compatible" ? "PAUSE" : text });
+    if (humanPaused && status === "native_compatible") {
+      await browser.action.setBadgeBackgroundColor({ color: "#d97706" });
+    } else if (text) {
       await browser.action.setBadgeBackgroundColor({ color: text === "!" ? "#cf222e" : "#0969da" });
     }
   }
@@ -324,8 +352,12 @@ export default defineBackground(() => {
         return;
       }
       if (request.method === "unpair") {
+        const pairedTabId = pairing.tab_id;
         await pairings.clear();
+        humanPaused = false;
         await setStatus("unpaired");
+        recordAction("unpair", pairing.origin, "host requested unpair", "ok");
+        void browser.tabs.sendMessage(pairedTabId, { type: "dcc_cua_session_unpaired" }).catch(() => {});
         port.postMessage(successResponse(request.request_id, { unpaired: true }));
         if (pendingStoreReload && typeof browser.runtime.reload === "function") {
           pendingStoreReload = false;
@@ -372,13 +404,32 @@ export default defineBackground(() => {
         }
       }
       if (nativePort !== port) throw new Error("pairing replaced before dispatch");
-      const result = await sendTabCommand(pairing.tab_id, contentCommandFromNative(request));
+      const cmd = contentCommandFromNative(request);
+      const result = await sendTabCommand(pairing.tab_id, cmd);
+      if (request.method !== "upload_chunk") {
+        const targetHint =
+          request.method === "click" || request.method === "type" || request.method === "set_input_files"
+            ? request.ref
+            : request.method === "snapshot"
+              ? `max ${request.max_nodes}`
+              : "";
+        recordAction(request.method, pairing.origin, targetHint, "ok");
+      }
       port.postMessage(successResponse(request.request_id, result));
     } catch (error) {
+      const code = errorCode(error, "invalid_request");
+      if (isObject(message) && typeof message.method === "string" && message.method !== "ping") {
+        recordAction(
+          message.method,
+          "",
+          code,
+          code === "paused_by_human" ? "paused" : "error",
+        );
+      }
       port.postMessage(
         errorResponse(
           requestId,
-          errorCode(error, "invalid_request"),
+          code,
           error instanceof Error ? error.message : "native request failed",
         ),
       );
@@ -433,6 +484,145 @@ export default defineBackground(() => {
       pairings.updateFromStorage(change.newValue);
     }
   });
+
+  // Trusted UI & Human-in-the-Loop message bridge (Dynamic Island <-> Options Panel).
+  const runtimeApi = browser.runtime as {
+    id?: string;
+    getURL?: (path: string) => string;
+    onMessage?: {
+      addListener?: (
+        fn: (
+          message: unknown,
+          sender: { id?: string; url?: string; tab?: { id?: number } },
+          sendResponse: (value: unknown) => void,
+        ) => boolean | void,
+      ) => void;
+    };
+    openOptionsPage?: () => Promise<void> | void;
+  };
+  function isTrustedOptionsSender(sender: { id?: string; url?: string }): boolean {
+    if (sender.id && runtimeApi.id && sender.id !== runtimeApi.id) return false;
+    if (typeof sender.url !== "string" || typeof runtimeApi.getURL !== "function") {
+      return false;
+    }
+    const optionsUrl = runtimeApi.getURL("options.html");
+    return sender.url === optionsUrl || sender.url.startsWith(`${optionsUrl}?`) || sender.url.startsWith(`${optionsUrl}#`);
+  }
+  const runtimeOnMessage = runtimeApi.onMessage;
+  if (typeof runtimeOnMessage?.addListener === "function") {
+    runtimeOnMessage.addListener((message, sender, sendResponse) => {
+      if (!isObject(message) || typeof message.type !== "string") return false;
+      if (message.type === "dcc_cua_open_panel") {
+        if (typeof runtimeApi.openOptionsPage === "function") {
+          void Promise.resolve(runtimeApi.openOptionsPage()).catch(() => {});
+        }
+        sendResponse({ ok: true });
+        return false;
+      }
+      if (message.type === "dcc_cua_user_unpair") {
+        const isOptions = isTrustedOptionsSender(sender);
+        const targetTabId = isOptions ? nativePortTabId : sender.tab?.id;
+        if (typeof targetTabId === "number" && (isOptions || targetTabId === nativePortTabId)) {
+          clearTabPairing(targetTabId);
+          recordAction("unpair", "", "user disconnected", "ok");
+          void browser.tabs.sendMessage(targetTabId, { type: "dcc_cua_session_unpaired" }).catch(() => {});
+        }
+        sendResponse({ ok: true });
+        return false;
+      }
+      if (message.type === "dcc_cua_tab_pause_changed") {
+        if (sender.tab?.id !== undefined && sender.tab.id === nativePortTabId) {
+          humanPaused = Boolean(message.paused);
+          void setStatus(currentStatus).catch(() => {});
+        }
+        sendResponse({ ok: true, paused: humanPaused });
+        return false;
+      }
+      if (message.type === "dcc_cua_set_paused") {
+        if (!isTrustedOptionsSender(sender)) {
+          sendResponse({ ok: false });
+          return false;
+        }
+        humanPaused = Boolean(message.paused);
+        void setStatus(currentStatus).catch(() => {});
+        if (nativePortTabId !== null) {
+          void browser.tabs
+            .sendMessage(nativePortTabId, { type: "dcc_cua_set_paused", paused: humanPaused })
+            .catch(() => {});
+        }
+        sendResponse({ ok: true, paused: humanPaused });
+        return false;
+      }
+      if (message.type === "dcc_cua_update_prefs") {
+        if (!isTrustedOptionsSender(sender)) {
+          sendResponse({ ok: false });
+          return false;
+        }
+        const prefs = message.prefs as ExtensionUxPreferences | undefined;
+        const localStorage = (
+          browser.storage as {
+            local?: { set?: (val: Record<string, unknown>) => Promise<void> };
+          }
+        ).local;
+        const save =
+          prefs && typeof localStorage?.set === "function"
+            ? Promise.resolve(localStorage.set({ [UX_PREFS_STORAGE_KEY]: prefs }))
+            : Promise.resolve();
+        void save
+          .then(() => {
+            if (nativePortTabId !== null && prefs) {
+              return browser.tabs
+                .sendMessage(nativePortTabId, { type: "dcc_cua_ux_prefs_update", prefs })
+                .catch(() => {});
+            }
+          })
+          .then(() => sendResponse({ ok: true }))
+          .catch(() => sendResponse({ ok: false }));
+        return true;
+      }
+      if (message.type === "dcc_cua_panel_state") {
+        if (!isTrustedOptionsSender(sender)) {
+          sendResponse({ ok: false });
+          return false;
+        }
+        const localStorage = (
+          browser.storage as {
+            local?: { get?: (key: string) => Promise<Record<string, unknown>> };
+          }
+        ).local;
+        void Promise.all([
+          pairings.load(),
+          typeof localStorage?.get === "function"
+            ? localStorage.get(UX_PREFS_STORAGE_KEY).catch(() => ({}))
+            : Promise.resolve({}),
+        ])
+          .then(([pairing, stored]) => {
+            sendResponse({
+              ok: true,
+              status: currentStatus,
+              paused: humanPaused,
+              pairing: pairing
+                ? { origin: pairing.origin, tab_id: pairing.tab_id }
+                : null,
+              prefs: (stored as Record<string, unknown>)[UX_PREFS_STORAGE_KEY] ?? null,
+              actionLog,
+            });
+          })
+          .catch(() => sendResponse({ ok: false }));
+        return true;
+      }
+      if (message.type === "dcc_cua_clear_action_log") {
+        if (!isTrustedOptionsSender(sender)) {
+          sendResponse({ ok: false });
+          return false;
+        }
+        actionLog = [];
+        sendResponse({ ok: true });
+        return false;
+      }
+      return false;
+    });
+  }
 
   if (
     browser.runtime.onUpdateAvailable &&
