@@ -17,6 +17,7 @@ use dcc_cua_shm::SharedImageReader;
 use rstest::rstest;
 mod buddy;
 mod extension_input;
+mod policy_confirmation;
 mod request_timing;
 use serde_json::Value;
 
