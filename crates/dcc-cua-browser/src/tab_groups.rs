@@ -128,11 +128,35 @@ pub struct ResolveTabInGroupRequest {
     pub color: Option<TabGroupColor>,
 }
 
+/// Count a string in UTF-16 code units, matching JavaScript `String.length`.
+/// The browser extension validates the same wire fields with `.length`, so a
+/// Rust-only `chars().count()` check would let names through that the extension
+/// then rejects (e.g. 65 emoji = 65 chars but 130 UTF-16 units).
+fn utf16_len(value: &str) -> usize {
+    value.encode_utf16().count()
+}
+
+/// Truncate to at most `max` UTF-16 code units without splitting a scalar value,
+/// matching JavaScript `String.slice(0, max)` while keeping the Rust string valid.
+fn take_utf16(value: &str, max: usize) -> String {
+    let mut out = String::with_capacity(value.len());
+    let mut used = 0usize;
+    for ch in value.chars() {
+        let width = ch.len_utf16();
+        if used + width > max {
+            break;
+        }
+        out.push(ch);
+        used += width;
+    }
+    out
+}
+
 /// Normalize a human-readable group title or key into a deterministic slug.
 pub fn normalize_group_key(raw: &str) -> ComputerUseResult<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
-        || trimmed.chars().count() > MAX_TAB_GROUP_TITLE_CHARS
+        || utf16_len(trimmed) > MAX_TAB_GROUP_TITLE_CHARS
         || has_control_chars(trimmed)
     {
         return Err(invalid(format!(
@@ -156,13 +180,12 @@ pub fn normalize_group_key(raw: &str) -> ComputerUseResult<String> {
     if slug.is_empty() {
         slug = trimmed.to_lowercase();
     }
-    let bounded: String = slug.chars().take(MAX_TAB_GROUP_KEY_CHARS).collect();
-    Ok(bounded)
+    Ok(take_utf16(&slug, MAX_TAB_GROUP_KEY_CHARS))
 }
 
 /// Validate a bounded HTTP(S) URL hint with no embedded credentials.
 pub fn validate_http_url_hint(raw: &str) -> ComputerUseResult<String> {
-    if raw.is_empty() || raw.chars().count() > MAX_TAB_GROUP_URL_HINT_CHARS {
+    if raw.is_empty() || utf16_len(raw) > MAX_TAB_GROUP_URL_HINT_CHARS {
         return Err(invalid(format!(
             "url_hint must be 1..={MAX_TAB_GROUP_URL_HINT_CHARS} characters"
         )));
@@ -183,7 +206,7 @@ pub fn validate_http_url_hint(raw: &str) -> ComputerUseResult<String> {
 pub fn validate_origin_pattern(raw: &str) -> ComputerUseResult<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
-        || raw.chars().count() > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS
+        || utf16_len(raw) > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS
         || has_control_chars(raw)
     {
         return Err(invalid(format!(
@@ -207,7 +230,7 @@ pub fn validate_origin_pattern(raw: &str) -> ComputerUseResult<String> {
     } else {
         format!("{origin}{path}")
     };
-    if normalized.chars().count() > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS {
+    if utf16_len(&normalized) > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS {
         return Err(invalid(format!(
             "origin_pattern exceeds {MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS} characters"
         )));
@@ -483,7 +506,7 @@ fn validate_bridge_envelope(
     pairing: &BridgePairingContext,
 ) -> ComputerUseResult<()> {
     if request_id.is_empty()
-        || request_id.chars().count() > MAX_REQUEST_ID_CHARS
+        || utf16_len(request_id) > MAX_REQUEST_ID_CHARS
         || has_control_chars(request_id)
     {
         return Err(invalid(format!(
@@ -491,7 +514,7 @@ fn validate_bridge_envelope(
         )));
     }
     if pairing.session_nonce.is_empty()
-        || pairing.session_nonce.chars().count() > MAX_SESSION_NONCE_CHARS
+        || utf16_len(&pairing.session_nonce) > MAX_SESSION_NONCE_CHARS
         || has_control_chars(&pairing.session_nonce)
     {
         return Err(invalid(format!(
@@ -528,7 +551,7 @@ fn validate_raw_bounded_printable(
     field: &str,
     max_chars: usize,
 ) -> ComputerUseResult<()> {
-    if raw.trim().is_empty() || raw.chars().count() > max_chars || has_control_chars(raw) {
+    if raw.trim().is_empty() || utf16_len(raw) > max_chars || has_control_chars(raw) {
         return Err(invalid(format!(
             "{field} must be 1..={max_chars} printable characters"
         )));

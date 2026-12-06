@@ -277,3 +277,77 @@ fn resolve_candidate_does_not_resolve_paired_tab_from_empty_candidates() {
     assert_eq!(empty_res.tab_id, None);
     assert!(empty_res.requires_explicit_pairing);
 }
+
+/// The extension counts JavaScript `.length` (UTF-16 code units), not Unicode
+/// scalar values. Rust framing must use identical semantics so a name that
+/// passes Rust is not later rejected by the extension (or vice versa).
+#[rstest]
+fn wire_string_validation_uses_utf16_length_matching_javascript() {
+    // 65 emoji: 65 scalar chars but 130 UTF-16 units -> above the 128 limit.
+    let emoji_65 = "😀".repeat(65);
+    assert!(normalize_group_key(&emoji_65).is_err());
+    assert!(
+        frame_ensure_tab_group_request(
+            "req-emoji",
+            &sample_pairing(),
+            &EnsureTabGroupRequest {
+                title: emoji_65,
+                color: None,
+                origin_patterns: vec![],
+            },
+        )
+        .is_err()
+    );
+
+    // 64 emoji: 64 scalar chars and 128 UTF-16 units -> exactly at the limit.
+    let emoji_64 = "😀".repeat(64);
+    assert!(normalize_group_key(&emoji_64).is_ok());
+    let framed = frame_ensure_tab_group_request(
+        "req-emoji-ok",
+        &sample_pairing(),
+        &EnsureTabGroupRequest {
+            title: emoji_64.clone(),
+            color: None,
+            origin_patterns: vec![],
+        },
+    )
+    .unwrap();
+    assert_eq!(framed["title"], emoji_64);
+
+    // 128 CJK chars: 128 UTF-16 units -> accepted.
+    let cjk_128 = "中".repeat(128);
+    assert!(normalize_group_key(&cjk_128).is_ok());
+    // 129 CJK chars -> above the limit.
+    assert!(normalize_group_key(&"中".repeat(129)).is_err());
+
+    // The same UTF-16 bound applies to the raw title/group string in every
+    // framing helper, so Rust never emits a name the extension would reject.
+    let emoji_65 = "😀".repeat(65);
+    assert!(
+        frame_assign_tab_to_group_request(
+            "req-emoji-assign",
+            &sample_pairing(),
+            &AssignTabToGroupRequest {
+                group: emoji_65.clone(),
+                target_tab_id: None,
+                color: None,
+                origin_pattern: None,
+            },
+        )
+        .is_err()
+    );
+    assert!(
+        frame_resolve_tab_in_group_request(
+            "req-emoji-resolve",
+            &sample_pairing(),
+            &ResolveTabInGroupRequest {
+                group: emoji_65,
+                url_hint: None,
+                title_hint: None,
+                create_if_missing: false,
+                color: None,
+            },
+        )
+        .is_err()
+    );
+}

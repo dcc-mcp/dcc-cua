@@ -557,6 +557,9 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
     return withStoreLock(async () => {
       if (input.assertAuthorized) await input.assertAuthorized();
       const store = await readVirtualStore();
+      // Pairing may be revoked while the asynchronous storage read is in flight.
+      // Re-check immediately before persisting so a revoked pairing cannot write.
+      if (input.assertAuthorized) await input.assertAuthorized();
       const existing = getOwnRecord(store, input.groupKey);
       const timestamp = now();
       const pairedTabIds =
@@ -734,6 +737,9 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
         });
       }
 
+      // The browser tab-group calls above are asynchronous; pairing may have been
+      // revoked while they were in flight. upsertVirtualMetadata re-checks inside
+      // its lock before writing, so pass the guard through here as well.
       const { record } = await upsertVirtualMetadata({
         groupKey,
         title: matched?.title ?? groupTitle,
@@ -741,6 +747,7 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
         originPatterns,
         pairedTabId: input.is_paired ? input.tab_id : undefined,
         memberTabId: input.tab_id,
+        assertAuthorized: input.assertAuthorized,
       });
 
       const refreshedTabs = await queryAllTabsSafe();
@@ -812,6 +819,15 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
     // Single consistent tab snapshot used for BOTH group membership and candidate matching.
     const allTabs = await queryAllTabsSafe();
     const { track, groups } = await listGroupsWithTabs(allTabs);
+    // Virtual/origin-inferred membership skips tabs whose URL is unreadable under
+    // activeTab, so those tabs never enter groupTabs and cannot set metadataUnavailable
+    // in the hint loop below. Treat them as uncertain members to avoid creating a
+    // duplicate tab when create_if_missing is explicitly allowed.
+    const originInferenceUncertain = (group: SemanticTabGroup | null): boolean =>
+      group !== null &&
+      group.native_group_id === null &&
+      group.origin_patterns.length > 0 &&
+      allTabs.some((tab) => typeof tab.url !== "string" || tab.url.length === 0);
     let group =
       groups.find(
         (candidate) => candidate.group_key === groupKey || candidate.title.toLowerCase() === groupTitle.toLowerCase(),
@@ -824,7 +840,7 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
       }
     }
 
-    let metadataUnavailable = false;
+    let metadataUnavailable = originInferenceUncertain(group);
 
     if (group !== null) {
       // Priority 1: currently paired tab in matching group (exact_tab_binding preserved).

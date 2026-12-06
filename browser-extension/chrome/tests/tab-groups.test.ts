@@ -607,3 +607,116 @@ test("regression: virtual store read-modify-write operations are serialized and 
   const afterRecovery = await controller.ensureGroup({ title: "Group C" });
   assert.equal(afterRecovery.group.group_key, "group-c");
 });
+
+test("regression: pairing revoked during async storage read or native group call aborts the metadata write", async () => {
+  // Virtual track: authorization is revoked while storage.local.get is in flight.
+  // The post-read re-check inside the store lock must prevent any write.
+  const data: Record<string, unknown> = {};
+  let releaseRead: (() => void) | null = null;
+  let authorized = true;
+  const virtual = createTabGroupsController({
+    storage: {
+      local: {
+        async get(key: string) {
+          await new Promise<void>((resolve) => {
+            releaseRead = resolve;
+          });
+          return { [key]: structuredClone(data[key]) };
+        },
+        async set(items: Record<string, unknown>) {
+          Object.assign(data, structuredClone(items));
+        },
+      },
+    },
+    tabs: {
+      async query() {
+        return [{ id: 10, url: "https://ci.example.test", title: "CI", active: true }];
+      },
+    },
+  });
+
+  const pending = virtual.ensureGroup({
+    title: "Revoked During Read",
+    assertAuthorized: async () => {
+      if (!authorized) throw Object.assign(new Error("unpaired"), { code: "pairing_mismatch" });
+    },
+  });
+  await new Promise((r) => setImmediate(r));
+  authorized = false; // revoke while storage read is paused
+  releaseRead!();
+  await assert.rejects(
+    () => pending,
+    (err: unknown) => (err as { code?: string }).code === "pairing_mismatch",
+  );
+  assert.equal(data[VIRTUAL_TAB_GROUPS_STORAGE_KEY], undefined);
+
+  // Native track: authorization is revoked while tabs.group is in flight. The
+  // metadata upsert re-checks inside its lock before persisting, so no record
+  // survives even though the browser tab-group call already completed.
+  const harness = createNativeHarness({
+    permissionGranted: true,
+    initialTabs: [{ id: 20, windowId: 1, groupId: -1, url: "https://ci.example.test", title: "CI" }],
+  });
+  let groupCalls = 0;
+  harness.api.tabs!.group = async ({ tabIds }) => {
+    groupCalls += 1;
+    const ids = Array.isArray(tabIds) ? tabIds : [tabIds];
+    const groupId = 200;
+    harness.groups.push({ id: groupId, title: "", color: "grey", windowId: 1 });
+    for (const id of ids) {
+      const tab = harness.tabs.find((t) => t.id === id);
+      if (tab) tab.groupId = groupId;
+    }
+    return groupId;
+  };
+  let nativeAuthorized = true;
+  await assert.rejects(
+    () =>
+      harness.controller.assignTabToGroup({
+        tab_id: 20,
+        group: "Revoked During Group",
+        is_paired: true,
+        assertAuthorized: async () => {
+          if (!nativeAuthorized) throw Object.assign(new Error("unpaired"), { code: "pairing_mismatch" });
+          // First call is before tabs.group; revoke once grouping has completed.
+          if (groupCalls > 0) nativeAuthorized = false;
+        },
+      }),
+    (err: unknown) => (err as { code?: string }).code === "pairing_mismatch",
+  );
+  const stored = harness.storage.data[VIRTUAL_TAB_GROUPS_STORAGE_KEY] as
+    | Record<string, VirtualTabGroupRecord>
+    | undefined;
+  assert.equal(stored?.["revoked-during-group"], undefined);
+});
+
+test("regression: unreadable-tab origin inference does not create a duplicate tab under create_if_missing", async () => {
+  const harness = createNativeHarness({
+    permissionGranted: false,
+    initialTabs: [
+      // Live member with URL unreadable under activeTab (default permission).
+      { id: 70, windowId: 1, url: undefined, title: undefined, active: false },
+    ],
+  });
+
+  await harness.controller.ensureGroup({
+    title: "Origin Inferred",
+    color: "blue",
+    origin_patterns: ["https://ci.example.test"],
+  });
+
+  const resolved = await harness.controller.resolveTabInGroup({
+    group: "Origin Inferred",
+    paired_tab_id: 1,
+    url_hint: "https://ci.example.test/runs",
+    create_if_missing: true,
+  });
+
+  // The unreadable tab is excluded from origin-inferred membership, so without
+  // the uncertainty guard the resolver would treat it as a miss and open a new
+  // tab at the same URL. No duplicate may be created.
+  assert.equal(resolved.matched_by, "none");
+  assert.equal(resolved.created, false);
+  assert.equal(resolved.metadata_unavailable, true);
+  assert.equal(harness.tabs.length, 1, "no duplicate tab may be created");
+});
