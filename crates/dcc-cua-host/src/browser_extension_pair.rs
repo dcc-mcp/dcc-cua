@@ -540,6 +540,74 @@ fn build_semantic_click(
     .map_err(|error| HostError::Protocol(format!("invalid extension pair click action: {error}")))
 }
 
+pub(crate) fn build_pixel_click(
+    observation_id: String,
+    x: f64,
+    y: f64,
+) -> Result<ComputerUseAction, HostError> {
+    serde_json::from_value(json!({
+        "action": "click",
+        "observation_id": observation_id,
+        "x": x,
+        "y": y,
+        "delivery_mode": "foreground",
+    }))
+    .map_err(|error| {
+        HostError::Protocol(format!(
+            "invalid extension pair pixel click action: {error}"
+        ))
+    })
+}
+
+async fn click_uia_or_pixel(
+    host: &mut HostSession,
+    observation_id: String,
+    target: &UiaElementTarget,
+) -> Result<bool, HostError> {
+    let click = build_semantic_click(observation_id, target)?;
+    let semantic_res = host
+        .session
+        .perform_action_with_deadline(&click, None)
+        .await;
+    match host.finish_observation_sensitive_attempt(semantic_res) {
+        Ok(_) => Ok(false),
+        Err(semantic_err) => {
+            // Chrome's ToolbarActionView / ExtensionsToolbarButton often rejects programmatic
+            // UIA ExpandCollapsePattern::Expand() with HRESULT E_FAIL. Fall back to one bounded
+            // foreground click at the verified UIA element's bounds center mapped into a fresh
+            // exact-window snapshot's coordinate_space.
+            let Some(bounds) = target.bounds else {
+                return Err(semantic_err.into());
+            };
+            let snap_res = match host
+                .session
+                .screenshot_pixels_only_with_diagnostics(false)
+                .await
+            {
+                Ok(shot) => Ok(shot),
+                Err(_) => host.session.screenshot_with_bounds(1, 1).await,
+            };
+            let screenshot = match host.finish_observation_sensitive_attempt(snap_res) {
+                Ok(shot) => shot,
+                Err(_) => return Err(semantic_err.into()),
+            };
+            let snap_val = json!({
+                "coordinate_space": screenshot.observation.coordinate_space(),
+            });
+            let Some((cx, cy)) = map_uia_bounds_center_to_snapshot_px(bounds, &snap_val) else {
+                return Err(semantic_err.into());
+            };
+            let px_click = build_pixel_click(screenshot.observation.observation_id, cx, cy)?;
+            let px_res = host
+                .session
+                .perform_action_with_deadline(&px_click, None)
+                .await;
+            let _ = host.finish_observation_sensitive_attempt(px_res)?;
+            Ok(true)
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn execute_browser_extension_pair(
     host: &mut HostSession,
@@ -572,6 +640,8 @@ pub(super) async fn execute_browser_extension_pair(
             session_id,
             json!({
                 "action": "browser_extension_pair",
+                "input_kind": "browser",
+                "authorization_category": "external_effect",
                 "browser_origin": expected_origin,
             }),
             "browser-extension-pair",
@@ -671,20 +741,14 @@ pub(super) async fn execute_browser_extension_pair(
     // Step 2: Locate and trigger the exact extension action button (pinned or Extensions menu).
     let trigger = if let Some(toolbar_button) = find_extension_toolbar_button(&root, extension_name)
     {
-        let click = build_semantic_click(observation_id, &toolbar_button)?;
-        let result = host
-            .session
-            .perform_action_with_deadline(&click, None)
-            .await;
-        let _ = host.finish_observation_sensitive_attempt(result)?;
-        "toolbar_action_view"
+        let used_pixel = click_uia_or_pixel(host, observation_id, &toolbar_button).await?;
+        if used_pixel {
+            "toolbar_action_view_pixel_fallback"
+        } else {
+            "toolbar_action_view"
+        }
     } else if let Some(menu_button) = find_extensions_menu_button(&root) {
-        let open_click = build_semantic_click(observation_id, &menu_button)?;
-        let opened = host
-            .session
-            .perform_action_with_deadline(&open_click, None)
-            .await;
-        let _ = host.finish_observation_sensitive_attempt(opened)?;
+        let _ = click_uia_or_pixel(host, observation_id, &menu_button).await?;
         tokio::time::sleep(EXTENSIONS_MENU_SETTLE).await;
 
         let menu_root = host.session.accessibility_snapshot(400, 12).await;
@@ -701,13 +765,12 @@ pub(super) async fn execute_browser_extension_pair(
                 "extension_toolbar_button_not_found: opened Extensions menu but did not find {extension_name:?}"
             ))
         })?;
-        let item_click = build_semantic_click(menu_obs_id, &item)?;
-        let clicked = host
-            .session
-            .perform_action_with_deadline(&item_click, None)
-            .await;
-        let _ = host.finish_observation_sensitive_attempt(clicked)?;
-        "extensions_menu"
+        let used_pixel = click_uia_or_pixel(host, menu_obs_id, &item).await?;
+        if used_pixel {
+            "extensions_menu_pixel_fallback"
+        } else {
+            "extensions_menu"
+        }
     } else {
         return Err(HostError::Protocol(format!(
             "extension_toolbar_button_not_found: could not locate {extension_name:?} or browser Extensions button in toolbar"
