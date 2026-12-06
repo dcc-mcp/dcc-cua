@@ -1241,7 +1241,10 @@ async fn open_task_session(
     };
     let security_services = HostSecurityServices::default()
         .with_task_authorization_host(authorization_host)
-        .with_secret_vault(super::secret_vault::native_secret_vault());
+        .with_secret_vault(super::secret_vault::native_secret_vault())
+        .with_confirmation_host(std::sync::Arc::new(
+            dcc_cua_host::PolicyBackedConfirmationHost::from_default_location(None),
+        ));
     tokio::time::timeout(
         Duration::from_millis(TASK_STARTUP_TIMEOUT_MS),
         crate::extension_transport::ensure(
