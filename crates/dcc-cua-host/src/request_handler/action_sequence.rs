@@ -19,7 +19,7 @@ use super::session_helpers::{
 use super::{
     HostAction, HostError, HostProtocolErrorCode, HostSecurityServices, HostSession,
     PostSnapshotMode, SnapshotTransport, TaskObservationMode, action_completed_response,
-    action_completed_with_snapshot_response, authorized_session, denied,
+    action_completed_with_snapshot_response, attach_action_effect, authorized_session, denied,
     finish_window_mutation_attempt, post_snapshot_delay, require_keyboard_raw_input_grant,
     require_secret_vault, secret_vault_error, validate_post_snapshot_mode,
     wait_for_window_post_snapshot_delay,
@@ -121,6 +121,8 @@ pub(super) async fn handle_execute_action_sequence(
 
     let input_turn =
         acquire_raw_input_turn_with_policy(requires_raw_input, params.conflict_policy).await?;
+    let before_frame_digest = host.session.latest_target_frame_digest();
+    let before_windows = host.session.capture_window_list_snapshot();
     let mut completed_steps = 0_usize;
     let mut last_result: Option<ComputerUseToolResult> = None;
     for mut action in prepared_actions {
@@ -164,7 +166,7 @@ pub(super) async fn handle_execute_action_sequence(
         }
     }
 
-    let last_result = last_result.ok_or_else(|| {
+    let mut last_result = last_result.ok_or_else(|| {
         HostError::Protocol("execute_action_sequence completed without a tool result".into())
     })?;
     let sequence_id = format!("cua-seq-{}", Uuid::new_v4());
@@ -209,6 +211,16 @@ pub(super) async fn handle_execute_action_sequence(
         }
         drop(input_turn);
         let screenshot = screenshot?;
+        let after_windows = host.session.capture_window_list_snapshot();
+        let after_frame_digest = host.session.latest_target_frame_digest();
+        attach_action_effect(
+            &mut last_result,
+            host.target_window_handle,
+            before_frame_digest,
+            after_frame_digest,
+            before_windows.as_deref(),
+            after_windows.as_deref(),
+        );
         let observation_id = screenshot.observation.observation_id.clone();
         host.record_snapshot_observation(observation_id, &screenshot.accessibility);
         let (mut response, attachment) = action_completed_with_snapshot_response(
@@ -225,6 +237,15 @@ pub(super) async fn handle_execute_action_sequence(
     }
 
     drop(input_turn);
+    let after_windows = host.session.capture_window_list_snapshot();
+    attach_action_effect(
+        &mut last_result,
+        host.target_window_handle,
+        before_frame_digest,
+        None,
+        before_windows.as_deref(),
+        after_windows.as_deref(),
+    );
     host.invalidate_observations();
     let (mut response, attachment) = action_completed_response(
         &params.session_id,

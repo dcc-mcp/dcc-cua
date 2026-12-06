@@ -4,6 +4,7 @@
 //! the dcc-cua safety shell: exact target scope, fresh observations, bounded
 //! actions, stop semantics, and auditable provenance.
 
+mod action_effect;
 #[cfg(any(windows, test))]
 mod capture_diagnostics;
 mod context_only;
@@ -37,6 +38,7 @@ pub(crate) mod theme_tokens {
 mod window_target;
 mod windows_uia_fallback;
 
+pub use action_effect::*;
 pub use context_only::context_only_diagnostics;
 pub use contracts::*;
 #[cfg(windows)]
