@@ -623,6 +623,137 @@ pub(super) struct RootZOrderEnumeration {
     pub(super) trace: Option<Vec<RootProofTraceEntry>>,
 }
 
+const DCC_BUDDY_OVERLAY_CLASS: &str = "DCC.Buddy.Overlay.v1";
+
+static TRUSTED_BUDDY_OVERLAY_PIDS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, u32>>,
+> = std::sync::OnceLock::new();
+
+fn trusted_buddy_overlay_pids() -> &'static std::sync::Mutex<std::collections::HashMap<String, u32>>
+{
+    TRUSTED_BUDDY_OVERLAY_PIDS
+        .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// Bind or clear the live `dcc-buddy-daemon` process ID verified by a specific
+/// host connection. Disconnecting one connection removes only its own entry so
+/// healthy peer connections keep their verified overlay exemption.
+pub fn set_connection_trusted_buddy_overlay_pid(connection_id: &str, pid: Option<u32>) {
+    let Ok(mut map) = trusted_buddy_overlay_pids().lock() else {
+        return;
+    };
+    match pid.filter(|&p| p != 0) {
+        Some(p) => {
+            map.insert(connection_id.to_owned(), p);
+        }
+        None => {
+            map.remove(connection_id);
+        }
+    }
+}
+
+pub fn trusted_buddy_overlay_pid_for_connection(connection_id: &str) -> Option<u32> {
+    trusted_buddy_overlay_pids()
+        .lock()
+        .ok()
+        .and_then(|map| map.get(connection_id).copied())
+}
+
+std::thread_local! {
+    static SCOPED_TRUSTED_BUDDY_PID: std::cell::Cell<Option<u32>> = const { std::cell::Cell::new(None) };
+}
+
+struct TrustedBuddyPidScopeGuard(Option<u32>);
+
+impl Drop for TrustedBuddyPidScopeGuard {
+    fn drop(&mut self) {
+        SCOPED_TRUSTED_BUDDY_PID.with(|cell| cell.set(self.0));
+    }
+}
+
+/// Scope the trusted `dcc-buddy-daemon` PID for the current thread's
+/// capture/occlusion check, restoring the previous scope on exit.
+pub fn with_trusted_buddy_overlay_pid<F, R>(pid: Option<u32>, f: F) -> R
+where
+    F: FnOnce() -> R,
+{
+    let normalized = pid.filter(|&p| p != 0);
+    let prev = SCOPED_TRUSTED_BUDDY_PID.with(|cell| cell.replace(normalized));
+    let _guard = TrustedBuddyPidScopeGuard(prev);
+    f()
+}
+
+pub fn current_trusted_buddy_overlay_pid() -> Option<u32> {
+    SCOPED_TRUSTED_BUDDY_PID.with(|cell| cell.get())
+}
+
+pub fn is_trusted_buddy_overlay_pid(pid: u32) -> bool {
+    pid != 0 && current_trusted_buddy_overlay_pid() == Some(pid)
+}
+
+fn is_trusted_buddy_process_name(image_path: &str) -> bool {
+    let file_name = image_path.rsplit(['\\', '/']).next().unwrap_or(image_path);
+    file_name.eq_ignore_ascii_case("dcc-buddy-daemon.exe")
+        || file_name.eq_ignore_ascii_case("dcc-buddy.exe")
+        || file_name.eq_ignore_ascii_case("dcc-mcp-desktop.exe")
+}
+
+fn window_belongs_to_trusted_buddy(window: HWND) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+
+    let mut pid = 0_u32;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    if !is_trusted_buddy_overlay_pid(pid) {
+        return false;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    let mut buf = [0_u16; 1024];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
+    };
+    unsafe { CloseHandle(handle) };
+    if ok == 0 || len == 0 || (len as usize) > buf.len() {
+        return false;
+    }
+    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    is_trusted_buddy_process_name(&path)
+}
+
+fn is_click_through_buddy_overlay(window: HWND) -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GWL_EXSTYLE, GetClassNameW, GetWindowDisplayAffinity, GetWindowLongPtrW,
+        WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
+    };
+    let ex_style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
+    let required = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0;
+    if (ex_style & required) != required {
+        return false;
+    }
+    let mut affinity = 0_u32;
+    if unsafe { GetWindowDisplayAffinity(window, &mut affinity) }.is_err()
+        || affinity != WDA_EXCLUDEFROMCAPTURE.0
+    {
+        return false;
+    }
+    let mut buf = [0_u16; 64];
+    let len = unsafe { GetClassNameW(window, &mut buf) };
+    if len <= 0 || (len as usize) > buf.len() {
+        return false;
+    }
+    if String::from_utf16_lossy(&buf[..len as usize]) != DCC_BUDDY_OVERLAY_CLASS {
+        return false;
+    }
+    window_belongs_to_trusted_buddy(window)
+}
+
 unsafe extern "system" fn collect_root_z_order(window: HWND, context: LPARAM) -> BOOL {
     let enumeration = unsafe { &mut *(context.0 as *mut RootZOrderEnumeration) };
     if enumeration.roots.len() >= MAX_ROOT_WINDOWS {
@@ -634,6 +765,13 @@ unsafe extern "system" fn collect_root_z_order(window: HWND, context: LPARAM) ->
     }
     let visible = unsafe { IsWindowVisible(window) }.as_bool();
     let window_handle = window.0 as usize as u64;
+    if visible
+        && window_handle != enumeration.target_window_handle
+        && is_click_through_buddy_overlay(window)
+    {
+        enumeration.roots.push((window_handle, [0; 4], false));
+        return BOOL(1);
+    }
     let mut trace = enumeration
         .trace
         .as_ref()
@@ -1242,3 +1380,6 @@ fn capture_desktop_window(
         })
     }
 }
+
+#[cfg(test)]
+mod tests;

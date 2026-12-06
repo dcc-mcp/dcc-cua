@@ -529,8 +529,9 @@ contract selects decision programs automatically for complex browser, form,
 DCC, and background-control work, parallelizes isolated workers, serializes
 shared native focus, and verifies evidence before resume or completion.
 
-The game workflow keeps the Host session alive so the user-facing ControlBanner
-remains visible. It uses bounded `keypress` actions with `duration_ms` for held
+The game workflow keeps the Host session alive so the execution frame remains
+active (with optional out-of-process `dcc-buddy-daemon` visual companion
+telemetry). It uses bounded `keypress` actions with `duration_ms` for held
 WASD movement and requires fresh post-action evidence.
 
 For a byte-pipeline diagnostic on an explicitly bound `pixels_only` task, call

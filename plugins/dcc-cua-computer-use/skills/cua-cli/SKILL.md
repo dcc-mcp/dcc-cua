@@ -15,8 +15,8 @@ metadata:
     layer: infrastructure
     compatibility: dcc-cua 0.2+ on Windows, macOS, or Linux.
     version: "0.6.0"
-    search-hint: "default general dcc-cua arbitrary complex workflow automatic bounded decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA visual control banner swarm-cursors voxy companion breathing border custom skin codex pet paired-tab file upload"
-    tags: "computer-use, ui-control, infrastructure, swarm-cursors, voxy"
+    search-hint: "default general dcc-cua arbitrary complex workflow automatic bounded decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA execution frame dcc-buddy yield-overlay voxy companion custom skin codex pet paired-tab file upload"
+    tags: "computer-use, ui-control, infrastructure, dcc-buddy, voxy"
 ---
 
 # General DCC-CUA router
@@ -172,14 +172,43 @@ a fresh readback before dispatch. Verified work remains completed. Not-applied
 work may be reconsidered. Unknown or in-flight work blocks replay until the
 application establishes a settled result.
 
-## Built-in Swarm Companion
+## Visual Companion (`dcc-buddy`)
 
-Every scoped window session and paired browser tab runs the unified **Swarm Companion**
-automatically by default (replacing the legacy mouse cursor and legacy top-center text
-bar, with real-time Agent-colored PID borders and VLM capture exclusion). Quick metadata
-probes stay silent/headless. Read [references/swarm-companion.md](references/swarm-companion.md)
-for `--companion auto|always|off`, `--skin`, automatic action VFX, and explicit multi-agent
-`dcc-cua swarm-cursors` showcases.
+When the operator is watching a live interactive workflow or requests a visual
+companion showcase, visual rendering is handled out-of-process by
+**`dcc-buddy-daemon`** (installed via `dccmcp components ensure dcc-buddy` or
+hosted/adopted by **DCC Buddy**, `dcc-mcp-desktop`):
+
+```powershell
+dcc-buddy daemon [--skin <voxy|orb|prism|path.skin.json|codex:<pet-id>>]
+dcc-buddy status --json
+```
+
+- **Companion overlay daemon (`dcc-buddy` v0.2.2+)**: `dcc-buddy daemon` runs `dcc-buddy-daemon` out-of-process, tracks target window Z-order, clamps maximized windows to `MONITORINFO::rcWork` with DPI-safe header dock slots, and ghost-fades (`18%` alpha) + dodges aside when the human pointer approaches.
+- **Closed-loop ORAV gate before scene scripts or recordings**: Always inspect the initial exact-window `snapshot` first; if a startup splash card, welcome screen, or modal dialog (e.g. Blender Welcome Splash, Maya Home/Warning dialog) obscures the workspace, decide and execute the dismissal action via `dcc-cua` and verify with a fresh post-action snapshot before proceeding.
+- **Automatic `dcc-cua-host` telemetry**: `OpenSession` / `OpenDesktopSession`
+  emits `SessionStart`, `StopSession` / `StopDesktopSession` emits `SessionEnd`,
+  `Snapshot` / `DesktopSnapshot` emits `Status(capture)` + `Orav(observe)`, and
+  input actions emit session-attributed `Interaction` (`type|click|long_press|drag|scrub`).
+- **Zero-cost headless no-op (`< 2 ns`)**: When `dcc-buddy-daemon` is absent or
+  `DCC_BUDDY_DISABLE=1` is set, all client hooks inside `dcc-cua-host` no-op in
+  `< 2 ns` with zero blocking and no legacy in-process cursor/banner fallback.
+- **Headless CI / Docker / Cloud Personal Agent containers**: In headless CI,
+  Docker, SSH, or cloud personal-agent containers without a desktop display, do
+  **not** install or start `dcc-buddy-daemon`; `dcc-cua-host` automatically
+  degrades to a `< 2 ns` zero-cost no-op (or set `DCC_BUDDY_DISABLE=1`).
+- **Atomic `YieldOverlay` 15 ms handoff**: Before every `pixels_only` or desktop
+  pixel capture, `dcc-cua-host` calls `YieldOverlay` (`15 ms` timeout budget,
+  `500 ms` auto-restore TTL) and invokes `RestoreOverlay` via RAII drop guard
+  right after capture so zero-trust screenshots stay clean alongside
+  `WDA_EXCLUDEFROMCAPTURE`.
+- **Open skins & Codex Pet interop**: `dcc-buddy-daemon` honors `DCC_CUA_SKIN`,
+  `.dcc-mcp/cua-skin.json`, `~/.dcc-mcp/cua-skin.json`, and `--skin <...>`.
+- **Fire-and-forget Protocol v2 stream** (never sleep/block on animations):
+  - `dcc-buddy emit --session lead --role lead --status busy --detail "Smooth SubD 2"`
+  - Or write Protocol v2 JSONL to `\\.\pipe\dcc-buddy-v1` (Unix `~/.dcc-mcp/buddy.sock`):
+    `SessionStart`, `Status`, `Interaction`, `Orav`, `Focus`, `Spotlight`, `SessionEnd`.
+  Keep quick read-only probes (`list`, `apps`, `doctor`) silent unless requested.
 
 ## Paired-tab browser auto-pairing and file uploads
 

@@ -275,6 +275,7 @@ pub(crate) fn is_task_authorizable_host_method(method: &str) -> bool {
             | "browser_snapshot"
             | "browser_prepare"
             | "browser_navigate"
+            | "browser_activate_tab"
             | "browser_click"
             | "browser_type"
             | "browser_pointer"
@@ -387,6 +388,12 @@ fn enforce_task_authorized_browser_scope(
             host.require_task_authorized_browser_target(&request.target_id, &request.tab_id)?;
             host.require_current_task_authorized_browser_document()
         }
+        Request::BrowserActivateTab { request, .. } => host
+            .require_task_authorized_browser_document(
+                &request.target_id,
+                &request.tab_id,
+                &request.snapshot_id,
+            ),
         Request::BrowserClick { request, .. } => host.require_task_authorized_browser_document(
             &request.target_id,
             &request.tab_id,
@@ -737,6 +744,17 @@ impl Request {
                 task_grant_id,
                 window_capability,
                 "browser_navigate",
+            ),
+            Self::BrowserActivateTab {
+                session_id,
+                task_grant_id,
+                window_capability,
+                ..
+            } => (
+                session_id,
+                task_grant_id,
+                window_capability,
+                "browser_activate_tab",
             ),
             Self::BrowserClick {
                 session_id,

@@ -54,7 +54,7 @@ fn scene() -> (Contract, [Snapshot; 3]) {
         "Cua.AgentCursorOverlay.token",
         true,
     );
-    let banner = window(5, 30, "DccCuaControlBanner", "label", true);
+    let exterior_frame = window(5, 30, "DccCuaExteriorControlFrame", "", true);
     let frame = window(6, 30, "DccCuaControlFrame", "", false);
     let imes = [
         window(11, 10, "IME", "Default IME", false),
@@ -62,7 +62,7 @@ fn scene() -> (Contract, [Snapshot; 3]) {
         window(13, 30, "IME", "Default IME", false),
     ];
     let driver = [fixtures.to_vec(), vec![cursor]].concat();
-    let active = [driver.clone(), vec![banner, frame]].concat();
+    let active = [driver.clone(), vec![exterior_frame, frame]].concat();
     (
         Contract::new(fixtures.clone(), "token"),
         [

@@ -12,7 +12,7 @@ Demonstrates:
        sub-agents (`22px`, `18px`, `13px`) reading, highlighting, and scrolling real Google
        result cards with live `look_at` eye-gaze tracking!
      - Act 3: Live second Google search for `".dcc-mcp/cua-skin.json"` while live hot-swapping
-       5 bundled animated `dcc-cua.skin.v1` packs (`Voxy Cyan -> Ember Forge -> Hyper Violet
+       5 bundled animated `dcc-buddy.skin.v1` presets (`Voxy Cyan -> Ember Forge -> Hyper Violet
        -> Studio Mint -> Blueprint CAD -> Voxy Cyan`) right over the real web page!
      - Act 4: Voxy's 100% original free-hover celebration hop + 6-voxel confetti burst!
   3. Live OBS 32.2.1 (`dcc-mcp-obs`) recording via `scripts/voxy_obs_stage.py`.
@@ -47,12 +47,13 @@ DEFAULT_DCC_MCP_CLI = os.environ.get(
     "DCC_MCP_CLI",
     str(pathlib.Path.home() / "AppData" / "Local" / "dcc-mcp" / "bin" / "dcc-mcp-cli.exe"),
 )
-DEFAULT_DCC_CUA_BIN = os.environ.get(
-    "DCC_CUA_BIN",
-    str(REPO_ROOT / "target" / "release" / ("dcc-cua.exe" if os.name == "nt" else "dcc-cua")),
+DEFAULT_DCC_BUDDY_BIN = (
+    os.environ.get("DCC_BUDDY_BIN")
+    or shutil.which("dcc-buddy")
+    or shutil.which("dcc-buddy-daemon")
+    or str(pathlib.Path.home() / "AppData" / "Local" / "dcc-mcp" / "bin" / ("dcc-buddy.exe" if os.name == "nt" else "dcc-buddy"))
 )
 STAGE_SCRIPT = REPO_ROOT / "scripts" / "voxy_obs_stage.py"
-SKINS_DIR = REPO_ROOT / "assets" / "skins"
 EXT_DIR = REPO_ROOT / "browser-extension" / "chrome" / ".output" / "chrome-mv3"
 
 
@@ -288,8 +289,8 @@ def lerp2(p0: list[float], p1: list[float], t: float) -> list[float]:
     return [round(lerp(p0[0], p1[0], t), 1), round(lerp(p0[1], p1[1], t), 1)]
 
 
-def load_skin_json(fname: str) -> dict[str, Any]:
-    return json.loads((SKINS_DIR / fname).read_text(encoding="utf-8"))
+def skin_preset_info(preset: str) -> dict[str, Any]:
+    return {"preset": preset}
 
 
 def main() -> int:
@@ -298,7 +299,7 @@ def main() -> int:
     parser.add_argument("--height", type=int, default=1080)
     parser.add_argument("--obs-record", action="store_true")
     parser.add_argument("--output-dir", default=None)
-    parser.add_argument("--dcc-cua-bin", default=DEFAULT_DCC_CUA_BIN)
+    parser.add_argument("--dcc-buddy-bin", default=DEFAULT_DCC_BUDDY_BIN)
     parser.add_argument("--dcc-mcp-cli", default=DEFAULT_DCC_MCP_CLI)
     args = parser.parse_args()
 
@@ -333,7 +334,7 @@ def main() -> int:
     chrome_cmd.append("https://www.google.com/?hl=en")
 
     chrome_proc = None
-    cua_proc = None
+    buddy_proc = None
     stage_proc = None
     cdp: SimpleCdpClient | None = None
     obs_short = None
@@ -372,26 +373,64 @@ def main() -> int:
         chrome_top_offset = max(72.0, min(128.0, float(page_info.get("chromeTop") or 88.0)))
         print(f"[browser-demo] Chrome hwnd={chrome_hwnd} pid={chrome_pid} top_chrome_offset={chrome_top_offset}", flush=True)
 
-        # Start upgraded native Rust Voxy v2 overlay exporting premultiplied SWMR
-        cua_cmd = [
-            args.dcc_cua_bin, "swarm-cursors",
-            "--window-id", str(chrome_hwnd),
-            "--capture-visible",
-            "--cursor-style", "voxy",
-            "--dock", "hud",
-            "--hud-title", "VOXY SWARM",
-            "--export-frame", swmr_path,
-        ]
-        cua_proc = subprocess.Popen(cua_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8", bufsize=1)
-        ready_line = cua_proc.stdout.readline().strip()
-        if not ready_line:
-            raise RuntimeError("dcc-cua failed: " + cua_proc.stderr.read())
-        print("[browser-demo] Voxy overlay ready:", ready_line[:220], flush=True)
+        # Start dcc-buddy visual companion daemon if installed (zero-cost no-op otherwise)
+        buddy_bin = args.dcc_buddy_bin if pathlib.Path(args.dcc_buddy_bin).exists() else (shutil.which("dcc-buddy") or shutil.which("dcc-buddy-daemon"))
+        if buddy_bin:
+            buddy_proc = subprocess.Popen(
+                [buddy_bin, "daemon", "--skin", "voxy"],
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding="utf-8",
+            )
+            print("[browser-demo] dcc-buddy companion started", flush=True)
+
+        _buddy_started: set[str] = set()
+        _buddy_endpoint = os.environ.get("DCC_BUDDY_ENDPOINT") or (
+            r"\\.\pipe\dcc-buddy-v1" if os.name == "nt" else str(pathlib.Path.home() / ".dcc-mcp" / "buddy.sock")
+        )
+
+        def _emit_buddy(event: dict[str, Any]) -> None:
+            line = json.dumps({"cmd": "emit", "protocol_version": 2, "event": event}, ensure_ascii=False) + "\n"
+            try:
+                if os.name == "nt":
+                    with open(_buddy_endpoint, "w", encoding="utf-8") as pipe:
+                        pipe.write(line)
+                else:
+                    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                        s.settimeout(0.05)
+                        s.connect(_buddy_endpoint)
+                        s.sendall(line.encode("utf-8"))
+            except OSError:
+                pass
 
         def send(payload: dict[str, Any]) -> None:
-            if cua_proc and cua_proc.poll() is None and cua_proc.stdin:
-                cua_proc.stdin.write(json.dumps(payload, ensure_ascii=False) + "\n")
-                cua_proc.stdin.flush()
+            if payload.get("cmd") == "quit":
+                for sid in list(_buddy_started):
+                    _emit_buddy({"type": "session_end", "session": sid})
+                _buddy_started.clear()
+                return
+            sid = str(payload.get("agent_id") or "")
+            if not sid:
+                return
+            if sid not in _buddy_started:
+                _buddy_started.add(sid)
+                _emit_buddy({
+                    "type": "session_start",
+                    "session": sid,
+                    "role": "sub" if payload.get("parent_id") else "lead",
+                    "parent": payload.get("parent_id"),
+                    "label": str(payload.get("name") or sid),
+                    "dcc_type": "chrome",
+                    "target": {"pid": chrome_pid, "hwnd": chrome_hwnd},
+                })
+            mood = payload.get("mood")
+            status = "done" if mood == "happy" else ("search" if mood == "look" else "busy")
+            _emit_buddy({
+                "type": "status",
+                "session": sid,
+                "status": status,
+                "detail": payload.get("verb"),
+                "progress": payload.get("progress"),
+                "target": {"pid": chrome_pid, "hwnd": chrome_hwnd},
+            })
 
         # Start Win32 OBS stage mirroring live Chrome window + alpha-blended Voxy v2 overlay!
         stage_title = "DCC-CUA Voxy Browser Stage"
@@ -686,18 +725,18 @@ def main() -> int:
         cdp_submit_search(query2)
         time.sleep(0.8)
 
-        # Live hot-swap across 5 animated bundled skins right over the live search results!
+        # Live showcase tour across 5 dcc-buddy skin presets right over the live search results!
         skin_tour = [
-            ("voxy-ember-forge.skin.json", "Voxy Ember Forge", "#F97316", 31.0),
-            ("voxy-hyper-violet.skin.json", "Voxy Hyper Violet", "#8B5CF6", 29.0),
-            ("voxy-studio-mint.skin.json", "Voxy Studio Mint", "#10B981", 26.0),
-            ("voxy-blueprint-wire.skin.json", "Voxy Blueprint CAD", "#38BDF8", 24.0),
-            ("voxy-default.skin.json", "Voxy Cyan (Default)", "#16B9E6", 32.0),
+            ("ember", "Voxy Ember Forge", "#F97316", 31.0),
+            ("violet", "Voxy Hyper Violet", "#8B5CF6", 29.0),
+            ("mint", "Voxy Studio Mint", "#10B981", 26.0),
+            ("blueprint", "Voxy Blueprint CAD", "#38BDF8", 24.0),
+            ("voxy", "Voxy Cyan (Default)", "#16B9E6", 32.0),
         ]
         cards2 = dom_result_cards()
         orbit_center = [1120.0, 480.0]
-        for s_idx, (fname, label, hex_col, rad) in enumerate(skin_tour):
-            spec = load_skin_json(fname)
+        for s_idx, (preset, label, hex_col, rad) in enumerate(skin_tour):
+            spec = skin_preset_info(preset)
             send({"configure": {"skin": spec, "metrics_text": f"HOT-SWAP .dcc-mcp/cua-skin.json · {label.upper()} ({int(rad)}px)"}})
             target_card = cards2[s_idx % len(cards2)]["rect"]
             for k in range(28):
@@ -745,11 +784,10 @@ def main() -> int:
                 print(f"[browser-demo] OBS stop warn: {exc}", flush=True)
         if cdp:
             cdp.close()
-        for p in (cua_proc, stage_proc, chrome_proc):
+        send({"cmd": "quit"})
+        for p in (buddy_proc, stage_proc, chrome_proc):
             if p and p.poll() is None:
                 try:
-                    if p is cua_proc and p.stdin:
-                        p.stdin.write('{"cmd":"quit"}\n'); p.stdin.flush()
                     p.terminate()
                     p.wait(timeout=3)
                 except Exception:

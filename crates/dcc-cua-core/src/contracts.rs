@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use thiserror::Error;
 
-pub use dcc_cua_indicator::IndicatorMotionPolicy;
+pub use crate::execution_fence::IndicatorMotionPolicy;
 
 pub(crate) const MAX_TEXT_UTF16_UNITS: usize = 4_096;
 pub(crate) const MAX_TYPE_CHAR_DELAY_MS: u64 = 200;

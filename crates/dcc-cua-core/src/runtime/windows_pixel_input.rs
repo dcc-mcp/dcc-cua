@@ -301,7 +301,7 @@ pub(super) struct PixelInputOwner {
     authorization_deadline: Option<Instant>,
     started_generation: u64,
     session_interrupted: bool,
-    presentation: dcc_cua_indicator::BannerInputSuppressionSource,
+    presentation: crate::execution_fence::InputSuppressionSource,
 }
 
 #[cfg(windows)]
@@ -311,17 +311,17 @@ impl ComputerUseSession {
         started_generation: u64,
         authorization_deadline: Option<Instant>,
     ) -> ComputerUseResult<PixelInputOwner> {
-        let banner = self.control_banner.as_ref().ok_or_else(|| {
+        let fence = self.execution_fence.as_ref().ok_or_else(|| {
             ComputerUseError::new(
                 ComputerUseErrorCode::BackendUnavailable,
-                "pixel input requires its owning control-banner renderer",
+                "pixel input requires its owning execution-fence renderer",
             )
         })?;
         Ok(PixelInputOwner {
             authorization_deadline,
             started_generation,
-            session_interrupted: self.control_banner_interrupted(),
-            presentation: banner.input_suppression_source(),
+            session_interrupted: self.execution_fence_interrupted(),
+            presentation: fence.input_suppression_source(),
         })
     }
 }
@@ -374,7 +374,7 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
                 .begin_with_capture(fence.target.process_id, fence.target.window_handle)
                 .map_err(pixel_presentation_error)?;
             if require_execution_frame && !presentation.execution_frame_visible() {
-                return Err(pixel_presentation_error(IndicatorError::Rendering(
+                return Err(pixel_presentation_error(crate::FenceError::Rendering(
                     "the agent execution frame is unavailable; the foreground target needs a visible exterior edge for a key sequence".into(),
                 )));
             }
@@ -524,10 +524,19 @@ where
     Lease: Send + 'static,
     Outcome: Send + 'static,
 {
-    tokio::task::spawn_blocking(move || {
+    #[cfg(windows)]
+    let worker_result = crate::spawn_blocking_with_trusted_buddy_pid(move || {
         let _owned_presentation_and_cursor = acquire()?;
         dispatch()
-    }).await.map_err(|_| ComputerUseError::new(ComputerUseErrorCode::CompletionUnknown,
+    })
+    .await;
+    #[cfg(not(windows))]
+    let worker_result = tokio::task::spawn_blocking(move || {
+        let _owned_presentation_and_cursor = acquire()?;
+        dispatch()
+    })
+    .await;
+    worker_result.map_err(|_| ComputerUseError::new(ComputerUseErrorCode::CompletionUnknown,
         "the guarded native input worker did not return; take a fresh observation before any further input")
         .with_details(ComputerUseErrorDetails { phase: Some(ComputerUseErrorPhase::LocalMutationDispatch),
             action_attempted: Some(true), input_sent: Some(ComputerUseInputState::Unknown),
@@ -536,7 +545,7 @@ where
 }
 
 #[cfg(windows)]
-fn pixel_presentation_error(error: IndicatorError) -> ComputerUseError {
+fn pixel_presentation_error(error: crate::FenceError) -> ComputerUseError {
     map_indicator_error("owned indicator input suppression", error).with_details(
         ComputerUseErrorDetails {
             phase: Some(ComputerUseErrorPhase::PreDispatch),

@@ -23,10 +23,12 @@ export type SwarmCursorTool =
 export type SwarmCursorEffect = "none" | "pulse" | "trail" | "rubber_band" | "key_combo";
 export type SwarmCursorSpace = "window_normalized" | "window_px" | "screen_px";
 export type SwarmCursorLod = "auto" | "full" | "compact" | "hive";
-export type SwarmDockMode = "off" | "frame" | "hud" | "feed";
-export type SwarmCursorStyle = "voxy" | "hexie" | "nody" | "goop" | "classic";
+export type SwarmDockMode = "off" | "frame" | "hud" | "feed" | "island";
+export type SwarmCursorStyle = "voxy" | "dango" | "hexie" | "nody" | "goop" | "classic" | "minimal";
 export type SwarmBodyShape =
   | "voxy_subd"
+  | "fold_dango"
+  | "minimal_reticle"
   | "hexie_protocol"
   | "nody_bezier"
   | "orb_bot"
@@ -269,6 +271,26 @@ export interface SwarmOverlaySettings {
   font_scale?: number;
   adaptive_resolution?: boolean;
   reference_height?: number;
+  show_frame_border?: boolean;
+  island_mode?: "auto" | "always" | "off";
+}
+
+export type SwarmIslandTone = "idle" | "active" | "done" | "paused" | "warn";
+
+export interface SwarmIslandState {
+  paired?: boolean;
+  origin?: string;
+  paused?: boolean;
+  statusText?: string;
+  progress?: number | null;
+  tone?: SwarmIslandTone;
+  expanded?: boolean;
+}
+
+export interface SwarmOverlayCallbacks {
+  onPauseToggle?: (nextPaused: boolean) => void;
+  onUnpairRequest?: () => void;
+  onOpenPanel?: () => void;
 }
 
 export interface SwarmCursorEvent {
@@ -351,8 +373,92 @@ export const VOXY_DEFAULT_SKIN: SwarmSkinSpec = {
   particles: { kind: "voxels", count: 2, orbit_speed: 3.4 },
 };
 
+/**
+ * Desktop-unified Fold Dango ("折角团" / Milk Seed) visual identity from
+ * `dcc-buddy/assets/design/voxy-family.v1.json`: warm milk silhouette, dark
+ * ink contour, cyan temple fold with tilted amber tack, detached white paws,
+ * 4-corner studio viewfinder, and restrained top-center Dynamic Island.
+ */
+export const FOLD_DANGO_SKIN: SwarmSkinSpec = {
+  schema: "dcc-cua.skin.v1",
+  id: "dcc-mcp.fold-dango",
+  name: "Fold Dango (折角团)",
+  author: "DCC-MCP",
+  version: "1.0.0",
+  body_shape: "fold_dango",
+  palette: {
+    primary: "#62C6D2",
+    secondary: "#465785",
+    accent: "#E9AD55",
+    navy: "#392735",
+    eye: "#392735",
+    pupil: "#392735",
+    blush: "#EFAEAA",
+    tab: "#62C6D2",
+    success: "#10B981",
+    warn: "#F59E0B",
+    swarm_palette: ["#62C6D2", "#16B9E6", "#3B82F6", "#8B5CF6", "#10B981", "#F59E0B"],
+    role_colors: {
+      browser: "#62C6D2",
+      cua: "#16B9E6",
+      done: "#10B981",
+      warn: "#F59E0B",
+    },
+  },
+  geometry: {
+    subd_idle: 0.72,
+    subd_work: 0.56,
+    bevel_depth: 0.08,
+    eye_style: "pill",
+    zero_halo: true,
+  },
+  particles: { kind: "none", count: 0, orbit_speed: 0 },
+  motion: {
+    idle_animation: "gentle_bob",
+    celebrate_animation: "ring_burst",
+    hover_amp: 0.75,
+    hop_height: 0.8,
+    gaze_strength: 1.0,
+    eye_catchlight: true,
+    focused_brows: false,
+    spring_omega: 26,
+  },
+  effects: {
+    click_burst: "rings",
+    done_badge: "check_orb",
+    aura_style: "none",
+    show_label_pill: false,
+    pill_bg: "#1C1F26",
+    pill_text: "#FFF6E5",
+  },
+  dynamics: {
+    enter_style: "pop_in",
+    exit_style: "shrink_fade",
+    squash_intensity: 0.65,
+    recoil_intensity: 0.6,
+    vfx_scale: 0.85,
+  },
+};
+
+export const MINIMAL_RETICLE_SKIN: SwarmSkinSpec = {
+  ...FOLD_DANGO_SKIN,
+  id: "dcc-mcp.minimal-reticle",
+  name: "Studio Viewfinder Minimal",
+  body_shape: "minimal_reticle",
+};
+
 export function resolvePresetSkin(name: string): SwarmSkinSpec | null {
   switch (name.trim().toLowerCase()) {
+    case "dango":
+    case "fold":
+    case "fold_dango":
+    case "fold-dango":
+    case "dcc-mcp.fold-dango":
+      return FOLD_DANGO_SKIN;
+    case "minimal":
+    case "minimal_reticle":
+    case "dcc-mcp.minimal-reticle":
+      return MINIMAL_RETICLE_SKIN;
     case "voxy":
     case "dcc-mcp.voxy":
     case "default":
@@ -845,6 +951,9 @@ interface CursorState {
   auraEl: HTMLDivElement;
   fxBgSvg: SVGSVGElement;
   fxFgSvg: SVGSVGElement;
+  pawLeftEl: SVGCircleElement | null;
+  pawRightEl: SVGCircleElement | null;
+  tapAt: number;
   waitDotsEl: HTMLDivElement;
   pillEl: HTMLDivElement;
   pillText: HTMLSpanElement;
@@ -933,6 +1042,25 @@ export class BrowserSwarmOverlay {
   private svgLayer: SVGSVGElement | null = null;
   private frameBorder: HTMLDivElement | null = null;
   private hudBadge: HTMLDivElement | null = null;
+  private islandEl: HTMLDivElement | null = null;
+  private islandDotEl: HTMLSpanElement | null = null;
+  private islandTextEl: HTMLSpanElement | null = null;
+  private islandProgWrap: HTMLDivElement | null = null;
+  private islandProgFill: HTMLDivElement | null = null;
+  private islandPauseBtn: HTMLButtonElement | null = null;
+  private islandState: Required<SwarmIslandState> = {
+    paired: false,
+    origin: "",
+    paused: false,
+    statusText: "",
+    progress: null,
+    tone: "idle",
+    expanded: false,
+  };
+  private callbacks: SwarmOverlayCallbacks = {};
+  private islandMode: "auto" | "always" | "off" = "auto";
+  private showFrameBorder = false;
+  private humanYieldActive = false;
   private cursors = new Map<string, CursorState>();
   private cursorStyle: SwarmCursorStyle = "voxy";
   private skin: SwarmSkinSpec = VOXY_DEFAULT_SKIN;
@@ -954,6 +1082,35 @@ export class BrowserSwarmOverlay {
 
   public getCursorStyle(): SwarmCursorStyle {
     return this.cursorStyle;
+  }
+
+  public setCallbacks(callbacks: SwarmOverlayCallbacks): void {
+    this.callbacks = { ...callbacks };
+  }
+
+  public setIslandState(patch: SwarmIslandState): void {
+    this.islandState = {
+      ...this.islandState,
+      ...patch,
+    };
+    if (this.islandState.paired && this.dockMode === "island" && this.islandMode !== "off") {
+      this.ensureMounted();
+    }
+    this.updateIsland();
+    this.updateHud();
+  }
+
+  public setHumanYield(active: boolean): void {
+    if (this.humanYieldActive === active) return;
+    this.humanYieldActive = active;
+    if (this.stage) {
+      this.stage.dataset.humanYield = active ? "true" : "false";
+    }
+  }
+
+  public setShowFrameBorder(show: boolean): void {
+    this.showFrameBorder = show;
+    this.updateHud();
   }
 
   public computeAdaptiveScales(): { cursorScale: number; fontScale: number } {
@@ -982,25 +1139,51 @@ export class BrowserSwarmOverlay {
     }
     if (settings.skin_name) {
       const preset = resolvePresetSkin(settings.skin_name);
-      if (preset) this.skin = preset;
+      if (preset) {
+        this.skin = preset;
+        if (!settings.cursor_style) {
+          this.cursorStyle =
+            preset.body_shape === "fold_dango"
+              ? "dango"
+              : preset.body_shape === "minimal_reticle"
+                ? "minimal"
+                : preset.body_shape === "classic_pointer"
+                  ? "classic"
+                  : preset.body_shape === "hexie_protocol"
+                    ? "hexie"
+                    : preset.body_shape === "nody_bezier"
+                      ? "nody"
+                      : preset.body_shape === "goop_cat"
+                        ? "goop"
+                        : "voxy";
+        }
+      }
     }
     if (settings.skin && settings.skin.schema === "dcc-cua.skin.v1") {
       this.skin = normalizeSkinSpec(settings.skin);
       if (!settings.cursor_style) {
         this.cursorStyle =
-          settings.skin.body_shape === "classic_pointer"
-            ? "classic"
-            : settings.skin.body_shape === "hexie_protocol"
-              ? "hexie"
-              : settings.skin.body_shape === "nody_bezier"
-                ? "nody"
-                : settings.skin.body_shape === "goop_cat"
-                  ? "goop"
-                  : "voxy";
+          settings.skin.body_shape === "fold_dango"
+            ? "dango"
+            : settings.skin.body_shape === "minimal_reticle"
+              ? "minimal"
+              : settings.skin.body_shape === "classic_pointer"
+                ? "classic"
+                : settings.skin.body_shape === "hexie_protocol"
+                  ? "hexie"
+                  : settings.skin.body_shape === "nody_bezier"
+                    ? "nody"
+                    : settings.skin.body_shape === "goop_cat"
+                      ? "goop"
+                      : "voxy";
       }
     }
     if (settings.lod) this.lodMode = settings.lod;
     if (settings.dock) this.dockMode = settings.dock;
+    if (settings.island_mode) this.islandMode = settings.island_mode;
+    if (typeof settings.show_frame_border === "boolean") {
+      this.showFrameBorder = settings.show_frame_border;
+    }
     if (settings.hud_title) this.hudTitle = settings.hud_title.slice(0, 96);
     if (settings.metrics_text !== undefined) this.metricsText = settings.metrics_text.slice(0, 96);
     if (typeof settings.cursor_scale === "number" && Number.isFinite(settings.cursor_scale)) {
@@ -1019,6 +1202,12 @@ export class BrowserSwarmOverlay {
       this.host.setAttribute("data-dcc-cua-skin", this.skin.id);
     }
     this.activeBorderColor = null;
+    if (this.cursors.size > 0) {
+      for (const id of [...this.cursors.keys()]) {
+        this.removeCursor(id);
+      }
+    }
+    this.updateIsland();
     this.updateHud();
   }
 
@@ -1055,8 +1244,41 @@ export class BrowserSwarmOverlay {
       .wait-dots span{width:4px;height:4px;border-radius:999px;background:var(--c);animation:holdPulse .9s ease-in-out infinite alternate;}
       .wait-dots span:nth-child(2){animation-delay:.25s;}
       .wait-dots span:nth-child(3){animation-delay:.5s;}
-      .hud{position:fixed;top:14px;right:18px;display:none;align-items:center;gap:8px;padding:calc(5px * var(--font-scale,1)) calc(13px * var(--font-scale,1));border-radius:999px;background:rgba(8,13,24,0.90);backdrop-filter:blur(8px);border:1px solid color-mix(in srgb,var(--skin-primary,#16B9E6) 62%,rgba(255,255,255,0.16));box-shadow:0 4px 14px rgba(4,8,18,0.42);color:#EFF7FC;font-size:calc(11.5px * var(--font-scale,1));font-weight:600;letter-spacing:.02em;}
-      .hud-dot{width:7px;height:7px;border-radius:999px;background:var(--skin-primary,#16B9E6);box-shadow:0 0 6px var(--skin-primary,#16B9E6);}
+      .hud{position:fixed;top:14px;right:18px;display:none;align-items:center;gap:8px;padding:calc(5px * var(--font-scale,1)) calc(13px * var(--font-scale,1));border-radius:999px;background:rgba(28,31,38,0.92);backdrop-filter:blur(12px);border:1px solid color-mix(in srgb,var(--skin-primary,#62C6D2) 48%,rgba(255,246,229,0.14));box-shadow:0 6px 20px rgba(8,10,16,0.40);color:#FFF6E5;font-size:calc(11.5px * var(--font-scale,1));font-weight:600;letter-spacing:.02em;}
+      .hud-dot{width:7px;height:7px;border-radius:999px;background:var(--skin-primary,#62C6D2);box-shadow:0 0 6px var(--skin-primary,#62C6D2);}
+      .island{position:fixed;top:12px;left:50%;transform:translateX(-50%) translateY(-8px) scale(.96);opacity:0;pointer-events:none;display:flex;align-items:center;gap:8px;height:38px;min-width:168px;max-width:min(420px,calc(100vw - 32px));padding:0 8px 0 10px;border-radius:999px;background:rgba(28,31,38,0.92);backdrop-filter:blur(14px) saturate(135%);-webkit-backdrop-filter:blur(14px) saturate(135%);border:1px solid rgba(255,246,229,0.14);box-shadow:0 8px 24px rgba(10,12,18,0.38),0 1px 0 rgba(255,246,229,0.06) inset;color:#FFF6E5;font-size:12px;font-weight:500;letter-spacing:.01em;transition:transform 260ms cubic-bezier(.22,1,.36,1),opacity 220ms ease,border-color 220ms ease,box-shadow 220ms ease;user-select:none;}
+      .island[data-visible="true"]{opacity:1;transform:translateX(-50%) translateY(0) scale(1);pointer-events:auto;}
+      .island[data-tone="active"]{border-color:rgba(98,198,210,0.45);}
+      .island[data-tone="done"]{border-color:rgba(16,185,129,0.52);}
+      .island[data-tone="paused"]{border-color:rgba(245,158,11,0.58);box-shadow:0 8px 24px rgba(245,158,11,0.18),0 1px 0 rgba(255,246,229,0.08) inset;}
+      .island[data-tone="warn"]{border-color:rgba(239,68,68,0.62);}
+      .island-avatar{width:22px;height:22px;flex-shrink:0;display:flex;align-items:center;justify-content:center;position:relative;}
+      .island-dot{position:absolute;right:-1px;bottom:-1px;width:7px;height:7px;border-radius:999px;background:#62C6D2;border:1.5px solid #1C1F26;transition:background 180ms ease;}
+      .island[data-tone="done"] .island-dot{background:#10B981;}
+      .island[data-tone="paused"] .island-dot{background:#F59E0B;}
+      .island[data-tone="warn"] .island-dot{background:#EF4444;}
+      .island-body{display:flex;flex-direction:column;justify-content:center;gap:3px;min-width:0;flex:1;}
+      .island-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px;line-height:1.15;color:#FFF6E5;}
+      .island-prog{display:none;height:3px;width:100%;min-width:110px;border-radius:999px;background:rgba(255,246,229,0.14);overflow:hidden;}
+      .island-prog[data-active="true"]{display:block;}
+      .island-prog-fill{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#62C6D2,#16B9E6);transition:width 140ms ease-out;}
+      .island-actions{display:flex;align-items:center;gap:3px;flex-shrink:0;margin-left:2px;padding-left:6px;border-left:1px solid rgba(255,246,229,0.12);}
+      .island-btn{width:24px;height:24px;border:none;border-radius:999px;background:transparent;color:rgba(255,246,229,0.82);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;transition:background 140ms ease,color 140ms ease,transform 100ms ease;}
+      .island-btn:hover{background:rgba(255,246,229,0.13);color:#FFF6E5;}
+      .island-btn:active{transform:scale(0.92);}
+      .island-btn[data-active="true"]{background:rgba(245,158,11,0.22);color:#FBBF24;}
+      .island-btn.danger:hover{background:rgba(239,68,68,0.24);color:#FCA5A5;}
+      .stage[data-human-yield="true"] .cursor{opacity:0.52 !important;transition:opacity 120ms ease;}
+      .stage[data-human-yield="true"] .dango-paws{opacity:0.2;transform:scale(0.75);}
+      .dango-svg{width:58px;height:58px;overflow:visible;filter:drop-shadow(0 4px 8px rgba(24,18,28,0.28));}
+      .dango-paws{transition:transform 140ms cubic-bezier(.22,1,.36,1),opacity 140ms ease;}
+      .highlight{position:fixed;pointer-events:none;display:none;transition:left 90ms ease-out,top 90ms ease-out,width 90ms ease-out,height 90ms ease-out;}
+      .vf-corner{position:absolute;width:14px;height:14px;pointer-events:none;box-sizing:border-box;}
+      .vf-tl{top:-3px;left:-3px;border-top:2.5px solid var(--vf-c,#62C6D2);border-left:2.5px solid var(--vf-c,#62C6D2);border-top-left-radius:4px;filter:drop-shadow(0 0 1.2px #392735);}
+      .vf-tr{top:-3px;right:-3px;border-top:2.5px solid var(--vf-c,#62C6D2);border-right:2.5px solid var(--vf-c,#62C6D2);border-top-right-radius:4px;filter:drop-shadow(0 0 1.2px #392735);}
+      .vf-bl{bottom:-3px;left:-3px;border-bottom:2.5px solid var(--vf-c,#62C6D2);border-left:2.5px solid var(--vf-c,#62C6D2);border-bottom-left-radius:4px;filter:drop-shadow(0 0 1.2px #392735);}
+      .vf-br{bottom:-3px;right:-3px;border-bottom:2.5px solid var(--vf-c,#62C6D2);border-right:2.5px solid var(--vf-c,#62C6D2);border-bottom-right-radius:4px;filter:drop-shadow(0 0 1.2px #392735);}
+      .vf-pip{position:absolute;top:-5px;left:-5px;width:4.5px;height:4.5px;border-radius:1.5px;background:#FFF6E5;border:1.2px solid #392735;}
       .cursor{position:fixed;left:0;top:0;will-change:transform,opacity;pointer-events:none;}
       .voxy-wrap{position:relative;transform:translate(-50%,-50%);display:flex;align-items:center;justify-content:center;}
       .custom-fx-layer{position:absolute;left:50%;top:50%;width:180px;height:180px;transform:translate(-50%,-50%);overflow:visible;pointer-events:none;}
@@ -1111,7 +1333,66 @@ export class BrowserSwarmOverlay {
     const hud = document.createElement("div");
     hud.className = "hud";
     hud.innerHTML = `<span class="hud-dot"></span><span class="hud-text"></span>`;
-    stage.append(frameBorder, hud);
+    const island = document.createElement("div");
+    island.className = "island";
+    island.setAttribute("role", "status");
+    island.setAttribute("aria-live", "polite");
+    island.innerHTML = `
+      <span class="island-avatar" aria-hidden="true">
+        <svg viewBox="0 0 32 32" width="22" height="22" fill="none">
+          <g transform="translate(16,16.5) scale(11.5)">
+            <path d="M -0.90 -0.07 C -0.85 -0.61 -0.50 -0.92 -0.04 -0.94 C 0.48 -0.98 0.82 -0.62 0.90 -0.12 C 1.02 0.06 1.06 0.32 0.94 0.54 C 0.75 0.85 0.39 0.96 -0.02 0.95 C -0.45 0.97 -0.84 0.84 -0.97 0.55 C -1.09 0.33 -1.03 0.06 -0.90 -0.07 Z" fill="#FFF6E5" stroke="#392735" stroke-width="0.11"/>
+            <ellipse cx="-0.29" cy="0.12" rx="0.12" ry="0.16" fill="#392735"/>
+            <ellipse cx="0.29" cy="0.12" rx="0.12" ry="0.16" fill="#392735"/>
+            <circle cx="-0.25" cy="0.06" r="0.04" fill="#FFFFFF"/>
+            <circle cx="0.33" cy="0.06" r="0.04" fill="#FFFFFF"/>
+            <g transform="translate(0.56,-0.67)">
+              <path d="M -0.22 0.025 L 0.08 -0.25 Q 0.12 -0.28 0.15 -0.24 L 0.25 -0.115 Q 0.27 -0.085 0.23 -0.055 L -0.065 0.195 Z" fill="#62C6D2" stroke="#392735" stroke-width="0.07"/>
+              <rect x="-0.11" y="-0.03" width="0.13" height="0.13" transform="rotate(-39 -0.05 0.03)" fill="#E9AD55" stroke="#392735" stroke-width="0.04"/>
+            </g>
+          </g>
+        </svg>
+        <span class="island-dot"></span>
+      </span>
+      <div class="island-body">
+        <span class="island-text"></span>
+        <div class="island-prog"><div class="island-prog-fill"></div></div>
+      </div>
+      <div class="island-actions">
+        <button type="button" class="island-btn island-pause" title="暂停 / 接管 (Pause)" aria-label="Pause or resume automation">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><rect x="3.5" y="3" width="3" height="10" rx="1"/><rect x="9.5" y="3" width="3" height="10" rx="1"/></svg>
+        </button>
+        <button type="button" class="island-btn island-panel" title="控制面板与站点授权 (Settings)" aria-label="Open DCC-CUA control panel">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="8" cy="8" r="2.2"/><path d="M8 2.2v1.6M8 12.2v1.6M2.2 8h1.6M12.2 8h1.6M3.9 3.9l1.1 1.1M11 11l1.1 1.1M12.1 3.9L11 5M5 11l-1.1 1.1"/></svg>
+        </button>
+        <button type="button" class="island-btn island-stop danger" title="断开配对 (Disconnect)" aria-label="Disconnect tab pairing">
+          <svg viewBox="0 0 16 16" width="12" height="12" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4.2 4.2l7.6 7.6M11.8 4.2l-7.6 7.6"/></svg>
+        </button>
+      </div>
+    `;
+    const pauseBtn = island.querySelector<HTMLButtonElement>(".island-pause");
+    const panelBtn = island.querySelector<HTMLButtonElement>(".island-panel");
+    const stopBtn = island.querySelector<HTMLButtonElement>(".island-stop");
+    pauseBtn?.addEventListener("click", (ev) => {
+      if (!ev.isTrusted) return;
+      ev.stopPropagation();
+      const nextPaused = !this.islandState.paused;
+      this.islandState.paused = nextPaused;
+      this.islandState.tone = nextPaused ? "paused" : "active";
+      this.updateIsland();
+      this.callbacks.onPauseToggle?.(nextPaused);
+    });
+    panelBtn?.addEventListener("click", (ev) => {
+      if (!ev.isTrusted) return;
+      ev.stopPropagation();
+      this.callbacks.onOpenPanel?.();
+    });
+    stopBtn?.addEventListener("click", (ev) => {
+      if (!ev.isTrusted) return;
+      ev.stopPropagation();
+      this.callbacks.onUnpairRequest?.();
+    });
+    stage.append(frameBorder, hud, island);
     shadow.append(style, svgLayer, stage);
     (document.documentElement || document.body).appendChild(host);
 
@@ -1121,7 +1402,14 @@ export class BrowserSwarmOverlay {
     this.svgLayer = svgLayer;
     this.frameBorder = frameBorder;
     this.hudBadge = hud;
+    this.islandEl = island;
+    this.islandDotEl = island.querySelector<HTMLSpanElement>(".island-dot");
+    this.islandTextEl = island.querySelector<HTMLSpanElement>(".island-text");
+    this.islandProgWrap = island.querySelector<HTMLDivElement>(".island-prog");
+    this.islandProgFill = island.querySelector<HTMLDivElement>(".island-prog-fill");
+    this.islandPauseBtn = pauseBtn;
     this.syncThemeVars();
+    this.updateIsland();
     return true;
   }
 
@@ -1261,13 +1549,28 @@ export class BrowserSwarmOverlay {
         event.space === "window_px" || event.space === "screen_px"
           ? [rw, rh]
           : [rw * window.innerWidth, rh * window.innerHeight];
-      const glow =
-        tool === "type" || event.signal?.impression === "type"
-          ? `box-shadow:0 0 18px ${color}88,inset 0 0 12px ${color}33;`
-          : `box-shadow:0 0 10px ${color}44;`;
-      state.highlightEl.style.cssText = `display:block;left:${hx}px;top:${hy}px;width:${hw}px;height:${hh}px;border:2px solid ${color};background:${color}1a;${glow}`;
+      const pad = 4;
+      state.highlightEl.style.setProperty("--vf-c", color);
+      state.highlightEl.style.display = "block";
+      state.highlightEl.style.left = `${hx - pad}px`;
+      state.highlightEl.style.top = `${hy - pad}px`;
+      state.highlightEl.style.width = `${Math.max(12, hw + pad * 2)}px`;
+      state.highlightEl.style.height = `${Math.max(12, hh + pad * 2)}px`;
+      if (this.skin.body_shape !== "fold_dango" && this.skin.body_shape !== "minimal_reticle") {
+        state.highlightEl.style.background = `${color}14`;
+      } else {
+        state.highlightEl.style.background = "transparent";
+      }
     } else {
       state.highlightEl.style.display = "none";
+    }
+    if (
+      tool === "click" ||
+      tool === "type" ||
+      event.signal?.impression === "click" ||
+      event.signal?.impression === "type"
+    ) {
+      state.tapAt = now;
     }
 
     if (event.rubber_band_from) {
@@ -1280,7 +1583,7 @@ export class BrowserSwarmOverlay {
       state.lineEl.style.display = "none";
     }
 
-    if (rayTarget) {
+    if (rayTarget && this.skin.body_shape !== "fold_dango" && this.skin.body_shape !== "minimal_reticle") {
       this.spawnClickLaserRay(state.tx, state.ty, rayTarget[0], rayTarget[1], color);
     }
     if (typeof event.hold_progress === "number" || event.signal?.impression === "hold") {
@@ -1435,6 +1738,50 @@ export class BrowserSwarmOverlay {
       const ringHtml = this.skin.sprites?.accent_ring === false ? "" : `<div class="sprite-ring"></div>`;
       customSpriteDims = { sizePx, src: customSpriteSrc };
       bodyHtml = `${ringHtml}<img class="custom-sprite" alt=""/>`;
+    } else if (shape === "minimal_reticle") {
+      bodyHtml = `<div class="minimal-dot" style="width:10px;height:10px;border-radius:999px;background:#FFF6E5;border:2px solid #392735;box-shadow:0 0 0 2px var(--c);"></div>`;
+    } else if (shape === "fold_dango") {
+      // Desktop-unified Fold Dango ("折角团" / Milk Seed) exact paths from voxy-family.v1.json
+      bodyHtml = `
+        <svg class="dango-svg" viewBox="0 0 64 64" fill="none">
+          <g transform="translate(32,33) scale(20)">
+            <path transform="translate(-0.07,0.08)" d="M -0.90 -0.07 C -0.85 -0.61 -0.50 -0.92 -0.04 -0.94 C 0.48 -0.98 0.82 -0.62 0.90 -0.12 C 1.02 0.06 1.06 0.32 0.94 0.54 C 0.75 0.85 0.39 0.96 -0.02 0.95 C -0.45 0.97 -0.84 0.84 -0.97 0.55 C -1.09 0.33 -1.03 0.06 -0.90 -0.07 Z" fill="#392735" opacity="0.22"/>
+            <path d="M -0.90 -0.07 C -0.85 -0.61 -0.50 -0.92 -0.04 -0.94 C 0.48 -0.98 0.82 -0.62 0.90 -0.12 C 1.02 0.06 1.06 0.32 0.94 0.54 C 0.75 0.85 0.39 0.96 -0.02 0.95 C -0.45 0.97 -0.84 0.84 -0.97 0.55 C -1.09 0.33 -1.03 0.06 -0.90 -0.07 Z" fill="#FFF6E5" stroke="#392735" stroke-width="0.075" stroke-linejoin="round"/>
+            <ellipse cx="-0.41" cy="0.305" rx="0.105" ry="0.055" fill="#EFAEAA" opacity="0.88"/>
+            <ellipse cx="0.41" cy="0.305" rx="0.105" ry="0.055" fill="#EFAEAA" opacity="0.88"/>
+            <g class="eyes-open">
+              <g class="pupils">
+                <ellipse cx="-0.29" cy="0.115" rx="0.13" ry="0.17" fill="#392735"/>
+                <ellipse cx="0.29" cy="0.115" rx="0.13" ry="0.17" fill="#392735"/>
+                <circle cx="-0.255" cy="0.063" r="0.042" fill="#FFFFFF"/>
+                <circle cx="0.325" cy="0.063" r="0.042" fill="#FFFFFF"/>
+              </g>
+            </g>
+            <g class="eyes-happy" style="display:none">
+              <path d="M -0.40 0.14 Q -0.29 0.00 -0.18 0.14" stroke="#392735" stroke-width="0.085" stroke-linecap="round" fill="none"/>
+              <path d="M 0.18 0.14 Q 0.29 0.00 0.40 0.14" stroke="#392735" stroke-width="0.085" stroke-linecap="round" fill="none"/>
+            </g>
+            <g class="eyes-warn" style="display:none">
+              <path d="M -0.38 0.04 L -0.21 0.12 L -0.38 0.20" stroke="#F59E0B" stroke-width="0.085" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+              <path d="M 0.38 0.04 L 0.21 0.12 L 0.38 0.20" stroke="#F59E0B" stroke-width="0.085" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+            </g>
+            <g class="eyes-sleep" style="display:none">
+              <line x1="-0.39" y1="0.13" x2="-0.19" y2="0.13" stroke="#392735" stroke-width="0.08" stroke-linecap="round"/>
+              <line x1="0.19" y1="0.13" x2="0.39" y2="0.13" stroke="#392735" stroke-width="0.08" stroke-linecap="round"/>
+            </g>
+            <path d="M -0.115 0.31 Q -0.045 0.375 0.035 0.31" stroke="#392735" stroke-width="0.065" stroke-linecap="round" fill="none"/>
+            <g transform="translate(0.56,-0.67)">
+              <path d="M -0.035 0.105 L 0.215 -0.115 Q 0.30 -0.13 0.235 -0.035 L 0.11 0.07 L 0.30 0.105 L 0.265 0.235 L 0.075 0.155 Z" fill="#465785" stroke="#392735" stroke-width="0.06" stroke-linejoin="round"/>
+              <path d="M -0.22 0.025 L 0.08 -0.25 Q 0.12 -0.28 0.15 -0.24 L 0.25 -0.115 Q 0.27 -0.085 0.23 -0.055 L -0.065 0.195 Z" fill="var(--c,#62C6D2)" stroke="#392735" stroke-width="0.065" stroke-linejoin="round"/>
+              <rect x="-0.102" y="-0.02" width="0.115" height="0.115" rx="0.02" transform="rotate(-39 -0.05 0.032)" fill="#E9AD55" stroke="#392735" stroke-width="0.042"/>
+            </g>
+            <g class="dango-paws">
+              <circle class="dango-paw-l" cx="-1.12" cy="0.48" r="0.20" fill="#FFFEF8" stroke="#392735" stroke-width="0.07"/>
+              <circle class="dango-paw-r" cx="1.12" cy="0.48" r="0.20" fill="#FFFEF8" stroke="#392735" stroke-width="0.07"/>
+            </g>
+          </g>
+        </svg>
+      `;
     } else {
       const shapeMarkup =
         shape === "hexie_protocol"
@@ -1545,6 +1892,8 @@ export class BrowserSwarmOverlay {
 
     const highlightEl = document.createElement("div");
     highlightEl.className = "highlight";
+    highlightEl.innerHTML =
+      '<span class="vf-corner vf-tl"></span><span class="vf-corner vf-tr"></span><span class="vf-corner vf-bl"></span><span class="vf-corner vf-br"></span><span class="vf-pip"></span>';
     const lineEl = document.createElementNS("http://www.w3.org/2000/svg", "line");
     lineEl.setAttribute("stroke-width", "1.8");
     lineEl.setAttribute("stroke-dasharray", "6 5");
@@ -1601,6 +1950,9 @@ export class BrowserSwarmOverlay {
       auraEl: root.querySelector(".aura")!,
       fxBgSvg: root.querySelector<SVGSVGElement>(".custom-fx-bg")!,
       fxFgSvg: root.querySelector<SVGSVGElement>(".custom-fx-fg")!,
+      pawLeftEl: root.querySelector<SVGCircleElement>(".dango-paw-l"),
+      pawRightEl: root.querySelector<SVGCircleElement>(".dango-paw-r"),
+      tapAt: 0,
       waitDotsEl: root.querySelector(".wait-dots")!,
       pillEl: root.querySelector(".pill")!,
       pillText: root.querySelector(".pill-text")!,
@@ -1951,10 +2303,20 @@ export class BrowserSwarmOverlay {
       if (c.lifecycle !== "exiting") activeCount += 1;
     }
     if (this.frameBorder) {
-      this.frameBorder.dataset.visible = activeCount > 0 && this.dockMode !== "off" ? "true" : "false";
+      const wantBorder =
+        this.dockMode === "island"
+          ? this.showFrameBorder && (activeCount > 0 || this.islandState.paired)
+          : activeCount > 0 && this.dockMode !== "off";
+      this.frameBorder.dataset.visible = wantBorder ? "true" : "false";
     }
+    this.updateIsland();
     if (!this.hudBadge) return;
-    if (activeCount === 0 || this.dockMode === "off" || this.dockMode === "frame") {
+    if (
+      activeCount === 0 ||
+      this.dockMode === "off" ||
+      this.dockMode === "frame" ||
+      this.dockMode === "island"
+    ) {
       this.hudBadge.style.display = "none";
     } else {
       this.hudBadge.style.display = "flex";
@@ -1964,6 +2326,54 @@ export class BrowserSwarmOverlay {
           ? `${this.hudTitle} · ${this.metricsText}`
           : `${this.hudTitle} · ${activeCount} VOXY AGENT${activeCount === 1 ? "" : "S"} · LIVE`;
       }
+    }
+  }
+
+  private updateIsland(): void {
+    if (!this.islandEl) return;
+    const isIslandDock = this.dockMode === "island";
+    const visible =
+      isIslandDock &&
+      this.islandMode !== "off" &&
+      (this.islandState.paired ||
+        this.islandState.paused ||
+        this.islandState.progress !== null ||
+        (this.islandMode === "always" && this.cursors.size > 0));
+    this.islandEl.dataset.visible = visible ? "true" : "false";
+    this.islandEl.dataset.tone = this.islandState.paused ? "paused" : this.islandState.tone;
+    if (this.islandTextEl) {
+      if (this.islandState.paused) {
+        this.islandTextEl.textContent = "已暂停 · 真人接管中";
+      } else if (this.islandState.statusText) {
+        this.islandTextEl.textContent = this.islandState.statusText;
+      } else if (this.islandState.origin) {
+        let host = this.islandState.origin;
+        try {
+          host = new URL(this.islandState.origin).host;
+        } catch {
+          // Keep raw origin when synthetic.
+        }
+        this.islandTextEl.textContent = `已连接 · ${host}`;
+      } else {
+        this.islandTextEl.textContent = "DCC-CUA 就绪";
+      }
+    }
+    if (this.islandProgWrap && this.islandProgFill) {
+      const hasProg = typeof this.islandState.progress === "number";
+      this.islandProgWrap.dataset.active = hasProg ? "true" : "false";
+      if (hasProg) {
+        const pct = Math.max(0, Math.min(100, Math.round((this.islandState.progress ?? 0) * 100)));
+        this.islandProgFill.style.width = `${pct}%`;
+      }
+    }
+    if (this.islandPauseBtn) {
+      this.islandPauseBtn.dataset.active = this.islandState.paused ? "true" : "false";
+      this.islandPauseBtn.title = this.islandState.paused
+        ? "恢复自动操作 (Resume)"
+        : "暂停 / 真人接管 (Pause)";
+      this.islandPauseBtn.innerHTML = this.islandState.paused
+        ? '<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M4.5 3.2L12.5 8L4.5 12.8Z"/></svg>'
+        : '<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><rect x="3.5" y="3" width="3" height="10" rx="1"/><rect x="9.5" y="3" width="3" height="10" rx="1"/></svg>';
     }
   }
 
@@ -2236,21 +2646,41 @@ export class BrowserSwarmOverlay {
           c.atlasEl.style.backgroundPosition = `${bx.toFixed(2)}% ${by.toFixed(2)}%`;
           c.atlasEl.style.transform = flip ? "scaleX(-1)" : "scaleX(1)";
         }
-        const maxTotalX = this.skin.body_shape === "diamond_prism" ? 2.4 : 4.2;
-        const maxTotalY = this.skin.body_shape === "diamond_prism" ? 1.8 : 2.8;
-        const totalGazeX = Math.max(-maxTotalX, Math.min(maxTotalX, c.lookDx * 3.4 * gazeStr));
-        const totalGazeY = Math.max(-maxTotalY, Math.min(maxTotalY, c.lookDy * 2.6 * gazeStr));
+        const isDango = this.skin.body_shape === "fold_dango";
+        const maxTotalX = isDango ? 0.14 : this.skin.body_shape === "diamond_prism" ? 2.4 : 4.2;
+        const maxTotalY = isDango ? 0.10 : this.skin.body_shape === "diamond_prism" ? 1.8 : 2.8;
+        const gazeUnitX = isDango ? c.lookDx * 0.11 * gazeStr : c.lookDx * 3.4 * gazeStr;
+        const gazeUnitY = isDango ? c.lookDy * 0.08 * gazeStr : c.lookDy * 2.6 * gazeStr;
+        const totalGazeX = Math.max(-maxTotalX, Math.min(maxTotalX, gazeUnitX));
+        const totalGazeY = Math.max(-maxTotalY, Math.min(maxTotalY, gazeUnitY));
         if (c.eyesGroup) {
           c.eyesGroup.setAttribute(
             "transform",
-            `translate(${(totalGazeX * 0.55).toFixed(2)}, ${(totalGazeY * 0.55).toFixed(2)})`,
+            `translate(${(totalGazeX * 0.55).toFixed(3)}, ${(totalGazeY * 0.55).toFixed(3)})`,
           );
         }
         if (c.pupilsGroup) {
           c.pupilsGroup.setAttribute(
             "transform",
-            `translate(${(totalGazeX * 0.45).toFixed(2)}, ${(totalGazeY * 0.45).toFixed(2)})`,
+            `translate(${(totalGazeX * 0.45).toFixed(3)}, ${(totalGazeY * 0.45).toFixed(3)})`,
           );
+        }
+        // Detached white paw reach + contact tap cue for Fold Dango!
+        if (isDango && c.pawLeftEl && c.pawRightEl) {
+          const tapElapsed = now - c.tapAt;
+          const reach =
+            !this.humanYieldActive && tapElapsed >= 0 && tapElapsed < 360
+              ? Math.sin((tapElapsed / 360) * Math.PI)
+              : 0;
+          const reachRight = c.lookDx >= 0;
+          const rx = reachRight ? 1.12 + reach * 0.42 * Math.max(0.25, c.lookDx) : 1.12;
+          const ry = reachRight ? 0.48 + reach * (0.36 * c.lookDy - 0.12) : 0.48;
+          const lx = !reachRight ? -1.12 + reach * 0.42 * Math.min(-0.25, c.lookDx) : -1.12;
+          const ly = !reachRight ? 0.48 + reach * (0.36 * c.lookDy - 0.12) : 0.48;
+          c.pawRightEl.setAttribute("cx", rx.toFixed(3));
+          c.pawRightEl.setAttribute("cy", ry.toFixed(3));
+          c.pawLeftEl.setAttribute("cx", lx.toFixed(3));
+          c.pawLeftEl.setAttribute("cy", ly.toFixed(3));
         }
 
         const sigTag = formatSignalBadge(c.signal, this.skin);

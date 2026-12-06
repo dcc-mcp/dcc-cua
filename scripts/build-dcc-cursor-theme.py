@@ -12,9 +12,8 @@ from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 SOURCE_BLUE = [94 / 255, 192 / 255, 232 / 255, 1]
 THEME_SPEC = (
     Path(__file__).resolve().parents[1]
-    / "crates"
-    / "dcc-cua-indicator"
-    / "theme"
+    / "assets"
+    / "cursor-theme"
     / "dcc-cua-theme.json"
 )
 

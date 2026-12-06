@@ -614,12 +614,14 @@ async fn controlled_electron_round_trip() {
     )
     .await;
     assert_eq!(opened.value["marker"]["visible"], true);
-    assert_eq!(opened.value["banner"]["visible"], cfg!(windows));
-    assert_eq!(
-        opened.value["banner"]["target_frame_visible"],
-        cfg!(windows)
-    );
+    assert_eq!(opened.value["banner"]["managed_by"], "dcc-buddy");
+    // The exterior execution frame is a live fence state: the worker exposes it
+    // only while the exact target is foreground, after session_opened is built.
+    // session_opened therefore reports the stable contract fields, not a frame
+    // snapshot; raw-input/session-state checks below fence the live frame.
+    assert!(opened.value["banner"]["target_frame_visible"].is_boolean());
     assert_eq!(opened.value["banner"]["stop_key"], "Escape");
+    assert!(opened.value["banner"]["motion"].is_object());
     assert_eq!(opened.value["cursor"]["visible"], true);
     assert_eq!(opened.value["cursor"]["shape"], "mouse_pointer");
     assert_eq!(opened.value["cursor"]["theme"], "com.dcc-mcp.cursor");
@@ -999,17 +1001,21 @@ async fn controlled_electron_round_trip() {
     )
     .await;
     let foreground_state = &foreground_navigation.value["result"]["structuredContent"];
-    assert_eq!(foreground_state["status"], "ok", "{foreground_state}");
     assert_eq!(
         foreground_state["target_id"], target_id,
         "{foreground_state}"
     );
     assert_eq!(foreground_state["tab_id"], tab_id, "{foreground_state}");
-    assert_eq!(foreground_state["activated"], true, "{foreground_state}");
+    assert_eq!(foreground_state["status"], "error", "{foreground_state}");
+    assert_eq!(foreground_state["dispatched"], true, "{foreground_state}");
+    assert_eq!(foreground_state["activated"], false, "{foreground_state}");
+    assert_eq!(foreground_state["activation_state"], "unverified");
     assert_eq!(
-        foreground_state["activation_state"], "succeeded",
-        "{foreground_state}"
+        foreground_state["error_code"],
+        "foreground_tab_activation_unverified"
     );
+    assert_eq!(foreground_state["blind_retry"], false);
+    assert_eq!(foreground_state["fresh_observation_required"], true);
     assert_eq!(foreground_state["readback_state"], "not_provided");
     assert_eq!(foreground_state["refs_invalidated"], true);
     wait_for_browser_fixture(
@@ -1038,6 +1044,29 @@ async fn controlled_electron_round_trip() {
         &tab_id,
         browser_fixture.page_url(),
     );
+    let activation = host_request(
+        &mut host,
+        "browser_activate_tab",
+        json!({
+            "session_id": SESSION_ID,
+            "task_grant_id": GRANT_ID,
+            "window_capability": capability,
+            "request": {
+                "target_id": target_id,
+                "tab_id": tab_id,
+                "snapshot_id": browser_snapshot_id(&origin_snapshot.value),
+            }
+        }),
+    )
+    .await;
+    let activation_state = &activation.value["result"]["structuredContent"];
+    assert_eq!(activation_state["status"], "ok", "{activation_state}");
+    assert_eq!(activation_state["activated"], true, "{activation_state}");
+    assert_eq!(
+        activation_state["visibility_state"], "visible",
+        "{activation_state}"
+    );
+    assert_eq!(activation_state["fresh_observation_required"], true);
     eprintln!(
         "provider=dcc-cua runtime={} target_pid={fixture_pid} target_hwnd={window_id} browser_origin={}",
         env!("CARGO_PKG_VERSION"),

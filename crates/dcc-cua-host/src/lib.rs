@@ -14,6 +14,7 @@ mod cross_client_task_authorization;
 mod endpoint;
 mod error_contract;
 mod extension_input;
+mod policy_confirmation;
 mod recording_audio;
 mod request_contract;
 mod request_handler;
@@ -66,6 +67,7 @@ pub use dcc_cua_protocol::{
     MAX_SESSIONS_PER_CONNECTION, MIN_SESSION_IDLE_TIMEOUT_MS,
 };
 pub use error_contract::{HostError, HostProtocolErrorCode, HostTransport};
+pub use policy_confirmation::PolicyBackedConfirmationHost;
 use request_handler::handle_request_with_security_services;
 use secret_vault::{
     BoundSecretRequest, BrowserTypeResolution, capture_clipboard_secret, require_secret_vault,
@@ -117,9 +119,9 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use dcc_cua_browser::{
-    BrowserClickRequest, BrowserDialogRequest, BrowserDownloadRequest, BrowserNavigateRequest,
-    BrowserPointerRequest, BrowserPrepareRequest, BrowserSetInputFilesRequest,
-    BrowserSnapshotRequest, BrowserTypeRequest,
+    BrowserActivateTabRequest, BrowserClickRequest, BrowserDialogRequest, BrowserDownloadRequest,
+    BrowserNavigateRequest, BrowserPointerRequest, BrowserPrepareRequest,
+    BrowserSetInputFilesRequest, BrowserSnapshotRequest, BrowserTypeRequest,
 };
 use dcc_cua_core::{
     ComputerUseAction, ComputerUseClipboardWriteRequest, ComputerUseDesktopSnapshot,
@@ -589,6 +591,12 @@ enum Request {
         task_grant_id: String,
         window_capability: String,
         request: BrowserNavigateRequest,
+    },
+    BrowserActivateTab {
+        session_id: String,
+        task_grant_id: String,
+        window_capability: String,
+        request: BrowserActivateTabRequest,
     },
     BrowserClick {
         session_id: String,
@@ -1701,11 +1709,13 @@ async fn cleanup_sessions(
     driver: &ComputerUseDriver,
     mut sessions: ConnectionSessions,
 ) -> Result<(), HostError> {
+    request_handler::buddy::clear_trusted_overlay_pid(&sessions.connection_id);
     stop_sessions(
         driver,
         &mut sessions.windows,
         &mut sessions.desktops,
         &mut sessions.launches,
+        &sessions.buddy,
     )
     .await;
     Ok(())
@@ -1716,12 +1726,18 @@ async fn stop_sessions(
     sessions: &mut HashMap<String, HostSession>,
     desktop_sessions: &mut HashMap<String, HostDesktopSession>,
     launch_sessions: &mut HashMap<String, HostLaunchSession>,
+    buddy_client: &dcc_buddy_client::BuddyClient,
 ) -> (usize, usize, usize) {
     let counts = (
         sessions.len(),
         desktop_sessions.len(),
         launch_sessions.len(),
     );
+    let ended_session_ids: Vec<String> = sessions
+        .keys()
+        .chain(desktop_sessions.keys())
+        .cloned()
+        .collect();
     for (_, mut session) in sessions.drain() {
         let _ = session.session.stop().await;
     }
@@ -1730,6 +1746,11 @@ async fn stop_sessions(
     }
     for (_, session) in launch_sessions.drain() {
         let _ = driver.end_launch_session(&session.runtime_session_id).await;
+    }
+    if buddy_client.is_connected() {
+        for session_id in ended_session_ids {
+            let _ = buddy_client.session_end(&session_id);
+        }
     }
     counts
 }
@@ -1993,7 +2014,7 @@ async fn ensure_session_not_interrupted(session: &mut HostSession) -> Result<(),
         )
         .into());
     }
-    if session.session.control_banner_interrupted() {
+    if session.session.execution_fence_interrupted() {
         let cleanup_note = session
             .session
             .stop()
@@ -2005,12 +2026,12 @@ async fn ensure_session_not_interrupted(session: &mut HostSession) -> Result<(),
         return Err(ComputerUseError::new(
             ComputerUseErrorCode::UserInterrupted,
             format!(
-                "Escape, the safety banner, or a shared Host stop interrupted this session; the session was stopped{cleanup_note}"
+                "Escape, the execution fence, or a shared Host stop interrupted this session; the session was stopped{cleanup_note}"
             ),
         )
         .into());
     }
-    if let Some(failure) = session.session.control_banner_failure() {
+    if let Some(failure) = session.session.execution_fence_failure() {
         let cleanup_note = session
             .session
             .stop()

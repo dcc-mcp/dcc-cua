@@ -1,0 +1,81 @@
+version: 2
+updates:
+  - package-ecosystem: "cargo"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+      time: "04:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 1
+    rebase-strategy: "disabled"
+    groups:
+      ecosystem-priority:
+        patterns:
+          - "dcc-buddy*"
+          - "dcc-cua*"
+          - "dcc-mcp-*"
+          - "ipckit"
+          - "cua-driver-*"
+          - "cursor-overlay"
+          - "platform-macos"
+          - "platform-windows"
+      rust-dependencies:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "dcc-buddy*"
+          - "dcc-cua*"
+          - "dcc-mcp-*"
+          - "ipckit"
+          - "cua-driver-*"
+          - "cursor-overlay"
+          - "platform-macos"
+          - "platform-windows"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "dcc-cua-workspace-hack"
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+
+  - package-ecosystem: "npm"
+    directory: "/browser-extension/chrome"
+    schedule:
+      interval: "monthly"
+      time: "04:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 1
+    rebase-strategy: "disabled"
+    groups:
+      browser-extension-dependencies:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+      time: "04:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 1
+    rebase-strategy: "disabled"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"

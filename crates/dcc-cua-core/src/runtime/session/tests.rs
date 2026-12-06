@@ -68,6 +68,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
 mod browser_boundaries;
+mod buddy_cursor_marker;
 #[cfg(windows)]
 mod continuity;
 mod degraded_shutdown;

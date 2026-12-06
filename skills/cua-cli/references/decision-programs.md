@@ -5,8 +5,10 @@ cycles, spans multiple exact targets or documents, or coordinates several
 application routes. The user does not need to request planning code. A planner
 can use ordinary Python to select the next finite batch from the application's
 observed state. The Agent Host runs the planning code. The existing DCC-CUA
-connection delivers the declared inputs to its bound window and keeps the agent
-indicator visible. A later decision can use the effect of the previous batch.
+connection delivers the declared inputs to its bound window, keeps the Host
+execution frame active, and emits status/interaction telemetry to
+`dcc-buddy-daemon` when running (`< 2 ns` no-op when absent). A later decision
+can use the effect of the previous batch.
 
 ## Default routing
 

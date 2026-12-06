@@ -2,6 +2,17 @@ use super::*;
 use rstest::rstest;
 
 #[rstest]
+fn tab_activation_is_a_browser_only_explicit_method() {
+    assert!(method_allowed(TaskSurface::Browser, "browser_activate_tab"));
+    assert!(!method_allowed(TaskSurface::Window, "browser_activate_tab"));
+    let start = tool_definitions()
+        .into_iter()
+        .find(|tool| tool["name"] == "start_task")
+        .unwrap();
+    assert!(start.to_string().contains("browser_activate_tab"));
+}
+
+#[rstest]
 fn action_schema_exposes_required_fields_and_coordinate_contract() {
     let call = tool_definitions()
         .into_iter()
@@ -51,7 +62,7 @@ fn action_schema_exposes_required_fields_and_coordinate_contract() {
 fn task_action_schema_matches_the_closed_runtime_contract() {
     let schema = schema::task_action_scope_schema();
     let variants = schema["oneOf"].as_array().unwrap();
-    assert_eq!(variants.len(), 12);
+    assert_eq!(variants.len(), 13);
     let audio = variants
         .iter()
         .filter(|scope| scope["properties"]["input_kind"]["const"] == "playback_audio")
@@ -201,6 +212,21 @@ fn task_action_schema_matches_the_closed_runtime_contract() {
         file_upload["properties"],
         json!({
             "action":{"const":"browser_extension_set_input_files"},
+            "input_kind":{"const":"browser"}, "secret_input":{"const":false},
+            "authorization_category":{"const":"external_effect"},
+            "browser_origin":{"type":"string", "minLength":1, "maxLength":2048, "pattern":"^https?://[^/?#@]+$"}
+        })
+    );
+    let activation = variants
+        .iter()
+        .find(|scope| scope["properties"]["action"]["const"] == "browser_activate_tab")
+        .unwrap();
+    assert_eq!(activation["additionalProperties"], false);
+    assert_eq!(activation["required"], navigation["required"]);
+    assert_eq!(
+        activation["properties"],
+        json!({
+            "action":{"const":"browser_activate_tab"},
             "input_kind":{"const":"browser"}, "secret_input":{"const":false},
             "authorization_category":{"const":"external_effect"},
             "browser_origin":{"type":"string", "minLength":1, "maxLength":2048, "pattern":"^https?://[^/?#@]+$"}

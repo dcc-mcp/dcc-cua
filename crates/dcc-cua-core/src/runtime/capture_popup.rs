@@ -243,13 +243,13 @@ impl ComputerUseSession {
             let target = self.require_observed_target_available().await?;
             let proof = {
                 let _exclusion = self
-                    .control_banner
+                    .execution_fence
                     .as_ref()
-                    .map(ControlBanner::begin_capture_exclusion)
+                    .map(SessionExecutionFence::begin_capture_exclusion)
                     .transpose()
                     .map_err(|error| {
                         map_indicator_error(
-                            "exclude task indicator during native popup proof",
+                            "exclude execution fence during native popup proof",
                             error,
                         )
                     })?;
@@ -326,7 +326,7 @@ impl ComputerUseSession {
         super::windows_pixel_input::validate_pixel_interrupt(
             generation,
             dcc_cua_interrupt::interrupt_generation(),
-            self.control_banner_interrupted(),
+            self.execution_fence_interrupted(),
         )?;
         interactive_desktop::require_exact_window_observation_available()
     }
@@ -341,13 +341,13 @@ impl ComputerUseSession {
         authorization_deadline: Instant,
     ) -> ComputerUseResult<(Vec<ComputerUseScreenshot>, Value)> {
         let _exclusion = self
-            .control_banner
+            .execution_fence
             .as_ref()
-            .map(ControlBanner::begin_capture_exclusion)
+            .map(SessionExecutionFence::begin_capture_exclusion)
             .transpose()
             .map_err(|error| {
                 map_indicator_error(
-                    "exclude task indicator during selected popup capture",
+                    "exclude execution fence during selected popup capture",
                     error,
                 )
             })?;

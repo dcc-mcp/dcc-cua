@@ -1,5 +1,31 @@
 use super::*;
 
+pub(super) async fn interrupt_all(
+    driver: &ComputerUseDriver,
+    sessions: &mut HashMap<String, HostSession>,
+    desktop_sessions: &mut HashMap<String, HostDesktopSession>,
+    launch_sessions: &mut HashMap<String, HostLaunchSession>,
+    buddy_client: &dcc_buddy_client::BuddyClient,
+) -> Value {
+    let generation = broadcast_interrupt();
+    let (window_sessions, desktop_sessions, launch_sessions) = stop_sessions(
+        driver,
+        sessions,
+        desktop_sessions,
+        launch_sessions,
+        buddy_client,
+    )
+    .await;
+    json!({
+        "type": "interrupt_broadcast",
+        "scope": "host_process",
+        "generation": generation,
+        "stopped_window_sessions": window_sessions,
+        "stopped_desktop_sessions": desktop_sessions,
+        "stopped_launch_sessions": launch_sessions,
+    })
+}
+
 pub(crate) fn exact_http_origin(value: &str) -> Result<String, HostError> {
     let url = url::Url::parse(value)
         .map_err(|_| HostError::Protocol("browser URL must be absolute".into()))?;
@@ -11,6 +37,7 @@ pub(crate) fn exact_http_origin(value: &str) -> Result<String, HostError> {
     Ok(url.origin().ascii_serialization())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn start_granted_window_session(
     driver: &ComputerUseDriver,
     grant: &TaskGrant,
@@ -19,6 +46,7 @@ pub(crate) async fn start_granted_window_session(
     runtime_session_id: &str,
     start_request: &ComputerUseSessionStartRequest,
     native_target_authorization: Option<Arc<dcc_cua_core::NativeTaskAuthorization>>,
+    suppress_upstream_cursor_marker: bool,
 ) -> Result<(dcc_cua_core::ComputerUseSession, Value), HostError> {
     if let Some(launch) = grant.owned_browser_launch {
         if launched.is_some() {
@@ -27,12 +55,13 @@ pub(crate) async fn start_granted_window_session(
             ));
         }
         return driver
-            .owned_browser_session_with_agent(
+            .owned_browser_session_with_agent_with_marker(
                 launch,
                 grant.application_label.clone(),
                 agent_name,
                 runtime_session_id,
                 start_request,
+                suppress_upstream_cursor_marker,
             )
             .await
             .map_err(HostError::from);
@@ -48,6 +77,7 @@ pub(crate) async fn start_granted_window_session(
         agent_name,
         runtime_session_id,
     )?;
+    session.set_suppress_upstream_cursor_marker(suppress_upstream_cursor_marker)?;
     if let Some(authorization) = native_target_authorization {
         session.set_native_task_authorization(authorization)?;
     }

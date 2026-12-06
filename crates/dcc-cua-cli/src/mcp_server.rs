@@ -6,6 +6,8 @@ mod task_payload;
 use task_payload::proposal_payload;
 mod browser_extension_bridge;
 mod capture_popup;
+mod connection_runner;
+mod error_projection;
 mod frame_recovery;
 mod framing;
 mod interaction_recovery;
@@ -13,12 +15,18 @@ mod owned_host;
 mod performance;
 mod start_contract;
 mod transport;
+pub(crate) use connection_runner::{ScriptServerSession, run};
+#[allow(unused_imports)]
+use connection_runner::{run_connection, runtime_build};
+#[allow(unused_imports)]
+use error_projection::{
+    TaskRemoteErrorProjection, native_frame_failure_projection, project_task_remote_error,
+    remote_error_field,
+};
 pub(crate) use framing::Framing;
 mod workflows;
-use transport::run_transport;
 
 use std::collections::BTreeMap;
-use std::error::Error;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -38,7 +46,6 @@ use dcc_cua_host::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufRead, AsyncWrite, BufReader, BufWriter};
 use uuid::Uuid;
 
 use owned_host::{
@@ -48,7 +55,7 @@ use owned_host::{
 
 use super::connection_diagnostics::{
     AssociatedHost, CloseReason, ConnectionDiagnostics, RESOURCE_URI as CONNECTION_RESOURCE,
-    RuntimeBuildIdentity, TaskCounts,
+    TaskCounts,
 };
 
 use performance::McpPerformance;
@@ -484,6 +491,30 @@ impl TaskAuthorizationServer {
             .unwrap_or_else(|| json!({}));
         let started = Instant::now();
         let mut metric_name = name;
+        let task_method = (name == "dcc_cua_task_call").then(|| {
+            let method = arguments
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if method_allowed(TaskSurface::Browser, method)
+                || method_allowed(TaskSurface::Window, method)
+            {
+                if method == "browser_snapshot"
+                    && arguments
+                        .pointer("/params/request")
+                        .is_some_and(Value::is_object)
+                    && arguments
+                        .pointer("/params/request/target_id")
+                        .is_none_or(Value::is_null)
+                {
+                    "browser_bind".to_owned()
+                } else {
+                    method.to_owned()
+                }
+            } else {
+                "other".to_owned()
+            }
+        });
         let mut result = if name == "dcc_cua_task_call" {
             match self.task_call(arguments).await {
                 Ok(result) => result,
@@ -515,6 +546,9 @@ impl TaskAuthorizationServer {
         };
         let elapsed = started.elapsed();
         self.performance.record_tool_call(metric_name, elapsed);
+        if let Some(method) = task_method {
+            self.performance.record_task_method(&method, elapsed);
+        }
         if include_metrics {
             self.performance
                 .annotate_call_result(&mut result, metric_name, elapsed);
@@ -1207,7 +1241,10 @@ async fn open_task_session(
     };
     let security_services = HostSecurityServices::default()
         .with_task_authorization_host(authorization_host)
-        .with_secret_vault(super::secret_vault::native_secret_vault());
+        .with_secret_vault(super::secret_vault::native_secret_vault())
+        .with_confirmation_host(std::sync::Arc::new(
+            dcc_cua_host::PolicyBackedConfirmationHost::from_default_location(None),
+        ));
     tokio::time::timeout(
         Duration::from_millis(TASK_STARTUP_TIMEOUT_MS),
         crate::extension_transport::ensure(
@@ -1392,6 +1429,7 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
                     | "browser_extension_pair"
                     | "browser_prepare"
                     | "browser_navigate"
+                    | "browser_activate_tab"
                     | "browser_click"
                     | "browser_type"
                     | "browser_pointer"
@@ -1833,332 +1871,12 @@ fn tool_error(message: String) -> Value {
     })
 }
 
-#[derive(Debug, Clone, serde::Serialize, Deserialize)]
-struct TaskRemoteErrorProjection {
-    ok: bool,
-    error: String,
-    code: String,
-    error_code: String,
-    message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    reason: Option<TaskRemoteErrorReason>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    details: Option<TaskRemoteErrorDetails>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    diagnostic: Option<TaskRemoteErrorDiagnostics>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, Deserialize)]
-#[serde(untagged)]
-enum TaskRemoteErrorReason {
-    Capture(dcc_cua_core::ComputerUseCaptureReason),
-    CapturePreparation(dcc_cua_protocol::capture_preparation::PreparationFailure),
-}
-
-#[derive(Debug, Clone, Default, serde::Serialize, Deserialize)]
-struct TaskRemoteErrorDiagnostics {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    capture: Option<dcc_cua_core::ComputerUseCaptureDiagnostic>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    foreground_activation: Option<dcc_cua_core::ComputerUseForegroundActivationDiagnostic>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    activation_probe: Option<dcc_cua_protocol::activation_probe::ActivationProbeDiagnostic>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    capture_preparation: Option<dcc_cua_protocol::capture_preparation::PreparationError>,
-}
-
-#[derive(Debug, Clone, serde::Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum TaskRemoteSuggestedDeliveryMode {
-    Foreground,
-    Background,
-}
-
-#[derive(Debug, Clone, Default, serde::Serialize, Deserialize)]
-struct TaskRemoteErrorDetails {
-    #[serde(flatten)]
-    diagnostic: TaskRemoteErrorDiagnostics,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    native_input_fence:
-        Option<dcc_cua_protocol::native_input_diagnostic::NativeInputFenceDiagnostic>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    timed_out: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    phase: Option<dcc_cua_core::ComputerUseErrorPhase>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    action_attempted: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    focus_mutation_attempted: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    input_sent: Option<dcc_cua_core::ComputerUseInputState>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    completion: Option<dcc_cua_core::ComputerUseCompletionState>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    effect_unknown: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    local_session_invalidated: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    session_remains_active: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    automatic_input: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    blind_retry: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    fresh_observation_required: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    exact_target_revalidation_required: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    automatic_rebind: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    explicit_rebind_required: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    background_delivery_viable: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    suggested_delivery_mode: Option<TaskRemoteSuggestedDeliveryMode>,
-}
-
-fn remote_error_field<T: serde::de::DeserializeOwned>(details: &Value, name: &str) -> Option<T> {
-    serde_json::from_value(details.get(name)?.clone()).ok()
-}
-
-fn project_task_remote_error(
-    error: &HostClientError,
-    method: &str,
-) -> Option<TaskRemoteErrorProjection> {
-    let HostClientError::Remote {
-        code,
-        message,
-        response,
-    } = error
-    else {
-        return None;
-    };
-    // Use the client's code/message fields; never parse the compatibility Display string.
-    let remote_details = response.get("details").unwrap_or(&Value::Null);
-    let diagnostic = TaskRemoteErrorDiagnostics {
-        capture: remote_error_field(remote_details, "capture"),
-        foreground_activation: remote_error_field(remote_details, "foreground_activation"),
-        activation_probe: remote_error_field(remote_details, "activation_probe"),
-        capture_preparation: remote_error_field(remote_details, "capture_preparation"),
-    };
-    let mut details = TaskRemoteErrorDetails {
-        diagnostic: diagnostic.clone(),
-        native_input_fence: remote_error_field(remote_details, "native_input_fence")
-            .filter(|fence: &dcc_cua_protocol::native_input_diagnostic::NativeInputFenceDiagnostic| {
-                fence.schema_version == 1 && fence.redacted_rectangles.len()
-                    <= dcc_cua_protocol::native_input_diagnostic::MAX_NATIVE_INPUT_DIAGNOSTIC_REGIONS
-            }),
-        timed_out: remote_error_field(remote_details, "timed_out"),
-        phase: remote_error_field(remote_details, "phase"),
-        action_attempted: remote_error_field(remote_details, "action_attempted"),
-        focus_mutation_attempted: remote_error_field(remote_details, "focus_mutation_attempted"),
-        input_sent: remote_error_field(remote_details, "input_sent"),
-        completion: remote_error_field(remote_details, "completion"),
-        effect_unknown: remote_error_field(remote_details, "effect_unknown"),
-        local_session_invalidated: remote_error_field(remote_details, "local_session_invalidated"),
-        session_remains_active: remote_error_field(remote_details, "session_remains_active"),
-        automatic_input: remote_error_field(remote_details, "automatic_input"),
-        blind_retry: remote_error_field(remote_details, "blind_retry"),
-        fresh_observation_required: remote_error_field(
-            remote_details,
-            "fresh_observation_required",
-        ),
-        exact_target_revalidation_required: remote_error_field(
-            remote_details,
-            "exact_target_revalidation_required",
-        ),
-        automatic_rebind: remote_error_field(remote_details, "automatic_rebind"),
-        explicit_rebind_required: remote_error_field(remote_details, "explicit_rebind_required"),
-        background_delivery_viable: remote_error_field(
-            remote_details,
-            "background_delivery_viable",
-        ),
-        suggested_delivery_mode: remote_error_field(remote_details, "suggested_delivery_mode"),
-    };
-    if method == "set_window_frame" {
-        // Preserve the original method-specific coherence fence; independent
-        // typed diagnostics survive even when its mutation flags are invalid.
-        details = native_frame_failure_projection(remote_details)
-            .and_then(|value| serde_json::from_value(value).ok())
-            .unwrap_or_default();
-        details.diagnostic = diagnostic.clone();
-    }
-    let reason = diagnostic
-        .capture
-        .as_ref()
-        .map(|capture| TaskRemoteErrorReason::Capture(capture.reason))
-        .or_else(|| {
-            diagnostic
-                .capture_preparation
-                .as_ref()
-                .map(|preparation| TaskRemoteErrorReason::CapturePreparation(preparation.reason))
-        });
-    let has_diagnostic = diagnostic.capture.is_some()
-        || diagnostic.activation_probe.is_some()
-        || diagnostic.foreground_activation.is_some()
-        || diagnostic.capture_preparation.is_some();
-    let has_details = !serde_json::to_value(&details).ok()?.as_object()?.is_empty();
-    Some(TaskRemoteErrorProjection {
-        ok: false,
-        error: error.to_string(),
-        code: code.clone(),
-        error_code: code.clone(),
-        message: message.clone(),
-        reason,
-        details: has_details.then_some(details),
-        diagnostic: has_diagnostic.then_some(diagnostic),
-    })
-}
-
-#[derive(serde::Serialize, Deserialize)]
-struct NativeFrameFailureProjection {
-    phase: dcc_cua_core::ComputerUseErrorPhase,
-    action_attempted: bool,
-    input_sent: dcc_cua_core::ComputerUseInputState,
-    completion: dcc_cua_core::ComputerUseCompletionState,
-    effect_unknown: bool,
-    automatic_input: bool,
-    blind_retry: bool,
-    fresh_observation_required: bool,
-}
-
-fn native_frame_failure_projection(value: &Value) -> Option<Value> {
-    use dcc_cua_core::{ComputerUseCompletionState, ComputerUseErrorPhase, ComputerUseInputState};
-    let projection: NativeFrameFailureProjection = serde_json::from_value(value.clone()).ok()?;
-    let expected_phase = if projection.action_attempted {
-        ComputerUseErrorPhase::LocalMutationDispatch
-    } else {
-        ComputerUseErrorPhase::PreDispatch
-    };
-    let expected_completion = if projection.action_attempted {
-        ComputerUseCompletionState::Unknown
-    } else {
-        ComputerUseCompletionState::Known
-    };
-    if projection.phase != expected_phase
-        || projection.completion != expected_completion
-        || projection.input_sent != ComputerUseInputState::NotSent
-        || projection.effect_unknown != projection.action_attempted
-        || projection.automatic_input
-        || projection.blind_retry
-        || !projection.fresh_observation_required
-    {
-        return None;
-    }
-    serde_json::to_value(projection).ok()
-}
-
 fn rpc_result(id: Value, result: Value) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "result": result})
 }
 
 fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
-}
-
-fn runtime_build() -> RuntimeBuildIdentity {
-    RuntimeBuildIdentity {
-        runtime_version: env!("CARGO_PKG_VERSION").to_owned(),
-        source_revision: option_env!("CUA_BUILD_SOURCE_REVISION").map(str::to_owned),
-        source_dirty: option_env!("CUA_BUILD_SOURCE_DIRTY").and_then(|value| value.parse().ok()),
-        build_profile: option_env!("CUA_BUILD_PROFILE").map(str::to_owned),
-        target: option_env!("CUA_BUILD_TARGET").map(str::to_owned),
-    }
-}
-
-pub(crate) async fn run(
-    diagnostics_dir: Option<std::path::PathBuf>,
-    framing: Framing,
-    host_route: crate::cli_args::HostRouteConfig,
-) -> Result<(), Box<dyn Error>> {
-    let mut server = TaskAuthorizationServer::automatic();
-    server.host_route = host_route;
-    server.workflows = workflows::startup_policy()?;
-    server.diagnostics = Some(ConnectionDiagnostics::new(runtime_build(), diagnostics_dir));
-    let mut input = BufReader::new(tokio::io::stdin());
-    let mut output = BufWriter::new(tokio::io::stdout());
-    run_connection(server, &mut input, &mut output, framing).await
-}
-
-async fn run_connection<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
-    mut server: TaskAuthorizationServer,
-    input: &mut R,
-    output: &mut W,
-    framing: Framing,
-) -> Result<(), Box<dyn Error>> {
-    let mut reason = CloseReason::InputError;
-    if framing == Framing::Terminal {
-        server.initialize_client(&json!({"clientInfo": {
-            "name": "dcc-cua-task-jsonl", "title": "DCC-CUA CLI", "version": env!("CARGO_PKG_VERSION")
-        }}));
-    }
-    let result = run_transport(&mut server, input, output, &mut reason, framing).await;
-    // Preserve the last observed task/Host associations at disconnect. Dropping
-    // transports below does not attest that Host cleanup has finished.
-    server.update_diagnostics();
-    if let Some(diagnostics) = server.diagnostics.as_mut() {
-        diagnostics.close(reason);
-    }
-    // Finalize only this connection's owned task sessions before dropping their
-    // transports. Read-only diagnostics retain the last observed associations.
-    let cleanup_failures = server.shutdown_tasks().await;
-    let workflow_cleanup = server.workflows.stop_all();
-    if let Some(diagnostics) = server.diagnostics.as_mut() {
-        diagnostics.cleanup_finished(cleanup_failures.len());
-    }
-    server.proposals.clear();
-    if cleanup_failures.is_empty() && workflow_cleanup["success"] != false {
-        result
-    } else {
-        Err(std::io::Error::other(format!(
-            "MCP shutdown cleanup failed: {}; transport: {}",
-            Value::Array(cleanup_failures),
-            result
-                .err()
-                .map(|error| error.to_string())
-                .unwrap_or_else(|| "closed".into())
-        ))
-        .into())
-    }
-}
-
-pub(crate) struct ScriptServerSession {
-    server: TaskAuthorizationServer,
-}
-
-impl ScriptServerSession {
-    pub(crate) fn new(
-        diagnostics_dir: Option<std::path::PathBuf>,
-        host_route: crate::cli_args::HostRouteConfig,
-    ) -> Result<Self, Box<dyn Error>> {
-        let mut server = TaskAuthorizationServer::automatic();
-        server.host_route = host_route;
-        server.workflows = workflows::startup_policy()?;
-        server.diagnostics = Some(ConnectionDiagnostics::new(runtime_build(), diagnostics_dir));
-        server.initialize_client(&json!({"clientInfo": {
-            "name": "dcc-cua-task-script",
-            "title": "DCC-CUA Task Script",
-            "version": env!("CARGO_PKG_VERSION")
-        }}));
-        Ok(Self { server })
-    }
-
-    pub(crate) async fn call_tool(
-        &mut self,
-        name: &str,
-        arguments: Value,
-    ) -> Result<Value, String> {
-        self.server
-            .call_tool(json!({"name": name, "arguments": arguments}))
-            .await
-    }
-
-    pub(crate) async fn shutdown(mut self) -> Vec<Value> {
-        let cleanup_failures = self.server.shutdown_tasks().await;
-        let _ = self.server.workflows.stop_all();
-        self.server.proposals.clear();
-        cleanup_failures
-    }
 }
 
 #[cfg(test)]

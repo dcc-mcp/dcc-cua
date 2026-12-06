@@ -8,10 +8,35 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
+use serde::Serialize;
 use serde_json::{Value, json};
 
 pub(crate) const SCHEMA: &str = "dcc-cua.mcp-performance.v1";
 const MAX_POST_OBSERVATIONS: usize = 256;
+const METHOD_LATENCY_BUCKETS_MS: [u64; 7] = [25, 50, 100, 250, 500, 1_000, 5_000];
+
+#[derive(Debug, Default, Serialize)]
+struct MethodLatency {
+    count: u64,
+    elapsed_ms_total: u64,
+    elapsed_ms_max: u64,
+    /// Counts for <= each published bound followed by the overflow bucket.
+    latency_bucket_counts: [u64; 8],
+}
+
+impl MethodLatency {
+    fn record(&mut self, elapsed: Duration) {
+        let elapsed_ms = duration_ms(elapsed);
+        self.count = self.count.saturating_add(1);
+        self.elapsed_ms_total = self.elapsed_ms_total.saturating_add(elapsed_ms);
+        self.elapsed_ms_max = self.elapsed_ms_max.max(elapsed_ms);
+        let bucket = METHOD_LATENCY_BUCKETS_MS
+            .iter()
+            .position(|bound| elapsed_ms <= *bound)
+            .unwrap_or(METHOD_LATENCY_BUCKETS_MS.len());
+        self.latency_bucket_counts[bucket] = self.latency_bucket_counts[bucket].saturating_add(1);
+    }
+}
 
 #[derive(Debug)]
 pub(crate) struct McpPerformance {
@@ -30,6 +55,8 @@ pub(crate) struct McpPerformance {
     tool_latency_ms_total: u64,
     tool_latency_ms_max: u64,
     methods: BTreeMap<String, u64>,
+    tool_method_latency: BTreeMap<String, MethodLatency>,
+    task_methods: BTreeMap<String, MethodLatency>,
     standalone_snapshots_total: u64,
     post_action_snapshots_total: u64,
     observation_required_total: u64,
@@ -73,6 +100,8 @@ impl McpPerformance {
             tool_latency_ms_total: 0,
             tool_latency_ms_max: 0,
             methods: BTreeMap::new(),
+            tool_method_latency: BTreeMap::new(),
+            task_methods: BTreeMap::new(),
             standalone_snapshots_total: 0,
             post_action_snapshots_total: 0,
             observation_required_total: 0,
@@ -146,6 +175,18 @@ impl McpPerformance {
             .saturating_add(duration_ms(elapsed));
         self.tool_latency_ms_max = self.tool_latency_ms_max.max(duration_ms(elapsed));
         *self.methods.entry(name.to_owned()).or_default() += 1;
+        self.tool_method_latency
+            .entry(name.to_owned())
+            .or_default()
+            .record(elapsed);
+    }
+
+    /// `method` is a closed, sanitized Host method name, never caller payload.
+    pub(crate) fn record_task_method(&mut self, method: &str, elapsed: Duration) {
+        self.task_methods
+            .entry(method.to_owned())
+            .or_default()
+            .record(elapsed);
     }
 
     pub(crate) fn record_task_call(&mut self, method: &str, params: &Value, response: &Value) {
@@ -268,7 +309,10 @@ impl McpPerformance {
                 "latency_ms_total": self.tool_latency_ms_total,
                 "latency_ms_max": self.tool_latency_ms_max,
                 "methods": self.methods,
+                "latency_by_method": self.tool_method_latency,
             },
+            "task_methods": self.task_methods,
+            "task_method_latency_bucket_upper_bounds_ms": METHOD_LATENCY_BUCKETS_MS,
             "observations": {
                 "standalone_snapshots_total": self.standalone_snapshots_total,
                 "post_action_snapshots_total": self.post_action_snapshots_total,

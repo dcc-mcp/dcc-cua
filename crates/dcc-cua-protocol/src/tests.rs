@@ -532,3 +532,149 @@ fn logical_coordinate_mapper_scales_reversibly_and_bounds_zoom() {
         }
     );
 }
+
+#[rstest]
+fn user_policy_matches_pypi_rule_and_respects_ttl_and_disabled_mode() {
+    use crate::user_policy::{
+        PolicyDecision, PolicyEnforcementMode, PolicyRequest, UserPolicyConfig, UserPolicyEngine,
+        UserPolicyMatch, UserPolicyRule,
+    };
+
+    let now = 1_765_000_000;
+    let engine = UserPolicyEngine::new(UserPolicyConfig {
+        rules: vec![UserPolicyRule {
+            id: "allow-pypi-dcc-mcp".to_owned(),
+            matcher: UserPolicyMatch {
+                app: Some("chrome.exe".to_owned()),
+                origin: Some("https://pypi.org".to_owned()),
+                title_contains: Some("dcc-mcp".to_owned()),
+                categories: vec!["publishing".to_owned()],
+                actions: vec!["click".to_owned(), "type".to_owned()],
+            },
+            decision: PolicyDecision::Allow,
+            expires_at_unix: Some(now + 600),
+            note: None,
+        }],
+        ..Default::default()
+    });
+
+    let ok = engine.evaluate(
+        &PolicyRequest {
+            app: Some("chrome.exe".to_owned()),
+            origin: Some("https://pypi.org/manage/organization/dcc-mcp/publishing/".to_owned()),
+            title: Some("Trusted Publisher Management for 'dcc-mcp' · PyPI".to_owned()),
+            category: "publishing".to_owned(),
+            action: "click".to_owned(),
+        },
+        now,
+    );
+    assert_eq!(ok.decision, PolicyDecision::Allow);
+
+    // Subdomain/host-prefix spoofing must NOT match `https://pypi.org`.
+    let spoofed = engine.evaluate(
+        &PolicyRequest {
+            app: Some("chrome.exe".to_owned()),
+            origin: Some("https://pypi.org.evil.example/manage/".to_owned()),
+            title: Some("Trusted Publisher Management for 'dcc-mcp' · PyPI".to_owned()),
+            category: "publishing".to_owned(),
+            action: "click".to_owned(),
+        },
+        now,
+    );
+    assert_eq!(spoofed.decision, PolicyDecision::Ask);
+
+    // Unknown matcher keys must be rejected instead of silently becoming wildcards.
+    let bad_json =
+        r#"{"rules":[{"id":"r1","match":{"origins":["https://pypi.org"]},"decision":"allow"}]}"#;
+    assert!(serde_json::from_str::<UserPolicyConfig>(bad_json).is_err());
+
+    let expired = engine.evaluate(
+        &PolicyRequest {
+            app: Some("chrome.exe".to_owned()),
+            origin: Some("https://pypi.org/manage/organization/dcc-mcp/publishing/".to_owned()),
+            title: Some("Trusted Publisher Management for 'dcc-mcp' · PyPI".to_owned()),
+            category: "publishing".to_owned(),
+            action: "click".to_owned(),
+        },
+        now + 601,
+    );
+    assert_eq!(expired.decision, PolicyDecision::Ask);
+
+    let disabled = UserPolicyEngine::new(UserPolicyConfig {
+        enforcement: PolicyEnforcementMode::Disabled,
+        default_decision: PolicyDecision::Deny,
+        ..Default::default()
+    })
+    .evaluate(
+        &PolicyRequest {
+            category: "publishing".to_owned(),
+            action: "click".to_owned(),
+            ..Default::default()
+        },
+        now,
+    );
+    assert_eq!(disabled.decision, PolicyDecision::Allow);
+}
+
+#[rstest]
+fn user_policy_default_path_prefers_dcc_cua_home_and_platform_user_home() {
+    use std::path::PathBuf;
+
+    use crate::user_policy::UserPolicyConfig;
+
+    assert_eq!(
+        UserPolicyConfig::resolve_default_policy_path(
+            Some("/custom/cua"),
+            Some("C:\\Users\\alice"),
+            Some("C:/Users/alice/Documents"),
+        ),
+        Some(PathBuf::from("/custom/cua").join("policy.json"))
+    );
+
+    // Blank DCC_CUA_HOME falls back to the platform home directory.
+    let resolved = UserPolicyConfig::resolve_default_policy_path(
+        Some("   "),
+        Some("C:\\Users\\alice"),
+        Some("C:/Users/alice/Documents"),
+    );
+    #[cfg(windows)]
+    assert_eq!(
+        resolved,
+        Some(
+            PathBuf::from("C:\\Users\\alice")
+                .join(".dcc-cua")
+                .join("policy.json")
+        )
+    );
+    #[cfg(not(windows))]
+    assert_eq!(
+        resolved,
+        Some(
+            PathBuf::from("C:/Users/alice/Documents")
+                .join(".dcc-cua")
+                .join("policy.json")
+        )
+    );
+
+    // Empty primary home falls back cleanly to the secondary variable.
+    assert_eq!(
+        UserPolicyConfig::resolve_default_policy_path(None, Some(""), Some("/home/alice")),
+        Some(
+            PathBuf::from("/home/alice")
+                .join(".dcc-cua")
+                .join("policy.json")
+        )
+    );
+    assert_eq!(
+        UserPolicyConfig::resolve_default_policy_path(None, Some("C:\\Users\\alice"), Some("  ")),
+        Some(
+            PathBuf::from("C:\\Users\\alice")
+                .join(".dcc-cua")
+                .join("policy.json")
+        )
+    );
+    assert_eq!(
+        UserPolicyConfig::resolve_default_policy_path(None, Some(""), Some("")),
+        None
+    );
+}

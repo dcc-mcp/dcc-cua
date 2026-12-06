@@ -29,7 +29,7 @@
     "websiteURL": "https://github.com/dcc-mcp/dcc-cua",
     "defaultPrompt": [
       "Control this exact application window with dcc-cua and verify every action.",
-      "Run a long packaged-game acceptance test with a persistent ControlBanner session.",
+      "Run a long packaged-game acceptance test with a persistent Host session and execution frame.",
       "Rebuild the three showcase backpacks using the bundled modeling recipe."
     ],
     "screenshots": [],

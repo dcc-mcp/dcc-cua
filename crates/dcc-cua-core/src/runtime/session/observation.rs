@@ -85,7 +85,7 @@ impl ComputerUseSession {
         if let Some(modal) = crate::window_target::windows_foreground_owned_takeover(target)? {
             // Detection never widens the exact target grant. Clear the stale
             // parent Banner and require a fresh explicit PID/HWND bind.
-            self.control_banner = None;
+            self.execution_fence = None;
             return Err(ComputerUseError::new(
                 ComputerUseErrorCode::TargetModalChanged,
                 "a same-process owned window has taken over input",
@@ -167,7 +167,6 @@ impl ComputerUseSession {
         }
         self.ensure_active()?;
         self.require_capture_preparation_settled()?;
-        let _banner_activity = self.begin_banner_activity(BannerActivity::Observing);
         self.refresh_upstream_session_before_observation_if_needed()
             .await?;
         if self.live_observation.is_some() {
@@ -322,7 +321,6 @@ impl ComputerUseSession {
         self.remember_sdk_element_tokens(&accessibility, &observation);
         self.target = Some(target);
         self.observation = Some(observation.clone());
-        self.set_banner_activity(BannerActivity::Ready);
         Ok(ComputerUseScreenshot {
             data,
             observation,
@@ -446,10 +444,10 @@ impl ComputerUseSession {
             .validate_frame_eligibility(frame.sequence())?;
         // The recorded BGRA is immutable. Exclusion is only needed for the fresh
         // final native proof, never while waiting for the capture worker.
-        let _banner_capture_exclusion = self
-            .control_banner
+        let _capture_exclusion = self
+            .execution_fence
             .as_ref()
-            .map(ControlBanner::begin_capture_exclusion)
+            .map(SessionExecutionFence::begin_capture_exclusion)
             .transpose()
             .map_err(|error| map_indicator_error("validate final live frame source", error))?;
         let (backend, source_rect, native_provenance) = match frame.provenance() {
@@ -547,7 +545,6 @@ impl ComputerUseSession {
         self.observation_transition_live_sequence_fence = None;
         self.target = Some(target);
         self.observation = Some(observation.clone());
-        self.set_banner_activity(BannerActivity::Observing);
         Ok(ComputerUseScreenshot {
             data,
             observation,
@@ -618,7 +615,6 @@ impl ComputerUseSession {
         .await;
         let (disposition, target) = self.finish_observation_sensitive_attempt(preflight)?;
         if disposition == LiveObservationStartDisposition::ReuseExisting {
-            self.set_banner_live_observation(true);
             return Ok(LiveObservationStartOutcome {
                 state: existing_state.expect("active observation has state"),
                 disposition,
@@ -628,7 +624,6 @@ impl ComputerUseSession {
             self.stop_live_observation_for_replacement().await?;
         }
         self.begin_live_observation_replacement();
-        let _banner_activity = self.begin_banner_activity(BannerActivity::Observing);
         #[cfg(windows)]
         let observation = if let Some(guard) = prepared_guard {
             LiveObservation::start_prepared(
@@ -637,9 +632,9 @@ impl ComputerUseSession {
                 target.pid,
                 target.window_id,
                 request,
-                self.control_banner
+                self.execution_fence
                     .as_ref()
-                    .map(ControlBanner::capture_exclusion_source),
+                    .map(SessionExecutionFence::capture_exclusion_source),
                 self.recording_authorization.clone(),
                 guard,
             )
@@ -651,9 +646,9 @@ impl ComputerUseSession {
                 target.pid,
                 target.window_id,
                 request,
-                self.control_banner
+                self.execution_fence
                     .as_ref()
-                    .map(ControlBanner::capture_exclusion_source),
+                    .map(SessionExecutionFence::capture_exclusion_source),
                 self.recording_authorization.clone(),
             )
             .await?
@@ -665,15 +660,14 @@ impl ComputerUseSession {
             target.pid,
             target.window_id,
             request,
-            self.control_banner
+            self.execution_fence
                 .as_ref()
-                .map(ControlBanner::capture_exclusion_source),
+                .map(SessionExecutionFence::capture_exclusion_source),
             self.recording_authorization.clone(),
         )
         .await?;
         let state = observation.state();
         self.live_observation = Some(observation);
-        self.set_banner_live_observation(true);
         Ok(LiveObservationStartOutcome { state, disposition })
     }
 
@@ -694,7 +688,6 @@ impl ComputerUseSession {
             .live_observation
             .as_ref()
             .map_or_else(|| json!({"active": false}), LiveObservation::state);
-        self.set_banner_live_observation(state["active"] == true);
         attach_banner_status(state, self.banner_status())
     }
 
@@ -731,8 +724,6 @@ impl ComputerUseSession {
                 })
             }),
         };
-        self.set_banner_live_observation(false);
-        self.set_banner_activity(BannerActivity::Ready);
         attach_banner_status(result, self.banner_status())
     }
 
@@ -800,10 +791,10 @@ impl ComputerUseSession {
         // across native evidence, capture, accessibility fallback, target
         // revalidation, and publication so neither this Host nor another
         // DCC-CUA Host can place presenter pixels above the exact HWND.
-        let _banner_capture_exclusion = self
-            .control_banner
+        let _capture_exclusion = self
+            .execution_fence
             .as_ref()
-            .map(ControlBanner::begin_capture_exclusion)
+            .map(SessionExecutionFence::begin_capture_exclusion)
             .transpose()
             .map_err(|error| {
                 map_indicator_error(
@@ -950,7 +941,6 @@ impl ComputerUseSession {
         };
         self.target = Some(final_target);
         self.observation = Some(observation.clone());
-        self.set_banner_activity(BannerActivity::Ready);
         Ok(ComputerUseScreenshot {
             data,
             observation,
@@ -983,14 +973,14 @@ impl ComputerUseSession {
         }
         let capture_operation_started = std::time::Instant::now();
         validate_exact_window_pixel_target_state(target, true)?;
-        let _banner_capture_exclusion = self
-            .control_banner
+        let _capture_exclusion = self
+            .execution_fence
             .as_ref()
-            .map(ControlBanner::begin_capture_exclusion)
+            .map(SessionExecutionFence::begin_capture_exclusion)
             .transpose()
             .map_err(|error| {
                 map_indicator_error(
-                    "exclude the control banner from exact-window capture",
+                    "exclude the execution fence from exact-window capture",
                     error,
                 )
             })?;
@@ -1112,8 +1102,8 @@ impl ComputerUseSession {
                 "canonical_rgba_mapping": "R=BGRA[2],G=BGRA[1],B=BGRA[0],A=BGRA[3]; no normalization",
                 "capture_count": 2,
                 "capture_operation_elapsed_micros": capture_operation_started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64,
-                "banner_exclusion_guard_present": _banner_capture_exclusion.is_some(),
-                "banner_exclusion_held_elapsed_micros": _banner_capture_exclusion.as_ref().map(|_| exclusion_acknowledged.elapsed().as_micros().min(u128::from(u64::MAX)) as u64),
+                "banner_exclusion_guard_present": _capture_exclusion.is_some(),
+                "banner_exclusion_held_elapsed_micros": _capture_exclusion.as_ref().map(|_| exclusion_acknowledged.elapsed().as_micros().min(u128::from(u64::MAX)) as u64),
                 "compositor_animation_completion_attested": false,
                 "first": {
                     "generation": capture.generation,
@@ -1169,7 +1159,6 @@ impl ComputerUseSession {
         };
         self.target = Some(after);
         self.observation = Some(observation.clone());
-        self.set_banner_activity(BannerActivity::Ready);
         Ok(ComputerUseScreenshot {
             data: final_capture.data,
             observation,
@@ -1184,7 +1173,6 @@ impl ComputerUseSession {
         max_depth: u32,
     ) -> ComputerUseResult<Value> {
         self.ensure_active()?;
-        let _banner_activity = self.begin_banner_activity(BannerActivity::Observing);
         self.refresh_upstream_session_before_observation_if_needed()
             .await?;
         let target = self.require_observed_target_available().await?;
@@ -1247,7 +1235,6 @@ impl ComputerUseSession {
         self.ensure_active()?;
         validate_verify_state_request(&expect, timeout_ms, stable_samples)?;
         self.require_current_upstream_session_for_evidence()?;
-        let _banner_activity = self.begin_banner_activity(BannerActivity::Waiting);
         let expect = expect.as_array().expect("verify state was validated");
         let target = self.require_observed_target_available().await?;
         if include_screenshot {
@@ -1287,7 +1274,6 @@ impl ComputerUseSession {
         let image = image.transpose().map_err(|error| {
             ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
         })?;
-        self.set_banner_activity(BannerActivity::Ready);
         Ok(ComputerUseVerification { value, image })
     }
 }

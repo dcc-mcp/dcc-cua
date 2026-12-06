@@ -382,12 +382,12 @@ impl ComputerUseSession {
                         pre_dispatch_error=Some(error);
                         return Err(dcc_cua_platform_windows::UiaError::InvalidTarget("native metadata expired before frame dispatch".into()));
                     }
-                    if let Err(error)=super::windows_pixel_input::validate_pixel_interrupt(started_generation,dcc_cua_interrupt::interrupt_generation(),self.control_banner_interrupted()) {
+                    if let Err(error)=super::windows_pixel_input::validate_pixel_interrupt(started_generation,dcc_cua_interrupt::interrupt_generation(),self.execution_fence_interrupted()) {
                         pre_dispatch_error=Some(error);
                         return Err(dcc_cua_platform_windows::UiaError::PermissionDenied("exact frame mutation was interrupted".into()));
                     }
                     windows_platform_window_activation_gate("exact_frame_pre_dispatch")?;
-                    if let Err(error)=super::windows_pixel_input::validate_pixel_interrupt(started_generation,dcc_cua_interrupt::interrupt_generation(),self.control_banner_interrupted()) {
+                    if let Err(error)=super::windows_pixel_input::validate_pixel_interrupt(started_generation,dcc_cua_interrupt::interrupt_generation(),self.execution_fence_interrupted()) {
                         pre_dispatch_error=Some(error);
                         return Err(dcc_cua_platform_windows::UiaError::PermissionDenied("exact frame mutation was interrupted after availability validation".into()));
                     }
@@ -473,7 +473,7 @@ impl ComputerUseSession {
                     if let Err(error) = super::windows_pixel_input::validate_pixel_interrupt(
                         started_generation,
                         dcc_cua_interrupt::interrupt_generation(),
-                        self.control_banner_interrupted(),
+                        self.execution_fence_interrupted(),
                     ) {
                         pre_dispatch_error = Some(error);
                         return Err(dcc_cua_platform_windows::UiaError::PermissionDenied(
@@ -481,10 +481,12 @@ impl ComputerUseSession {
                         ));
                     }
                     windows_platform_window_activation_gate("exact_minimize_pre_dispatch")?;
-                    let current = dcc_cua_platform_windows::exact_window_pixel_evidence(
-                        target.pid,
-                        target.window_id,
-                    )
+                    let current = crate::with_current_task_trusted_buddy_overlay_pid(|| {
+                        dcc_cua_platform_windows::exact_window_pixel_evidence(
+                            target.pid,
+                            target.window_id,
+                        )
+                    })
                     .map_err(|_| {
                         dcc_cua_platform_windows::UiaError::InvalidTarget(
                             "exact captured physical geometry is unavailable before minimize"
@@ -502,7 +504,7 @@ impl ComputerUseSession {
                     if let Err(error) = super::windows_pixel_input::validate_pixel_interrupt(
                         started_generation,
                         dcc_cua_interrupt::interrupt_generation(),
-                        self.control_banner_interrupted(),
+                        self.execution_fence_interrupted(),
                     ) {
                         pre_dispatch_error = Some(error);
                         return Err(dcc_cua_platform_windows::UiaError::PermissionDenied(

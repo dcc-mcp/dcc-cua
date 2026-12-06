@@ -36,7 +36,6 @@ mod profile_state;
 mod resident_host;
 mod secret_vault;
 mod semantic_profile;
-mod swarm_cursors;
 mod task_script;
 mod update;
 mod workflow;
@@ -248,9 +247,7 @@ fn run_platform_command(arguments: Vec<String>) -> Result<(), Box<dyn std::error
             .first()
             .is_some_and(|arg| arg == "__macos-execution-frame")
         {
-            std::process::exit(dcc_cua_indicator::macos_frame::run_renderer(
-                &arguments[1..],
-            ));
+            std::process::exit(dcc_cua_core::macos_frame::run_renderer(&arguments[1..]));
         }
         if let Some(generation) = private_worker_generation_from(&arguments)? {
             dcc_cua_core::run_private_worker_with_appkit(generation)
@@ -295,7 +292,7 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
     }
     reject_unknown_flags(&command, &flags)?;
     if is_help_request(&command, &flags) {
-        print_help()?;
+        print_help_for(&command, &flags)?;
         return Ok(());
     }
     if command == "__private-worker" {
@@ -334,10 +331,6 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
     }
     if command == "host-jsonl" {
         host_jsonl(&flags).await?;
-        return Ok(());
-    }
-    if command == "swarm-cursors" {
-        swarm_cursors::run(&flags)?;
         return Ok(());
     }
     if command == "config" {
@@ -481,7 +474,10 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
                 )
             };
             let security_services = HostSecurityServices::default()
-                .with_secret_vault(secret_vault::native_secret_vault());
+                .with_secret_vault(secret_vault::native_secret_vault())
+                .with_confirmation_host(std::sync::Arc::new(
+                    dcc_cua_host::PolicyBackedConfirmationHost::from_default_location(None),
+                ));
             run_with_security_services(driver, transport, security_services).await?;
         }
         "snapshot" => snapshot(&driver, &flags).await?,

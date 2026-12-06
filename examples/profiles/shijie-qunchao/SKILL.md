@@ -11,8 +11,9 @@ launch the game, grant control, or prove a win.
 
 ## Control contract
 
-1. Open one persistent Host session with the ControlBanner enabled and start
-   live observation before movement.
+1. Open one persistent Host session with the execution frame active (and
+   optional `dcc-buddy-daemon` visual companion) and start live observation
+   before movement.
 2. Take a fresh exact-window frame before every action. For combat, classify
    the player, enemies/projectiles, walkable space, and obstacles.
 3. Choose the safest clearance vector from the current frame. A diagonal is
@@ -30,5 +31,7 @@ launch the game, grant control, or prove a win.
    healthy session is not success. On defeat, record evidence and restart only
    after an explicit test decision.
 
-The Host-owned Banner and exact target frame must remain available throughout
-the long task. Do not paint the Banner into game pixels or use stale frame IDs.
+The Host-owned execution frame (`execution_frame`) and exact target frame must
+remain available throughout the long task. Keep external overlays
+(`dcc-buddy-daemon`) yielded/excluded from game pixels and do not use stale
+frame IDs.

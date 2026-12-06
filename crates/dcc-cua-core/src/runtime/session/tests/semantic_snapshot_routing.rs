@@ -21,9 +21,6 @@ enum UpstreamSessionState {
     Active,
     VisualOnly,
 }
-enum BannerActivity {
-    Observing,
-}
 struct ComputerUseSession {
     target: Option<WindowTarget>,
     capture_preparation_settled: bool,
@@ -62,7 +59,6 @@ impl ComputerUseSession {
             Err("capture preparation is not settled")
         }
     }
-    fn begin_banner_activity(&self, _: BannerActivity) {}
     async fn refresh_upstream_session_before_observation_if_needed(
         &mut self,
     ) -> ComputerUseResult<()> {

@@ -11,7 +11,7 @@ live `RE_GLDrawable` OpenGL surfaces (ZERO fake UI!):
     `smooth_vdb/iterations`)
   - Real Houdini 21 3D Scene View (Dark Studio scheme, color-graded HeightField
     Canyon + Amber Outpost Pods + Mint VDB Energy Core updating live)
-  - Upgraded Voxy v2 companion (`dcc-cua.exe` SDF): multi-size hierarchy (`30px` Mother ->
+  - Upgraded Voxy companion (`dcc-buddy-daemon` via Protocol v2): multi-size hierarchy (`30px` Mother ->
     `21px`/`17px`/`14px` Specialists), 2.5D eye/head gaze tracking (`look_at`) between
     real SOP nodes, Parameter sliders & 3D Scene View, and original 6-voxel celebration!
 """
@@ -33,16 +33,18 @@ DEFAULT_DCC_MCP_CLI = os.environ.get(
     "DCC_MCP_CLI",
     str(pathlib.Path.home() / "AppData" / "Local" / "dcc-mcp" / "bin" / "dcc-mcp-cli.exe"),
 )
-DEFAULT_DCC_CUA_BIN = os.environ.get(
-    "DCC_CUA_BIN",
-    str(REPO_ROOT / "target" / "release" / ("dcc-cua.exe" if os.name == "nt" else "dcc-cua")),
+DEFAULT_DCC_BUDDY_BIN = (
+    os.environ.get("DCC_BUDDY_BIN")
+    or shutil.which("dcc-buddy")
+    or shutil.which("dcc-buddy-daemon")
+    or str(pathlib.Path.home() / "AppData" / "Local" / "dcc-mcp" / "bin" / ("dcc-buddy.exe" if os.name == "nt" else "dcc-buddy"))
 )
 DEFAULT_THM_EXE = os.environ.get("HOUDINI_LAUNCHER_BIN", "houdini")
 DEFAULT_HOST_PY = os.environ.get("DCC_CUA_HOST_PYTHON", sys.executable)
 STAGE_SCRIPT = str(REPO_ROOT / "scripts" / "voxy_obs_stage.py")
 
 HOUDINI_NATIVE_SWARM_CODE = r'''
-import ctypes, json, math, os, pathlib, struct, subprocess, tempfile, time
+import ctypes, json, math, os, pathlib, shutil, struct, subprocess, tempfile, time
 import hou
 
 _CFG = json.loads(__CFG_JSON__)
@@ -178,7 +180,7 @@ merge.cook(force=True)
 build_ms = round((time.perf_counter() - t0) * 1000.0, 1)
 
 rec_path = None
-if _CFG["visual_mode"] == "showcase" and hou.isUIAvailable() and os.path.exists(_CFG["cua_bin"]):
+if _CFG["visual_mode"] == "showcase" and hou.isUIAvailable():
     from PySide6 import QtCore as _QtC, QtGui as _QtG, QtWidgets as _QtW
 
     _gl = ctypes.windll.opengl32
@@ -346,25 +348,19 @@ if _CFG["visual_mode"] == "showcase" and hou.isUIAvailable() and os.path.exists(
 
             capture_native_houdini_swmb()
 
-            cua_cmd = [
-                _CFG["cua_bin"], "swarm-cursors",
-                "--window-id", str(hwnd),
-                "--capture-visible",
-                "--cursor-style", _CFG.get("cursor_style") or "voxy",
-                "--dock", "hud",
-                "--hud-title", "VOXY · HOUDINI 21 NATIVE SOP + VDB",
-                "--export-frame", str(export_frame),
-            ]
-            if _CFG.get("skin"):
-                cua_cmd.extend(["--skin", _CFG["skin"]])
-            proc = subprocess.Popen(
-                cua_cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, encoding="utf-8", bufsize=1,
-            )
-            rline = proc.stdout.readline().strip()
-            if not rline:
-                raise RuntimeError("dcc-cua failed: " + proc.stderr.read())
-            print("[houdini-native] Voxy overlay ready:", rline[:200], flush=True)
+            proc = None
+            _buddy_bin = _CFG.get("buddy_bin")
+            if _buddy_bin and (os.path.exists(_buddy_bin) or shutil.which(_buddy_bin)):
+                buddy_cmd = [_buddy_bin, "daemon"]
+                if _CFG.get("skin"):
+                    buddy_cmd.extend(["--skin", _CFG["skin"]])
+                proc = subprocess.Popen(
+                    buddy_cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                    text=True, encoding="utf-8",
+                )
+                print("[houdini-native] dcc-buddy daemon launched", flush=True)
+            else:
+                print("[houdini-native] dcc-buddy not found; running headless showcase", flush=True)
 
             stage_env = {k: v for k, v in os.environ.items() if k.upper() not in ("PYTHONHOME", "PYTHONPATH", "PYTHONSTARTUP", "PYTHONUSERBASE")}
             stage_title = "DCC-CUA Houdini 21 Voxy Stage"
@@ -428,10 +424,66 @@ if _CFG["visual_mode"] == "showcase" and hou.isUIAvailable() and os.path.exists(
                     recording = True
                     time.sleep(0.4)
 
+                _buddy_started = set()
+                _buddy_endpoint = os.environ.get("DCC_BUDDY_ENDPOINT") or (
+                    r"\\.\pipe\dcc-buddy-v1" if os.name == "nt" else str(pathlib.Path.home() / ".dcc-mcp" / "buddy.sock")
+                )
+
+                def _emit_buddy_frame(event):
+                    line = json.dumps({"cmd": "emit", "protocol_version": 2, "event": event}, ensure_ascii=False) + "\n"
+                    try:
+                        if os.name == "nt":
+                            with open(_buddy_endpoint, "w", encoding="utf-8") as pipe:
+                                pipe.write(line)
+                        else:
+                            import socket as _sock
+                            with _sock.socket(_sock.AF_UNIX, _sock.SOCK_STREAM) as s:
+                                s.settimeout(0.05)
+                                s.connect(_buddy_endpoint)
+                                s.sendall(line.encode("utf-8"))
+                    except OSError:
+                        pass
+
                 def send(obj_p):
-                    if proc.poll() is None and proc.stdin is not None:
-                        proc.stdin.write(json.dumps(obj_p, ensure_ascii=False) + "\n")
-                        proc.stdin.flush()
+                    if "batch" in obj_p and isinstance(obj_p["batch"], list):
+                        for item in obj_p["batch"]:
+                            if isinstance(item, dict):
+                                send(item)
+                        return
+                    if obj_p.get("cmd") == "quit":
+                        for sid in list(_buddy_started):
+                            _emit_buddy_frame({"type": "session_end", "session": sid})
+                        _buddy_started.clear()
+                        return
+                    sid = str(obj_p.get("agent_id") or "")
+                    if not sid:
+                        return
+                    if obj_p.get("remove"):
+                        if sid in _buddy_started:
+                            _emit_buddy_frame({"type": "session_end", "session": sid})
+                            _buddy_started.discard(sid)
+                        return
+                    if sid not in _buddy_started:
+                        _buddy_started.add(sid)
+                        _emit_buddy_frame({
+                            "type": "session_start",
+                            "session": sid,
+                            "role": "sub" if obj_p.get("parent_id") else "lead",
+                            "parent": obj_p.get("parent_id"),
+                            "label": str(obj_p.get("name") or sid),
+                            "dcc_type": "houdini",
+                            "target": {"pid": os.getpid(), "hwnd": hwnd},
+                        })
+                    mood = obj_p.get("mood")
+                    status = "done" if mood == "happy" else ("search" if mood == "look" else "busy")
+                    _emit_buddy_frame({
+                        "type": "status",
+                        "session": sid,
+                        "status": status,
+                        "detail": obj_p.get("verb"),
+                        "progress": obj_p.get("progress"),
+                        "target": {"pid": os.getpid(), "hwnd": hwnd},
+                    })
 
                 def lerp(a, b, t):
                     u = max(0.0, min(1.0, t))
@@ -477,9 +529,10 @@ if _CFG["visual_mode"] == "showcase" and hou.isUIAvailable() and os.path.exists(
                         stop_file.write_text("stop", encoding="utf-8")
                     except Exception:
                         pass
+                    send({"cmd": "quit"})
                     if proc and proc.poll() is None:
                         try:
-                            proc.stdin.write('{"cmd":"quit"}\n'); proc.stdin.flush(); proc.wait(timeout=3)
+                            proc.terminate(); proc.wait(timeout=3)
                         except Exception:
                             proc.kill()
                     if stage_proc and stage_proc.poll() is None:
@@ -658,7 +711,7 @@ def main() -> int:
     parser.add_argument("--thm-exe", default=DEFAULT_THM_EXE)
     parser.add_argument("--houdini-pkg", default="houdini-21.0.559-thm.2")
     parser.add_argument("--dcc-mcp-cli", default=DEFAULT_DCC_MCP_CLI)
-    parser.add_argument("--dcc-cua-bin", default=DEFAULT_DCC_CUA_BIN)
+    parser.add_argument("--dcc-buddy-bin", default=DEFAULT_DCC_BUDDY_BIN)
     parser.add_argument("--host-python", default=DEFAULT_HOST_PY)
     parser.add_argument("--print-script", action="store_true")
     args = parser.parse_args()
@@ -673,7 +726,7 @@ def main() -> int:
         "width": args.width,
         "height": args.height,
         "duration_secs": args.duration_secs,
-        "cua_bin": args.dcc_cua_bin,
+        "buddy_bin": args.dcc_buddy_bin,
         "dcc_mcp_cli": args.dcc_mcp_cli,
         "host_python": args.host_python,
         "stage_script": STAGE_SCRIPT,

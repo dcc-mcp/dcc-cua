@@ -3,15 +3,13 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use crate::FenceError;
+use crate::contracts::*;
+use crate::execution_fence::{FenceTarget, SessionExecutionFence, localized_control_label};
 use base64::Engine;
 use cua_driver_sdk::CuaDriver;
-use dcc_cua_indicator::{
-    BannerActivity, BannerActivityGuard, BannerFailureKind, BannerTarget, ControlBanner,
-    IndicatorError, localized_control_label,
-};
 use serde_json::{Value, json};
 
-use crate::contracts::*;
 use crate::interactive_desktop;
 use crate::live_observation::{LiveObservation, LiveObservationFence, observation_sequence_fence};
 use crate::observation::semantic_observation;
@@ -33,7 +31,6 @@ fn map_showcase_error(error: dcc_cua_showcase::ShowcaseError) -> ComputerUseErro
 }
 
 mod action_result;
-mod companion_bridge;
 mod exact_capture;
 #[cfg(target_os = "linux")]
 mod linux_pixels;
@@ -448,28 +445,6 @@ pub(crate) fn input_backend_rejection_result(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ActionBannerPhase {
-    Preparing,
-    #[cfg(any(windows, test))]
-    Injecting,
-}
-
-pub(crate) fn banner_activity_for_action_phase(
-    _action: &ComputerUseAction,
-    phase: ActionBannerPhase,
-) -> BannerActivity {
-    match phase {
-        ActionBannerPhase::Preparing => BannerActivity::Operating,
-        #[cfg(any(windows, test))]
-        ActionBannerPhase::Injecting => match _action.action.as_str() {
-            "type" | "type_chars" | "set_text" | "set_value" | "key_sequence" | "keypress"
-            | "keyboard_shortcut" => BannerActivity::KeyboardInput,
-            _ => BannerActivity::PointerInput,
-        },
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum LiveObservationStartDisposition {
     ReuseExisting,
     StartedNew,
@@ -482,14 +457,6 @@ pub(crate) fn live_observation_start_disposition(
         LiveObservationStartDisposition::ReuseExisting
     } else {
         LiveObservationStartDisposition::StartedNew
-    }
-}
-
-pub(crate) fn banner_activity_for_bound_tool(name: &str) -> BannerActivity {
-    match name {
-        "browser_navigate" | "browser_prepare" => BannerActivity::Navigating,
-        "get_browser_state" => BannerActivity::Observing,
-        _ => BannerActivity::Operating,
     }
 }
 
@@ -517,11 +484,11 @@ pub(crate) fn attach_indicator_motion_to_activation(
     }
 }
 
-pub(crate) fn map_indicator_error(context: &str, error: IndicatorError) -> ComputerUseError {
+pub(crate) fn map_indicator_error(context: &str, error: FenceError) -> ComputerUseError {
     let code = match error {
-        IndicatorError::InvalidTarget(_) => ComputerUseErrorCode::InvalidTarget,
-        IndicatorError::CaptureExclusion(_) => ComputerUseErrorCode::OverlayExclusionUnavailable,
-        IndicatorError::Backend(_) | IndicatorError::Rendering(_) => {
+        FenceError::InvalidTarget(_) => ComputerUseErrorCode::InvalidTarget,
+        FenceError::CaptureExclusion(_) => ComputerUseErrorCode::OverlayExclusionUnavailable,
+        FenceError::Backend(_) | FenceError::Rendering(_) => {
             ComputerUseErrorCode::BackendUnavailable
         }
     };
@@ -771,6 +738,28 @@ impl ComputerUseDriver {
         session_id: impl Into<String>,
         start_request: &ComputerUseSessionStartRequest,
     ) -> ComputerUseResult<(ComputerUseSession, Value)> {
+        self.owned_browser_session_with_agent_with_marker(
+            launch,
+            app_name,
+            agent_name,
+            session_id,
+            start_request,
+            false,
+        )
+        .await
+    }
+
+    /// Launch an owned browser session, optionally suppressing the upstream
+    /// cursor marker when `dcc-buddy` owns visual companion rendering.
+    pub async fn owned_browser_session_with_agent_with_marker(
+        &self,
+        launch: ComputerUseOwnedBrowserLaunchSpec,
+        app_name: impl Into<String>,
+        agent_name: impl Into<String>,
+        session_id: impl Into<String>,
+        start_request: &ComputerUseSessionStartRequest,
+        suppress_upstream_cursor_marker: bool,
+    ) -> ComputerUseResult<(ComputerUseSession, Value)> {
         if start_request.activate_before {
             return Err(ComputerUseError::new(
                 ComputerUseErrorCode::InvalidTarget,
@@ -801,10 +790,16 @@ impl ComputerUseDriver {
                 agent_name,
                 session_id.clone(),
             )?;
+            session.set_suppress_upstream_cursor_marker(suppress_upstream_cursor_marker)?;
             let target = session.resolve_target().await?;
             session.upstream_session_state = UpstreamSessionState::Active;
             session.last_upstream_session_refresh = Some(Instant::now());
-            enable_session_marker(self, &session_id, "start owned-browser CUA session").await?;
+            if suppress_upstream_cursor_marker {
+                disable_session_marker(self, &session_id, "suppress owned-browser CUA marker")
+                    .await?;
+            } else {
+                enable_session_marker(self, &session_id, "start owned-browser CUA session").await?;
+            }
             let mut started = session
                 .finish_started_session(target, start_request, None)
                 .await?;
@@ -1527,21 +1522,18 @@ pub(crate) fn tool_schema_from_inventory(
         })
 }
 
-async fn enable_session_marker(
+async fn disable_session_marker(
     driver: &ComputerUseDriver,
     session_id: &str,
     context: &str,
 ) -> ComputerUseResult<()> {
-    if !driver.upstream_cursor_renderer_enabled()
-        || !crate::driver_factory::legacy_upstream_cursor_enabled()
-    {
+    if !driver.upstream_cursor_renderer_enabled() {
         return Ok(());
     }
-
     let result = call_driver_tool(
         &driver.driver,
         "set_agent_cursor_enabled",
-        json!({"session": session_id, "enabled": true}).to_string(),
+        json!({"session": session_id, "enabled": false}).to_string(),
         context,
     )
     .await;
@@ -1556,21 +1548,43 @@ async fn enable_session_marker(
         cleanup_started_session(driver, session_id).await;
         return Err(error);
     }
+    Ok(())
+}
+
+async fn enable_session_marker_without_cleanup(
+    driver: &ComputerUseDriver,
+    session_id: &str,
+    context: &str,
+) -> ComputerUseResult<()> {
+    if !driver.upstream_cursor_renderer_enabled() {
+        return Ok(());
+    }
+
+    let result = call_driver_tool(
+        &driver.driver,
+        "set_agent_cursor_enabled",
+        json!({"session": session_id, "enabled": true}).to_string(),
+        context,
+    )
+    .await?;
+    ensure_tool_ok(context, &result)?;
     let result = call_driver_tool(
         &driver.driver,
         "set_agent_cursor_motion",
         json!({"session": session_id, "glide_duration_ms": CURSOR_GLIDE_MS}).to_string(),
         context,
     )
-    .await;
-    let result = match result {
-        Ok(result) => result,
-        Err(error) => {
-            cleanup_started_session(driver, session_id).await;
-            return Err(error);
-        }
-    };
-    if let Err(error) = ensure_tool_ok(context, &result) {
+    .await?;
+    ensure_tool_ok(context, &result)?;
+    Ok(())
+}
+
+async fn enable_session_marker(
+    driver: &ComputerUseDriver,
+    session_id: &str,
+    context: &str,
+) -> ComputerUseResult<()> {
+    if let Err(error) = enable_session_marker_without_cleanup(driver, session_id, context).await {
         cleanup_started_session(driver, session_id).await;
         return Err(error);
     }
@@ -1639,7 +1653,7 @@ pub struct ComputerUseSession {
     agent_name: String,
     session_id: String,
     marker: ComputerUseMarker,
-    control_banner: Option<ControlBanner>,
+    execution_fence: Option<SessionExecutionFence>,
     target: Option<WindowTarget>,
     pub(crate) observation: Option<ComputerUseObservation>,
     sdk_element_tokens: Option<sdk_action_compat::ObservedSdkElementTokens>,
@@ -1676,6 +1690,7 @@ pub struct ComputerUseSession {
     escalated: bool,
     pub(crate) uia_timeout_escalated: bool,
     pixel_observation_route: Option<PixelObservationRoute>,
+    suppress_upstream_cursor_marker: bool,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     unix_pixels: Option<unix_pixels::Handle>,
     #[cfg(feature = "test-support")]
@@ -1733,28 +1748,21 @@ impl ComputerUseSession {
         }
         self.app_name = resolved_application_name(&self.app_name, &target);
         self.marker.label = localized_control_label(&self.agent_name, &self.app_name);
-        let banner_target = BannerTarget {
-            process_id: target.pid,
-            window_handle: target.window_id,
-            agent_name: self.agent_name.clone(),
-            application_name: self.app_name.clone(),
-        };
-        let control_banner_result =
-            if self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly) {
-                ControlBanner::start_with_motion(banner_target, request.indicator_motion)
-            } else {
-                ControlBanner::start_with_companion(banner_target, request.indicator_motion)
-            };
-        let control_banner = match control_banner_result {
-            Ok(banner) => banner,
+        let execution_fence = match SessionExecutionFence::start_with_motion(
+            FenceTarget {
+                process_id: target.pid,
+                window_handle: target.window_id,
+            },
+            request.indicator_motion,
+        ) {
+            Ok(fence) => fence,
             Err(error) => {
                 cleanup_started_session(&self.driver, &self.session_id).await;
-                return Err(map_indicator_error("start visible control banner", error));
+                return Err(map_indicator_error("start execution fence", error));
             }
         };
         self.target = Some(target.clone());
-        self.control_banner = Some(control_banner);
-        self.set_banner_activity(BannerActivity::Ready);
+        self.execution_fence = Some(execution_fence);
         #[cfg(windows)]
         {
             self.windows_uia = None;
@@ -1762,7 +1770,12 @@ impl ComputerUseSession {
         self.active = true;
         self.escalated = false;
         self.uia_timeout_escalated = false;
-        self.marker.visible = true;
+        if self.suppress_upstream_cursor_marker {
+            self.marker.visible = false;
+            self.marker.backend = "dcc-buddy";
+        } else {
+            self.marker.visible = true;
+        }
         let banner = self.banner_status();
         let mut started = json!({
             "success": true,
@@ -1787,6 +1800,7 @@ pub struct ComputerUseDesktopSession {
     driver: ComputerUseDriver,
     session_id: String,
     marker: ComputerUseMarker,
+    suppress_upstream_cursor_marker: bool,
     active: bool,
     latest_observation_id: Option<String>,
 }
@@ -1821,9 +1835,55 @@ impl ComputerUseDesktopSession {
                 label: localized_control_label(&agent_name, "Desktop"),
                 backend: "cua-driver-sdk",
             },
+            suppress_upstream_cursor_marker: false,
             active: false,
             latest_observation_id: None,
         })
+    }
+
+    /// Return the current marker metadata for this desktop session.
+    #[must_use]
+    pub fn marker(&self) -> &ComputerUseMarker {
+        &self.marker
+    }
+
+    /// Suppress the fallback upstream purple cursor marker when `dcc-buddy`
+    /// renders the live companion overlay instead.
+    pub fn set_suppress_upstream_cursor_marker(&mut self, suppress: bool) -> ComputerUseResult<()> {
+        if self.active {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::InvalidAction,
+                "cannot change cursor marker suppression while desktop session is active",
+            ));
+        }
+        self.suppress_upstream_cursor_marker = suppress;
+        if suppress {
+            self.marker.backend = "dcc-buddy";
+            self.marker.visible = false;
+        } else {
+            self.marker.backend = "cua-driver-sdk";
+        }
+        Ok(())
+    }
+
+    /// Restore the fallback upstream cursor marker if a `dcc-buddy` handoff
+    /// failed or disconnected during startup.
+    pub async fn restore_upstream_cursor_marker(&mut self) -> ComputerUseResult<()> {
+        if !self.suppress_upstream_cursor_marker {
+            return Ok(());
+        }
+        if self.active {
+            enable_session_marker_without_cleanup(
+                &self.driver,
+                &self.session_id,
+                "restore CUA desktop marker",
+            )
+            .await?;
+            self.marker.visible = self.driver.upstream_cursor_renderer_enabled();
+        }
+        self.suppress_upstream_cursor_marker = false;
+        self.marker.backend = "cua-driver-sdk";
+        Ok(())
     }
 
     pub async fn start(&mut self) -> ComputerUseResult<Value> {
@@ -1848,9 +1908,21 @@ impl ComputerUseDesktopSession {
         )
         .await?;
         ensure_tool_ok("start CUA desktop session", &result)?;
-        enable_session_marker(&self.driver, &self.session_id, "show CUA desktop marker").await?;
+        if !self.suppress_upstream_cursor_marker {
+            enable_session_marker(&self.driver, &self.session_id, "show CUA desktop marker")
+                .await?;
+            self.marker.visible = true;
+        } else {
+            disable_session_marker(
+                &self.driver,
+                &self.session_id,
+                "suppress CUA desktop marker",
+            )
+            .await?;
+            self.marker.visible = false;
+            self.marker.backend = "dcc-buddy";
+        }
         self.active = true;
-        self.marker.visible = true;
         Ok(json!({"success": true, "active": true, "marker": self.marker}))
     }
 
@@ -2037,10 +2109,14 @@ fn sdk_window_entries(result: &cua_driver_sdk::ToolResult) -> ComputerUseResult<
         .map_err(|error| {
             ComputerUseError::new(ComputerUseErrorCode::BackendUnavailable, error.to_string())
         })?;
-    value["windows"].as_array().cloned().ok_or_else(|| {
+    let windows = value["windows"].as_array().cloned().ok_or_else(|| {
         ComputerUseError::new(
             ComputerUseErrorCode::BackendUnavailable,
             "CUA list_windows omitted structuredContent.windows",
         )
-    })
+    })?;
+    Ok(windows
+        .into_iter()
+        .filter(|row| !crate::window_target::is_ghost_window_row(row))
+        .collect())
 }

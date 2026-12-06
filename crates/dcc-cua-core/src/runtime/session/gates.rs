@@ -137,6 +137,7 @@ pub(super) fn browser_tool_route(name: &str, arguments: &Value) -> Option<Browse
             _ => None,
         },
         "browser_prepare"
+        | "browser_activate_tab"
         | "browser_navigate"
         | "browser_click"
         | "browser_type"

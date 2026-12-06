@@ -138,9 +138,11 @@ async fn overlay_ack_failure_restores_the_banner_and_never_enters_native_input()
             acquire_banner.store(true, Ordering::Release);
             let _banner = Banner(acquire_banner);
             assert!(check_banner.load(Ordering::Acquire));
-            Err(pixel_presentation_error(IndicatorError::CaptureExclusion(
-                "registered cursor did not acknowledge suppression".into(),
-            )))
+            Err(pixel_presentation_error(
+                crate::FenceError::CaptureExclusion(
+                    "registered cursor did not acknowledge suppression".into(),
+                ),
+            ))
         },
         || -> ComputerUseResult<()> {
             panic!("SendInput must not run with a visible owned cursor")
@@ -158,7 +160,7 @@ async fn overlay_ack_failure_restores_the_banner_and_never_enters_native_input()
 #[cfg(windows)]
 #[rstest]
 fn unavailable_owned_renderer_reports_a_known_zero_input_refusal() {
-    let error = pixel_presentation_error(IndicatorError::Backend(
+    let error = pixel_presentation_error(crate::FenceError::Backend(
         "renderer stopped before ack".into(),
     ));
     assert_eq!(error.code, ComputerUseErrorCode::BackendUnavailable);

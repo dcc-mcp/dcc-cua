@@ -29,6 +29,7 @@ pub mod in_process_qt;
 pub mod native_input_diagnostic;
 pub mod recording_audio;
 pub mod swarm_cursors;
+pub mod user_policy;
 pub mod visual_servo;
 
 #[derive(Debug, thiserror::Error, Clone, Copy, PartialEq, Eq)]
@@ -165,6 +166,7 @@ pub fn host_method_traits(method: &str) -> HostMethodTraits {
             | "browser_type"
             | "browser_pointer"
             | "browser_navigate"
+            | "browser_activate_tab"
             | "browser_set_input_files"
             | "browser_dialog"
             | "clipboard_capture_secret"

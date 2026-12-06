@@ -2,9 +2,9 @@ use rstest::rstest;
 use serde_json::json;
 
 use super::{
-    DEFAULT_EXTENSION_NAME, find_extension_toolbar_button, find_extensions_menu_button,
-    find_extensions_menu_item, find_omnibox_value, map_uia_bounds_center_to_snapshot_px,
-    omnibox_matches_expected_origin,
+    DEFAULT_EXTENSION_NAME, build_pixel_click, find_extension_toolbar_button,
+    find_extensions_menu_button, find_extensions_menu_item, find_omnibox_value,
+    map_uia_bounds_center_to_snapshot_px, omnibox_matches_expected_origin,
 };
 
 #[rstest]
@@ -187,4 +187,16 @@ fn unpinned_toolbar_action_with_null_bounds_is_skipped_for_extensions_menu() {
     });
     let (px, py) = map_uia_bounds_center_to_snapshot_px(dyn_btn.bounds.unwrap(), &snap).unwrap();
     assert!((px - 1135.9).abs() < 0.5 && (py - 84.3).abs() < 0.5);
+}
+
+#[rstest]
+fn pixel_fallback_click_action_binds_exact_observation_and_foreground_coords() {
+    let action = build_pixel_click("obs-px-42".into(), 1716.0, 124.0).unwrap();
+    assert_eq!(action.action, "click");
+    assert_eq!(action.observation_id.as_deref(), Some("obs-px-42"));
+    assert_eq!(action.delivery_mode.as_deref(), Some("foreground"));
+    assert_eq!(action.x, Some(1716.0));
+    assert_eq!(action.y, Some(124.0));
+    assert!(action.element_token.is_none());
+    assert!(action.element_index.is_none());
 }
