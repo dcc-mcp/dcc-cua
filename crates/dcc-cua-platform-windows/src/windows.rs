@@ -311,7 +311,16 @@ impl UiaSession {
             None
         };
         let raw = raw?;
-        completed_action_result_with_evidence(&raw, delivery_mode, foreground_before, foreground)
+        let mut result = completed_action_result_with_evidence(
+            &raw,
+            delivery_mode,
+            foreground_before,
+            foreground,
+        )?;
+        if fence_requires_value_redaction(&fence) {
+            redact_set_value_noop_result(&mut result);
+        }
+        Ok(result)
     }
 
     /// One existing-worker root request after explicit semantic activation failed.
@@ -527,13 +536,45 @@ pub(crate) fn retry_read_only_after_backend_failure<T>(
     }
 }
 
+const SET_VALUE_NOOP_ERROR: &str = "set_value_noop";
+const SET_VALUE_NOOP_SUGGESTED_FALLBACK: &str = "type --focused";
+const REDACTED_VALUE: &str = "[REDACTED]";
+
+pub(crate) fn fence_requires_value_redaction(fence: &ElementFence) -> bool {
+    fence.is_password || fence.policy_category == "credential"
+}
+
+fn control_requires_value_redaction(raw: &Value) -> bool {
+    let Some(control) = raw.get("control") else {
+        return false;
+    };
+    control.get("is_password").and_then(Value::as_bool) == Some(true)
+        || control.get("policy_category").and_then(Value::as_str) == Some("credential")
+}
+
+pub(crate) fn redact_set_value_noop_result(result: &mut Value) {
+    if result.get("error").and_then(Value::as_str) == Some(SET_VALUE_NOOP_ERROR) {
+        result["requested_value"] = json!(REDACTED_VALUE);
+        result["observed_value"] = json!(REDACTED_VALUE);
+    }
+    if let Some(control) = result.get_mut("control").and_then(Value::as_object_mut)
+        && control.get("value").is_some_and(|v| !v.is_null())
+    {
+        control.insert("value".into(), Value::Null);
+    }
+}
+
 pub(crate) fn completed_action_result_with_evidence(
     raw: &Value,
     delivery_mode: &str,
     foreground_before: usize,
     foreground_restore: Option<(usize, bool, Result<(), UiaError>)>,
 ) -> Result<Value, UiaError> {
-    ensure_ok(raw)?;
+    let is_set_value_noop = raw.get("ok").and_then(Value::as_bool) != Some(true)
+        && raw.get("error").and_then(Value::as_str) == Some(SET_VALUE_NOOP_ERROR);
+    if !is_set_value_noop {
+        ensure_ok(raw)?;
+    }
     let restore_attempted = foreground_restore
         .as_ref()
         .is_some_and(|(_, attempted, _)| *attempted);
@@ -554,9 +595,9 @@ pub(crate) fn completed_action_result_with_evidence(
         foreground_before != 0 && foreground_before != foreground_after && foreground_after != 0;
     let uia_focus_attempted = raw.get("focus_attempted").and_then(Value::as_bool) == Some(true);
     let focus_mutation_attempted = uia_focus_attempted || restore_attempted || foreground_changed;
-    Ok(json!({
+    let mut result = json!({
         "backend": "windows_uia",
-        "success": true,
+        "success": !is_set_value_noop,
         "action_executed": true,
         "delivery_mode": delivery_mode,
         "focus_mutation_attempted": focus_mutation_attempted,
@@ -565,7 +606,27 @@ pub(crate) fn completed_action_result_with_evidence(
         "message": raw.get("message").cloned().unwrap_or(Value::Null),
         "control": raw.get("control").cloned().unwrap_or(Value::Null),
         "foreground_restore": foreground_restore,
-    }))
+    });
+    if is_set_value_noop {
+        result["error"] = json!(SET_VALUE_NOOP_ERROR);
+        result["requested_value"] = raw
+            .get("requested_value")
+            .cloned()
+            .unwrap_or_else(|| json!(""));
+        result["observed_value"] = raw
+            .get("observed_value")
+            .cloned()
+            .unwrap_or_else(|| json!(""));
+        result["suggested_fallback"] = raw
+            .get("suggested_fallback")
+            .cloned()
+            .filter(|value| value.as_str().is_some_and(|s| !s.is_empty()))
+            .unwrap_or_else(|| json!(SET_VALUE_NOOP_SUGGESTED_FALLBACK));
+        if control_requires_value_redaction(raw) {
+            redact_set_value_noop_result(&mut result);
+        }
+    }
+    Ok(result)
 }
 
 fn error_detail(error: &UiaError) -> &str {

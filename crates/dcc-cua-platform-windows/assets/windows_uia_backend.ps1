@@ -866,6 +866,94 @@ function Invoke-Exact-Root-Focus() {
   }
 }
 
+function Evaluate-SetText-Readback-From-Facts($facts) {
+  $requested = if ($null -eq $facts.requested_value) { "" } else { [string]$facts.requested_value }
+  $redact = [bool]$facts.redact_value
+  $hasValuePattern = [bool]$facts.value_pattern_available -and ($facts.value_pattern_value -is [string])
+  $hasTextPattern = [bool]$facts.text_pattern_available -and ($facts.text_pattern_value -is [string])
+
+  if ($hasValuePattern -and ([string]$facts.value_pattern_value -ceq $requested)) {
+    return @{ok = $true; message = "set text"}
+  }
+  if ($hasTextPattern) {
+    $textValue = [string]$facts.text_pattern_value
+    if ($textValue -ceq $requested) {
+      return @{ok = $true; message = "set text"}
+    }
+    if (-not $requested.EndsWith("`r") -and -not $requested.EndsWith("`n")) {
+      $trimmedOneNewline = $textValue -replace '(\r\n|\r|\n)$', ''
+      if ($trimmedOneNewline -ceq $requested) {
+        return @{ok = $true; message = "set text"}
+      }
+    }
+  }
+  if (-not $hasValuePattern -and -not $hasTextPattern) {
+    return @{ok = $true; message = "set text"}
+  }
+  $observed = if ($hasValuePattern) {
+    [string]$facts.value_pattern_value
+  } else {
+    [string]$facts.text_pattern_value
+  }
+  $reportedRequested = if ($redact) { "[REDACTED]" } else { $requested }
+  $reportedObserved = if ($redact) { "[REDACTED]" } else { $observed }
+  return @{
+    ok = $false
+    error = "set_value_noop"
+    message = "ValuePattern.SetValue succeeded but the control value did not match the requested text"
+    requested_value = $reportedRequested
+    observed_value = $reportedObserved
+    suggested_fallback = "type --focused"
+  }
+}
+
+function Verify-SetText-Readback(
+  [System.Windows.Automation.AutomationElement]$element,
+  $valuePattern,
+  [string]$requestedValue
+) {
+  $isPassword = $false
+  try { $isPassword = [bool]$element.Current.IsPassword } catch { $isPassword = $true }
+  $redactValue = $isPassword -or (Has-Authentication-Secret-Marker $element)
+
+  $valuePatternAvailable = $false
+  $valuePatternValue = $null
+  try {
+    $liveValue = $valuePattern.Current.Value
+    if ($liveValue -is [string]) {
+      $valuePatternAvailable = $true
+      $valuePatternValue = $liveValue
+    }
+  } catch {}
+
+  $textPatternAvailable = $false
+  $textPatternValue = $null
+  if (-not ($valuePatternAvailable -and ($valuePatternValue -ceq $requestedValue))) {
+    try {
+      $textPattern = $null
+      if ($element.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$textPattern)) {
+        $docRange = $textPattern.DocumentRange
+        if ($null -ne $docRange) {
+          $liveText = $docRange.GetText(-1)
+          if ($liveText -is [string]) {
+            $textPatternAvailable = $true
+            $textPatternValue = $liveText
+          }
+        }
+      }
+    } catch {}
+  }
+
+  return (Evaluate-SetText-Readback-From-Facts @{
+    requested_value = $requestedValue
+    value_pattern_available = $valuePatternAvailable
+    value_pattern_value = $valuePatternValue
+    text_pattern_available = $textPatternAvailable
+    text_pattern_value = $textPatternValue
+    redact_value = $redactValue
+  })
+}
+
 function Invoke-Action($element) {
   $action = [string]$payload.action.action
   if ($action -eq "focus") {
@@ -878,13 +966,13 @@ function Invoke-Action($element) {
     if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
       try {
         $pattern.SetValue($textValue)
-        return @{ok = $true; message = "set text"}
       } catch {
         if (Invoke-NativeEditSetText $element $textValue) {
           return @{ok = $true; message = "set native edit text"}
         }
         throw
       }
+      return (Verify-SetText-Readback $element $pattern $textValue)
     }
     if (Invoke-NativeEditSetText $element $textValue) {
       return @{ok = $true; message = "set native edit text"}
@@ -1004,6 +1092,9 @@ function Invoke-UiaRequest($requestPayload) {
         "native_edit_set_text_allowed" {
           return @{ok = $true; result = Native-Edit-SetText-Allowed-From-Facts $requestPayload.facts}
         }
+        "evaluate_set_text_readback" {
+          return @{ok = $true; result = Evaluate-SetText-Readback-From-Facts $requestPayload.facts}
+        }
         default {
           return @{ok = $false; error = "unsupported_action"; message = "Unknown policy fixture operation."}
         }
@@ -1071,12 +1162,30 @@ function Invoke-UiaRequest($requestPayload) {
       }
       $actionResult = Invoke-Action $target
       if (-not [bool]$actionResult.ok) {
-        return @{
+        $failedResponse = @{
           ok = $false
           error = $actionResult.error
           message = $actionResult.message
           before_focus_runtime_id = $beforeFocus
         }
+        if ($actionResult.ContainsKey("requested_value")) {
+          $failedResponse.requested_value = $actionResult.requested_value
+        }
+        if ($actionResult.ContainsKey("observed_value")) {
+          $failedResponse.observed_value = $actionResult.observed_value
+        }
+        if ($actionResult.ContainsKey("suggested_fallback")) {
+          $failedResponse.suggested_fallback = $actionResult.suggested_fallback
+        }
+        if ($actionResult.error -eq "set_value_noop") {
+          try {
+            $failedResponse.after_focus_runtime_id = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
+          } catch {}
+          try {
+            $failedResponse.control = Element-Raw $target 0 "target"
+          } catch {}
+        }
+        return $failedResponse
       }
       $afterFocus = $null
       try {

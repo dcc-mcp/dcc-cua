@@ -924,14 +924,13 @@ impl ComputerUseSession {
             let result = fallback.perform(action).await;
             let result = self.finish_local_mutation_attempt(result);
             let mut result = self.finish_observation_sensitive_attempt(result)?;
-            result.value = json!({
-                "success": true,
-                "action": action,
-                "target": target,
-                "marker": self.marker,
-                "capture_provenance": observation.capture_provenance,
-                "windows_uia": result.value,
-            });
+            crate::windows_uia_fallback::wrap_windows_uia_action_result(
+                &mut result,
+                action,
+                &target,
+                &self.marker,
+                &observation.capture_provenance,
+            );
             return Ok(self.complete_mutating_action(result));
         }
         self.require_observed_input_available()?;

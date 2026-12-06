@@ -443,10 +443,11 @@ async fn execute_action(
     let stop_result = session.stop().await;
     let (activation, observation, action_result, post_snapshot) = result?;
     stop_result?;
+    let action_succeeded = action_result.status == dcc_cua_core::ComputerUseToolStatus::Succeeded;
     stdoutln!(
         "{}",
         serde_json::to_string_pretty(&json!({
-            "success": true,
+            "success": action_succeeded,
             "activation": activation,
             "observation": observation,
             "action": action_result_value(action_result),

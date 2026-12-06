@@ -9,12 +9,10 @@ use serde_json::{Value, json};
 use crate::policy::{bounded_snapshot_depth, bounded_snapshot_elements};
 use crate::runtime::ComputerUseSession;
 use crate::window_target::WindowTarget;
+#[cfg(any(windows, test))]
+use crate::{ComputerUseAction, ComputerUseMarker, ComputerUseToolResult, ComputerUseToolStatus};
 #[cfg(windows)]
-use crate::{
-    ComputerUseAction, ComputerUseErrorCode, ComputerUseToolResult, ComputerUseToolStatus,
-};
-#[cfg(windows)]
-use crate::{ComputerUseError, ComputerUseResult};
+use crate::{ComputerUseError, ComputerUseErrorCode, ComputerUseResult};
 
 #[cfg(any(windows, test))]
 pub(crate) fn accessibility_has_closed_policy_tiers(accessibility: &Value) -> bool {
@@ -93,13 +91,7 @@ impl WindowsUiaFallback {
         })
         .await
         .map_err(|error| backend_error(format!("Windows UIA task failed: {error}")))??;
-        Ok(ComputerUseToolResult {
-            status: ComputerUseToolStatus::Succeeded,
-            value,
-            text: "Windows UIA semantic action completed".into(),
-            images: Vec::new(),
-            degraded: false,
-        })
+        Ok(windows_uia_tool_result(value))
     }
 
     pub(crate) async fn focus_root_after_activation_refusal(
@@ -227,7 +219,89 @@ fn map_error(error: UiaError) -> ComputerUseError {
     ComputerUseError::new(code, error.to_string())
 }
 
+#[cfg(any(windows, test))]
+pub(crate) fn windows_uia_tool_result(value: Value) -> ComputerUseToolResult {
+    let is_set_value_noop = value.get("error").and_then(Value::as_str) == Some("set_value_noop");
+    let rejected =
+        is_set_value_noop || value.get("success").and_then(Value::as_bool) == Some(false);
+    let text = if is_set_value_noop {
+        value
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("ValuePattern.SetValue succeeded but the control value did not match the requested text")
+            .to_owned()
+    } else if rejected {
+        value
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Windows UIA semantic action was rejected")
+            .to_owned()
+    } else {
+        "Windows UIA semantic action completed".into()
+    };
+    ComputerUseToolResult {
+        status: if rejected {
+            ComputerUseToolStatus::Rejected
+        } else {
+            ComputerUseToolStatus::Succeeded
+        },
+        value,
+        text,
+        images: Vec::new(),
+        degraded: rejected,
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn wrap_windows_uia_action_result(
+    result: &mut ComputerUseToolResult,
+    action: &ComputerUseAction,
+    target: &WindowTarget,
+    marker: &ComputerUseMarker,
+    capture_provenance: &Value,
+) {
+    let success = result.status == ComputerUseToolStatus::Succeeded;
+    let is_set_value_noop =
+        result.value.get("error").and_then(Value::as_str) == Some("set_value_noop");
+    let redacted =
+        result.value.get("requested_value").and_then(Value::as_str) == Some("[REDACTED]");
+    let reported_action = if redacted {
+        let mut sanitized = action.clone();
+        if sanitized.text.is_some() {
+            sanitized.text = Some("[REDACTED]".into());
+        }
+        sanitized
+    } else {
+        action.clone()
+    };
+    let windows_uia = result.value.take();
+    let mut wrapped = json!({
+        "success": success,
+        "action": reported_action,
+        "target": target,
+        "marker": marker,
+        "capture_provenance": capture_provenance,
+        "windows_uia": windows_uia,
+    });
+    if is_set_value_noop {
+        wrapped["error"] = json!("set_value_noop");
+        if let Some(requested) = wrapped["windows_uia"].get("requested_value").cloned() {
+            wrapped["requested_value"] = requested;
+        }
+        if let Some(observed) = wrapped["windows_uia"].get("observed_value").cloned() {
+            wrapped["observed_value"] = observed;
+        }
+        if let Some(fallback) = wrapped["windows_uia"].get("suggested_fallback").cloned() {
+            wrapped["suggested_fallback"] = fallback;
+        }
+    }
+    result.value = wrapped;
+}
+
 #[cfg(windows)]
 fn backend_error(message: impl Into<String>) -> ComputerUseError {
     ComputerUseError::new(ComputerUseErrorCode::BackendUnavailable, message)
 }
+
+#[cfg(test)]
+mod tests;
