@@ -28,6 +28,7 @@ pub(crate) use crate::contracts::FramePurpose;
 
 pub(crate) struct EncodedPixelFrame {
     pub data: Vec<u8>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub frame_digest: u64,
     pub diagnostics: Option<PixelBufferDiagnostics>,
 }

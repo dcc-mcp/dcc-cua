@@ -15,6 +15,10 @@ fn diagnostics_describe_raw_bytes_and_decoded_png_without_alpha_normalization() 
     )
     .unwrap();
     let diagnostics = encoded.diagnostics.unwrap();
+    assert_eq!(
+        encoded.frame_digest,
+        dcc_cua_protocol::visual_servo::bgra_rgb_digest(&bgra)
+    );
     let decoder = png::Decoder::new(encoded.data.as_slice());
     let mut reader = decoder.read_info().unwrap();
     let mut rgba = vec![0; reader.output_buffer_size()];
