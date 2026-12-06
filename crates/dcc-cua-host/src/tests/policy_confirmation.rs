@@ -18,7 +18,8 @@ fn sample_request(action: &str) -> TrustedActionConfirmationRequest {
         action: json!({
             "action": action,
             "input_kind": "raw_input",
-            "authorization_category": "publishing"
+            "authorization_category": "publishing",
+            "browser_origin": "https://pypi.org"
         }),
         request_digest: "digest-abc".to_owned(),
     }
@@ -39,9 +40,18 @@ async fn policy_file_allows_matching_action_and_asks_otherwise() {
                 {
                     "id": "allow-pypi-click",
                     "match": {
-                        "title_contains": "dcc-mcp",
+                        "origin": "https://pypi.org",
                         "categories": ["publishing"],
                         "actions": ["click"]
+                    },
+                    "decision": "allow"
+                },
+                {
+                    "id": "title-guarded-delete",
+                    "match": {
+                        "title_contains": "dcc-mcp",
+                        "categories": ["publishing"],
+                        "actions": ["delete"]
                     },
                     "decision": "allow"
                 }
@@ -50,11 +60,12 @@ async fn policy_file_allows_matching_action_and_asks_otherwise() {
     )
     .expect("write policy");
 
-    let host = PolicyBackedConfirmationHost::from_policy_file(&policy_path, None);
+    let host = PolicyBackedConfirmationHost::from_policy_file_strict(&policy_path, None);
 
     let allowed = authorize_action_confirmation(Some(&host), true, sample_request("click")).await;
     assert_eq!(allowed, ActionConfirmationOutcome::Allowed);
 
+    // Caller-controlled `intent` containing "dcc-mcp" must NOT satisfy `title_contains`.
     let requires_approval =
         authorize_action_confirmation(Some(&host), true, sample_request("delete")).await;
     assert_eq!(requires_approval, ActionConfirmationOutcome::Required);

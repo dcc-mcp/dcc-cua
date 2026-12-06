@@ -20,6 +20,7 @@ use crate::{
 
 pub struct PolicyBackedConfirmationHost {
     policy_path: Option<PathBuf>,
+    apply_env_override: bool,
     fallback: Option<Arc<dyn TrustedActionConfirmationHost>>,
 }
 
@@ -29,6 +30,7 @@ impl PolicyBackedConfirmationHost {
     pub fn from_default_location(fallback: Option<Arc<dyn TrustedActionConfirmationHost>>) -> Self {
         Self {
             policy_path: None,
+            apply_env_override: true,
             fallback,
         }
     }
@@ -41,18 +43,42 @@ impl PolicyBackedConfirmationHost {
     ) -> Self {
         Self {
             policy_path: Some(path.into()),
+            apply_env_override: true,
+            fallback,
+        }
+    }
+
+    /// Load policy from an explicit file without inheriting process environment overrides.
+    #[must_use]
+    pub fn from_policy_file_strict(
+        path: impl Into<PathBuf>,
+        fallback: Option<Arc<dyn TrustedActionConfirmationHost>>,
+    ) -> Self {
+        Self {
+            policy_path: Some(path.into()),
+            apply_env_override: false,
             fallback,
         }
     }
 
     fn load_engine(&self) -> Result<UserPolicyEngine, TrustedActionConfirmationHostError> {
         match &self.policy_path {
-            Some(path) => UserPolicyEngine::from_json_file(path).map_err(|err| {
-                TrustedActionConfirmationHostError {
+            Some(path) if self.apply_env_override => UserPolicyEngine::from_json_file(path)
+                .map_err(|err| TrustedActionConfirmationHostError {
                     reason: format!("failed to load user policy file: {err}"),
+                }),
+            Some(path) => {
+                let config = dcc_cua_protocol::user_policy::UserPolicyConfig::load_json_file(path)
+                    .map_err(|err| TrustedActionConfirmationHostError {
+                        reason: format!("failed to load user policy file: {err}"),
+                    })?;
+                Ok(UserPolicyEngine::new(config))
+            }
+            None => UserPolicyEngine::from_default_location().map_err(|err| {
+                TrustedActionConfirmationHostError {
+                    reason: format!("failed to load default user policy: {err}"),
                 }
             }),
-            None => Ok(UserPolicyEngine::from_default_location()),
         }
     }
 
@@ -75,10 +101,12 @@ impl PolicyBackedConfirmationHost {
             .get("browser_origin")
             .and_then(|v| v.as_str())
             .map(str::to_owned);
+        // Never populate `title` from caller-controlled `request.intent` (prevents spoofing
+        // `title_contains` rules). Only trusted observed metadata may populate `app` / `title`.
         PolicyRequest {
             app: None,
             origin,
-            title: Some(request.intent.clone()),
+            title: None,
             category,
             action: action_name,
         }

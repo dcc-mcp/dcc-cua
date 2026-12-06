@@ -570,6 +570,24 @@ fn user_policy_matches_pypi_rule_and_respects_ttl_and_disabled_mode() {
     );
     assert_eq!(ok.decision, PolicyDecision::Allow);
 
+    // Subdomain/host-prefix spoofing must NOT match `https://pypi.org`.
+    let spoofed = engine.evaluate(
+        &PolicyRequest {
+            app: Some("chrome.exe".to_owned()),
+            origin: Some("https://pypi.org.evil.example/manage/".to_owned()),
+            title: Some("Trusted Publisher Management for 'dcc-mcp' · PyPI".to_owned()),
+            category: "publishing".to_owned(),
+            action: "click".to_owned(),
+        },
+        now,
+    );
+    assert_eq!(spoofed.decision, PolicyDecision::Ask);
+
+    // Unknown matcher keys must be rejected instead of silently becoming wildcards.
+    let bad_json =
+        r#"{"rules":[{"id":"r1","match":{"origins":["https://pypi.org"]},"decision":"allow"}]}"#;
+    assert!(serde_json::from_str::<UserPolicyConfig>(bad_json).is_err());
+
     let expired = engine.evaluate(
         &PolicyRequest {
             app: Some("chrome.exe".to_owned()),

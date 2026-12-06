@@ -50,6 +50,7 @@ pub enum PolicyDecision {
 
 /// Match predicates for one [`UserPolicyRule`]. Empty fields act as wildcards.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UserPolicyMatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app: Option<String>,
@@ -189,12 +190,14 @@ impl UserPolicyEngine {
         ))
     }
 
-    #[must_use]
-    pub fn from_default_location() -> Self {
-        let loaded = UserPolicyConfig::default_policy_path()
-            .and_then(|path| UserPolicyConfig::load_json_file(&path).ok())
-            .unwrap_or_default();
-        Self::new(loaded.with_env_override())
+    /// Load from `$DCC_CUA_HOME/policy.json` (or `~/.dcc-cua/policy.json`), propagating
+    /// parse/IO errors so invalid configuration fails closed.
+    pub fn from_default_location() -> Result<Self, std::io::Error> {
+        let config = match UserPolicyConfig::default_policy_path() {
+            Some(path) => UserPolicyConfig::load_json_file(&path)?,
+            None => UserPolicyConfig::default(),
+        };
+        Ok(Self::new(config.with_env_override()))
     }
 
     #[must_use]
@@ -262,11 +265,7 @@ impl UserPolicyEngine {
         }
         if let Some(origin) = &m.origin {
             match &req.origin {
-                Some(req_origin)
-                    if req_origin.eq_ignore_ascii_case(origin)
-                        || req_origin
-                            .to_ascii_lowercase()
-                            .starts_with(&origin.to_ascii_lowercase()) => {}
+                Some(req_origin) if origin_matches(origin, req_origin) => {}
                 _ => return false,
             }
         }
@@ -297,4 +296,62 @@ impl UserPolicyEngine {
         }
         true
     }
+}
+
+fn parse_origin_and_path(raw: &str) -> Option<(String, String, u16, &str)> {
+    let (scheme_raw, rest) = raw.trim().split_once("://")?;
+    let scheme = scheme_raw.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    let (authority, path) = match rest.find(['/', '?', '#']) {
+        Some(idx) => (&rest[..idx], &rest[idx..]),
+        None => (rest, ""),
+    };
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+    let (host, port) =
+        if let Some(bracket_end) = authority.strip_prefix('[').and_then(|s| s.find(']')) {
+            let host = &authority[..=bracket_end + 1];
+            let after = &authority[bracket_end + 2..];
+            let port = if let Some(p) = after.strip_prefix(':') {
+                p.parse::<u16>().ok()?
+            } else if after.is_empty() {
+                default_port
+            } else {
+                return None;
+            };
+            (host.to_ascii_lowercase(), port)
+        } else if let Some((h, p)) = authority.rsplit_once(':') {
+            if h.is_empty() {
+                return None;
+            }
+            (h.to_ascii_lowercase(), p.parse::<u16>().ok()?)
+        } else {
+            (authority.to_ascii_lowercase(), default_port)
+        };
+    if host.is_empty() {
+        return None;
+    }
+    Some((scheme, host, port, path))
+}
+
+fn origin_matches(rule_origin: &str, req_origin: &str) -> bool {
+    let Some((r_scheme, r_host, r_port, r_path)) = parse_origin_and_path(rule_origin) else {
+        return false;
+    };
+    let Some((q_scheme, q_host, q_port, q_path)) = parse_origin_and_path(req_origin) else {
+        return false;
+    };
+    if r_scheme != q_scheme || r_host != q_host || r_port != q_port {
+        return false;
+    }
+    let r_path = r_path.trim_end_matches('/');
+    if r_path.is_empty() {
+        return true;
+    }
+    q_path == r_path || q_path.starts_with(&format!("{r_path}/"))
 }
