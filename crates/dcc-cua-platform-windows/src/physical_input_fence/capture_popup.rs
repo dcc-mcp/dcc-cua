@@ -408,12 +408,26 @@ pub fn send_guarded_capture_popup_text(
     input_available: impl FnMut() -> Result<(), UiaError>,
     interrupted: impl FnMut() -> bool,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
+    send_guarded_capture_popup_text_with_delay(fence, proof, text, 0, input_available, interrupted)
+}
+
+/// Paced variant of the capture-popup text boundary. `delay_ms` follows the
+/// same shared policy as the ordinary text route (`<= 200`); it is applied here
+/// instead of being silently ignored by the popup branch.
+pub fn send_guarded_capture_popup_text_with_delay(
+    fence: WindowsPhysicalInputFence,
+    proof: &NativeCapturePopupProof,
+    text: &str,
+    delay_ms: u64,
+    input_available: impl FnMut() -> Result<(), UiaError>,
+    interrupted: impl FnMut() -> bool,
+) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     with_capture_popup_backend(
         WindowsGuardedInputOperation::Text,
         proof,
         input_available,
         interrupted,
-        |backend| run_text(backend, fence, text),
+        |backend| run_text_with_delay(backend, fence, text, delay_ms),
     )
 }
 

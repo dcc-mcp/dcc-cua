@@ -9,14 +9,28 @@ use crate::window_target::WindowTarget;
 impl ComputerUseObservation {
     /// Coordinates accepted for pointer input refer to the delivered image, not UIA bounds.
     pub fn coordinate_space(&self) -> Value {
-        json!({
-            "kind": "exact_window_image_pixels",
+        let mut value = json!({
+            "kind": crate::observation_bounds::BOUNDS_OBSERVATION_COORDINATE_SPACE,
             "origin": "top_left",
             "width": self.width,
             "height": self.height,
             "dimensions_source": "encoded_png_ihdr",
             "source_rect": self.source_rect,
-        })
+            "source_rect_coordinate_space": crate::observation_bounds::PHYSICAL_DESKTOP_COORDINATE_SPACE,
+        });
+        if let Some(dpi) = self
+            .capture_provenance
+            .get("window_dpi")
+            .and_then(Value::as_u64)
+            .and_then(|dpi| u32::try_from(dpi).ok())
+            .filter(|dpi| *dpi > 0)
+        {
+            value["window_dpi"] = json!(dpi);
+            if let Some(scale) = crate::observation_bounds::dpi_scale_from_dpi(dpi) {
+                value["dpi_scale"] = json!(scale);
+            }
+        }
+        value
     }
 }
 
@@ -67,5 +81,22 @@ impl ComputerUseSession {
         self.observation
             .as_ref()
             .map(|observation| observation.observation_id.as_str())
+    }
+
+    /// Return the digest of the latest captured exact-target pixel frame, if any.
+    #[must_use]
+    pub fn latest_target_frame_digest(&self) -> Option<u64> {
+        self.latest_target_frame_digest
+    }
+
+    /// Capture a read-only top-level window snapshot for post-action effect
+    /// diffing. Returns `None` for synthetic test sessions or unsupported platforms.
+    #[must_use]
+    pub fn capture_window_list_snapshot(&self) -> Option<Vec<crate::TopLevelWindowSnapshot>> {
+        #[cfg(feature = "test-support")]
+        if self.synthetic_test_session {
+            return None;
+        }
+        crate::capture_top_level_window_snapshot()
     }
 }

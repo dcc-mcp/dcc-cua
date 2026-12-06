@@ -133,6 +133,7 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--name",
     "--new-instance",
     "--no-adaptive-resolution",
+    "--no-start",
     "--observation-height",
     "--observation-width",
     "--on-screen",
@@ -709,6 +710,9 @@ pub(super) fn global_help_text() -> String {
                                    # automation-first stdio MCP bridge; auto-routes to Resident Host on non-interactive desktops
   connections [--diagnostics-dir PATH] # read-only local MCP connection records; no Host/UI startup
   host-ensure [--endpoint PATH] [--grant existing-profile]
+  host-install [--endpoint PATH] [--no-start]
+                                   # register Resident Host logon auto-start (Windows schtasks / macOS launchd / Linux systemd)
+  host-uninstall                   # remove Resident Host logon auto-start service
   browser-extension plan|status|install-native-host --browser chrome|edge|firefox --extension-id PUBLISHED_ID [--cdp-state available|unavailable]
   browser-extension update --browser chrome|edge|firefox [--check|--apply] [--source-dir PATH] [--target-dir PATH] [--extension-id ID] [--register-native-host]
   config show|init|set [--config PATH] [--cursor-scale F] [--font-scale F] [--adaptive-resolution|--no-adaptive-resolution] [--reference-height PX]
@@ -718,10 +722,9 @@ pub(super) fn global_help_text() -> String {
   profile validate PACKAGE_DIR [--profile-store DIR]
   profile install PACKAGE_DIR [--replace] [--profile-store DIR]
   profile uninstall ID --confirm [--profile-store DIR]
-  profile match --app APP [--title TITLE]
-  profile context --id PROFILE [--identity NAMESPACE=VALUE]... [--selector KEY=VALUE]... [--profile-store DIR] [--knowledge-root DIR]
-  profile --id ue|maya|3dsmax|blender|houdini|nuke|fab|... [--profile-file PATH] [--app APP] [--surface ID] [--query TARGET] [--action ACTION] [--activate] [--max-elements N] [--max-depth N]
   profile match --app APP [--title TITLE] [--version VERSION]
+  profile context --id PROFILE [--identity NAMESPACE=VALUE]... [--selector KEY=VALUE]... [--profile-store DIR] [--knowledge-root DIR]
+  profile --id ue|maya|3dsmax|blender|houdini|nuke|fab|outlook|... [--profile-file PATH] [--app APP] [--surface ID] [--query TARGET] [--action ACTION] [--activate] [--max-elements N] [--max-depth N]
   profile-state --id PROFILE|--profile-file PATH [--source ID] [--etag ETAG] [--watch] [--poll-ms N] [--max-updates N]
   update [--check|--apply]
   desktop-snapshot [--output FILE]
@@ -754,7 +757,7 @@ Host uses versioned big-endian JSON frames. Hello version 1 negotiates binary-fr
         "Zoom: zoom --app APP --x1 N --y1 N --x2 N --y2 N [--output FILE].".to_owned(),
         "Friendly window actions accept --delivery-mode background|foreground. x/y and drag paths are non-negative coordinates in the latest exact-window screenshot (not UIA virtual-desktop bounds). Coordinate actions require --observation-width and --observation-height from snapshot.coordinate_space. Desktop actions use signed virtual-desktop coordinates. Actions: click [--x X --y Y|--element-index N|--element-token TOKEN] [--button left|middle|right --duration-ms N], double-click/right-click/toggle [--x X --y Y|--element-index N|--element-token TOKEN] [--button left|middle|right], drag --from-x X --from-y Y --to-x X --to-y Y [--button B --modifier M --duration-ms N --steps N], type [--text TEXT] [--focused|--x X --y Y|--element-index N], set-text/set-value, press [--key K] [--modifier M] [--x X --y Y|--element-index N], hotkey [--key K ...] [--x X --y Y], scroll [--scroll-x N|--scroll-y N] [--by line|page] [--x X --y Y|--element-index N], move.".to_owned(),
         "Action help: run dcc-cua <action> --help (or dcc-cua help <action>) for action-specific flags, accepted target selectors, coordinate space rules, delivery modes, and an example.".to_owned(),
-        "Coordinate mapping: snapshot.coordinate_space width/height are the encoded PNG pixel dimensions. screen_x = bounds.x + x * bounds.width / observation_width; screen_y = bounds.y + y * bounds.height / observation_height. window-state bounds are already device pixels. Do not apply screen-size scale_factor to them.".to_owned(),
+        "Coordinate mapping: list bounds, window-state bounds/visible_bounds, and snapshot.coordinate_space.source_rect are all in physical_desktop_pixels (device pixels; dpi and dpi_scale are reported when available). Do not apply screen-size scale_factor to them. snapshot.coordinate_space width/height are the encoded PNG pixel dimensions (exact_window_image_pixels). screen_x = bounds.x + x * bounds.width / observation_width; screen_y = bounds.y + y * bounds.height / observation_height (where bounds is source_rect). accessibility.elements[].bounds are raw virtual_desktop coordinates; bounds_observation and center_observation are pre-mapped into exact_window_image_pixels for --x/--y. When bounds_coordinate_mismatch is true (bounds_confidence=low), that subtree's accessibility scale disagrees with source_rect (for example a DPI-scaled embedded web view) — inspect the screenshot or use semantic selectors instead of trusting raw UIA bounds.".to_owned(),
         "Snapshot activation: when snapshot --activate receives foreground_activation_refused with background_delivery_viable=true, it preserves the exact PID/HWND session, captures without foreground activation, and reports activation.status=refused_fallback_background. Every other activation error remains fatal.".to_owned(),
         "Semantic tree: accessibility --app APP [--max-elements N] [--max-depth N]. no_accessibility_provider is permanent for that window class: do not retry accessibility; use snapshot --pixels-only plus OCR or another perception layer. Window: window-state|activate|restore-activate|set-window-frame|invoke-menu. restore-activate requires an exact --pid/--window-id pair.".to_owned(),
     ]

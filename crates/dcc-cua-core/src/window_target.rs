@@ -248,6 +248,33 @@ struct WindowsInventoryContext {
 }
 
 #[cfg(windows)]
+struct PhysicalDpiScope {
+    previous: windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT,
+}
+
+#[cfg(windows)]
+impl PhysicalDpiScope {
+    fn enter() -> Option<Self> {
+        use windows_sys::Win32::UI::HiDpi::{
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+        };
+
+        let previous =
+            unsafe { SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        (!previous.is_null()).then_some(Self { previous })
+    }
+}
+
+#[cfg(windows)]
+impl Drop for PhysicalDpiScope {
+    fn drop(&mut self) {
+        use windows_sys::Win32::UI::HiDpi::SetThreadDpiAwarenessContext;
+
+        let _ = unsafe { SetThreadDpiAwarenessContext(self.previous) };
+    }
+}
+
+#[cfg(windows)]
 fn windows_inventory(
     process_id: Option<u32>,
     on_screen_only: bool,
@@ -258,6 +285,7 @@ fn windows_inventory(
         return finish_inventory(vec![], Some(error.message));
     }
 
+    let _dpi_scope = PhysicalDpiScope::enter();
     let mut context = WindowsInventoryContext {
         process_id,
         on_screen_only,
@@ -431,12 +459,18 @@ unsafe extern "system" fn enum_window(
     .into_iter()
     .flatten()
     .collect();
+    let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForWindow(hwnd) };
+    let dpi_value = (dpi > 0).then_some(dpi);
+    let dpi_scale = crate::observation_bounds::dpi_scale_from_dpi(dpi);
     context.rows.push(json!({
         "pid": pid,
         "window_id": hwnd as usize as u64,
         "title": title.ok(),
         "app_name": app_name.ok(),
         "bounds": rect_ok.then(|| json!({"x":rect.left, "y":rect.top, "width":width, "height":height})),
+        "bounds_coordinate_space": crate::observation_bounds::PHYSICAL_DESKTOP_COORDINATE_SPACE,
+        "dpi": dpi_value,
+        "dpi_scale": dpi_scale,
         "metadata_complete": errors.is_empty(),
         "metadata_errors": errors,
         "is_on_screen": (rect_ok || !visible || minimized).then_some(on_screen),
@@ -486,6 +520,7 @@ fn resolve_windows_target(
         GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible,
     };
 
+    let _dpi_scope = PhysicalDpiScope::enter();
     let hwnd = window_id as *mut std::ffi::c_void;
     let pid = windows_window_process_id(window_id)?;
     if scope.process_id.is_some_and(|expected| expected != pid) {

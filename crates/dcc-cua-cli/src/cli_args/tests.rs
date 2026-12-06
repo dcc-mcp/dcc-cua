@@ -178,3 +178,18 @@ async fn dispatch_handles_action_help_without_driver_startup() {
         .unwrap();
     crate::dispatch(strings(&["--help"])).await.unwrap();
 }
+
+#[rstest]
+fn global_help_documents_coordinate_spaces_and_bounds_observation_fields() {
+    let help = super::help_text_for("--help", &[]);
+    for expected in [
+        "physical_desktop_pixels",
+        "exact_window_image_pixels",
+        "bounds_observation",
+        "center_observation",
+        "bounds_coordinate_mismatch",
+        "bounds_confidence=low",
+    ] {
+        assert!(help.contains(expected), "global help missing `{expected}`");
+    }
+}

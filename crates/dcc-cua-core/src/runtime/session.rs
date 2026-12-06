@@ -155,6 +155,7 @@ impl ComputerUseSession {
             execution_fence: None,
             target: None,
             observation: None,
+            latest_target_frame_digest: None,
             sdk_element_tokens: None,
             #[cfg(windows)]
             native_frame_metadata: None,
@@ -1192,6 +1193,7 @@ impl ComputerUseSession {
             self.observation_transition_live_sequence_fence = Some(fence);
         }
         self.observation = None;
+        self.latest_target_frame_digest = None;
         self.post_action_live_sequence_fence = None;
         #[cfg(windows)]
         {
@@ -1808,6 +1810,8 @@ impl ComputerUseSession {
                 "visible":state.visible && !state.minimized,"minimized":state.minimized,
                 "maximized":state.maximized,
                 "foreground":state.foreground,"bounds":state.bounds,"dpi":state.dpi,
+                "dpi_scale":crate::observation_bounds::dpi_scale_from_dpi(state.dpi),
+                "bounds_coordinate_space":crate::observation_bounds::PHYSICAL_DESKTOP_COORDINATE_SPACE,
                 "visible_bounds":state.visible_bounds,
                 "native_instance":state.instance,"backend":"windows-exact-native-state",
             });

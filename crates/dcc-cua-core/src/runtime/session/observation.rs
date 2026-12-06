@@ -263,13 +263,11 @@ impl ComputerUseSession {
                 "CUA returned a non-PNG or truncated screenshot",
             )
         })?;
-        let accessibility = result
+        let mut accessibility = result
             .structured_json
             .as_deref()
             .and_then(|json| serde_json::from_str(json).ok())
             .unwrap_or_else(|| json!({}));
-        #[cfg(windows)]
-        let mut accessibility = accessibility;
         #[cfg(windows)]
         if !crate::windows_uia_fallback::accessibility_has_closed_policy_tiers(&accessibility) {
             match self
@@ -318,9 +316,14 @@ impl ComputerUseSession {
             }),
             session_id: self.session_id.clone(),
         };
+        crate::observation_bounds::enrich_accessibility_observation_bounds(
+            &mut accessibility,
+            &observation,
+        );
         self.remember_sdk_element_tokens(&accessibility, &observation);
         self.target = Some(target);
         self.observation = Some(observation.clone());
+        self.latest_target_frame_digest = Some(crate::action_effect::frame_bytes_digest(&data));
         Ok(ComputerUseScreenshot {
             data,
             observation,
@@ -384,11 +387,14 @@ impl ComputerUseSession {
                         max_dimension,
                     );
                     let encoded_frame = Arc::clone(&frame);
-                    let data = tokio::task::spawn_blocking(move || {
+                    let (data, frame_digest) = tokio::task::spawn_blocking(move || {
                         if (source_width, source_height) == (width, height)
                             && let Some(encoded_png) = encoded_frame.encoded_png()
                         {
-                            return Ok(encoded_png.to_vec());
+                            let digest = dcc_cua_protocol::visual_servo::bgra_rgb_digest(
+                                encoded_frame.bgra(),
+                            );
+                            return Ok((encoded_png.to_vec(), digest));
                         }
                         let bgra = resize_bgra_if_needed(
                             encoded_frame.bgra(),
@@ -404,7 +410,7 @@ impl ComputerUseSession {
                             && *cw == width
                             && *ch == height
                         {
-                            return Ok(cached_png.to_vec());
+                            return Ok((cached_png.to_vec(), digest));
                         }
                         let use_rgb = std::env::var("DCC_CUA_LIVE_RGB_PNG")
                             .ok()
@@ -417,7 +423,7 @@ impl ComputerUseSession {
                         if let Ok(mut cache) = encoded_cache.lock() {
                             *cache = Some((digest, width, height, Arc::from(encoded.as_slice())));
                         }
-                        Ok(encoded)
+                        Ok((encoded, digest))
                     })
                     .await
                     .map_err(|error| {
@@ -426,13 +432,21 @@ impl ComputerUseSession {
                             format!("live frame PNG encoding task failed: {error}"),
                         )
                     })??;
-                    Ok((frame, data, source_width, source_height, width, height))
+                    Ok((
+                        frame,
+                        data,
+                        frame_digest,
+                        source_width,
+                        source_height,
+                        width,
+                        height,
+                    ))
                 }
             },
             |publication| publication,
         )
         .await;
-        let (frame, data, source_width, source_height, width, height) =
+        let (frame, data, frame_digest, source_width, source_height, width, height) =
             self.finish_observation_sensitive_attempt(publication)?;
         let target = self.require_observed_target_available().await?;
         let target = self
@@ -545,6 +559,7 @@ impl ComputerUseSession {
         self.observation_transition_live_sequence_fence = None;
         self.target = Some(target);
         self.observation = Some(observation.clone());
+        self.latest_target_frame_digest = Some(frame_digest);
         Ok(ComputerUseScreenshot {
             data,
             observation,
@@ -809,7 +824,7 @@ impl ComputerUseSession {
         .await;
         let captured = self.finish_observation_sensitive_attempt(exact_capture)?;
         let fallback = captured.fallback;
-        let accessibility = self
+        let mut accessibility = self
             .visual_fallback_accessibility(target, max_elements, max_depth, fallback)
             .await;
         let final_target = self
@@ -939,8 +954,20 @@ impl ComputerUseSession {
             capture_provenance,
             session_id: self.session_id.clone(),
         };
+        crate::observation_bounds::enrich_accessibility_observation_bounds(
+            &mut accessibility,
+            &observation,
+        );
         self.target = Some(final_target);
         self.observation = Some(observation.clone());
+        #[cfg(windows)]
+        {
+            self.latest_target_frame_digest = Some(final_capture.frame_digest);
+        }
+        #[cfg(not(windows))]
+        {
+            self.latest_target_frame_digest = Some(crate::action_effect::frame_bytes_digest(&data));
+        }
         Ok(ComputerUseScreenshot {
             data,
             observation,
@@ -1159,6 +1186,7 @@ impl ComputerUseSession {
         };
         self.target = Some(after);
         self.observation = Some(observation.clone());
+        self.latest_target_frame_digest = Some(final_capture.frame_digest);
         Ok(ComputerUseScreenshot {
             data: final_capture.data,
             observation,
@@ -1178,11 +1206,11 @@ impl ComputerUseSession {
         let target = self.require_observed_target_available().await?;
         self.require_observed_exact_window_observation_available()?;
         #[cfg(windows)]
-        let accessibility = self
+        let mut accessibility = self
             .windows_accessibility_snapshot(&target, max_elements, max_depth)
             .await?;
         #[cfg(not(windows))]
-        let accessibility = {
+        let mut accessibility = {
             let result = call_driver_tool(
                 &self.driver.driver,
                 "get_window_state",
@@ -1215,6 +1243,10 @@ impl ComputerUseSession {
         self.require_observed_exact_window_observation_available()?;
         let target = self.require_observed_target_available().await?;
         let observation = semantic_observation(&self.session_id, &target, &accessibility);
+        crate::observation_bounds::enrich_accessibility_observation_bounds(
+            &mut accessibility,
+            &observation,
+        );
         self.remember_sdk_element_tokens(&accessibility, &observation);
         self.observation = Some(observation);
         self.target = Some(target);
