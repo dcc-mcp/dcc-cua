@@ -61,9 +61,9 @@ pub(crate) fn emit_window_session_start(
     hwnd: u64,
     app_name: &str,
     target: &Value,
-) {
+) -> bool {
     if !buddy.is_connected() {
-        return;
+        return false;
     }
     let target_ref = target_ref_from_window(pid, hwnd, Some(target));
     let label = target_ref
@@ -72,28 +72,28 @@ pub(crate) fn emit_window_session_start(
         .or(target_ref.app.as_deref())
         .filter(|s| !s.is_empty())
         .unwrap_or(app_name);
-    let _ = buddy.session_start(
+    buddy.session_start(
         session_id,
         BuddyRole::Lead,
         None,
         &format!("CUA: {label}"),
         None,
         Some(target_ref),
-    );
+    )
 }
 
-pub(crate) fn emit_desktop_session_start(buddy: &BuddyClient, session_id: &str) {
+pub(crate) fn emit_desktop_session_start(buddy: &BuddyClient, session_id: &str) -> bool {
     if !buddy.is_connected() {
-        return;
+        return false;
     }
-    let _ = buddy.session_start(
+    buddy.session_start(
         session_id,
         BuddyRole::Lead,
         None,
         "CUA: Desktop",
         None,
         None,
-    );
+    )
 }
 
 pub(crate) fn emit_session_end(buddy: &BuddyClient, session_id: &str) {

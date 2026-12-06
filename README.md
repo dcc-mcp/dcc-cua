@@ -168,14 +168,14 @@ and the Chrome MV3 browser extension (`browser-extension/chrome/swarm-overlay.ts
 4. **User Home config**: `$DCC_CUA_HOME/config.json` (default `~/.dcc-cua/config.json`, plus skins under `$DCC_CUA_HOME/skins/` & pets under `$DCC_CUA_HOME/pets/`)
 5. **Built-in defaults**: `voxy`, `dock: "frame"`, `cursor_scale: 1.0`, `font_scale: 1.0`, `adaptive_resolution: true` (`reference_height: 1080`)
 
-Start or verify the zero-console Guardian-supervised companion daemon directly from the CLI:
+Start or verify the companion overlay daemon directly from the CLI:
 
 ```powershell
-# Idempotently start or adopt dcc-buddy-daemon (zero black console + Guardian keepalive)
-dcc-buddy ensure --skin voxy --json
+# Start dcc-buddy-daemon (requires dcc-buddy v0.2.2+)
+dcc-buddy daemon --skin voxy
 
 # Switch to a Codex Pet or custom studio skin pack
-dcc-buddy ensure --skin codex:boba --json
+dcc-buddy daemon --skin codex:boba
 
 # Inspect live daemon health, active sessions, and Protocol v2 snapshot
 dcc-buddy status --json

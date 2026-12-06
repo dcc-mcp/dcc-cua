@@ -625,14 +625,56 @@ pub(super) struct RootZOrderEnumeration {
 
 const DCC_BUDDY_OVERLAY_CLASS: &str = "DCC.Buddy.Overlay.v1";
 
+fn is_trusted_buddy_process_name(image_path: &str) -> bool {
+    let file_name = image_path.rsplit(['\\', '/']).next().unwrap_or(image_path);
+    file_name.eq_ignore_ascii_case("dcc-buddy-daemon.exe")
+        || file_name.eq_ignore_ascii_case("dcc-buddy.exe")
+        || file_name.eq_ignore_ascii_case("dcc-mcp-desktop.exe")
+}
+
+fn window_belongs_to_trusted_buddy(window: HWND) -> bool {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
+        QueryFullProcessImageNameW,
+    };
+
+    let mut pid = 0_u32;
+    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
+    if pid == 0 {
+        return false;
+    }
+    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if handle.is_null() {
+        return false;
+    }
+    let mut buf = [0_u16; 1024];
+    let mut len = buf.len() as u32;
+    let ok = unsafe {
+        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
+    };
+    unsafe { CloseHandle(handle) };
+    if ok == 0 || len == 0 || (len as usize) > buf.len() {
+        return false;
+    }
+    let path = String::from_utf16_lossy(&buf[..len as usize]);
+    is_trusted_buddy_process_name(&path)
+}
+
 fn is_click_through_buddy_overlay(window: HWND) -> bool {
     use windows::Win32::UI::WindowsAndMessaging::{
-        GWL_EXSTYLE, GetClassNameW, GetWindowLongPtrW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-        WS_EX_TRANSPARENT,
+        GWL_EXSTYLE, GetClassNameW, GetWindowDisplayAffinity, GetWindowLongPtrW,
+        WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
     };
     let ex_style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
     let required = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0;
     if (ex_style & required) != required {
+        return false;
+    }
+    let mut affinity = 0_u32;
+    if unsafe { GetWindowDisplayAffinity(window, &mut affinity) }.is_err()
+        || affinity != WDA_EXCLUDEFROMCAPTURE.0
+    {
         return false;
     }
     let mut buf = [0_u16; 64];
@@ -640,7 +682,10 @@ fn is_click_through_buddy_overlay(window: HWND) -> bool {
     if len <= 0 || (len as usize) > buf.len() {
         return false;
     }
-    String::from_utf16_lossy(&buf[..len as usize]) == DCC_BUDDY_OVERLAY_CLASS
+    if String::from_utf16_lossy(&buf[..len as usize]) != DCC_BUDDY_OVERLAY_CLASS {
+        return false;
+    }
+    window_belongs_to_trusted_buddy(window)
 }
 
 unsafe extern "system" fn collect_root_z_order(window: HWND, context: LPARAM) -> BOOL {
@@ -1267,5 +1312,25 @@ fn capture_desktop_window(
             ],
             redacted_regions,
         })
+    }
+}
+
+#[cfg(test)]
+mod buddy_overlay_tests {
+    use super::is_trusted_buddy_process_name;
+
+    #[test]
+    fn trusted_buddy_process_names_require_exact_executable_match() {
+        assert!(is_trusted_buddy_process_name(
+            r"C:\Users\demo\.dcc-mcp\bin\dcc-buddy-daemon.exe"
+        ));
+        assert!(is_trusted_buddy_process_name(
+            r"C:\Program Files\DCC Buddy\DCC-BUDDY.EXE"
+        ));
+        assert!(is_trusted_buddy_process_name("dcc-mcp-desktop.exe"));
+        assert!(!is_trusted_buddy_process_name(
+            r"C:\Windows\System32\notepad.exe"
+        ));
+        assert!(!is_trusted_buddy_process_name("dcc-buddy-daemon-spoof.exe"));
     }
 }

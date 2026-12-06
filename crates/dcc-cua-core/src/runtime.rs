@@ -790,7 +790,7 @@ impl ComputerUseDriver {
                 agent_name,
                 session_id.clone(),
             )?;
-            session.set_suppress_upstream_cursor_marker(suppress_upstream_cursor_marker);
+            session.set_suppress_upstream_cursor_marker(suppress_upstream_cursor_marker)?;
             let target = session.resolve_target().await?;
             session.upstream_session_state = UpstreamSessionState::Active;
             session.last_upstream_session_refresh = Some(Instant::now());
@@ -1537,13 +1537,21 @@ async fn disable_session_marker(
         context,
     )
     .await;
-    if let Ok(result) = result {
-        let _ = ensure_tool_ok(context, &result);
+    let result = match result {
+        Ok(result) => result,
+        Err(error) => {
+            cleanup_started_session(driver, session_id).await;
+            return Err(error);
+        }
+    };
+    if let Err(error) = ensure_tool_ok(context, &result) {
+        cleanup_started_session(driver, session_id).await;
+        return Err(error);
     }
     Ok(())
 }
 
-async fn enable_session_marker(
+async fn enable_session_marker_without_cleanup(
     driver: &ComputerUseDriver,
     session_id: &str,
     context: &str,
@@ -1558,33 +1566,25 @@ async fn enable_session_marker(
         json!({"session": session_id, "enabled": true}).to_string(),
         context,
     )
-    .await;
-    let result = match result {
-        Ok(result) => result,
-        Err(error) => {
-            cleanup_started_session(driver, session_id).await;
-            return Err(error);
-        }
-    };
-    if let Err(error) = ensure_tool_ok(context, &result) {
-        cleanup_started_session(driver, session_id).await;
-        return Err(error);
-    }
+    .await?;
+    ensure_tool_ok(context, &result)?;
     let result = call_driver_tool(
         &driver.driver,
         "set_agent_cursor_motion",
         json!({"session": session_id, "glide_duration_ms": CURSOR_GLIDE_MS}).to_string(),
         context,
     )
-    .await;
-    let result = match result {
-        Ok(result) => result,
-        Err(error) => {
-            cleanup_started_session(driver, session_id).await;
-            return Err(error);
-        }
-    };
-    if let Err(error) = ensure_tool_ok(context, &result) {
+    .await?;
+    ensure_tool_ok(context, &result)?;
+    Ok(())
+}
+
+async fn enable_session_marker(
+    driver: &ComputerUseDriver,
+    session_id: &str,
+    context: &str,
+) -> ComputerUseResult<()> {
+    if let Err(error) = enable_session_marker_without_cleanup(driver, session_id, context).await {
         cleanup_started_session(driver, session_id).await;
         return Err(error);
     }
@@ -1841,14 +1841,49 @@ impl ComputerUseDesktopSession {
         })
     }
 
+    /// Return the current marker metadata for this desktop session.
+    #[must_use]
+    pub fn marker(&self) -> &ComputerUseMarker {
+        &self.marker
+    }
+
     /// Suppress the fallback upstream purple cursor marker when `dcc-buddy`
     /// renders the live companion overlay instead.
-    pub fn set_suppress_upstream_cursor_marker(&mut self, suppress: bool) {
+    pub fn set_suppress_upstream_cursor_marker(&mut self, suppress: bool) -> ComputerUseResult<()> {
+        if self.active {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::InvalidAction,
+                "cannot change cursor marker suppression while desktop session is active",
+            ));
+        }
         self.suppress_upstream_cursor_marker = suppress;
         if suppress {
             self.marker.backend = "dcc-buddy";
             self.marker.visible = false;
+        } else {
+            self.marker.backend = "cua-driver-sdk";
         }
+        Ok(())
+    }
+
+    /// Restore the fallback upstream cursor marker if a `dcc-buddy` handoff
+    /// failed or disconnected during startup.
+    pub async fn restore_upstream_cursor_marker(&mut self) -> ComputerUseResult<()> {
+        if !self.suppress_upstream_cursor_marker {
+            return Ok(());
+        }
+        if self.active {
+            enable_session_marker_without_cleanup(
+                &self.driver,
+                &self.session_id,
+                "restore CUA desktop marker",
+            )
+            .await?;
+            self.marker.visible = self.driver.upstream_cursor_renderer_enabled();
+        }
+        self.suppress_upstream_cursor_marker = false;
+        self.marker.backend = "cua-driver-sdk";
+        Ok(())
     }
 
     pub async fn start(&mut self) -> ComputerUseResult<Value> {

@@ -77,7 +77,7 @@ pub(crate) async fn start_granted_window_session(
         agent_name,
         runtime_session_id,
     )?;
-    session.set_suppress_upstream_cursor_marker(suppress_upstream_cursor_marker);
+    session.set_suppress_upstream_cursor_marker(suppress_upstream_cursor_marker)?;
     if let Some(authorization) = native_target_authorization {
         session.set_native_task_authorization(authorization)?;
     }

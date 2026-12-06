@@ -49,11 +49,11 @@ is handled out-of-process by **`dcc-buddy-daemon`** (installed via
 `dcc-mcp-desktop`):
 
 ```powershell
-dcc-buddy ensure [--skin <voxy|orb|prism|path.skin.json|codex:<pet-id>>] [--json]
+dcc-buddy daemon [--skin <voxy|orb|prism|path.skin.json|codex:<pet-id>>]
 dcc-buddy status --json
 ```
 
-- **Zero-console Guardian keepalive**: `dcc-buddy ensure` idempotently starts or adopts `dcc-buddy-daemon --guardian` under the Windows GUI subsystem (`CREATE_NO_WINDOW`, zero black console popup), supervises 2 s `Ping` heartbeats with exponential backoff and a 5-in-60 s circuit breaker, tracks target window Z-order, clamps maximized windows to `MONITORINFO::rcWork` with DPI-safe header dock slots, and ghost-fades (`18%` alpha) + dodges aside when the human pointer approaches.
+- **Companion overlay daemon (`dcc-buddy` v0.2.2+)**: `dcc-buddy daemon` runs `dcc-buddy-daemon` out-of-process, tracks target window Z-order, clamps maximized windows to `MONITORINFO::rcWork` with DPI-safe header dock slots, and ghost-fades (`18%` alpha) + dodges aside when the human pointer approaches.
 - **Closed-loop ORAV gate before scene scripts or recordings**: Always inspect the initial exact-window `snapshot` first; if a startup splash card, welcome screen, or modal dialog (e.g. Blender Welcome Splash, Maya Home/Warning dialog) obscures the workspace, decide and execute the dismissal action via `dcc-cua` and verify with a fresh post-action snapshot before proceeding.
 
 - **Automatic `dcc-cua-host` telemetry**: `OpenSession` / `OpenDesktopSession`

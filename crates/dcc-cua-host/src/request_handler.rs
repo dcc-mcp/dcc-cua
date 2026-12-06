@@ -552,7 +552,7 @@ async fn handle_request_inner(
                 activate_before,
                 indicator_motion,
             };
-            let buddy_owns_cursor = buddy_client.is_connected();
+            let mut buddy_owns_cursor = buddy_client.is_connected();
             let (mut session, started) = timed(
                 Phase::SessionPreparation,
                 start_granted_window_session(
@@ -584,21 +584,6 @@ async fn handle_request_inner(
                 let _ = session.stop().await;
                 return Err(HostError::Protocol("CUA did not return a target".into()));
             };
-            let status = session.status();
-            let marker = status["marker"].clone();
-            let banner = status["banner"].clone();
-            let upstream_session = status["upstream_session"].clone();
-            let cursor = json!({
-                "visible": marker["visible"],
-                "shape": if buddy_owns_cursor { "dcc_buddy" } else { "mouse_pointer" },
-                "theme": started["cursor_theme"],
-                "render_backend": if buddy_owns_cursor {
-                    "dcc-buddy"
-                } else {
-                    cursor_render_backend(driver.upstream_cursor_renderer_enabled())
-                },
-                "motion_backend": if buddy_owns_cursor { "dcc-buddy" } else { "cua-driver-sdk" },
-            });
             let input_target = match input_target_from_cua(&session_id, &target) {
                 Ok(target) => target,
                 Err(error) => {
@@ -636,6 +621,37 @@ async fn handle_request_inner(
                 &mut session,
             )
             .await?;
+            if buddy_owns_cursor
+                && !buddy::emit_window_session_start(
+                    buddy_client,
+                    &session_id,
+                    target_process_id,
+                    target_window_handle,
+                    &agent_name,
+                    &target,
+                )
+            {
+                if let Err(error) = session.restore_upstream_cursor_marker().await {
+                    let _ = session.stop().await;
+                    return Err(error.into());
+                }
+                buddy_owns_cursor = false;
+            }
+            let status = session.status();
+            let marker = status["marker"].clone();
+            let banner = status["banner"].clone();
+            let upstream_session = status["upstream_session"].clone();
+            let cursor = json!({
+                "visible": marker["visible"],
+                "shape": if buddy_owns_cursor { "dcc_buddy" } else { "mouse_pointer" },
+                "theme": started["cursor_theme"],
+                "render_backend": if buddy_owns_cursor {
+                    "dcc-buddy"
+                } else {
+                    cursor_render_backend(driver.upstream_cursor_renderer_enabled())
+                },
+                "motion_backend": if buddy_owns_cursor { "dcc-buddy" } else { "cua-driver-sdk" },
+            });
             launch_sessions.remove(&session_id);
             let (input_readiness, observed_at) = crate::session_events::input_readiness_sample();
             let input_events =
@@ -703,14 +719,6 @@ async fn handle_request_inner(
                     idle_timeout: Duration::from_millis(idle_timeout_ms),
                     last_activity: Instant::now(),
                 },
-            );
-            buddy::emit_window_session_start(
-                buddy_client,
-                &session_id,
-                target_process_id,
-                target_window_handle,
-                &agent_name,
-                &target,
             );
             let mut response = json!({
                 "type": "session_opened",

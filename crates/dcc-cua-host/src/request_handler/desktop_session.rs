@@ -77,8 +77,17 @@ pub(super) async fn handle_open_desktop_session(
     let runtime_session_id = new_runtime_session_id("desktop");
     let mut session =
         driver.desktop_session_with_agent(agent_name.to_owned(), runtime_session_id.clone())?;
-    session.set_suppress_upstream_cursor_marker(buddy_client.is_connected());
-    let started = session.start().await?;
+    let buddy_requested = buddy_client.is_connected();
+    session.set_suppress_upstream_cursor_marker(buddy_requested)?;
+    let mut started = session.start().await?;
+    if buddy_requested && !buddy::emit_desktop_session_start(buddy_client, &session_id) {
+        if let Err(error) = session.restore_upstream_cursor_marker().await {
+            let _ = session.stop().await;
+            return Err(error.into());
+        }
+        started["marker"] = serde_json::to_value(session.marker())
+            .map_err(|error| HostError::Protocol(error.to_string()))?;
+    }
     let capability = format!("cua-desktop-{}", Uuid::new_v4());
     desktop_sessions.insert(
         session_id.clone(),
@@ -94,7 +103,6 @@ pub(super) async fn handle_open_desktop_session(
             latest_shared_image: None,
         },
     );
-    buddy::emit_desktop_session_start(buddy_client, &session_id);
     Ok((
         json!({
             "type":"desktop_session_opened",

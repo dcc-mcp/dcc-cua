@@ -83,12 +83,41 @@ impl ComputerUseSession {
 
     /// Suppress the fallback upstream agent cursor marker when `dcc-buddy` is
     /// connected and owns the visual companion overlay.
-    pub fn set_suppress_upstream_cursor_marker(&mut self, suppress: bool) {
+    pub fn set_suppress_upstream_cursor_marker(&mut self, suppress: bool) -> ComputerUseResult<()> {
+        if self.active || matches!(self.upstream_session_state, UpstreamSessionState::Active) {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::InvalidAction,
+                "cannot change cursor marker suppression while session is active",
+            ));
+        }
         self.suppress_upstream_cursor_marker = suppress;
         if suppress {
             self.marker.backend = "dcc-buddy";
             self.marker.visible = false;
+        } else {
+            self.marker.backend = "cua-driver-sdk";
         }
+        Ok(())
+    }
+
+    /// Restore the fallback upstream cursor marker if a `dcc-buddy` handoff
+    /// failed or disconnected during startup.
+    pub async fn restore_upstream_cursor_marker(&mut self) -> ComputerUseResult<()> {
+        if !self.suppress_upstream_cursor_marker {
+            return Ok(());
+        }
+        if matches!(self.upstream_session_state, UpstreamSessionState::Active) {
+            enable_session_marker_without_cleanup(
+                &self.driver,
+                &self.session_id,
+                "restore CUA cursor marker",
+            )
+            .await?;
+            self.marker.visible = self.driver.upstream_cursor_renderer_enabled();
+        }
+        self.suppress_upstream_cursor_marker = false;
+        self.marker.backend = "cua-driver-sdk";
+        Ok(())
     }
 
     /// Return the monotonic receipt for all action-scoped evidence.
