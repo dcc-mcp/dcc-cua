@@ -549,4 +549,22 @@ test("tab bridge pierces Shadow DOM, resolves aria-labelledby, and blocks occlud
   const okClick = call({ method: "click", snapshot_id: snap.result.snapshot_id, ref: snap.result.refs[0].ref });
   assert.equal(okClick.ok, true);
   assert.equal(shadowButton.clicks, 1);
+
+  // Human-in-the-loop pause blocks mutating clicks fail-closed until resumed.
+  const snap2 = call({ method: "snapshot", max_nodes: 10 });
+  assert.equal(snap2.ok, true);
+  let pauseResp: any;
+  listener!({ type: "dcc_cua_set_paused", paused: true }, {}, (val) => { pauseResp = val; });
+  assert.equal(pauseResp.ok, true);
+  assert.equal(pauseResp.paused, true);
+  const pausedClick = call({ method: "click", snapshot_id: snap2.result.snapshot_id, ref: snap2.result.refs[0].ref });
+  assert.equal(pausedClick.ok, false);
+  assert.equal(pausedClick.error.code, "paused_by_human");
+  assert.equal(shadowButton.clicks, 1);
+
+  listener!({ type: "dcc_cua_set_paused", paused: false }, {}, (val) => { pauseResp = val; });
+  assert.equal(pauseResp.paused, false);
+  const resumedClick = call({ method: "click", snapshot_id: snap2.result.snapshot_id, ref: snap2.result.refs[0].ref });
+  assert.equal(resumedClick.ok, true);
+  assert.equal(shadowButton.clicks, 2);
 });

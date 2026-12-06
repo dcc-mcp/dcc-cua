@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="manifest.open_in_tab" content="true" />
+    <title>DCC-CUA 浏览器伴侣控制面板</title>
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div class="shell">
+      <header class="topbar">
+        <div class="brand">
+          <div id="avatar-preview" class="avatar-preview" aria-hidden="true"></div>
+          <div>
+            <h1>DCC-CUA 浏览器伴侣</h1>
+            <p class="subtitle">与桌面端 DCC Buddy 同源的折角团视觉、按需灵动岛与最小权限站点授权</p>
+          </div>
+        </div>
+        <div class="session-pill" id="session-pill" data-tone="idle">
+          <span class="dot"></span>
+          <span id="session-label">未配对 · 点击工具栏图标或 Alt+Shift+P 配对当前标签页</span>
+          <div class="session-actions">
+            <button id="btn-pause" class="btn btn-ghost" type="button" disabled>暂停接管</button>
+            <button id="btn-unpair" class="btn btn-danger" type="button" disabled>断开配对</button>
+          </div>
+        </div>
+      </header>
+
+      <main class="grid">
+        <section class="col">
+          <article class="card">
+            <div class="card-head">
+              <h2>外观与动作节奏</h2>
+              <span class="tag">实时生效</span>
+            </div>
+
+            <div class="field">
+              <label>伴侣形态（对齐桌面端设计语言）</label>
+              <div class="segmented" id="seg-character" role="radiogroup" aria-label="伴侣形态">
+                <button type="button" data-value="fold_dango">折角团 Dango</button>
+                <button type="button" data-value="voxy">经典 Voxy</button>
+                <button type="button" data-value="minimal">极简取景框</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>顶部灵动岛策略</label>
+              <div class="segmented" id="seg-island" role="radiogroup" aria-label="灵动岛策略">
+                <button type="button" data-value="auto">按需自动</button>
+                <button type="button" data-value="always">常驻精简</button>
+                <button type="button" data-value="off">关闭</button>
+              </div>
+              <p class="hint">单步点击/输入保持局部四角取景框不抢戏；配对控制、大文件上传与接管状态自动在顶部灵动岛呈现。</p>
+            </div>
+
+            <div class="field">
+              <label>操作节奏档位</label>
+              <div class="segmented" id="seg-pace" role="radiogroup" aria-label="操作节奏">
+                <button type="button" data-value="fast">极速 · 0ms</button>
+                <button type="button" data-value="smooth">自然 · 140ms</button>
+                <button type="button" data-value="showcase">演示 · 280ms</button>
+              </div>
+              <p class="hint">自然/演示档会先让折角团到位并锁定四角取景框，再触发点击或输入，适合录屏展示与人眼跟随。</p>
+            </div>
+
+            <div class="toggles">
+              <label class="toggle-row">
+                <div>
+                  <strong>真人输入自动退让（Human Yield）</strong>
+                  <span>检测到真实鼠标点击或键盘输入时，立即收回白爪并半透明退让，绝不抢焦点</span>
+                </div>
+                <input id="chk-human-yield" type="checkbox" />
+              </label>
+
+              <label class="toggle-row">
+                <div>
+                  <strong>显示全屏边框提示</strong>
+                  <span>默认关闭，避免遮挡或干扰网页边缘排版</span>
+                </div>
+                <input id="chk-frame-border" type="checkbox" />
+              </label>
+            </div>
+          </article>
+
+          <article class="card">
+            <div class="card-head">
+              <h2>本次会话操作轨迹</h2>
+              <div class="inline-actions">
+                <button id="btn-refresh-log" class="btn btn-ghost btn-sm" type="button">刷新</button>
+                <button id="btn-clear-log" class="btn btn-ghost btn-sm" type="button">清空</button>
+              </div>
+            </div>
+            <p class="hint">仅记录动作类型与脱敏目标标识，永不记录密码框或表单输入明文。</p>
+            <ul id="action-log" class="log-list"></ul>
+          </article>
+        </section>
+
+        <section class="col">
+          <article class="card">
+            <div class="card-head">
+              <h2>站点授权策略（~/.dcc-cua/policy.json）</h2>
+              <span class="tag tag-amber">默认 Ask · 最小作用域</span>
+            </div>
+            <p class="hint">
+              通过精确域名规则授权后，<code>dcc-cua</code> 可在指定站点免弹窗自动配对与操作；未匹配域名仍强制人工确认。
+            </p>
+
+            <form id="policy-add-form" class="add-row">
+              <input
+                id="input-origin"
+                type="text"
+                placeholder="输入站点域名，如 https://studio.youtube.com"
+                autocomplete="off"
+              />
+              <button type="submit" class="btn btn-primary">添加站点</button>
+            </form>
+
+            <div class="quick-chips">
+              <button id="btn-add-current" type="button" class="chip chip-accent" hidden>
+                + 添加当前配对站点
+              </button>
+              <button type="button" class="chip" data-preset="https://studio.youtube.com">
+                + studio.youtube.com
+              </button>
+              <button type="button" class="chip" data-preset="https://github.com">
+                + github.com
+              </button>
+              <button type="button" class="chip" data-preset="https://pypi.org">
+                + pypi.org
+              </button>
+            </div>
+
+            <div id="policy-list" class="policy-list"></div>
+
+            <div class="code-box">
+              <div class="code-head">
+                <span>policy.json 预览</span>
+                <div class="inline-actions">
+                  <button id="btn-copy-json" class="btn btn-ghost btn-sm" type="button">复制 JSON</button>
+                  <button id="btn-copy-ps" class="btn btn-primary btn-sm" type="button">复制 PowerShell 写入命令</button>
+                  <button id="btn-copy-bash" class="btn btn-ghost btn-sm" type="button">复制 Bash 命令</button>
+                </div>
+              </div>
+              <pre id="policy-preview"></pre>
+            </div>
+          </article>
+        </section>
+      </main>
+    </div>
+
+    <div id="toast" class="toast" role="status" aria-live="polite"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>
