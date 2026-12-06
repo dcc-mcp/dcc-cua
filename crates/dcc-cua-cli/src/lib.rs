@@ -35,6 +35,7 @@ mod profile_package;
 mod profile_state;
 mod resident_host;
 mod secret_vault;
+mod semantic_memory;
 mod semantic_profile;
 mod task_script;
 mod update;
@@ -337,6 +338,10 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         cua_config::run(&flags)?;
         return Ok(());
     }
+    if command == "memory" {
+        semantic_memory::run(&flags)?;
+        return Ok(());
+    }
     if matches!(command.as_str(), "mcp-server" | "task-jsonl") {
         let route_config = parse_host_route_config(&flags)?;
         let framing = if command == "task-jsonl" {
@@ -428,6 +433,7 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
             dcc_cua_core::native_window_inventory(query.process_id, query.on_screen_only)
         {
             let windows = query.filter_inventory(windows?)?;
+            let windows = semantic_memory::rank_windows_by_workspace_tag(windows, &flags);
             stdoutln!("{}", serde_json::to_string_pretty(&windows)?);
             return Ok(());
         }
@@ -534,6 +540,7 @@ async fn list_windows(
         .list_windows_filtered(query.process_id, query.on_screen_only)
         .await?;
     let windows = query.filter_inventory(windows)?;
+    let windows = semantic_memory::rank_windows_by_workspace_tag(windows, flags);
     stdoutln!("{}", serde_json::to_string_pretty(&windows)?);
     Ok(())
 }
