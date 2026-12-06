@@ -673,9 +673,44 @@ export default defineUnlistedScript(() => {
     return entry.element;
   }
 
+  function revalidateDeferredTarget(
+    sessionNonce: string,
+    element: HTMLElement,
+    action: "click" | "type",
+    expectedName: string,
+    expectedRole: string,
+  ): void {
+    assertNotPausedByHuman();
+    if (!state.sessionNonce || state.sessionNonce !== sessionNonce || state.documentUrl !== location.href) {
+      throw Object.assign(new Error("pairing ended before deferred action dispatch"), {
+        code: "pairing_mismatch",
+      });
+    }
+    const vis = visibility(element);
+    const visOk = vis === "in_viewport" || vis === "offscreen";
+    if (
+      !element.isConnected ||
+      !visOk ||
+      !elementActions(element).includes(action) ||
+      elementName(element) !== expectedName ||
+      elementRole(element) !== expectedRole
+    ) {
+      throw Object.assign(new Error("target changed or detached during action lead-in"), {
+        code: "stale_observation",
+      });
+    }
+    if (action === "click" && isOccluded(element)) {
+      throw Object.assign(new Error("target element became occluded before click"), {
+        code: "element_occluded",
+      });
+    }
+  }
+
   function click(command: ClickCommand) {
     assertNotPausedByHuman();
     const element = resolveRef(command, "click");
+    const expectedName = elementName(element);
+    const expectedRole = elementRole(element);
     const rect = element.getBoundingClientRect();
     const cx = rect.left + rect.width * 0.5;
     const cy = rect.top + rect.height * 0.5;
@@ -741,19 +776,12 @@ export default defineUnlistedScript(() => {
     if (leadIn > 0) {
       return new Promise((resolve, reject) => {
         setTimeout(() => {
-          if (humanPaused) {
-            reject(
-              Object.assign(new Error("automation is paused by user takeover in the browser tab"), {
-                code: "paused_by_human",
-              }),
-            );
-            return;
+          try {
+            revalidateDeferredTarget(command.session_nonce, element, "click", expectedName, expectedRole);
+            resolve(dispatchClick());
+          } catch (err) {
+            reject(err);
           }
-          if (!element.isConnected) {
-            reject(Object.assign(new Error("target element disconnected before click"), { code: "stale_observation" }));
-            return;
-          }
-          resolve(dispatchClick());
         }, leadIn);
       });
     }
@@ -763,6 +791,8 @@ export default defineUnlistedScript(() => {
   function replaceText(command: TypeCommand) {
     assertNotPausedByHuman();
     const element = resolveRef(command, "type");
+    const expectedName = elementName(element);
+    const expectedRole = elementRole(element);
     if (element instanceof HTMLInputElement && ["password", "hidden"].includes(element.type)) {
       throw Object.assign(new Error("password fields remain a trusted human boundary"), {
         code: "trusted_human_required",
@@ -849,19 +879,8 @@ export default defineUnlistedScript(() => {
     if (leadIn > 0) {
       return new Promise((resolve, reject) => {
         setTimeout(() => {
-          if (humanPaused) {
-            reject(
-              Object.assign(new Error("automation is paused by user takeover in the browser tab"), {
-                code: "paused_by_human",
-              }),
-            );
-            return;
-          }
-          if (!element.isConnected) {
-            reject(Object.assign(new Error("target element disconnected before type"), { code: "stale_observation" }));
-            return;
-          }
           try {
+            revalidateDeferredTarget(command.session_nonce, element, "type", expectedName, expectedRole);
             resolve(dispatchType());
           } catch (err) {
             reject(err);

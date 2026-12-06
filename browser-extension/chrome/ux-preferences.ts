@@ -179,7 +179,8 @@ export function buildPolicyInstallCommands(policyJson: string): {
   const powershell = [
     "$dir = Join-Path $env:USERPROFILE '.dcc-cua'",
     "New-Item -ItemType Directory -Force -Path $dir | Out-Null",
-    `@'\n${escapedPs}\n'@ | Set-Content -Path (Join-Path $dir 'policy.json') -Encoding utf8`,
+    `$json = @'\n${escapedPs}\n'@`,
+    "[System.IO.File]::WriteAllText((Join-Path $dir 'policy.json'), $json, (New-Object System.Text.UTF8Encoding($false)))",
   ].join("\n");
 
   const bash = [

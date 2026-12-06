@@ -568,3 +568,70 @@ test("tab bridge pierces Shadow DOM, resolves aria-labelledby, and blocks occlud
   assert.equal(resumedClick.ok, true);
   assert.equal(shadowButton.clicks, 2);
 });
+
+test("deferred smooth pace revalidates pairing and target label before clicking", async () => {
+  let listener: (message: unknown, sender: unknown, response: (value: any) => void) => boolean;
+  let label = "Preview";
+  let clicks = 0;
+  class Btn {
+    tagName = "BUTTON";
+    type = "button";
+    hidden = false;
+    isConnected = true;
+    tabIndex = 0;
+    disabled = false;
+    isContentEditable = false;
+    get textContent() { return label; }
+    get innerText() { return label; }
+    getAttribute(name: string) { return name === "role" ? "button" : null; }
+    getBoundingClientRect() { return { top: 20, left: 20, bottom: 50, right: 120, width: 100, height: 30 }; }
+    matches(selector: string) { return selector === ":disabled" ? this.disabled : true; }
+    hasAttribute() { return false; }
+    click() { clicks += 1; }
+    dispatchEvent() { return true; }
+  }
+  const btn = new Btn();
+  const source = readFileSync(new URL("../entrypoints/tab-bridge.ts", import.meta.url), "utf8")
+    .replace(/^import[\s\S]*?;\r?\n/gm, "")
+    .replace("export default defineUnlistedScript", "defineUnlistedScript");
+  runInNewContext(stripTypeScriptTypes(source), {
+    browser: { runtime: { onMessage: { addListener(fn: typeof listener) { listener = fn; } } } },
+    defineUnlistedScript: (run: () => void) => run(),
+    validateContentCommand, isObject, MAX_UPLOAD_FILE_BYTES, MAX_UPLOAD_TOTAL_BYTES,
+    snapshotElementName, BrowserSwarmOverlay, atob, setTimeout, clearTimeout,
+    document: { title: "pace", querySelectorAll: () => [btn] },
+    location: { origin: "https://example.com", href: "https://example.com/pace" },
+    window: { innerWidth: 800, innerHeight: 600 },
+    crypto: { randomUUID },
+    HTMLElement: Btn, HTMLInputElement: class {}, HTMLTextAreaElement: class {},
+    getComputedStyle: () => ({ display: "block", visibility: "visible", opacity: "1" }),
+  });
+  const callAsync = (data: Record<string, unknown>) =>
+    new Promise<any>((resolve) => {
+      listener!(
+        { type: "dcc_cua_command", command: { schema: "dcc-cua.browser-extension.v1", session_nonce: "pair-pace", ...data } },
+        {},
+        resolve,
+      );
+    });
+  assert.equal((await callAsync({ method: "pair" })).ok, true);
+  listener!({ type: "dcc_cua_ux_prefs_update", prefs: { pace: "smooth" } }, {}, () => {});
+
+  // 1. Target mutates from Preview -> Delete during lead-in -> must reject stale_observation!
+  const snap1 = await callAsync({ method: "snapshot", max_nodes: 10 });
+  const click1Promise = callAsync({ method: "click", snapshot_id: snap1.result.snapshot_id, ref: snap1.result.refs[0].ref });
+  label = "Delete";
+  const click1 = await click1Promise;
+  assert.equal(click1.ok, false);
+  assert.equal(click1.error.code, "stale_observation");
+  assert.equal(clicks, 0);
+
+  // 2. Session unpaired during lead-in -> must reject pairing_mismatch!
+  const snap2 = await callAsync({ method: "snapshot", max_nodes: 10 });
+  const click2Promise = callAsync({ method: "click", snapshot_id: snap2.result.snapshot_id, ref: snap2.result.refs[0].ref });
+  listener!({ type: "dcc_cua_session_unpaired" }, {}, () => {});
+  const click2 = await click2Promise;
+  assert.equal(click2.ok, false);
+  assert.equal(click2.error.code, "pairing_mismatch");
+  assert.equal(clicks, 0);
+});

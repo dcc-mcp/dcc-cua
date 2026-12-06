@@ -486,35 +486,43 @@ export default defineBackground(() => {
   });
 
   // Trusted UI & Human-in-the-Loop message bridge (Dynamic Island <-> Options Panel).
-  const runtimeOnMessage = (
-    browser.runtime as {
-      onMessage?: {
-        addListener?: (
-          fn: (
-            message: unknown,
-            sender: { tab?: { id?: number } },
-            sendResponse: (value: unknown) => void,
-          ) => boolean | void,
-        ) => void;
-      };
-      openOptionsPage?: () => Promise<void> | void;
+  const runtimeApi = browser.runtime as {
+    id?: string;
+    getURL?: (path: string) => string;
+    onMessage?: {
+      addListener?: (
+        fn: (
+          message: unknown,
+          sender: { id?: string; url?: string; tab?: { id?: number } },
+          sendResponse: (value: unknown) => void,
+        ) => boolean | void,
+      ) => void;
+    };
+    openOptionsPage?: () => Promise<void> | void;
+  };
+  function isTrustedOptionsSender(sender: { id?: string; url?: string }): boolean {
+    if (sender.id && runtimeApi.id && sender.id !== runtimeApi.id) return false;
+    if (typeof sender.url !== "string" || typeof runtimeApi.getURL !== "function") {
+      return false;
     }
-  ).onMessage;
+    const optionsUrl = runtimeApi.getURL("options.html");
+    return sender.url === optionsUrl || sender.url.startsWith(`${optionsUrl}?`) || sender.url.startsWith(`${optionsUrl}#`);
+  }
+  const runtimeOnMessage = runtimeApi.onMessage;
   if (typeof runtimeOnMessage?.addListener === "function") {
     runtimeOnMessage.addListener((message, sender, sendResponse) => {
       if (!isObject(message) || typeof message.type !== "string") return false;
       if (message.type === "dcc_cua_open_panel") {
-        const openOpts = (browser.runtime as { openOptionsPage?: () => Promise<void> | void })
-          .openOptionsPage;
-        if (typeof openOpts === "function") {
-          void Promise.resolve(openOpts()).catch(() => {});
+        if (typeof runtimeApi.openOptionsPage === "function") {
+          void Promise.resolve(runtimeApi.openOptionsPage()).catch(() => {});
         }
         sendResponse({ ok: true });
         return false;
       }
       if (message.type === "dcc_cua_user_unpair") {
-        const targetTabId = sender.tab?.id ?? nativePortTabId;
-        if (typeof targetTabId === "number") {
+        const isOptions = isTrustedOptionsSender(sender);
+        const targetTabId = isOptions ? nativePortTabId : sender.tab?.id;
+        if (typeof targetTabId === "number" && (isOptions || targetTabId === nativePortTabId)) {
           clearTabPairing(targetTabId);
           recordAction("unpair", "", "user disconnected", "ok");
           void browser.tabs.sendMessage(targetTabId, { type: "dcc_cua_session_unpaired" }).catch(() => {});
@@ -531,7 +539,7 @@ export default defineBackground(() => {
         return false;
       }
       if (message.type === "dcc_cua_set_paused") {
-        if (sender.tab) {
+        if (!isTrustedOptionsSender(sender)) {
           sendResponse({ ok: false });
           return false;
         }
@@ -546,7 +554,7 @@ export default defineBackground(() => {
         return false;
       }
       if (message.type === "dcc_cua_update_prefs") {
-        if (sender.tab) {
+        if (!isTrustedOptionsSender(sender)) {
           sendResponse({ ok: false });
           return false;
         }
@@ -573,7 +581,7 @@ export default defineBackground(() => {
         return true;
       }
       if (message.type === "dcc_cua_panel_state") {
-        if (sender.tab) {
+        if (!isTrustedOptionsSender(sender)) {
           sendResponse({ ok: false });
           return false;
         }
@@ -604,7 +612,7 @@ export default defineBackground(() => {
         return true;
       }
       if (message.type === "dcc_cua_clear_action_log") {
-        if (sender.tab) {
+        if (!isTrustedOptionsSender(sender)) {
           sendResponse({ ok: false });
           return false;
         }

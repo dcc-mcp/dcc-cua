@@ -106,6 +106,8 @@ test("policy builder validates origins, deduplicates rules, and produces strict 
   const cmds = buildPolicyInstallCommands(jsonText);
   assert.match(cmds.powershell, /USERPROFILE/);
   assert.match(cmds.powershell, /policy\.json/);
+  assert.match(cmds.powershell, /UTF8Encoding\(\$false\)/);
+  assert.doesNotMatch(cmds.powershell, /Set-Content\s+.*-Encoding\s+utf8/i);
   assert.match(cmds.bash, /\$HOME\/\.dcc-cua/);
 });
 

@@ -1374,6 +1374,7 @@ export class BrowserSwarmOverlay {
     const panelBtn = island.querySelector<HTMLButtonElement>(".island-panel");
     const stopBtn = island.querySelector<HTMLButtonElement>(".island-stop");
     pauseBtn?.addEventListener("click", (ev) => {
+      if (!ev.isTrusted) return;
       ev.stopPropagation();
       const nextPaused = !this.islandState.paused;
       this.islandState.paused = nextPaused;
@@ -1382,10 +1383,12 @@ export class BrowserSwarmOverlay {
       this.callbacks.onPauseToggle?.(nextPaused);
     });
     panelBtn?.addEventListener("click", (ev) => {
+      if (!ev.isTrusted) return;
       ev.stopPropagation();
       this.callbacks.onOpenPanel?.();
     });
     stopBtn?.addEventListener("click", (ev) => {
+      if (!ev.isTrusted) return;
       ev.stopPropagation();
       this.callbacks.onUnpairRequest?.();
     });
