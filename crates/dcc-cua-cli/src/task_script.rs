@@ -65,6 +65,8 @@ pub(crate) struct ScriptStep {
     #[serde(default)]
     pub(crate) element_token: Option<String>,
     #[serde(default)]
+    pub(crate) accessibility_state_id: Option<String>,
+    #[serde(default)]
     pub(crate) text: Option<String>,
     #[serde(default)]
     pub(crate) delay_ms: Option<u64>,
@@ -202,10 +204,20 @@ pub(crate) fn expand_step_tool_and_arguments(step: &ScriptStep) -> (String, Valu
                 if let Some(mode) = &step.delivery_mode {
                     action.insert("delivery_mode".into(), json!(mode));
                 }
-                json!({
-                    "observation_id": "$last_observation",
-                    "action": Value::Object(action),
-                })
+                let mut params = serde_json::Map::new();
+                params.insert("observation_id".into(), json!("$last_observation"));
+                if step.element_token.is_some() {
+                    params.insert(
+                        "accessibility_state_id".into(),
+                        json!(
+                            step.accessibility_state_id
+                                .as_deref()
+                                .unwrap_or("$last_accessibility_state")
+                        ),
+                    );
+                }
+                params.insert("action".into(), Value::Object(action));
+                Value::Object(params)
             }
             "type" => {
                 let mut action = serde_json::Map::new();
@@ -226,10 +238,20 @@ pub(crate) fn expand_step_tool_and_arguments(step: &ScriptStep) -> (String, Valu
                 if let Some(delay) = step.delay_ms {
                     action.insert("delay_ms".into(), json!(delay));
                 }
-                json!({
-                    "observation_id": "$last_observation",
-                    "action": Value::Object(action),
-                })
+                let mut params = serde_json::Map::new();
+                params.insert("observation_id".into(), json!("$last_observation"));
+                if step.element_token.is_some() {
+                    params.insert(
+                        "accessibility_state_id".into(),
+                        json!(
+                            step.accessibility_state_id
+                                .as_deref()
+                                .unwrap_or("$last_accessibility_state")
+                        ),
+                    );
+                }
+                params.insert("action".into(), Value::Object(action));
+                Value::Object(params)
             }
             _ => unreachable!("validated op"),
         };
@@ -258,9 +280,15 @@ pub(crate) fn prepare_step_arguments(
     mut arguments: Value,
     task_id: Option<&str>,
     last_observation: Option<&str>,
+    last_accessibility_state: Option<&str>,
     default_delivery_mode: DeliveryModeDefault,
 ) -> Value {
-    substitute_placeholders(&mut arguments, task_id, last_observation);
+    substitute_placeholders(
+        &mut arguments,
+        task_id,
+        last_observation,
+        last_accessibility_state,
+    );
     if tool == "dcc_cua_task_call"
         && arguments.get("method").and_then(Value::as_str) == Some("execute_action")
         && let Some(action) = arguments
@@ -279,6 +307,7 @@ fn substitute_placeholders(
     value: &mut Value,
     task_id: Option<&str>,
     last_observation: Option<&str>,
+    last_accessibility_state: Option<&str>,
 ) {
     match value {
         Value::String(text) => {
@@ -286,20 +315,24 @@ fn substitute_placeholders(
                 if let Some(id) = task_id {
                     *text = id.to_owned();
                 }
-            } else if text == "$last_observation"
-                && let Some(obs) = last_observation
+            } else if text == "$last_observation" {
+                if let Some(obs) = last_observation {
+                    *text = obs.to_owned();
+                }
+            } else if text == "$last_accessibility_state"
+                && let Some(state_id) = last_accessibility_state
             {
-                *text = obs.to_owned();
+                *text = state_id.to_owned();
             }
         }
         Value::Array(items) => {
             for item in items {
-                substitute_placeholders(item, task_id, last_observation);
+                substitute_placeholders(item, task_id, last_observation, last_accessibility_state);
             }
         }
         Value::Object(map) => {
             for child in map.values_mut() {
-                substitute_placeholders(child, task_id, last_observation);
+                substitute_placeholders(child, task_id, last_observation, last_accessibility_state);
             }
         }
         _ => {}
@@ -311,6 +344,7 @@ fn extract_task_and_observation(
     result: &Value,
     task_id: &mut Option<String>,
     last_observation: &mut Option<String>,
+    last_accessibility_state: &mut Option<String>,
 ) {
     let structured = result.get("structuredContent").unwrap_or(result);
     if tool == "start_task"
@@ -337,8 +371,21 @@ fn extract_task_and_observation(
                 .filter(|obs| !obs.is_empty())
             {
                 *last_observation = Some(obs.to_owned());
-                return;
+                break;
             }
+        }
+        if let Some(state_id) = container
+            .get("accessibility_state_id")
+            .and_then(Value::as_str)
+            .or_else(|| {
+                container
+                    .get("accessibility")
+                    .and_then(|acc| acc.get("state_id"))
+                    .and_then(Value::as_str)
+            })
+            .filter(|id| !id.is_empty())
+        {
+            *last_accessibility_state = Some(state_id.to_owned());
         }
     }
 }
@@ -386,6 +433,7 @@ async fn run_script(
     let mut session = ScriptServerSession::new(diagnostics_dir, route_config)?;
     let mut task_id: Option<String> = None;
     let mut last_observation: Option<String> = None;
+    let mut last_accessibility_state: Option<String> = None;
     let mut results = Vec::with_capacity(script.steps.len());
     let mut all_ok = true;
 
@@ -421,6 +469,7 @@ async fn run_script(
                 raw_arguments.clone(),
                 task_id.as_deref(),
                 last_observation.as_deref(),
+                last_accessibility_state.as_deref(),
                 script.default_delivery_mode,
             );
             match session.call_tool(tool, prepared).await {
@@ -430,6 +479,7 @@ async fn run_script(
                         &tool_result,
                         &mut task_id,
                         &mut last_observation,
+                        &mut last_accessibility_state,
                     );
                     let is_tool_error = tool_result.get("isError") == Some(&json!(true));
                     let missing = missing_expected_substrings(&tool_result, &step.expect_contains);

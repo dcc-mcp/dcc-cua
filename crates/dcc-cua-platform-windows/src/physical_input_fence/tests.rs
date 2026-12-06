@@ -1129,3 +1129,19 @@ fn partial_key_sequence_chord_releases_only_inserted_modifiers() {
         )
     );
 }
+
+#[rstest]
+fn paced_text_rejects_total_pause_exceeding_input_timeout_budget() {
+    let mut backend = FakeBackend::new();
+    // 61 newlines at delay_ms=200 -> 61 * 200ms = 12_200ms > 12_000ms budget
+    let dense_newlines = "\n".repeat(61);
+    let err = run_text_with_delay(&mut backend, fence(), &dense_newlines, 200).unwrap_err();
+    assert_eq!(err.reason, Reason::InvalidRequest);
+    assert!(backend.mutations.is_empty());
+
+    // 60 newlines at delay_ms=200 -> 12_000ms fits within the budget
+    let within_budget = "\n".repeat(60);
+    let outcome = run_text_with_delay(&mut backend, fence(), &within_budget, 200).unwrap();
+    assert!(outcome.delivery_completed);
+    assert_eq!(backend.clock, 12_000);
+}

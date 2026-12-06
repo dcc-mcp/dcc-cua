@@ -34,7 +34,8 @@
     {
       "id": "outlook-browser-dom",
       "route": "browser_dom",
-      "capabilities": ["browser_dom_v1", "exact_tab_binding_v1"]
+      "capabilities": ["browser_dom_v1", "exact_tab_binding_v1"],
+      "optional": true
     },
     {
       "id": "outlook-uia",

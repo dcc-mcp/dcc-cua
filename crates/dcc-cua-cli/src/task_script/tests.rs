@@ -40,15 +40,18 @@ fn prepare_step_arguments_substitutes_variables_and_defaults_background_delivery
             "method": "execute_action",
             "params": {
                 "observation_id": "$last_observation",
+                "accessibility_state_id": "$last_accessibility_state",
                 "action": { "action": "click", "control_id": "ok" }
             }
         }),
         Some("task-42"),
         Some("obs-7"),
+        Some("acc-9"),
         DeliveryModeDefault::Background,
     );
     assert_eq!(prepared["task_id"], "task-42");
     assert_eq!(prepared["params"]["observation_id"], "obs-7");
+    assert_eq!(prepared["params"]["accessibility_state_id"], "acc-9");
     assert_eq!(prepared["params"]["action"]["delivery_mode"], "background");
 
     let explicit_foreground = prepare_step_arguments(
@@ -63,6 +66,7 @@ fn prepare_step_arguments_substitutes_variables_and_defaults_background_delivery
         }),
         Some("task-42"),
         Some("obs-7"),
+        Some("acc-9"),
         DeliveryModeDefault::Background,
     );
     assert_eq!(
@@ -160,7 +164,24 @@ fn op_click_uses_raw_coordinates_or_semantic_element_token() {
     assert_eq!(action["action"], "right_click");
     assert_eq!(action["input_kind"], "semantic");
     assert_eq!(action["element_token"], "tok-7");
+    assert_eq!(
+        arguments["params"]["accessibility_state_id"],
+        "$last_accessibility_state"
+    );
     assert!(action.get("x").is_none());
+
+    let explicit_state: super::ScriptStep = serde_json::from_value(json!({
+        "op": "click",
+        "element_token": "tok-8",
+        "accessibility_state_id": "acc-explicit-1"
+    }))
+    .unwrap();
+    let (_, arguments) = expand_step_tool_and_arguments(&explicit_state);
+    assert_eq!(
+        arguments["params"]["accessibility_state_id"],
+        "acc-explicit-1"
+    );
+    assert!(arguments["params"].get("observation_id").is_some());
 }
 
 #[rstest]

@@ -823,10 +823,11 @@ fn text_events(text: &str) -> Result<Vec<Event>, Reason> {
     Ok(result)
 }
 
-/// Total wall-clock budget for paced text delivery, including every chunk and
-/// line-break pause. Keeps a single typing request bounded even for dense
-/// newline input (see `MAX_PACED_TEXT_TOTAL_MS`).
-const MAX_PACED_TEXT_TOTAL_MS: u64 = 30_000;
+/// Total wall-clock pause budget for a single paced `type` / `type_chars` call.
+/// Kept strictly below the 15-second `INPUT_CALL_TIMEOUT` so accepted requests
+/// cannot time out mid-delivery into `CompletionUnknown`, even with dense
+/// newline input (see `paced_text_budget_ms`).
+const MAX_PACED_TEXT_TOTAL_MS: u64 = 12_000;
 
 /// Sum the pauses the streaming state machine will actually issue, without
 /// delivering anything. Mirrors the chunk flush and newline branches below so

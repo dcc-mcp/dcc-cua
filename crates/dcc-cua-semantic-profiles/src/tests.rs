@@ -99,6 +99,10 @@ fn maya_profile_uses_os_native_dialogs() {
 #[rstest]
 fn outlook_targets_cover_all_declared_locales_and_match_localized_elements() {
     let profile = builtin_profile("outlook").expect("Outlook profile");
+    assert!(
+        profile.capability_probes.iter().all(|probe| probe.optional),
+        "Outlook probes must remain optional so native Outlook is not blocked by a missing browser bridge"
+    );
     let expected = [
         "zh-CN", "zh-TW", "ja-JP", "ko-KR", "de-DE", "fr-FR", "es-ES", "pt-BR",
     ];

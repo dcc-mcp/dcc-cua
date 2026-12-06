@@ -95,6 +95,34 @@ fn xml_escape(input: &str) -> String {
         .replace('>', "&gt;")
 }
 
+fn format_command_failure(context: &str, output: &std::process::Output) -> String {
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    format!(
+        "{context} failed ({}): {} {}",
+        output.status,
+        stdout.trim(),
+        stderr.trim()
+    )
+}
+
+pub(crate) fn is_ignorable_teardown_error(stdout: &str, stderr: &str) -> bool {
+    let combined = format!("{stdout} {stderr}").to_ascii_lowercase();
+    [
+        "not loaded",
+        "does not exist",
+        "cannot find",
+        "no such file",
+        "not found",
+        "not currently running",
+        "could not find specified service",
+        "not running",
+        "unit file",
+    ]
+    .iter()
+    .any(|needle| combined.contains(needle))
+}
+
 pub(crate) fn install(flags: &[String]) -> Result<Value, Box<dyn Error>> {
     let exe = std::env::current_exe()?;
     let endpoint = flag_value(flags, "--endpoint");
@@ -105,22 +133,21 @@ pub(crate) fn install(flags: &[String]) -> Result<Value, Box<dyn Error>> {
         let args = build_windows_schtasks_create_args(&exe, endpoint.as_deref());
         let output = Command::new("schtasks").args(&args).output()?;
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            return Err(format!(
-                "schtasks /Create failed ({}): {} {}",
-                output.status,
-                stdout.trim(),
-                stderr.trim()
-            )
-            .into());
+            return Err(format_command_failure("schtasks /Create", &output).into());
         }
         let mut started = false;
         if start_now {
             let run_out = Command::new("schtasks")
                 .args(["/Run", "/TN", WINDOWS_TASK_NAME])
                 .output()?;
-            started = run_out.status.success();
+            if !run_out.status.success() {
+                return Err(format!(
+                    "{} (scheduled task {WINDOWS_TASK_NAME} was registered)",
+                    format_command_failure("schtasks /Run", &run_out)
+                )
+                .into());
+            }
+            started = true;
         }
         Ok(json!({
             "type": "host_service_installed",
@@ -143,13 +170,33 @@ pub(crate) fn install(flags: &[String]) -> Result<Value, Box<dyn Error>> {
         std::fs::write(&plist_path, plist)?;
         let mut started = false;
         if start_now {
-            let _ = Command::new("launchctl")
+            let unload = Command::new("launchctl")
                 .args(["unload", &plist_path.display().to_string()])
-                .output();
+                .output()?;
+            if !unload.status.success() {
+                let stdout = String::from_utf8_lossy(&unload.stdout);
+                let stderr = String::from_utf8_lossy(&unload.stderr);
+                if !is_ignorable_teardown_error(&stdout, &stderr) {
+                    return Err(format!(
+                        "{} (plist written to {})",
+                        format_command_failure("launchctl unload", &unload),
+                        plist_path.display()
+                    )
+                    .into());
+                }
+            }
             let load = Command::new("launchctl")
                 .args(["load", "-w", &plist_path.display().to_string()])
                 .output()?;
-            started = load.status.success();
+            if !load.status.success() {
+                return Err(format!(
+                    "{} (plist written to {})",
+                    format_command_failure("launchctl load -w", &load),
+                    plist_path.display()
+                )
+                .into());
+            }
+            started = true;
         }
         Ok(json!({
             "type": "host_service_installed",
@@ -173,15 +220,42 @@ pub(crate) fn install(flags: &[String]) -> Result<Value, Box<dyn Error>> {
             &unit_path,
             build_linux_systemd_unit(&exe, endpoint.as_deref()),
         )?;
-        let _ = Command::new("systemctl")
+        let reload = Command::new("systemctl")
             .args(["--user", "daemon-reload"])
-            .output();
+            .output()?;
+        if !reload.status.success() {
+            return Err(format!(
+                "{} (unit written to {})",
+                format_command_failure("systemctl --user daemon-reload", &reload),
+                unit_path.display()
+            )
+            .into());
+        }
+        let enable = Command::new("systemctl")
+            .args(["--user", "enable", LINUX_SYSTEMD_UNIT])
+            .output()?;
+        if !enable.status.success() {
+            return Err(format!(
+                "{} (unit written to {})",
+                format_command_failure("systemctl --user enable", &enable),
+                unit_path.display()
+            )
+            .into());
+        }
         let mut started = false;
         if start_now {
-            let enable = Command::new("systemctl")
-                .args(["--user", "enable", "--now", LINUX_SYSTEMD_UNIT])
+            let restart = Command::new("systemctl")
+                .args(["--user", "restart", LINUX_SYSTEMD_UNIT])
                 .output()?;
-            started = enable.status.success();
+            if !restart.status.success() {
+                return Err(format!(
+                    "{} (unit enabled at {})",
+                    format_command_failure("systemctl --user restart", &restart),
+                    unit_path.display()
+                )
+                .into());
+            }
+            started = true;
         }
         Ok(json!({
             "type": "host_service_installed",
@@ -199,17 +273,35 @@ pub(crate) fn install(flags: &[String]) -> Result<Value, Box<dyn Error>> {
 pub(crate) fn uninstall() -> Result<Value, Box<dyn Error>> {
     #[cfg(target_os = "windows")]
     {
-        let _ = Command::new("schtasks")
+        let end = Command::new("schtasks")
             .args(["/End", "/TN", WINDOWS_TASK_NAME])
-            .output();
+            .output()?;
+        if !end.status.success() {
+            let stdout = String::from_utf8_lossy(&end.stdout);
+            let stderr = String::from_utf8_lossy(&end.stderr);
+            if !is_ignorable_teardown_error(&stdout, &stderr) {
+                return Err(format_command_failure("schtasks /End", &end).into());
+            }
+        }
         let output = Command::new("schtasks")
             .args(["/Delete", "/TN", WINDOWS_TASK_NAME, "/F"])
             .output()?;
+        let removed = if output.status.success() {
+            true
+        } else {
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if is_ignorable_teardown_error(&stdout, &stderr) {
+                false
+            } else {
+                return Err(format_command_failure("schtasks /Delete", &output).into());
+            }
+        };
         Ok(json!({
             "type": "host_service_uninstalled",
             "platform": "windows",
             "service_name": WINDOWS_TASK_NAME,
-            "removed": output.status.success(),
+            "removed": removed,
         }))
     }
 
@@ -219,15 +311,20 @@ pub(crate) fn uninstall() -> Result<Value, Box<dyn Error>> {
         let plist_path = Path::new(&home).join(format!(
             "Library/LaunchAgents/{MACOS_LAUNCH_AGENT_LABEL}.plist"
         ));
-        let _ = Command::new("launchctl")
-            .args(["unload", "-w", &plist_path.display().to_string()])
-            .output();
-        let removed = if plist_path.exists() {
+        if plist_path.exists() {
+            let unload = Command::new("launchctl")
+                .args(["unload", "-w", &plist_path.display().to_string()])
+                .output()?;
+            if !unload.status.success() {
+                let stdout = String::from_utf8_lossy(&unload.stdout);
+                let stderr = String::from_utf8_lossy(&unload.stderr);
+                if !is_ignorable_teardown_error(&stdout, &stderr) {
+                    return Err(format_command_failure("launchctl unload -w", &unload).into());
+                }
+            }
             std::fs::remove_file(&plist_path)?;
-            true
-        } else {
-            false
-        };
+        }
+        let removed = !plist_path.exists();
         Ok(json!({
             "type": "host_service_uninstalled",
             "platform": "macos",
@@ -242,9 +339,18 @@ pub(crate) fn uninstall() -> Result<Value, Box<dyn Error>> {
         let unit_path = Path::new(&home)
             .join(".config/systemd/user")
             .join(LINUX_SYSTEMD_UNIT);
-        let _ = Command::new("systemctl")
+        let disable = Command::new("systemctl")
             .args(["--user", "disable", "--now", LINUX_SYSTEMD_UNIT])
-            .output();
+            .output()?;
+        if !disable.status.success() {
+            let stdout = String::from_utf8_lossy(&disable.stdout);
+            let stderr = String::from_utf8_lossy(&disable.stderr);
+            if !is_ignorable_teardown_error(&stdout, &stderr) {
+                return Err(
+                    format_command_failure("systemctl --user disable --now", &disable).into(),
+                );
+            }
+        }
         let removed = if unit_path.exists() {
             std::fs::remove_file(&unit_path)?;
             true
