@@ -134,3 +134,105 @@ fn windows_discovery_accepts_only_the_exact_executable_or_its_stem() {
         &json!({"app_name":"Figma Helper.exe","backend":"windows-native-window-inventory"})
     ));
 }
+
+#[rstest]
+#[case::ime_class_default_ime(Some("IME"), Some("Default IME"), false, false, Some((0, 0)), true)]
+#[case::ime_class_visible_nonzero(Some("IME"), Some("Default IME"), true, false, Some((100, 30)), true)]
+#[case::msctfime_class(Some("MSCTFIME UI"), Some("MSCTFIME UI"), false, false, Some((120, 40)), true)]
+#[case::invisible_default_ime_title_without_class(None, Some("Default IME"), false, false, Some((120, 40)), true)]
+#[case::invisible_msctfime_title_without_class(None, Some("MSCTFIME UI"), false, false, Some((120, 40)), true)]
+#[case::zero_area_invisible(Some("Notepad"), Some("Helper"), false, false, Some((0, 0)), true)]
+#[case::zero_area_visible(Some("UnrealWindow"), Some(""), true, false, Some((0, 0)), true)]
+#[case::zero_width_only(Some("Chrome_WidgetWin_1"), Some(""), false, false, Some((0, 400)), true)]
+#[case::zero_height_only(Some("Chrome_WidgetWin_1"), Some(""), false, false, Some((400, 0)), true)]
+#[case::minimized_real_window_kept(Some("Notepad"), Some("Untitled - Notepad"), false, true, Some((160, 28)), false)]
+#[case::minimized_zero_bounds_real_window_kept(Some("UnrealWindow"), Some("Unreal Editor"), false, true, Some((0, 0)), false)]
+#[case::normal_visible_notepad_kept(Some("Notepad"), Some("notes.txt - Notepad"), true, false, Some((960, 720)), false)]
+#[case::hidden_non_ime_nonzero_kept(Some("DccCuaPixelsOnlyFixture"), Some("blocker"), false, false, Some((320, 240)), false)]
+fn ghost_ime_and_zero_area_window_predicate(
+    #[case] class_name: Option<&str>,
+    #[case] title: Option<&str>,
+    #[case] visible: bool,
+    #[case] minimized: bool,
+    #[case] dimensions: Option<(i32, i32)>,
+    #[case] expected_ghost: bool,
+) {
+    assert_eq!(
+        is_ghost_window(class_name, title, visible, minimized, dimensions),
+        expected_ghost
+    );
+}
+
+#[rstest]
+fn filter_inventory_strips_ghost_ime_and_zero_area_rows_while_keeping_real_windows() {
+    let real_notepad = json!({
+        "pid": 1001,
+        "window_id": 10,
+        "title": "notes.txt - Notepad",
+        "app_name": "Notepad.exe",
+        "bounds": {"x": 100, "y": 100, "width": 800, "height": 600},
+        "is_on_screen": true,
+        "minimized": false,
+        "metadata_complete": true,
+        "backend": "windows-native-window-inventory",
+    });
+    let minimized_ue = json!({
+        "pid": 1001,
+        "window_id": 11,
+        "title": "Unreal Editor",
+        "app_name": "Notepad.exe",
+        "bounds": {"x": -32000, "y": -32000, "width": 160, "height": 28},
+        "is_on_screen": false,
+        "minimized": true,
+        "metadata_complete": true,
+        "backend": "windows-native-window-inventory",
+    });
+    let default_ime = json!({
+        "pid": 1001,
+        "window_id": 12,
+        "title": "Default IME",
+        "app_name": "Notepad.exe",
+        "bounds": {"x": 0, "y": 0, "width": 0, "height": 0},
+        "is_on_screen": false,
+        "minimized": false,
+        "metadata_complete": true,
+        "backend": "windows-native-window-inventory",
+    });
+    let msctfime = json!({
+        "pid": 1001,
+        "window_id": 13,
+        "title": "MSCTFIME UI",
+        "app_name": "Notepad.exe",
+        "bounds": {"x": 0, "y": 0, "width": 120, "height": 40},
+        "is_on_screen": false,
+        "minimized": false,
+        "metadata_complete": true,
+        "backend": "windows-native-window-inventory",
+    });
+    let zero_size_ghost = json!({
+        "pid": 1001,
+        "window_id": 14,
+        "title": "",
+        "app_name": "Notepad.exe",
+        "bounds": {"x": 0, "y": 0, "width": 0, "height": 0},
+        "is_on_screen": false,
+        "minimized": false,
+        "metadata_complete": true,
+        "backend": "windows-native-window-inventory",
+    });
+
+    let query = crate::ComputerUseWindowQuery {
+        process_id: Some(1001),
+        ..Default::default()
+    };
+    let filtered = query
+        .filter_inventory(vec![
+            real_notepad.clone(),
+            minimized_ue.clone(),
+            default_ime,
+            msctfime,
+            zero_size_ghost,
+        ])
+        .unwrap();
+    assert_eq!(filtered, vec![real_notepad, minimized_ue]);
+}

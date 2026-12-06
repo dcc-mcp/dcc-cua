@@ -738,6 +738,28 @@ impl ComputerUseDriver {
         session_id: impl Into<String>,
         start_request: &ComputerUseSessionStartRequest,
     ) -> ComputerUseResult<(ComputerUseSession, Value)> {
+        self.owned_browser_session_with_agent_with_marker(
+            launch,
+            app_name,
+            agent_name,
+            session_id,
+            start_request,
+            false,
+        )
+        .await
+    }
+
+    /// Launch an owned browser session, optionally suppressing the upstream
+    /// cursor marker when `dcc-buddy` owns visual companion rendering.
+    pub async fn owned_browser_session_with_agent_with_marker(
+        &self,
+        launch: ComputerUseOwnedBrowserLaunchSpec,
+        app_name: impl Into<String>,
+        agent_name: impl Into<String>,
+        session_id: impl Into<String>,
+        start_request: &ComputerUseSessionStartRequest,
+        suppress_upstream_cursor_marker: bool,
+    ) -> ComputerUseResult<(ComputerUseSession, Value)> {
         if start_request.activate_before {
             return Err(ComputerUseError::new(
                 ComputerUseErrorCode::InvalidTarget,
@@ -768,10 +790,16 @@ impl ComputerUseDriver {
                 agent_name,
                 session_id.clone(),
             )?;
+            session.set_suppress_upstream_cursor_marker(suppress_upstream_cursor_marker)?;
             let target = session.resolve_target().await?;
             session.upstream_session_state = UpstreamSessionState::Active;
             session.last_upstream_session_refresh = Some(Instant::now());
-            enable_session_marker(self, &session_id, "start owned-browser CUA session").await?;
+            if suppress_upstream_cursor_marker {
+                disable_session_marker(self, &session_id, "suppress owned-browser CUA marker")
+                    .await?;
+            } else {
+                enable_session_marker(self, &session_id, "start owned-browser CUA session").await?;
+            }
             let mut started = session
                 .finish_started_session(target, start_request, None)
                 .await?;
@@ -1494,7 +1522,7 @@ pub(crate) fn tool_schema_from_inventory(
         })
 }
 
-async fn enable_session_marker(
+async fn disable_session_marker(
     driver: &ComputerUseDriver,
     session_id: &str,
     context: &str,
@@ -1502,11 +1530,10 @@ async fn enable_session_marker(
     if !driver.upstream_cursor_renderer_enabled() {
         return Ok(());
     }
-
     let result = call_driver_tool(
         &driver.driver,
         "set_agent_cursor_enabled",
-        json!({"session": session_id, "enabled": true}).to_string(),
+        json!({"session": session_id, "enabled": false}).to_string(),
         context,
     )
     .await;
@@ -1521,21 +1548,43 @@ async fn enable_session_marker(
         cleanup_started_session(driver, session_id).await;
         return Err(error);
     }
+    Ok(())
+}
+
+async fn enable_session_marker_without_cleanup(
+    driver: &ComputerUseDriver,
+    session_id: &str,
+    context: &str,
+) -> ComputerUseResult<()> {
+    if !driver.upstream_cursor_renderer_enabled() {
+        return Ok(());
+    }
+
+    let result = call_driver_tool(
+        &driver.driver,
+        "set_agent_cursor_enabled",
+        json!({"session": session_id, "enabled": true}).to_string(),
+        context,
+    )
+    .await?;
+    ensure_tool_ok(context, &result)?;
     let result = call_driver_tool(
         &driver.driver,
         "set_agent_cursor_motion",
         json!({"session": session_id, "glide_duration_ms": CURSOR_GLIDE_MS}).to_string(),
         context,
     )
-    .await;
-    let result = match result {
-        Ok(result) => result,
-        Err(error) => {
-            cleanup_started_session(driver, session_id).await;
-            return Err(error);
-        }
-    };
-    if let Err(error) = ensure_tool_ok(context, &result) {
+    .await?;
+    ensure_tool_ok(context, &result)?;
+    Ok(())
+}
+
+async fn enable_session_marker(
+    driver: &ComputerUseDriver,
+    session_id: &str,
+    context: &str,
+) -> ComputerUseResult<()> {
+    if let Err(error) = enable_session_marker_without_cleanup(driver, session_id, context).await {
         cleanup_started_session(driver, session_id).await;
         return Err(error);
     }
@@ -1641,6 +1690,7 @@ pub struct ComputerUseSession {
     escalated: bool,
     pub(crate) uia_timeout_escalated: bool,
     pixel_observation_route: Option<PixelObservationRoute>,
+    suppress_upstream_cursor_marker: bool,
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     unix_pixels: Option<unix_pixels::Handle>,
     #[cfg(feature = "test-support")]
@@ -1720,7 +1770,12 @@ impl ComputerUseSession {
         self.active = true;
         self.escalated = false;
         self.uia_timeout_escalated = false;
-        self.marker.visible = true;
+        if self.suppress_upstream_cursor_marker {
+            self.marker.visible = false;
+            self.marker.backend = "dcc-buddy";
+        } else {
+            self.marker.visible = true;
+        }
         let banner = self.banner_status();
         let mut started = json!({
             "success": true,
@@ -1745,6 +1800,7 @@ pub struct ComputerUseDesktopSession {
     driver: ComputerUseDriver,
     session_id: String,
     marker: ComputerUseMarker,
+    suppress_upstream_cursor_marker: bool,
     active: bool,
     latest_observation_id: Option<String>,
 }
@@ -1779,9 +1835,55 @@ impl ComputerUseDesktopSession {
                 label: localized_control_label(&agent_name, "Desktop"),
                 backend: "cua-driver-sdk",
             },
+            suppress_upstream_cursor_marker: false,
             active: false,
             latest_observation_id: None,
         })
+    }
+
+    /// Return the current marker metadata for this desktop session.
+    #[must_use]
+    pub fn marker(&self) -> &ComputerUseMarker {
+        &self.marker
+    }
+
+    /// Suppress the fallback upstream purple cursor marker when `dcc-buddy`
+    /// renders the live companion overlay instead.
+    pub fn set_suppress_upstream_cursor_marker(&mut self, suppress: bool) -> ComputerUseResult<()> {
+        if self.active {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::InvalidAction,
+                "cannot change cursor marker suppression while desktop session is active",
+            ));
+        }
+        self.suppress_upstream_cursor_marker = suppress;
+        if suppress {
+            self.marker.backend = "dcc-buddy";
+            self.marker.visible = false;
+        } else {
+            self.marker.backend = "cua-driver-sdk";
+        }
+        Ok(())
+    }
+
+    /// Restore the fallback upstream cursor marker if a `dcc-buddy` handoff
+    /// failed or disconnected during startup.
+    pub async fn restore_upstream_cursor_marker(&mut self) -> ComputerUseResult<()> {
+        if !self.suppress_upstream_cursor_marker {
+            return Ok(());
+        }
+        if self.active {
+            enable_session_marker_without_cleanup(
+                &self.driver,
+                &self.session_id,
+                "restore CUA desktop marker",
+            )
+            .await?;
+            self.marker.visible = self.driver.upstream_cursor_renderer_enabled();
+        }
+        self.suppress_upstream_cursor_marker = false;
+        self.marker.backend = "cua-driver-sdk";
+        Ok(())
     }
 
     pub async fn start(&mut self) -> ComputerUseResult<Value> {
@@ -1806,9 +1908,21 @@ impl ComputerUseDesktopSession {
         )
         .await?;
         ensure_tool_ok("start CUA desktop session", &result)?;
-        enable_session_marker(&self.driver, &self.session_id, "show CUA desktop marker").await?;
+        if !self.suppress_upstream_cursor_marker {
+            enable_session_marker(&self.driver, &self.session_id, "show CUA desktop marker")
+                .await?;
+            self.marker.visible = true;
+        } else {
+            disable_session_marker(
+                &self.driver,
+                &self.session_id,
+                "suppress CUA desktop marker",
+            )
+            .await?;
+            self.marker.visible = false;
+            self.marker.backend = "dcc-buddy";
+        }
         self.active = true;
-        self.marker.visible = true;
         Ok(json!({"success": true, "active": true, "marker": self.marker}))
     }
 
@@ -1995,10 +2109,14 @@ fn sdk_window_entries(result: &cua_driver_sdk::ToolResult) -> ComputerUseResult<
         .map_err(|error| {
             ComputerUseError::new(ComputerUseErrorCode::BackendUnavailable, error.to_string())
         })?;
-    value["windows"].as_array().cloned().ok_or_else(|| {
+    let windows = value["windows"].as_array().cloned().ok_or_else(|| {
         ComputerUseError::new(
             ComputerUseErrorCode::BackendUnavailable,
             "CUA list_windows omitted structuredContent.windows",
         )
-    })
+    })?;
+    Ok(windows
+        .into_iter()
+        .filter(|row| !crate::window_target::is_ghost_window_row(row))
+        .collect())
 }

@@ -37,6 +37,7 @@ pub(crate) fn exact_http_origin(value: &str) -> Result<String, HostError> {
     Ok(url.origin().ascii_serialization())
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn start_granted_window_session(
     driver: &ComputerUseDriver,
     grant: &TaskGrant,
@@ -45,6 +46,7 @@ pub(crate) async fn start_granted_window_session(
     runtime_session_id: &str,
     start_request: &ComputerUseSessionStartRequest,
     native_target_authorization: Option<Arc<dcc_cua_core::NativeTaskAuthorization>>,
+    suppress_upstream_cursor_marker: bool,
 ) -> Result<(dcc_cua_core::ComputerUseSession, Value), HostError> {
     if let Some(launch) = grant.owned_browser_launch {
         if launched.is_some() {
@@ -53,12 +55,13 @@ pub(crate) async fn start_granted_window_session(
             ));
         }
         return driver
-            .owned_browser_session_with_agent(
+            .owned_browser_session_with_agent_with_marker(
                 launch,
                 grant.application_label.clone(),
                 agent_name,
                 runtime_session_id,
                 start_request,
+                suppress_upstream_cursor_marker,
             )
             .await
             .map_err(HostError::from);
@@ -74,6 +77,7 @@ pub(crate) async fn start_granted_window_session(
         agent_name,
         runtime_session_id,
     )?;
+    session.set_suppress_upstream_cursor_marker(suppress_upstream_cursor_marker)?;
     if let Some(authorization) = native_target_authorization {
         session.set_native_task_authorization(authorization)?;
     }

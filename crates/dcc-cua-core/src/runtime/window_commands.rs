@@ -481,10 +481,12 @@ impl ComputerUseSession {
                         ));
                     }
                     windows_platform_window_activation_gate("exact_minimize_pre_dispatch")?;
-                    let current = dcc_cua_platform_windows::exact_window_pixel_evidence(
-                        target.pid,
-                        target.window_id,
-                    )
+                    let current = crate::with_current_task_trusted_buddy_overlay_pid(|| {
+                        dcc_cua_platform_windows::exact_window_pixel_evidence(
+                            target.pid,
+                            target.window_id,
+                        )
+                    })
                     .map_err(|_| {
                         dcc_cua_platform_windows::UiaError::InvalidTarget(
                             "exact captured physical geometry is unavailable before minimize"

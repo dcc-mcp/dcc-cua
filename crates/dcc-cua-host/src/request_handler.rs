@@ -70,6 +70,7 @@ async fn handle_request_inner(
         launches: launch_sessions,
         buddy: buddy_client,
     } = sessions;
+    buddy::clear_trusted_overlay_pid_if_disconnected(buddy_client, connection_id);
     let request =
         match browser_extension::route_host_request(request, sessions, security_services).await {
             browser_extension::RoutedBrowserExtensionRequest::Unhandled(request) => *request,
@@ -167,6 +168,7 @@ async fn handle_request_inner(
                 driver,
                 desktop_sessions,
                 sessions.len() + desktop_sessions.len() + launch_sessions.len(),
+                connection_id,
                 &agent_name,
                 session_id,
                 grant,
@@ -214,8 +216,13 @@ async fn handle_request_inner(
             .await
         }
         Request::StopDesktopSession { session_id } => {
-            desktop_session::handle_stop_desktop_session(desktop_sessions, session_id, buddy_client)
-                .await
+            desktop_session::handle_stop_desktop_session(
+                desktop_sessions,
+                connection_id,
+                session_id,
+                buddy_client,
+            )
+            .await
         }
         Request::LaunchApp {
             session_id,
@@ -291,7 +298,7 @@ async fn handle_request_inner(
                 host.finish_observation_sensitive_attempt(result)?
             };
             sessions.remove(&session_id);
-            buddy::emit_session_end(buddy_client, &session_id);
+            buddy::emit_session_end(buddy_client, connection_id, &session_id);
             Ok((
                 json!({
                     "type":"app_terminated",
@@ -552,6 +559,7 @@ async fn handle_request_inner(
                 activate_before,
                 indicator_motion,
             };
+            let mut buddy_owns_cursor = buddy_client.is_connected();
             let (mut session, started) = timed(
                 Phase::SessionPreparation,
                 start_granted_window_session(
@@ -567,6 +575,7 @@ async fn handle_request_inner(
                             .as_ref()?
                             .native_target_authorization(lease)
                     }),
+                    buddy_owns_cursor,
                 ),
             )
             .await?;
@@ -582,19 +591,6 @@ async fn handle_request_inner(
                 let _ = session.stop().await;
                 return Err(HostError::Protocol("CUA did not return a target".into()));
             };
-            let status = session.status();
-            let marker = status["marker"].clone();
-            let banner = status["banner"].clone();
-            let upstream_session = status["upstream_session"].clone();
-            let cursor = json!({
-                "visible": marker["visible"],
-                "shape": "mouse_pointer",
-                "theme": started["cursor_theme"],
-                "render_backend": cursor_render_backend(
-                    driver.upstream_cursor_renderer_enabled(),
-                ),
-                "motion_backend": "cua-driver-sdk",
-            });
             let input_target = match input_target_from_cua(&session_id, &target) {
                 Ok(target) => target,
                 Err(error) => {
@@ -632,6 +628,38 @@ async fn handle_request_inner(
                 &mut session,
             )
             .await?;
+            if !buddy_owns_cursor {
+                buddy::clear_trusted_overlay_pid_if_disconnected(buddy_client, connection_id);
+            } else if !buddy::emit_window_session_start(
+                buddy_client,
+                connection_id,
+                &session_id,
+                target_process_id,
+                target_window_handle,
+                &agent_name,
+                &target,
+            ) {
+                if let Err(error) = session.restore_upstream_cursor_marker().await {
+                    let _ = session.stop().await;
+                    return Err(error.into());
+                }
+                buddy_owns_cursor = false;
+            }
+            let status = session.status();
+            let marker = status["marker"].clone();
+            let banner = status["banner"].clone();
+            let upstream_session = status["upstream_session"].clone();
+            let cursor = json!({
+                "visible": marker["visible"],
+                "shape": if buddy_owns_cursor { "dcc_buddy" } else { "mouse_pointer" },
+                "theme": started["cursor_theme"],
+                "render_backend": if buddy_owns_cursor {
+                    "dcc-buddy"
+                } else {
+                    cursor_render_backend(driver.upstream_cursor_renderer_enabled())
+                },
+                "motion_backend": if buddy_owns_cursor { "dcc-buddy" } else { "cua-driver-sdk" },
+            });
             launch_sessions.remove(&session_id);
             let (input_readiness, observed_at) = crate::session_events::input_readiness_sample();
             let input_events =
@@ -699,14 +727,6 @@ async fn handle_request_inner(
                     idle_timeout: Duration::from_millis(idle_timeout_ms),
                     last_activity: Instant::now(),
                 },
-            );
-            buddy::emit_window_session_start(
-                buddy_client,
-                &session_id,
-                target_process_id,
-                target_window_handle,
-                &agent_name,
-                &target,
             );
             let mut response = json!({
                 "type": "session_opened",
@@ -2067,7 +2087,7 @@ async fn handle_request_inner(
         Request::StopSession { session_id } => {
             let mut host = take_connection_session(sessions, &session_id)?;
             let result = timed(Phase::SessionCleanup, host.session.stop()).await?;
-            buddy::emit_session_end(buddy_client, &session_id);
+            buddy::emit_session_end(buddy_client, connection_id, &session_id);
             Ok((session_stopped_response(&session_id, result), None))
         }
     }

@@ -62,6 +62,7 @@ pub(super) async fn handle_open_desktop_session(
     driver: &ComputerUseDriver,
     desktop_sessions: &mut HashMap<String, HostDesktopSession>,
     active_session_count: usize,
+    connection_id: &str,
     agent_name: &str,
     session_id: String,
     grant: TaskGrant,
@@ -77,7 +78,19 @@ pub(super) async fn handle_open_desktop_session(
     let runtime_session_id = new_runtime_session_id("desktop");
     let mut session =
         driver.desktop_session_with_agent(agent_name.to_owned(), runtime_session_id.clone())?;
-    let started = session.start().await?;
+    let buddy_requested = buddy_client.is_connected();
+    session.set_suppress_upstream_cursor_marker(buddy_requested)?;
+    let mut started = session.start().await?;
+    if !buddy_requested {
+        buddy::clear_trusted_overlay_pid_if_disconnected(buddy_client, connection_id);
+    } else if !buddy::emit_desktop_session_start(buddy_client, connection_id, &session_id) {
+        if let Err(error) = session.restore_upstream_cursor_marker().await {
+            let _ = session.stop().await;
+            return Err(error.into());
+        }
+        started["marker"] = serde_json::to_value(session.marker())
+            .map_err(|error| HostError::Protocol(error.to_string()))?;
+    }
     let capability = format!("cua-desktop-{}", Uuid::new_v4());
     desktop_sessions.insert(
         session_id.clone(),
@@ -93,7 +106,6 @@ pub(super) async fn handle_open_desktop_session(
             latest_shared_image: None,
         },
     );
-    buddy::emit_desktop_session_start(buddy_client, &session_id);
     Ok((
         json!({
             "type":"desktop_session_opened",
@@ -336,6 +348,7 @@ pub(super) async fn handle_execute_desktop_action(
 
 pub(super) async fn handle_stop_desktop_session(
     desktop_sessions: &mut HashMap<String, HostDesktopSession>,
+    connection_id: &str,
     session_id: String,
     buddy_client: &BuddyClient,
 ) -> Result<(Value, Option<Vec<u8>>), HostError> {
@@ -343,7 +356,7 @@ pub(super) async fn handle_stop_desktop_session(
         .remove(&session_id)
         .ok_or_else(HostError::session_not_found)?;
     let result = host.session.stop().await?;
-    buddy::emit_session_end(buddy_client, &session_id);
+    buddy::emit_session_end(buddy_client, connection_id, &session_id);
     Ok((
         json!({"type":"desktop_session_stopped", "session_id":session_id, "result":result}),
         None,

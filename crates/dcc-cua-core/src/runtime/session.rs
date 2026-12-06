@@ -81,6 +81,45 @@ impl ComputerUseSession {
         Ok(())
     }
 
+    /// Suppress the fallback upstream agent cursor marker when `dcc-buddy` is
+    /// connected and owns the visual companion overlay.
+    pub fn set_suppress_upstream_cursor_marker(&mut self, suppress: bool) -> ComputerUseResult<()> {
+        if self.active || matches!(self.upstream_session_state, UpstreamSessionState::Active) {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::InvalidAction,
+                "cannot change cursor marker suppression while session is active",
+            ));
+        }
+        self.suppress_upstream_cursor_marker = suppress;
+        if suppress {
+            self.marker.backend = "dcc-buddy";
+            self.marker.visible = false;
+        } else {
+            self.marker.backend = "cua-driver-sdk";
+        }
+        Ok(())
+    }
+
+    /// Restore the fallback upstream cursor marker if a `dcc-buddy` handoff
+    /// failed or disconnected during startup.
+    pub async fn restore_upstream_cursor_marker(&mut self) -> ComputerUseResult<()> {
+        if !self.suppress_upstream_cursor_marker {
+            return Ok(());
+        }
+        if matches!(self.upstream_session_state, UpstreamSessionState::Active) {
+            enable_session_marker_without_cleanup(
+                &self.driver,
+                &self.session_id,
+                "restore CUA cursor marker",
+            )
+            .await?;
+            self.marker.visible = self.driver.upstream_cursor_renderer_enabled();
+        }
+        self.suppress_upstream_cursor_marker = false;
+        self.marker.backend = "cua-driver-sdk";
+        Ok(())
+    }
+
     /// Return the monotonic receipt for all action-scoped evidence.
     #[must_use]
     pub const fn action_evidence_epoch(&self) -> ActionEvidenceEpoch {
@@ -149,6 +188,7 @@ impl ComputerUseSession {
             escalated: false,
             uia_timeout_escalated: false,
             pixel_observation_route: None,
+            suppress_upstream_cursor_marker: false,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             unix_pixels: None,
             #[cfg(feature = "test-support")]
@@ -307,6 +347,9 @@ impl ComputerUseSession {
         )
         .await?;
         ensure_tool_ok(context, &result)?;
+        if self.suppress_upstream_cursor_marker {
+            return disable_session_marker(&self.driver, &self.session_id, context).await;
+        }
         enable_session_marker(&self.driver, &self.session_id, context).await
     }
 
@@ -961,9 +1004,13 @@ impl ComputerUseSession {
         };
         #[cfg(windows)]
         if uses_local_windows_fast_path {
-            let fast_result =
-                perform_windows_foreground_fast_action(effective_action, &self.session_id, &target)
-                    .await;
+            let fast_result = perform_windows_foreground_fast_action(
+                effective_action,
+                &self.session_id,
+                &target,
+                self.suppress_upstream_cursor_marker,
+            )
+            .await;
             let fast_result = self.finish_local_mutation_attempt(fast_result);
             if let Some(mut result) = self.finish_observation_sensitive_attempt(fast_result)? {
                 let success = result.status == ComputerUseToolStatus::Succeeded;

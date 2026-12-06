@@ -209,16 +209,18 @@ pub(crate) fn live_native_evidence(
     process_id: u32,
     window_id: u64,
 ) -> ComputerUseResult<dcc_cua_platform_windows::ExactWindowPixelEvidence> {
-    let evidence = dcc_cua_platform_windows::exact_window_pixel_evidence(process_id, window_id)
-        .map_err(|error| {
-            map_visible_capture_error(
-                ComputerUseErrorCode::CaptureFailed,
-                ComputerUseCaptureStage::NativeEvidence,
-                process_id,
-                window_id,
-                error,
-            )
-        })?;
+    let evidence = crate::with_current_task_trusted_buddy_overlay_pid(|| {
+        dcc_cua_platform_windows::exact_window_pixel_evidence(process_id, window_id)
+    })
+    .map_err(|error| {
+        map_visible_capture_error(
+            ComputerUseErrorCode::CaptureFailed,
+            ComputerUseCaptureStage::NativeEvidence,
+            process_id,
+            window_id,
+            error,
+        )
+    })?;
     // Native proof performs a potentially slow occlusion traversal after its
     // geometry reads. Re-read actual metadata before admitting those pixels.
     let final_state = dcc_cua_platform_windows::exact_window_native_state(process_id, window_id)
@@ -461,11 +463,13 @@ pub(crate) fn capture_verified_visible_bgra(
     validate_native_exact_window_pixel_evidence(&before, &before, mode)?;
     dcc_cua_platform_windows::exact_window_capture_route(process_id, window_id)
         .map_err(|error| map_capture_identity_error(process_id, window_id, error))?;
-    let capture = if allow_partial {
-        dcc_cua_platform_windows::capture_redacted_visible_window(process_id, window_id)
-    } else {
-        dcc_cua_platform_windows::capture_visible_window(process_id, window_id)
-    }
+    let capture = crate::with_current_task_trusted_buddy_overlay_pid(|| {
+        if allow_partial {
+            dcc_cua_platform_windows::capture_redacted_visible_window(process_id, window_id)
+        } else {
+            dcc_cua_platform_windows::capture_visible_window(process_id, window_id)
+        }
+    })
     .map_err(|error| {
         map_visible_capture_error(
             ComputerUseErrorCode::CaptureFailed,
@@ -515,7 +519,7 @@ pub(super) async fn capture_exact_window_with_diagnostics(
     diagnostics_enabled: bool,
     purpose: crate::capture_diagnostics::FramePurpose,
 ) -> ComputerUseResult<ExactWindowCapture> {
-    tokio::task::spawn_blocking(move || {
+    crate::spawn_blocking_with_trusted_buddy_pid(move || {
 struct ExactWgcCaptureRequest {
     process_id: u32,
     window_id: u64,

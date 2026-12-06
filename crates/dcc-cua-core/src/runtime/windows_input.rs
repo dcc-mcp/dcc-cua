@@ -1411,6 +1411,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
     action: &ComputerUseAction,
     session_id: &str,
     target: &WindowTarget,
+    suppress_upstream_cursor_marker: bool,
 ) -> ComputerUseResult<Option<ComputerUseToolResult>> {
     if !uses_windows_foreground_fast_path(action) {
         return Ok(None);
@@ -1440,12 +1441,15 @@ pub(crate) async fn perform_windows_foreground_fast_action(
     let [left, top, _, _] = target.bounds;
     let screen_point =
         |point: ComputerUsePoint| (left + point.x.round() as i32, top + point.y.round() as i32);
-    let animate_to = |x: i32, y: i32| {
+    let animate_to = |x: i32, y: i32| async move {
+        if suppress_upstream_cursor_marker {
+            return;
+        }
         dcc_cua_platform_windows::send_overlay_command(
             session_id.to_owned(),
             dcc_cua_platform_windows::WindowsOverlayCommand::PinAbove(target.window_id),
         );
-        tokio::time::timeout(
+        let _ = tokio::time::timeout(
             Duration::from_millis(cursor_glide_ms() + 70),
             dcc_cua_platform_windows::animate_cursor_to(
                 session_id.to_owned(),
@@ -1453,6 +1457,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
                 f64::from(y),
             ),
         )
+        .await;
     };
     let mut raw_drag_outcome = None;
 
@@ -1474,7 +1479,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
         };
         {
             let hold_duration_ms = action.duration_ms;
-            tokio::task::spawn_blocking(move || {
+            crate::spawn_blocking_with_trusted_buddy_pid(move || {
                 activate_windows_with_interrupt_gate(key_target, || {
                     windows_platform_input_gate("foreground_keypress")
                 })
@@ -1524,22 +1529,24 @@ pub(crate) async fn perform_windows_foreground_fast_action(
                 .map(|point| screen_point(*point))
                 .collect::<Vec<_>>()
         });
-        let _ = animate_to(from_x, from_y).await;
-        dcc_cua_platform_windows::send_overlay_command(
-            session_id.to_owned(),
-            dcc_cua_platform_windows::WindowsOverlayCommand::ClickPulse {
-                x: f64::from(from_x),
-                y: f64::from(from_y),
-            },
-        );
-        dcc_cua_platform_windows::send_overlay_command(
-            session_id.to_owned(),
-            dcc_cua_platform_windows::WindowsOverlayCommand::MoveTo {
-                x: f64::from(to_x),
-                y: f64::from(to_y),
-                heading: std::f64::consts::FRAC_PI_4,
-            },
-        );
+        animate_to(from_x, from_y).await;
+        if !suppress_upstream_cursor_marker {
+            dcc_cua_platform_windows::send_overlay_command(
+                session_id.to_owned(),
+                dcc_cua_platform_windows::WindowsOverlayCommand::ClickPulse {
+                    x: f64::from(from_x),
+                    y: f64::from(from_y),
+                },
+            );
+            dcc_cua_platform_windows::send_overlay_command(
+                session_id.to_owned(),
+                dcc_cua_platform_windows::WindowsOverlayCommand::MoveTo {
+                    x: f64::from(to_x),
+                    y: f64::from(to_y),
+                    heading: std::f64::consts::FRAC_PI_4,
+                },
+            );
+        }
         let duration_ms = action.duration_ms.unwrap_or(500);
         let steps = action.steps.unwrap_or(20);
         let button = action.button.as_deref().unwrap_or("left").to_owned();
@@ -1568,7 +1575,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
         if backend == WindowsForegroundDragBackend::SyntheticTouch {
             let result = {
                 let result_target = target.clone();
-                tokio::task::spawn_blocking(move || {
+                crate::spawn_blocking_with_trusted_buddy_pid(move || {
                     let input_gate = activate_windows_with_interrupt_gate(drag_target, || {
                         windows_platform_input_gate("synthetic_touch_activation")
                     })
@@ -1604,7 +1611,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
             return Ok(Some(result));
         }
         let outcome = {
-            tokio::task::spawn_blocking(move || {
+            crate::spawn_blocking_with_trusted_buddy_pid(move || {
                 activate_windows_with_interrupt_gate(drag_target, || {
                     windows_platform_input_gate("foreground_raw_drag_dispatch")
                 })
@@ -1709,14 +1716,16 @@ pub(crate) async fn perform_windows_foreground_fast_action(
             x: action.x.unwrap_or_default(),
             y: action.y.unwrap_or_default(),
         });
-        let _ = animate_to(x, y).await;
-        dcc_cua_platform_windows::send_overlay_command(
-            session_id.to_owned(),
-            dcc_cua_platform_windows::WindowsOverlayCommand::ClickPulse {
-                x: f64::from(x),
-                y: f64::from(y),
-            },
-        );
+        animate_to(x, y).await;
+        if !suppress_upstream_cursor_marker {
+            dcc_cua_platform_windows::send_overlay_command(
+                session_id.to_owned(),
+                dcc_cua_platform_windows::WindowsOverlayCommand::ClickPulse {
+                    x: f64::from(x),
+                    y: f64::from(y),
+                },
+            );
+        }
         let count = usize::from(action.action == "double_click") + 1;
         let button = action
             .button
@@ -1733,7 +1742,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
             window_handle: target.window_id,
         };
         let sent = {
-            tokio::task::spawn_blocking(move || {
+            crate::spawn_blocking_with_trusted_buddy_pid(move || {
                 let modifiers: Vec<&str> = modifiers.iter().map(String::as_str).collect();
                 dcc_cua_platform_windows::send_click_exact_foreground_mods(
                     click_target,

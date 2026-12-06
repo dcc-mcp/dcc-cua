@@ -12,7 +12,7 @@ use cua_driver_sdk::remote::{
 use dcc_buddy_client::{BuddyClient, BuddyTransport};
 use dcc_buddy_protocol::{
     BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, InteractionKind, InteractionPhase, OravPhase,
-    TargetRef,
+    ScreenRect, TargetRef,
 };
 use dcc_cua_core::{ComputerUseAction, ComputerUseDriver};
 use dcc_cua_shm::SharedImage;
@@ -22,8 +22,9 @@ use serde_json::json;
 use super::handle_request;
 use crate::TaskObservationMode;
 use crate::request_handler::buddy::{
-    InteractionGuard, ObserveGuard, OverlayYieldGuard, emit_desktop_session_start,
-    emit_session_end, emit_window_session_start,
+    InteractionGuard, ObserveGuard, OverlayYieldGuard, clear_trusted_overlay_pid_if_disconnected,
+    emit_desktop_session_start, emit_session_end, emit_window_session_start,
+    typing_rect_from_gui_info,
 };
 use crate::session_state::ConnectionSessions;
 use crate::{CancellationRegistry, HostAction, Request, SnapshotTransport, TaskGrant};
@@ -54,11 +55,20 @@ impl BuddyTransport for MockSyncTransport {
     fn write_frame(&mut self, jsonl: &str) -> std::io::Result<()> {
         let cmd = BuddyCommand::from_jsonl(jsonl)
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
-        if let BuddyCommand::YieldOverlay { request, .. } = &cmd {
-            self.responses.push_back(format!(
-                "{{\"token\":{},\"yielded\":true,\"elapsed_ms\":1}}\n",
-                request.token
-            ));
+        match &cmd {
+            BuddyCommand::YieldOverlay { request, .. } => {
+                self.responses.push_back(format!(
+                    "{{\"token\":{},\"yielded\":true,\"elapsed_ms\":1}}\n",
+                    request.token
+                ));
+            }
+            BuddyCommand::Ping { token } => {
+                self.responses.push_back(format!(
+                    "{{\"pong\":{},\"version\":\"0.2.2\",\"protocol_version\":2,\"pid\":4242}}\n",
+                    token
+                ));
+            }
+            _ => {}
         }
         self.commands.lock().unwrap().push(cmd);
         Ok(())
@@ -94,13 +104,14 @@ fn noop_client_when_daemon_absent_is_fast_and_does_not_yield_or_fail() {
 
     emit_window_session_start(
         &sessions.buddy,
+        &sessions.connection_id,
         "sess-noop",
         42,
         99,
         "maya.exe",
         &serde_json::json!({"title": "Maya", "bounds": [0, 0, 800, 600]}),
     );
-    emit_desktop_session_start(&sessions.buddy, "desktop-noop");
+    emit_desktop_session_start(&sessions.buddy, &sessions.connection_id, "desktop-noop");
     assert!(
         ObserveGuard::begin(&sessions.buddy, "sess-noop", None).is_none(),
         "disconnected buddy must short-circuit ObserveGuard before allocating"
@@ -131,7 +142,7 @@ fn noop_client_when_daemon_absent_is_fast_and_does_not_yield_or_fail() {
         .is_none(),
         "disconnected buddy must short-circuit InteractionGuard"
     );
-    emit_session_end(&sessions.buddy, "sess-noop");
+    emit_session_end(&sessions.buddy, &sessions.connection_id, "sess-noop");
 
     // Verify atomic disconnected guard remains sub-microsecond per call across a batch.
     let started = Instant::now();
@@ -151,8 +162,9 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
     let sessions = ConnectionSessions::with_buddy_client(client);
     assert!(sessions.buddy.is_connected());
 
-    emit_window_session_start(
+    assert!(emit_window_session_start(
         &sessions.buddy,
+        &sessions.connection_id,
         "sess-1",
         101,
         0xDEAD,
@@ -162,7 +174,7 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
             "title": "Autodesk Maya",
             "bounds": [10, 20, 800, 600]
         }),
-    );
+    ));
 
     // Semantic snapshots do not trigger YieldOverlay.
     assert!(
@@ -220,12 +232,12 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
         .expect("unfinished interaction guard");
     }
 
-    emit_session_end(&sessions.buddy, "sess-1");
+    emit_session_end(&sessions.buddy, &sessions.connection_id, "sess-1");
 
     let deadline = Instant::now() + Duration::from_secs(2);
     let (events, restores): (Vec<BuddyEvent>, Vec<u64>) = loop {
         let guard = emitted.lock().unwrap();
-        if guard.len() >= 11 {
+        if guard.len() >= 10 {
             let events = guard
                 .iter()
                 .filter_map(|cmd| match cmd {
@@ -245,23 +257,26 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
         drop(guard);
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for 11 emitted buddy commands"
+            "timed out waiting for 10 emitted buddy commands"
         );
         std::thread::sleep(Duration::from_millis(5));
     };
-    assert_eq!(events.len(), 10);
+    assert_eq!(events.len(), 9);
+    assert!(synced.lock().unwrap().iter().any(|cmd| matches!(
+        cmd,
+        BuddyCommand::Emit {
+            event: BuddyEvent::SessionStart {
+                session,
+                role: BuddyRole::Lead,
+                label,
+                target: Some(t),
+                ..
+            },
+            ..
+        } if session == "sess-1" && label == "Autodesk Maya" && t.hwnd == Some(0xDEAD)
+    )));
     assert!(matches!(
         &events[0],
-        BuddyEvent::SessionStart {
-            session,
-            role: BuddyRole::Lead,
-            label,
-            target: Some(t),
-            ..
-        } if session == "sess-1" && label == "CUA: Autodesk Maya" && t.hwnd == Some(0xDEAD)
-    ));
-    assert!(matches!(
-        &events[1],
         BuddyEvent::Status {
             session,
             status: BuddyStatus::Capture,
@@ -269,7 +284,7 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
         } if session == "sess-1"
     ));
     assert!(matches!(
-        &events[2],
+        &events[1],
         BuddyEvent::Orav {
             session,
             phase: OravPhase::Observe,
@@ -278,7 +293,7 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
         } if session == "sess-1"
     ));
     assert!(matches!(
-        &events[3],
+        &events[2],
         BuddyEvent::Orav {
             session,
             phase: OravPhase::Observe,
@@ -287,10 +302,19 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
         } if session == "sess-1"
     ));
     assert!(matches!(
-        &events[4],
+        &events[3],
         BuddyEvent::Status {
             session,
             status: BuddyStatus::Done,
+            ..
+        } if session == "sess-1"
+    ));
+    assert!(matches!(
+        &events[4],
+        BuddyEvent::Interaction {
+            session,
+            kind: InteractionKind::Type { text_len: 5 },
+            phase: InteractionPhase::Begin,
             ..
         } if session == "sess-1"
     ));
@@ -299,7 +323,7 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
         BuddyEvent::Interaction {
             session,
             kind: InteractionKind::Type { text_len: 5 },
-            phase: InteractionPhase::Begin,
+            phase: InteractionPhase::End,
             ..
         } if session == "sess-1"
     ));
@@ -307,8 +331,8 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
         &events[6],
         BuddyEvent::Interaction {
             session,
-            kind: InteractionKind::Type { text_len: 5 },
-            phase: InteractionPhase::End,
+            kind: InteractionKind::Click { .. },
+            phase: InteractionPhase::Begin,
             ..
         } if session == "sess-1"
     ));
@@ -317,32 +341,225 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
         BuddyEvent::Interaction {
             session,
             kind: InteractionKind::Click { .. },
-            phase: InteractionPhase::Begin,
-            ..
-        } if session == "sess-1"
-    ));
-    assert!(matches!(
-        &events[8],
-        BuddyEvent::Interaction {
-            session,
-            kind: InteractionKind::Click { .. },
             phase: InteractionPhase::Cancel,
             ..
         } if session == "sess-1"
     ));
     assert!(matches!(
-        &events[9],
+        &events[8],
         BuddyEvent::SessionEnd { session } if session == "sess-1"
     ));
 
     let sync_cmds = synced.lock().unwrap();
-    assert_eq!(sync_cmds.len(), 1);
-    assert!(matches!(
-        &sync_cmds[0],
-        BuddyCommand::YieldOverlay { request, .. } if request.hwnd == Some(0xDEAD)
+    let yield_req = sync_cmds
+        .iter()
+        .find_map(|cmd| match cmd {
+            BuddyCommand::YieldOverlay { request, .. } => Some(request),
+            _ => None,
+        })
+        .expect("YieldOverlay must be sent over sync transport");
+    assert_eq!(yield_req.hwnd, Some(0xDEAD));
+    assert_eq!(restores, vec![yield_req.token]);
+}
+
+struct FailingSyncTransport;
+
+impl BuddyTransport for FailingSyncTransport {
+    fn write_frame(&mut self, _jsonl: &str) -> std::io::Result<()> {
+        Err(std::io::Error::new(
+            std::io::ErrorKind::BrokenPipe,
+            "simulated daemon disconnect",
+        ))
+    }
+
+    fn read_line_timeout(&mut self, _timeout: Duration) -> std::io::Result<Option<String>> {
+        Ok(None)
+    }
+}
+
+#[rstest]
+fn sync_session_start_failure_returns_false_and_disconnects() {
+    let client = BuddyClient::from_transports(
+        "mock://failing-buddy",
+        Box::new(MockEmitTransport {
+            commands: Arc::new(Mutex::new(Vec::new())),
+        }),
+        Box::new(FailingSyncTransport),
+    );
+    assert!(client.is_connected());
+    assert!(!emit_window_session_start(
+        &client,
+        "conn-fail",
+        "sess-fail",
+        101,
+        0xDEAD,
+        "maya.exe",
+        &serde_json::json!({"title": "Maya"}),
     ));
-    if let BuddyCommand::YieldOverlay { request, .. } = &sync_cmds[0] {
-        assert_eq!(restores, vec![request.token]);
+    assert!(!client.is_connected());
+    assert!(!emit_desktop_session_start(
+        &client,
+        "conn-fail",
+        "desktop-fail"
+    ));
+}
+
+struct DisconnectOnSecondPingSyncTransport {
+    pings_seen: usize,
+    responses: VecDeque<String>,
+}
+
+impl BuddyTransport for DisconnectOnSecondPingSyncTransport {
+    fn write_frame(&mut self, jsonl: &str) -> std::io::Result<()> {
+        let cmd = BuddyCommand::from_jsonl(jsonl)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        if let BuddyCommand::Ping { token } = cmd {
+            self.pings_seen += 1;
+            if self.pings_seen == 1 {
+                self.responses.push_back(format!(
+                    "{{\"pong\":{},\"version\":\"0.2.2\",\"protocol_version\":2,\"pid\":4242}}\n",
+                    token
+                ));
+                return Ok(());
+            }
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "simulated disconnect before second ping",
+            ));
+        }
+        Ok(())
+    }
+
+    fn read_line_timeout(&mut self, _timeout: Duration) -> std::io::Result<Option<String>> {
+        Ok(self.responses.pop_front())
+    }
+}
+
+#[rstest]
+fn ping_failure_after_emit_sync_returns_false_and_clears_overlay_pid() {
+    #[cfg(windows)]
+    dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-win", Some(4242));
+
+    let window_client = BuddyClient::from_transports(
+        "mock://disconnect-second-ping-win",
+        Box::new(MockEmitTransport {
+            commands: Arc::new(Mutex::new(Vec::new())),
+        }),
+        Box::new(DisconnectOnSecondPingSyncTransport {
+            pings_seen: 0,
+            responses: VecDeque::new(),
+        }),
+    );
+    assert!(!emit_window_session_start(
+        &window_client,
+        "conn-win",
+        "sess-disconnect",
+        101,
+        0xDEAD,
+        "maya.exe",
+        &serde_json::json!({"title": "Maya"}),
+    ));
+    assert!(!window_client.is_connected());
+    #[cfg(windows)]
+    assert_eq!(
+        dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-win"),
+        None
+    );
+
+    #[cfg(windows)]
+    dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-desktop", Some(4242));
+
+    let desktop_client = BuddyClient::from_transports(
+        "mock://disconnect-second-ping-desktop",
+        Box::new(MockEmitTransport {
+            commands: Arc::new(Mutex::new(Vec::new())),
+        }),
+        Box::new(DisconnectOnSecondPingSyncTransport {
+            pings_seen: 0,
+            responses: VecDeque::new(),
+        }),
+    );
+    assert!(!emit_desktop_session_start(
+        &desktop_client,
+        "conn-desktop",
+        "desktop-disconnect"
+    ));
+    assert!(!desktop_client.is_connected());
+    #[cfg(windows)]
+    assert_eq!(
+        dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-desktop"),
+        None
+    );
+}
+
+#[rstest]
+fn disconnected_session_clears_only_its_own_overlay_pid() {
+    #[cfg(windows)]
+    {
+        dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-healthy", Some(994_242));
+        dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-stale", Some(994_242));
+    }
+
+    clear_trusted_overlay_pid_if_disconnected(&BuddyClient::noop(), "conn-stale");
+
+    #[cfg(windows)]
+    {
+        assert_eq!(
+            dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-stale"),
+            None
+        );
+        assert_eq!(
+            dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-healthy"),
+            Some(994_242)
+        );
+        dcc_cua_core::with_trusted_buddy_overlay_pid(
+            dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-healthy"),
+            || assert!(dcc_cua_core::is_trusted_buddy_overlay_pid(994_242)),
+        );
+        dcc_cua_core::with_trusted_buddy_overlay_pid(
+            dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-stale"),
+            || assert!(!dcc_cua_core::is_trusted_buddy_overlay_pid(994_242)),
+        );
+
+        clear_trusted_overlay_pid_if_disconnected(&BuddyClient::noop(), "conn-healthy");
+        assert_eq!(
+            dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-healthy"),
+            None
+        );
+    }
+}
+
+#[rstest]
+#[tokio::test]
+async fn two_connections_yield_distinct_overlay_decisions_for_same_window_pid() {
+    #[cfg(windows)]
+    {
+        dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-verified", Some(774_242));
+        dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-unverified", None);
+
+        let verified_pid = dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-verified");
+        let unverified_pid =
+            dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-unverified");
+
+        let verified_decision =
+            dcc_cua_core::scope_trusted_buddy_overlay_pid(verified_pid, async {
+                dcc_cua_core::with_trusted_buddy_overlay_pid(verified_pid, || {
+                    dcc_cua_core::is_trusted_buddy_overlay_pid(774_242)
+                })
+            })
+            .await;
+        let unverified_decision =
+            dcc_cua_core::scope_trusted_buddy_overlay_pid(unverified_pid, async {
+                dcc_cua_core::with_trusted_buddy_overlay_pid(unverified_pid, || {
+                    dcc_cua_core::is_trusted_buddy_overlay_pid(774_242)
+                })
+            })
+            .await;
+
+        assert!(verified_decision);
+        assert!(!unverified_decision);
+
+        dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-verified", None);
     }
 }
 
@@ -490,6 +707,7 @@ async fn desktop_capture_handlers_yield_and_restore_overlay_with_none_hwnd() {
     // 2. When interactive desktop is available, also exercise DesktopSessionSnapshot and
     //    ExecuteDesktopAction(capture_after = true).
     let mut expected_yields = 2usize;
+    let mut opened_desktop_session = false;
     if let Ok((open_res, _)) = handle_request(
         &driver,
         &mut sessions,
@@ -508,6 +726,7 @@ async fn desktop_capture_handlers_yield_and_restore_overlay_with_none_hwnd() {
     )
     .await
     {
+        opened_desktop_session = true;
         let desktop_capability = open_res["desktop_capability"]
             .as_str()
             .expect("desktop capability")
@@ -615,16 +834,163 @@ async fn desktop_capture_handlers_yield_and_restore_overlay_with_none_hwnd() {
     };
 
     let sync_cmds = synced.lock().unwrap();
-    assert_eq!(sync_cmds.len(), expected_yields);
+    if opened_desktop_session {
+        assert!(sync_cmds.iter().any(|cmd| matches!(
+            cmd,
+            BuddyCommand::Emit {
+                event: BuddyEvent::SessionStart { .. },
+                ..
+            }
+        )));
+    }
     let expected_tokens: Vec<u64> = sync_cmds
         .iter()
-        .map(|cmd| match cmd {
+        .filter_map(|cmd| match cmd {
             BuddyCommand::YieldOverlay { request, .. } => {
                 assert_eq!(request.hwnd, None);
-                request.token
+                Some(request.token)
             }
-            other => panic!("unexpected sync command: {other:?}"),
+            _ => None,
         })
         .collect();
+    assert_eq!(expected_tokens.len(), expected_yields);
     assert_eq!(restores, expected_tokens);
+}
+
+#[rstest]
+fn typing_rect_from_gui_info_snaps_multiline_caret_single_line_and_focus_fallback() {
+    // Single-line input (height 32 <= 3 * caret_h): returns the full control bounds.
+    let single = typing_rect_from_gui_info(
+        Some([210, 106, 212, 126]),
+        Some([200, 100, 520, 132]),
+        Some([200, 100, 520, 132]),
+        12,
+    )
+    .expect("single-line caret rect");
+    assert_eq!(
+        single,
+        ScreenRect {
+            x: 200.0,
+            y: 100.0,
+            width: 320.0,
+            height: 32.0,
+        }
+    );
+
+    // Multiline editor (Notepad-like 800x600): snaps a crisp active-line box onto the caret Y.
+    let multiline = typing_rect_from_gui_info(
+        Some([140, 260, 142, 282]),
+        Some([100, 140, 900, 740]),
+        Some([100, 140, 900, 740]),
+        20,
+    )
+    .expect("multiline caret line rect");
+    assert_eq!(multiline.x, 128.0);
+    assert_eq!(multiline.y, 254.0);
+    assert_eq!(multiline.width, 296.0);
+    assert_eq!(multiline.height, 34.0);
+
+    // Caret near the right edge of a multiline editor clamps box_x inside the control.
+    let right_edge = typing_rect_from_gui_info(
+        Some([880, 260, 882, 282]),
+        Some([100, 140, 900, 740]),
+        None,
+        20,
+    )
+    .expect("right-edge clamped caret rect");
+    assert!(right_edge.x >= 104.0);
+    assert!(right_edge.x + right_edge.width <= 896.0);
+    assert_eq!(right_edge.y, 254.0);
+
+    // No native caret (e.g. VS Code / Chromium / custom Qt): falls back to focused control rect.
+    let focus_only = typing_rect_from_gui_info(None, None, Some([300, 200, 1100, 700]), 16)
+        .expect("focused control fallback rect");
+    assert_eq!(
+        focus_only,
+        ScreenRect {
+            x: 300.0,
+            y: 200.0,
+            width: 800.0,
+            height: 500.0,
+        }
+    );
+
+    // Zero-height caret also falls back cleanly to focused control rect.
+    let empty_caret =
+        typing_rect_from_gui_info(Some([140, 260, 140, 260]), None, Some([50, 60, 450, 92]), 8)
+            .expect("empty caret falls back to focus rect");
+    assert_eq!(
+        empty_caret,
+        ScreenRect {
+            x: 50.0,
+            y: 60.0,
+            width: 400.0,
+            height: 32.0,
+        }
+    );
+
+    // Missing/empty caret and focus rects yield None cleanly.
+    assert_eq!(
+        typing_rect_from_gui_info(None, Some([0, 0, 0, 0]), Some([10, 10, 10, 10]), 5),
+        None
+    );
+}
+
+#[rstest]
+fn interaction_guard_preserves_explicit_typing_rect() {
+    let (client, emitted, _synced) = mock_buddy_pair();
+    let explicit = ScreenRect {
+        x: 420.0,
+        y: 310.0,
+        width: 260.0,
+        height: 34.0,
+    };
+    let guard = InteractionGuard::begin_action(
+        &client,
+        "sess-rect",
+        TargetRef {
+            pid: Some(101),
+            hwnd: Some(0xDEAD),
+            rect: Some(explicit),
+            ..Default::default()
+        },
+        &ComputerUseAction {
+            action: "type".into(),
+            text: Some("maya".into()),
+            ..Default::default()
+        },
+    )
+    .expect("interaction guard");
+    guard.finish(true);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let events: Vec<BuddyEvent> = loop {
+        let guard = emitted.lock().unwrap();
+        if guard.len() >= 2 {
+            break guard
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    BuddyCommand::Emit { event, .. } => Some(event.clone()),
+                    _ => None,
+                })
+                .collect();
+        }
+        drop(guard);
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for type events"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(events.len(), 2);
+    for event in &events {
+        assert!(matches!(
+            event,
+            BuddyEvent::Interaction {
+                kind: InteractionKind::Type { text_len: 4 },
+                target,
+                ..
+            } if target.rect == Some(explicit)
+        ));
+    }
 }
