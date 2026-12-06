@@ -552,6 +552,7 @@ async fn handle_request_inner(
                 activate_before,
                 indicator_motion,
             };
+            let buddy_owns_cursor = buddy_client.is_connected();
             let (mut session, started) = timed(
                 Phase::SessionPreparation,
                 start_granted_window_session(
@@ -567,6 +568,7 @@ async fn handle_request_inner(
                             .as_ref()?
                             .native_target_authorization(lease)
                     }),
+                    buddy_owns_cursor,
                 ),
             )
             .await?;
@@ -588,12 +590,14 @@ async fn handle_request_inner(
             let upstream_session = status["upstream_session"].clone();
             let cursor = json!({
                 "visible": marker["visible"],
-                "shape": "mouse_pointer",
+                "shape": if buddy_owns_cursor { "dcc_buddy" } else { "mouse_pointer" },
                 "theme": started["cursor_theme"],
-                "render_backend": cursor_render_backend(
-                    driver.upstream_cursor_renderer_enabled(),
-                ),
-                "motion_backend": "cua-driver-sdk",
+                "render_backend": if buddy_owns_cursor {
+                    "dcc-buddy"
+                } else {
+                    cursor_render_backend(driver.upstream_cursor_renderer_enabled())
+                },
+                "motion_backend": if buddy_owns_cursor { "dcc-buddy" } else { "cua-driver-sdk" },
             });
             let input_target = match input_target_from_cua(&session_id, &target) {
                 Ok(target) => target,

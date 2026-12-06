@@ -81,6 +81,16 @@ impl ComputerUseSession {
         Ok(())
     }
 
+    /// Suppress the fallback upstream agent cursor marker when `dcc-buddy` is
+    /// connected and owns the visual companion overlay.
+    pub fn set_suppress_upstream_cursor_marker(&mut self, suppress: bool) {
+        self.suppress_upstream_cursor_marker = suppress;
+        if suppress {
+            self.marker.backend = "dcc-buddy";
+            self.marker.visible = false;
+        }
+    }
+
     /// Return the monotonic receipt for all action-scoped evidence.
     #[must_use]
     pub const fn action_evidence_epoch(&self) -> ActionEvidenceEpoch {
@@ -149,6 +159,7 @@ impl ComputerUseSession {
             escalated: false,
             uia_timeout_escalated: false,
             pixel_observation_route: None,
+            suppress_upstream_cursor_marker: false,
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             unix_pixels: None,
             #[cfg(feature = "test-support")]
@@ -307,6 +318,9 @@ impl ComputerUseSession {
         )
         .await?;
         ensure_tool_ok(context, &result)?;
+        if self.suppress_upstream_cursor_marker {
+            return Ok(());
+        }
         enable_session_marker(&self.driver, &self.session_id, context).await
     }
 

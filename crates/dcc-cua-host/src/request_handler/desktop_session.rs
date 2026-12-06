@@ -77,6 +77,7 @@ pub(super) async fn handle_open_desktop_session(
     let runtime_session_id = new_runtime_session_id("desktop");
     let mut session =
         driver.desktop_session_with_agent(agent_name.to_owned(), runtime_session_id.clone())?;
+    session.set_suppress_upstream_cursor_marker(buddy_client.is_connected());
     let started = session.start().await?;
     let capability = format!("cua-desktop-{}", Uuid::new_v4());
     desktop_sessions.insert(
