@@ -615,3 +615,66 @@ fn user_policy_matches_pypi_rule_and_respects_ttl_and_disabled_mode() {
     );
     assert_eq!(disabled.decision, PolicyDecision::Allow);
 }
+
+#[rstest]
+fn user_policy_default_path_prefers_dcc_cua_home_and_platform_user_home() {
+    use std::path::PathBuf;
+
+    use crate::user_policy::UserPolicyConfig;
+
+    assert_eq!(
+        UserPolicyConfig::resolve_default_policy_path(
+            Some("/custom/cua"),
+            Some("C:\\Users\\alice"),
+            Some("C:/Users/alice/Documents"),
+        ),
+        Some(PathBuf::from("/custom/cua").join("policy.json"))
+    );
+
+    // Blank DCC_CUA_HOME falls back to the platform home directory.
+    let resolved = UserPolicyConfig::resolve_default_policy_path(
+        Some("   "),
+        Some("C:\\Users\\alice"),
+        Some("C:/Users/alice/Documents"),
+    );
+    #[cfg(windows)]
+    assert_eq!(
+        resolved,
+        Some(
+            PathBuf::from("C:\\Users\\alice")
+                .join(".dcc-cua")
+                .join("policy.json")
+        )
+    );
+    #[cfg(not(windows))]
+    assert_eq!(
+        resolved,
+        Some(
+            PathBuf::from("C:/Users/alice/Documents")
+                .join(".dcc-cua")
+                .join("policy.json")
+        )
+    );
+
+    // Empty primary home falls back cleanly to the secondary variable.
+    assert_eq!(
+        UserPolicyConfig::resolve_default_policy_path(None, Some(""), Some("/home/alice")),
+        Some(
+            PathBuf::from("/home/alice")
+                .join(".dcc-cua")
+                .join("policy.json")
+        )
+    );
+    assert_eq!(
+        UserPolicyConfig::resolve_default_policy_path(None, Some("C:\\Users\\alice"), Some("  ")),
+        Some(
+            PathBuf::from("C:\\Users\\alice")
+                .join(".dcc-cua")
+                .join("policy.json")
+        )
+    );
+    assert_eq!(
+        UserPolicyConfig::resolve_default_policy_path(None, Some(""), Some("")),
+        None
+    );
+}
