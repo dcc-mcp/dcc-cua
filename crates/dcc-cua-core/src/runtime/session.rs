@@ -319,7 +319,7 @@ impl ComputerUseSession {
         .await?;
         ensure_tool_ok(context, &result)?;
         if self.suppress_upstream_cursor_marker {
-            return Ok(());
+            return disable_session_marker(&self.driver, &self.session_id, context).await;
         }
         enable_session_marker(&self.driver, &self.session_id, context).await
     }
