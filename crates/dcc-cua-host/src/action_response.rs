@@ -223,6 +223,24 @@ pub(super) fn native_tool_response_with_transport(
     Ok((response, prepared.attachment))
 }
 
+pub(super) fn attach_action_effect(
+    result: &mut ComputerUseToolResult,
+    target_window_handle: u64,
+    before_frame_digest: Option<u64>,
+    after_frame_digest: Option<u64>,
+    before_windows: Option<&[dcc_cua_core::TopLevelWindowSnapshot]>,
+    after_windows: Option<&[dcc_cua_core::TopLevelWindowSnapshot]>,
+) {
+    let report = dcc_cua_core::build_action_effect_report(
+        target_window_handle,
+        before_frame_digest,
+        after_frame_digest,
+        before_windows,
+        after_windows,
+    );
+    dcc_cua_core::apply_action_effect_report(result, &report);
+}
+
 pub(super) fn action_completed_response(
     session_id: &str,
     action_id: String,

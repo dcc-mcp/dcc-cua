@@ -1726,6 +1726,8 @@ async fn handle_request_inner(
             } else {
                 None
             };
+            let before_frame_digest = host.session.latest_target_frame_digest();
+            let before_windows = host.session.capture_window_list_snapshot();
             let interaction = buddy::InteractionGuard::begin_action(
                 buddy_client,
                 &session_id,
@@ -1747,7 +1749,7 @@ async fn handle_request_inner(
             if let Some(guard) = interaction {
                 guard.finish(result.is_ok());
             }
-            let result = result?;
+            let mut result = result?;
             let action_id = format!("cua-action-{}", Uuid::new_v4());
             if capture_after {
                 if let Err(error) = timed(
@@ -1757,6 +1759,15 @@ async fn handle_request_inner(
                 .await
                 {
                     drop(input_turn);
+                    let after_windows = host.session.capture_window_list_snapshot();
+                    attach_action_effect(
+                        &mut result,
+                        host.target_window_handle,
+                        before_frame_digest,
+                        None,
+                        before_windows.as_deref(),
+                        after_windows.as_deref(),
+                    );
                     host.latest_observation_id = None;
                     host.latest_accessibility_state_id = None;
                     host.latest_accessibility_root = None;
@@ -1789,6 +1800,15 @@ async fn handle_request_inner(
                     .await;
                     let accessibility = host.finish_observation_sensitive_attempt(accessibility);
                     drop(input_turn);
+                    let after_windows = host.session.capture_window_list_snapshot();
+                    attach_action_effect(
+                        &mut result,
+                        host.target_window_handle,
+                        before_frame_digest,
+                        None,
+                        before_windows.as_deref(),
+                        after_windows.as_deref(),
+                    );
                     return match accessibility {
                         Ok(accessibility) => {
                             let observation =
@@ -1865,6 +1885,19 @@ async fn handle_request_inner(
                     guard.finish(screenshot.is_ok());
                 }
                 drop(input_turn);
+                let after_windows = host.session.capture_window_list_snapshot();
+                let after_frame_digest = screenshot
+                    .is_ok()
+                    .then(|| host.session.latest_target_frame_digest())
+                    .flatten();
+                attach_action_effect(
+                    &mut result,
+                    host.target_window_handle,
+                    before_frame_digest,
+                    after_frame_digest,
+                    before_windows.as_deref(),
+                    after_windows.as_deref(),
+                );
                 return match screenshot {
                     Ok(screenshot) => {
                         let observation_id = screenshot.observation.observation_id.clone();
@@ -1908,6 +1941,15 @@ async fn handle_request_inner(
                 };
             }
             drop(input_turn);
+            let after_windows = host.session.capture_window_list_snapshot();
+            attach_action_effect(
+                &mut result,
+                host.target_window_handle,
+                before_frame_digest,
+                None,
+                before_windows.as_deref(),
+                after_windows.as_deref(),
+            );
             host.latest_observation_id = None;
             host.latest_accessibility_state_id = None;
             host.latest_accessibility_root = None;

@@ -68,4 +68,21 @@ impl ComputerUseSession {
             .as_ref()
             .map(|observation| observation.observation_id.as_str())
     }
+
+    /// Return the digest of the latest captured exact-target pixel frame, if any.
+    #[must_use]
+    pub fn latest_target_frame_digest(&self) -> Option<u64> {
+        self.latest_target_frame_digest
+    }
+
+    /// Capture a read-only top-level window snapshot for post-action effect
+    /// diffing. Returns `None` for synthetic test sessions or unsupported platforms.
+    #[must_use]
+    pub fn capture_window_list_snapshot(&self) -> Option<Vec<crate::TopLevelWindowSnapshot>> {
+        #[cfg(feature = "test-support")]
+        if self.synthetic_test_session {
+            return None;
+        }
+        crate::capture_top_level_window_snapshot()
+    }
 }
