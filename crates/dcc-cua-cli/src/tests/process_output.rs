@@ -634,3 +634,82 @@ fn unsupported_action_low_confidence_omits_pixel_click_fallback_even_if_set() {
     );
     assert!(!value.to_string().contains("PRIVATE_"));
 }
+
+#[rstest]
+fn unsupported_action_preserves_fresh_observation_flag_and_message_guidance() {
+    use dcc_cua_core::{
+        BoundsConfidence, ComputerUseErrorDetails, ObservationPoint, ObservationRect,
+    };
+    let error = ComputerUseError::new(
+        ComputerUseErrorCode::UnsupportedAction,
+        "PRIVATE_ELEMENT_TEXT",
+    )
+    .with_details(ComputerUseErrorDetails {
+        bounds_observation: Some(ObservationRect {
+            x: 100.0,
+            y: 200.0,
+            width: 160.0,
+            height: 40.0,
+        }),
+        center_observation: Some(ObservationPoint { x: 180.0, y: 220.0 }),
+        observation_width: Some(1280),
+        observation_height: Some(720),
+        bounds_confidence: Some(BoundsConfidence::High),
+        bounds_coordinate_mismatch: Some(false),
+        suggested_fallback: Some("pixel_click".into()),
+        fresh_observation_required: Some(true),
+        ..Default::default()
+    });
+
+    let value = fatal_error_value(&error);
+    assert_eq!(
+        value["error"]["details"]["fresh_observation_required"],
+        json!(true)
+    );
+    let message = value["error"]["message"].as_str().unwrap();
+    assert!(message.contains("fresh snapshot"));
+    assert!(message.contains("recheck"));
+    assert!(!message.contains("PRIVATE_"));
+}
+
+#[rstest]
+fn unsupported_action_drops_stale_pixel_click_suggestion_for_out_of_image_center() {
+    use dcc_cua_core::{
+        BoundsConfidence, ComputerUseErrorDetails, ObservationPoint, ObservationRect,
+    };
+    let error = ComputerUseError::new(
+        ComputerUseErrorCode::UnsupportedAction,
+        "PRIVATE_ELEMENT_TEXT",
+    )
+    .with_details(ComputerUseErrorDetails {
+        bounds_observation: Some(ObservationRect {
+            x: -15.0,
+            y: 200.0,
+            width: 20.0,
+            height: 60.0,
+        }),
+        center_observation: Some(ObservationPoint { x: -5.0, y: 230.0 }),
+        observation_width: Some(1000),
+        observation_height: Some(800),
+        bounds_confidence: Some(BoundsConfidence::High),
+        bounds_coordinate_mismatch: Some(false),
+        suggested_fallback: Some("pixel_click".into()),
+        ..Default::default()
+    });
+
+    let value = fatal_error_value(&error);
+    assert_eq!(
+        value["error"]["details"]["center_observation"],
+        json!({"x": -5.0, "y": 230.0}),
+        "raw center stays for diagnosis"
+    );
+    assert_eq!(
+        value["error"]["details"]["bounds_observation"],
+        json!({"x": -15.0, "y": 200.0, "width": 20.0, "height": 60.0})
+    );
+    assert!(
+        value["error"]["details"]
+            .get("suggested_fallback")
+            .is_none()
+    );
+}

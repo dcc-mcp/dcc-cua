@@ -150,7 +150,18 @@ pub(super) fn project_task_remote_error(
     let center_observation =
         remote_error_field::<dcc_cua_core::ObservationPoint>(remote_details, "center_observation")
             .filter(|point| point.x.is_finite() && point.y.is_finite());
-    let suggested_fallback = (bounds_confidence == Some(dcc_cua_core::BoundsConfidence::High))
+    let observation_width: Option<u32> =
+        remote_error_field::<u32>(remote_details, "observation_width").filter(|width| *width > 0);
+    let observation_height: Option<u32> =
+        remote_error_field::<u32>(remote_details, "observation_height")
+            .filter(|height| *height > 0);
+    let center_usable = center_observation
+        .zip(observation_width.zip(observation_height))
+        .is_some_and(|(center, (width, height))| {
+            dcc_cua_core::observation_point_in_image(center, width, height)
+        });
+    let suggested_fallback = (bounds_confidence == Some(dcc_cua_core::BoundsConfidence::High)
+        && center_usable)
         .then(|| remote_error_field(remote_details, "suggested_fallback"))
         .flatten();
     let mut details = TaskRemoteErrorDetails {
@@ -188,10 +199,8 @@ pub(super) fn project_task_remote_error(
         suggested_delivery_mode: remote_error_field(remote_details, "suggested_delivery_mode"),
         bounds_observation,
         center_observation,
-        observation_width: remote_error_field::<u32>(remote_details, "observation_width")
-            .filter(|width| *width > 0),
-        observation_height: remote_error_field::<u32>(remote_details, "observation_height")
-            .filter(|height| *height > 0),
+        observation_width,
+        observation_height,
         bounds_confidence,
         bounds_coordinate_mismatch: remote_error_field(
             remote_details,

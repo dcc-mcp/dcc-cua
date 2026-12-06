@@ -3,7 +3,7 @@
 use dcc_cua_client::HostClientError;
 use dcc_cua_core::{
     BoundsConfidence, ComputerUseError, ComputerUseErrorCode, ComputerUseErrorDetails,
-    ObservationPoint, ObservationRect,
+    ObservationPoint, ObservationRect, observation_point_in_image,
 };
 use serde_json::{Value, json};
 
@@ -18,8 +18,7 @@ pub(super) const OVERLAY_EXCLUSION_MESSAGE: &str =
     "Another DCC-CUA cursor overlay did not acknowledge capture exclusion.";
 pub(super) const CAPTURE_PROOF_MESSAGE: &str =
     "Exact-window capture was refused; see the content-free native proof details.";
-pub(super) const UNSUPPORTED_ACTION_MESSAGE: &str =
-    "The target element does not support the requested semantic action.";
+pub(super) const UNSUPPORTED_ACTION_MESSAGE: &str = "The target element does not support the requested semantic action. The observation used for this attempt is no longer valid; take a fresh snapshot and recheck the reported coordinates before any pixel action.";
 
 fn finite_observation_rect(rect: ObservationRect) -> Option<ObservationRect> {
     (rect.x.is_finite()
@@ -66,10 +65,18 @@ fn unsupported_action_fallback_details(
     {
         map.insert("bounds_estimated_scale".into(), json!(scale));
     }
+    let center_usable = details
+        .center_observation
+        .zip(details.observation_width.zip(details.observation_height))
+        .is_some_and(|(center, (width, height))| observation_point_in_image(center, width, height));
     if details.bounds_confidence == Some(BoundsConfidence::High)
+        && center_usable
         && details.suggested_fallback.as_deref() == Some("pixel_click")
     {
         map.insert("suggested_fallback".into(), json!("pixel_click"));
+    }
+    if details.fresh_observation_required == Some(true) {
+        map.insert("fresh_observation_required".into(), json!(true));
     }
     map
 }

@@ -16,7 +16,8 @@ use std::collections::HashMap;
 use serde_json::Value;
 
 use crate::observation_bounds::{
-    BoundsConfidence, ElementObservationBounds, read_element_observation_bounds,
+    BoundsConfidence, ElementObservationBounds, observation_point_in_image,
+    read_element_observation_bounds,
 };
 
 use super::*;
@@ -144,9 +145,12 @@ impl ComputerUseSession {
 /// Attach observation-pixel fallback metadata to a `ComputerUseError`.
 ///
 /// `suggested_fallback` is set to `"pixel_click"` ONLY when
-/// `bounds.bounds_confidence == BoundsConfidence::High`. When confidence is
-/// `Low` (for example due to a coordinate-space mismatch in an embedded web
-/// view), `suggested_fallback` is omitted (`None`).
+/// `bounds.bounds_confidence == BoundsConfidence::High` and the center lies
+/// inside the observation image. Lower confidence (for example a
+/// coordinate-space mismatch in an embedded web view) or an out-of-image center
+/// (high-confidence bounds may extend into the out-of-bounds margin) omits the
+/// suggestion; raw bounds and center are always retained for diagnosis and are
+/// never clamped.
 #[cfg(any(windows, test))]
 pub(super) fn apply_element_click_observation_fallback(
     error: ComputerUseError,
@@ -162,8 +166,14 @@ pub(super) fn apply_element_click_observation_fallback(
     details.bounds_confidence = Some(bounds.bounds_confidence);
     details.bounds_coordinate_mismatch = Some(bounds.bounds_coordinate_mismatch);
     details.bounds_estimated_scale = bounds.bounds_estimated_scale;
-    details.suggested_fallback = (bounds.bounds_confidence == BoundsConfidence::High)
-        .then(|| SUGGESTED_FALLBACK_PIXEL_CLICK.to_owned());
+    let pixel_click_eligible = bounds.bounds_confidence == BoundsConfidence::High
+        && observation_point_in_image(
+            bounds.center_observation,
+            observation_width,
+            observation_height,
+        );
+    details.suggested_fallback =
+        pixel_click_eligible.then(|| SUGGESTED_FALLBACK_PIXEL_CLICK.to_owned());
     ComputerUseError::new(error.code, error.message).with_details(details)
 }
 

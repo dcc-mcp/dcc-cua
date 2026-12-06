@@ -102,7 +102,8 @@ pub use observation_bounds::{
     BOUNDS_OBSERVATION_COORDINATE_SPACE, BoundsConfidence, ElementObservationBounds,
     ObservationPoint, ObservationRect, PHYSICAL_DESKTOP_COORDINATE_SPACE, dpi_scale_from_dpi,
     enrich_accessibility_elements_for_space, enrich_accessibility_observation_bounds,
-    map_rect_to_observation, parse_element_bounds, read_element_observation_bounds, rect_center,
+    map_rect_to_observation, observation_point_in_image, parse_element_bounds,
+    read_element_observation_bounds, rect_center,
 };
 pub use private_worker::run_private_worker;
 #[cfg(target_os = "macos")]

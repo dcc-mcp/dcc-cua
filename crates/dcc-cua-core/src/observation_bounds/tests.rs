@@ -451,3 +451,59 @@ fn observation_coordinate_space_labels_physical_source_rect_and_dpi_scale() {
     assert_eq!(space["window_dpi"], 144);
     assert_eq!(space["dpi_scale"], 1.5);
 }
+
+#[rstest]
+#[case::inside(300.0, 230.0, 1000, 800, true)]
+#[case::origin(0.0, 0.0, 1000, 800, true)]
+#[case::last_column(999.0, 799.0, 1000, 800, true)]
+#[case::negative_x(-5.0, 230.0, 1000, 800, false)]
+#[case::negative_y(230.0, -1.0, 1000, 800, false)]
+#[case::right_edge(1000.0, 230.0, 1000, 800, false)]
+#[case::bottom_edge(230.0, 800.0, 1000, 800, false)]
+#[case::nan(f64::NAN, 230.0, 1000, 800, false)]
+#[case::infinity(f64::INFINITY, 230.0, 1000, 800, false)]
+#[case::zero_width(10.0, 10.0, 0, 800, false)]
+fn observation_point_in_image_accepts_only_finite_in_bounds_points(
+    #[case] x: f64,
+    #[case] y: f64,
+    #[case] width: u32,
+    #[case] height: u32,
+    #[case] expected: bool,
+) {
+    assert_eq!(
+        observation_point_in_image(ObservationPoint { x, y }, width, height),
+        expected
+    );
+}
+
+#[rstest]
+fn high_confidence_center_in_out_of_bounds_margin_is_parsed_but_not_image_usable() {
+    let mut accessibility = json!({
+        "elements": [
+            {
+                "element_index": 0,
+                "depth": 0,
+                "bounds": {"x": 100.0, "y": 200.0, "width": 1000.0, "height": 800.0}
+            },
+            {
+                "element_index": 1,
+                "depth": 1,
+                "bounds": {"x": 85.0, "y": 400.0, "width": 20.0, "height": 60.0}
+            }
+        ]
+    });
+    enrich_accessibility_elements_for_space(&mut accessibility, [100, 200, 1000, 800], 1000, 800);
+
+    let parsed = read_element_observation_bounds(&accessibility["elements"][1])
+        .expect("enriched element bounds");
+    assert_eq!(parsed.bounds_confidence, BoundsConfidence::High);
+    assert_eq!(
+        parsed.center_observation,
+        ObservationPoint { x: -5.0, y: 230.0 }
+    );
+    assert!(!observation_point_in_image(
+        parsed.center_observation,
+        1000,
+        800
+    ));
+}

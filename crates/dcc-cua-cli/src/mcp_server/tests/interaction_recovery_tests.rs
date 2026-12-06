@@ -437,3 +437,34 @@ async fn observation_only_and_menu_only_tasks_do_not_gain_input_or_activation() 
         false
     );
 }
+
+#[rstest]
+fn unsupported_action_projection_drops_pixel_click_for_out_of_image_center() {
+    let error = HostClientError::Remote {
+        code: "unsupported_action".into(),
+        message: "click requires InvokePattern".into(),
+        response: json!({
+            "type": "error",
+            "code": "unsupported_action",
+            "message": "click requires InvokePattern",
+            "details": {
+                "bounds_observation": {"x": -15.0, "y": 200.0, "width": 20.0, "height": 60.0},
+                "center_observation": {"x": -5.0, "y": 230.0},
+                "observation_width": 1000,
+                "observation_height": 800,
+                "bounds_confidence": "high",
+                "bounds_coordinate_mismatch": false,
+                "suggested_fallback": "pixel_click",
+                "fresh_observation_required": true,
+            }
+        }),
+    };
+    let projected = project_task_remote_error(&error, "execute_action").unwrap();
+    let result = serde_json::to_value(projected).unwrap();
+    assert_eq!(
+        result["details"]["center_observation"],
+        json!({"x": -5.0, "y": 230.0})
+    );
+    assert_eq!(result["details"]["fresh_observation_required"], json!(true));
+    assert!(result["details"].get("suggested_fallback").is_none());
+}

@@ -356,3 +356,63 @@ fn stale_observation_fence_or_duplicate_selector_does_not_attach_bounds() {
     );
     assert!(stale_error.details.is_none());
 }
+
+#[rstest]
+fn high_confidence_center_outside_image_keeps_diagnostics_but_omits_pixel_click() {
+    let (mut session, observation) = fixture();
+    // UIA bounds 15px left of source_rect are still inside the 16px confidence
+    // margin, so this element is "high confidence" yet its mapped center (-5,230)
+    // lies outside the 1000x800 observation image and cannot be clicked.
+    let mut accessibility = json!({
+        "backend": "windows_uia",
+        "elements": [
+            {
+                "element_index": 0,
+                "element_token": "dcc-wuia:0",
+                "depth": 0,
+                "bounds": {"x": 100.0, "y": 200.0, "width": 1000.0, "height": 800.0}
+            },
+            {
+                "element_index": 1,
+                "element_token": "dcc-wuia:1",
+                "depth": 1,
+                "control_type": "Text",
+                "bounds": {"x": 85.0, "y": 400.0, "width": 20.0, "height": 60.0}
+            }
+        ]
+    });
+    enrich_accessibility_observation_bounds(&mut accessibility, &observation);
+    session.remember_element_observation_bounds(&accessibility, &observation);
+
+    let action = ComputerUseAction {
+        action: "click".into(),
+        element_token: Some("dcc-wuia:1".into()),
+        ..Default::default()
+    };
+    let enriched = session.enrich_unsupported_element_click_error(
+        &action,
+        &observation,
+        unsupported_click_error(),
+    );
+
+    let details = enriched
+        .details
+        .as_deref()
+        .expect("fallback should still attach diagnostic details");
+    assert_eq!(details.bounds_confidence, Some(BoundsConfidence::High));
+    assert_eq!(
+        details.bounds_observation,
+        Some(ObservationRect {
+            x: -15.0,
+            y: 200.0,
+            width: 20.0,
+            height: 60.0,
+        })
+    );
+    assert_eq!(
+        details.center_observation,
+        Some(ObservationPoint { x: -5.0, y: 230.0 }),
+        "raw center must be preserved, never clamped"
+    );
+    assert_eq!(details.suggested_fallback, None);
+}
