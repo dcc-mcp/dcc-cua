@@ -107,19 +107,40 @@ impl Default for UserPolicyConfig {
 
 impl UserPolicyConfig {
     /// Resolve default user policy path (`$DCC_CUA_HOME/policy.json` or `~/.dcc-cua/policy.json`).
+    ///
+    /// On Windows, `USERPROFILE` takes precedence over `HOME` because DCC hosts (Blender, Maya,
+    /// Houdini) and Git Bash often override `HOME` (e.g. to `Documents`) while user config lives
+    /// under `%USERPROFILE%\.dcc-cua\policy.json`.
     #[must_use]
     pub fn default_policy_path() -> Option<PathBuf> {
-        if let Ok(home) = std::env::var("DCC_CUA_HOME")
-            && !home.trim().is_empty()
-        {
-            return Some(PathBuf::from(home).join("policy.json"));
+        let dcc_cua_home = std::env::var("DCC_CUA_HOME").ok();
+        let userprofile = std::env::var("USERPROFILE").ok();
+        let home = std::env::var("HOME").ok();
+        Self::resolve_default_policy_path(
+            dcc_cua_home.as_deref(),
+            userprofile.as_deref(),
+            home.as_deref(),
+        )
+    }
+
+    /// Resolve the default policy path from explicit environment values.
+    #[must_use]
+    pub fn resolve_default_policy_path(
+        dcc_cua_home: Option<&str>,
+        userprofile: Option<&str>,
+        home: Option<&str>,
+    ) -> Option<PathBuf> {
+        if let Some(dir) = dcc_cua_home.filter(|v| !v.trim().is_empty()) {
+            return Some(PathBuf::from(dir).join("policy.json"));
         }
-        let user_home = std::env::var("HOME")
-            .ok()
-            .or_else(|| std::env::var("USERPROFILE").ok())?;
-        if user_home.trim().is_empty() {
-            return None;
-        }
+        #[cfg(windows)]
+        let user_home = userprofile
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| home.filter(|v| !v.trim().is_empty()))?;
+        #[cfg(not(windows))]
+        let user_home = home
+            .filter(|v| !v.trim().is_empty())
+            .or_else(|| userprofile.filter(|v| !v.trim().is_empty()))?;
         Some(
             PathBuf::from(user_home)
                 .join(".dcc-cua")
