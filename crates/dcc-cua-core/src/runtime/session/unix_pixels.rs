@@ -194,6 +194,7 @@ impl ComputerUseSession {
             "observation_mode":"pixels_only","pid":target.pid,"window_id":target.window_id});
         self.target = Some(target);
         self.observation = Some(observation.clone());
+        self.latest_target_frame_digest = Some(crate::action_effect::frame_bytes_digest(&data));
         Ok(ComputerUseScreenshot {
             data,
             observation,

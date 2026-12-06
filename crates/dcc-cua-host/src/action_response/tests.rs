@@ -230,3 +230,131 @@ fn action_response_preserves_owned_payload_and_wire_contract(
         "the action response must retain the owned text allocation"
     );
 }
+
+#[rstest]
+#[case::effect_elsewhere(
+    Some(0x1111_u64),
+    Some(0x1111_u64),
+    vec![dcc_cua_core::TopLevelWindowSnapshot {
+        pid: 100,
+        hwnd: 7,
+        title: "Catalog".into(),
+        app_name: "catalog.exe".into(),
+        is_foreground: true,
+    }],
+    vec![
+        dcc_cua_core::TopLevelWindowSnapshot {
+            pid: 100,
+            hwnd: 7,
+            title: "Catalog".into(),
+            app_name: "catalog.exe".into(),
+            is_foreground: false,
+        },
+        dcc_cua_core::TopLevelWindowSnapshot {
+            pid: 200,
+            hwnd: 99,
+            title: "Item Detail - Chrome".into(),
+            app_name: "chrome.exe".into(),
+            is_foreground: true,
+        },
+    ],
+    "effect_elsewhere",
+    false,
+)]
+#[case::target_changed(
+    Some(0x1111_u64),
+    Some(0x2222_u64),
+    vec![dcc_cua_core::TopLevelWindowSnapshot {
+        pid: 100,
+        hwnd: 7,
+        title: "Catalog".into(),
+        app_name: "catalog.exe".into(),
+        is_foreground: true,
+    }],
+    vec![dcc_cua_core::TopLevelWindowSnapshot {
+        pid: 100,
+        hwnd: 7,
+        title: "Catalog".into(),
+        app_name: "catalog.exe".into(),
+        is_foreground: true,
+    }],
+    "target_changed",
+    true,
+)]
+#[case::no_visible_change(
+    Some(0x1111_u64),
+    Some(0x1111_u64),
+    vec![dcc_cua_core::TopLevelWindowSnapshot {
+        pid: 100,
+        hwnd: 7,
+        title: "Catalog".into(),
+        app_name: "catalog.exe".into(),
+        is_foreground: true,
+    }],
+    vec![dcc_cua_core::TopLevelWindowSnapshot {
+        pid: 100,
+        hwnd: 7,
+        title: "Catalog".into(),
+        app_name: "catalog.exe".into(),
+        is_foreground: true,
+    }],
+    "no_visible_change",
+    false,
+)]
+fn action_response_attaches_three_way_effect_and_keeps_delivery_fields(
+    #[case] before_digest: Option<u64>,
+    #[case] after_digest: Option<u64>,
+    #[case] before_windows: Vec<dcc_cua_core::TopLevelWindowSnapshot>,
+    #[case] after_windows: Vec<dcc_cua_core::TopLevelWindowSnapshot>,
+    #[case] expected_effect: &str,
+    #[case] expected_changed: bool,
+) {
+    let mut result = ComputerUseToolResult {
+        status: ComputerUseToolStatus::Succeeded,
+        value: json!({
+            "success": true,
+            "cua": {
+                "delivery": {
+                    "confirmed": true,
+                    "input_sent": true,
+                    "consumer_effect_confirmed": false,
+                },
+                "effect": "unverifiable",
+            }
+        }),
+        text: "clicked".into(),
+        images: Vec::new(),
+        degraded: false,
+    };
+    attach_action_effect(
+        &mut result,
+        7,
+        before_digest,
+        after_digest,
+        Some(&before_windows),
+        Some(&after_windows),
+    );
+    let mut shared = None;
+    let (response, _) = action_completed_response(
+        "session-1",
+        "action-1".into(),
+        "CUA action completed",
+        result,
+        SnapshotTransport::BinaryFrame,
+        &mut shared,
+    )
+    .unwrap();
+
+    assert_eq!(response["result"]["effect_status"], expected_effect);
+    assert_eq!(response["result"]["cua"]["effect"], expected_effect);
+    assert_eq!(
+        response["result"]["target_frame_digest"]["changed"],
+        expected_changed
+    );
+    assert_eq!(response["result"]["cua"]["delivery"]["confirmed"], true);
+    assert_eq!(response["result"]["cua"]["delivery"]["input_sent"], true);
+    assert_eq!(
+        response["result"]["cua"]["delivery"]["consumer_effect_confirmed"],
+        false
+    );
+}

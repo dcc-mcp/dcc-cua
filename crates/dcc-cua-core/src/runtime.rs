@@ -1656,6 +1656,7 @@ pub struct ComputerUseSession {
     execution_fence: Option<SessionExecutionFence>,
     target: Option<WindowTarget>,
     pub(crate) observation: Option<ComputerUseObservation>,
+    pub(crate) latest_target_frame_digest: Option<u64>,
     sdk_element_tokens: Option<sdk_action_compat::ObservedSdkElementTokens>,
     #[cfg(windows)]
     native_frame_metadata: Option<window_commands::NativeWindowFrameMetadata>,
@@ -1694,7 +1695,7 @@ pub struct ComputerUseSession {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     unix_pixels: Option<unix_pixels::Handle>,
     #[cfg(feature = "test-support")]
-    synthetic_test_session: bool,
+    pub(crate) synthetic_test_session: bool,
 }
 
 impl ComputerUseSession {
