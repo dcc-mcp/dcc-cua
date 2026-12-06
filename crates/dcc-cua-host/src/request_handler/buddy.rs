@@ -109,13 +109,14 @@ pub(crate) fn emit_window_session_start(
         .as_deref()
         .or(target_ref.app.as_deref())
         .filter(|s| !s.is_empty())
-        .unwrap_or(app_name);
+        .unwrap_or(app_name)
+        .to_owned();
     let ok = buddy.emit_sync(
         BuddyEvent::SessionStart {
             session: session_id.to_owned(),
             role: BuddyRole::Lead,
             parent: None,
-            label: format!("CUA: {label}"),
+            label,
             dcc_type: None,
             target: Some(target_ref),
         },
@@ -138,7 +139,7 @@ pub(crate) fn emit_desktop_session_start(
             session: session_id.to_owned(),
             role: BuddyRole::Lead,
             parent: None,
-            label: "CUA: Desktop".to_owned(),
+            label: "Desktop".to_owned(),
             dcc_type: None,
             target: None,
         },
@@ -279,10 +280,15 @@ impl<'a> InteractionGuard<'a> {
         buddy: &'a BuddyClient,
         session_id: &str,
         kind: InteractionKind,
-        target: TargetRef,
+        mut target: TargetRef,
     ) -> Option<Self> {
         if !buddy.is_connected() {
             return None;
+        }
+        if let InteractionKind::Type { text_len } = &kind
+            && target.rect.is_none()
+        {
+            target.rect = resolve_focused_typing_rect(target.hwnd, *text_len);
         }
         let _ = buddy.interaction(
             session_id,
@@ -455,4 +461,201 @@ fn interaction_kind_from_action(action: &ComputerUseAction) -> InteractionKind {
             }
         }
     }
+}
+
+/// Derive a screen-space typing highlight [`ScreenRect`] for `dcc-buddy`'s
+/// `.afield` box from Win32 `GetGUIThreadInfo` caret and focused-control rects.
+///
+/// - When a real caret (`caret_screen_rect`) is present inside a compact
+///   single-line control, uses the control's full bounds.
+/// - When a real caret is present inside a multiline editor (e.g. Notepad,
+///   Maya Script Editor, Houdini Python Shell), snaps a crisp active-line box
+///   onto the caret's Y line clamped horizontally inside the control.
+/// - When no native Win32 caret is exposed (e.g. Chromium / VS Code / custom
+///   Qt widgets), falls back to the focused control's window rect.
+#[cfg(any(windows, test))]
+pub(crate) fn typing_rect_from_gui_info(
+    caret_screen_rect: Option<[i32; 4]>,
+    caret_window_rect: Option<[i32; 4]>,
+    focus_window_rect: Option<[i32; 4]>,
+    text_len: usize,
+) -> Option<ScreenRect> {
+    let valid_rect = |r: [i32; 4]| (r[2] > r[0] && r[3] > r[1]).then_some(r);
+    let container = caret_window_rect
+        .and_then(valid_rect)
+        .or_else(|| focus_window_rect.and_then(valid_rect));
+
+    if let Some([cl, ct, cr, cb]) = caret_screen_rect {
+        let caret_w = cr.saturating_sub(cl);
+        let caret_h = cb.saturating_sub(ct);
+        if caret_h > 0 {
+            if let Some([rl, rt, rr, rb]) = container {
+                let ctrl_w = rr.saturating_sub(rl);
+                let ctrl_h = rb.saturating_sub(rt);
+                let single_line_limit = caret_h.saturating_mul(3).clamp(44, 72);
+                if ctrl_h <= single_line_limit {
+                    return Some(ScreenRect {
+                        x: f64::from(rl),
+                        y: f64::from(rt),
+                        width: f64::from(ctrl_w),
+                        height: f64::from(ctrl_h),
+                    });
+                }
+            }
+
+            const PAD_Y: i32 = 6;
+            const PAD_X: i32 = 12;
+            let mut line_h = caret_h.saturating_add(PAD_Y * 2).clamp(26, 56);
+            let mut line_y = ct.saturating_sub(line_h.saturating_sub(caret_h) / 2);
+            let est_chars = i32::try_from(text_len.min(64)).unwrap_or(64);
+            let desired_w = (est_chars * 10 + 96).clamp(180, 460);
+            let mut box_w = desired_w.max(caret_w.saturating_add(PAD_X * 2));
+            let mut box_x = cl.saturating_sub(PAD_X);
+
+            if let Some([rl, rt, rr, rb]) = container {
+                let inner_l = rl.saturating_add(4);
+                let inner_r = rr.saturating_sub(4);
+                if inner_r > inner_l {
+                    let avail_w = inner_r.saturating_sub(inner_l);
+                    box_w = box_w.min(avail_w);
+                    let max_x = inner_r.saturating_sub(box_w).max(inner_l);
+                    box_x = box_x.clamp(inner_l, max_x);
+                }
+                let avail_h = rb.saturating_sub(rt);
+                if avail_h > 0 {
+                    line_h = line_h.min(avail_h);
+                    let max_y = rb.saturating_sub(line_h).max(rt);
+                    line_y = line_y.clamp(rt, max_y);
+                }
+            }
+
+            return Some(ScreenRect {
+                x: f64::from(box_x),
+                y: f64::from(line_y),
+                width: f64::from(box_w),
+                height: f64::from(line_h),
+            });
+        }
+    }
+
+    focus_window_rect
+        .and_then(valid_rect)
+        .or_else(|| caret_window_rect.and_then(valid_rect))
+        .map(|[rl, rt, rr, rb]| ScreenRect {
+            x: f64::from(rl),
+            y: f64::from(rt),
+            width: f64::from(rr.saturating_sub(rl)),
+            height: f64::from(rb.saturating_sub(rt)),
+        })
+}
+
+#[cfg(windows)]
+fn resolve_focused_typing_rect(target_hwnd: Option<u64>, text_len: usize) -> Option<ScreenRect> {
+    use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+    use windows_sys::Win32::Graphics::Gdi::ClientToScreen;
+    use windows_sys::Win32::UI::HiDpi::{
+        DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+        SetThreadDpiAwarenessContext,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        GUITHREADINFO, GetGUIThreadInfo, GetWindowRect, GetWindowThreadProcessId, IsWindow,
+    };
+
+    struct ThreadDpiGuard(DPI_AWARENESS_CONTEXT);
+    impl Drop for ThreadDpiGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe {
+                    SetThreadDpiAwarenessContext(self.0);
+                }
+            }
+        }
+    }
+
+    let _dpi_guard = ThreadDpiGuard(unsafe {
+        SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2)
+    });
+
+    let matches_pid = |hwnd: HWND, expected_pid: Option<u32>| -> bool {
+        if hwnd.is_null() || unsafe { IsWindow(hwnd) } == 0 {
+            return false;
+        }
+        match expected_pid {
+            None => true,
+            Some(expected) => {
+                let mut pid = 0_u32;
+                unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+                pid == expected
+            }
+        }
+    };
+
+    let window_rect = |hwnd: HWND, expected_pid: Option<u32>| -> Option<[i32; 4]> {
+        if !matches_pid(hwnd, expected_pid) {
+            return None;
+        }
+        let mut rect = RECT::default();
+        (unsafe { GetWindowRect(hwnd, &mut rect) } != 0).then_some([
+            rect.left,
+            rect.top,
+            rect.right,
+            rect.bottom,
+        ])
+    };
+
+    let query_thread = |thread_id: u32, expected_pid: Option<u32>| -> Option<ScreenRect> {
+        let mut gui: GUITHREADINFO = unsafe { std::mem::zeroed() };
+        gui.cbSize = std::mem::size_of::<GUITHREADINFO>() as u32;
+        if unsafe { GetGUIThreadInfo(thread_id, &mut gui) } == 0 {
+            return None;
+        }
+
+        let caret_screen_rect = if matches_pid(gui.hwndCaret, expected_pid)
+            && (gui.rcCaret.bottom > gui.rcCaret.top || gui.rcCaret.right > gui.rcCaret.left)
+        {
+            let mut tl = POINT {
+                x: gui.rcCaret.left,
+                y: gui.rcCaret.top,
+            };
+            let mut br = POINT {
+                x: gui.rcCaret.right,
+                y: gui.rcCaret.bottom,
+            };
+            let ok_tl = unsafe { ClientToScreen(gui.hwndCaret, &mut tl) } != 0;
+            let ok_br = unsafe { ClientToScreen(gui.hwndCaret, &mut br) } != 0;
+            (ok_tl && ok_br).then_some([tl.x, tl.y, br.x, br.y])
+        } else {
+            None
+        };
+
+        let caret_window_rect = window_rect(gui.hwndCaret, expected_pid);
+        let focus_window_rect = window_rect(gui.hwndFocus, expected_pid);
+        typing_rect_from_gui_info(
+            caret_screen_rect,
+            caret_window_rect,
+            focus_window_rect,
+            text_len,
+        )
+    };
+
+    match target_hwnd.filter(|&raw| raw != 0) {
+        Some(raw) => {
+            let hwnd = raw as HWND;
+            if unsafe { IsWindow(hwnd) } == 0 {
+                return None;
+            }
+            let mut pid = 0_u32;
+            let thread_id = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
+            if thread_id == 0 || pid == 0 {
+                return None;
+            }
+            query_thread(thread_id, None).or_else(|| query_thread(0, Some(pid)))
+        }
+        None => query_thread(0, None),
+    }
+}
+
+#[cfg(not(windows))]
+fn resolve_focused_typing_rect(_target_hwnd: Option<u64>, _text_len: usize) -> Option<ScreenRect> {
+    None
 }

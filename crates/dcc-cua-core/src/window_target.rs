@@ -33,6 +33,63 @@ fn finish_inventory(rows: Vec<Value>, failure: Option<String>) -> ComputerUseRes
     }
 }
 
+/// Known Windows IME helper window class names created automatically per GUI thread.
+const IME_HELPER_WINDOW_CLASSES: &[&str] = &["IME", "MSCTFIME UI"];
+
+/// Known Windows IME helper window titles.
+const IME_HELPER_WINDOW_TITLES: &[&str] = &["Default IME", "MSCTFIME UI"];
+
+/// Returns `true` when a top-level window is an invisible/system IME helper
+/// (`Default IME`, `MSCTFIME UI`) or a non-minimized zero-area (`<= 0` width or
+/// height) ghost window that should be excluded from normal window listing.
+pub(crate) fn is_ghost_window(
+    class_name: Option<&str>,
+    title: Option<&str>,
+    visible: bool,
+    minimized: bool,
+    dimensions: Option<(i32, i32)>,
+) -> bool {
+    if class_name.is_some_and(|class| IME_HELPER_WINDOW_CLASSES.contains(&class)) {
+        return true;
+    }
+    if !visible && title.is_some_and(|value| IME_HELPER_WINDOW_TITLES.contains(&value)) {
+        return true;
+    }
+    if !minimized && dimensions.is_some_and(|(width, height)| width <= 0 || height <= 0) {
+        return true;
+    }
+    false
+}
+
+/// Cross-platform inventory row check matching [`is_ghost_window`] for SDK or
+/// post-filtered window lists. Rows with `metadata_complete == false` are
+/// preserved so callers still observe discovery errors.
+pub(crate) fn is_ghost_window_row(row: &Value) -> bool {
+    if row["metadata_complete"] == false {
+        return false;
+    }
+    let class_name = row["class_name"].as_str();
+    let title = row["title"].as_str();
+    let minimized = row["minimized"]
+        .as_bool()
+        .or_else(|| row["is_minimized"].as_bool())
+        .unwrap_or(false);
+    let visible = row["is_on_screen"].as_bool().unwrap_or(false);
+    let dimensions = row["bounds"]
+        .as_object()
+        .and_then(bounds)
+        .map(|[_, _, width, height]| (width, height))
+        .or_else(|| {
+            let array = row["bounds"].as_array()?;
+            if array.len() == 4 {
+                Some((bound(&array[2])?, bound(&array[3])?))
+            } else {
+                None
+            }
+        });
+    is_ghost_window(class_name, title, visible, minimized, dimensions)
+}
+
 pub(crate) fn filter_inventory(
     query: &crate::ComputerUseWindowQuery,
     rows: Vec<Value>,
@@ -84,7 +141,9 @@ pub(crate) fn filter_inventory(
     Ok(rows
         .into_iter()
         .filter(|row| {
-            query.matches_window(row) && (!query.on_screen_only || row["is_on_screen"] == true)
+            !is_ghost_window_row(row)
+                && query.matches_window(row)
+                && (!query.on_screen_only || row["is_on_screen"] == true)
         })
         .collect())
 }
@@ -224,6 +283,19 @@ fn windows_inventory(
 }
 
 #[cfg(windows)]
+fn window_class_name(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
+
+    let mut buffer = [0_u16; 256];
+    let copied = unsafe { GetClassNameW(hwnd, buffer.as_mut_ptr(), buffer.len() as i32) };
+    if copied <= 0 {
+        return None;
+    }
+    let len = (copied as usize).min(buffer.len());
+    Some(String::from_utf16_lossy(&buffer[..len]))
+}
+
+#[cfg(windows)]
 fn window_title(hwnd: windows_sys::Win32::Foundation::HWND) -> Result<String, String> {
     use windows_sys::Win32::Foundation::{GetLastError, SetLastError};
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetWindowTextLengthW, GetWindowTextW};
@@ -327,11 +399,25 @@ unsafe extern "system" fn enum_window(
         (!rect_ok).then(|| format!("GetWindowRect: {}", std::io::Error::last_os_error()));
     let width = rect.right.saturating_sub(rect.left);
     let height = rect.bottom.saturating_sub(rect.top);
+    let dimensions = rect_ok.then_some((width, height));
+    let class_name = window_class_name(hwnd);
+    if is_ghost_window(class_name.as_deref(), None, visible, minimized, dimensions) {
+        return 1;
+    }
     let on_screen = visible && !minimized && width > 0 && height > 0;
     if context.on_screen_only && rect_ok && !on_screen {
         return 1;
     }
     let title = window_title(hwnd);
+    if is_ghost_window(
+        class_name.as_deref(),
+        title.as_deref().ok(),
+        visible,
+        minimized,
+        dimensions,
+    ) {
+        return 1;
+    }
     let app_name = context
         .process_names
         .entry(pid)

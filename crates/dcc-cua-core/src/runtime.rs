@@ -2109,10 +2109,14 @@ fn sdk_window_entries(result: &cua_driver_sdk::ToolResult) -> ComputerUseResult<
         .map_err(|error| {
             ComputerUseError::new(ComputerUseErrorCode::BackendUnavailable, error.to_string())
         })?;
-    value["windows"].as_array().cloned().ok_or_else(|| {
+    let windows = value["windows"].as_array().cloned().ok_or_else(|| {
         ComputerUseError::new(
             ComputerUseErrorCode::BackendUnavailable,
             "CUA list_windows omitted structuredContent.windows",
         )
-    })
+    })?;
+    Ok(windows
+        .into_iter()
+        .filter(|row| !crate::window_target::is_ghost_window_row(row))
+        .collect())
 }

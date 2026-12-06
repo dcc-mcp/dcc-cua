@@ -12,7 +12,7 @@ use cua_driver_sdk::remote::{
 use dcc_buddy_client::{BuddyClient, BuddyTransport};
 use dcc_buddy_protocol::{
     BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, InteractionKind, InteractionPhase, OravPhase,
-    TargetRef,
+    ScreenRect, TargetRef,
 };
 use dcc_cua_core::{ComputerUseAction, ComputerUseDriver};
 use dcc_cua_shm::SharedImage;
@@ -24,6 +24,7 @@ use crate::TaskObservationMode;
 use crate::request_handler::buddy::{
     InteractionGuard, ObserveGuard, OverlayYieldGuard, clear_trusted_overlay_pid_if_disconnected,
     emit_desktop_session_start, emit_session_end, emit_window_session_start,
+    typing_rect_from_gui_info,
 };
 use crate::session_state::ConnectionSessions;
 use crate::{CancellationRegistry, HostAction, Request, SnapshotTransport, TaskGrant};
@@ -272,7 +273,7 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
                 ..
             },
             ..
-        } if session == "sess-1" && label == "CUA: Autodesk Maya" && t.hwnd == Some(0xDEAD)
+        } if session == "sess-1" && label == "Autodesk Maya" && t.hwnd == Some(0xDEAD)
     )));
     assert!(matches!(
         &events[0],
@@ -706,6 +707,7 @@ async fn desktop_capture_handlers_yield_and_restore_overlay_with_none_hwnd() {
     // 2. When interactive desktop is available, also exercise DesktopSessionSnapshot and
     //    ExecuteDesktopAction(capture_after = true).
     let mut expected_yields = 2usize;
+    let mut opened_desktop_session = false;
     if let Ok((open_res, _)) = handle_request(
         &driver,
         &mut sessions,
@@ -724,6 +726,7 @@ async fn desktop_capture_handlers_yield_and_restore_overlay_with_none_hwnd() {
     )
     .await
     {
+        opened_desktop_session = true;
         let desktop_capability = open_res["desktop_capability"]
             .as_str()
             .expect("desktop capability")
@@ -831,13 +834,15 @@ async fn desktop_capture_handlers_yield_and_restore_overlay_with_none_hwnd() {
     };
 
     let sync_cmds = synced.lock().unwrap();
-    assert!(sync_cmds.iter().any(|cmd| matches!(
-        cmd,
-        BuddyCommand::Emit {
-            event: BuddyEvent::SessionStart { .. },
-            ..
-        }
-    )));
+    if opened_desktop_session {
+        assert!(sync_cmds.iter().any(|cmd| matches!(
+            cmd,
+            BuddyCommand::Emit {
+                event: BuddyEvent::SessionStart { .. },
+                ..
+            }
+        )));
+    }
     let expected_tokens: Vec<u64> = sync_cmds
         .iter()
         .filter_map(|cmd| match cmd {
@@ -850,4 +855,142 @@ async fn desktop_capture_handlers_yield_and_restore_overlay_with_none_hwnd() {
         .collect();
     assert_eq!(expected_tokens.len(), expected_yields);
     assert_eq!(restores, expected_tokens);
+}
+
+#[rstest]
+fn typing_rect_from_gui_info_snaps_multiline_caret_single_line_and_focus_fallback() {
+    // Single-line input (height 32 <= 3 * caret_h): returns the full control bounds.
+    let single = typing_rect_from_gui_info(
+        Some([210, 106, 212, 126]),
+        Some([200, 100, 520, 132]),
+        Some([200, 100, 520, 132]),
+        12,
+    )
+    .expect("single-line caret rect");
+    assert_eq!(
+        single,
+        ScreenRect {
+            x: 200.0,
+            y: 100.0,
+            width: 320.0,
+            height: 32.0,
+        }
+    );
+
+    // Multiline editor (Notepad-like 800x600): snaps a crisp active-line box onto the caret Y.
+    let multiline = typing_rect_from_gui_info(
+        Some([140, 260, 142, 282]),
+        Some([100, 140, 900, 740]),
+        Some([100, 140, 900, 740]),
+        20,
+    )
+    .expect("multiline caret line rect");
+    assert_eq!(multiline.x, 128.0);
+    assert_eq!(multiline.y, 254.0);
+    assert_eq!(multiline.width, 296.0);
+    assert_eq!(multiline.height, 34.0);
+
+    // Caret near the right edge of a multiline editor clamps box_x inside the control.
+    let right_edge = typing_rect_from_gui_info(
+        Some([880, 260, 882, 282]),
+        Some([100, 140, 900, 740]),
+        None,
+        20,
+    )
+    .expect("right-edge clamped caret rect");
+    assert!(right_edge.x >= 104.0);
+    assert!(right_edge.x + right_edge.width <= 896.0);
+    assert_eq!(right_edge.y, 254.0);
+
+    // No native caret (e.g. VS Code / Chromium / custom Qt): falls back to focused control rect.
+    let focus_only = typing_rect_from_gui_info(None, None, Some([300, 200, 1100, 700]), 16)
+        .expect("focused control fallback rect");
+    assert_eq!(
+        focus_only,
+        ScreenRect {
+            x: 300.0,
+            y: 200.0,
+            width: 800.0,
+            height: 500.0,
+        }
+    );
+
+    // Zero-height caret also falls back cleanly to focused control rect.
+    let empty_caret =
+        typing_rect_from_gui_info(Some([140, 260, 140, 260]), None, Some([50, 60, 450, 92]), 8)
+            .expect("empty caret falls back to focus rect");
+    assert_eq!(
+        empty_caret,
+        ScreenRect {
+            x: 50.0,
+            y: 60.0,
+            width: 400.0,
+            height: 32.0,
+        }
+    );
+
+    // Missing/empty caret and focus rects yield None cleanly.
+    assert_eq!(
+        typing_rect_from_gui_info(None, Some([0, 0, 0, 0]), Some([10, 10, 10, 10]), 5),
+        None
+    );
+}
+
+#[rstest]
+fn interaction_guard_preserves_explicit_typing_rect() {
+    let (client, emitted, _synced) = mock_buddy_pair();
+    let explicit = ScreenRect {
+        x: 420.0,
+        y: 310.0,
+        width: 260.0,
+        height: 34.0,
+    };
+    let guard = InteractionGuard::begin_action(
+        &client,
+        "sess-rect",
+        TargetRef {
+            pid: Some(101),
+            hwnd: Some(0xDEAD),
+            rect: Some(explicit),
+            ..Default::default()
+        },
+        &ComputerUseAction {
+            action: "type".into(),
+            text: Some("maya".into()),
+            ..Default::default()
+        },
+    )
+    .expect("interaction guard");
+    guard.finish(true);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let events: Vec<BuddyEvent> = loop {
+        let guard = emitted.lock().unwrap();
+        if guard.len() >= 2 {
+            break guard
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    BuddyCommand::Emit { event, .. } => Some(event.clone()),
+                    _ => None,
+                })
+                .collect();
+        }
+        drop(guard);
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for type events"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(events.len(), 2);
+    for event in &events {
+        assert!(matches!(
+            event,
+            BuddyEvent::Interaction {
+                kind: InteractionKind::Type { text_len: 4 },
+                target,
+                ..
+            } if target.rect == Some(explicit)
+        ));
+    }
 }
