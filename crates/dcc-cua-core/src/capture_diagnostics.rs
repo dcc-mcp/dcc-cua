@@ -28,6 +28,8 @@ pub(crate) use crate::contracts::FramePurpose;
 
 pub(crate) struct EncodedPixelFrame {
     pub data: Vec<u8>,
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub frame_digest: u64,
     pub diagnostics: Option<PixelBufferDiagnostics>,
 }
 
@@ -82,6 +84,7 @@ pub(crate) fn prepare_exact_frame(
             "exact capture requires a complete, nonempty BGRA frame",
         ));
     }
+    let frame_digest = dcc_cua_protocol::visual_servo::bgra_rgb_digest(bgra);
     let mut diagnostics = diagnostics_enabled
         .then(|| summarize_bgra(bgra, width, height, capture_to_raw_elapsed))
         .transpose()?;
@@ -96,7 +99,11 @@ pub(crate) fn prepare_exact_frame(
     } else {
         Vec::new()
     };
-    Ok(EncodedPixelFrame { data, diagnostics })
+    Ok(EncodedPixelFrame {
+        data,
+        frame_digest,
+        diagnostics,
+    })
 }
 
 #[cfg(test)]

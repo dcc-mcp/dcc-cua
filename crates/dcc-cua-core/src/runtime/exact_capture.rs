@@ -9,6 +9,8 @@ pub(super) struct ExactWindowCapture {
     #[cfg(windows)]
     pub(super) wgc_geometry: Option<dcc_cua_platform_windows::ResolvedWgcGeometry>,
     pub(super) data: Vec<u8>,
+    #[cfg(windows)]
+    pub(super) frame_digest: u64,
     pub(super) backend: &'static str,
     #[cfg(windows)]
     pub(super) source: dcc_cua_showcase::NativeFrameSource,
@@ -624,6 +626,7 @@ fn capture_exact_wgc_content(
     )?;
     Ok(ExactWindowCapture {
         data: encoded.data,
+        frame_digest: encoded.frame_digest,
         diagnostics: encoded.diagnostics,
         wgc_geometry: Some(geometry),
         backend: "dcc-cua-wgc-exact-window",
@@ -692,6 +695,7 @@ fn capture_exact_print_window_content(
     )?;
     Ok(ExactWindowCapture {
         data: encoded.data,
+        frame_digest: encoded.frame_digest,
         diagnostics: encoded.diagnostics,
         wgc_geometry: None,
         backend: "dcc-cua-print-window-exact-window",
@@ -800,6 +804,7 @@ fn capture_exact_print_window_content(
             )?;
             return Ok(ExactWindowCapture {
                 data: encoded.data,
+                frame_digest: encoded.frame_digest,
                 diagnostics: encoded.diagnostics,
                 wgc_geometry: None,
                 backend: "dcc-cua-visible-exact-window",
@@ -864,6 +869,7 @@ fn capture_exact_print_window_content(
         )?;
         Ok(ExactWindowCapture {
             data: encoded.data,
+            frame_digest: encoded.frame_digest,
             diagnostics: encoded.diagnostics,
             wgc_geometry: None,
             backend: "dcc-cua-visible-exact-window",
