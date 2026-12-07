@@ -44,7 +44,7 @@ concurrency:
 
 jobs:
   publish:
-    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && vars.DCC_CUA_RELEASE_READY == 'true'
+    if: github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 250
     permissions:

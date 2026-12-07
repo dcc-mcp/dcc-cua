@@ -54,7 +54,6 @@ jobs:
 
   release-please:
     needs: validate
-    if: vars.DCC_CUA_RELEASE_READY == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

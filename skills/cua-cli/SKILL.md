@@ -14,7 +14,7 @@ metadata:
     dcc: computer-use
     layer: infrastructure
     compatibility: dcc-cua 0.2+ on Windows, macOS, or Linux.
-    version: "0.6.0"
+    version: "0.6.1"
     search-hint: "default general dcc-cua complex workflow automatic bounded long decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA execution frame dcc-buddy yield-overlay voxy companion"
     tags: "computer-use, ui-control, infrastructure, dcc-buddy, voxy, read-only"
 ---
@@ -559,6 +559,12 @@ leaving a key logically held.
 
 ## Existing-profile browser setup
 
+For extension detection, benefits and installation approval, followed by
+automatic bridge configuration, exact-tab pairing and a verified smoke test,
+read [browser setup](references/BROWSER_SETUP.md). Reuse existing authorization;
+`unpaired` alone is not a global browser blocker. Public browsing can use an
+advertised task-owned isolated browser without changing a user's login profile.
+
 An existing-profile `browser_prepare` refusal with reported setup-page effects
 may include `structuredContent.recovery.kind: "existing_profile_setup"` for
 the last validated native PID/window ID. Follow its manual setup guidance;
@@ -621,8 +627,8 @@ from the native binary. Route browser work as follows:
    run `dcc-cua browser-extension install-native-host --browser BROWSER
    --extension-id PUBLISHED_ID`. This registers the bridge only; it never
    silently sideloads an unpacked extension.
-3. Ask the user to click the extension action in the exact tab — or, when the
-   user has explicitly authorized the independent exact-origin scope
+3. Automatically pair when the runtime advertises the capability and the
+   user's setup authorization covers the independent exact-origin scope
    `{"action":"browser_extension_pair","input_kind":"browser","secret_input":false,"authorization_category":"external_effect","browser_origin":"https://..."}`,
    call `browser_extension_pair` with `{"expected_origin":"https://..."}`: the
    runtime verifies Chrome/Edge's address bar (`OmniboxViewViews`) strictly

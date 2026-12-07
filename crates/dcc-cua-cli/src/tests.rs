@@ -1,4 +1,5 @@
 use rstest::rstest;
+mod browser_onboarding;
 mod extension_transport;
 
 use crate::browser_extension::{
