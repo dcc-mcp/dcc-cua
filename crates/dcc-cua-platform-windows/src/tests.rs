@@ -2,6 +2,8 @@ use rstest::rstest;
 
 #[cfg(windows)]
 mod coordinate_scope;
+#[cfg(windows)]
+mod set_value_readback;
 mod uia_cache_request;
 #[cfg(windows)]
 mod uia_policy_fixture;

@@ -866,6 +866,164 @@ function Invoke-Exact-Root-Focus() {
   }
 }
 
+function Test-SetText-Readback-OrdinalEqual([string]$left, [string]$right) {
+  # PowerShell -ceq is culture-aware and can treat canonically equivalent
+  # Unicode (e.g. "e" + combining acute vs precomposed U+00E9) as equal.
+  # UIA set-value verification needs exact code-unit equality.
+  return [string]::Equals($left, $right, [System.StringComparison]::Ordinal)
+}
+
+function Remove-One-Trailing-Newline([string]$value) {
+  # Remove one complete newline unit, not one character: CRLF must go as a
+  # pair. TextPattern may expose one extra renderer newline after the value.
+  if ($value.EndsWith("`r`n")) { return $value.Substring(0, $value.Length - 2) }
+  if ($value.EndsWith("`r") -or $value.EndsWith("`n")) { return $value.Substring(0, $value.Length - 1) }
+  return $value
+}
+
+function Evaluate-SetText-Readback-From-Facts($facts) {
+  $requested = if ($null -eq $facts.requested_value) { "" } else { [string]$facts.requested_value }
+  $redact = [bool]$facts.redact_value
+  $hasValuePattern = [bool]$facts.value_pattern_available -and ($facts.value_pattern_value -is [string])
+  $hasTextPattern = [bool]$facts.text_pattern_available -and ($facts.text_pattern_value -is [string])
+
+  if ($hasValuePattern -and (Test-SetText-Readback-OrdinalEqual ([string]$facts.value_pattern_value) $requested)) {
+    return @{ok = $true; message = "set text"; readable = $true}
+  }
+  if ($hasTextPattern) {
+    $textValue = [string]$facts.text_pattern_value
+    if (Test-SetText-Readback-OrdinalEqual $textValue $requested) {
+      return @{ok = $true; message = "set text"; readable = $true}
+    }
+    if (-not $requested.EndsWith("`r") -and -not $requested.EndsWith("`n")) {
+      $trimmedOneNewline = Remove-One-Trailing-Newline $textValue
+      if (Test-SetText-Readback-OrdinalEqual $trimmedOneNewline $requested) {
+        return @{ok = $true; message = "set text"; readable = $true}
+      }
+    }
+  }
+  if (-not $hasValuePattern -and -not $hasTextPattern) {
+    return @{ok = $true; message = "set text"; readable = $false}
+  }
+  $observed = if ($hasValuePattern) {
+    [string]$facts.value_pattern_value
+  } else {
+    [string]$facts.text_pattern_value
+  }
+  $reportedRequested = if ($redact) { "[REDACTED]" } else { $requested }
+  $reportedObserved = if ($redact) { "[REDACTED]" } else { $observed }
+  return @{
+    ok = $false
+    error = "set_value_noop"
+    message = "ValuePattern.SetValue succeeded but the control value did not match the requested text"
+    requested_value = $reportedRequested
+    observed_value = $reportedObserved
+    suggested_fallback = "type --focused"
+    readable = $true
+  }
+}
+
+function Read-SetText-Readback-Sample(
+  [System.Windows.Automation.AutomationElement]$element,
+  $valuePattern,
+  [string]$requestedValue,
+  [bool]$redactValue
+) {
+  $valuePatternAvailable = $false
+  $valuePatternValue = $null
+  try {
+    $liveValue = $valuePattern.Current.Value
+    if ($liveValue -is [string]) {
+      $valuePatternAvailable = $true
+      $valuePatternValue = $liveValue
+    }
+  } catch {}
+
+  $textPatternAvailable = $false
+  $textPatternValue = $null
+  if (-not ($valuePatternAvailable -and (Test-SetText-Readback-OrdinalEqual $valuePatternValue $requestedValue))) {
+    try {
+      $textPattern = $null
+      if ($element.TryGetCurrentPattern([System.Windows.Automation.TextPattern]::Pattern, [ref]$textPattern)) {
+        $docRange = $textPattern.DocumentRange
+        if ($null -ne $docRange) {
+          $liveText = $docRange.GetText(-1)
+          if ($liveText -is [string]) {
+            $textPatternAvailable = $true
+            $textPatternValue = $liveText
+          }
+        }
+      }
+    } catch {}
+  }
+
+  return (Evaluate-SetText-Readback-From-Facts @{
+    requested_value = $requestedValue
+    value_pattern_available = $valuePatternAvailable
+    value_pattern_value = $valuePatternValue
+    text_pattern_available = $textPatternAvailable
+    text_pattern_value = $textPatternValue
+    redact_value = $redactValue
+  })
+}
+
+function Select-SetText-Readback-PollResult($current, $lastReadableMismatch, [bool]$currentReadable) {
+  # A transient unreadable sample evaluates as ok, but must not erase a
+  # mismatch already confirmed from a readable sample. Keep the last readable
+  # mismatch until a later readable sample matches (or the window expires).
+  if (-not $currentReadable) {
+    if ($null -ne $lastReadableMismatch) { return $lastReadableMismatch }
+    return $current
+  }
+  return $current
+}
+
+function Resolve-SetText-Readback-Poll-From-Samples($samples) {
+  # Deterministic projection of the bounded settle loop for regression tests.
+  # Each sample is a fact set with a `readable` flag and shares the same
+  # evaluation + selection helpers used by the live polling loop.
+  $lastMismatch = $null
+  $result = @{ok = $true; message = "set text"}
+  foreach ($sample in (As-Array $samples)) {
+    $readable = [bool]$sample.readable
+    $current = Evaluate-SetText-Readback-From-Facts $sample
+    $result = Select-SetText-Readback-PollResult $current $lastMismatch $readable
+    if (-not [bool]$result.ok) { $lastMismatch = $result }
+  }
+  return $result
+}
+
+function Verify-SetText-Readback(
+  [System.Windows.Automation.AutomationElement]$element,
+  $valuePattern,
+  [string]$requestedValue,
+  [int]$settleTimeoutMs = 750,
+  [int]$pollIntervalMs = 25
+) {
+  $isPassword = $false
+  try { $isPassword = [bool]$element.Current.IsPassword } catch { $isPassword = $true }
+  $redactValue = $isPassword -or (Has-Authentication-Secret-Marker $element)
+
+  # Synchronous controls match immediately at 0ms; deferred/async controls
+  # (such as WPF dispatcher-committed inputs) get a short bounded settle window.
+  $stopwatch = [System.Diagnostics.Stopwatch]::StartNew()
+  $result = Read-SetText-Readback-Sample $element $valuePattern $requestedValue $redactValue
+  $lastReadableMismatch = if (-not [bool]$result.ok -and [bool]$result.readable) { $result } else { $null }
+  while (-not [bool]$result.ok -and $stopwatch.ElapsedMilliseconds -lt $settleTimeoutMs) {
+    $remainingMs = $settleTimeoutMs - [int]$stopwatch.ElapsedMilliseconds
+    if ($remainingMs -le 0) { break }
+    $sleepMs = [Math]::Min($pollIntervalMs, $remainingMs)
+    Start-Sleep -Milliseconds $sleepMs
+    $sample = Read-SetText-Readback-Sample $element $valuePattern $requestedValue $redactValue
+    $sampleReadable = [bool]$sample.readable
+    $result = Select-SetText-Readback-PollResult $sample $lastReadableMismatch $sampleReadable
+    if (-not [bool]$result.ok -and $sampleReadable) { $lastReadableMismatch = $result }
+  }
+  # `readable` is an internal polling marker; do not expose it on the wire.
+  if ($result.ContainsKey("readable")) { $result.Remove("readable") }
+  return $result
+}
+
 function Invoke-Action($element) {
   $action = [string]$payload.action.action
   if ($action -eq "focus") {
@@ -878,13 +1036,13 @@ function Invoke-Action($element) {
     if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
       try {
         $pattern.SetValue($textValue)
-        return @{ok = $true; message = "set text"}
       } catch {
         if (Invoke-NativeEditSetText $element $textValue) {
           return @{ok = $true; message = "set native edit text"}
         }
         throw
       }
+      return (Verify-SetText-Readback $element $pattern $textValue)
     }
     if (Invoke-NativeEditSetText $element $textValue) {
       return @{ok = $true; message = "set native edit text"}
@@ -1004,6 +1162,12 @@ function Invoke-UiaRequest($requestPayload) {
         "native_edit_set_text_allowed" {
           return @{ok = $true; result = Native-Edit-SetText-Allowed-From-Facts $requestPayload.facts}
         }
+        "evaluate_set_text_readback" {
+          return @{ok = $true; result = Evaluate-SetText-Readback-From-Facts $requestPayload.facts}
+        }
+        "resolve_set_text_readback_poll" {
+          return @{ok = $true; result = Resolve-SetText-Readback-Poll-From-Samples $requestPayload.samples}
+        }
         default {
           return @{ok = $false; error = "unsupported_action"; message = "Unknown policy fixture operation."}
         }
@@ -1071,12 +1235,30 @@ function Invoke-UiaRequest($requestPayload) {
       }
       $actionResult = Invoke-Action $target
       if (-not [bool]$actionResult.ok) {
-        return @{
+        $failedResponse = @{
           ok = $false
           error = $actionResult.error
           message = $actionResult.message
           before_focus_runtime_id = $beforeFocus
         }
+        if ($actionResult.ContainsKey("requested_value")) {
+          $failedResponse.requested_value = $actionResult.requested_value
+        }
+        if ($actionResult.ContainsKey("observed_value")) {
+          $failedResponse.observed_value = $actionResult.observed_value
+        }
+        if ($actionResult.ContainsKey("suggested_fallback")) {
+          $failedResponse.suggested_fallback = $actionResult.suggested_fallback
+        }
+        if ($actionResult.error -eq "set_value_noop") {
+          try {
+            $failedResponse.after_focus_runtime_id = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
+          } catch {}
+          try {
+            $failedResponse.control = Element-Raw $target 0 "target"
+          } catch {}
+        }
+        return $failedResponse
       }
       $afterFocus = $null
       try {

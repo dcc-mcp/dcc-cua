@@ -391,6 +391,51 @@ fn action_response_preserves_structured_rejected_input_outcome() {
 }
 
 #[rstest]
+fn action_response_preserves_set_value_noop_readback_fields() {
+    let mut shared = None;
+    let (response, attachment) = action_completed_response(
+        "session-1",
+        "action-set-value-1".into(),
+        "ValuePattern.SetValue succeeded but the control value did not match the requested text",
+        ComputerUseToolResult {
+            status: ComputerUseToolStatus::Rejected,
+            value: json!({
+                "success": false,
+                "error": "set_value_noop",
+                "requested_value": "hello",
+                "observed_value": "",
+                "suggested_fallback": "type --focused",
+                "windows_uia": {
+                    "backend": "windows_uia",
+                    "success": false,
+                    "error": "set_value_noop",
+                    "requested_value": "hello",
+                    "observed_value": "",
+                    "suggested_fallback": "type --focused",
+                }
+            }),
+            text: "ValuePattern.SetValue succeeded but the control value did not match the requested text".into(),
+            images: Vec::new(),
+            degraded: true,
+        },
+        SnapshotTransport::BinaryFrame,
+        &mut shared,
+    )
+    .unwrap();
+
+    assert_eq!(response["success"], false);
+    assert_eq!(response["status"], "rejected");
+    assert_eq!(response["degraded"], true);
+    assert_eq!(response["result"]["success"], false);
+    assert_eq!(response["result"]["error"], "set_value_noop");
+    assert_eq!(response["result"]["requested_value"], "hello");
+    assert_eq!(response["result"]["observed_value"], "");
+    assert_eq!(response["result"]["suggested_fallback"], "type --focused");
+    assert_eq!(response["result"]["windows_uia"]["error"], "set_value_noop");
+    assert!(attachment.is_none());
+}
+
+#[rstest]
 fn action_response_uses_shared_memory_for_one_image() {
     let mut shared = None;
     let (response, attachment) = action_completed_response(
