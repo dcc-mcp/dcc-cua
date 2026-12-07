@@ -830,3 +830,78 @@ test("regression round 2: query failure blocks creation, duplicate native titles
   );
   assert.throws(() => validateHttpUrlHint(`https://ci.example.test/${"中".repeat(300)}`));
 });
+
+test("regression round 3: native rename after tabs.group re-checks pairing", async () => {
+  const harness = createNativeHarness({
+    permissionGranted: true,
+    initialGroups: [{ id: 10, title: "Release", color: "green", windowId: 1, collapsed: false }],
+    initialTabs: [{ id: 1, windowId: 1, groupId: -1, url: "https://pypi.org/a", title: "A", active: true }],
+  });
+  let authorized = true;
+  const updateCalls: number[] = [];
+  harness.api.tabGroups!.update = async (groupId, props) => {
+    updateCalls.push(groupId);
+    const target = harness.groups.find((g) => g.id === groupId)!;
+    if (props.title !== undefined) target.title = props.title;
+    if (props.color !== undefined) target.color = props.color;
+    return { ...target };
+  };
+  // Revoke pairing while tabs.group is in flight. The follow-up tabGroups.update
+  // must be blocked by a post-group authorization re-check.
+  harness.api.tabs!.group = async () => {
+    authorized = false;
+    return 10;
+  };
+
+  await assert.rejects(
+    () =>
+      harness.controller.assignTabToGroup({
+        tab_id: 1,
+        group: "Release",
+        color: "blue",
+        is_paired: true,
+        assertAuthorized: async () => {
+          if (!authorized) throw Object.assign(new Error("unpaired"), { code: "pairing_mismatch" });
+        },
+      }),
+    (err: unknown) => (err as { code?: string }).code === "pairing_mismatch",
+  );
+  assert.deepEqual(updateCalls, [], "no native rename/recolor after pairing revocation");
+});
+
+test("regression round 3: disambiguated native group key survives storage round-trip", async () => {
+  const harness = createNativeHarness({
+    permissionGranted: true,
+    initialGroups: [
+      { id: 10, title: "Release", color: "green", windowId: 1, collapsed: false },
+      { id: 20, title: "Release", color: "blue", windowId: 1, collapsed: false },
+    ],
+    initialTabs: [
+      { id: 1, windowId: 1, groupId: 10, url: "https://pypi.org/a", title: "A", active: false },
+      { id: 2, windowId: 1, groupId: 20, url: "https://pypi.org/b", title: "B", active: true },
+    ],
+  });
+
+  // Assigning by the exact disambiguated key persists metadata under that key.
+  await harness.controller.assignTabToGroup({
+    tab_id: 2,
+    group: "release#20",
+    origin_pattern: "https://pypi.org/b",
+    is_paired: true,
+  });
+
+  const stored = harness.storage.data[VIRTUAL_TAB_GROUPS_STORAGE_KEY] as Record<string, VirtualTabGroupRecord>;
+  assert.ok(stored["release#20"], "disambiguated key is preserved");
+  assert.equal(stored["release-20"], undefined, "key is not rewritten to the base slug");
+  assert.deepEqual(stored["release#20"]!.origin_patterns, ["https://pypi.org/b"]);
+
+  // Listing exposes exactly two native groups, metadata attached, no phantom.
+  const listed = await harness.controller.listGroups();
+  assert.deepEqual(
+    listed.groups.map((g) => g.group_key),
+    ["release#10", "release#20"],
+  );
+  const group20 = listed.groups.find((g) => g.group_key === "release#20")!;
+  assert.deepEqual(group20.origin_patterns, ["https://pypi.org/b"]);
+  assert.deepEqual(group20.paired_tab_ids, [2]);
+});

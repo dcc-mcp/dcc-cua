@@ -261,19 +261,28 @@ function parseVirtualStore(raw: unknown): Record<string, VirtualTabGroupRecord> 
   for (const [key, entry] of Object.entries(raw)) {
     if (!isObject(entry)) continue;
     if (typeof entry.title !== "string" || entry.title.trim().length === 0) continue;
-    let normalizedKey: string;
-    try {
-      normalizedKey = normalizeGroupKey(typeof entry.group_key === "string" ? entry.group_key : key);
-    } catch {
-      continue;
+    // Disambiguated native keys (e.g. "release#20") must survive a storage
+    // round-trip unchanged; normalizing them would collapse distinct native
+    // groups into one base key and drop their saved metadata. The suffix is
+    // always "#<native group id>" so detect it structurally for any base name.
+    const rawKey = typeof entry.group_key === "string" ? entry.group_key : key;
+    let storedKey: string;
+    if (/#\d+$/u.test(rawKey) && !CONTROL_CHAR_RE.test(rawKey)) {
+      storedKey = rawKey;
+    } else {
+      try {
+        storedKey = normalizeGroupKey(rawKey);
+      } catch {
+        continue;
+      }
     }
     const pairedIds = sanitizeTabIds(entry.paired_tab_ids);
     const memberIds = sanitizeTabIds([
       ...pairedIds,
       ...(Array.isArray(entry.member_tab_ids) ? entry.member_tab_ids : []),
     ]);
-    result[normalizedKey] = {
-      group_key: normalizedKey,
+    result[storedKey] = {
+      group_key: storedKey,
       title: Array.from(entry.title.trim()).slice(0, MAX_TAB_GROUP_TITLE_CHARS).join(""),
       color: normalizeTabGroupColor(entry.color),
       origin_patterns: sanitizeOriginPatterns(entry.origin_patterns),
@@ -555,10 +564,14 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
 
     const groups: SemanticTabGroup[] = [];
     const seenBaseKeys = new Set<string>();
+    const seenNativeKeys = new Set<string>();
     for (const { nativeGroup, title, baseKey } of baseKeys) {
       const isDuplicate = (keyCounts.get(baseKey) ?? 0) > 1;
       const groupKey = isDuplicate ? `${baseKey}#${nativeGroup.id}` : baseKey;
       seenBaseKeys.add(baseKey);
+      // A disambiguated key such as "release#20" is an actual native group key,
+      // not a phantom metadata-only group to be listed separately.
+      seenNativeKeys.add(groupKey);
       const meta = getOwnRecord(virtualStore, groupKey) ?? (!isDuplicate ? getOwnRecord(virtualStore, baseKey) : undefined);
       const nativeTabIds = tabsByGroup.get(nativeGroup.id) ?? [];
       const liveVirtualMembers = (meta?.member_tab_ids ?? []).filter(
@@ -583,7 +596,7 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
     // Include pending metadata-only logical groups (native_group_id: null) so
     // ensure_tab_group -> list_tab_groups is consistent in native mode too.
     for (const record of Object.values(virtualStore).sort((a, b) => a.group_key.localeCompare(b.group_key))) {
-      if (seenBaseKeys.has(record.group_key)) continue;
+      if (seenBaseKeys.has(record.group_key) || seenNativeKeys.has(record.group_key)) continue;
       groups.push(toVirtualSemanticGroup(record, tabs, "native"));
     }
     return groups;
@@ -783,6 +796,8 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
         // Tab is now in an already-named discoverable native group.
         input.onBrowserGrouped?.();
         if (input.color !== undefined && input.color !== matched.color) {
+          // tabs.group is async; pairing may have been revoked while it ran.
+          if (input.assertAuthorized) await input.assertAuthorized();
           await api.tabGroups!.update!(nativeGroupId, {
             title: matched.title,
             color: normalizeTabGroupColor(input.color),
@@ -790,6 +805,8 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
         }
       } else {
         nativeGroupId = await api.tabs!.group!({ tabIds: [input.tab_id] });
+        // tabs.group is async; re-check pairing before the follow-up rename.
+        if (input.assertAuthorized) await input.assertAuthorized();
         await api.tabGroups!.update!(nativeGroupId, {
           title: matched?.title ?? groupTitle,
           color: normalizeTabGroupColor(input.color ?? matched?.color),

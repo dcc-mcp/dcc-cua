@@ -130,35 +130,25 @@ pub struct ResolveTabInGroupRequest {
     pub color: Option<TabGroupColor>,
 }
 
-/// Count a string in UTF-16 code units, matching JavaScript `String.length`.
-/// The browser extension validates the same wire fields with `.length`, so a
-/// Rust-only `chars().count()` check would let names through that the extension
-/// then rejects (e.g. 65 emoji = 65 chars but 130 UTF-16 units).
-fn utf16_len(value: &str) -> usize {
-    value.encode_utf16().count()
+/// Count Unicode scalar values, matching the extension's `codePointLength`
+/// (JavaScript `for...of` iteration). Both sides must use the same rule so a
+/// name accepted by the bridge is also accepted by the extension: 65 emoji is
+/// 65 code points and fits the 128 bound, even though it is 130 UTF-16 units.
+fn code_point_len(value: &str) -> usize {
+    value.chars().count()
 }
 
-/// Truncate to at most `max` UTF-16 code units without splitting a scalar value,
-/// matching JavaScript `String.slice(0, max)` while keeping the Rust string valid.
-fn take_utf16(value: &str, max: usize) -> String {
-    let mut out = String::with_capacity(value.len());
-    let mut used = 0usize;
-    for ch in value.chars() {
-        let width = ch.len_utf16();
-        if used + width > max {
-            break;
-        }
-        out.push(ch);
-        used += width;
-    }
-    out
+/// Truncate to at most `max` Unicode scalar values, matching JavaScript
+/// `Array.from(value).slice(0, max).join("")` while keeping the Rust string valid.
+fn take_codepoints(value: &str, max: usize) -> String {
+    value.chars().take(max).collect()
 }
 
 /// Normalize a human-readable group title or key into a deterministic slug.
 pub fn normalize_group_key(raw: &str) -> ComputerUseResult<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
-        || utf16_len(trimmed) > MAX_TAB_GROUP_TITLE_CHARS
+        || code_point_len(trimmed) > MAX_TAB_GROUP_TITLE_CHARS
         || has_control_chars(trimmed)
     {
         return Err(invalid(format!(
@@ -182,12 +172,12 @@ pub fn normalize_group_key(raw: &str) -> ComputerUseResult<String> {
     if slug.is_empty() {
         slug = trimmed.to_lowercase();
     }
-    Ok(take_utf16(&slug, MAX_TAB_GROUP_KEY_CHARS))
+    Ok(take_codepoints(&slug, MAX_TAB_GROUP_KEY_CHARS))
 }
 
 /// Validate a bounded HTTP(S) URL hint with no embedded credentials.
 pub fn validate_http_url_hint(raw: &str) -> ComputerUseResult<String> {
-    if raw.is_empty() || utf16_len(raw) > MAX_TAB_GROUP_URL_HINT_CHARS {
+    if raw.is_empty() || code_point_len(raw) > MAX_TAB_GROUP_URL_HINT_CHARS {
         return Err(invalid(format!(
             "url_hint must be 1..={MAX_TAB_GROUP_URL_HINT_CHARS} characters"
         )));
@@ -202,7 +192,7 @@ pub fn validate_http_url_hint(raw: &str) -> ComputerUseResult<String> {
         ));
     }
     let serialized: String = parsed.into();
-    if serialized.chars().count() > MAX_TAB_GROUP_URL_HINT_CHARS {
+    if code_point_len(&serialized) > MAX_TAB_GROUP_URL_HINT_CHARS {
         return Err(invalid(format!(
             "url_hint serialized URL exceeds {MAX_TAB_GROUP_URL_HINT_CHARS} characters"
         )));
@@ -214,7 +204,7 @@ pub fn validate_http_url_hint(raw: &str) -> ComputerUseResult<String> {
 pub fn validate_origin_pattern(raw: &str) -> ComputerUseResult<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty()
-        || utf16_len(raw) > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS
+        || code_point_len(raw) > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS
         || has_control_chars(raw)
     {
         return Err(invalid(format!(
@@ -238,7 +228,7 @@ pub fn validate_origin_pattern(raw: &str) -> ComputerUseResult<String> {
     } else {
         format!("{origin}{path}")
     };
-    if utf16_len(&normalized) > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS {
+    if code_point_len(&normalized) > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS {
         return Err(invalid(format!(
             "origin_pattern exceeds {MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS} characters"
         )));
@@ -519,7 +509,7 @@ fn validate_bridge_envelope(
     pairing: &BridgePairingContext,
 ) -> ComputerUseResult<()> {
     if request_id.is_empty()
-        || utf16_len(request_id) > MAX_REQUEST_ID_CHARS
+        || code_point_len(request_id) > MAX_REQUEST_ID_CHARS
         || has_control_chars(request_id)
     {
         return Err(invalid(format!(
@@ -527,7 +517,7 @@ fn validate_bridge_envelope(
         )));
     }
     if pairing.session_nonce.is_empty()
-        || utf16_len(&pairing.session_nonce) > MAX_SESSION_NONCE_CHARS
+        || code_point_len(&pairing.session_nonce) > MAX_SESSION_NONCE_CHARS
         || has_control_chars(&pairing.session_nonce)
     {
         return Err(invalid(format!(
@@ -571,7 +561,7 @@ fn validate_raw_bounded_printable(
     field: &str,
     max_chars: usize,
 ) -> ComputerUseResult<()> {
-    if raw.trim().is_empty() || utf16_len(raw) > max_chars || has_control_chars(raw) {
+    if raw.trim().is_empty() || code_point_len(raw) > max_chars || has_control_chars(raw) {
         return Err(invalid(format!(
             "{field} must be 1..={max_chars} printable characters"
         )));

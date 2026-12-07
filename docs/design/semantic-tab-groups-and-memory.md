@@ -46,7 +46,8 @@ Browser support for native tab groups spans Chromium-based browsers (Chrome, Edg
 }
 ```
 
-- `group_key` is a deterministic normalized slug derived from the group title (trimmed, lowercased, non-alphanumeric runs collapsed to `-`, bounded to 128 chars).
+- `group_key` is a deterministic normalized slug derived from the group title (trimmed, lowercased, non-alphanumeric runs collapsed to `-`, bounded to 128 chars). When two native groups share a title, each gets a disambiguated key `<base>#<nativeGroupId>`; these keys are preserved verbatim across storage round-trips.
+- Both TypeScript and Rust bound string fields by Unicode code-point count (not UTF-16 code units), so a name accepted by the Rust bridge is also accepted by the extension.
 - Supported colors match the cross-browser `tabGroups.ColorEnum`: `grey`, `blue`, `red`, `yellow`, `green`, `pink`, `purple`, `cyan`, `orange`.
 - Explicit virtual group membership (`member_tab_ids`) is persisted separately from `paired_tab_ids` so unpaired assigned tabs survive listing/lookup without gaining pairing authority.
 - Closed tabs are pruned from both `paired_tab_ids` and `member_tab_ids` via `browser.tabs.onRemoved` inside a serialized read–modify–write queue.

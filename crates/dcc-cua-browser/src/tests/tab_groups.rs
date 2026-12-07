@@ -320,20 +320,36 @@ fn round_2_regressions_metadata_unavailable_serialized_url_and_path_segment_boun
     assert_eq!(parsed.metadata_unavailable, Some(true));
 }
 
-/// The extension counts JavaScript `.length` (UTF-16 code units), not Unicode
-/// scalar values. Rust framing must use identical semantics so a name that
-/// passes Rust is not later rejected by the extension (or vice versa).
+/// Both sides count Unicode scalar values (the extension's `codePointLength`
+/// / JavaScript `for...of`). Rust framing must use the same rule so a name
+/// accepted by the bridge is also accepted by the extension: 65 emoji is 65
+/// code points and fits the 128 bound even though it is 130 UTF-16 units.
 #[rstest]
-fn wire_string_validation_uses_utf16_length_matching_javascript() {
-    // 65 emoji: 65 scalar chars but 130 UTF-16 units -> above the 128 limit.
+fn wire_string_validation_uses_code_point_length_matching_extension() {
+    // 65 emoji: 65 code points <= 128 -> accepted by extension and Rust.
     let emoji_65 = "😀".repeat(65);
-    assert!(normalize_group_key(&emoji_65).is_err());
+    assert!(normalize_group_key(&emoji_65).is_ok());
+    let framed = frame_ensure_tab_group_request(
+        "req-emoji",
+        &sample_pairing(),
+        &EnsureTabGroupRequest {
+            title: emoji_65.clone(),
+            color: None,
+            origin_patterns: vec![],
+        },
+    )
+    .unwrap();
+    assert_eq!(framed["title"], emoji_65);
+
+    // 129 emoji: 129 code points > 128 -> rejected on both sides.
+    let emoji_129 = "😀".repeat(129);
+    assert!(normalize_group_key(&emoji_129).is_err());
     assert!(
         frame_ensure_tab_group_request(
-            "req-emoji",
+            "req-emoji-over",
             &sample_pairing(),
             &EnsureTabGroupRequest {
-                title: emoji_65,
+                title: emoji_129,
                 color: None,
                 origin_patterns: vec![],
             },
@@ -341,29 +357,11 @@ fn wire_string_validation_uses_utf16_length_matching_javascript() {
         .is_err()
     );
 
-    // 64 emoji: 64 scalar chars and 128 UTF-16 units -> exactly at the limit.
-    let emoji_64 = "😀".repeat(64);
-    assert!(normalize_group_key(&emoji_64).is_ok());
-    let framed = frame_ensure_tab_group_request(
-        "req-emoji-ok",
-        &sample_pairing(),
-        &EnsureTabGroupRequest {
-            title: emoji_64.clone(),
-            color: None,
-            origin_patterns: vec![],
-        },
-    )
-    .unwrap();
-    assert_eq!(framed["title"], emoji_64);
-
-    // 128 CJK chars: 128 UTF-16 units -> accepted.
-    let cjk_128 = "中".repeat(128);
-    assert!(normalize_group_key(&cjk_128).is_ok());
-    // 129 CJK chars -> above the limit.
+    // 128 CJK chars: 128 code points -> accepted; 129 -> rejected.
+    assert!(normalize_group_key(&"中".repeat(128)).is_ok());
     assert!(normalize_group_key(&"中".repeat(129)).is_err());
 
-    // The same UTF-16 bound applies to the raw title/group string in every
-    // framing helper, so Rust never emits a name the extension would reject.
+    // The same code-point bound applies to group/title in every framing helper.
     let emoji_65 = "😀".repeat(65);
     assert!(
         frame_assign_tab_to_group_request(
@@ -376,7 +374,7 @@ fn wire_string_validation_uses_utf16_length_matching_javascript() {
                 origin_pattern: None,
             },
         )
-        .is_err()
+        .is_ok()
     );
     assert!(
         frame_resolve_tab_in_group_request(
@@ -390,6 +388,6 @@ fn wire_string_validation_uses_utf16_length_matching_javascript() {
                 color: None,
             },
         )
-        .is_err()
+        .is_ok()
     );
 }
