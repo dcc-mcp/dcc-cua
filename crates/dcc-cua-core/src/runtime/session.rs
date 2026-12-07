@@ -157,6 +157,7 @@ impl ComputerUseSession {
             observation: None,
             latest_target_frame_digest: None,
             sdk_element_tokens: None,
+            #[cfg(any(windows, test))]
             observed_element_bounds: None,
             #[cfg(windows)]
             native_frame_metadata: None,
@@ -1188,7 +1189,10 @@ impl ComputerUseSession {
             self.capture_popup_metadata = None;
         }
         self.sdk_element_tokens = None;
-        self.observed_element_bounds = None;
+        #[cfg(any(windows, test))]
+        {
+            self.observed_element_bounds = None;
+        }
         self.action_evidence_epoch = self.action_evidence_epoch.advanced();
         if let Some(fence) = self
             .live_observation

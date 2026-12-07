@@ -320,6 +320,7 @@ impl ComputerUseSession {
             &mut accessibility,
             &observation,
         );
+        #[cfg(any(windows, test))]
         self.remember_element_observation_bounds(&accessibility, &observation);
         self.remember_sdk_element_tokens(&accessibility, &observation);
         self.target = Some(target);
@@ -959,6 +960,7 @@ impl ComputerUseSession {
             &mut accessibility,
             &observation,
         );
+        #[cfg(any(windows, test))]
         self.remember_element_observation_bounds(&accessibility, &observation);
         self.target = Some(final_target);
         self.observation = Some(observation.clone());
@@ -1249,6 +1251,7 @@ impl ComputerUseSession {
             &mut accessibility,
             &observation,
         );
+        #[cfg(any(windows, test))]
         self.remember_element_observation_bounds(&accessibility, &observation);
         self.remember_sdk_element_tokens(&accessibility, &observation);
         self.observation = Some(observation);

@@ -9,8 +9,6 @@
 //! `UnsupportedAction` click errors. It never dispatches pixel input
 //! automatically.
 
-#![cfg_attr(not(windows), allow(dead_code, unused_imports))]
-
 use std::collections::HashMap;
 
 use serde_json::Value;
@@ -110,7 +108,6 @@ impl ComputerUseSession {
     /// Enrich an `UnsupportedAction` error on a semantic element `click` with
     /// the cached observation-pixel bounds and confidence metadata from the
     /// matching snapshot. Never sends pixel input.
-    #[cfg(any(windows, test))]
     pub(super) fn enrich_unsupported_element_click_error(
         &self,
         action: &ComputerUseAction,
@@ -151,7 +148,6 @@ impl ComputerUseSession {
 /// (high-confidence bounds may extend into the out-of-bounds margin) omits the
 /// suggestion; raw bounds and center are always retained for diagnosis and are
 /// never clamped.
-#[cfg(any(windows, test))]
 pub(super) fn apply_element_click_observation_fallback(
     error: ComputerUseError,
     bounds: ElementObservationBounds,

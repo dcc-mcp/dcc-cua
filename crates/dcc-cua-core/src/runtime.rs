@@ -31,6 +31,7 @@ fn map_showcase_error(error: dcc_cua_showcase::ShowcaseError) -> ComputerUseErro
 }
 
 mod action_result;
+#[cfg(any(windows, test))]
 mod element_fallback;
 mod exact_capture;
 #[cfg(target_os = "linux")]
@@ -1659,6 +1660,7 @@ pub struct ComputerUseSession {
     pub(crate) observation: Option<ComputerUseObservation>,
     pub(crate) latest_target_frame_digest: Option<u64>,
     sdk_element_tokens: Option<sdk_action_compat::ObservedSdkElementTokens>,
+    #[cfg(any(windows, test))]
     observed_element_bounds: Option<element_fallback::ObservedElementBounds>,
     #[cfg(windows)]
     native_frame_metadata: Option<window_commands::NativeWindowFrameMetadata>,
