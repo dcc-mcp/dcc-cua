@@ -12,6 +12,10 @@
     { "$ref": "#/$defs/navigate" },
     { "$ref": "#/$defs/upload_chunk" },
     { "$ref": "#/$defs/set_input_files" },
+    { "$ref": "#/$defs/list_tab_groups" },
+    { "$ref": "#/$defs/ensure_tab_group" },
+    { "$ref": "#/$defs/assign_tab_to_group" },
+    { "$ref": "#/$defs/resolve_tab_in_group" },
     { "$ref": "#/$defs/unpair" },
     { "$ref": "#/$defs/reload_extension" },
     { "$ref": "#/$defs/success_response" },
@@ -198,6 +202,76 @@
         }
       },
       "required": ["schema", "request_id", "method", "session_nonce", "tab_id", "snapshot_id", "ref", "upload_id", "files"]
+    },
+    "tab_group_color": {
+      "type": "string",
+      "enum": ["grey", "blue", "red", "yellow", "green", "pink", "purple", "cyan", "orange"]
+    },
+    "tab_group_name": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "origin_pattern": { "type": "string", "minLength": 1, "maxLength": 256 },
+    "list_tab_groups": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "$ref": "#/$defs/schema" },
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "method": { "const": "list_tab_groups" },
+        "session_nonce": { "$ref": "#/$defs/session_nonce" },
+        "tab_id": { "$ref": "#/$defs/tab_id" }
+      },
+      "required": ["schema", "request_id", "method", "session_nonce", "tab_id"]
+    },
+    "ensure_tab_group": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "$ref": "#/$defs/schema" },
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "method": { "const": "ensure_tab_group" },
+        "session_nonce": { "$ref": "#/$defs/session_nonce" },
+        "tab_id": { "$ref": "#/$defs/tab_id" },
+        "title": { "$ref": "#/$defs/tab_group_name" },
+        "color": { "$ref": "#/$defs/tab_group_color" },
+        "origin_patterns": {
+          "type": "array",
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/origin_pattern" }
+        }
+      },
+      "required": ["schema", "request_id", "method", "session_nonce", "tab_id", "title"]
+    },
+    "assign_tab_to_group": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "$ref": "#/$defs/schema" },
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "method": { "const": "assign_tab_to_group" },
+        "session_nonce": { "$ref": "#/$defs/session_nonce" },
+        "tab_id": { "$ref": "#/$defs/tab_id" },
+        "group": { "$ref": "#/$defs/tab_group_name" },
+        "target_tab_id": { "$ref": "#/$defs/tab_id" },
+        "color": { "$ref": "#/$defs/tab_group_color" },
+        "origin_pattern": { "$ref": "#/$defs/origin_pattern" }
+      },
+      "required": ["schema", "request_id", "method", "session_nonce", "tab_id", "group"]
+    },
+    "resolve_tab_in_group": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "$ref": "#/$defs/schema" },
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "method": { "const": "resolve_tab_in_group" },
+        "session_nonce": { "$ref": "#/$defs/session_nonce" },
+        "tab_id": { "$ref": "#/$defs/tab_id" },
+        "group": { "$ref": "#/$defs/tab_group_name" },
+        "url_hint": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^https?://" },
+        "title_hint": { "$ref": "#/$defs/tab_group_name" },
+        "create_if_missing": { "type": "boolean" },
+        "color": { "$ref": "#/$defs/tab_group_color" }
+      },
+      "required": ["schema", "request_id", "method", "session_nonce", "tab_id", "group"]
     },
     "unpair": {
       "type": "object",

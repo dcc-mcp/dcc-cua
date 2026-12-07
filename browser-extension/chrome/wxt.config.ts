@@ -12,6 +12,7 @@ export default defineConfig({
     name: "DCC-CUA Browser Provider",
     description: "Explicitly pair one browser tab with the project-owned DCC-CUA runtime",
     permissions: ["activeTab", "nativeMessaging", "scripting", "storage"],
+    optional_permissions: ["tabGroups"],
     icons,
     action: { default_icon: icons },
     commands: {

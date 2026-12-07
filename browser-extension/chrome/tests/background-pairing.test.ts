@@ -8,6 +8,7 @@ import * as protocol from "../protocol.ts";
 import * as content from "../content-protocol.ts";
 import { PairingLifecycle } from "../pairing.ts";
 import { navigatePairedTab } from "../navigation.ts";
+import { createTabGroupsController } from "../tab-groups.ts";
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function event() {
@@ -60,7 +61,7 @@ function fixture() {
   };
   const source = readFileSync(new URL("../entrypoints/background.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?;\r?\n/gm, "").replace(/export default /g, "").replace(/export /g, "");
-  runInNewContext(stripTypeScriptTypes(source), { ...protocol, ...content, PairingLifecycle, navigatePairedTab, browser, defineBackground: (run: () => void) => run(), crypto: { randomUUID }, URL });
+  runInNewContext(stripTypeScriptTypes(source), { ...protocol, ...content, PairingLifecycle, navigatePairedTab, createTabGroupsController, browser, defineBackground: (run: () => void) => run(), crypto: { randomUUID }, URL });
   return { ports, responses, navigations, tabs: browser.tabs, emitLoadingOnUpdate() { fireLoadingOnUpdate = true; }, pauseNavigation() { let resume!: () => void; navigationGate = new Promise<void>(resolve => { resume = resolve; }); return resume; }, badge: () => badge, title: () => title, disconnectError(message: string, source: "runtime" | "port") { if (source === "port") { ports.at(-1).error = { message }; (browser.runtime as any).lastError = { message: "different runtime error" }; } else { (browser.runtime as any).lastError = { message }; } }, pauseClear: () => pauseStorage("remove"), pauseSave: () => pauseStorage("set"), loseFocus: () => { focused = false; }, commands: () => commands, stored: () => stored, async pair() { clicked.fire({ id: 1, windowId: 2, url: "https://example.com" }); await flush(); } };
 }
 
