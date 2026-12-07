@@ -1,5 +1,27 @@
 use super::*;
 
+/// Buddy lifecycle must follow the CLI-visible success contract. A menu call
+/// returns `Ok` even when its JSON says `success: false` (refused/partial), so
+/// the outer `Result` alone must not emit an `InteractionPhase::End`.
+pub(super) fn menu_interaction_succeeded(
+    result: &dcc_cua_core::ComputerUseResult<serde_json::Value>,
+) -> bool {
+    result
+        .as_ref()
+        .is_ok_and(|value| value["success"].as_bool() == Some(true))
+}
+
+/// Semantic, pixel and desktop actions may be `Ok` with a `Rejected` status;
+/// the CLI prints success from `status == Succeeded`, so Buddy must settle the
+/// same way.
+pub(super) fn action_interaction_succeeded(
+    result: &dcc_cua_core::ComputerUseResult<dcc_cua_core::ComputerUseToolResult>,
+) -> bool {
+    result.as_ref().is_ok_and(|value| {
+        value.status == dcc_cua_core::ComputerUseToolStatus::Succeeded
+    })
+}
+
 pub(super) async fn start_cli_window_buddy(
     session: &mut dcc_cua_core::ComputerUseSession,
     session_id: &str,
@@ -161,7 +183,7 @@ pub(super) async fn invoke_menu(
             );
             let result = session.invoke_menu(&request).await;
             if let Some(guard) = interaction {
-                guard.finish(result.is_ok());
+                guard.finish(menu_interaction_succeeded(&result));
             }
             result
         })
@@ -496,7 +518,7 @@ async fn execute_action(
                 let interaction = buddy.begin_action(target.as_ref(), &action);
                 let action_res = session.perform_action(&action).await;
                 if let Some(guard) = interaction {
-                    guard.finish(action_res.is_ok());
+                    guard.finish(action_interaction_succeeded(&action_res));
                 }
                 let mut action_result = action_res?;
                 let post_observe = buddy.begin_observe(target.as_ref());
@@ -539,7 +561,7 @@ async fn execute_action(
                 let interaction = buddy.begin_action(target.as_ref(), &action);
                 let action_res = session.perform_action(&action).await;
                 if let Some(guard) = interaction {
-                    guard.finish(action_res.is_ok());
+                    guard.finish(action_interaction_succeeded(&action_res));
                 }
                 let mut action_result = action_res?;
                 let post_observe = buddy.begin_observe(target.as_ref());
@@ -1038,7 +1060,7 @@ pub(super) async fn desktop_act(
             let interaction = buddy.begin_action(None, &action);
             let action_res = session.perform_action(&action).await;
             if let Some(guard) = interaction {
-                guard.finish(action_res.is_ok());
+                guard.finish(action_interaction_succeeded(&action_res));
             }
             let action_result = action_res?;
             let post_snapshot = {
@@ -1057,11 +1079,12 @@ pub(super) async fn desktop_act(
     buddy.finish();
     let (snapshot, action_result, post_snapshot) = result?;
     stop_result?;
+    let action_succeeded = action_result.status == dcc_cua_core::ComputerUseToolStatus::Succeeded;
     let post_snapshot = desktop_post_snapshot_value(post_snapshot, flag_value(flags, "--output"));
     stdoutln!(
         "{}",
         serde_json::to_string_pretty(&json!({
-            "success": true,
+            "success": action_succeeded,
             "session_id": session_id,
             "observation_id": snapshot.observation_id,
             "state": snapshot.state,

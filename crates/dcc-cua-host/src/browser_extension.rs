@@ -918,9 +918,10 @@ pub(super) async fn route_host_request(
                     timeout_ms,
                 )
                 .await;
-            if let Some(guard) = observe {
-                guard.finish(response.is_ok());
-            }
+            // The interaction settles on the transport result. The snapshot
+            // observe guard settles only after the observation is validated and
+            // published — otherwise a rejected observation would show Done in
+            // Buddy while the Host never publishes evidence.
             if let Some(guard) = interaction {
                 guard.finish(response.is_ok());
             }
@@ -938,15 +939,25 @@ pub(super) async fn route_host_request(
                         value["result"].clone(),
                     ) {
                         Ok(observation) => observation,
-                        Err(error) => return RoutedBrowserExtensionRequest::Handled(Err(error)),
+                        Err(error) => {
+                            if let Some(guard) = observe {
+                                guard.finish(false);
+                            }
+                            return RoutedBrowserExtensionRequest::Handled(Err(error));
+                        }
                     };
                     host.synchronize_action_evidence_epoch_with(
                         HostEvidencePublication::BrowserSnapshot,
                     );
                     host.extension_observation = Some(observation);
+                    if let Some(guard) = observe {
+                        guard.finish(true);
+                    }
                 } else {
                     host.invalidate_observations();
                 }
+            } else if let Some(guard) = observe {
+                guard.finish(false);
             }
             response
         }

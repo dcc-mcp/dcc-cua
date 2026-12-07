@@ -69,7 +69,7 @@ pub use dcc_cua_protocol::{
 pub use error_contract::{HostError, HostProtocolErrorCode, HostTransport};
 pub use policy_confirmation::PolicyBackedConfirmationHost;
 pub use request_handler::buddy::{
-    CliBuddySession, InteractionGuard, ObserveGuard, OverlayYieldGuard,
+    CliBuddySession, InteractionGuard, ObserveGuard, OverlayYieldGuard, target_hwnd,
 };
 use request_handler::handle_request_with_security_services;
 use secret_vault::{

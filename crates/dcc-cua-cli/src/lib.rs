@@ -1936,14 +1936,7 @@ async fn snapshot(
     let pixels_only = matches!(mode, SnapshotMode::PixelsOnly);
     let (buddy, target) =
         actions::start_cli_window_buddy(&mut session, &session_id, &app, pixels_only).await?;
-    let target_hwnd = target
-        .as_ref()
-        .and_then(|value| {
-            value
-                .get("window_handle")
-                .and_then(serde_json::Value::as_u64)
-        })
-        .unwrap_or(0);
+    let target_hwnd = dcc_cua_host::target_hwnd(target.as_ref());
     let result = buddy
         .scope_trusted_overlay(async {
             maybe_escalate(&mut session, flags).await?;

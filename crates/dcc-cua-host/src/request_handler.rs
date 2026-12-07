@@ -62,14 +62,8 @@ async fn handle_request_inner(
         .ok_or_else(|| HostError::Protocol("hello is required before stateful requests".into()))?;
     let agent_name = sessions.agent_name.clone();
     task_authorization_scope::enforce_task_authorized_method(sessions, &request)?;
-    if matches!(
-        request,
-        Request::OpenSession { .. }
-            | Request::OpenDesktopSession { .. }
-            | Request::DesktopSnapshot {}
-    ) {
-        sessions.ensure_buddy_connected();
-    }
+    // Buddy liveness probing/reconnect happens in the outer request boundary
+    // (request_timing.rs), before the trusted-overlay PID scope is computed.
     let ConnectionSessions {
         connection_id,
         agent_name: _,

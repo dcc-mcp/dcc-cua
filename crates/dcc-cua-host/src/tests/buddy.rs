@@ -22,9 +22,10 @@ use serde_json::json;
 use super::handle_request;
 use crate::TaskObservationMode;
 use crate::request_handler::buddy::{
-    CliBuddySession, InteractionGuard, ObserveGuard, OverlayYieldGuard,
-    clear_trusted_overlay_pid_if_disconnected, emit_desktop_session_start, emit_session_end,
-    emit_window_session_start, typing_rect_from_gui_info,
+    CliBuddySession, InteractionGuard, ObserveGuard, OverlayYieldGuard, SessionStartAck,
+    clear_trusted_overlay_pid_if_disconnected, emit_desktop_session_start,
+    emit_desktop_session_start_detail, emit_session_end, emit_window_session_start,
+    emit_window_session_start_detail, invocation_session_id, typing_rect_from_gui_info,
 };
 use crate::session_state::ConnectionSessions;
 use crate::{CancellationRegistry, HostAction, Request, SnapshotTransport, TaskGrant};
@@ -1001,9 +1002,11 @@ fn cli_buddy_session_window_lifecycle_emits_start_observe_action_and_sync_end() 
     let mut buddy = CliBuddySession::with_client(client, "cli-sess-1");
     assert!(buddy.is_connected());
 
+    // Canonical `ComputerUseSession::target()` serialization shape: the Buddy
+    // boundary must read `pid`/`window_id`, not legacy aliases.
     let target = json!({
-        "process_id": 202,
-        "window_handle": 0xBEEF,
+        "pid": 202,
+        "window_id": 0xBEEF,
         "app_name": "blender.exe",
         "title": "Blender",
         "bounds": [0, 0, 1280, 720]
@@ -1041,7 +1044,8 @@ fn cli_buddy_session_window_lifecycle_emits_start_observe_action_and_sync_end() 
         BuddyCommand::Emit {
             event: BuddyEvent::SessionStart { session, label, target: Some(t), .. },
             ..
-        } if session == "cli-sess-1" && label == "Blender" && t.hwnd == Some(0xBEEF)
+        } if session == "cli-sess-1" && label == "Blender"
+            && t.pid == Some(202) && t.hwnd == Some(0xBEEF)
     )));
     assert!(sync_cmds.iter().any(|cmd| matches!(
         cmd,
@@ -1055,18 +1059,27 @@ fn cli_buddy_session_window_lifecycle_emits_start_observe_action_and_sync_end() 
         BuddyCommand::YieldOverlay { request, .. } if request.hwnd == Some(0xBEEF)
     )));
 
-    let emitted_cmds = emitted.lock().unwrap();
-    assert!(emitted_cmds.iter().any(|cmd| matches!(
+    // CLI observe/interaction frames now use the ordered sync transport, so
+    // SessionEnd is the final Buddy event and is never overtaken by a queued
+    // frame recreating the session at the daemon.
+    let session_events: Vec<_> = sync_cmds.iter().filter_map(|cmd| match cmd {
+        BuddyCommand::Emit { event, .. } => Some(event),
+        _ => None,
+    }).collect();
+    assert!(session_events.iter().any(|event| matches!(
+        event,
+        BuddyEvent::Interaction { session, kind: InteractionKind::Click { .. }, phase: InteractionPhase::End, .. }
+            if session == "cli-sess-1"
+    )));
+    assert!(matches!(
+        session_events.last(),
+        Some(BuddyEvent::SessionEnd { session }) if session == "cli-sess-1"
+    ));
+    // Only the SDK's fire-and-forget overlay restore may remain on the async
+    // queue; it carries no session identity and cannot recreate a session.
+    assert!(emitted.lock().unwrap().iter().all(|cmd| matches!(
         cmd,
-        BuddyCommand::Emit {
-            event: BuddyEvent::Interaction {
-                session,
-                kind: InteractionKind::Click { .. },
-                phase: InteractionPhase::End,
-                ..
-            },
-            ..
-        } if session == "cli-sess-1"
+        BuddyCommand::RestoreOverlay { .. }
     )));
 }
 
@@ -1102,21 +1115,23 @@ fn browser_extension_and_navigate_interaction_guards_emit_expected_events() {
         ..Default::default()
     };
 
+    // Paths, queries and fragments must not leak into Buddy session snapshots.
     let nav = InteractionGuard::begin_browser_navigate(
         &client,
         "sess-browser",
         target.clone(),
-        "https://example.com/app",
+        "https://example.com/private?token=SECRET#frag",
     )
     .expect("navigate guard");
     nav.finish(true);
 
+    // An explicit `element_ref: null` must not shadow the dispatched `ref`.
     let ext_type = InteractionGuard::begin_browser_extension_call(
         &client,
         "sess-browser",
         target,
         "type",
-        &json!({"element_ref": "el-42", "text": "hello world"}),
+        &json!({"element_ref": null, "ref": "el-42", "text": "hello world"}),
     )
     .expect("extension type guard");
     ext_type.finish(true);
@@ -1141,6 +1156,11 @@ fn browser_extension_and_navigate_interaction_guards_emit_expected_events() {
         std::thread::sleep(Duration::from_millis(5));
     };
 
+    // No serialized frame may retain the path/query/fragment of a navigation.
+    let frames = format!("{:?}", emitted.lock().unwrap());
+    assert!(!frames.contains("SECRET"), "navigation query must be redacted");
+    assert!(!frames.contains("#frag"), "navigation fragment must be redacted");
+
     assert!(matches!(
         &events[0],
         BuddyEvent::Interaction {
@@ -1148,7 +1168,7 @@ fn browser_extension_and_navigate_interaction_guards_emit_expected_events() {
             kind: InteractionKind::Click { .. },
             target,
             phase: InteractionPhase::Begin,
-        } if session == "sess-browser" && target.label.as_deref() == Some("https://example.com/app")
+        } if session == "sess-browser" && target.label.as_deref() == Some("https://example.com")
     ));
     assert!(matches!(
         &events[2],
@@ -1170,4 +1190,176 @@ fn connection_sessions_reconnect_flag_tracks_default_vs_injected_client() {
 
     let default_sessions = ConnectionSessions::default();
     assert!(default_sessions.allow_buddy_reconnect);
+}
+
+/// Finding 6: concurrent CLI invocations must not share a Buddy session ID,
+/// otherwise the first `SessionEnd` deletes the other process's session.
+#[rstest]
+fn concurrent_cli_invocations_use_independent_buddy_session_ids() {
+    let first = invocation_session_id("dcc-cua-cli");
+    let second = invocation_session_id("dcc-cua-cli");
+    assert_ne!(first, second, "each invocation needs its own Buddy session");
+    assert!(first.starts_with("dcc-cua-cli-"));
+    assert!(second.starts_with("dcc-cua-cli-"));
+    // Empty logical names still produce a usable, unique ID.
+    assert_ne!(invocation_session_id(""), invocation_session_id(""));
+
+    let (client_a, _, synced_a) = mock_buddy_pair();
+    let (client_b, _, synced_b) = mock_buddy_pair();
+    let target = json!({
+        "pid": 10, "window_id": 20, "title": "App",
+        "app_name": "app.exe", "bounds": [0, 0, 1, 1]
+    });
+    let mut a = CliBuddySession::with_client(client_a, first.clone());
+    let mut b = CliBuddySession::with_client(client_b, second.clone());
+    a.start_window(Some(&target), "app.exe");
+    b.start_window(Some(&target), "app.exe");
+    a.finish();
+    b.finish();
+
+    let session_of = |cmds: &RecordedCommands| -> Vec<String> {
+        cmds.lock().unwrap().iter().filter_map(|cmd| match cmd {
+            BuddyCommand::Emit { event: BuddyEvent::SessionStart { session, .. }, .. }
+            | BuddyCommand::Emit { event: BuddyEvent::SessionEnd { session }, .. } => {
+                Some(session.clone())
+            }
+            _ => None,
+        }).collect()
+    };
+    let a_sessions = session_of(&synced_a);
+    let b_sessions = session_of(&synced_b);
+    assert_eq!(a_sessions, vec![first.clone(), first]);
+    assert_eq!(b_sessions, vec![second.clone(), second]);
+    assert_ne!(a_sessions[0], b_sessions[0]);
+}
+
+/// Finding 7: the Buddy boundary reads the canonical core keys (`pid` /
+/// `window_id`) so identity and per-window overlay yield survive.
+#[rstest]
+fn buddy_target_uses_canonical_core_window_keys() {
+    let canonical = json!({"pid": 202, "window_id": 0xBEEF, "title": "Blender"});
+    assert_eq!(crate::target_hwnd(Some(&canonical)), 0xBEEF);
+    // Legacy aliases remain tolerated for older callers.
+    let legacy = json!({"process_id": 202, "window_handle": 0xBEEF});
+    assert_eq!(crate::target_hwnd(Some(&legacy)), 0xBEEF);
+}
+
+/// Finding 8: a timed-out overlay-PID ping must not suppress `SessionEnd`
+/// when the session itself was confirmed synchronously.
+struct StalePidSyncTransport {
+    commands: Arc<Mutex<Vec<BuddyCommand>>>,
+    ping_count: Arc<Mutex<usize>>,
+    responses: VecDeque<String>,
+}
+
+impl BuddyTransport for StalePidSyncTransport {
+    fn write_frame(&mut self, jsonl: &str) -> std::io::Result<()> {
+        let cmd = BuddyCommand::from_jsonl(jsonl)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        if let BuddyCommand::Ping { token } = cmd {
+            let mut count = self.ping_count.lock().unwrap();
+            *count += 1;
+            let pid = if *count == 1 { 4242 } else { 0 };
+            drop(count);
+            self.responses.push_back(format!(
+                "{{\"pong\":{},\"version\":\"0.2.2\",\"protocol_version\":2,\"pid\":{}}}\n",
+                token, pid
+            ));
+            return Ok(());
+        }
+        self.commands.lock().unwrap().push(cmd);
+        Ok(())
+    }
+    fn read_line_timeout(&mut self, _timeout: Duration) -> std::io::Result<Option<String>> {
+        Ok(self.responses.pop_front())
+    }
+}
+
+#[rstest]
+fn session_end_emitted_when_overlay_pid_probe_fails() {
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let ping_count = Arc::new(Mutex::new(0));
+    let client = BuddyClient::from_transports(
+        "mock://buddy",
+        Box::new(MockEmitTransport { commands: Arc::clone(&commands) }),
+        Box::new(StalePidSyncTransport {
+            commands: Arc::clone(&commands),
+            ping_count: Arc::clone(&ping_count),
+            responses: VecDeque::new(),
+        }),
+    );
+    let target = json!({"pid": 1, "window_id": 2, "title": "App"});
+    // The session is confirmed by the emit_sync barrier, but the follow-up PID
+    // ping reports pid=0: overlay attribution fails, session start succeeded.
+    let ack: SessionStartAck = emit_window_session_start_detail(
+        &client, "stale-pid-conn", "stale-pid", 1, 2, "app.exe", &target,
+    );
+    assert!(ack.session_confirmed);
+    assert!(!ack.overlay_pid_confirmed);
+    assert!(!emit_window_session_start(&client, "stale-pid-conn", "stale-pid", 1, 2, "app.exe", &target));
+
+    let mut buddy = CliBuddySession::with_client(client, "stale-pid");
+    assert!(!buddy.start_window(Some(&target), "app.exe")); // PID probe rejected
+    buddy.finish();
+    assert!(commands.lock().unwrap().iter().any(|cmd| matches!(
+        cmd,
+        BuddyCommand::Emit { event: BuddyEvent::SessionEnd { session }, .. }
+            if session == "stale-pid"
+    )));
+}
+
+/// The desktop path splits session confirmation from overlay-PID confirmation
+/// the same way as the window path.
+#[rstest]
+fn desktop_start_ack_separates_session_from_overlay_pid() {
+    let (client, _, _synced) = mock_buddy_pair();
+    let ack = emit_desktop_session_start_detail(&client, "desktop-conn", "desktop-sess");
+    assert!(ack.session_confirmed && ack.overlay_pid_confirmed);
+    assert!(emit_desktop_session_start(&client, "desktop-conn", "desktop-sess"));
+}
+
+/// Finding 12: the cooldown must not suppress the first retry after an
+/// initial failed daemon construction.
+#[rstest]
+fn failed_default_construction_does_not_seed_reconnect_cooldown() {
+    let sessions = ConnectionSessions::default();
+    // `try_connect` cannot reach a daemon in tests; the first retry window
+    // must remain unarmed so the first eligible request can reconnect.
+    if !sessions.buddy.is_connected() {
+        assert!(sessions.last_buddy_connect_attempt.is_none());
+    }
+}
+
+/// Finding 10: a cached `is_connected == true` that is stale after a daemon
+/// restart must not keep a PID from the dead connection scoped to the request.
+#[rstest]
+fn stale_buddy_link_is_probed_and_its_pid_scope_cleared() {
+    #[cfg(windows)]
+    dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-stale-restart", Some(77_001));
+
+    let mut sessions = ConnectionSessions::with_buddy_client(BuddyClient::from_transports(
+        "mock://stale-buddy",
+        Box::new(MockEmitTransport {
+            commands: Arc::new(Mutex::new(Vec::new())),
+        }),
+        Box::new(FailingSyncTransport), // ping write fails -> stale link detected
+    ));
+    sessions.allow_buddy_reconnect = true;
+    sessions.last_buddy_connect_attempt = None;
+    sessions.connection_id = "conn-stale-restart".to_owned();
+
+    // The failing ping flips `connected` to false, the boundary probes it, and
+    // the trusted PID from the dead link is dropped before the new scope. The
+    // replacement's connection state depends on whether a daemon is present,
+    // so only assert the probe/clear side effects here.
+    let _ = sessions.ensure_buddy_connected();
+    assert!(sessions.last_buddy_connect_attempt.is_some());
+    #[cfg(windows)]
+    assert_eq!(
+        dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-stale-restart"),
+        None
+    );
+    // Non-Windows has no PID scope, but the probe must still have run.
+    #[cfg(not(windows))]
+    assert!(sessions.last_buddy_connect_attempt.is_some());
 }
