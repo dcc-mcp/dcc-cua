@@ -642,7 +642,10 @@ mod tests {
             Err(RecvTimeoutError::Timeout)
         ));
         drop(watcher);
-        result.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
+        result
+            .recv_timeout(Duration::from_secs(2))
+            .unwrap()
+            .unwrap();
         worker.join().unwrap();
     }
 }
