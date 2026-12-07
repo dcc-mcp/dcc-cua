@@ -11,7 +11,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.ref }}
+  # Preserve every immutable main source required by the release gate.
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:
@@ -355,7 +356,8 @@ jobs:
         run: cargo nextest run --locked -p dcc-cua-e2e --features gui-e2e --no-run
 
   e2e:
-    timeout-minutes: 90
+    # Cold Intel builds can pass every test and still exceed 90m saving cache.
+    timeout-minutes: ${{ matrix.platform == 'macos-x86_64' && 120 || 90 }}
     strategy:
       fail-fast: false
       matrix:
