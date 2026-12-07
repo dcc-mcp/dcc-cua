@@ -10,7 +10,8 @@ permissions:
   contents: read
 
 concurrency:
-  group: vx-just-\${{ github.workflow }}-\${{ github.ref }}
+  # Preserve every immutable main source required by the release gate.
+  group: vx-just-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
   cancel-in-progress: true
 
 jobs:

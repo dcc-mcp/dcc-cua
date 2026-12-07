@@ -67,7 +67,7 @@ RELEASE_PLEASE_ACTION = (
     "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
 )
 CI_EXECUTABLE_SURFACE_SHA256 = (
-    "460501fa8734444728c7ddee87a999b7706076fa3cf9254c3b131f635f9f5060"
+    "30d85d67d0fa00067295f4116e9871d3ae1d5adef960b749554cdea500b70e02"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
 PYTHON_BYTECODE_SUFFIXES = {".pyc", ".pyo"}
@@ -1763,10 +1763,28 @@ class ReleaseWorkflowTests(unittest.TestCase):
         parsed = _RestrictedWorkflowYamlParser(workflow).parse()
 
         self.assertEqual(parsed["on"]["push"], {"branches": ["main"]})
-        self.assertEqual(
-            parsed["concurrency"]["group"],
-            "blender-workflows-${{ github.event.pull_request.number || github.sha }}",
-        )
+
+    def test_required_release_checks_preserve_every_main_source(self):
+        # Success is required for each immutable release source. A shared main
+        # group would let the next component merge cancel that source's checks.
+        # PR runs still share their number so superseded heads can be cancelled.
+        identity = "${{ github.event.pull_request.number || github.sha }}"
+        for path, prefix in (
+            (CI_WORKFLOW, "ci-${{ github.workflow }}-"),
+            (ROOT / ".github/workflows/vx-just-toolchain.yml",
+             "vx-just-${{ github.workflow }}-"),
+            (BLENDER_WORKFLOW, "blender-workflows-"),
+        ):
+            with self.subTest(workflow=path.name):
+                parsed = _RestrictedWorkflowYamlParser(
+                    path.read_text(encoding="utf-8")
+                ).parse()
+                self.assertEqual(parsed["concurrency"]["group"], prefix + identity)
+                self.assertEqual(parsed["concurrency"]["cancel-in-progress"], "true")
+                push = parsed["on"]["push"]
+                self.assertEqual(set(push), {"branches"})
+                # The restricted parser preserves inline arrays as strings.
+                self.assertIn(push["branches"], (["main"], "[main]"))
 
     def test_native_publication_recovery_requires_the_source_ci_gate(self):
         workflow = RESUME_WORKFLOW.read_text(encoding="utf-8")
