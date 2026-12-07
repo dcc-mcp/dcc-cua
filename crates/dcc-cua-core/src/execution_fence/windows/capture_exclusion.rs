@@ -180,14 +180,15 @@ pub(crate) fn ensure_cursor_watcher() {
             .name("dcc-cua-cursor-capture-exclusion".into())
             .spawn(|| {
                 loop {
-                    let requested = cross_process_capture_requested();
-                    {
+                    let requested = {
                         let mut cursors = state()
                             .watcher_cursors
                             .lock()
                             .unwrap_or_else(|error| error.into_inner());
+                        let requested = cross_process_capture_requested();
                         synchronize_registered_cursors(requested, &mut cursors);
-                    }
+                        requested
+                    };
                     thread::sleep(
                         if requested || state().input_cursor_requested.load(Ordering::Acquire) {
                             CURSOR_WATCH_ACTIVE_INTERVAL
