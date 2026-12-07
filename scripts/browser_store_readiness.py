@@ -121,7 +121,7 @@ EXPECTED_CI_TRIGGER = (
 )
 EXPECTED_CI_PERMISSIONS = ("  actions: read", "  contents: read")
 EXPECTED_CI_CONCURRENCY = (
-    "  group: ci-${{ github.workflow }}-${{ github.ref }}",
+    "  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}",
     "  cancel-in-progress: true",
 )
 EXPECTED_POLICY_JOB_FIELDS = {
