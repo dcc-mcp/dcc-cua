@@ -78,6 +78,7 @@ async fn handle_request_inner(
         launches: launch_sessions,
         buddy: buddy_client,
         allow_buddy_reconnect: _,
+        last_buddy_connect_attempt: _,
     } = sessions;
     buddy::clear_trusted_overlay_pid_if_disconnected(buddy_client, connection_id);
     let request = match browser_extension::route_host_request(

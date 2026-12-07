@@ -802,6 +802,20 @@ impl CliBuddySession {
         }
     }
 
+    pub async fn scope_trusted_overlay<F>(&self, future: F) -> F::Output
+    where
+        F: std::future::Future,
+    {
+        #[cfg(windows)]
+        {
+            dcc_cua_core::scope_trusted_buddy_overlay_pid(self.trusted_overlay_pid(), future).await
+        }
+        #[cfg(not(windows))]
+        {
+            future.await
+        }
+    }
+
     pub fn begin_observe(&self, target: Option<&Value>) -> Option<ObserveGuard<'_>> {
         let target_ref = target.map(target_ref_from_value);
         ObserveGuard::begin(&self.client, &self.session_id, target_ref)

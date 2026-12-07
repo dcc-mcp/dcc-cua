@@ -20,11 +20,12 @@ pub(super) async fn start_cli_window_buddy(
         session.start().await?;
     }
     let target = session.target();
-    if buddy_requested && !buddy.start_window(target.as_ref(), app) {
-        if let Err(error) = session.restore_upstream_cursor_marker().await {
-            let _ = session.stop().await;
-            return Err(error);
-        }
+    if buddy_requested
+        && !buddy.start_window(target.as_ref(), app)
+        && let Err(error) = session.restore_upstream_cursor_marker().await
+    {
+        let _ = session.stop().await;
+        return Err(error);
     }
     Ok((buddy, target))
 }
@@ -39,11 +40,12 @@ pub(super) async fn start_cli_desktop_buddy(
         session.set_suppress_upstream_cursor_marker(true)?;
     }
     session.start().await?;
-    if buddy_requested && !buddy.start_desktop() {
-        if let Err(error) = session.restore_upstream_cursor_marker().await {
-            let _ = session.stop().await;
-            return Err(error);
-        }
+    if buddy_requested
+        && !buddy.start_desktop()
+        && let Err(error) = session.restore_upstream_cursor_marker().await
+    {
+        let _ = session.stop().await;
+        return Err(error);
     }
     Ok(buddy)
 }
@@ -58,11 +60,7 @@ pub(super) async fn activate_window(
         flag_value(flags, "--session").unwrap_or_else(|| "dcc-cua-activate-cli".into());
     let mut session = driver.session(scope, app.clone(), session_id.clone())?;
     let (buddy, _) = start_cli_window_buddy(&mut session, &session_id, &app, false).await?;
-    let result = dcc_cua_core::scope_trusted_buddy_overlay_pid(
-        buddy.trusted_overlay_pid(),
-        session.activate(),
-    )
-    .await;
+    let result = buddy.scope_trusted_overlay(session.activate()).await;
     let stop_result = session.stop().await;
     buddy.finish();
     let activation = result?;
@@ -82,11 +80,9 @@ pub(super) async fn restore_activate_window(
         flag_value(flags, "--session").unwrap_or_else(|| "dcc-cua-restore-activate-cli".into());
     let mut session = driver.session(scope, app.clone(), session_id.clone())?;
     let (buddy, _) = start_cli_window_buddy(&mut session, &session_id, &app, false).await?;
-    let result = dcc_cua_core::scope_trusted_buddy_overlay_pid(
-        buddy.trusted_overlay_pid(),
-        session.restore_activate(),
-    )
-    .await;
+    let result = buddy
+        .scope_trusted_overlay(session.restore_activate())
+        .await;
     let stop_result = session.stop().await;
     buddy.finish();
     let recovery = result?;
@@ -115,11 +111,9 @@ pub(super) async fn set_window_frame(
     let frame = window_frame_request(flags)?;
     let mut session = driver.session(scope, app.clone(), session_id.clone())?;
     let (buddy, _) = start_cli_window_buddy(&mut session, &session_id, &app, false).await?;
-    let result = dcc_cua_core::scope_trusted_buddy_overlay_pid(
-        buddy.trusted_overlay_pid(),
-        session.set_window_frame(&frame),
-    )
-    .await;
+    let result = buddy
+        .scope_trusted_overlay(session.set_window_frame(&frame))
+        .await;
     let stop_result = session.stop().await;
     buddy.finish();
     let result = result?;
@@ -156,8 +150,8 @@ pub(super) async fn invoke_menu(
     let request = menu_request(flags)?;
     let mut session = driver.session(scope, app.clone(), session_id.clone())?;
     let (buddy, target) = start_cli_window_buddy(&mut session, &session_id, &app, false).await?;
-    let result =
-        dcc_cua_core::scope_trusted_buddy_overlay_pid(buddy.trusted_overlay_pid(), async {
+    let result = buddy
+        .scope_trusted_overlay(async {
             let interaction = buddy.begin_action(
                 target.as_ref(),
                 &ComputerUseAction {
@@ -205,8 +199,8 @@ pub(super) async fn zoom(
     let output = flag_value(flags, "--output");
     let mut session = driver.session(scope, app.clone(), session_id.clone())?;
     let (buddy, target) = start_cli_window_buddy(&mut session, &session_id, &app, false).await?;
-    let result =
-        dcc_cua_core::scope_trusted_buddy_overlay_pid(buddy.trusted_overlay_pid(), async {
+    let result = buddy
+        .scope_trusted_overlay(async {
             maybe_escalate(&mut session, flags).await?;
             let observe = buddy.begin_observe(target.as_ref());
             let screenshot = session.screenshot().await;
@@ -473,8 +467,8 @@ async fn execute_action(
     let (buddy, target) = start_cli_window_buddy(&mut session, &session_id, &app, false).await?;
     let max_elements = bounded_u32(flags, "--max-elements", 5_000, 5_000)?;
     let max_depth = bounded_u32(flags, "--max-depth", 64, 64)?;
-    let result =
-        dcc_cua_core::scope_trusted_buddy_overlay_pid(buddy.trusted_overlay_pid(), async {
+    let result = buddy
+        .scope_trusted_overlay(async {
             maybe_escalate(&mut session, flags).await?;
             let activation = if has_flag(flags, "--activate") {
                 Some(session.activate().await?)
@@ -1029,8 +1023,8 @@ pub(super) async fn desktop_act(
     let session_id = flag_value(flags, "--session").unwrap_or_else(|| "dcc-cua-desktop-cli".into());
     let mut session = driver.desktop_session(session_id.clone())?;
     let buddy = start_cli_desktop_buddy(&mut session, &session_id).await?;
-    let result =
-        dcc_cua_core::scope_trusted_buddy_overlay_pid(buddy.trusted_overlay_pid(), async {
+    let result = buddy
+        .scope_trusted_overlay(async {
             let snapshot = {
                 let observe = buddy.begin_observe(None);
                 let _yield_guard = buddy.yield_desktop();

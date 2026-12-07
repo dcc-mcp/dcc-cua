@@ -1789,8 +1789,8 @@ async fn desktop_snapshot(
     let output = flag_value(flags, "--output").unwrap_or_else(|| "desktop.png".into());
     let mut buddy = dcc_cua_host::CliBuddySession::connect("dcc-cua-desktop-snapshot-cli");
     let _ = buddy.start_desktop();
-    let snapshot =
-        dcc_cua_core::scope_trusted_buddy_overlay_pid(buddy.trusted_overlay_pid(), async {
+    let snapshot = buddy
+        .scope_trusted_overlay(async {
             let observe = buddy.begin_observe(None);
             let _yield_guard = buddy.yield_desktop();
             let res = driver.desktop_snapshot().await;
@@ -1944,8 +1944,8 @@ async fn snapshot(
                 .and_then(serde_json::Value::as_u64)
         })
         .unwrap_or(0);
-    let result =
-        dcc_cua_core::scope_trusted_buddy_overlay_pid(buddy.trusted_overlay_pid(), async {
+    let result = buddy
+        .scope_trusted_overlay(async {
             maybe_escalate(&mut session, flags).await?;
             let activation = if has_flag(flags, "--activate") {
                 Some(snapshot_activation_result(session.activate().await)?)
