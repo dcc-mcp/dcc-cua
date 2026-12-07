@@ -67,7 +67,7 @@ RELEASE_PLEASE_ACTION = (
     "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
 )
 CI_EXECUTABLE_SURFACE_SHA256 = (
-    "30d85d67d0fa00067295f4116e9871d3ae1d5adef960b749554cdea500b70e02"
+    "c04226f5f5bb073abba9881a29c5fc8afdb51ec865640f3119edaac5b82a7ac9"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
 PYTHON_BYTECODE_SUFFIXES = {".pyc", ".pyo"}
@@ -292,6 +292,15 @@ def _ci_executable_surface(workflow: str) -> str:
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
+    def test_intel_e2e_reserves_time_for_cold_build_and_cache_cleanup(self):
+        workflow = _RestrictedWorkflowYamlParser(
+            CI_WORKFLOW.read_text(encoding="utf-8")
+        ).parse()
+        self.assertEqual(
+            workflow["jobs"]["e2e"]["timeout-minutes"],
+            "${{ matrix.platform == 'macos-x86_64' && 120 || 90 }}",
+        )
+
     def test_main_push_cannot_silently_skip_release_planning(self):
         workflow = _RestrictedWorkflowYamlParser(WORKFLOW.read_text(encoding="utf-8")).parse()
         self.assertIn("main", workflow["on"]["push"]["branches"])

@@ -356,7 +356,8 @@ jobs:
         run: cargo nextest run --locked -p dcc-cua-e2e --features gui-e2e --no-run
 
   e2e:
-    timeout-minutes: 90
+    # Cold Intel builds can pass every test and still exceed 90m saving cache.
+    timeout-minutes: ${{ matrix.platform == 'macos-x86_64' && 120 || 90 }}
     strategy:
       fail-fast: false
       matrix:
