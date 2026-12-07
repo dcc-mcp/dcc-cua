@@ -76,6 +76,8 @@ pub struct TabGroupResolution {
     pub title: Option<String>,
     pub requires_explicit_pairing: bool,
     pub created: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_unavailable: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -199,7 +201,13 @@ pub fn validate_http_url_hint(raw: &str) -> ComputerUseResult<String> {
             "url_hint requires an HTTP(S) URL without embedded credentials",
         ));
     }
-    Ok(parsed.into())
+    let serialized: String = parsed.into();
+    if serialized.chars().count() > MAX_TAB_GROUP_URL_HINT_CHARS {
+        return Err(invalid(format!(
+            "url_hint serialized URL exceeds {MAX_TAB_GROUP_URL_HINT_CHARS} characters"
+        )));
+    }
+    Ok(serialized)
 }
 
 /// Validate a bounded HTTP(S) origin or URL prefix pattern with no embedded credentials.
@@ -271,6 +279,7 @@ pub fn resolve_candidate_in_group(
             title: paired_candidate.title.clone(),
             requires_explicit_pairing: false,
             created: false,
+            metadata_unavailable: None,
         });
     }
 
@@ -307,6 +316,7 @@ pub fn resolve_candidate_in_group(
                 title: tab.title.clone(),
                 requires_explicit_pairing: Some(tab.tab_id) != paired_tab_id,
                 created: false,
+                metadata_unavailable: None,
             });
         }
     }
@@ -340,6 +350,7 @@ pub fn resolve_candidate_in_group(
                 title: tab.title.clone(),
                 requires_explicit_pairing: Some(tab.tab_id) != paired_tab_id,
                 created: false,
+                metadata_unavailable: None,
             });
         }
     }
@@ -362,6 +373,7 @@ pub fn resolve_candidate_in_group(
             title: tab.title.clone(),
             requires_explicit_pairing: Some(tab.tab_id) != paired_tab_id,
             created: false,
+            metadata_unavailable: None,
         });
     }
 
@@ -374,6 +386,7 @@ pub fn resolve_candidate_in_group(
         title: None,
         requires_explicit_pairing: true,
         created: false,
+        metadata_unavailable: None,
     })
 }
 
@@ -540,7 +553,14 @@ fn url_match_score(tab_url: Option<&str>, hint: &str) -> u8 {
     if candidate.origin() != hint_url.origin() {
         return 0;
     }
-    if hint_url.path() != "/" && candidate.path().starts_with(hint_url.path()) {
+    let hint_path = hint_url.path().trim_end_matches('/');
+    if !hint_path.is_empty()
+        && (candidate.path() == hint_path
+            || candidate
+                .path()
+                .strip_prefix(hint_path)
+                .is_some_and(|rest| rest.starts_with('/')))
+    {
         return 2;
     }
     1

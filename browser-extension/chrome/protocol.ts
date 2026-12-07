@@ -3,6 +3,7 @@ import {
   MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS,
   MAX_TAB_GROUP_TITLE_CHARS,
   MAX_TAB_GROUP_URL_HINT_CHARS,
+  codePointLength,
   isTabGroupColor,
   validateHttpUrlHint,
   validateOriginPattern,
@@ -158,6 +159,13 @@ export function isObject(value: unknown): value is Record<string, unknown> {
 
 export function boundedString(value: unknown, name: string, maximum: number): string {
   if (typeof value !== "string" || value.length === 0 || value.length > maximum) {
+    throw new Error(`${name} must be a non-empty string of at most ${maximum} characters`);
+  }
+  return value;
+}
+
+export function boundedCodePointString(value: unknown, name: string, maximum: number): string {
+  if (typeof value !== "string" || value.length === 0 || codePointLength(value) > maximum) {
     throw new Error(`${name} must be a non-empty string of at most ${maximum} characters`);
   }
   return value;
@@ -321,7 +329,7 @@ export function validateNativeRequest(message: unknown): NativeRequest {
     return { ...base, method };
   }
   if (method === "ensure_tab_group") {
-    const title = boundedString(message.title, "title", MAX_TAB_GROUP_TITLE_CHARS);
+    const title = boundedCodePointString(message.title, "title", MAX_TAB_GROUP_TITLE_CHARS);
     if (CONTROL_CHAR_RE.test(title) || title.trim().length === 0) {
       throw new Error("title must contain non-empty printable characters");
     }
@@ -346,7 +354,7 @@ export function validateNativeRequest(message: unknown): NativeRequest {
               );
             }
             return message.origin_patterns.map((entry) => {
-              const pattern = boundedString(
+              const pattern = boundedCodePointString(
                 entry,
                 "origin_pattern",
                 MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS,
@@ -364,7 +372,7 @@ export function validateNativeRequest(message: unknown): NativeRequest {
     };
   }
   if (method === "assign_tab_to_group") {
-    const group = boundedString(message.group, "group", MAX_TAB_GROUP_TITLE_CHARS);
+    const group = boundedCodePointString(message.group, "group", MAX_TAB_GROUP_TITLE_CHARS);
     if (CONTROL_CHAR_RE.test(group) || group.trim().length === 0) {
       throw new Error("group must contain non-empty printable characters");
     }
@@ -384,7 +392,7 @@ export function validateNativeRequest(message: unknown): NativeRequest {
     const origin_pattern =
       message.origin_pattern !== undefined
         ? validateOriginPattern(
-            boundedString(
+            boundedCodePointString(
               message.origin_pattern,
               "origin_pattern",
               MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS,
@@ -401,20 +409,24 @@ export function validateNativeRequest(message: unknown): NativeRequest {
     };
   }
   if (method === "resolve_tab_in_group") {
-    const group = boundedString(message.group, "group", MAX_TAB_GROUP_TITLE_CHARS);
+    const group = boundedCodePointString(message.group, "group", MAX_TAB_GROUP_TITLE_CHARS);
     if (CONTROL_CHAR_RE.test(group) || group.trim().length === 0) {
       throw new Error("group must contain non-empty printable characters");
     }
     const url_hint =
       message.url_hint !== undefined
         ? validateHttpUrlHint(
-            boundedString(message.url_hint, "url_hint", MAX_TAB_GROUP_URL_HINT_CHARS),
+            boundedCodePointString(message.url_hint, "url_hint", MAX_TAB_GROUP_URL_HINT_CHARS),
           )
         : undefined;
     const title_hint =
       message.title_hint !== undefined
         ? (() => {
-            const hint = boundedString(message.title_hint, "title_hint", MAX_TAB_GROUP_TITLE_CHARS);
+            const hint = boundedCodePointString(
+              message.title_hint,
+              "title_hint",
+              MAX_TAB_GROUP_TITLE_CHARS,
+            );
             if (CONTROL_CHAR_RE.test(hint)) {
               throw new Error("title_hint must not contain control characters");
             }

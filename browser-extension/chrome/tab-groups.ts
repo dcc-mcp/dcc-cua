@@ -116,6 +116,12 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
+export function codePointLength(value: string): number {
+  let count = 0;
+  for (const _ of value) count += 1;
+  return count;
+}
+
 export function isTabGroupColor(value: unknown): value is TabGroupColor {
   return typeof value === "string" && COLOR_SET.has(value);
 }
@@ -126,7 +132,11 @@ export function normalizeTabGroupColor(value: unknown, fallback: TabGroupColor =
 
 export function normalizeGroupKey(raw: string): string {
   const trimmed = raw.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_TAB_GROUP_TITLE_CHARS || CONTROL_CHAR_RE.test(trimmed)) {
+  if (
+    trimmed.length === 0 ||
+    codePointLength(trimmed) > MAX_TAB_GROUP_TITLE_CHARS ||
+    CONTROL_CHAR_RE.test(trimmed)
+  ) {
     throw Object.assign(
       new Error(`tab group name must be 1..${MAX_TAB_GROUP_TITLE_CHARS} printable characters`),
       { code: "invalid_request" },
@@ -135,13 +145,13 @@ export function normalizeGroupKey(raw: string): string {
   const slug = trimmed
     .toLowerCase()
     .replace(/[^a-z0-9\u4e00-\u9fff]+/gu, "-")
-    .replace(/^-+|-+$/gu, "")
-    .slice(0, MAX_TAB_GROUP_KEY_CHARS);
-  return slug.length > 0 ? slug : trimmed.toLowerCase().slice(0, MAX_TAB_GROUP_KEY_CHARS);
+    .replace(/^-+|-+$/gu, "");
+  const base = slug.length > 0 ? slug : trimmed.toLowerCase();
+  return Array.from(base).slice(0, MAX_TAB_GROUP_KEY_CHARS).join("");
 }
 
 export function validateHttpUrlHint(raw: string): string {
-  if (raw.length === 0 || raw.length > MAX_TAB_GROUP_URL_HINT_CHARS) {
+  if (raw.length === 0 || codePointLength(raw) > MAX_TAB_GROUP_URL_HINT_CHARS) {
     throw Object.assign(new Error("url_hint must be a bounded HTTP(S) URL"), {
       code: "invalid_request",
     });
@@ -159,6 +169,12 @@ export function validateHttpUrlHint(raw: string): string {
       code: "invalid_request",
     });
   }
+  if (codePointLength(parsed.href) > MAX_TAB_GROUP_URL_HINT_CHARS) {
+    throw Object.assign(
+      new Error(`url_hint serialized URL exceeds ${MAX_TAB_GROUP_URL_HINT_CHARS} characters`),
+      { code: "invalid_request" },
+    );
+  }
   return parsed.href;
 }
 
@@ -166,8 +182,8 @@ export function validateOriginPattern(raw: string): string {
   const trimmed = raw.trim();
   if (
     trimmed.length === 0 ||
-    trimmed.length > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS ||
-    CONTROL_CHAR_RE.test(trimmed)
+    codePointLength(raw) > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS ||
+    CONTROL_CHAR_RE.test(raw)
   ) {
     throw Object.assign(
       new Error(`origin_pattern must be 1..${MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS} printable characters`),
@@ -189,7 +205,7 @@ export function validateOriginPattern(raw: string): string {
   }
   const normalizedPath = parsed.pathname === "/" ? "" : parsed.pathname.replace(/\/+$/u, "");
   const normalized = `${parsed.origin}${normalizedPath}`;
-  if (normalized.length > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS) {
+  if (codePointLength(normalized) > MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS) {
     throw Object.assign(
       new Error(`origin_pattern must be at most ${MAX_TAB_GROUP_ORIGIN_PATTERN_CHARS} characters`),
       { code: "invalid_request" },
@@ -252,10 +268,13 @@ function parseVirtualStore(raw: unknown): Record<string, VirtualTabGroupRecord> 
       continue;
     }
     const pairedIds = sanitizeTabIds(entry.paired_tab_ids);
-    const memberIds = sanitizeTabIds([...pairedIds, ...(Array.isArray(entry.member_tab_ids) ? entry.member_tab_ids : [])]);
+    const memberIds = sanitizeTabIds([
+      ...pairedIds,
+      ...(Array.isArray(entry.member_tab_ids) ? entry.member_tab_ids : []),
+    ]);
     result[normalizedKey] = {
       group_key: normalizedKey,
-      title: entry.title.trim().slice(0, MAX_TAB_GROUP_TITLE_CHARS),
+      title: Array.from(entry.title.trim()).slice(0, MAX_TAB_GROUP_TITLE_CHARS).join(""),
       color: normalizeTabGroupColor(entry.color),
       origin_patterns: sanitizeOriginPatterns(entry.origin_patterns),
       paired_tab_ids: pairedIds,
@@ -318,6 +337,34 @@ function urlMatchesHint(tabUrl: string | undefined, urlHint: string): number {
   } catch {
     return 0;
   }
+}
+
+function selectGroupBySelector(
+  groups: SemanticTabGroup[],
+  rawSelector: string,
+  normalizedKey: string,
+): SemanticTabGroup | null {
+  const trimmedLower = rawSelector.trim().toLowerCase();
+  // Exact disambiguated key match (e.g. "release#2") always wins uniquely.
+  const exactKeyMatch = groups.find((candidate) => candidate.group_key === trimmedLower);
+  if (exactKeyMatch) return exactKeyMatch;
+
+  const matches = groups.filter(
+    (candidate) =>
+      candidate.group_key === normalizedKey ||
+      candidate.title.toLowerCase() === trimmedLower ||
+      candidate.group_key.startsWith(`${normalizedKey}#`),
+  );
+  if (matches.length === 0) return null;
+  if (matches.length > 1) {
+    throw Object.assign(
+      new Error(
+        `ambiguous tab group "${rawSelector.trim()}": specify an exact disambiguated group_key (${matches.map((m) => m.group_key).join(", ")})`,
+      ),
+      { code: "ambiguous_tab_group" },
+    );
+  }
+  return matches[0]!;
 }
 
 export type TabGroupsController = {
@@ -390,7 +437,6 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
 
   async function writeVirtualStore(store: Record<string, VirtualTabGroupRecord>): Promise<void> {
     if (typeof api.storage?.local?.set !== "function") return;
-    // Serialize as a plain object for browser.storage.local compatibility.
     const plain: Record<string, VirtualTabGroupRecord> = {};
     for (const [key, value] of Object.entries(store)) {
       plain[key] = value;
@@ -398,12 +444,15 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
     await api.storage.local.set({ [VIRTUAL_TAB_GROUPS_STORAGE_KEY]: plain });
   }
 
-  async function queryAllTabsSafe(): Promise<BrowserTabLike[]> {
+  async function queryAllTabsOrThrow(): Promise<BrowserTabLike[]> {
     if (typeof api.tabs?.query !== "function") return [];
     try {
       return await api.tabs.query({});
-    } catch {
-      return [];
+    } catch (error) {
+      throw Object.assign(
+        new Error(error instanceof Error ? `tab query failed: ${error.message}` : "tab query failed"),
+        { code: "tab_query_failed" },
+      );
     }
   }
 
@@ -446,7 +495,7 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
       }
     }
     const filterLive = (ids: number[]) =>
-      liveTabIds.size > 0 ? ids.filter((id) => liveTabIds.has(id)) : [...ids];
+      typeof api.tabs?.query === "function" ? ids.filter((id) => liveTabIds.has(id)) : [...ids];
 
     const pairedTabIds = filterLive(record.paired_tab_ids);
     const tabIds = new Set<number>([...pairedTabIds, ...filterLive(record.member_tab_ids)]);
@@ -476,33 +525,47 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
       api.tabGroups!.query!({}),
       readVirtualStore(),
     ]);
+    const liveTabIds = new Set<number>();
     const tabsByGroup = new Map<number, number[]>();
     for (const tab of tabs) {
-      if (
-        Number.isSafeInteger(tab.id) &&
-        (tab.id as number) > 0 &&
-        Number.isSafeInteger(tab.groupId) &&
-        (tab.groupId as number) >= 0
-      ) {
-        const list = tabsByGroup.get(tab.groupId as number) ?? [];
-        list.push(tab.id as number);
-        tabsByGroup.set(tab.groupId as number, list);
+      if (Number.isSafeInteger(tab.id) && (tab.id as number) > 0) {
+        liveTabIds.add(tab.id as number);
+        if (Number.isSafeInteger(tab.groupId) && (tab.groupId as number) >= 0) {
+          const list = tabsByGroup.get(tab.groupId as number) ?? [];
+          list.push(tab.id as number);
+          tabsByGroup.set(tab.groupId as number, list);
+        }
       }
     }
-    const groups: SemanticTabGroup[] = [];
-    const seenKeys = new Set<string>();
-    for (const nativeGroup of nativeGroups) {
+
+    // Detect duplicate normalized keys across native groups so every listed
+    // native group gets a unique, addressable group_key.
+    const baseKeys = nativeGroups.map((nativeGroup) => {
       const title = (nativeGroup.title ?? "").trim() || `group-${nativeGroup.id}`;
-      let groupKey: string;
       try {
-        groupKey = normalizeGroupKey(title);
+        return { nativeGroup, title, baseKey: normalizeGroupKey(title) };
       } catch {
-        groupKey = `group-${nativeGroup.id}`;
+        return { nativeGroup, title, baseKey: `group-${nativeGroup.id}` };
       }
-      seenKeys.add(groupKey);
-      const meta = getOwnRecord(virtualStore, groupKey);
+    });
+    const keyCounts = new Map<string, number>();
+    for (const item of baseKeys) {
+      keyCounts.set(item.baseKey, (keyCounts.get(item.baseKey) ?? 0) + 1);
+    }
+
+    const groups: SemanticTabGroup[] = [];
+    const seenBaseKeys = new Set<string>();
+    for (const { nativeGroup, title, baseKey } of baseKeys) {
+      const isDuplicate = (keyCounts.get(baseKey) ?? 0) > 1;
+      const groupKey = isDuplicate ? `${baseKey}#${nativeGroup.id}` : baseKey;
+      seenBaseKeys.add(baseKey);
+      const meta = getOwnRecord(virtualStore, groupKey) ?? (!isDuplicate ? getOwnRecord(virtualStore, baseKey) : undefined);
       const nativeTabIds = tabsByGroup.get(nativeGroup.id) ?? [];
-      const pairedTabIds = (meta?.paired_tab_ids ?? []).filter((id) => nativeTabIds.includes(id));
+      const liveVirtualMembers = (meta?.member_tab_ids ?? []).filter(
+        (id) => typeof api.tabs?.query !== "function" || liveTabIds.has(id),
+      );
+      const mergedTabIds = mergeUniqueTabIds(nativeTabIds, liveVirtualMembers);
+      const pairedTabIds = (meta?.paired_tab_ids ?? []).filter((id) => mergedTabIds.includes(id));
       groups.push({
         group_key: groupKey,
         title,
@@ -513,14 +576,14 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
         collapsed: Boolean(nativeGroup.collapsed),
         origin_patterns: meta ? [...meta.origin_patterns] : [],
         paired_tab_ids: pairedTabIds,
-        tab_ids: nativeTabIds,
+        tab_ids: mergedTabIds,
         updated_at: meta?.updated_at ?? now(),
       });
     }
     // Include pending metadata-only logical groups (native_group_id: null) so
     // ensure_tab_group -> list_tab_groups is consistent in native mode too.
     for (const record of Object.values(virtualStore).sort((a, b) => a.group_key.localeCompare(b.group_key))) {
-      if (seenKeys.has(record.group_key)) continue;
+      if (seenBaseKeys.has(record.group_key)) continue;
       groups.push(toVirtualSemanticGroup(record, tabs, "native"));
     }
     return groups;
@@ -541,7 +604,7 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
   }
 
   async function listGroups(): Promise<{ track: TabGroupTrack; groups: SemanticTabGroup[] }> {
-    const tabs = await queryAllTabsSafe();
+    const tabs = await queryAllTabsOrThrow();
     return listGroupsWithTabs(tabs);
   }
 
@@ -553,9 +616,11 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
     pairedTabId?: number;
     memberTabId?: number;
     assertAuthorized?: () => Promise<void>;
+    verifyBeforeWrite?: () => Promise<void>;
   }): Promise<{ record: VirtualTabGroupRecord; created: boolean }> {
     return withStoreLock(async () => {
       if (input.assertAuthorized) await input.assertAuthorized();
+      if (input.verifyBeforeWrite) await input.verifyBeforeWrite();
       const store = await readVirtualStore();
       // Pairing may be revoked while the asynchronous storage read is in flight.
       // Re-check immediately before persisting so a revoked pairing cannot write.
@@ -576,7 +641,7 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
           : [...(existing?.member_tab_ids ?? [])];
       const record: VirtualTabGroupRecord = {
         group_key: input.groupKey,
-        title: input.title.trim().slice(0, MAX_TAB_GROUP_TITLE_CHARS),
+        title: Array.from(input.title.trim()).slice(0, MAX_TAB_GROUP_TITLE_CHARS).join(""),
         color: input.color ?? existing?.color ?? "grey",
         origin_patterns: mergeUniqueStrings(existing?.origin_patterns ?? [], input.originPatterns ?? []),
         paired_tab_ids: pairedTabIds,
@@ -603,11 +668,9 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
     const track = await detectTrack();
 
     if (track === "native") {
-      const tabs = await queryAllTabsSafe();
+      const tabs = await queryAllTabsOrThrow();
       const existingGroups = await listNativeGroupsWithTabs(tabs);
-      const matched = existingGroups.find(
-        (candidate) => candidate.group_key === groupKey || candidate.title.toLowerCase() === title.toLowerCase(),
-      );
+      const matched = selectGroupBySelector(existingGroups, title, groupKey);
       if (matched && matched.native_group_id !== null) {
         if (color !== undefined && color !== matched.color) {
           if (input.assertAuthorized) await input.assertAuthorized();
@@ -657,9 +720,6 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
         return { track: "native", group, created };
       }
 
-      // Native browser APIs cannot create an empty tab group without a tabId;
-      // persist logical metadata so list_tab_groups discovers it and subsequent
-      // assign/resolve materializes the native group.
       return {
         track: "native",
         group: toVirtualSemanticGroup(record, tabs, "native"),
@@ -674,7 +734,7 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
       originPatterns,
       assertAuthorized: input.assertAuthorized,
     });
-    const tabs = await queryAllTabsSafe();
+    const tabs = await queryAllTabsOrThrow();
     return {
       track: "virtual",
       group: toVirtualSemanticGroup(record, tabs, "virtual"),
@@ -702,18 +762,17 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
       input.origin_pattern !== undefined ? validateOriginPattern(input.origin_pattern) : undefined;
     const tab = await getTabOrThrow(input.tab_id);
     const derivedOrigin = originFromUrl(tab?.url);
-    const originPatterns = sanitizeOriginPatterns([
-      ...(validatedPattern ? [validatedPattern] : []),
-      ...(derivedOrigin ? [derivedOrigin] : []),
-    ]);
+    // Use the caller's explicit path/origin pattern when supplied; only derive
+    // a bare origin when no explicit pattern was given.
+    const originPatterns = sanitizeOriginPatterns(
+      validatedPattern ? [validatedPattern] : derivedOrigin ? [derivedOrigin] : [],
+    );
     const track = await detectTrack();
 
     if (track === "native") {
-      const initialTabs = await queryAllTabsSafe();
+      const initialTabs = await queryAllTabsOrThrow();
       const existingGroups = await listNativeGroupsWithTabs(initialTabs);
-      const matched = existingGroups.find(
-        (candidate) => candidate.group_key === groupKey || candidate.title.toLowerCase() === groupTitle.toLowerCase(),
-      );
+      const matched = selectGroupBySelector(existingGroups, groupTitle, groupKey);
       if (input.assertAuthorized) await input.assertAuthorized();
       let nativeGroupId: number;
       if (matched && matched.native_group_id !== null) {
@@ -721,6 +780,7 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
           tabIds: [input.tab_id],
           groupId: matched.native_group_id,
         });
+        // Tab is now in an already-named discoverable native group.
         input.onBrowserGrouped?.();
         if (input.color !== undefined && input.color !== matched.color) {
           await api.tabGroups!.update!(nativeGroupId, {
@@ -730,18 +790,21 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
         }
       } else {
         nativeGroupId = await api.tabs!.group!({ tabIds: [input.tab_id] });
-        input.onBrowserGrouped?.();
         await api.tabGroups!.update!(nativeGroupId, {
           title: matched?.title ?? groupTitle,
           color: normalizeTabGroupColor(input.color ?? matched?.color),
         });
+        // Mark retained only AFTER naming the newly created native group succeeds,
+        // so a failed update allows rollback of an unaddressable unnamed group.
+        input.onBrowserGrouped?.();
       }
 
       // The browser tab-group calls above are asynchronous; pairing may have been
       // revoked while they were in flight. upsertVirtualMetadata re-checks inside
       // its lock before writing, so pass the guard through here as well.
+      const targetKey = matched?.group_key ?? groupKey;
       const { record } = await upsertVirtualMetadata({
-        groupKey,
+        groupKey: targetKey,
         title: matched?.title ?? groupTitle,
         color: input.color ?? matched?.color,
         originPatterns,
@@ -750,11 +813,11 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
         assertAuthorized: input.assertAuthorized,
       });
 
-      const refreshedTabs = await queryAllTabsSafe();
+      const refreshedTabs = await queryAllTabsOrThrow();
       const refreshed = await listNativeGroupsWithTabs(refreshedTabs);
       const finalGroup =
         refreshed.find((candidate) => candidate.native_group_id === nativeGroupId) ?? {
-          group_key: groupKey,
+          group_key: targetKey,
           title: record.title,
           color: record.color,
           track: "native" as const,
@@ -777,13 +840,13 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
       pairedTabId: input.is_paired ? input.tab_id : undefined,
       memberTabId: input.tab_id,
       assertAuthorized: input.assertAuthorized,
+      verifyBeforeWrite: async () => {
+        await getTabOrThrow(input.tab_id);
+      },
     });
     input.onBrowserGrouped?.();
-    const tabs = await queryAllTabsSafe();
+    const tabs = await queryAllTabsOrThrow();
     const semanticGroup = toVirtualSemanticGroup(record, tabs, "virtual");
-    if (!semanticGroup.tab_ids.includes(input.tab_id)) {
-      semanticGroup.tab_ids.push(input.tab_id);
-    }
     return { track: "virtual", group: semanticGroup, tab_id: input.tab_id };
   }
 
@@ -817,7 +880,8 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
         : null;
 
     // Single consistent tab snapshot used for BOTH group membership and candidate matching.
-    const allTabs = await queryAllTabsSafe();
+    // Fails closed if tabs.query({}) rejects so create_if_missing never spawns duplicates.
+    const allTabs = await queryAllTabsOrThrow();
     const { track, groups } = await listGroupsWithTabs(allTabs);
     // Virtual/origin-inferred membership skips tabs whose URL is unreadable under
     // activeTab, so those tabs never enter groupTabs and cannot set metadataUnavailable
@@ -828,10 +892,7 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
       group.native_group_id === null &&
       group.origin_patterns.length > 0 &&
       allTabs.some((tab) => typeof tab.url !== "string" || tab.url.length === 0);
-    let group =
-      groups.find(
-        (candidate) => candidate.group_key === groupKey || candidate.title.toLowerCase() === groupTitle.toLowerCase(),
-      ) ?? null;
+    let group = selectGroupBySelector(groups, groupTitle, groupKey);
 
     const tabsById = new Map<number, BrowserTabLike>();
     for (const tab of allTabs) {
@@ -969,7 +1030,7 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
       try {
         const assigned = await assignTabToGroupInternal({
           tab_id: createdTabId,
-          group: groupTitle,
+          group: group?.group_key ?? groupTitle,
           color: input.color,
           origin_pattern: originFromUrl(validatedUrlHint) ?? undefined,
           is_paired: false,
@@ -980,7 +1041,7 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
         });
         return {
           group: assigned.group,
-          track: assigned.track,
+          track: assigned.group.track,
           matched_by: "created_tab",
           tab_id: createdTabId,
           url: createdTab.url ?? validatedUrlHint,
@@ -989,7 +1050,6 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
           created: true,
         };
       } catch (error) {
-        // Roll back the newly created ungrouped tab if assignment failed before grouping.
         if (!groupedInBrowser && typeof api.tabs?.remove === "function") {
           await api.tabs.remove(createdTabId).catch(() => {});
         }
@@ -1009,7 +1069,7 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
 
     return {
       group,
-      track,
+      track: group.track,
       matched_by: "none",
       tab_id: null,
       url: null,

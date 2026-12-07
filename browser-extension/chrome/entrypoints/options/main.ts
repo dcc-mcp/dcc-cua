@@ -372,13 +372,16 @@ async function init(): Promise<void> {
             : false;
         showToast(granted ? "已开启原生标签页分组" : "未授予 tabGroups 权限，继续使用虚拟分组");
       } else {
-        if (typeof permsApi?.remove === "function") {
-          await permsApi.remove({ permissions: ["tabGroups"] });
-        }
-        showToast("已撤回原生分组权限，切换回虚拟分组");
+        const removed =
+          typeof permsApi?.remove === "function"
+            ? await permsApi.remove({ permissions: ["tabGroups"] })
+            : false;
+        showToast(
+          removed ? "已撤回原生分组权限，切换回虚拟分组" : "未能撤回 tabGroups 权限，请检查浏览器设置",
+        );
       }
     } catch {
-      showToast("切换原生标签页分组权限失败，继续使用虚拟分组");
+      showToast("切换原生标签页分组权限失败，请检查浏览器权限状态");
     }
     await syncTabGroupsPermissionState();
   });

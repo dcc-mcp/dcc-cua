@@ -404,6 +404,7 @@ export default defineBackground(() => {
           color: request.color,
           assertAuthorized: assertTabGroupAuthorized,
         });
+        await assertTabGroupAuthorized();
         recordAction("resolve_tab_in_group", pairing.origin, `${result.group.title}:${result.matched_by}`, "ok");
         port.postMessage(successResponse(request.request_id, result));
         return;

@@ -557,13 +557,15 @@ test("regression: virtual store read-modify-write operations are serialized and 
     storage: {
       local: {
         async get(key: string) {
+          // Capture snapshot BEFORE awaiting so an unserialized concurrent write would be clobbered.
+          const snapshot = structuredClone(data[key]);
           if (pauseNextGet) {
             pauseNextGet = false;
             await new Promise<void>((resolve) => {
               releasePausedGet = resolve;
             });
           }
-          return { [key]: structuredClone(data[key]) };
+          return { [key]: snapshot };
         },
         async set(items: Record<string, unknown>) {
           if (failNextSet) {
@@ -719,4 +721,112 @@ test("regression: unreadable-tab origin inference does not create a duplicate ta
   assert.equal(resolved.created, false);
   assert.equal(resolved.metadata_unavailable, true);
   assert.equal(harness.tabs.length, 1, "no duplicate tab may be created");
+});
+
+test("regression round 2: query failure blocks creation, duplicate native titles disambiguate, and virtual members survive upgrade", async () => {
+  // 1. tabs.query failure propagates and never triggers create_if_missing.
+  const queryFail = createNativeHarness({ permissionGranted: true });
+  let createCalled = false;
+  queryFail.api.tabs!.query = async () => {
+    throw new Error("tabs query unavailable");
+  };
+  queryFail.api.tabs!.create = async () => {
+    createCalled = true;
+    return { id: 999 };
+  };
+  await assert.rejects(
+    () =>
+      queryFail.controller.resolveTabInGroup({
+        group: "Orange CI",
+        paired_tab_id: 1,
+        url_hint: "https://ci.example.test/runs",
+        create_if_missing: true,
+      }),
+    (err: unknown) => (err as { code?: string }).code === "tab_query_failed",
+  );
+  assert.equal(createCalled, false);
+
+  // 2. Duplicate native group titles produce unique addressable keys and reject ambiguous bare title.
+  const dup = createNativeHarness({
+    permissionGranted: true,
+    initialGroups: [
+      { id: 10, title: "Release", color: "green", windowId: 1, collapsed: false },
+      { id: 20, title: "Release", color: "blue", windowId: 1, collapsed: false },
+    ],
+    initialTabs: [
+      { id: 1, windowId: 1, groupId: 10, url: "https://pypi.org/a", title: "Release A", active: false },
+      { id: 2, windowId: 1, groupId: 20, url: "https://pypi.org/b", title: "Release B", active: true },
+    ],
+  });
+  const dupListed = await dup.controller.listGroups();
+  assert.deepEqual(
+    dupListed.groups.map((g) => g.group_key),
+    ["release#10", "release#20"],
+  );
+  await assert.rejects(
+    () => dup.controller.resolveTabInGroup({ group: "Release", paired_tab_id: 99 }),
+    (err: unknown) => (err as { code?: string }).code === "ambiguous_tab_group",
+  );
+  const second = await dup.controller.resolveTabInGroup({ group: "release#20", paired_tab_id: 99 });
+  assert.equal(second.tab_id, 2);
+
+  // 3. Granting tabGroups preserves previously assigned unpaired virtual members.
+  let permissionGranted = false;
+  const upgrade = createNativeHarness({
+    permissionGranted: false,
+    initialGroups: [{ id: 50, title: "Orange CI", color: "orange", windowId: 1, collapsed: false }],
+    initialTabs: [
+      { id: 5, windowId: 1, groupId: 50, url: "https://ci.example.test/1", title: "Native Tab", active: true },
+      { id: 6, windowId: 1, groupId: -1, url: "https://ci.example.test/2", title: "Virtual Member", active: false },
+    ],
+  });
+  upgrade.api.permissions!.contains = async () => permissionGranted;
+  await upgrade.controller.assignTabToGroup({
+    tab_id: 6,
+    group: "Orange CI",
+    origin_pattern: "https://ci.example.test/runs",
+    is_paired: false,
+  });
+  // Explicit path pattern must NOT be widened with bare origin.
+  const virtualListed = await upgrade.controller.listGroups();
+  assert.deepEqual(virtualListed.groups[0]!.origin_patterns, ["https://ci.example.test/runs"]);
+
+  permissionGranted = true;
+  const nativeListed = await upgrade.controller.listGroups();
+  assert.equal(nativeListed.track, "native");
+  assert.deepEqual(nativeListed.groups[0]!.tab_ids, [5, 6]);
+
+  // 4. Rollback created tab when tabGroups.update fails on a newly created native group.
+  const updateFail = createNativeHarness({ permissionGranted: true });
+  const closed: number[] = [];
+  updateFail.api.tabs!.remove = async (id: number) => {
+    closed.push(id);
+  };
+  updateFail.api.tabGroups!.update = async () => {
+    throw new Error("rename failed");
+  };
+  await assert.rejects(() =>
+    updateFail.controller.resolveTabInGroup({
+      group: "New Group",
+      paired_tab_id: 1,
+      url_hint: "https://ci.example.test/new",
+      create_if_missing: true,
+    }),
+  );
+  assert.equal(closed.length, 1);
+
+  // 5. Code-point length alignment (65 emoji = 65 code points <= 128) & serialized URL bound.
+  const emojiTitle = "🔥".repeat(65);
+  assert.equal(
+    validateNativeRequest({
+      schema: PROTOCOL_SCHEMA,
+      request_id: "req-emoji",
+      method: "ensure_tab_group",
+      session_nonce: "nonce-1",
+      tab_id: 1,
+      title: emojiTitle,
+    }).method,
+    "ensure_tab_group",
+  );
+  assert.throws(() => validateHttpUrlHint(`https://ci.example.test/${"中".repeat(300)}`));
 });

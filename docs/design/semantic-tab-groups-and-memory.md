@@ -193,11 +193,17 @@ Stores bounded, parameterized `task-script` step templates together with lightwe
 ```
 
 - **Confidence & Decay**: Successful cheap-verify hits increment `hits` and raise `confidence` asymptotically toward `1.0`; stale verifications increment `misses`, decay `confidence`, and evict or invalidate entries once below threshold or past `ttl_seconds`.
-- **Fail-Closed Fallback**: Any mismatch during cheap verify immediately aborts the fast-path without executing a mutation and falls back to the standard full snapshot + policy-checked path.
+- **Fail-Closed Fallback**:
+  - For **pre-action** cheap-verify checks (L1/L2 target and selector verification), any mismatch immediately aborts the fast-path before executing any mutation and falls back to the standard full snapshot + policy-checked path.
+  - For **post-step** L3 digest checks (which run after a step has already executed), a mismatch halts subsequent steps without blindly retrying the completed step, invalidates the stale procedure entry, and falls back to full observation to reconcile current state.
 
 ### 3.4 How Part I and Part II Connect
 
-An L1 memory entry for a browser workflow stores `tab_group` (e.g. `"Orange CI"`) and `url_origin`. On resume, the runtime queries L1 -> calls `resolve_tab_in_group("Orange CI", url_hint=url_origin)` -> verifies whether the resolved tab is already paired (`requires_explicit_pairing == false`) -> if so, enters the L2/L3 cheap-verify fast-path directly; if not, prompts/requires explicit pairing before any DOM interaction.
+An L1 memory entry for a browser workflow stores `tab_group` (e.g. `"Orange CI"`) and `url_origin`. On resume, the runtime queries L1 -> calls `resolve_tab_in_group("Orange CI", url_hint=url_origin)` and handles three distinct outcomes:
+
+1. **Resolved paired tab** (`tab_id != null` and `requires_explicit_pairing == false`): enter the L2/L3 cheap-verify fast-path directly.
+2. **Resolved unpaired tab** (`tab_id != null` and `requires_explicit_pairing == true`): prompt or require explicit user pairing of that specific tab before any DOM interaction.
+3. **No tab resolved** (`tab_id == null`): return to discovery or user selection (e.g. inspect `metadata_unavailable`, ask the user to open/select a tab, or explicitly create one if allowed) rather than attempting to pair a non-existent tab.
 
 ---
 

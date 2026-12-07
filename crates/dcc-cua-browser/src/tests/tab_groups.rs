@@ -276,6 +276,48 @@ fn resolve_candidate_does_not_resolve_paired_tab_from_empty_candidates() {
     assert_eq!(empty_res.matched_by, TabGroupMatchKind::None);
     assert_eq!(empty_res.tab_id, None);
     assert!(empty_res.requires_explicit_pairing);
+    assert_eq!(empty_res.metadata_unavailable, None);
+}
+
+#[rstest]
+fn round_2_regressions_metadata_unavailable_serialized_url_and_path_segment_boundary() {
+    // 1. Serialized percent-encoded URL exceeding 2048 chars must be rejected.
+    let long_cjk_url = format!("https://ci.example.test/{}", "中".repeat(300));
+    assert!(validate_http_url_hint(&long_cjk_url).is_err());
+
+    // 2. Path matching enforces segment boundary (/runs matches /runs/42 over active /runs2).
+    let group = sample_group(TabGroupTrack::Native);
+    let candidates = vec![
+        TabCandidate {
+            tab_id: 42,
+            url: Some("https://ci.example.test/runs2".to_string()),
+            title: Some("Runs 2".to_string()),
+            active: true,
+        },
+        TabCandidate {
+            tab_id: 43,
+            url: Some("https://ci.example.test/runs/42".to_string()),
+            title: Some("Run 42".to_string()),
+            active: false,
+        },
+    ];
+    let res = resolve_candidate_in_group(
+        &group,
+        &candidates,
+        Some(99),
+        Some("https://ci.example.test/runs"),
+        None,
+    )
+    .unwrap();
+    assert_eq!(res.matched_by, TabGroupMatchKind::OriginHint);
+    assert_eq!(res.tab_id, Some(43));
+
+    // 3. TabGroupResolution deserialization preserves metadata_unavailable when sent by extension.
+    let mut json_val = serde_json::to_value(&res).unwrap();
+    assert!(json_val.get("metadata_unavailable").is_none());
+    json_val["metadata_unavailable"] = serde_json::json!(true);
+    let parsed: crate::tab_groups::TabGroupResolution = serde_json::from_value(json_val).unwrap();
+    assert_eq!(parsed.metadata_unavailable, Some(true));
 }
 
 /// The extension counts JavaScript `.length` (UTF-16 code units), not Unicode
