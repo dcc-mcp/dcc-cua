@@ -38,6 +38,7 @@ pub(super) fn error_code(error: &HostError) -> &'static str {
             ComputerUseErrorCode::SessionRefreshRequired => "session_refresh_required",
             ComputerUseErrorCode::CompletionUnknown => "completion_unknown",
             ComputerUseErrorCode::InvalidAction => "invalid_request",
+            ComputerUseErrorCode::UnsupportedAction => "unsupported_action",
             ComputerUseErrorCode::MissingWindow => "target_unavailable",
             ComputerUseErrorCode::BackendUnavailable => "backend_unavailable",
             ComputerUseErrorCode::OverlayExclusionUnavailable => "overlay_exclusion_unavailable",

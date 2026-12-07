@@ -604,6 +604,7 @@ pub enum ComputerUseErrorCode {
     StaleObservation,
     UserInterrupted,
     InvalidAction,
+    UnsupportedAction,
     InteractiveDesktopUnavailable,
     InputFailed,
     SessionRefreshRequired,
@@ -626,7 +627,7 @@ pub struct ComputerUseWindowInventoryDiagnostic {
     pub partial_candidates: Vec<ComputerUseWindowInventoryCandidate>,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ComputerUseErrorDetails {
     /// Incomplete discovery candidates are diagnostic only, never target authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -686,6 +687,22 @@ pub struct ComputerUseErrorDetails {
     pub background_delivery_viable: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggested_delivery_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds_observation: Option<crate::observation_bounds::ObservationRect>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center_observation: Option<crate::observation_bounds::ObservationPoint>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observation_height: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds_confidence: Option<crate::observation_bounds::BoundsConfidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds_coordinate_mismatch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds_estimated_scale: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggested_fallback: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -927,7 +944,7 @@ pub enum ComputerUseCompletionState {
     Unknown,
 }
 
-#[derive(Debug, Error, Clone, PartialEq, Eq)]
+#[derive(Debug, Error, Clone, PartialEq)]
 #[error("{code:?}: {message}")]
 pub struct ComputerUseError {
     pub code: ComputerUseErrorCode,

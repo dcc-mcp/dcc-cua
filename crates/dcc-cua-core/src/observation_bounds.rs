@@ -161,6 +161,24 @@ pub fn rect_center(rect: ObservationRect) -> ObservationPoint {
     }
 }
 
+/// Whether a point lies inside an observation image's pixel coordinates.
+///
+/// Pixel coordinate validation accepts finite points in `[0, width) x [0, height)`.
+/// High-confidence bounds can still have a center in the out-of-bounds margin
+/// (`Extent::contains_center`); such a center is preserved for diagnosis
+/// but must not be recommended as a pixel-click coordinate.
+#[must_use]
+pub fn observation_point_in_image(point: ObservationPoint, width: u32, height: u32) -> bool {
+    width > 0
+        && height > 0
+        && point.x.is_finite()
+        && point.y.is_finite()
+        && point.x >= 0.0
+        && point.y >= 0.0
+        && point.x < f64::from(width)
+        && point.y < f64::from(height)
+}
+
 /// Read the enriched observation-space bounds and confidence metadata back from
 /// an accessibility element JSON object.
 #[must_use]
