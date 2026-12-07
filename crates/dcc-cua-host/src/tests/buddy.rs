@@ -22,9 +22,9 @@ use serde_json::json;
 use super::handle_request;
 use crate::TaskObservationMode;
 use crate::request_handler::buddy::{
-    InteractionGuard, ObserveGuard, OverlayYieldGuard, clear_trusted_overlay_pid_if_disconnected,
-    emit_desktop_session_start, emit_session_end, emit_window_session_start,
-    typing_rect_from_gui_info,
+    CliBuddySession, InteractionGuard, ObserveGuard, OverlayYieldGuard,
+    clear_trusted_overlay_pid_if_disconnected, emit_desktop_session_start, emit_session_end,
+    emit_window_session_start, typing_rect_from_gui_info,
 };
 use crate::session_state::ConnectionSessions;
 use crate::{CancellationRegistry, HostAction, Request, SnapshotTransport, TaskGrant};
@@ -993,4 +993,181 @@ fn interaction_guard_preserves_explicit_typing_rect() {
             } if target.rect == Some(explicit)
         ));
     }
+}
+
+#[rstest]
+fn cli_buddy_session_window_lifecycle_emits_start_observe_action_and_sync_end() {
+    let (client, emitted, synced) = mock_buddy_pair();
+    let mut buddy = CliBuddySession::with_client(client, "cli-sess-1");
+    assert!(buddy.is_connected());
+
+    let target = json!({
+        "process_id": 202,
+        "window_handle": 0xBEEF,
+        "app_name": "blender.exe",
+        "title": "Blender",
+        "bounds": [0, 0, 1280, 720]
+    });
+    assert!(buddy.start_window(Some(&target), "blender.exe"));
+
+    {
+        let observe = buddy.begin_observe(Some(&target)).expect("observe guard");
+        let yield_guard = buddy
+            .yield_if_pixels_only(true, 0xBEEF)
+            .expect("pixels_only yield guard");
+        drop(yield_guard);
+        observe.finish(true);
+    }
+
+    {
+        let interaction = buddy
+            .begin_action(
+                Some(&target),
+                &ComputerUseAction {
+                    action: "click".into(),
+                    button: Some("left".into()),
+                    ..Default::default()
+                },
+            )
+            .expect("interaction guard");
+        interaction.finish(true);
+    }
+
+    buddy.finish();
+
+    let sync_cmds = synced.lock().unwrap();
+    assert!(sync_cmds.iter().any(|cmd| matches!(
+        cmd,
+        BuddyCommand::Emit {
+            event: BuddyEvent::SessionStart { session, label, target: Some(t), .. },
+            ..
+        } if session == "cli-sess-1" && label == "Blender" && t.hwnd == Some(0xBEEF)
+    )));
+    assert!(sync_cmds.iter().any(|cmd| matches!(
+        cmd,
+        BuddyCommand::Emit {
+            event: BuddyEvent::SessionEnd { session },
+            ..
+        } if session == "cli-sess-1"
+    )));
+    assert!(sync_cmds.iter().any(|cmd| matches!(
+        cmd,
+        BuddyCommand::YieldOverlay { request, .. } if request.hwnd == Some(0xBEEF)
+    )));
+
+    let emitted_cmds = emitted.lock().unwrap();
+    assert!(emitted_cmds.iter().any(|cmd| matches!(
+        cmd,
+        BuddyCommand::Emit {
+            event: BuddyEvent::Interaction {
+                session,
+                kind: InteractionKind::Click { .. },
+                phase: InteractionPhase::End,
+                ..
+            },
+            ..
+        } if session == "cli-sess-1"
+    )));
+}
+
+#[rstest]
+fn cli_buddy_session_noop_when_disconnected_does_not_emit() {
+    let mut buddy = CliBuddySession::with_client(BuddyClient::noop(), "cli-noop");
+    assert!(!buddy.is_connected());
+    assert!(!buddy.start_window(None, "maya.exe"));
+    assert!(!buddy.start_desktop());
+    assert!(buddy.begin_observe(None).is_none());
+    assert!(buddy.yield_if_pixels_only(true, 1).is_none());
+    assert!(buddy.yield_desktop().is_none());
+    assert!(
+        buddy
+            .begin_action(
+                None,
+                &ComputerUseAction {
+                    action: "click".into(),
+                    ..Default::default()
+                },
+            )
+            .is_none()
+    );
+    buddy.finish();
+}
+
+#[rstest]
+fn browser_extension_and_navigate_interaction_guards_emit_expected_events() {
+    let (client, emitted, _synced) = mock_buddy_pair();
+    let target = TargetRef {
+        pid: Some(303),
+        hwnd: Some(0xCAFE),
+        ..Default::default()
+    };
+
+    let nav = InteractionGuard::begin_browser_navigate(
+        &client,
+        "sess-browser",
+        target.clone(),
+        "https://example.com/app",
+    )
+    .expect("navigate guard");
+    nav.finish(true);
+
+    let ext_type = InteractionGuard::begin_browser_extension_call(
+        &client,
+        "sess-browser",
+        target,
+        "type",
+        &json!({"element_ref": "el-42", "text": "hello world"}),
+    )
+    .expect("extension type guard");
+    ext_type.finish(true);
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let events: Vec<BuddyEvent> = loop {
+        let guard = emitted.lock().unwrap();
+        if guard.len() >= 4 {
+            break guard
+                .iter()
+                .filter_map(|cmd| match cmd {
+                    BuddyCommand::Emit { event, .. } => Some(event.clone()),
+                    _ => None,
+                })
+                .collect();
+        }
+        drop(guard);
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for browser buddy events"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    };
+
+    assert!(matches!(
+        &events[0],
+        BuddyEvent::Interaction {
+            session,
+            kind: InteractionKind::Click { .. },
+            target,
+            phase: InteractionPhase::Begin,
+        } if session == "sess-browser" && target.label.as_deref() == Some("https://example.com/app")
+    ));
+    assert!(matches!(
+        &events[2],
+        BuddyEvent::Interaction {
+            session,
+            kind: InteractionKind::Type { text_len: 11 },
+            target,
+            phase: InteractionPhase::Begin,
+        } if session == "sess-browser" && target.element_ref.as_deref() == Some("el-42")
+    ));
+}
+
+#[rstest]
+fn connection_sessions_reconnect_flag_tracks_default_vs_injected_client() {
+    let mut injected = ConnectionSessions::with_buddy_client(BuddyClient::noop());
+    assert!(!injected.allow_buddy_reconnect);
+    injected.ensure_buddy_connected();
+    assert!(!injected.buddy.is_connected());
+
+    let default_sessions = ConnectionSessions::default();
+    assert!(default_sessions.allow_buddy_reconnect);
 }

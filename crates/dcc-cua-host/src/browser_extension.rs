@@ -565,6 +565,7 @@ pub(super) enum RoutedBrowserExtensionRequest {
 pub(super) async fn route_host_request(
     request: Request,
     sessions: &mut HashMap<String, HostSession>,
+    buddy_client: &dcc_buddy_client::BuddyClient,
     services: &crate::HostSecurityServices,
 ) -> RoutedBrowserExtensionRequest {
     let result = match request {
@@ -886,6 +887,26 @@ pub(super) async fn route_host_request(
                 })
                 .unwrap_or(timeout_ms);
             let timeout_ms = timeout_ms.min(remaining);
+            let observe = if method == "snapshot" {
+                crate::request_handler::buddy::ObserveGuard::begin(
+                    buddy_client,
+                    &session_id,
+                    Some(crate::request_handler::buddy::host_target_ref(host)),
+                )
+            } else {
+                None
+            };
+            let interaction = if method != "snapshot" {
+                crate::request_handler::buddy::InteractionGuard::begin_browser_extension_call(
+                    buddy_client,
+                    &session_id,
+                    crate::request_handler::buddy::host_target_ref(host),
+                    &method,
+                    &params,
+                )
+            } else {
+                None
+            };
             let response = registry
                 .call_with_upload_files(
                     &provider_id,
@@ -897,6 +918,12 @@ pub(super) async fn route_host_request(
                     timeout_ms,
                 )
                 .await;
+            if let Some(guard) = observe {
+                guard.finish(response.is_ok());
+            }
+            if let Some(guard) = interaction {
+                guard.finish(response.is_ok());
+            }
             if method == "navigate" && navigation_provider_must_revoke(&response) {
                 // The target document/pairing is no longer reusable, including
                 // when delivery or completion became unknown. Never remove a

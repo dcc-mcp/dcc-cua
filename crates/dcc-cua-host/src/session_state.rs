@@ -695,6 +695,7 @@ pub(super) struct ConnectionSessions {
     pub(super) desktops: HashMap<String, HostDesktopSession>,
     pub(super) launches: HashMap<String, HostLaunchSession>,
     pub(super) buddy: dcc_buddy_client::BuddyClient,
+    pub(super) allow_buddy_reconnect: bool,
 }
 
 impl ConnectionSessions {
@@ -706,12 +707,21 @@ impl ConnectionSessions {
             desktops: HashMap::new(),
             launches: HashMap::new(),
             buddy,
+            allow_buddy_reconnect: false,
+        }
+    }
+
+    pub(crate) fn ensure_buddy_connected(&mut self) {
+        if self.allow_buddy_reconnect && !self.buddy.is_connected() {
+            self.buddy = dcc_buddy_client::BuddyClient::try_connect();
         }
     }
 }
 
 impl Default for ConnectionSessions {
     fn default() -> Self {
-        Self::with_buddy_client(dcc_buddy_client::BuddyClient::try_connect())
+        let mut sessions = Self::with_buddy_client(dcc_buddy_client::BuddyClient::try_connect());
+        sessions.allow_buddy_reconnect = true;
+        sessions
     }
 }

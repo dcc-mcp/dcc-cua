@@ -1787,7 +1787,20 @@ async fn desktop_snapshot(
     flags: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let output = flag_value(flags, "--output").unwrap_or_else(|| "desktop.png".into());
-    let snapshot = driver.desktop_snapshot().await?;
+    let mut buddy = dcc_cua_host::CliBuddySession::connect("dcc-cua-desktop-snapshot-cli");
+    let _ = buddy.start_desktop();
+    let snapshot =
+        dcc_cua_core::scope_trusted_buddy_overlay_pid(buddy.trusted_overlay_pid(), async {
+            let observe = buddy.begin_observe(None);
+            let _yield_guard = buddy.yield_desktop();
+            let res = driver.desktop_snapshot().await;
+            if let Some(guard) = observe {
+                guard.finish(res.is_ok());
+            }
+            res
+        })
+        .await?;
+    buddy.finish();
     fs::write(&output, &snapshot.data)?;
     stdoutln!(
         "{}",
@@ -1919,26 +1932,40 @@ async fn snapshot(
     let app = application_label(flags);
     let session_id = flag_value(flags, "--session").unwrap_or_else(|| "dcc-cua-cli".into());
     let output = flag_value(flags, "--output").unwrap_or_else(|| "screenshot.png".into());
-    let mut session = driver.session(scope, app, session_id)?;
-    match mode {
-        SnapshotMode::AccessibilityPreferred => session.start().await?,
-        SnapshotMode::PixelsOnly => session.start_pixels_only().await?,
-    };
-    let result = async {
-        maybe_escalate(&mut session, flags).await?;
-        let activation = if has_flag(flags, "--activate") {
-            Some(snapshot_activation_result(session.activate().await)?)
-        } else {
-            None
-        };
-        let screenshot = match mode {
-            SnapshotMode::AccessibilityPreferred => session.screenshot().await?,
-            SnapshotMode::PixelsOnly => session.screenshot_pixels_only().await?,
-        };
-        Ok::<_, dcc_cua_core::ComputerUseError>((activation, screenshot))
-    }
-    .await;
+    let mut session = driver.session(scope, app.clone(), session_id.clone())?;
+    let pixels_only = matches!(mode, SnapshotMode::PixelsOnly);
+    let (buddy, target) =
+        actions::start_cli_window_buddy(&mut session, &session_id, &app, pixels_only).await?;
+    let target_hwnd = target
+        .as_ref()
+        .and_then(|value| {
+            value
+                .get("window_handle")
+                .and_then(serde_json::Value::as_u64)
+        })
+        .unwrap_or(0);
+    let result =
+        dcc_cua_core::scope_trusted_buddy_overlay_pid(buddy.trusted_overlay_pid(), async {
+            maybe_escalate(&mut session, flags).await?;
+            let activation = if has_flag(flags, "--activate") {
+                Some(snapshot_activation_result(session.activate().await)?)
+            } else {
+                None
+            };
+            let observe = buddy.begin_observe(target.as_ref());
+            let _yield_guard = buddy.yield_if_pixels_only(pixels_only, target_hwnd);
+            let screenshot = match mode {
+                SnapshotMode::AccessibilityPreferred => session.screenshot().await,
+                SnapshotMode::PixelsOnly => session.screenshot_pixels_only().await,
+            };
+            if let Some(guard) = observe {
+                guard.finish(screenshot.is_ok());
+            }
+            Ok::<_, dcc_cua_core::ComputerUseError>((activation, screenshot?))
+        })
+        .await;
     let stop_result = session.stop().await;
+    buddy.finish();
     let (activation, screenshot) = result?;
     stop_result?;
     let node_count = screenshot.accessibility["elements"]
