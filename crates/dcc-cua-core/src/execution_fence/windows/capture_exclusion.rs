@@ -179,10 +179,16 @@ pub(crate) fn ensure_cursor_watcher() {
         thread::Builder::new()
             .name("dcc-cua-cursor-capture-exclusion".into())
             .spawn(|| {
-                let mut cursors = CursorSuppression::default();
                 loop {
-                    let requested = cross_process_capture_requested();
-                    synchronize_registered_cursors(requested, &mut cursors);
+                    let requested = {
+                        let mut cursors = state()
+                            .watcher_cursors
+                            .lock()
+                            .unwrap_or_else(|error| error.into_inner());
+                        let requested = cross_process_capture_requested();
+                        synchronize_registered_cursors(requested, &mut cursors);
+                        requested
+                    };
                     thread::sleep(
                         if requested || state().input_cursor_requested.load(Ordering::Acquire) {
                             CURSOR_WATCH_ACTIVE_INTERVAL
@@ -258,6 +264,7 @@ pub(super) struct CaptureExclusionState {
     registered: AtomicUsize,
     suppressed: AtomicBool,
     input_cursor_requested: AtomicBool,
+    watcher_cursors: std::sync::Mutex<CursorSuppression>,
     cursor_gate: std::sync::Mutex<CursorRestores>,
     requested: AtomicU64,
     acknowledged: AtomicUsize,
@@ -270,6 +277,7 @@ impl CaptureExclusionState {
             registered: AtomicUsize::new(0),
             suppressed: AtomicBool::new(false),
             input_cursor_requested: AtomicBool::new(false),
+            watcher_cursors: std::sync::Mutex::new(CursorSuppression(Vec::new())),
             cursor_gate: std::sync::Mutex::new(CursorRestores {
                 pending: Vec::new(),
                 deferred: Vec::new(),
@@ -527,12 +535,21 @@ pub(crate) fn wait_for_cursor_restorations(timeout: Duration) -> Result<(), Fenc
     let deadline = Instant::now() + timeout;
     loop {
         let settled = {
+            // The watcher may still own hidden cursors which it has not handed
+            // to the restore queues. Drain that ownership under the same lock
+            // used by its worker before treating empty queues as completion.
+            // Respect another process's live capture request throughout.
+            let mut cursors = state()
+                .watcher_cursors
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            synchronize_registered_cursors(cross_process_capture_requested(), &mut cursors);
             let mut restores = state()
                 .cursor_gate
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             restore_cursors_locked(&mut Vec::new(), &mut restores);
-            restores.pending.is_empty() && restores.deferred.is_empty()
+            cursors.0.is_empty() && restores.pending.is_empty() && restores.deferred.is_empty()
         };
         if settled {
             return Ok(());
@@ -602,3 +619,6 @@ impl Drop for CursorSuppression {
         restore_cursors(&mut self.0);
     }
 }
+
+#[cfg(test)]
+mod tests;
