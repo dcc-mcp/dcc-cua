@@ -24,7 +24,14 @@ fn browser_onboarding_does_not_confuse_registration_with_installation_or_pairing
     assert_eq!(guidance["extension_installation"], "unknown");
     assert_eq!(guidance["tab_pairing"], "unknown");
     assert_eq!(guidance["authorization"]["reuse_existing"], true);
-    assert_eq!(guidance["steps"][1]["command"][4], "chrome");
-    assert_eq!(guidance["steps"][1]["command"][6], "abcdefghijklmnop");
+    assert_eq!(guidance["steps"][0]["stage"], "task");
+    let native = guidance["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|step| step["stage"] == "native_host")
+        .unwrap();
+    assert_eq!(native["command"][4], "chrome");
+    assert_eq!(native["command"][6], "abcdefghijklmnop");
     assert_eq!(guidance["completion_requires"].as_array().unwrap().len(), 5);
 }

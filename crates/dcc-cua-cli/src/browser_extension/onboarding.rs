@@ -42,6 +42,7 @@ pub(crate) fn setup_guidance(browser: &str, extension_id: &str) -> Value {
             "after_authorization": "complete supported setup and verification automatically without repeating approval for covered steps"
         },
         "steps": [
+            {"stage": "task", "action": "discover the exact browser PID/HWND without observing its content, start an authorized setup task, and report provider/runtime/PID/HWND before any UI observation or input"},
             {"stage": "installation", "action": "verify the official signed store listing and exact extension ID; install through the authorized browser UI when absent", "missing_published_identity": "report the missing listing; do not invent an ID or silently sideload"},
             {"stage": "native_host", "command": ["dcc-cua", "browser-extension", "install-native-host", "--browser", browser, "--extension-id", extension_id], "authorization_required": true},
             {"stage": "pairing", "action": "bind exact PID/HWND and origin in one task; use browser_extension_pair only when advertised and granted; otherwise use a supported authorized native gesture or request the unavoidable browser-owned gesture"},
