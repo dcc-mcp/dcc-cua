@@ -292,6 +292,14 @@ def _ci_executable_surface(workflow: str) -> str:
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
+    def test_main_push_cannot_silently_skip_release_planning(self):
+        workflow = _RestrictedWorkflowYamlParser(WORKFLOW.read_text(encoding="utf-8")).parse()
+        self.assertIn("main", workflow["on"]["push"]["branches"])
+        self.assertEqual(workflow["jobs"]["release-please"]["needs"], "validate")
+        self.assertNotIn("if", workflow["jobs"]["release-please"])
+        self.assertNotIn("DCC_CUA_RELEASE_READY", WORKFLOW.read_text(encoding="utf-8"))
+        self.assertNotIn("DCC_CUA_RELEASE_READY", RESUME_WORKFLOW.read_text(encoding="utf-8"))
+
     def test_intel_nextest_retains_output_without_weakening_the_suite(self):
         workflow = _RestrictedWorkflowYamlParser(
             CI_WORKFLOW.read_text(encoding="utf-8")
@@ -1528,7 +1536,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             selection_text = " ".join(metadata.group(1).lower().split())
 
             links = re.findall(r"\[[^]]+\]\(([^)]+)\)", router)
-            self.assertEqual(links, ["scripts/checkpoint_plan.py"])
+            self.assertEqual(links, ["scripts/checkpoint_plan.py", "references/BROWSER_SETUP.md"])
             for target in links:
                 relative = target.split("#", 1)[0]
                 if not relative or "://" in relative:
@@ -1539,6 +1547,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
                         target,
                     )
 
+            self.assertEqual(
+                (skills_root / "cua-cli/references/BROWSER_SETUP.md").read_bytes(),
+                (ROOT / "skills/cua-cli/references/BROWSER_SETUP.md").read_bytes(),
+            )
             checkpoint = (
                 skills_root
                 / "cua-cli"

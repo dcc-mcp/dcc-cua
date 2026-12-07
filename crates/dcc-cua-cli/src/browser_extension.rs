@@ -7,6 +7,7 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::cli_args::flag_value;
 
+pub(crate) mod onboarding;
 mod relay;
 mod update;
 const NATIVE_HOST_NAME: &str = "com.dcc_mcp.dcc_cua";
@@ -74,7 +75,7 @@ pub(crate) fn execute_management(flags: &[String]) -> Result<(), Box<dyn std::er
                     "browser": browser.name(),
                     "extension_id": extension_id,
                     "manifest_path": manifest_path,
-                    "next_action": "install the signed store extension if needed, then click its action in the exact tab to pair",
+                    "next_action": "verify the signed extension installation, then use task-authorized browser_extension_pair when advertised; verify the exact-origin pairing and a fresh snapshot before testing",
                     "silent_extension_sideload": false,
                 }))?
             );
@@ -92,26 +93,7 @@ pub(crate) fn execute_management(flags: &[String]) -> Result<(), Box<dyn std::er
             }
             let status = native_host_status(browser, &extension_id)?;
             let registered = status["native_host_registered"].as_bool() == Some(true);
-            let plan = if cdp_state == "available" {
-                json!({
-                    "provider": "cdp",
-                    "reason": "CDP is available and remains the default browser provider",
-                    "next_action": "reuse the current logical-task Host session",
-                })
-            } else if registered {
-                json!({
-                    "provider": "extension",
-                    "reason": "CDP is unavailable and the exact native host identity is registered",
-                    "next_action": "query browser_extension_status on the current logical-task session; if no provider is connected, ask the user to click the extension action in the exact tab",
-                })
-            } else {
-                json!({
-                    "provider": "extension",
-                    "reason": "CDP is unavailable and the optional extension route is not registered",
-                    "next_action": format!("run dcc-cua browser-extension install-native-host --browser {} --extension-id {} after the signed extension identity is known", browser.name(), extension_id),
-                    "human_action_required": "ordinary users must install the signed browser-store extension; silent sideload is not permitted",
-                })
-            };
+            let plan = onboarding::provider_plan(cdp_state == "available", registered);
             stdoutln!(
                 "{}",
                 serde_json::to_string_pretty(&json!({
@@ -121,6 +103,7 @@ pub(crate) fn execute_management(flags: &[String]) -> Result<(), Box<dyn std::er
                     "cdp_state": cdp_state,
                     "native_host": status,
                     "plan": plan,
+                    "onboarding": onboarding::setup_guidance(browser.name(), &extension_id),
                 }))?
             );
         }

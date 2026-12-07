@@ -1,6 +1,6 @@
 {
   "name": "dcc-cua-computer-use",
-  "version": "0.11.0",
+  "version": "0.11.1",
   "description": "Default general DCC-CUA routing for complex DCC, browser, form, and background UI work, plus workflow-specific skills.",
   "author": {
     "name": "loonghao",

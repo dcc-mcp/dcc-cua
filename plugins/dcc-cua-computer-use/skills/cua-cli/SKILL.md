@@ -14,7 +14,7 @@ metadata:
     dcc: computer-use
     layer: infrastructure
     compatibility: dcc-cua 0.2+ on Windows, macOS, or Linux.
-    version: "0.6.0"
+    version: "0.6.1"
     search-hint: "default general dcc-cua arbitrary complex workflow automatic bounded decision programs existing-window reuse task journal process launch identity PID HWND document lease renewal no relaunch same-document serialization parallel isolated browser DOM form independent background controls shared native focus checkpoint evidence resume UIA execution frame dcc-buddy yield-overlay voxy companion custom skin codex pet paired-tab file upload"
     tags: "computer-use, ui-control, infrastructure, dcc-buddy, voxy"
 ---
@@ -211,6 +211,13 @@ dcc-buddy status --json
   Keep quick read-only probes (`list`, `apps`, `doctor`) silent unless requested.
 
 ## Paired-tab browser auto-pairing and file uploads
+
+Read [browser setup](references/BROWSER_SETUP.md) before treating a missing or
+unpaired extension as a blocker. Explain its benefits and request any missing
+installation authorization once, then automatically configure the bridge,
+perform supported exact-tab pairing and verify an approved harmless test. Reuse
+existing authorization. For public browsing without a login dependency, an
+advertised task-owned isolated browser remains available independently.
 
 For user-authorized pairing on an exact logged-in tab without manual toolbar
 clicks, request the independent exact-origin scope

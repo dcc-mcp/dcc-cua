@@ -34,13 +34,20 @@ already include it.
 
 The `dccmcp` installer provides only the CLI and its compatibility alias.
 The `.mcp.json` MCP server below launches a **separate `dcc-cua` runtime
-executable**, which must be installed independently. Obtain it from the
-[official release assets](https://github.com/dcc-mcp/dcc-cua/releases/latest):
-download the archive and checksum for your Rust target, verify the SHA-256,
-then put the extracted `dcc-cua` executable on `PATH`. A self-update requires
-an executable still named `dcc-cua`, so do not rename it. The runtime can then
-repair or update itself in place; see the [CLI section](#cli) and the
-[release contract](#cicd-and-release).
+executable**. After installation authorization, use the same component manager
+and default user directory for every Agent:
+
+```bash
+dccmcp components ensure dcc-cua
+```
+
+The component manager verifies the official release and reconciles its shared
+installation. Keep development builds outside this release directory. When
+diagnosing multiple versions, record the resolved executable path and content
+hash as well as its version; a version label alone does not identify a build.
+Portable installations from the [official release assets](https://github.com/dcc-mcp/dcc-cua/releases/latest)
+remain available as an explicit override. Verify their checksums and keep the
+executable named `dcc-cua` for self-update support.
 
 The official DCC-MCP Skill and plugin integration is installed from the
 [agent plugins guide](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install).
@@ -1762,11 +1769,12 @@ Xcode 26.3 from `macos-15`; the Intel lane selects Xcode 26.6 from
 SDK match. The runner and release contract must change together if either
 hosted image or pinned toolchain is retired.
 
-The release gate is intentionally closed while the product is still being
-completed. Do not set the repository variable `DCC_CUA_RELEASE_READY=true`
-until the full computer-control goal is accepted. The initial manifest starts
-at `0.0.0`, so the first release-please release will be `0.1.0`; after that
-release-please owns the manifest version and conventional-commit changelog.
+Every push to `main` runs Release Please after release configuration validation.
+Release Please owns the manifest version and conventional-commit changelog.
+The retired bootstrap variable `DCC_CUA_RELEASE_READY` no longer suppresses
+release planning or explicitly requested publication recovery. Publication still
+requires the exact-source CI and immutable artifact checks above; browser-store
+publication retains its separate readiness gate and protected environment.
 
 The workflow uses the official `cargo-workspace` release-please plugin so all
 workspace crates and `Cargo.lock` stay aligned. It does not publish crates;
