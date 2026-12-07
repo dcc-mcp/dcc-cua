@@ -117,6 +117,7 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--identity",
     "--image-path",
     "--include-text",
+    "--intent",
     "--json",
     "--json-file",
     "--keep-awake",
@@ -126,6 +127,7 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--max-depth",
     "--max-elements",
     "--max-updates",
+    "--memory-file",
     "--menu",
     "--method",
     "--metrics-output",
@@ -144,6 +146,7 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--pid",
     "--pixels-only",
     "--poll-ms",
+    "--procedure-id",
     "--profile-file",
     "--profile-store",
     "--query",
@@ -168,6 +171,7 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--stdio",
     "--steps",
     "--surface",
+    "--tag",
     "--target-dir",
     "--text",
     "--timeout-ms",
@@ -181,6 +185,7 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--watch",
     "--width",
     "--window-id",
+    "--workspace-tag",
     "--x",
     "--x1",
     "--x2",
@@ -692,7 +697,7 @@ pub(super) fn global_help_text() -> String {
         r#"dcc-cua
 
   version | --version | -V
-  list [--app APP] [--pid PID] [--window-id ID] [--title TITLE] [--on-screen] [--via auto|host|local] [--endpoint PATH]
+  list [--app APP] [--pid PID] [--window-id ID] [--title TITLE] [--on-screen] [--workspace-tag TAG] [--via auto|host|local] [--endpoint PATH]
   wait-window --app APP|--pid PID|--window-id ID|--title TITLE [--on-screen] [--timeout-ms N] [--poll-ms N]
   apps [--via auto|host|local] [--endpoint PATH]
   tools
@@ -716,6 +721,7 @@ pub(super) fn global_help_text() -> String {
   browser-extension plan|status|install-native-host --browser chrome|edge|firefox --extension-id PUBLISHED_ID [--cdp-state available|unavailable]
   browser-extension update --browser chrome|edge|firefox [--check|--apply] [--source-dir PATH] [--target-dir PATH] [--extension-id ID] [--register-native-host]
   config show|init|set [--config PATH] [--cursor-scale F] [--font-scale F] [--adaptive-resolution|--no-adaptive-resolution] [--reference-height PX]
+  memory list|query|clear [--tag TAG] [--id PROFILE --surface SURFACE --intent INTENT] [--procedure-id ID] [--memory-file PATH]
   manifest
   profiles [--state valid|invalid|all] [--profile-store DIR]
                                    # default: list only usable built-in and installed profiles; invalid shows package diagnostics

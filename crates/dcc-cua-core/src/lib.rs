@@ -26,6 +26,7 @@ mod platform_process;
 mod policy;
 mod private_worker;
 mod runtime;
+pub mod semantic_memory;
 #[cfg(any(windows, test))]
 mod semantic_root_activation;
 mod sensitive_target_policy;
@@ -108,6 +109,17 @@ pub use private_worker::run_private_worker;
 #[cfg(target_os = "macos")]
 pub use private_worker::run_private_worker_with_appkit;
 pub use runtime::*;
+pub use semantic_memory::{
+    CheapVerifyVerdict, DEFAULT_ELEMENT_TTL_SECS, DEFAULT_MAX_CONSECUTIVE_MISSES,
+    DEFAULT_MAX_ELEMENT_ENTRIES, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_PROCEDURE_ENTRIES,
+    DEFAULT_MAX_WORKSPACE_ENTRIES, DEFAULT_MIN_CONFIDENCE_THRESHOLD, DEFAULT_PROCEDURE_TTL_SECS,
+    DEFAULT_WORKSPACE_TTL_SECS, ElementQuirkMemoryEntry, EvictionReport, KnownTargetQuirk,
+    MemoryKey, ProcedureMemoryEntry, ProcedureStepTemplate, RankedWorkspaceCandidate,
+    RelativeBoundsRatio, SEMANTIC_MEMORY_SCHEMA_V1, SemanticMemoryError, SemanticMemoryLimits,
+    SemanticMemoryStore, SemanticMemorySummary, VerifyOutcomeEffect, WorkspaceCandidate,
+    WorkspaceMemoryEntry, WorkspaceTargetHint, element_composite_key, is_sensitive_field_name,
+    scrub_sensitive_text,
+};
 pub use session_health::*;
 pub use window_target::native_inventory as native_window_inventory;
 
