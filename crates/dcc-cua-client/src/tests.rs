@@ -3,6 +3,24 @@ use rstest::rstest;
 use super::*;
 use tokio::io::DuplexStream;
 
+#[rstest]
+fn suppressed_caller_passes_buddy_disable_to_spawned_host() {
+    // A cargo test binary is detected by sidecarkit's `deps/` path heuristic,
+    // so the spawned release Host must be told to suppress Buddy explicitly.
+    sidecarkit::clear_suppression_cache();
+    assert!(sidecarkit::is_suppressed("DCC_BUDDY"));
+
+    let mut command = std::process::Command::new("dcc-cua");
+    configure_spawned_host(&mut command);
+    let injected = command.get_envs().any(|(key, value)| {
+        key == "DCC_BUDDY_DISABLE" && value == Some(std::ffi::OsStr::new("1"))
+    });
+    assert!(
+        injected,
+        "spawned Host must inherit suppression from the test caller"
+    );
+}
+
 #[cfg(windows)]
 #[rstest]
 fn embedded_host_uses_the_no_console_creation_contract() {

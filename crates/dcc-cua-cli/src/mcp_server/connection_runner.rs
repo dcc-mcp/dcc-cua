@@ -32,17 +32,30 @@ pub(crate) async fn run(
     let mut input = BufReader::new(tokio::io::stdin());
     let mut output = BufWriter::new(tokio::io::stdout());
     let parent = sidecarkit::watch_parent("DCC_CUA");
-    tokio::select! {
-        res = run_connection(server, &mut input, &mut output, framing) => res,
-        _ = parent.exited() => std::process::exit(0),
-    }
+    // The parent-exit future cancels only the transport read. `run_connection`
+    // still performs its ordered shutdown (task revoke, owned-host session stop
+    // and acknowledgement) before returning, so an owner exit never abandons an
+    // in-flight owned-browser open mid-rollback.
+    run_connection_with_owner_exit(server, &mut input, &mut output, framing, Some(parent.exited()))
+        .await
 }
 
+#[cfg(test)]
 pub(super) async fn run_connection<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    server: TaskAuthorizationServer,
+    input: &mut R,
+    output: &mut W,
+    framing: Framing,
+) -> Result<(), Box<dyn Error>> {
+    run_connection_with_owner_exit(server, input, output, framing, None).await
+}
+
+async fn run_connection_with_owner_exit<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     mut server: TaskAuthorizationServer,
     input: &mut R,
     output: &mut W,
     framing: Framing,
+    owner_exited: Option<sidecarkit::ShutdownFuture>,
 ) -> Result<(), Box<dyn Error>> {
     let mut reason = CloseReason::InputError;
     if framing == Framing::Terminal {
@@ -50,7 +63,18 @@ pub(super) async fn run_connection<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpi
             "name": "dcc-cua-task-jsonl", "title": "DCC-CUA CLI", "version": env!("CARGO_PKG_VERSION")
         }}));
     }
-    let result = run_transport(&mut server, input, output, &mut reason, framing).await;
+    let result = match owner_exited {
+        Some(owner_exited) => {
+            tokio::select! {
+                res = run_transport(&mut server, input, output, &mut reason, framing) => res,
+                _ = owner_exited => {
+                    reason = CloseReason::ProcessExited;
+                    Ok(())
+                }
+            }
+        }
+        None => run_transport(&mut server, input, output, &mut reason, framing).await,
+    };
     server.update_diagnostics();
     if let Some(diagnostics) = server.diagnostics.as_mut() {
         diagnostics.close(reason);
@@ -112,5 +136,58 @@ impl ScriptServerSession {
         let _ = self.server.workflows.stop_all();
         self.server.proposals.clear();
         cleanup_failures
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An owner-exit signal that fires before the waiter is created must still
+    /// end the connection cleanly, and shutdown must complete instead of the
+    /// process exiting mid-cleanup. Uses a duplex stream that never produces a
+    /// frame, so completion can only come from the owner-exit branch.
+    #[tokio::test]
+    async fn owner_exit_finishes_transport_and_runs_ordered_shutdown() {
+        let temporary = tempfile::tempdir().unwrap();
+        let diagnostics_dir = temporary.path().join("connections");
+        std::fs::create_dir_all(&diagnostics_dir).unwrap();
+        let mut server = TaskAuthorizationServer::automatic();
+        server.diagnostics = Some(ConnectionDiagnostics::new(
+            runtime_build(),
+            Some(diagnostics_dir.clone()),
+        ));
+
+        // Trigger before creating the wait future: an early notification must
+        // be observed by the waker-based `ShutdownFuture`.
+        let signal = sidecarkit::ShutdownSignal::new();
+        signal.trigger(sidecarkit::identity::ShutdownReason::AdminStop);
+        let owner_exited = signal.wait();
+
+        let (_client, stream) = tokio::io::duplex(64);
+        let mut input = BufReader::new(stream);
+        let mut output = Vec::new();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            run_connection_with_owner_exit(
+                server,
+                &mut input,
+                &mut output,
+                Framing::Mcp,
+                Some(owner_exited),
+            ),
+        )
+        .await
+        .expect("owner exit must end the transport")
+        .expect("cleanup must succeed");
+
+        let record = serde_json::to_value(
+            crate::connection_diagnostics::list_connections(Some(diagnostics_dir)),
+        )
+        .unwrap();
+        let record = record["connections"][0].clone();
+        assert_eq!(record["close_reason"], "process_exited");
+        assert_eq!(record["shutdown"]["cleanup_status"], "completed");
+        assert_eq!(record["tasks"]["active"], 0);
     }
 }
