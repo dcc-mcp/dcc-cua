@@ -47,6 +47,33 @@ async fn write_response<W: AsyncWrite + Unpin>(
     }
 }
 
+/// Writes one response while publishing whether the write is still pending.
+/// A readerless stdout pipe leaves the write awaiting the detached writer's
+/// ack; the diagnostics flag makes that state observable to a process-level
+/// test without a fixed sleep.
+async fn write_response_tracked<W: AsyncWrite + Unpin>(
+    server: &mut TaskAuthorizationServer,
+    output: &mut W,
+    encoded: &str,
+    response: &Value,
+    owner_signal: Option<&sidecarkit::ShutdownSignal>,
+) -> io::Result<bool> {
+    if let Some(diagnostics) = server.diagnostics.as_mut() {
+        diagnostics.set_write_pending(true);
+    }
+    let result = write_response(output, encoded, owner_signal).await;
+    if let Some(diagnostics) = server.diagnostics.as_mut() {
+        diagnostics.set_write_pending(false);
+    }
+    let written = result?;
+    if written {
+        server
+            .performance
+            .record_transport_output(encoded.len(), response);
+    }
+    Ok(written)
+}
+
 /// Runs the JSON-RPC loop. The owner-exit signal interrupts only the *next*
 /// read: a frame already being handled is awaited to completion and its
 /// response written before the drain begins. Cancelling `handle_rpc` here would
@@ -110,11 +137,9 @@ pub(super) async fn run_transport<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin
                 // Parse errors take the same cancellable write path as regular
                 // responses: a readerless stdout must not bypass the owner-exit
                 // signal and strand shutdown.
-                if write_response(output, &encoded, owner_signal).await? {
-                    server
-                        .performance
-                        .record_transport_output(encoded.len(), &response);
-                } else {
+                if !write_response_tracked(server, output, &encoded, &response, owner_signal)
+                    .await?
+                {
                     *reason = CloseReason::ProcessExited;
                     break;
                 }
@@ -153,11 +178,7 @@ pub(super) async fn run_transport<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin
         *reason = CloseReason::OutputError;
         let response = framing.encode(response);
         let encoded = format!("{response}\n");
-        if write_response(output, &encoded, owner_signal).await? {
-            server
-                .performance
-                .record_transport_output(encoded.len(), &response);
-        } else {
+        if !write_response_tracked(server, output, &encoded, &response, owner_signal).await? {
             // The owner exited while the response was blocked on a readerless
             // stdout pipe. Stop the loop so ordered shutdown can still run.
             *reason = CloseReason::ProcessExited;

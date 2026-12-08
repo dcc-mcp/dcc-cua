@@ -7,6 +7,7 @@ use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use rstest::rstest;
@@ -46,6 +47,37 @@ fn wait_until(pid: u32, deadline: Duration, alive: bool) -> bool {
         std::thread::sleep(Duration::from_millis(25));
     }
     sidecarkit::is_pid_alive(pid) == alive
+}
+
+/// Reads a single connection record's `write_pending` observation from the
+/// diagnostics directory. Atomic record replacement means a reader always
+/// sees a complete snapshot, never a partially written file.
+fn write_pending(diagnostics: &Path) -> bool {
+    fs::read_dir(diagnostics)
+        .ok()
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "json"))
+        .filter_map(|entry| fs::read_to_string(entry.path()).ok())
+        .filter_map(|text| serde_json::from_str::<Value>(&text).ok())
+        .any(|record| record["write_pending"].as_bool() == Some(true))
+}
+
+/// Polls the write-pending observation until it matches `expected` or the
+/// deadline expires. Replacing a fixed sleep ties the owner kill to the
+/// actual blocked-write state, so a slow machine cannot trip the kill early.
+fn wait_until_write_pending(diagnostics: &Path, deadline: Duration, expected: bool) -> bool {
+    let started = Instant::now();
+    loop {
+        if write_pending(diagnostics) == expected {
+            return true;
+        }
+        if started.elapsed() >= deadline {
+            return false;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 /// Kills and reaps the owner fixture even when an assertion panics, so a
@@ -92,7 +124,10 @@ fn owner_exit_exits_mcp_server_while_stdin_and_stdout_pipes_are_held() {
     let stdout = parent.0.stdout.take().unwrap();
     // Keep the reader alive for the whole test: after the readiness line it is
     // intentionally not read again, so the stdout pipe stays open but undrained.
-    let mut stdout = BufReader::new(stdout);
+    let stdout = BufReader::new(stdout);
+    // Keeps the helper thread (and with it the stdout read end) alive until the
+    // test explicitly releases it, so the pipe stays open but unread.
+    let (keepalive_sender, keepalive_receiver) = mpsc::channel::<()>();
 
     // Wait for the grandchild CLI to publish its connection record.
     let started = Instant::now();
@@ -112,20 +147,37 @@ fn owner_exit_exits_mcp_server_while_stdin_and_stdout_pipes_are_held() {
     // Readiness handshake: a ping response proves the CLI reached the
     // transport, which is after `watch_parent` installed the owner watcher.
     // Waiting only for the PID file could kill the owner before the watcher
-    // exists, leaving the held-open stdin pipe running forever.
+    // exists, leaving the held-open stdin pipe running forever. The blocking
+    // read runs on a helper thread so the handshake has a hard deadline: a
+    // live-but-silent CLI can never strand the test or skip owner cleanup.
+    let (line_sender, line_receiver) = mpsc::channel();
+    let mut reader = stdout;
+    std::thread::spawn(move || {
+        let mut line = String::new();
+        let result = reader.read_line(&mut line).map(|_| line);
+        let _ = line_sender.send(result);
+        // Hold the read end open (unread) until the test is done with the pipe.
+        let _ = keepalive_receiver.recv();
+    });
     stdin
         .write_all(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n")
         .unwrap();
     stdin.flush().unwrap();
-    let mut line = String::new();
-    stdout
-        .read_line(&mut line)
+    let line = line_receiver
+        .recv_timeout(Duration::from_secs(10))
+        .expect("CLI must answer the readiness ping within the deadline")
         .expect("read readiness response from CLI stdout");
     let response: Value = serde_json::from_str(line.trim()).expect("JSON-RPC response");
     assert_eq!(response["id"], 1, "readiness ping must be answered");
     assert!(
         wait_until(child_pid, Duration::from_secs(10), true),
         "CLI child must be alive before the owner exits"
+    );
+    // The readiness response's own write may still be settling; let it clear
+    // so the pending observation below can only come from the blocked batch.
+    assert!(
+        wait_until_write_pending(&diagnostics, Duration::from_secs(10), false),
+        "readiness write must settle before the blocked-write check"
     );
 
     // Send a batch whose response is far larger than the OS pipe buffer. With
@@ -143,8 +195,13 @@ fn owner_exit_exits_mcp_server_while_stdin_and_stdout_pipes_are_held() {
     batch.push_str("]\n");
     stdin.write_all(batch.as_bytes()).unwrap();
     stdin.flush().unwrap();
-    // Give the writer thread time to fill the pipe and block.
-    std::thread::sleep(Duration::from_millis(500));
+    // Wait until the CLI reports its response write is pending on the readerless
+    // pipe. This observation replaces a fixed sleep, so a slow machine cannot
+    // kill the owner before the writer actually blocks.
+    assert!(
+        wait_until_write_pending(&diagnostics, Duration::from_secs(10), true),
+        "CLI must report a pending stdout write before the owner exits"
+    );
 
     // Kill the owner (the fixture). Both stdin and the unread stdout pipe stay
     // held by this test; only the readiness line was consumed.
@@ -181,4 +238,6 @@ fn owner_exit_exits_mcp_server_while_stdin_and_stdout_pipes_are_held() {
             .all(|record| record["shutdown"]["cleanup_status"] == "completed"),
         "ordered shutdown must complete"
     );
+    // Release the helper thread so it closes the stdout read end on exit.
+    drop(keepalive_sender);
 }
