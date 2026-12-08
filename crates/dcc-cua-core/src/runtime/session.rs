@@ -120,21 +120,6 @@ impl ComputerUseSession {
         Ok(())
     }
 
-    /// Hand presentation to a companion only after the Host confirmed its session.
-    pub async fn delegate_upstream_cursor_marker(&mut self) -> ComputerUseResult<()> {
-        if self.suppress_upstream_cursor_marker {
-            return Ok(());
-        }
-        if matches!(self.upstream_session_state, UpstreamSessionState::Active) {
-            disable_session_marker(&self.driver, &self.session_id, "delegate CUA cursor marker")
-                .await?;
-        }
-        self.suppress_upstream_cursor_marker = true;
-        self.marker.backend = "dcc-buddy";
-        self.marker.visible = false;
-        Ok(())
-    }
-
     /// Return the monotonic receipt for all action-scoped evidence.
     #[must_use]
     pub const fn action_evidence_epoch(&self) -> ActionEvidenceEpoch {

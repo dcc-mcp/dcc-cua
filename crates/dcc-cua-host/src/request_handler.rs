@@ -273,15 +273,12 @@ async fn handle_request_inner(
             let result = match result {
                 Ok(result) => result,
                 Err(error) => {
-                    buddy::emit_launch_progress(
+                    buddy::emit_launch_failed(
                         buddy_client,
+                        connection_id,
                         &session_id,
                         &grant.application_label,
-                        None,
-                        dcc_buddy_protocol::BuddyStatus::Failed,
-                        "Application launch failed",
                     );
-                    buddy::emit_session_end(buddy_client, connection_id, &session_id);
                     return Err(error.into());
                 }
             };

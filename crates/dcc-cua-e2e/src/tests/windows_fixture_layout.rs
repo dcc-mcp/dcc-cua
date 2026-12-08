@@ -56,8 +56,8 @@ fn controlled_wpf_frames_for_screen(
 
 pub(super) fn assert_banner_visible(opened: &Value) {
     assert_eq!(
-        opened["banner"]["managed_by"], "dcc-buddy",
-        "session_opened must report dcc-buddy overlay management: {opened}"
+        opened["banner"]["managed_by"], "dcc-cua",
+        "session_opened must report dcc-cua overlay management: {opened}"
     );
     // The exterior execution frame is a live fence state exposed only while
     // the exact target is foreground. These background-target fixtures can

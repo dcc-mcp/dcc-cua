@@ -318,6 +318,25 @@ pub(crate) fn emit_launch_progress(
     );
 }
 
+/// Report a failed launch and close its companion session without leaking the
+/// failure into the request's error payload.
+pub(crate) fn emit_launch_failed(
+    buddy: &BuddyClient,
+    connection_id: &str,
+    session_id: &str,
+    label: &str,
+) {
+    emit_launch_progress(
+        buddy,
+        session_id,
+        label,
+        None,
+        BuddyStatus::Failed,
+        "Application launch failed",
+    );
+    emit_session_end(buddy, connection_id, session_id);
+}
+
 /// RAII capture-yield fence: hides companion overlays for up to 15 ms before a
 /// `pixels_only` screenshot and restores them immediately when dropped.
 pub struct OverlayYieldGuard<'a> {

@@ -23,6 +23,21 @@ impl ComputerUseSession {
         status
     }
 
+    /// Hand presentation to a companion only after the Host confirmed its session.
+    pub async fn delegate_upstream_cursor_marker(&mut self) -> ComputerUseResult<()> {
+        if self.suppress_upstream_cursor_marker {
+            return Ok(());
+        }
+        if matches!(self.upstream_session_state, UpstreamSessionState::Active) {
+            disable_session_marker(&self.driver, &self.session_id, "delegate CUA cursor marker")
+                .await?;
+        }
+        self.suppress_upstream_cursor_marker = true;
+        self.marker.backend = "dcc-buddy";
+        self.marker.visible = false;
+        Ok(())
+    }
+
     pub fn execution_fence_interrupted(&self) -> bool {
         self.execution_fence
             .as_ref()
