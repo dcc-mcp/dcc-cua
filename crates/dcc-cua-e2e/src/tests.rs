@@ -23,6 +23,8 @@ use serde_json::{Value, json};
 mod browser_refresh;
 #[cfg(all(feature = "gui-e2e", windows))]
 mod cli_exact_window;
+#[cfg(feature = "gui-e2e")]
+mod snapshot_readiness;
 #[cfg(all(feature = "gui-e2e", windows))]
 mod windows_activation;
 #[cfg(all(feature = "gui-e2e", windows))]
@@ -714,24 +716,36 @@ async fn controlled_electron_round_trip() {
         );
     }
 
-    let snapshot = host_request(
-        &mut host,
-        "snapshot",
-        json!({
-            "session_id": SESSION_ID,
-            "task_grant_id": GRANT_ID,
-            "window_capability": capability,
-            "max_nodes": 1_000,
-            "max_depth": 20
-        }),
+    // DOM load is journaled before macOS necessarily exposes the renderer's AX
+    // tree. Observe this same bound session until that tree is ready for input.
+    let snapshot = snapshot_readiness::wait_for_marker(
+        async || {
+            let snapshot = host_request(
+                &mut host,
+                "snapshot",
+                json!({
+                    "session_id": SESSION_ID,
+                    "task_grant_id": GRANT_ID,
+                    "window_capability": capability,
+                    "max_nodes": 1_000,
+                    "max_depth": 20
+                }),
+            )
+            .await;
+            assert_png(
+                snapshot
+                    .binary_attachment
+                    .as_deref()
+                    .expect("snapshot PNG attachment"),
+            );
+            snapshot
+        },
+        FIXTURE_MARKER,
+        Duration::from_secs(10),
+        Duration::from_millis(100),
     )
-    .await;
-    assert_png(
-        snapshot
-            .binary_attachment
-            .as_deref()
-            .expect("snapshot PNG attachment"),
-    );
+    .await
+    .expect("fixture accessibility tree must become ready");
     assert!(snapshot.value["root"].to_string().contains(FIXTURE_MARKER));
     let observation_id = snapshot.value["observation_id"]
         .as_str()
@@ -1287,23 +1301,33 @@ async fn independent_endpoint_clients_serialize_scoped_raw_input() {
     let mut raw_input_requests = Vec::new();
     for (index, (session_id, grant_id, capability)) in sessions.iter().enumerate() {
         let client = &mut clients[index];
-        let snapshot = client_request(
-            client,
-            "snapshot",
-            json!({
-                "session_id": session_id,
-                "task_grant_id": grant_id,
-                "window_capability": capability,
-                "max_nodes": 1_000,
-                "max_depth": 20
-            }),
+        let snapshot = snapshot_readiness::wait_for_marker(
+            async || {
+                let snapshot = client_request(
+                    client,
+                    "snapshot",
+                    json!({
+                        "session_id": session_id,
+                        "task_grant_id": grant_id,
+                        "window_capability": capability,
+                        "max_nodes": 1_000,
+                        "max_depth": 20
+                    }),
+                )
+                .await;
+                assert_eq!(
+                    snapshot.value["image"]["encoding"], "shared_memory",
+                    "parallel snapshot must use the negotiated shared-memory transport: {}",
+                    snapshot.value
+                );
+                snapshot
+            },
+            FIXTURE_MARKER,
+            Duration::from_secs(10),
+            Duration::from_millis(100),
         )
-        .await;
-        assert_eq!(
-            snapshot.value["image"]["encoding"], "shared_memory",
-            "parallel snapshot must use the negotiated shared-memory transport: {}",
-            snapshot.value
-        );
+        .await
+        .expect("parallel fixture accessibility tree must become ready");
         assert!(snapshot.value["root"].to_string().contains(FIXTURE_MARKER));
         let observation_id = snapshot.value["observation_id"]
             .as_str()
