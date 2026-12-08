@@ -765,12 +765,14 @@ impl ConnectionSessions {
 
 impl Default for ConnectionSessions {
     fn default() -> Self {
-        if sidecarkit::evaluate_suppression(Some("DCC_BUDDY")).is_suppressed() {
+<<<<<<< HEAD
+        if sidecarkit::is_suppressed("DCC_BUDDY") {
             // Automated tests must not connect to a real Buddy daemon; a noop
             // client keeps the session inert and must never be reconnected.
             let mut sessions = Self::with_buddy_client(dcc_buddy_client::BuddyClient::noop());
             sessions.allow_buddy_reconnect = false;
             sessions
+>>>>>>> 12001e2c (refactor: adopt sidecarkit 0.3.0 watch_parent and is_suppressed 1-line facades)
         } else {
             let buddy = dcc_buddy_client::BuddyClient::try_connect();
             let connected = buddy.is_connected();
