@@ -1459,16 +1459,20 @@ fn session_start_barrier_timeout_still_emits_session_end() {
     buddy.finish();
 
     let cmds = commands.lock().unwrap();
-    let start_idx = cmds.iter().position(|cmd| matches!(
-        cmd,
-        BuddyCommand::Emit { event: BuddyEvent::SessionStart { session, .. }, .. }
-            if session == "timeout-sess"
-    ));
-    let end_idx = cmds.iter().position(|cmd| matches!(
-        cmd,
-        BuddyCommand::Emit { event: BuddyEvent::SessionEnd { session }, .. }
-            if session == "timeout-sess"
-    ));
+    let start_idx = cmds.iter().position(|cmd| {
+        matches!(
+            cmd,
+            BuddyCommand::Emit { event: BuddyEvent::SessionStart { session, .. }, .. }
+                if session == "timeout-sess"
+        )
+    });
+    let end_idx = cmds.iter().position(|cmd| {
+        matches!(
+            cmd,
+            BuddyCommand::Emit { event: BuddyEvent::SessionEnd { session }, .. }
+                if session == "timeout-sess"
+        )
+    });
     assert!(start_idx.is_some(), "SessionStart frame must be written");
     assert!(
         end_idx.is_some(),
