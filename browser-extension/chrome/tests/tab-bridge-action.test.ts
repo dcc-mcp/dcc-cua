@@ -519,7 +519,7 @@ test("tab bridge pierces Shadow DOM, resolves aria-labelledby, and blocks occlud
     document: {
       title: "shadow",
       querySelectorAll: (sel: string) => sel === "*" ? [shadowHost] : [],
-      getElementById: (id: string) => id === "lbl-1" ? { textContent: "Shadow Submit" } : null,
+      getElementById: (id: string) => id === "lbl-1" ? { tagName: "SPAN", getAttribute: () => null, textContent: "Shadow Submit" } : null,
       elementsFromPoint: () => occluded ? [modalOverlay, shadowButton] : [shadowButton],
     },
     location: { origin: "https://example.com", href: "https://example.com/shadow" },

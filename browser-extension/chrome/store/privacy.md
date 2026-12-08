@@ -21,6 +21,12 @@ Snapshot naming avoids using form-control values as fallback labels, and
 password input is restricted; these controls are not a promise that arbitrary
 website content contains no sensitive information.
 
+For a separately authorized file-input action, the native host sends the selected
+file's name, type, size, integrity hash and contents to the extension. The
+extension assigns the file to the paired site's input. The site can read or
+upload that file as soon as it is assigned; the site's data practices apply.
+This is distinct from extension telemetry.
+
 ## Recipients and retention
 
 The extension sends requests/results through the browser's Native Messaging
@@ -32,7 +38,14 @@ service. Do not describe the complete workflow as local-only without verifying
 those components.
 
 The extension keeps pairing metadata in session storage and processes page
-results in memory. This statement does not specify retention by the native
+results in memory. The options panel can show and clear a worker-memory log
+of up to 24 recent actions, including time, origin, operation, target hint and
+outcome. Display preferences and tab-group metadata (such as group names,
+origin/path patterns and tab IDs) are kept in local extension storage and can
+outlive a pairing. With the optional native-group permission, the extension
+can also read or change groups in the browser itself.
+
+This statement does not specify retention by the native
 host, logs, browser, operating system, connected client or remote service.
 Confirm and disclose those practices for the actual distributed integration.
 

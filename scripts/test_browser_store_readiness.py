@@ -1663,6 +1663,18 @@ jobs:
         self.assertFalse(receipt["publishing_enabled"])
         self.assertTrue(all(item["ready"] for item in receipt["platforms"].values()))
 
+    def test_preflight_and_release_workflows_pass_the_store_action_pin_audit(self) -> None:
+        workflows = ROOT / ".github" / "workflows"
+        self.assertEqual(
+            {"valid": True, "unpinned": []},
+            READINESS.audit_action_pins(
+                [
+                    workflows / "browser-store-preflight.yml",
+                    workflows / "release-please.yml",
+                ]
+            ),
+        )
+
     def test_manual_workflow_is_get_only_sha_pinned_and_never_runs_on_push_or_pr(self) -> None:
         workflow_path = ROOT / ".github" / "workflows" / "browser-store-preflight.yml"
         workflow = workflow_path.read_text(encoding="utf-8")

@@ -10,7 +10,9 @@ const WORKFLOW_URL = new URL(
   import.meta.url,
 );
 
+const MACOS_TOOLCHAIN = "dcc-mcp/dcc-cua/.github/actions/select-macos-toolchain";
 const ACTION_PINS: Record<string, string> = {
+  [MACOS_TOOLCHAIN]: "1f876ffcf7495604c2f79972eccd1263a007aa2e",
   "actions/checkout": "3d3c42e5aac5ba805825da76410c181273ba90b1",
   "actions/download-artifact": "d3f86a106a0bac45b974a628896c90dbdf5c8093",
   "actions/setup-node": "820762786026740c76f36085b0efc47a31fe5020",
@@ -70,8 +72,7 @@ const STEP_ALLOWLIST: Record<string, string[]> = {
   build: [
     "uses:actions/checkout",
     "name:Verify native release source binding",
-    "name:Checkout reviewed release toolchain",
-    "uses:./.release-tools/.github/actions/select-macos-toolchain",
+    `uses:${MACOS_TOOLCHAIN}`,
     "uses:dtolnay/rust-toolchain",
     "run:sudo apt-get update && sudo apt-get install --no-install-recommends -y libx11-dev libxi-dev libxtst-dev libxkbcommon-dev",
     'run:swiftc_path="$(xcrun --find swiftc)"',
@@ -259,11 +260,11 @@ const RUN_STATEMENT_DIGESTS: Record<string, string> = {
   "release-please|Read active release source bindings": "8e12d4ace21c0f9b422a107e617d73b6e2195d36513d5a075fa2adbbba63bbd7",
   "verify-source-ci|Require successful CI and three-platform Blender workflows": "2c825089ec9eec79d87c391ca4ee276f2e42638160c7dca4a635adc38cf68eb7",
   "build|Verify native release source binding": "f5b22c310112a3262860d60370d8ee7bc73f1b6c86dfd79453715bf51183fa27",
-  "build|#5": "697a9090807f6cb7ad4f9f73dd38d52160f1fce829b3be137f7117148a37e9b5",
-  "build|#6": "4e76b39a502964fdbcae32ff23ab3ad042dda3cd73ac0a7852d44dda0605b231",
-  "build|#7": "b90711ea4af19f26b51ca5d7ca11dcbf2c9597d75e26d06658253999a73567e8",
-  "build|#8": "82a277e78b5585f8ede70eee07e97ddccb40791527c8514c8f2dafb46e4ca0e0",
-  "build|#9": "dd98148f9ff664a8430070fd6ecd9e4fa8c3744a605d8c3e0c947be8bcd4f689",
+  "build|#4": "697a9090807f6cb7ad4f9f73dd38d52160f1fce829b3be137f7117148a37e9b5",
+  "build|#5": "4e76b39a502964fdbcae32ff23ab3ad042dda3cd73ac0a7852d44dda0605b231",
+  "build|#6": "b90711ea4af19f26b51ca5d7ca11dcbf2c9597d75e26d06658253999a73567e8",
+  "build|#7": "82a277e78b5585f8ede70eee07e97ddccb40791527c8514c8f2dafb46e4ca0e0",
+  "build|#8": "dd98148f9ff664a8430070fd6ecd9e4fa8c3744a605d8c3e0c947be8bcd4f689",
   "build|Package dcc-cua": "eb0ae1a5d0caee16a7664b21f839b6f52392bdf589631b7cadbbd68ba9611d4c",
   "build|Download exact native artifact by ID": "d40f6e023fc4abbe98b497cd076ec4b0b6c7d455cf6bee9f655b9d5862d4c89c",
   "build|Verify downloaded immutable native artifact": "e9d378c66d4f3241118c5c5a2b4d6bbf49bd86befa724e65c4142291c8ce0805",
@@ -653,10 +654,13 @@ function validateReleaseWorkflow(source: string): void {
     sourceCheckout.with?.ref,
     "${{ needs.release-please.outputs.source_sha }}",
   );
-  assert.deepEqual(namedStep(build, "Checkout reviewed release toolchain").with, {
-    ref: "${{ github.sha }}",
-    path: ".release-tools",
-    "persist-credentials": false,
+  assert.deepEqual(actionStep(build, MACOS_TOOLCHAIN), {
+    if: "contains(matrix.target, 'apple-darwin')",
+    uses: `${MACOS_TOOLCHAIN}@${ACTION_PINS[MACOS_TOOLCHAIN]}`,
+    with: {
+      "expected-runner": "${{ matrix.os }}",
+      "expected-arch": "${{ matrix.arch }}",
+    },
   });
   const nativeSource = namedStep(build, "Verify native release source binding");
   assert.match(nativeSource.run ?? "", /git rev-parse HEAD/);
@@ -999,18 +1003,16 @@ function assertAdversarialMutations(source: string): void {
     });
     assert.throws(() => validateReleaseWorkflow(exposedWriteToken));
   }
-  for (const [field, value] of [
-    ["ref", "${{ needs.release-please.outputs.source_sha }}"],
-    ["path", "release-tools"],
-    ["persist-credentials", true],
-  ] as const) {
-    const unreviewedToolchainCheckout = mutateWorkflow(source, (workflow) => {
-      namedStep(
-        requiredJob(workflow.jobs ?? {}, "build"),
-        "Checkout reviewed release toolchain",
-      ).with![field] = value;
+  for (const uses of [
+    "./.github/actions/select-macos-toolchain",
+    "./.release-tools/.github/actions/select-macos-toolchain",
+    `${MACOS_TOOLCHAIN}@main`,
+    `${MACOS_TOOLCHAIN}@${"a".repeat(40)}`,
+  ]) {
+    const unreviewedToolchain = mutateWorkflow(source, (workflow) => {
+      actionStep(requiredJob(workflow.jobs ?? {}, "build"), MACOS_TOOLCHAIN).uses = uses;
     });
-    assert.throws(() => validateReleaseWorkflow(unreviewedToolchainCheckout));
+    assert.throws(() => validateReleaseWorkflow(unreviewedToolchain));
   }
   const bypassedBindingOutput = mutateWorkflow(source, (workflow) => {
     requiredJob(workflow.jobs ?? {}, "release-please").outputs!.native_release_target = "${{ github.sha }}";

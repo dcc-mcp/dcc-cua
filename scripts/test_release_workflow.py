@@ -774,41 +774,40 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertIn("expected-runner: ${{ matrix.os }}", workflow)
         for workflow in (ci, blender):
             self.assertIn("./.github/actions/select-macos-toolchain", workflow)
-        self.assertIn(
-            "uses: ./.release-tools/.github/actions/select-macos-toolchain",
-            release,
-        )
         for workflow in (release, ci):
             self.assertIn("macos-26-intel", workflow)
-        self.assertEqual(
-            release.count("uses: ./.release-tools/.github/actions/select-macos-toolchain"),
-            1,
-        )
         self.assertEqual(ci.count("./.github/actions/select-macos-toolchain"), 2)
         self.assertEqual(blender.count("./.github/actions/select-macos-toolchain"), 1)
-        release_build = release[
-            release.index("  build:") : release.index("  attach-assets:")
-        ]
-        reviewed_tooling = (
-            "      - name: Checkout reviewed release toolchain\n"
-            "        uses: " + CHECKOUT_ACTION + " # v7\n"
-            "        with:\n"
-            "          ref: ${{ github.sha }}\n"
-            "          path: .release-tools\n"
-            "          persist-credentials: false\n"
+        reviewed_toolchain = (
+            "dcc-mcp/dcc-cua/.github/actions/select-macos-toolchain@"
+            "1f876ffcf7495604c2f79972eccd1263a007aa2e"
         )
-        self.assertIn(reviewed_tooling, release_build)
-        self.assertLess(
-            release_build.index(CHECKOUT_ACTION),
-            release_build.index("Checkout reviewed release toolchain"),
+        # Keep CI's local composite in sync with the reviewed release pin (Git LF bytes).
+        self.assertEqual(
+            hashlib.sha256(action.encode("utf-8")).hexdigest(),
+            "3ed3b1d351a5c412dbf126c292d381d2c8d50b5dd5877dfa52dc2d471dfb7c5a",
         )
-        self.assertLess(
-            release_build.index("Checkout reviewed release toolchain"),
-            release_build.index("uses: ./.release-tools/.github/actions/select-macos-toolchain"),
+        self.assertEqual(release.count("select-macos-toolchain"), 1)
+        jobs = _RestrictedWorkflowYamlParser(release).parse()["jobs"]
+        build_steps = jobs["build"]["steps"]
+        self.assertEqual(build_steps[0]["uses"], CHECKOUT_ACTION)
+        self.assertEqual(
+            build_steps[0]["with"]["ref"], "${{ needs.release-please.outputs.source_sha }}"
         )
-        self.assertLess(
-            release_build.index("uses: ./.release-tools/.github/actions/select-macos-toolchain"),
-            release_build.index("cargo build --release --locked"),
+        self.assertEqual(build_steps[1]["name"], "Verify native release source binding")
+        self.assertEqual(
+            build_steps[2],
+            {
+                "if": "contains(matrix.target, 'apple-darwin')",
+                "uses": reviewed_toolchain,
+                "with": {
+                    "expected-runner": "${{ matrix.os }}",
+                    "expected-arch": "${{ matrix.arch }}",
+                },
+            },
+        )
+        self.assertIn(
+            {"run": "cargo build --release --locked -p dcc-cua-cli"}, build_steps[3:]
         )
         self.assertIn("macos-15:arm64|macos-26-intel:x86_64", action)
         self.assertIn(
@@ -1765,7 +1764,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "ref: ${{ needs.release-please.outputs.extension_source_sha }}", workflow
         )
         self.assertEqual(workflow.count('--workflow-head-sha "$GITHUB_SHA"'), 4)
-        self.assertEqual(workflow.count("path: .release-tools"), 4)
+        self.assertEqual(workflow.count("path: .release-tools"), 3)
 
     def test_release_requires_exact_source_ci_before_build_or_attachment(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")

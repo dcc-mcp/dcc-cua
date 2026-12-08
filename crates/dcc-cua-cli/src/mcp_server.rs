@@ -8,6 +8,7 @@ mod browser_extension_bridge;
 mod capture_popup;
 mod connection_runner;
 mod error_projection;
+mod form_edit;
 mod frame_recovery;
 mod framing;
 pub(crate) mod http_server;
@@ -1072,6 +1073,7 @@ impl TaskAuthorizationServer {
                 params,
             )
             .await?;
+            form_edit::annotate(&mut host, &method, &performance_params);
             host["task_context"] = json!({
                 "provider": "dcc-cua",
                 "runtime_version": env!("CARGO_PKG_VERSION"),
@@ -1105,6 +1107,7 @@ impl TaskAuthorizationServer {
             Err(error) => return Err(error.to_string()),
         };
         let mut host = response.value;
+        form_edit::annotate(&mut host, &method, &performance_params);
         frame_recovery::annotate(&mut host, &proposal_id, &method, proposal);
         interaction_recovery::annotate(&mut host, &method, proposal);
         host["task_context"] = json!({
