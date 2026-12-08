@@ -107,11 +107,17 @@ pub(super) async fn run_transport<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin
                 *reason = CloseReason::OutputError;
                 let response = framing.encode(error);
                 let encoded = format!("{response}\n");
-                output.write_all(encoded.as_bytes()).await?;
-                output.flush().await?;
-                server
-                    .performance
-                    .record_transport_output(encoded.len(), &response);
+                // Parse errors take the same cancellable write path as regular
+                // responses: a readerless stdout must not bypass the owner-exit
+                // signal and strand shutdown.
+                if write_response(output, &encoded, owner_signal).await? {
+                    server
+                        .performance
+                        .record_transport_output(encoded.len(), &response);
+                } else {
+                    *reason = CloseReason::ProcessExited;
+                    break;
+                }
                 continue;
             }
         };

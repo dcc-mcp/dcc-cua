@@ -26,7 +26,9 @@ fn main() {
         .arg("--diagnostics-dir")
         .arg(diagnostics)
         .stdin(Stdio::inherit())
-        .stdout(Stdio::null())
+        // Inherit stdout so the test can read an RPC response as a readiness
+        // signal proving the CLI installed its owner watcher before replying.
+        .stdout(Stdio::inherit())
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn child CLI");

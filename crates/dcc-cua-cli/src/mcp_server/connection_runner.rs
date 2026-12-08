@@ -8,6 +8,7 @@ use super::super::connection_diagnostics::{
 };
 use super::framing::Framing;
 use super::stdin_reader::StdinReader;
+use super::stdout_writer::StdoutWriter;
 use super::transport::run_transport;
 use super::{TaskAuthorizationServer, workflows};
 
@@ -34,7 +35,10 @@ pub(crate) async fn run(
     // worker that cannot be cancelled, so a held-open pipe would keep the process
     // alive after the owner exits and ordered cleanup has finished.
     let mut input = BufReader::new(StdinReader::spawn());
-    let mut output = BufWriter::new(tokio::io::stdout());
+    // Write stdout on a detached thread: a readerless stdout pipe can block a
+    // runtime worker forever, preventing ordered shutdown after the owner
+    // exits. The async adapter makes each write cancellable by owner exit.
+    let mut output = BufWriter::new(StdoutWriter::spawn());
     // Keep the watch handle alive until connection shutdown completes. The
     // transport drains in-flight work when the signal fires instead of
     // cancelling the RPC mid-rollback.

@@ -16,6 +16,7 @@ mod owned_host;
 mod performance;
 mod start_contract;
 mod stdin_reader;
+mod stdout_writer;
 mod transport;
 pub(crate) use connection_runner::{ScriptServerSession, run};
 #[allow(unused_imports)]
