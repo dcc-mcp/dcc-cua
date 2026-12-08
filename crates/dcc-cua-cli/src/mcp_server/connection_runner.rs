@@ -54,6 +54,7 @@ pub(crate) async fn run(
         .await
 }
 
+#[cfg(test)]
 pub(super) async fn run_connection<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     server: TaskAuthorizationServer,
     input: &mut R,
