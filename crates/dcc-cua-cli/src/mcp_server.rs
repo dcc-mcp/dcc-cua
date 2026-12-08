@@ -18,10 +18,8 @@ mod start_contract;
 mod stdin_reader;
 mod transport;
 pub(crate) use connection_runner::{ScriptServerSession, run};
-#[cfg(test)]
-use connection_runner::run_connection;
 #[allow(unused_imports)]
-use connection_runner::runtime_build;
+use connection_runner::{run_connection, runtime_build};
 #[allow(unused_imports)]
 use error_projection::{
     TaskRemoteErrorProjection, native_frame_failure_projection, project_task_remote_error,
