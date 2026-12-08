@@ -1,5 +1,79 @@
 # Changelog
 
+## [1.25.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.24.0...v1.25.0) (2026-12-08)
+
+
+### Features
+
+* **browser:** cross-platform semantic tab groups and design doc ([#512](https://github.com/dcc-mcp/dcc-cua/issues/512)) ([#514](https://github.com/dcc-mcp/dcc-cua/issues/514)) ([4c29255](https://github.com/dcc-mcp/dcc-cua/commit/4c29255be45d71546036a41f32343e996da94d8a))
+* **buddy:** exempt click-through DCC.Buddy.Overlay.v1 in visible_desktop_proof & refresh simplified CLI/ORAV docs ([#504](https://github.com/dcc-mcp/dcc-cua/issues/504)) ([b51d164](https://github.com/dcc-mcp/dcc-cua/commit/b51d16412fbb2a4daa164f75dbf05387cb877bdc))
+* **buddy:** integrate dcc-buddy v0.2.0 status/YieldOverlay handoff and remove legacy in-process overlays ([#491](https://github.com/dcc-mcp/dcc-cua/issues/491)) ([e0babd4](https://github.com/dcc-mcp/dcc-cua/commit/e0babd411f24efe1ad67c658864ce0462f62d183))
+* **cli:** add action-specific help for friendly window actions ([#503](https://github.com/dcc-mcp/dcc-cua/issues/503)) ([9245bf0](https://github.com/dcc-mcp/dcc-cua/commit/9245bf08c4a49145bbe75132866ed8cc29c436c6))
+* **click:** return observation-pixel center and confidence on unsupported_action ([#496](https://github.com/dcc-mcp/dcc-cua/issues/496)) ([#516](https://github.com/dcc-mcp/dcc-cua/issues/516)) ([77e0e18](https://github.com/dcc-mcp/dcc-cua/commit/77e0e18cf523c454354b70319e674bc9fecff89b))
+* **cli:** route MCP/task-jsonl and discovery commands to Resident Host on non-interactive desktops ([#477](https://github.com/dcc-mcp/dcc-cua/issues/477)) ([9aac3c4](https://github.com/dcc-mcp/dcc-cua/commit/9aac3c440c0ea5a4c82f82bf03ac5dcbb6b86843))
+* **cli:** wire PolicyBackedConfirmationHost into host and mcp-server entrypoints ([#506](https://github.com/dcc-mcp/dcc-cua/issues/506)) ([49ce01f](https://github.com/dcc-mcp/dcc-cua/commit/49ce01f06f9170daea07eb4f8a3e4fb7350da166))
+* **companion:** unify default Swarm Companion, DCC/creative VFX, soft-body dynamics, and data-driven FX extensibility ([#486](https://github.com/dcc-mcp/dcc-cua/issues/486)) ([7b5297e](https://github.com/dcc-mcp/dcc-cua/commit/7b5297ef2fc8908ea062a77bda11065938a06321))
+* **core,host,cli:** report cross-window effects and target frame digest in action results ([#509](https://github.com/dcc-mcp/dcc-cua/issues/509)) ([ff0efaf](https://github.com/dcc-mcp/dcc-cua/commit/ff0efafd65509aa94050f36c6786e12cbb2ccd45))
+* **cua:** add Outlook profile, bounded paced typing, and host CLI conveniences ([#489](https://github.com/dcc-mcp/dcc-cua/issues/489)) ([5dd81d4](https://github.com/dcc-mcp/dcc-cua/commit/5dd81d4d19de238b90775266570017c42a12cfa3))
+* **cua:** optimize browser extension, add CDP provider, Qt/UE in-process probes, and Windows pipe client ([bccfc8b](https://github.com/dcc-mcp/dcc-cua/commit/bccfc8bdb342b8470d0478c17cbfa4cb855d21d3))
+* **cua:** SASH observation compaction, Single-Flight conflict policy, action sequences, and live-observation dirty-frame cache ([#481](https://github.com/dcc-mcp/dcc-cua/issues/481)) ([dcc6103](https://github.com/dcc-mcp/dcc-cua/commit/dcc6103a155866e949aa00ce439e950435b1c83d))
+* **cua:** semantic memory store and cheap-verify fast-path cache ([#513](https://github.com/dcc-mcp/dcc-cua/issues/513)) ([#515](https://github.com/dcc-mcp/dcc-cua/issues/515)) ([f7b55c8](https://github.com/dcc-mcp/dcc-cua/commit/f7b55c88d986cb3e3b20dc2107c0b2c558863a91))
+* **cua:** upgrade CVSDK, Swarm Cursors companion architecture, and automated browser extension ([33b9105](https://github.com/dcc-mcp/dcc-cua/commit/33b910582c75a9555f1b84d7cc86a65cdc33bf25))
+* expose model quality skill standalone ([2198872](https://github.com/dcc-mcp/dcc-cua/commit/219887272015fb7a0c2f5daaa701a5059ac9d2f3))
+* expose model quality skill standalone ([3b909f4](https://github.com/dcc-mcp/dcc-cua/commit/3b909f4ff9a772154894678fa6f2e2c50f7c9c93))
+* **indicator,browser:** refine swarm companion studio styling and de-clutter VFX ([#488](https://github.com/dcc-mcp/dcc-cua/issues/488)) ([8c86206](https://github.com/dcc-mcp/dcc-cua/commit/8c86206db8b6a123bccb99ba39c3f2f15048e817))
+* **policy:** add user-configurable policy.json and PolicyBackedConfirmationHost ([#505](https://github.com/dcc-mcp/dcc-cua/issues/505)) ([c74dcc0](https://github.com/dcc-mcp/dcc-cua/commit/c74dcc088a14165f512bbbb4a5b894279d5e6f2c))
+* **release:** package and self-update dcc-cua-uia.exe in Windows SKU ([#479](https://github.com/dcc-mcp/dcc-cua/issues/479)) ([eabf8bc](https://github.com/dcc-mcp/dcc-cua/commit/eabf8bc78760d7e089ad2323c921cdd21673d726))
+* **release:** package C ABI SDK shared library and header in cross-platform SKUs ([#485](https://github.com/dcc-mcp/dcc-cua/issues/485)) ([0a98178](https://github.com/dcc-mcp/dcc-cua/commit/0a9817863173691039ac5396930089e22d5819ac))
+* **sdk:** add thin in-process C ABI shared library crate (dcc-cua-sdk) ([#482](https://github.com/dcc-mcp/dcc-cua/issues/482)) ([c1f9793](https://github.com/dcc-mcp/dcc-cua/commit/c1f97935035a0d0658cd4e0ccb61b61eeb5c0e3c))
+* **snapshot:** expose per-element bounds_observation and subtree mismatch checks ([#493](https://github.com/dcc-mcp/dcc-cua/issues/493)) ([#511](https://github.com/dcc-mcp/dcc-cua/issues/511)) ([42a9619](https://github.com/dcc-mcp/dcc-cua/commit/42a9619d32780fe5e23020d9daea5c9ce4bb81ee))
+* **uia:** add ShellExecuteExW launcher, readiness probe, and CLI manifest exposure ([#480](https://github.com/dcc-mcp/dcc-cua/issues/480)) ([3c572fe](https://github.com/dcc-mcp/dcc-cua/commit/3c572fe06d1cf8104feacdc916359d7896ff1f98))
+* **uia:** add Windows integrity probe, UIPI routing policy, and lazy worker supervisor ([#484](https://github.com/dcc-mcp/dcc-cua/issues/484)) ([9f7f38b](https://github.com/dcc-mcp/dcc-cua/commit/9f7f38b4f2c363a5d99715363024cbdd98499e6b))
+* **uia:** split dedicated Windows UIAccess worker crate (dcc-cua-uia) ([#478](https://github.com/dcc-mcp/dcc-cua/issues/478)) ([60ca023](https://github.com/dcc-mcp/dcc-cua/commit/60ca023207038c5e99714206d31d6e4fa50240de))
+* **windows-uia:** read back set-value and report set_value_noop on QML inputs ([#510](https://github.com/dcc-mcp/dcc-cua/issues/510)) ([751dce2](https://github.com/dcc-mcp/dcc-cua/commit/751dce25bdf7f7e0a8bc2d073d940c7323c19ebd))
+
+
+### Bug Fixes
+
+* align browser changes with layout checks ([c4cab05](https://github.com/dcc-mcp/dcc-cua/commit/c4cab0585deb1215128e22ecb7fcdf13931e51ad))
+* align owned webview stale-state guard ([219e08a](https://github.com/dcc-mcp/dcc-cua/commit/219e08ad2b77b8d39c239d3546c5801f88a5b079))
+* allow owned webview uia descendants ([3dabcd5](https://github.com/dcc-mcp/dcc-cua/commit/3dabcd5a5e1f41d98869daec0cbd2afcffa4d7e0))
+* allow owned WebView2 UIA descendants ([#472](https://github.com/dcc-mcp/dcc-cua/issues/472)) ([f8e1548](https://github.com/dcc-mcp/dcc-cua/commit/f8e154812ed2494ad70530f413004fdbca634ce5))
+* automate browser setup and restore release planning ([264dbdd](https://github.com/dcc-mcp/dcc-cua/commit/264dbddc5c291721e3f8acadadb81833c542ecaa))
+* bound UV chart gap queries ([ec1b27a](https://github.com/dcc-mcp/dcc-cua/commit/ec1b27a092f5870288cacbcfb903bfaba74b6b2a))
+* **browser-extension:** add bounded pixel-click fallback for Chrome ToolbarActionView auto-pair ([#507](https://github.com/dcc-mcp/dcc-cua/issues/507)) ([82f6c51](https://github.com/dcc-mcp/dcc-cua/commit/82f6c517f8e526d45f10d3ecad5cc88e7decbc73))
+* budget cold Intel native release builds ([#527](https://github.com/dcc-mcp/dcc-cua/issues/527)) ([9d26136](https://github.com/dcc-mcp/dcc-cua/commit/9d261365b5fd93ad71146db8a32b192ecda6ec51))
+* **clippy:** collapse nested if in cdp integration test ([d6cdd6a](https://github.com/dcc-mcp/dcc-cua/commit/d6cdd6a703dafa9389fbce5c36998eae068defd4))
+* drain watcher cursor ownership before session cleanup ([#524](https://github.com/dcc-mcp/dcc-cua/issues/524)) ([e146221](https://github.com/dcc-mcp/dcc-cua/commit/e1462216a4c1d59279c24c63e82e123148cdae00))
+* enforce owned WebView mutation guards ([944aac5](https://github.com/dcc-mcp/dcc-cua/commit/944aac57c24589b068d6c2d4d541b15c7e042eb4))
+* gate releases on exact-source CI ([a4944c5](https://github.com/dcc-mcp/dcc-cua/commit/a4944c570384bc29fbfa41b58f9dc4cf3187379f))
+* harden decision program recovery contract ([0135523](https://github.com/dcc-mcp/dcc-cua/commit/01355239a3d8c9d8bc305ec86cc50d648dfac136))
+* harden model quality acceptance ([7b67297](https://github.com/dcc-mcp/dcc-cua/commit/7b6729714cb904709fc5fc2b7c40439d979547c4))
+* harden model quality audit ([8c0feb3](https://github.com/dcc-mcp/dcc-cua/commit/8c0feb3a9d87da2a0bb87ab482775a3622b97cc8))
+* offset batched chart gap queries ([4b429ef](https://github.com/dcc-mcp/dcc-cua/commit/4b429ef7c568832ecfa488abb3e3b89c8557d401))
+* package general CUA decision helper ([fd8fd49](https://github.com/dcc-mcp/dcc-cua/commit/fd8fd49efcb5b7573c774d1e5aa1fee9a2055ef6))
+* package general CUA decision helper ([b8aafa0](https://github.com/dcc-mcp/dcc-cua/commit/b8aafa0714c2b7d4241c00257947dee675f1b610))
+* persist proofs before reconciliation blocks ([40ac116](https://github.com/dcc-mcp/dcc-cua/commit/40ac116a5f7c2d517ed83a9aeb64306df5e2542a))
+* pin documented browser activation driver ([2314671](https://github.com/dcc-mcp/dcc-cua/commit/2314671f1630cbdd1b461ef1e84ba5733bd57c17))
+* pin driver with CIM child cleanup ([a8ec499](https://github.com/dcc-mcp/dcc-cua/commit/a8ec499eb9b4c2f26e1683bb8f271781fbf04468))
+* pin integrated browser driver ([549632a](https://github.com/dcc-mcp/dcc-cua/commit/549632ab67215ce9774f6ade8ba21ff68b2bc26e))
+* pin verified driver contracts ([6cc8cc5](https://github.com/dcc-mcp/dcc-cua/commit/6cc8cc540e3fd23521f6c899ad21d900365c919a))
+* preserve release checks and budget Intel CI ([#525](https://github.com/dcc-mcp/dcc-cua/issues/525)) ([dd059c7](https://github.com/dcc-mcp/dcc-cua/commit/dd059c76e26bea9269b67cb9628be8bcd76c733d))
+* preserve settled batch proofs ([45e451a](https://github.com/dcc-mcp/dcc-cua/commit/45e451a39eb1d33e571957d4a730700312b1a997))
+* publish extension updater checksums ([#528](https://github.com/dcc-mcp/dcc-cua/issues/528)) ([aefb109](https://github.com/dcc-mcp/dcc-cua/commit/aefb109d8eae2fd2316935c1bd7d05b4524f503b))
+* refresh macOS input readiness ([b21b16c](https://github.com/dcc-mcp/dcc-cua/commit/b21b16cca0b9db211d3b56be8e8dd0aad97bc66b))
+* retry CI job identity lookup ([4eb42d9](https://github.com/dcc-mcp/dcc-cua/commit/4eb42d94673707e65533540bacd7ef85406d0f6d))
+* retry transient Blender activation ([a4b008f](https://github.com/dcc-mcp/dcc-cua/commit/a4b008fd42616db25dda2adbaabb0b2350261be3))
+* use reviewed macOS toolchain in release builds ([#475](https://github.com/dcc-mcp/dcc-cua/issues/475)) ([82caf55](https://github.com/dcc-mcp/dcc-cua/commit/82caf551ec79b0f382caea539811a9988f34f279))
+* verify browser tab activation ([6198a77](https://github.com/dcc-mcp/dcc-cua/commit/6198a77f3c5f0b39691f428aa0796001e7453156))
+* verify browser tab foreground activation ([077e8ee](https://github.com/dcc-mcp/dcc-cua/commit/077e8ee0f4e2a805628832d486a4cba53105e52e))
+* wait for Electron accessibility before GUI input ([#526](https://github.com/dcc-mcp/dcc-cua/issues/526)) ([20e6a3e](https://github.com/dcc-mcp/dcc-cua/commit/20e6a3e4b7d986ed8d965d585dbc0149437aa036))
+
+
+### Performance Improvements
+
+* measure and optimize browser tasks ([0db4c8a](https://github.com/dcc-mcp/dcc-cua/commit/0db4c8ab7b8533717ffa6eee03c1667df4ea0c63))
+
 ## [1.24.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.23.0...v1.24.0) (2026-12-01)
 
 
