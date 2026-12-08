@@ -62,6 +62,8 @@ async fn handle_request_inner(
         .ok_or_else(|| HostError::Protocol("hello is required before stateful requests".into()))?;
     let agent_name = sessions.agent_name.clone();
     task_authorization_scope::enforce_task_authorized_method(sessions, &request)?;
+    // Buddy liveness probing/reconnect happens in the outer request boundary
+    // (request_timing.rs), before the trusted-overlay PID scope is computed.
     let ConnectionSessions {
         connection_id,
         agent_name: _,
@@ -69,13 +71,21 @@ async fn handle_request_inner(
         desktops: desktop_sessions,
         launches: launch_sessions,
         buddy: buddy_client,
+        allow_buddy_reconnect: _,
+        last_buddy_connect_attempt: _,
     } = sessions;
     buddy::clear_trusted_overlay_pid_if_disconnected(buddy_client, connection_id);
-    let request =
-        match browser_extension::route_host_request(request, sessions, security_services).await {
-            browser_extension::RoutedBrowserExtensionRequest::Unhandled(request) => *request,
-            browser_extension::RoutedBrowserExtensionRequest::Handled(result) => return result,
-        };
+    let request = match browser_extension::route_host_request(
+        request,
+        sessions,
+        buddy_client,
+        security_services,
+    )
+    .await
+    {
+        browser_extension::RoutedBrowserExtensionRequest::Unhandled(request) => *request,
+        browser_extension::RoutedBrowserExtensionRequest::Handled(result) => return result,
+    };
     match request {
         Request::Hello(_) => unreachable!(),
         Request::Ping {} => Ok((ping_response(), None)),
@@ -1200,12 +1210,20 @@ async fn handle_request_inner(
             let host =
                 authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
                     .await?;
+            let observe = buddy::ObserveGuard::begin(
+                buddy_client,
+                &session_id,
+                Some(buddy::host_target_ref(host)),
+            );
             let result = host.browser.snapshot(&mut host.session, request).await;
             let publishes_snapshot_evidence = result
                 .as_ref()
                 .is_ok_and(|result| result.publishes_snapshot_evidence());
-            let result =
-                host.finish_browser_snapshot_attempt(result, publishes_snapshot_evidence)?;
+            let result = host.finish_browser_snapshot_attempt(result, publishes_snapshot_evidence);
+            if let Some(guard) = observe {
+                guard.finish(result.is_ok());
+            }
+            let result = result?;
             browser_response(
                 "browser_snapshot",
                 session_id,
@@ -1256,8 +1274,18 @@ async fn handle_request_inner(
             }
             let origin = exact_http_origin(&request.url)?;
             host.require_allowed_browser_origin(&origin)?;
+            let interaction = buddy::InteractionGuard::begin_browser_navigate(
+                buddy_client,
+                &session_id,
+                buddy::host_target_ref(host),
+                &request.url,
+            );
             let result = host.browser.navigate(&mut host.session, request).await;
-            let result = host.finish_observation_sensitive_attempt(result)?;
+            let result = host.finish_observation_sensitive_attempt(result);
+            if let Some(guard) = interaction {
+                guard.finish(result.is_ok());
+            }
+            let result = result?;
             browser_response(
                 "browser_navigated",
                 session_id,

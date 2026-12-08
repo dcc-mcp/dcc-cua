@@ -26,6 +26,19 @@ pub(crate) async fn handle_request_with_security_services(
         _ => Kind::Other,
     };
     measure_request(security_services.timing_observer.clone(), kind, async {
+        // At session-open boundaries, probe/reconnect the daemon before the
+        // trusted-overlay PID scope is read. A stale `is_connected` flag after
+        // a daemon restart would otherwise scope the request with a PID from
+        // the dead connection and drop the first session's events.
+        let buddy_boundary = matches!(
+            request,
+            Request::OpenSession { .. }
+                | Request::OpenDesktopSession { .. }
+                | Request::DesktopSnapshot {}
+        );
+        if buddy_boundary {
+            sessions.ensure_buddy_connected();
+        }
         buddy::clear_trusted_overlay_pid_if_disconnected(&sessions.buddy, &sessions.connection_id);
         #[cfg(windows)]
         let scoped_buddy_pid = if sessions.buddy.is_connected() {

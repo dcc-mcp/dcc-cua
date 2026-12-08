@@ -1,5 +1,77 @@
 use super::*;
 
+/// Buddy lifecycle must follow the CLI-visible success contract. A menu call
+/// returns `Ok` even when its JSON says `success: false` (refused/partial), so
+/// the outer `Result` alone must not emit an `InteractionPhase::End`.
+pub(super) fn menu_interaction_succeeded(
+    result: &dcc_cua_core::ComputerUseResult<serde_json::Value>,
+) -> bool {
+    result
+        .as_ref()
+        .is_ok_and(|value| value["success"].as_bool() == Some(true))
+}
+
+/// Semantic, pixel and desktop actions may be `Ok` with a `Rejected` status;
+/// the CLI prints success from `status == Succeeded`, so Buddy must settle the
+/// same way.
+pub(super) fn action_interaction_succeeded(
+    result: &dcc_cua_core::ComputerUseResult<dcc_cua_core::ComputerUseToolResult>,
+) -> bool {
+    result
+        .as_ref()
+        .is_ok_and(|value| value.status == dcc_cua_core::ComputerUseToolStatus::Succeeded)
+}
+
+pub(super) async fn start_cli_window_buddy(
+    session: &mut dcc_cua_core::ComputerUseSession,
+    session_id: &str,
+    app: &str,
+    pixels_only: bool,
+) -> Result<
+    (dcc_cua_host::CliBuddySession, Option<serde_json::Value>),
+    dcc_cua_core::ComputerUseError,
+> {
+    let mut buddy = dcc_cua_host::CliBuddySession::connect(session_id);
+    let buddy_requested = buddy.is_connected();
+    if buddy_requested {
+        session.set_suppress_upstream_cursor_marker(true)?;
+    }
+    if pixels_only {
+        session.start_pixels_only().await?;
+    } else {
+        session.start().await?;
+    }
+    let target = session.target();
+    if buddy_requested
+        && !buddy.start_window(target.as_ref(), app)
+        && let Err(error) = session.restore_upstream_cursor_marker().await
+    {
+        let _ = session.stop().await;
+        return Err(error);
+    }
+    Ok((buddy, target))
+}
+
+pub(super) async fn start_cli_desktop_buddy(
+    session: &mut dcc_cua_core::ComputerUseDesktopSession,
+    session_id: &str,
+) -> Result<dcc_cua_host::CliBuddySession, dcc_cua_core::ComputerUseError> {
+    let mut buddy = dcc_cua_host::CliBuddySession::connect(session_id);
+    let buddy_requested = buddy.is_connected();
+    if buddy_requested {
+        session.set_suppress_upstream_cursor_marker(true)?;
+    }
+    session.start().await?;
+    if buddy_requested
+        && !buddy.start_desktop()
+        && let Err(error) = session.restore_upstream_cursor_marker().await
+    {
+        let _ = session.stop().await;
+        return Err(error);
+    }
+    Ok(buddy)
+}
+
 pub(super) async fn activate_window(
     driver: &ComputerUseDriver,
     flags: &[String],
@@ -8,10 +80,11 @@ pub(super) async fn activate_window(
     let app = application_label(flags);
     let session_id =
         flag_value(flags, "--session").unwrap_or_else(|| "dcc-cua-activate-cli".into());
-    let mut session = driver.session(scope, app, session_id)?;
-    session.start().await?;
-    let result = session.activate().await;
+    let mut session = driver.session(scope, app.clone(), session_id.clone())?;
+    let (buddy, _) = start_cli_window_buddy(&mut session, &session_id, &app, false).await?;
+    let result = buddy.scope_trusted_overlay(session.activate()).await;
     let stop_result = session.stop().await;
+    buddy.finish();
     let activation = result?;
     stop_result?;
     stdoutln!("{}", serde_json::to_string_pretty(&activation)?);
@@ -27,10 +100,13 @@ pub(super) async fn restore_activate_window(
     let app = application_label(flags);
     let session_id =
         flag_value(flags, "--session").unwrap_or_else(|| "dcc-cua-restore-activate-cli".into());
-    let mut session = driver.session(scope, app, session_id)?;
-    session.start().await?;
-    let result = session.restore_activate().await;
+    let mut session = driver.session(scope, app.clone(), session_id.clone())?;
+    let (buddy, _) = start_cli_window_buddy(&mut session, &session_id, &app, false).await?;
+    let result = buddy
+        .scope_trusted_overlay(session.restore_activate())
+        .await;
     let stop_result = session.stop().await;
+    buddy.finish();
     let recovery = result?;
     stop_result?;
     stdoutln!("{}", serde_json::to_string_pretty(&recovery)?);
@@ -55,10 +131,13 @@ pub(super) async fn set_window_frame(
     let session_id =
         flag_value(flags, "--session").unwrap_or_else(|| "dcc-cua-window-frame-cli".into());
     let frame = window_frame_request(flags)?;
-    let mut session = driver.session(scope, app, session_id)?;
-    session.start().await?;
-    let result = session.set_window_frame(&frame).await;
+    let mut session = driver.session(scope, app.clone(), session_id.clone())?;
+    let (buddy, _) = start_cli_window_buddy(&mut session, &session_id, &app, false).await?;
+    let result = buddy
+        .scope_trusted_overlay(session.set_window_frame(&frame))
+        .await;
     let stop_result = session.stop().await;
+    buddy.finish();
     let result = result?;
     stop_result?;
     stdoutln!("{}", serde_json::to_string_pretty(&result)?);
@@ -91,10 +170,26 @@ pub(super) async fn invoke_menu(
     let app = application_label(flags);
     let session_id = flag_value(flags, "--session").unwrap_or_else(|| "dcc-cua-menu-cli".into());
     let request = menu_request(flags)?;
-    let mut session = driver.session(scope, app, session_id)?;
-    session.start().await?;
-    let result = session.invoke_menu(&request).await;
+    let mut session = driver.session(scope, app.clone(), session_id.clone())?;
+    let (buddy, target) = start_cli_window_buddy(&mut session, &session_id, &app, false).await?;
+    let result = buddy
+        .scope_trusted_overlay(async {
+            let interaction = buddy.begin_action(
+                target.as_ref(),
+                &ComputerUseAction {
+                    action: "click".into(),
+                    ..Default::default()
+                },
+            );
+            let result = session.invoke_menu(&request).await;
+            if let Some(guard) = interaction {
+                guard.finish(menu_interaction_succeeded(&result));
+            }
+            result
+        })
+        .await;
     let stop_result = session.stop().await;
+    buddy.finish();
     let result = result?;
     stop_result?;
     stdoutln!("{}", serde_json::to_string_pretty(&result)?);
@@ -124,24 +219,31 @@ pub(super) async fn zoom(
             .and_then(|value| Ok(value.parse()?))
     };
     let output = flag_value(flags, "--output");
-    let mut session = driver.session(scope, app, session_id)?;
-    session.start().await?;
-    let result = async {
-        maybe_escalate(&mut session, flags).await?;
-        let screenshot = session.screenshot().await?;
-        let zoom = session
-            .zoom(&ComputerUseZoomRequest {
-                observation_id: screenshot.observation.observation_id.clone(),
-                x1: coordinate("--x1")?,
-                y1: coordinate("--y1")?,
-                x2: coordinate("--x2")?,
-                y2: coordinate("--y2")?,
-            })
-            .await?;
-        Ok::<_, Box<dyn std::error::Error>>((screenshot.observation, zoom))
-    }
-    .await;
+    let mut session = driver.session(scope, app.clone(), session_id.clone())?;
+    let (buddy, target) = start_cli_window_buddy(&mut session, &session_id, &app, false).await?;
+    let result = buddy
+        .scope_trusted_overlay(async {
+            maybe_escalate(&mut session, flags).await?;
+            let observe = buddy.begin_observe(target.as_ref());
+            let screenshot = session.screenshot().await;
+            if let Some(guard) = observe {
+                guard.finish(screenshot.is_ok());
+            }
+            let screenshot = screenshot?;
+            let zoom = session
+                .zoom(&ComputerUseZoomRequest {
+                    observation_id: screenshot.observation.observation_id.clone(),
+                    x1: coordinate("--x1")?,
+                    y1: coordinate("--y1")?,
+                    x2: coordinate("--x2")?,
+                    y2: coordinate("--y2")?,
+                })
+                .await?;
+            Ok::<_, Box<dyn std::error::Error>>((screenshot.observation, zoom))
+        })
+        .await;
     let stop_result = session.stop().await;
+    buddy.finish();
     let (observation, result) = result?;
     stop_result?;
     let mut value = result.value;
@@ -383,88 +485,117 @@ async fn execute_action(
     let scope = select_scope(driver, flags).await?;
     let app = application_label(flags);
     let session_id = flag_value(flags, "--session").unwrap_or_else(|| "dcc-cua-cli".into());
-    let mut session = driver.session(scope, app, session_id)?;
-    session.start().await?;
+    let mut session = driver.session(scope, app.clone(), session_id.clone())?;
+    let (buddy, target) = start_cli_window_buddy(&mut session, &session_id, &app, false).await?;
     let max_elements = bounded_u32(flags, "--max-elements", 5_000, 5_000)?;
     let max_depth = bounded_u32(flags, "--max-depth", 64, 64)?;
-    let result = async {
-        maybe_escalate(&mut session, flags).await?;
-        let activation = if has_flag(flags, "--activate") {
-            Some(session.activate().await?)
-        } else {
-            None
-        };
-        let (observation, action_result, post_snapshot) = if semantic_action {
-            let accessibility = session
-                .accessibility_snapshot(max_elements, max_depth)
-                .await?;
-            bind_fresh_element_token(&mut action, &accessibility);
-            let observation = session.latest_observation().cloned().ok_or_else(|| {
-                dcc_cua_core::ComputerUseError::new(
-                    dcc_cua_core::ComputerUseErrorCode::CaptureFailed,
-                    "semantic snapshot returned no observation metadata",
-                )
-            })?;
-            action.observation_id = Some(observation.observation_id.clone());
-            let before_windows = session.capture_window_list_snapshot();
-            let mut action_result = session.perform_action(&action).await?;
-            let post_snapshot = semantic_post_snapshot_value(
-                session
+    let result = buddy
+        .scope_trusted_overlay(async {
+            maybe_escalate(&mut session, flags).await?;
+            let activation = if has_flag(flags, "--activate") {
+                Some(session.activate().await?)
+            } else {
+                None
+            };
+            let (observation, action_result, post_snapshot) = if semantic_action {
+                let observe = buddy.begin_observe(target.as_ref());
+                let accessibility = session
                     .accessibility_snapshot(max_elements, max_depth)
-                    .await,
-                flag_value(flags, "--output"),
-            );
-            let after_windows = session.capture_window_list_snapshot();
-            let effect_report = dcc_cua_core::build_action_effect_report(
-                observation.window_handle,
-                None,
-                None,
-                before_windows.as_deref(),
-                after_windows.as_deref(),
-            );
-            dcc_cua_core::apply_action_effect_report(&mut action_result, &effect_report);
-            (observation, action_result, post_snapshot)
-        } else {
-            let screenshot = session.screenshot().await?;
-            let before_frame_digest = session.latest_target_frame_digest();
-            let before_windows = session.capture_window_list_snapshot();
-            map_visible_snapshot_coordinates(
-                &mut action,
-                visible_dimensions,
-                &screenshot.observation,
-            )
-            .map_err(|message| {
-                ComputerUseError::new(ComputerUseErrorCode::InvalidAction, message)
-            })?;
-            action.observation_id = Some(screenshot.observation.observation_id.clone());
-            let mut action_result = session.perform_action(&action).await?;
-            let post_screenshot = session.screenshot().await;
-            let after_frame_digest = post_screenshot
-                .is_ok()
-                .then(|| session.latest_target_frame_digest())
-                .flatten();
-            let after_windows = session.capture_window_list_snapshot();
-            let effect_report = dcc_cua_core::build_action_effect_report(
-                screenshot.observation.window_handle,
-                before_frame_digest,
-                after_frame_digest,
-                before_windows.as_deref(),
-                after_windows.as_deref(),
-            );
-            dcc_cua_core::apply_action_effect_report(&mut action_result, &effect_report);
-            let post_snapshot =
-                window_post_snapshot_value(post_screenshot, flag_value(flags, "--output"));
-            (screenshot.observation, action_result, post_snapshot)
-        };
-        Ok::<_, dcc_cua_core::ComputerUseError>((
-            activation,
-            observation,
-            action_result,
-            post_snapshot,
-        ))
-    }
-    .await;
+                    .await;
+                if let Some(guard) = observe {
+                    guard.finish(accessibility.is_ok());
+                }
+                let accessibility = accessibility?;
+                bind_fresh_element_token(&mut action, &accessibility);
+                let observation = session.latest_observation().cloned().ok_or_else(|| {
+                    dcc_cua_core::ComputerUseError::new(
+                        dcc_cua_core::ComputerUseErrorCode::CaptureFailed,
+                        "semantic snapshot returned no observation metadata",
+                    )
+                })?;
+                action.observation_id = Some(observation.observation_id.clone());
+                let before_windows = session.capture_window_list_snapshot();
+                let interaction = buddy.begin_action(target.as_ref(), &action);
+                let action_res = session.perform_action(&action).await;
+                if let Some(guard) = interaction {
+                    guard.finish(action_interaction_succeeded(&action_res));
+                }
+                let mut action_result = action_res?;
+                let post_observe = buddy.begin_observe(target.as_ref());
+                let post_acc = session
+                    .accessibility_snapshot(max_elements, max_depth)
+                    .await;
+                if let Some(guard) = post_observe {
+                    guard.finish(post_acc.is_ok());
+                }
+                let post_snapshot =
+                    semantic_post_snapshot_value(post_acc, flag_value(flags, "--output"));
+                let after_windows = session.capture_window_list_snapshot();
+                let effect_report = dcc_cua_core::build_action_effect_report(
+                    observation.window_handle,
+                    None,
+                    None,
+                    before_windows.as_deref(),
+                    after_windows.as_deref(),
+                );
+                dcc_cua_core::apply_action_effect_report(&mut action_result, &effect_report);
+                (observation, action_result, post_snapshot)
+            } else {
+                let observe = buddy.begin_observe(target.as_ref());
+                let screenshot = session.screenshot().await;
+                if let Some(guard) = observe {
+                    guard.finish(screenshot.is_ok());
+                }
+                let screenshot = screenshot?;
+                let before_frame_digest = session.latest_target_frame_digest();
+                let before_windows = session.capture_window_list_snapshot();
+                map_visible_snapshot_coordinates(
+                    &mut action,
+                    visible_dimensions,
+                    &screenshot.observation,
+                )
+                .map_err(|message| {
+                    ComputerUseError::new(ComputerUseErrorCode::InvalidAction, message)
+                })?;
+                action.observation_id = Some(screenshot.observation.observation_id.clone());
+                let interaction = buddy.begin_action(target.as_ref(), &action);
+                let action_res = session.perform_action(&action).await;
+                if let Some(guard) = interaction {
+                    guard.finish(action_interaction_succeeded(&action_res));
+                }
+                let mut action_result = action_res?;
+                let post_observe = buddy.begin_observe(target.as_ref());
+                let post_screenshot = session.screenshot().await;
+                if let Some(guard) = post_observe {
+                    guard.finish(post_screenshot.is_ok());
+                }
+                let after_frame_digest = post_screenshot
+                    .is_ok()
+                    .then(|| session.latest_target_frame_digest())
+                    .flatten();
+                let after_windows = session.capture_window_list_snapshot();
+                let effect_report = dcc_cua_core::build_action_effect_report(
+                    screenshot.observation.window_handle,
+                    before_frame_digest,
+                    after_frame_digest,
+                    before_windows.as_deref(),
+                    after_windows.as_deref(),
+                );
+                dcc_cua_core::apply_action_effect_report(&mut action_result, &effect_report);
+                let post_snapshot =
+                    window_post_snapshot_value(post_screenshot, flag_value(flags, "--output"));
+                (screenshot.observation, action_result, post_snapshot)
+            };
+            Ok::<_, dcc_cua_core::ComputerUseError>((
+                activation,
+                observation,
+                action_result,
+                post_snapshot,
+            ))
+        })
+        .await;
     let stop_result = session.stop().await;
+    buddy.finish();
     let (activation, observation, action_result, post_snapshot) = result?;
     stop_result?;
     let action_succeeded = action_result.status == dcc_cua_core::ComputerUseToolStatus::Succeeded;
@@ -913,23 +1044,47 @@ pub(super) async fn desktop_act(
     let mut action: ComputerUseAction = serde_json::from_str(&action_json)?;
     let session_id = flag_value(flags, "--session").unwrap_or_else(|| "dcc-cua-desktop-cli".into());
     let mut session = driver.desktop_session(session_id.clone())?;
-    session.start().await?;
-    let result = async {
-        let snapshot = session.screenshot().await?;
-        action.observation_id = Some(snapshot.observation_id.clone());
-        let action_result = session.perform_action(&action).await?;
-        let post_snapshot = session.screenshot().await;
-        Ok::<_, dcc_cua_core::ComputerUseError>((snapshot, action_result, post_snapshot))
-    }
-    .await;
+    let buddy = start_cli_desktop_buddy(&mut session, &session_id).await?;
+    let result = buddy
+        .scope_trusted_overlay(async {
+            let snapshot = {
+                let observe = buddy.begin_observe(None);
+                let _yield_guard = buddy.yield_desktop();
+                let res = session.screenshot().await;
+                if let Some(guard) = observe {
+                    guard.finish(res.is_ok());
+                }
+                res?
+            };
+            action.observation_id = Some(snapshot.observation_id.clone());
+            let interaction = buddy.begin_action(None, &action);
+            let action_res = session.perform_action(&action).await;
+            if let Some(guard) = interaction {
+                guard.finish(action_interaction_succeeded(&action_res));
+            }
+            let action_result = action_res?;
+            let post_snapshot = {
+                let observe = buddy.begin_observe(None);
+                let _yield_guard = buddy.yield_desktop();
+                let res = session.screenshot().await;
+                if let Some(guard) = observe {
+                    guard.finish(res.is_ok());
+                }
+                res
+            };
+            Ok::<_, dcc_cua_core::ComputerUseError>((snapshot, action_result, post_snapshot))
+        })
+        .await;
     let stop_result = session.stop().await;
+    buddy.finish();
     let (snapshot, action_result, post_snapshot) = result?;
     stop_result?;
+    let action_succeeded = action_result.status == dcc_cua_core::ComputerUseToolStatus::Succeeded;
     let post_snapshot = desktop_post_snapshot_value(post_snapshot, flag_value(flags, "--output"));
     stdoutln!(
         "{}",
         serde_json::to_string_pretty(&json!({
-            "success": true,
+            "success": action_succeeded,
             "session_id": session_id,
             "observation_id": snapshot.observation_id,
             "state": snapshot.state,

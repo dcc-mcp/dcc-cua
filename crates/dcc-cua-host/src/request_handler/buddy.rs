@@ -17,6 +17,18 @@ use serde_json::Value;
 
 use crate::{HostSession, TaskObservationMode};
 
+/// Distinguishes a confirmed CUA session start from the additional overlay-PID
+/// probe. A timed-out PID probe must not suppress the matching `SessionEnd`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SessionStartAck {
+    // Separating barrier confirmation from the overlay-PID probe is part of
+    // the lifecycle contract; tests assert it, while production only consumes
+    // `overlay_pid_confirmed` and the emitted-frame flag on the session struct.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) session_confirmed: bool,
+    pub(crate) overlay_pid_confirmed: bool,
+}
+
 pub(crate) fn target_ref_from_window(pid: u32, hwnd: u64, target: Option<&Value>) -> TargetRef {
     let app = target
         .and_then(|value| value.get("app_name").and_then(Value::as_str))
@@ -56,6 +68,27 @@ pub(crate) fn host_target_ref(host: &HostSession) -> TargetRef {
     }
 }
 
+/// Reduce a navigation URL to its HTTP(S) origin so Buddy session snapshots
+/// never retain paths, queries or fragments that may carry secrets.
+fn navigation_label(value: &str) -> String {
+    url::Url::parse(value)
+        .ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
+        .map(|url| url.origin().ascii_serialization())
+        .unwrap_or_else(|| "Browser".to_owned())
+}
+
+/// Emit a Buddy event either on the fast async queue (Host request path) or on
+/// the ordered, barrier-confirmed sync transport (short-lived CLI path). The
+/// sync mode is required so `SessionEnd` cannot race ahead of queued frames.
+fn emit_event(buddy: &BuddyClient, event: BuddyEvent, sync: bool) {
+    if sync {
+        let _ = buddy.emit_sync(event, Duration::from_millis(DEFAULT_QUERY_TIMEOUT_MS));
+    } else {
+        let _ = buddy.emit(event);
+    }
+}
+
 pub(crate) fn clear_trusted_overlay_pid(connection_id: &str) {
     #[cfg(windows)]
     dcc_cua_core::set_connection_trusted_buddy_overlay_pid(connection_id, None);
@@ -78,14 +111,15 @@ fn confirm_trusted_buddy_overlay_pid(buddy: &BuddyClient, connection_id: &str, o
         clear_trusted_overlay_pid(connection_id);
         return false;
     };
-    #[cfg(windows)]
-    {
-        if ack.pid == 0 {
-            clear_trusted_overlay_pid(connection_id);
-            return false;
-        }
-        dcc_cua_core::set_connection_trusted_buddy_overlay_pid(connection_id, Some(ack.pid));
+    // A zero PID means the daemon could not attribute the overlay, so the
+    // probe is unconfirmed on every platform. Only the trust-scope write is
+    // Windows-specific; the confirmation result must not be.
+    if ack.pid == 0 {
+        clear_trusted_overlay_pid(connection_id);
+        return false;
     }
+    #[cfg(windows)]
+    dcc_cua_core::set_connection_trusted_buddy_overlay_pid(connection_id, Some(ack.pid));
     let _ = (connection_id, ack.pid);
     true
 }
@@ -99,9 +133,33 @@ pub(crate) fn emit_window_session_start(
     app_name: &str,
     target: &Value,
 ) -> bool {
+    emit_window_session_start_detail(
+        buddy,
+        connection_id,
+        session_id,
+        pid,
+        hwnd,
+        app_name,
+        target,
+    )
+    .overlay_pid_confirmed
+}
+
+pub(crate) fn emit_window_session_start_detail(
+    buddy: &BuddyClient,
+    connection_id: &str,
+    session_id: &str,
+    pid: u32,
+    hwnd: u64,
+    app_name: &str,
+    target: &Value,
+) -> SessionStartAck {
     if !buddy.is_connected() {
         clear_trusted_overlay_pid(connection_id);
-        return false;
+        return SessionStartAck {
+            session_confirmed: false,
+            overlay_pid_confirmed: false,
+        };
     }
     let target_ref = target_ref_from_window(pid, hwnd, Some(target));
     let label = target_ref
@@ -111,7 +169,7 @@ pub(crate) fn emit_window_session_start(
         .filter(|s| !s.is_empty())
         .unwrap_or(app_name)
         .to_owned();
-    let ok = buddy.emit_sync(
+    let session_confirmed = buddy.emit_sync(
         BuddyEvent::SessionStart {
             session: session_id.to_owned(),
             role: BuddyRole::Lead,
@@ -122,7 +180,12 @@ pub(crate) fn emit_window_session_start(
         },
         Duration::from_millis(DEFAULT_QUERY_TIMEOUT_MS),
     );
-    confirm_trusted_buddy_overlay_pid(buddy, connection_id, ok)
+    let overlay_pid_confirmed =
+        confirm_trusted_buddy_overlay_pid(buddy, connection_id, session_confirmed);
+    SessionStartAck {
+        session_confirmed,
+        overlay_pid_confirmed,
+    }
 }
 
 pub(crate) fn emit_desktop_session_start(
@@ -130,11 +193,22 @@ pub(crate) fn emit_desktop_session_start(
     connection_id: &str,
     session_id: &str,
 ) -> bool {
+    emit_desktop_session_start_detail(buddy, connection_id, session_id).overlay_pid_confirmed
+}
+
+pub(crate) fn emit_desktop_session_start_detail(
+    buddy: &BuddyClient,
+    connection_id: &str,
+    session_id: &str,
+) -> SessionStartAck {
     if !buddy.is_connected() {
         clear_trusted_overlay_pid(connection_id);
-        return false;
+        return SessionStartAck {
+            session_confirmed: false,
+            overlay_pid_confirmed: false,
+        };
     }
-    let ok = buddy.emit_sync(
+    let session_confirmed = buddy.emit_sync(
         BuddyEvent::SessionStart {
             session: session_id.to_owned(),
             role: BuddyRole::Lead,
@@ -145,7 +219,12 @@ pub(crate) fn emit_desktop_session_start(
         },
         Duration::from_millis(DEFAULT_QUERY_TIMEOUT_MS),
     );
-    confirm_trusted_buddy_overlay_pid(buddy, connection_id, ok)
+    let overlay_pid_confirmed =
+        confirm_trusted_buddy_overlay_pid(buddy, connection_id, session_confirmed);
+    SessionStartAck {
+        session_confirmed,
+        overlay_pid_confirmed,
+    }
 }
 
 pub(crate) fn emit_session_end(buddy: &BuddyClient, connection_id: &str, session_id: &str) {
@@ -158,7 +237,7 @@ pub(crate) fn emit_session_end(buddy: &BuddyClient, connection_id: &str, session
 
 /// RAII capture-yield fence: hides companion overlays for up to 15 ms before a
 /// `pixels_only` screenshot and restores them immediately when dropped.
-pub(crate) struct OverlayYieldGuard<'a> {
+pub struct OverlayYieldGuard<'a> {
     buddy: &'a BuddyClient,
     token: Option<u64>,
 }
@@ -201,11 +280,12 @@ impl Drop for OverlayYieldGuard<'_> {
 
 /// RAII snapshot/observe guard: emits `Status(Capture)` + `Orav(Observe)` on
 /// start and settles with `Done`/`Failed` when finished or dropped early.
-pub(crate) struct ObserveGuard<'a> {
+pub struct ObserveGuard<'a> {
     buddy: &'a BuddyClient,
     session_id: String,
     target: Option<TargetRef>,
     finished: bool,
+    sync: bool,
 }
 
 impl<'a> ObserveGuard<'a> {
@@ -214,26 +294,58 @@ impl<'a> ObserveGuard<'a> {
         session_id: &str,
         target: Option<TargetRef>,
     ) -> Option<Self> {
+        Self::begin_with(buddy, session_id, target, false)
+    }
+
+    pub(crate) fn begin_sync(
+        buddy: &'a BuddyClient,
+        session_id: &str,
+        target: Option<TargetRef>,
+    ) -> Option<Self> {
+        Self::begin_with(buddy, session_id, target, true)
+    }
+
+    fn begin_with(
+        buddy: &'a BuddyClient,
+        session_id: &str,
+        target: Option<TargetRef>,
+        sync: bool,
+    ) -> Option<Self> {
         if !buddy.is_connected() {
             return None;
         }
-        let _ = buddy.status(
-            session_id,
-            BuddyStatus::Capture,
-            Some("snapshot"),
-            None,
-            target.clone(),
+        emit_event(
+            buddy,
+            BuddyEvent::Status {
+                session: session_id.to_owned(),
+                status: BuddyStatus::Capture,
+                detail: Some("snapshot".to_owned()),
+                progress: None,
+                target: target.clone(),
+            },
+            sync,
         );
-        let _ = buddy.orav(session_id, OravPhase::Observe, None, None, target.clone());
+        emit_event(
+            buddy,
+            BuddyEvent::Orav {
+                session: session_id.to_owned(),
+                phase: OravPhase::Observe,
+                ok: None,
+                detail: None,
+                target: target.clone(),
+            },
+            sync,
+        );
         Some(Self {
             buddy,
             session_id: session_id.to_owned(),
             target,
             finished: false,
+            sync,
         })
     }
 
-    pub(crate) fn finish(mut self, ok: bool) {
+    pub fn finish(mut self, ok: bool) {
         self.emit_terminal(ok);
         self.finished = true;
     }
@@ -244,16 +356,28 @@ impl<'a> ObserveGuard<'a> {
         } else {
             BuddyStatus::Failed
         };
-        let _ = self.buddy.orav(
-            &self.session_id,
-            OravPhase::Observe,
-            Some(ok),
-            None,
-            self.target.clone(),
+        emit_event(
+            self.buddy,
+            BuddyEvent::Orav {
+                session: self.session_id.clone(),
+                phase: OravPhase::Observe,
+                ok: Some(ok),
+                detail: None,
+                target: self.target.clone(),
+            },
+            self.sync,
         );
-        let _ = self
-            .buddy
-            .status(&self.session_id, status, None, None, self.target.clone());
+        emit_event(
+            self.buddy,
+            BuddyEvent::Status {
+                session: self.session_id.clone(),
+                status,
+                detail: None,
+                progress: None,
+                target: self.target.clone(),
+            },
+            self.sync,
+        );
     }
 }
 
@@ -267,12 +391,13 @@ impl Drop for ObserveGuard<'_> {
 
 /// RAII input interaction guard: emits `Interaction(Begin)` before dispatch and
 /// `Interaction(End | Cancel)` afterwards.
-pub(crate) struct InteractionGuard<'a> {
+pub struct InteractionGuard<'a> {
     buddy: &'a BuddyClient,
     session_id: String,
     kind: InteractionKind,
     target: TargetRef,
     finished: bool,
+    sync: bool,
 }
 
 impl<'a> InteractionGuard<'a> {
@@ -280,7 +405,17 @@ impl<'a> InteractionGuard<'a> {
         buddy: &'a BuddyClient,
         session_id: &str,
         kind: InteractionKind,
+        target: TargetRef,
+    ) -> Option<Self> {
+        Self::begin_with(buddy, session_id, kind, target, false)
+    }
+
+    fn begin_with(
+        buddy: &'a BuddyClient,
+        session_id: &str,
+        kind: InteractionKind,
         mut target: TargetRef,
+        sync: bool,
     ) -> Option<Self> {
         if !buddy.is_connected() {
             return None;
@@ -290,11 +425,15 @@ impl<'a> InteractionGuard<'a> {
         {
             target.rect = resolve_focused_typing_rect(target.hwnd, *text_len);
         }
-        let _ = buddy.interaction(
-            session_id,
-            kind.clone(),
-            target.clone(),
-            InteractionPhase::Begin,
+        emit_event(
+            buddy,
+            BuddyEvent::Interaction {
+                session: session_id.to_owned(),
+                kind: kind.clone(),
+                target: target.clone(),
+                phase: InteractionPhase::Begin,
+            },
+            sync,
         );
         Some(Self {
             buddy,
@@ -302,6 +441,7 @@ impl<'a> InteractionGuard<'a> {
             kind,
             target,
             finished: false,
+            sync,
         })
     }
 
@@ -311,14 +451,34 @@ impl<'a> InteractionGuard<'a> {
         target: TargetRef,
         action: &ComputerUseAction,
     ) -> Option<Self> {
+        Self::begin_action_with(buddy, session_id, target, action, false)
+    }
+
+    pub(crate) fn begin_action_sync(
+        buddy: &'a BuddyClient,
+        session_id: &str,
+        target: TargetRef,
+        action: &ComputerUseAction,
+    ) -> Option<Self> {
+        Self::begin_action_with(buddy, session_id, target, action, true)
+    }
+
+    fn begin_action_with(
+        buddy: &'a BuddyClient,
+        session_id: &str,
+        target: TargetRef,
+        action: &ComputerUseAction,
+        sync: bool,
+    ) -> Option<Self> {
         if !buddy.is_connected() {
             return None;
         }
-        Self::begin(
+        Self::begin_with(
             buddy,
             session_id,
             interaction_kind_from_action(action),
             target,
+            sync,
         )
     }
 
@@ -389,17 +549,84 @@ impl<'a> InteractionGuard<'a> {
         Self::begin(buddy, session_id, kind, target)
     }
 
-    pub(crate) fn finish(mut self, ok: bool) {
+    pub(crate) fn begin_browser_navigate(
+        buddy: &'a BuddyClient,
+        session_id: &str,
+        mut target: TargetRef,
+        url: &str,
+    ) -> Option<Self> {
+        if !buddy.is_connected() {
+            return None;
+        }
+        if !url.trim().is_empty() {
+            target.label = Some(navigation_label(url));
+        }
+        Self::begin(
+            buddy,
+            session_id,
+            InteractionKind::Click {
+                button: "left".into(),
+            },
+            target,
+        )
+    }
+
+    pub(crate) fn begin_browser_extension_call(
+        buddy: &'a BuddyClient,
+        session_id: &str,
+        mut target: TargetRef,
+        method: &str,
+        params: &Value,
+    ) -> Option<Self> {
+        if !buddy.is_connected() {
+            return None;
+        }
+        // Match the field the Host actually dispatches: extension_input.rs
+        // validates and routes on `ref`. An explicit `element_ref: null` must
+        // not shadow a valid `ref`.
+        if let Some(element_ref) = params
+            .get("ref")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+        {
+            target.element_ref = Some(element_ref.to_owned());
+        }
+        if let Some(url) = params
+            .get("url")
+            .and_then(Value::as_str)
+            .filter(|value| !value.trim().is_empty())
+        {
+            target.label = Some(navigation_label(url));
+        }
+        let kind = match method {
+            "type" => InteractionKind::Type {
+                text_len: params
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .map_or(0, |text| text.chars().count()),
+            },
+            _ => InteractionKind::Click {
+                button: "left".into(),
+            },
+        };
+        Self::begin(buddy, session_id, kind, target)
+    }
+
+    pub fn finish(mut self, ok: bool) {
         let phase = if ok {
             InteractionPhase::End
         } else {
             InteractionPhase::Cancel
         };
-        let _ = self.buddy.interaction(
-            &self.session_id,
-            self.kind.clone(),
-            self.target.clone(),
-            phase,
+        emit_event(
+            self.buddy,
+            BuddyEvent::Interaction {
+                session: self.session_id.clone(),
+                kind: self.kind.clone(),
+                target: self.target.clone(),
+                phase,
+            },
+            self.sync,
         );
         self.finished = true;
     }
@@ -408,11 +635,15 @@ impl<'a> InteractionGuard<'a> {
 impl Drop for InteractionGuard<'_> {
     fn drop(&mut self) {
         if !self.finished {
-            let _ = self.buddy.interaction(
-                &self.session_id,
-                self.kind.clone(),
-                self.target.clone(),
-                InteractionPhase::Cancel,
+            emit_event(
+                self.buddy,
+                BuddyEvent::Interaction {
+                    session: self.session_id.clone(),
+                    kind: self.kind.clone(),
+                    target: self.target.clone(),
+                    phase: InteractionPhase::Cancel,
+                },
+                self.sync,
             );
         }
     }
@@ -658,4 +889,215 @@ fn resolve_focused_typing_rect(target_hwnd: Option<u64>, text_len: usize) -> Opt
 #[cfg(not(windows))]
 fn resolve_focused_typing_rect(_target_hwnd: Option<u64>, _text_len: usize) -> Option<ScreenRect> {
     None
+}
+
+/// Non-blocking `dcc-buddy-daemon` session lifecycle wrapper for direct CLI CUA commands.
+///
+/// Mirrors the host's `BuddyClient` hooks (session start, trusted overlay PID
+/// confirmation, capture yield, observe/interaction guards, and synchronous
+/// session-end flush) while degrading to a `< 2 ns` no-op when no daemon is
+/// running or `DCC_BUDDY_DISABLE=1` is set.
+pub struct CliBuddySession {
+    client: BuddyClient,
+    connection_id: String,
+    session_id: String,
+    /// A SessionStart frame was written to the sync transport. The confirming
+    /// pong may still time out while the daemon has already created the
+    /// session, so this (not the barrier result) gates the best-effort end.
+    start_emitted: bool,
+    overlay_pid_confirmed: bool,
+    finished: bool,
+}
+
+/// Derive a per-invocation Buddy session ID from a logical CLI session name.
+/// The logical name is only a readable prefix; the random suffix keeps
+/// concurrent default commands from merging into one daemon session record.
+pub(crate) fn invocation_session_id(logical: &str) -> String {
+    if logical.trim().is_empty() {
+        format!("cli-{}", uuid::Uuid::new_v4())
+    } else {
+        format!("{logical}-{}", uuid::Uuid::new_v4())
+    }
+}
+
+impl CliBuddySession {
+    pub fn connect(session_id: impl Into<String>) -> Self {
+        let logical = session_id.into();
+        Self::with_client(BuddyClient::try_connect(), invocation_session_id(&logical))
+    }
+
+    pub(crate) fn with_client(client: BuddyClient, session_id: impl Into<String>) -> Self {
+        Self {
+            client,
+            connection_id: format!("cli-buddy-{}", uuid::Uuid::new_v4()),
+            session_id: session_id.into(),
+            start_emitted: false,
+            overlay_pid_confirmed: false,
+            finished: false,
+        }
+    }
+
+    #[inline(always)]
+    pub fn is_connected(&self) -> bool {
+        self.client.is_connected()
+    }
+
+    pub fn start_window(&mut self, target: Option<&Value>, app_name: &str) -> bool {
+        if !self.client.is_connected() {
+            clear_trusted_overlay_pid(&self.connection_id);
+            return false;
+        }
+        // A SessionStart frame may reach the daemon even when the confirming
+        // barrier pong times out. Mark the start as emitted so `finish` can
+        // best-effort end the possibly-created session.
+        self.start_emitted = true;
+        let (pid, hwnd) = target_pid_hwnd(target);
+        let empty = Value::Null;
+        let ack = emit_window_session_start_detail(
+            &self.client,
+            &self.connection_id,
+            &self.session_id,
+            pid,
+            hwnd,
+            app_name,
+            target.unwrap_or(&empty),
+        );
+        self.overlay_pid_confirmed = ack.overlay_pid_confirmed;
+        ack.overlay_pid_confirmed
+    }
+
+    pub fn start_desktop(&mut self) -> bool {
+        if !self.client.is_connected() {
+            clear_trusted_overlay_pid(&self.connection_id);
+            return false;
+        }
+        // As with the window path, a barrier timeout may still have created the
+        // daemon session; track the emission so it can be ended on finish.
+        self.start_emitted = true;
+        let ack =
+            emit_desktop_session_start_detail(&self.client, &self.connection_id, &self.session_id);
+        self.overlay_pid_confirmed = ack.overlay_pid_confirmed;
+        ack.overlay_pid_confirmed
+    }
+
+    pub fn trusted_overlay_pid(&self) -> Option<u32> {
+        #[cfg(windows)]
+        {
+            dcc_cua_core::trusted_buddy_overlay_pid_for_connection(&self.connection_id)
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    pub async fn scope_trusted_overlay<F>(&self, future: F) -> F::Output
+    where
+        F: std::future::Future,
+    {
+        #[cfg(windows)]
+        {
+            dcc_cua_core::scope_trusted_buddy_overlay_pid(self.trusted_overlay_pid(), future).await
+        }
+        #[cfg(not(windows))]
+        {
+            future.await
+        }
+    }
+
+    pub fn begin_observe(&self, target: Option<&Value>) -> Option<ObserveGuard<'_>> {
+        let target_ref = target.map(target_ref_from_value);
+        ObserveGuard::begin_sync(&self.client, &self.session_id, target_ref)
+    }
+
+    pub fn yield_if_pixels_only(
+        &self,
+        pixels_only: bool,
+        hwnd: u64,
+    ) -> Option<OverlayYieldGuard<'_>> {
+        let mode = if pixels_only {
+            TaskObservationMode::PixelsOnly
+        } else {
+            TaskObservationMode::Semantic
+        };
+        OverlayYieldGuard::yield_if_pixels_only(&self.client, mode, hwnd)
+    }
+
+    pub fn yield_desktop(&self) -> Option<OverlayYieldGuard<'_>> {
+        OverlayYieldGuard::yield_desktop(&self.client)
+    }
+
+    pub fn begin_action(
+        &self,
+        target: Option<&Value>,
+        action: &ComputerUseAction,
+    ) -> Option<InteractionGuard<'_>> {
+        let target_ref = target.map(target_ref_from_value).unwrap_or_default();
+        InteractionGuard::begin_action_sync(&self.client, &self.session_id, target_ref, action)
+    }
+
+    pub fn finish(mut self) {
+        self.finish_inner();
+    }
+
+    fn finish_inner(&mut self) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        // Gate on whether a SessionStart frame was emitted, not on the barrier
+        // pong or the additional overlay-PID probe: `emit_sync` writes the
+        // start frame before waiting for its pong, so an `Ok(None)` timeout can
+        // still leave a live daemon session with no PID to reclaim it. Always
+        // make a best-effort end for a possibly-created session. CLI
+        // observe/interaction frames all use `emit_sync`, so the ordered sync
+        // transport already drained them; no sleep/race is possible.
+        if self.start_emitted && self.client.is_connected() {
+            let _ = self.client.emit_sync(
+                BuddyEvent::SessionEnd {
+                    session: self.session_id.clone(),
+                },
+                Duration::from_millis(DEFAULT_QUERY_TIMEOUT_MS),
+            );
+        }
+        clear_trusted_overlay_pid(&self.connection_id);
+    }
+}
+
+impl Drop for CliBuddySession {
+    fn drop(&mut self) {
+        self.finish_inner();
+    }
+}
+
+/// Resolve an exact-window target using the core's canonical serialized keys
+/// (`pid` / `window_id`), tolerating the legacy `process_id` / `window_handle`
+/// keys used by older callers. Single source of truth for the Buddy boundary.
+fn target_pid_hwnd(target: Option<&Value>) -> (u32, u64) {
+    let Some(target) = target else {
+        return (0, 0);
+    };
+    let read = |canonical: &str, legacy: &str| {
+        target
+            .get(canonical)
+            .or_else(|| target.get(legacy))
+            .and_then(Value::as_u64)
+    };
+    let pid = read("pid", "process_id")
+        .and_then(|value| u32::try_from(value).ok())
+        .unwrap_or(0);
+    let hwnd = read("window_id", "window_handle").unwrap_or(0);
+    (pid, hwnd)
+}
+
+/// Exact-window handle using the same key resolution as Buddy target events.
+/// Exposed so the CLI pixel-capture path cannot hand-roll different keys and
+/// degrade per-window overlay yield into an all-desktop yield.
+pub fn target_hwnd(target: Option<&Value>) -> u64 {
+    target_pid_hwnd(target).1
+}
+
+fn target_ref_from_value(target: &Value) -> TargetRef {
+    let (pid, hwnd) = target_pid_hwnd(Some(target));
+    target_ref_from_window(pid, hwnd, Some(target))
 }

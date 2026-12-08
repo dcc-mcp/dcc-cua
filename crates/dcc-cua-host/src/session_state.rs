@@ -688,6 +688,8 @@ pub(super) struct HostLaunchSession {
     pub(super) process_id: u32,
 }
 
+const BUDDY_RECONNECT_COOLDOWN: Duration = Duration::from_secs(2);
+
 pub(super) struct ConnectionSessions {
     pub(super) connection_id: String,
     pub(super) agent_name: String,
@@ -695,6 +697,8 @@ pub(super) struct ConnectionSessions {
     pub(super) desktops: HashMap<String, HostDesktopSession>,
     pub(super) launches: HashMap<String, HostLaunchSession>,
     pub(super) buddy: dcc_buddy_client::BuddyClient,
+    pub(super) allow_buddy_reconnect: bool,
+    pub(super) last_buddy_connect_attempt: Option<Instant>,
 }
 
 impl ConnectionSessions {
@@ -706,12 +710,67 @@ impl ConnectionSessions {
             desktops: HashMap::new(),
             launches: HashMap::new(),
             buddy,
+            allow_buddy_reconnect: false,
+            last_buddy_connect_attempt: None,
         }
+    }
+
+    /// Probe the daemon at the Buddy boundary and replace a dead link before
+    /// any PID scope is computed. Returns `true` when the client was replaced
+    /// by a connected one. `is_connected` is a cached flag that stays `true`
+    /// while idle after a daemon restart, so a bounded ping is required here.
+    pub(crate) fn ensure_buddy_connected(&mut self) -> bool {
+        if !self.allow_buddy_reconnect {
+            return false;
+        }
+        // A cached `is_connected() == true` can be stale after an idle daemon
+        // restart. Probe liveness so a dead link is replaced before its PID
+        // scope is computed and its first session events are emitted.
+        // `ping_default` is bounded (200 ms) and returns None on a dead link.
+        let was_connected = self.buddy.is_connected();
+        let link_proven_dead = was_connected && self.buddy.ping_default().is_none();
+        if was_connected && !link_proven_dead {
+            return false; // healthy link
+        }
+        // Unusable link (disconnected, or connected-but-stale): drop any PID
+        // confirmed against the old daemon so it cannot scope the new one.
+        crate::request_handler::buddy::clear_trusted_overlay_pid(&self.connection_id);
+        let now = Instant::now();
+        // A link just proven dead is a one-shot signal that a previously live
+        // daemon went away. Replace it on this eligible request even when a
+        // recent successful connect armed the cooldown; otherwise a restart
+        // inside the cooldown window would strand the first session's Buddy
+        // start (the reused session never crosses this boundary again).
+        // Consecutive failed replacements stay rate-limited below.
+        if !link_proven_dead
+            && self
+                .last_buddy_connect_attempt
+                .is_some_and(|last| now.saturating_duration_since(last) < BUDDY_RECONNECT_COOLDOWN)
+        {
+            return false;
+        }
+        let replacement = dcc_buddy_client::BuddyClient::try_connect();
+        let connected = replacement.is_connected();
+        self.buddy = replacement;
+        // Only a successful reconnect starts the cooldown. A failed attempt
+        // (daemon not ready yet) stays immediately retryable at the next
+        // eligible boundary request; consecutive failures are still throttled
+        // by the cooldown left over from the last successful connect.
+        if connected {
+            self.last_buddy_connect_attempt = Some(now);
+        }
+        connected
     }
 }
 
 impl Default for ConnectionSessions {
     fn default() -> Self {
-        Self::with_buddy_client(dcc_buddy_client::BuddyClient::try_connect())
+        let buddy = dcc_buddy_client::BuddyClient::try_connect();
+        let connected = buddy.is_connected();
+        let mut sessions = Self::with_buddy_client(buddy);
+        sessions.allow_buddy_reconnect = true;
+        // A failed construction must not burn the first retry window.
+        sessions.last_buddy_connect_attempt = connected.then(Instant::now);
+        sessions
     }
 }

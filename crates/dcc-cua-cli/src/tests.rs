@@ -23,6 +23,7 @@ use super::*;
 
 mod action_tool_contract;
 mod async_runtime;
+mod buddy_settlement;
 mod coordinate_space;
 mod host_jsonl;
 mod host_service;
