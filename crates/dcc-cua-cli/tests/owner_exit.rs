@@ -48,9 +48,13 @@ fn wait_until(pid: u32, deadline: Duration, alive: bool) -> bool {
 #[rstest]
 fn owner_exit_exits_mcp_server_while_stdin_pipe_stays_open() {
     let directory = tempfile::tempdir().unwrap();
-    let fixture = compile_parent_fixture(directory.path());
-    let pid_file = directory.path().join("child.pid");
-    let diagnostics = directory.path().join("diagnostics");
+    // The registry rejects symlinked ancestor paths. On macOS the temp root
+    // sits under /var (a symlink to /private/var), so canonicalize before
+    // passing the diagnostics path to the spawned CLI.
+    let root = directory.path().canonicalize().unwrap();
+    let fixture = compile_parent_fixture(&root);
+    let pid_file = root.join("child.pid");
+    let diagnostics = root.join("diagnostics");
 
     // The fixture is the CLI's parent. Its stdin is inherited by the CLI, and
     // this test holds the write end open, so stdin never reaches EOF.

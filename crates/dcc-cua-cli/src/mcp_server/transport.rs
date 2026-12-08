@@ -18,6 +18,35 @@ async fn read_frame<R: AsyncBufRead + Unpin>(
         .await
 }
 
+/// Writes one framed response. A stdout pipe with no reader can block forever;
+/// the owner-exit signal releases that block so ordered cleanup still runs.
+/// The write branch is polled first so a response that can be written right
+/// away is never dropped, even when the owner exited while its handler ran.
+/// Returns `false` when the owner signal aborted the write.
+async fn write_response<W: AsyncWrite + Unpin>(
+    output: &mut W,
+    encoded: &str,
+    owner_signal: Option<&sidecarkit::ShutdownSignal>,
+) -> io::Result<bool> {
+    let write = async {
+        output.write_all(encoded.as_bytes()).await?;
+        output.flush().await
+    };
+    match owner_signal {
+        Some(signal) => {
+            tokio::select! {
+                biased;
+                result = write => { result?; Ok(true) }
+                _ = signal.wait() => { Ok(false) }
+            }
+        }
+        None => {
+            write.await?;
+            Ok(true)
+        }
+    }
+}
+
 /// Runs the JSON-RPC loop. The owner-exit signal interrupts only the *next*
 /// read: a frame already being handled is awaited to completion and its
 /// response written before the drain begins. Cancelling `handle_rpc` here would
@@ -118,11 +147,16 @@ pub(super) async fn run_transport<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin
         *reason = CloseReason::OutputError;
         let response = framing.encode(response);
         let encoded = format!("{response}\n");
-        output.write_all(encoded.as_bytes()).await?;
-        output.flush().await?;
-        server
-            .performance
-            .record_transport_output(encoded.len(), &response);
+        if write_response(output, &encoded, owner_signal).await? {
+            server
+                .performance
+                .record_transport_output(encoded.len(), &response);
+        } else {
+            // The owner exited while the response was blocked on a readerless
+            // stdout pipe. Stop the loop so ordered shutdown can still run.
+            *reason = CloseReason::ProcessExited;
+            break;
+        }
     }
     Ok(())
 }

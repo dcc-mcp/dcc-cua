@@ -99,6 +99,50 @@ async fn owner_exit_during_rpc_lets_in_flight_response_finish_before_drain() {
     assert_eq!(record["connections"][0]["close_reason"], "process_exited");
 }
 
+/// A response write blocked on a stdout pipe with no reader must release on
+/// owner exit, so ordered shutdown still runs and the connection is recorded
+/// as process_exited instead of hanging forever.
+#[rstest]
+#[tokio::test]
+async fn owner_exit_unblocks_a_stalled_response_write() {
+    let temporary = tempfile::tempdir().unwrap();
+    let diagnostics_dir = temporary.path().canonicalize().unwrap().join("connections");
+    let mut server = TaskAuthorizationServer::automatic();
+    server.diagnostics = Some(ConnectionDiagnostics::new(
+        runtime_build(),
+        Some(diagnostics_dir.clone()),
+    ));
+
+    let signal = sidecarkit::ShutdownSignal::new();
+    // The reader delivers a ping and triggers owner exit while it is handled.
+    let first = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"ping\"}\n".to_vec();
+    let input = SignalAfterFirstFrame {
+        frame: Some(first),
+        signal: signal.clone(),
+    };
+    let mut input = BufReader::new(input);
+    // The writer blocks forever, modelling a readerless stdout pipe.
+    let mut output = BlockedWrite;
+
+    tokio::time::timeout(
+        std::time::Duration::from_secs(2),
+        run_connection_with_owner_exit(server, &mut input, &mut output, Framing::Mcp, Some(signal)),
+    )
+    .await
+    .expect("owner exit must release the stalled write")
+    .expect("cleanup must succeed");
+
+    let record = serde_json::to_value(crate::connection_diagnostics::list_connections(Some(
+        diagnostics_dir,
+    )))
+    .unwrap();
+    assert_eq!(record["connections"][0]["close_reason"], "process_exited");
+    assert_eq!(
+        record["connections"][0]["shutdown"]["cleanup_status"],
+        "completed"
+    );
+}
+
 /// Async reader that yields one frame and triggers the owner-exit signal
 /// at that moment, modelling an owner that dies while the frame is handled.
 struct SignalAfterFirstFrame {
@@ -117,6 +161,34 @@ impl tokio::io::AsyncRead for SignalAfterFirstFrame {
             self.signal
                 .trigger(sidecarkit::identity::ShutdownReason::AdminStop);
         }
+        std::task::Poll::Ready(Ok(()))
+    }
+}
+
+/// Async writer that never completes, modelling a stdout pipe whose read end
+/// is open but not drained.
+struct BlockedWrite;
+
+impl tokio::io::AsyncWrite for BlockedWrite {
+    fn poll_write(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+        _buf: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::task::Poll::Pending
+    }
+
+    fn poll_flush(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::task::Poll::Pending
+    }
+
+    fn poll_shutdown(
+        self: std::pin::Pin<&mut Self>,
+        _cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
         std::task::Poll::Ready(Ok(()))
     }
 }
