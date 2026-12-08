@@ -1,5 +1,6 @@
 //! Bounded JSON-RPC byte transport; task cleanup remains owned by the connection.
 use std::error::Error;
+use std::io;
 use std::time::Instant;
 
 use serde_json::Value;
@@ -7,20 +8,48 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncReadExt, AsyncWrite, AsyncWr
 
 use super::{CloseReason, Framing, TaskAuthorizationServer, rpc_error};
 
+async fn read_frame<R: AsyncBufRead + Unpin>(
+    input: &mut R,
+    line: &mut Vec<u8>,
+) -> io::Result<usize> {
+    (&mut *input)
+        .take(dcc_cua_protocol::MAX_JSON_FRAME_BYTES as u64 + 1)
+        .read_until(b'\n', line)
+        .await
+}
+
+/// Runs the JSON-RPC loop. The owner-exit signal interrupts only the *next*
+/// read: a frame already being handled is awaited to completion and its
+/// response written before the drain begins. Cancelling `handle_rpc` here would
+/// abandon an owned-browser rollback mid-operation and lose its acknowledgement.
 pub(super) async fn run_transport<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     server: &mut TaskAuthorizationServer,
     input: &mut R,
     output: &mut W,
     reason: &mut CloseReason,
     framing: Framing,
+    owner_signal: Option<&sidecarkit::ShutdownSignal>,
 ) -> Result<(), Box<dyn Error>> {
     loop {
+        if owner_signal.is_some_and(|signal| signal.is_triggered()) {
+            *reason = CloseReason::ProcessExited;
+            break;
+        }
         *reason = CloseReason::InputError;
         let mut line = Vec::new();
-        let count = (&mut *input)
-            .take(dcc_cua_protocol::MAX_JSON_FRAME_BYTES as u64 + 1)
-            .read_until(b'\n', &mut line)
-            .await?;
+        let count = match owner_signal {
+            Some(signal) => {
+                tokio::select! {
+                    biased;
+                    _ = signal.wait() => {
+                        *reason = CloseReason::ProcessExited;
+                        break;
+                    }
+                    result = read_frame(input, &mut line) => result?,
+                }
+            }
+            None => read_frame(input, &mut line).await?,
+        };
         if count == 0 {
             *reason = CloseReason::StdinEof;
             break;

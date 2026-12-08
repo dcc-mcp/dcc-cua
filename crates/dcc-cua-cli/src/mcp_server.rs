@@ -15,6 +15,7 @@ mod interaction_recovery;
 mod owned_host;
 mod performance;
 mod start_contract;
+mod stdin_reader;
 mod transport;
 pub(crate) use connection_runner::{ScriptServerSession, run};
 #[cfg(test)]
