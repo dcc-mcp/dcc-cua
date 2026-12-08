@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.5.0](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.4.2...dcc-cua-browser-extension-v0.5.0) (2026-12-08)
+
+
+### Features
+
+* **browser-extension:** align Fold Dango UX, restrained Dynamic Island, Human-in-the-Loop & Policy Panel ([#508](https://github.com/dcc-mcp/dcc-cua/issues/508)) ([9b6101e](https://github.com/dcc-mcp/dcc-cua/commit/9b6101eeb20bd9f02d93f7e017ea21da70d20231))
+* **browser:** cross-platform semantic tab groups and design doc ([#512](https://github.com/dcc-mcp/dcc-cua/issues/512)) ([#514](https://github.com/dcc-mcp/dcc-cua/issues/514)) ([4c29255](https://github.com/dcc-mcp/dcc-cua/commit/4c29255be45d71546036a41f32343e996da94d8a))
+* **companion:** unify default Swarm Companion, DCC/creative VFX, soft-body dynamics, and data-driven FX extensibility ([#486](https://github.com/dcc-mcp/dcc-cua/issues/486)) ([7b5297e](https://github.com/dcc-mcp/dcc-cua/commit/7b5297ef2fc8908ea062a77bda11065938a06321))
+* **cua:** optimize browser extension, add CDP provider, Qt/UE in-process probes, and Windows pipe client ([bccfc8b](https://github.com/dcc-mcp/dcc-cua/commit/bccfc8bdb342b8470d0478c17cbfa4cb855d21d3))
+* **cua:** upgrade CVSDK, Swarm Cursors companion architecture, and automated browser extension ([33b9105](https://github.com/dcc-mcp/dcc-cua/commit/33b910582c75a9555f1b84d7cc86a65cdc33bf25))
+* **indicator,browser:** refine swarm companion studio styling and de-clutter VFX ([#488](https://github.com/dcc-mcp/dcc-cua/issues/488)) ([8c86206](https://github.com/dcc-mcp/dcc-cua/commit/8c86206db8b6a123bccb99ba39c3f2f15048e817))
+* **release:** package and self-update dcc-cua-uia.exe in Windows SKU ([#479](https://github.com/dcc-mcp/dcc-cua/issues/479)) ([eabf8bc](https://github.com/dcc-mcp/dcc-cua/commit/eabf8bc78760d7e089ad2323c921cdd21673d726))
+* **release:** package C ABI SDK shared library and header in cross-platform SKUs ([#485](https://github.com/dcc-mcp/dcc-cua/issues/485)) ([0a98178](https://github.com/dcc-mcp/dcc-cua/commit/0a9817863173691039ac5396930089e22d5819ac))
+
+
+### Bug Fixes
+
+* budget cold Intel native release builds ([#527](https://github.com/dcc-mcp/dcc-cua/issues/527)) ([9d26136](https://github.com/dcc-mcp/dcc-cua/commit/9d261365b5fd93ad71146db8a32b192ecda6ec51))
+* gate releases on exact-source CI ([a4944c5](https://github.com/dcc-mcp/dcc-cua/commit/a4944c570384bc29fbfa41b58f9dc4cf3187379f))
+* publish extension updater checksums ([#528](https://github.com/dcc-mcp/dcc-cua/issues/528)) ([aefb109](https://github.com/dcc-mcp/dcc-cua/commit/aefb109d8eae2fd2316935c1bd7d05b4524f503b))
+* use reviewed macOS toolchain in release builds ([#475](https://github.com/dcc-mcp/dcc-cua/issues/475)) ([82caf55](https://github.com/dcc-mcp/dcc-cua/commit/82caf551ec79b0f382caea539811a9988f34f279))
+
 ## [0.4.2](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.4.1...dcc-cua-browser-extension-v0.4.2) (2026-11-23)
 
 
