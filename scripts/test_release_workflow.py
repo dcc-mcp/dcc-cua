@@ -292,6 +292,15 @@ def _ci_executable_surface(workflow: str) -> str:
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
+    def test_native_release_budget_covers_cold_intel_build_and_artifact_checks(self):
+        workflow = _RestrictedWorkflowYamlParser(
+            WORKFLOW.read_text(encoding="utf-8")
+        ).parse()
+        self.assertEqual(
+            workflow["jobs"]["build"]["timeout-minutes"],
+            "${{ matrix.platform == 'macos-x86_64' && 90 || 45 }}",
+        )
+
     def test_intel_e2e_reserves_time_for_cold_build_and_cache_cleanup(self):
         workflow = _RestrictedWorkflowYamlParser(
             CI_WORKFLOW.read_text(encoding="utf-8")
