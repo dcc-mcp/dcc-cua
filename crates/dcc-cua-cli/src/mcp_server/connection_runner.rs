@@ -31,14 +31,44 @@ pub(crate) async fn run(
     server.diagnostics = Some(ConnectionDiagnostics::new(runtime_build(), diagnostics_dir));
     let mut input = BufReader::new(tokio::io::stdin());
     let mut output = BufWriter::new(tokio::io::stdout());
-    run_connection(server, &mut input, &mut output, framing).await
+
+    let owner_exited = std::sync::Arc::new(tokio::sync::Notify::new());
+    let _owner_watchdog = if std::env::var("DCC_CUA_DISABLE_OWNER_WATCHDOG")
+        .map(|v| v.trim() == "1" || v.trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+    {
+        None
+    } else {
+        sidecarkit::current_parent_pid().map(|ppid| {
+            let notify = std::sync::Arc::clone(&owner_exited);
+            sidecarkit::OwnerWatchdog::watch_pid_with_callback(
+                ppid,
+                sidecarkit::ShutdownSignal::new(),
+                std::time::Duration::from_millis(200),
+                Some(Box::new(move |_| notify.notify_waiters())),
+            )
+        })
+    };
+
+    run_connection_with_owner_exit(server, &mut input, &mut output, framing, Some(owner_exited))
+        .await
 }
 
 pub(super) async fn run_connection<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    server: TaskAuthorizationServer,
+    input: &mut R,
+    output: &mut W,
+    framing: Framing,
+) -> Result<(), Box<dyn Error>> {
+    run_connection_with_owner_exit(server, input, output, framing, None).await
+}
+
+async fn run_connection_with_owner_exit<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     mut server: TaskAuthorizationServer,
     input: &mut R,
     output: &mut W,
     framing: Framing,
+    owner_exited: Option<std::sync::Arc<tokio::sync::Notify>>,
 ) -> Result<(), Box<dyn Error>> {
     let mut reason = CloseReason::InputError;
     if framing == Framing::Terminal {
@@ -46,7 +76,20 @@ pub(super) async fn run_connection<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpi
             "name": "dcc-cua-task-jsonl", "title": "DCC-CUA CLI", "version": env!("CARGO_PKG_VERSION")
         }}));
     }
-    let result = run_transport(&mut server, input, output, &mut reason, framing).await;
+    let mut exited_due_to_owner = false;
+    let result = match owner_exited {
+        Some(notify) => {
+            tokio::select! {
+                res = run_transport(&mut server, input, output, &mut reason, framing) => res,
+                () = notify.notified() => {
+                    reason = CloseReason::ClientEof;
+                    exited_due_to_owner = true;
+                    Ok(())
+                }
+            }
+        }
+        None => run_transport(&mut server, input, output, &mut reason, framing).await,
+    };
     server.update_diagnostics();
     if let Some(diagnostics) = server.diagnostics.as_mut() {
         diagnostics.close(reason);
@@ -57,6 +100,11 @@ pub(super) async fn run_connection<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpi
         diagnostics.cleanup_finished(cleanup_failures.len());
     }
     server.proposals.clear();
+    if exited_due_to_owner {
+        // Exit explicitly so a blocked Windows `tokio::io::stdin()` reader thread
+        // never keeps an orphaned `dcc-cua mcp-server` process alive.
+        std::process::exit(0);
+    }
     if cleanup_failures.is_empty() && workflow_cleanup["success"] != false {
         result
     } else {
