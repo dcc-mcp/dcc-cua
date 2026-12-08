@@ -1062,10 +1062,13 @@ fn cli_buddy_session_window_lifecycle_emits_start_observe_action_and_sync_end() 
     // CLI observe/interaction frames now use the ordered sync transport, so
     // SessionEnd is the final Buddy event and is never overtaken by a queued
     // frame recreating the session at the daemon.
-    let session_events: Vec<_> = sync_cmds.iter().filter_map(|cmd| match cmd {
-        BuddyCommand::Emit { event, .. } => Some(event),
-        _ => None,
-    }).collect();
+    let session_events: Vec<_> = sync_cmds
+        .iter()
+        .filter_map(|cmd| match cmd {
+            BuddyCommand::Emit { event, .. } => Some(event),
+            _ => None,
+        })
+        .collect();
     assert!(session_events.iter().any(|event| matches!(
         event,
         BuddyEvent::Interaction { session, kind: InteractionKind::Click { .. }, phase: InteractionPhase::End, .. }
@@ -1077,10 +1080,13 @@ fn cli_buddy_session_window_lifecycle_emits_start_observe_action_and_sync_end() 
     ));
     // Only the SDK's fire-and-forget overlay restore may remain on the async
     // queue; it carries no session identity and cannot recreate a session.
-    assert!(emitted.lock().unwrap().iter().all(|cmd| matches!(
-        cmd,
-        BuddyCommand::RestoreOverlay { .. }
-    )));
+    assert!(
+        emitted
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|cmd| matches!(cmd, BuddyCommand::RestoreOverlay { .. }))
+    );
 }
 
 #[rstest]
@@ -1158,8 +1164,14 @@ fn browser_extension_and_navigate_interaction_guards_emit_expected_events() {
 
     // No serialized frame may retain the path/query/fragment of a navigation.
     let frames = format!("{:?}", emitted.lock().unwrap());
-    assert!(!frames.contains("SECRET"), "navigation query must be redacted");
-    assert!(!frames.contains("#frag"), "navigation fragment must be redacted");
+    assert!(
+        !frames.contains("SECRET"),
+        "navigation query must be redacted"
+    );
+    assert!(
+        !frames.contains("#frag"),
+        "navigation fragment must be redacted"
+    );
 
     assert!(matches!(
         &events[0],
@@ -1218,13 +1230,21 @@ fn concurrent_cli_invocations_use_independent_buddy_session_ids() {
     b.finish();
 
     let session_of = |cmds: &RecordedCommands| -> Vec<String> {
-        cmds.lock().unwrap().iter().filter_map(|cmd| match cmd {
-            BuddyCommand::Emit { event: BuddyEvent::SessionStart { session, .. }, .. }
-            | BuddyCommand::Emit { event: BuddyEvent::SessionEnd { session }, .. } => {
-                Some(session.clone())
-            }
-            _ => None,
-        }).collect()
+        cmds.lock()
+            .unwrap()
+            .iter()
+            .filter_map(|cmd| match cmd {
+                BuddyCommand::Emit {
+                    event: BuddyEvent::SessionStart { session, .. },
+                    ..
+                }
+                | BuddyCommand::Emit {
+                    event: BuddyEvent::SessionEnd { session },
+                    ..
+                } => Some(session.clone()),
+                _ => None,
+            })
+            .collect()
     };
     let a_sessions = session_of(&synced_a);
     let b_sessions = session_of(&synced_b);
@@ -1281,7 +1301,9 @@ fn session_end_emitted_when_overlay_pid_probe_fails() {
     let ping_count = Arc::new(Mutex::new(0));
     let client = BuddyClient::from_transports(
         "mock://buddy",
-        Box::new(MockEmitTransport { commands: Arc::clone(&commands) }),
+        Box::new(MockEmitTransport {
+            commands: Arc::clone(&commands),
+        }),
         Box::new(StalePidSyncTransport {
             commands: Arc::clone(&commands),
             ping_count: Arc::clone(&ping_count),
@@ -1292,11 +1314,25 @@ fn session_end_emitted_when_overlay_pid_probe_fails() {
     // The session is confirmed by the emit_sync barrier, but the follow-up PID
     // ping reports pid=0: overlay attribution fails, session start succeeded.
     let ack: SessionStartAck = emit_window_session_start_detail(
-        &client, "stale-pid-conn", "stale-pid", 1, 2, "app.exe", &target,
+        &client,
+        "stale-pid-conn",
+        "stale-pid",
+        1,
+        2,
+        "app.exe",
+        &target,
     );
     assert!(ack.session_confirmed);
     assert!(!ack.overlay_pid_confirmed);
-    assert!(!emit_window_session_start(&client, "stale-pid-conn", "stale-pid", 1, 2, "app.exe", &target));
+    assert!(!emit_window_session_start(
+        &client,
+        "stale-pid-conn",
+        "stale-pid",
+        1,
+        2,
+        "app.exe",
+        &target
+    ));
 
     let mut buddy = CliBuddySession::with_client(client, "stale-pid");
     assert!(!buddy.start_window(Some(&target), "app.exe")); // PID probe rejected
@@ -1315,7 +1351,11 @@ fn desktop_start_ack_separates_session_from_overlay_pid() {
     let (client, _, _synced) = mock_buddy_pair();
     let ack = emit_desktop_session_start_detail(&client, "desktop-conn", "desktop-sess");
     assert!(ack.session_confirmed && ack.overlay_pid_confirmed);
-    assert!(emit_desktop_session_start(&client, "desktop-conn", "desktop-sess"));
+    assert!(emit_desktop_session_start(
+        &client,
+        "desktop-conn",
+        "desktop-sess"
+    ));
 }
 
 /// Finding 12: the cooldown must not suppress the first retry after an
@@ -1332,34 +1372,47 @@ fn failed_default_construction_does_not_seed_reconnect_cooldown() {
 
 /// Finding 10: a cached `is_connected == true` that is stale after a daemon
 /// restart must not keep a PID from the dead connection scoped to the request.
+/// A failed reconnect must also stay immediately retryable (finding 12), so
+/// the observable contract is the liveness probe and PID-scope clear, not a
+/// cooldown timestamp that only a successful connection may set.
 #[rstest]
 fn stale_buddy_link_is_probed_and_its_pid_scope_cleared() {
     #[cfg(windows)]
     dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-stale-restart", Some(77_001));
 
-    let mut sessions = ConnectionSessions::with_buddy_client(BuddyClient::from_transports(
+    let client = BuddyClient::from_transports(
         "mock://stale-buddy",
         Box::new(MockEmitTransport {
             commands: Arc::new(Mutex::new(Vec::new())),
         }),
         Box::new(FailingSyncTransport), // ping write fails -> stale link detected
-    ));
+    );
+    assert!(client.is_connected()); // cached flag is stale until probed
+
+    let mut sessions = ConnectionSessions::with_buddy_client(client);
     sessions.allow_buddy_reconnect = true;
     sessions.last_buddy_connect_attempt = None;
     sessions.connection_id = "conn-stale-restart".to_owned();
 
-    // The failing ping flips `connected` to false, the boundary probes it, and
-    // the trusted PID from the dead link is dropped before the new scope. The
-    // replacement's connection state depends on whether a daemon is present,
-    // so only assert the probe/clear side effects here.
-    let _ = sessions.ensure_buddy_connected();
-    assert!(sessions.last_buddy_connect_attempt.is_some());
+    // The boundary probe writes a ping; the failing transport flips the cached
+    // flag to false, which proves the stale link was detected. Whether the
+    // replacement connects depends on a daemon being present, so assert the
+    // invariant shared by both outcomes: the cooldown is seeded if and only if
+    // the replacement actually connected (a failed attempt stays retryable).
+    let reconnected = sessions.ensure_buddy_connected();
+    assert!(
+        !sessions.buddy.is_connected() || reconnected,
+        "a stale link must either be replaced by a live client or marked dead"
+    );
+    assert_eq!(
+        sessions.last_buddy_connect_attempt.is_some(),
+        reconnected,
+        "only a successful reconnect may start the cooldown"
+    );
     #[cfg(windows)]
     assert_eq!(
         dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-stale-restart"),
-        None
+        None,
+        "the dead link's trusted PID must not scope the next request"
     );
-    // Non-Windows has no PID scope, but the probe must still have run.
-    #[cfg(not(windows))]
-    assert!(sessions.last_buddy_connect_attempt.is_some());
 }

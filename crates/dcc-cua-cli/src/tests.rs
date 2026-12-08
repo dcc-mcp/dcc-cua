@@ -10,10 +10,9 @@ use serde_json::json;
 use sha2::Digest;
 
 use super::actions::{
-    action_from_command, action_from_json, action_from_tool_call, action_interaction_succeeded,
-    action_result_value, bind_fresh_element_token, default_activated_action_to_foreground,
-    menu_interaction_succeeded, menu_request, require_exact_window_target,
-    visible_snapshot_dimensions, window_frame_request,
+    action_from_command, action_from_json, action_from_tool_call, action_result_value,
+    bind_fresh_element_token, default_activated_action_to_foreground, menu_request,
+    require_exact_window_target, visible_snapshot_dimensions, window_frame_request,
 };
 use super::authorization::{existing_profile_grant_requested, host_private_worker_options};
 use super::host_lifecycle::{
@@ -24,6 +23,7 @@ use super::*;
 
 mod action_tool_contract;
 mod async_runtime;
+mod buddy_settlement;
 mod coordinate_space;
 mod host_jsonl;
 mod host_service;
@@ -37,50 +37,6 @@ mod supervisor_errors;
 mod task_authorization_manifest;
 mod update_tests;
 mod window_selectors;
-
-/// Finding 1: a menu call that returns `Ok` with `success: false` must not be
-/// reported as a completed interaction to Buddy.
-#[rstest]
-#[case(json!({"success": true, "effect": "confirmed"}), true)]
-#[case(json!({"success": false, "effect": "refused"}), false)]
-#[case(json!({"success": false, "effect": "partial"}), false)]
-fn menu_buddy_settlement_follows_json_success(
-    #[case] value: serde_json::Value,
-    #[case] expected: bool,
-) {
-    assert_eq!(menu_interaction_succeeded(&Ok(value)), expected);
-    let err: dcc_cua_core::ComputerUseResult<serde_json::Value> =
-        Err(dcc_cua_core::ComputerUseError::new(
-            dcc_cua_core::ComputerUseErrorCode::InvalidAction,
-            "rejected before dispatch",
-        ));
-    assert!(!menu_interaction_succeeded(&err));
-}
-
-/// Finding 2: `Ok(Rejected)` must settle as Cancel, matching the CLI's own
-/// `status == Succeeded` success contract.
-#[rstest]
-fn action_buddy_settlement_follows_tool_status() {
-    let base = dcc_cua_core::ComputerUseToolResult {
-        status: dcc_cua_core::ComputerUseToolStatus::Succeeded,
-        value: json!({}),
-        text: String::new(),
-        images: Vec::new(),
-        degraded: false,
-    };
-    assert!(action_interaction_succeeded(&Ok(base.clone())));
-    let rejected = dcc_cua_core::ComputerUseToolResult {
-        status: dcc_cua_core::ComputerUseToolStatus::Rejected,
-        ..base
-    };
-    assert!(!action_interaction_succeeded(&Ok(rejected)));
-    let err: dcc_cua_core::ComputerUseResult<dcc_cua_core::ComputerUseToolResult> =
-        Err(dcc_cua_core::ComputerUseError::new(
-            dcc_cua_core::ComputerUseErrorCode::InvalidAction,
-            "rejected before dispatch",
-        ));
-    assert!(!action_interaction_succeeded(&err));
-}
 
 #[rstest]
 #[tokio::test]

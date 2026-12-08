@@ -107,14 +107,15 @@ fn confirm_trusted_buddy_overlay_pid(buddy: &BuddyClient, connection_id: &str, o
         clear_trusted_overlay_pid(connection_id);
         return false;
     };
-    #[cfg(windows)]
-    {
-        if ack.pid == 0 {
-            clear_trusted_overlay_pid(connection_id);
-            return false;
-        }
-        dcc_cua_core::set_connection_trusted_buddy_overlay_pid(connection_id, Some(ack.pid));
+    // A zero PID means the daemon could not attribute the overlay, so the
+    // probe is unconfirmed on every platform. Only the trust-scope write is
+    // Windows-specific; the confirmation result must not be.
+    if ack.pid == 0 {
+        clear_trusted_overlay_pid(connection_id);
+        return false;
     }
+    #[cfg(windows)]
+    dcc_cua_core::set_connection_trusted_buddy_overlay_pid(connection_id, Some(ack.pid));
     let _ = (connection_id, ack.pid);
     true
 }
@@ -128,8 +129,16 @@ pub(crate) fn emit_window_session_start(
     app_name: &str,
     target: &Value,
 ) -> bool {
-    emit_window_session_start_detail(buddy, connection_id, session_id, pid, hwnd, app_name, target)
-        .overlay_pid_confirmed
+    emit_window_session_start_detail(
+        buddy,
+        connection_id,
+        session_id,
+        pid,
+        hwnd,
+        app_name,
+        target,
+    )
+    .overlay_pid_confirmed
 }
 
 pub(crate) fn emit_window_session_start_detail(
@@ -907,10 +916,7 @@ pub(crate) fn invocation_session_id(logical: &str) -> String {
 impl CliBuddySession {
     pub fn connect(session_id: impl Into<String>) -> Self {
         let logical = session_id.into();
-        Self::with_client(
-            BuddyClient::try_connect(),
-            invocation_session_id(&logical),
-        )
+        Self::with_client(BuddyClient::try_connect(), invocation_session_id(&logical))
     }
 
     pub(crate) fn with_client(client: BuddyClient, session_id: impl Into<String>) -> Self {
@@ -955,11 +961,8 @@ impl CliBuddySession {
             clear_trusted_overlay_pid(&self.connection_id);
             return false;
         }
-        let ack = emit_desktop_session_start_detail(
-            &self.client,
-            &self.connection_id,
-            &self.session_id,
-        );
+        let ack =
+            emit_desktop_session_start_detail(&self.client, &self.connection_id, &self.session_id);
         self.session_confirmed = ack.session_confirmed;
         self.overlay_pid_confirmed = ack.overlay_pid_confirmed;
         ack.overlay_pid_confirmed

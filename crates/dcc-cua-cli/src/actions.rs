@@ -17,9 +17,9 @@ pub(super) fn menu_interaction_succeeded(
 pub(super) fn action_interaction_succeeded(
     result: &dcc_cua_core::ComputerUseResult<dcc_cua_core::ComputerUseToolResult>,
 ) -> bool {
-    result.as_ref().is_ok_and(|value| {
-        value.status == dcc_cua_core::ComputerUseToolStatus::Succeeded
-    })
+    result
+        .as_ref()
+        .is_ok_and(|value| value.status == dcc_cua_core::ComputerUseToolStatus::Succeeded)
 }
 
 pub(super) async fn start_cli_window_buddy(
