@@ -707,13 +707,15 @@ jobs:
               --output "dist/dcc-cua-browser-extension-${EXTENSION_VERSION}-${browser}.zip" \
               --version "${EXTENSION_VERSION}"
           done
-          rm -- dist/*.sha256
           (
             cd browser-extension/chrome
             npx --no-install wxt zip -b firefox --mv3 --sources
             cp .output/*-sources.zip \
               "../../dist/dcc-cua-browser-extension-${EXTENSION_VERSION}-firefox-sources.zip"
           )
+          python -B scripts/release_integrity.py write-extension-checksums \
+            --directory dist \
+            --version "$EXTENSION_VERSION"
       - name: Verify browser extension asset set
         env:
           EXTENSION_VERSION: ${{ needs.release-please.outputs.extension_version }}

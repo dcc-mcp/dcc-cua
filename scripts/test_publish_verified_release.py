@@ -505,7 +505,7 @@ class PublicationTests(unittest.TestCase):
                           source_sha=SOURCE_SHA, workflow_head_sha=SOURCE_SHA, native_tag=TAG)
             result = publisher.publish(gateway, directory, **kwargs)
             self.assertEqual(result["latest"], TAG)
-            self.assertEqual(result["asset_count"], 4)
+            self.assertEqual(result["asset_count"], 8)
             self.assertTrue(all(event[1]["make_latest"] == "false"
                                 for event in gateway.events if isinstance(event, tuple)))
             for latest in (None, dict(tagName="v9.0.0", isDraft=False, isPrerelease=False)):

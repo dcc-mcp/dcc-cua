@@ -134,8 +134,13 @@ def _write_extension_archive(path: Path, members=None) -> None:
 
 
 def _write_extension_assets(directory: Path, version: str) -> None:
-    for name in MODULE.extension_asset_names(version):
-        _write_extension_archive(directory / name)
+    for name in MODULE.extension_archive_names(version):
+        path = directory / name
+        _write_extension_archive(path)
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        (directory / (name + ".sha256")).write_text(
+            f"{digest}  {name}\n", encoding="utf-8", newline="\n"
+        )
 
 
 def _write_native_archive(path: Path, source: Path) -> None:
@@ -603,6 +608,68 @@ class ReleaseIntegrityTests(unittest.TestCase):
             MODULE.verify_extension_asset_set(release_dir, extension_version)
 
             self.assertEqual(_directory_snapshot(release_dir), before)
+
+    def test_extension_assets_include_legacy_updater_checksum_sidecars(self):
+        version = "0.5.0"
+        archives = tuple(
+            f"dcc-cua-browser-extension-{version}-{browser}.zip"
+            for browser in ("chrome", "edge", "firefox", "firefox-sources")
+        )
+        self.assertEqual(
+            set(MODULE.extension_asset_names(version)),
+            set(archives) | {name + ".sha256" for name in archives},
+        )
+
+    def test_extension_checksum_writer_completes_packager_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            version = "0.5.0"
+            _write_extension_assets(root, version)
+            sources_checksum = root / (
+                f"dcc-cua-browser-extension-{version}-firefox-sources.zip.sha256"
+            )
+            sources_checksum.unlink()
+            before = _directory_snapshot(root)
+            with mock.patch("sys.argv", [
+                str(SCRIPT), "write-extension-checksums",
+                "--directory", str(root), "--version", version,
+            ]):
+                MODULE.main()
+            MODULE.verify_extension_asset_set(root, version)
+            after = _directory_snapshot(root)
+            self.assertEqual({key: after[key] for key in before}, before)
+            self.assertEqual(set(after) - set(before), {sources_checksum.name})
+            MODULE.write_extension_checksums(root, version)
+            self.assertEqual(_directory_snapshot(root), after)
+
+    def test_extension_checksums_reject_missing_tampered_or_misnamed_inputs(self):
+        version = "0.5.0"
+        for case in ("missing", "digest", "filename", "corrupt-archive", "extra"):
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                _write_extension_assets(root, version)
+                archive = root / f"dcc-cua-browser-extension-{version}-chrome.zip"
+                checksum = root / (archive.name + ".sha256")
+                if case == "missing":
+                    checksum.unlink()
+                elif case == "digest":
+                    checksum.write_text(f"{'0' * 64}  {archive.name}\n")
+                elif case == "filename":
+                    checksum.write_text(
+                        f"{hashlib.sha256(archive.read_bytes()).hexdigest()}  wrong.zip\n"
+                    )
+                elif case == "corrupt-archive":
+                    archive.write_bytes(b"not a ZIP")
+                else:
+                    (root / "unexpected.txt").write_text("extra")
+                before = _directory_snapshot(root)
+                with self.assertRaises(ValueError):
+                    MODULE.verify_extension_asset_set(root, version)
+                self.assertEqual(_directory_snapshot(root), before)
+                if case != "missing":
+                    with self.assertRaises(ValueError):
+                        MODULE.write_extension_checksums(root, version)
+                    self.assertEqual(_directory_snapshot(root), before)
 
     def test_digest_valid_artifact_extra_is_rejected_before_publish_boundary(self):
         with tempfile.TemporaryDirectory() as directory:
