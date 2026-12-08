@@ -1416,3 +1416,112 @@ fn stale_buddy_link_is_probed_and_its_pid_scope_cleared() {
         "the dead link's trusted PID must not scope the next request"
     );
 }
+
+/// Barrier pong times out but never errors: every frame is still written and
+/// the sync channel stays usable, while `emit_sync` maps `Ok(None)` to false
+/// without flipping `is_connected` -- exactly the stranded-session scenario.
+struct TimeoutBarrierSyncTransport {
+    commands: RecordedCommands,
+}
+
+impl BuddyTransport for TimeoutBarrierSyncTransport {
+    fn write_frame(&mut self, jsonl: &str) -> std::io::Result<()> {
+        let cmd = BuddyCommand::from_jsonl(jsonl)
+            .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        self.commands.lock().unwrap().push(cmd);
+        Ok(())
+    }
+
+    fn read_line_timeout(&mut self, _timeout: Duration) -> std::io::Result<Option<String>> {
+        Ok(None) // every barrier pong times out; the channel itself stays usable
+    }
+}
+
+/// Finding 13: a SessionStart barrier timeout must not strand the possibly
+/// created daemon session. The best-effort SessionEnd is sent on the same
+/// ordered sync channel even though the start was never confirmed.
+#[rstest]
+fn session_start_barrier_timeout_still_emits_session_end() {
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let client = BuddyClient::from_transports(
+        "mock://timeout-barrier",
+        Box::new(MockEmitTransport {
+            commands: Arc::clone(&commands),
+        }),
+        Box::new(TimeoutBarrierSyncTransport {
+            commands: Arc::clone(&commands),
+        }),
+    );
+
+    let mut buddy = CliBuddySession::with_client(client, "timeout-sess");
+    // The barrier pong times out, so the overlay PID probe is not confirmed.
+    assert!(!buddy.start_desktop());
+    buddy.finish();
+
+    let cmds = commands.lock().unwrap();
+    let start_idx = cmds.iter().position(|cmd| matches!(
+        cmd,
+        BuddyCommand::Emit { event: BuddyEvent::SessionStart { session, .. }, .. }
+            if session == "timeout-sess"
+    ));
+    let end_idx = cmds.iter().position(|cmd| matches!(
+        cmd,
+        BuddyCommand::Emit { event: BuddyEvent::SessionEnd { session }, .. }
+            if session == "timeout-sess"
+    ));
+    assert!(start_idx.is_some(), "SessionStart frame must be written");
+    assert!(
+        end_idx.is_some(),
+        "SessionEnd must be flushed even when the start barrier timed out"
+    );
+    assert!(
+        start_idx.unwrap() < end_idx.unwrap(),
+        "SessionEnd must follow SessionStart on the ordered channel"
+    );
+}
+
+/// Finding 10: a daemon restart inside the reconnect cooldown must not skip
+/// the replacement. Once a previously live link is proven dead by the liveness
+/// probe, the current eligible request must replace it even if a successful
+/// connect armed the cooldown moments earlier; otherwise the first session's
+/// Buddy start is lost because the reused session never crosses this boundary.
+#[rstest]
+fn proven_dead_link_bypasses_recent_connect_cooldown() {
+    #[cfg(windows)]
+    dcc_cua_core::set_connection_trusted_buddy_overlay_pid("conn-restart-cool", Some(88_001));
+
+    // The cached flag says connected, but the liveness probe's write fails
+    // (daemon restarted right after a successful connect) -> link proven dead.
+    let client = BuddyClient::from_transports(
+        "mock://restart-in-cooldown",
+        Box::new(MockEmitTransport {
+            commands: Arc::new(Mutex::new(Vec::new())),
+        }),
+        Box::new(FailingSyncTransport),
+    );
+    assert!(client.is_connected());
+
+    let mut sessions = ConnectionSessions::with_buddy_client(client);
+    sessions.allow_buddy_reconnect = true;
+    sessions.connection_id = "conn-restart-cool".to_owned();
+    // Simulate a successful connect a moment ago so the cooldown is armed.
+    sessions.last_buddy_connect_attempt = Some(Instant::now());
+
+    // A recent successful connect armed the cooldown; the fix must still
+    // replace the proven-dead link instead of returning early. The mock link
+    // carries a distinctive endpoint, so a change of endpoint proves the
+    // replacement path ran (whether or not a daemon happens to be present).
+    let reconnected = sessions.ensure_buddy_connected();
+    assert_ne!(
+        sessions.buddy.endpoint(),
+        Some("mock://restart-in-cooldown"),
+        "a proven-dead link must be replaced even inside the recent-connect cooldown"
+    );
+    let _ = reconnected;
+    #[cfg(windows)]
+    assert_eq!(
+        dcc_cua_core::trusted_buddy_overlay_pid_for_connection("conn-restart-cool"),
+        None,
+        "the dead link's trusted PID must not scope the next request"
+    );
+}

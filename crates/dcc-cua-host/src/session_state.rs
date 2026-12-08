@@ -727,16 +727,25 @@ impl ConnectionSessions {
         // restart. Probe liveness so a dead link is replaced before its PID
         // scope is computed and its first session events are emitted.
         // `ping_default` is bounded (200 ms) and returns None on a dead link.
-        if self.buddy.is_connected() && self.buddy.ping_default().is_some() {
+        let was_connected = self.buddy.is_connected();
+        let link_proven_dead = was_connected && self.buddy.ping_default().is_none();
+        if was_connected && !link_proven_dead {
             return false; // healthy link
         }
         // Unusable link (disconnected, or connected-but-stale): drop any PID
         // confirmed against the old daemon so it cannot scope the new one.
         crate::request_handler::buddy::clear_trusted_overlay_pid(&self.connection_id);
         let now = Instant::now();
-        if self
-            .last_buddy_connect_attempt
-            .is_some_and(|last| now.saturating_duration_since(last) < BUDDY_RECONNECT_COOLDOWN)
+        // A link just proven dead is a one-shot signal that a previously live
+        // daemon went away. Replace it on this eligible request even when a
+        // recent successful connect armed the cooldown; otherwise a restart
+        // inside the cooldown window would strand the first session's Buddy
+        // start (the reused session never crosses this boundary again).
+        // Consecutive failed replacements stay rate-limited below.
+        if !link_proven_dead
+            && self
+                .last_buddy_connect_attempt
+                .is_some_and(|last| now.saturating_duration_since(last) < BUDDY_RECONNECT_COOLDOWN)
         {
             return false;
         }
@@ -745,7 +754,8 @@ impl ConnectionSessions {
         self.buddy = replacement;
         // Only a successful reconnect starts the cooldown. A failed attempt
         // (daemon not ready yet) stays immediately retryable at the next
-        // eligible boundary request.
+        // eligible boundary request; consecutive failures are still throttled
+        // by the cooldown left over from the last successful connect.
         if connected {
             self.last_buddy_connect_attempt = Some(now);
         }

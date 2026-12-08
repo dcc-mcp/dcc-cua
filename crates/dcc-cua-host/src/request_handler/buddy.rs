@@ -21,6 +21,10 @@ use crate::{HostSession, TaskObservationMode};
 /// probe. A timed-out PID probe must not suppress the matching `SessionEnd`.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct SessionStartAck {
+    // Separating barrier confirmation from the overlay-PID probe is part of
+    // the lifecycle contract; tests assert it, while production only consumes
+    // `overlay_pid_confirmed` and the emitted-frame flag on the session struct.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) session_confirmed: bool,
     pub(crate) overlay_pid_confirmed: bool,
 }
@@ -897,7 +901,10 @@ pub struct CliBuddySession {
     client: BuddyClient,
     connection_id: String,
     session_id: String,
-    session_confirmed: bool,
+    /// A SessionStart frame was written to the sync transport. The confirming
+    /// pong may still time out while the daemon has already created the
+    /// session, so this (not the barrier result) gates the best-effort end.
+    start_emitted: bool,
     overlay_pid_confirmed: bool,
     finished: bool,
 }
@@ -924,7 +931,7 @@ impl CliBuddySession {
             client,
             connection_id: format!("cli-buddy-{}", uuid::Uuid::new_v4()),
             session_id: session_id.into(),
-            session_confirmed: false,
+            start_emitted: false,
             overlay_pid_confirmed: false,
             finished: false,
         }
@@ -940,6 +947,10 @@ impl CliBuddySession {
             clear_trusted_overlay_pid(&self.connection_id);
             return false;
         }
+        // A SessionStart frame may reach the daemon even when the confirming
+        // barrier pong times out. Mark the start as emitted so `finish` can
+        // best-effort end the possibly-created session.
+        self.start_emitted = true;
         let (pid, hwnd) = target_pid_hwnd(target);
         let empty = Value::Null;
         let ack = emit_window_session_start_detail(
@@ -951,7 +962,6 @@ impl CliBuddySession {
             app_name,
             target.unwrap_or(&empty),
         );
-        self.session_confirmed = ack.session_confirmed;
         self.overlay_pid_confirmed = ack.overlay_pid_confirmed;
         ack.overlay_pid_confirmed
     }
@@ -961,9 +971,11 @@ impl CliBuddySession {
             clear_trusted_overlay_pid(&self.connection_id);
             return false;
         }
+        // As with the window path, a barrier timeout may still have created the
+        // daemon session; track the emission so it can be ended on finish.
+        self.start_emitted = true;
         let ack =
             emit_desktop_session_start_detail(&self.client, &self.connection_id, &self.session_id);
-        self.session_confirmed = ack.session_confirmed;
         self.overlay_pid_confirmed = ack.overlay_pid_confirmed;
         ack.overlay_pid_confirmed
     }
@@ -1033,11 +1045,14 @@ impl CliBuddySession {
             return;
         }
         self.finished = true;
-        // Gate on the confirmed session start, not the additional overlay-PID
-        // probe: a timed-out PID query must not strand a live daemon session.
-        // CLI observe/interaction frames all use `emit_sync`, so the ordered
-        // sync transport already drained them; no sleep/race is possible.
-        if self.session_confirmed && self.client.is_connected() {
+        // Gate on whether a SessionStart frame was emitted, not on the barrier
+        // pong or the additional overlay-PID probe: `emit_sync` writes the
+        // start frame before waiting for its pong, so an `Ok(None)` timeout can
+        // still leave a live daemon session with no PID to reclaim it. Always
+        // make a best-effort end for a possibly-created session. CLI
+        // observe/interaction frames all use `emit_sync`, so the ordered sync
+        // transport already drained them; no sleep/race is possible.
+        if self.start_emitted && self.client.is_connected() {
             let _ = self.client.emit_sync(
                 BuddyEvent::SessionEnd {
                     session: self.session_id.clone(),
