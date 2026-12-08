@@ -1891,6 +1891,25 @@ impl ComputerUseDesktopSession {
         Ok(())
     }
 
+    /// Delegate only after the Host has confirmed the companion's session.
+    pub async fn delegate_upstream_cursor_marker(&mut self) -> ComputerUseResult<()> {
+        if self.suppress_upstream_cursor_marker {
+            return Ok(());
+        }
+        if self.active {
+            disable_session_marker(
+                &self.driver,
+                &self.session_id,
+                "delegate CUA desktop marker",
+            )
+            .await?;
+        }
+        self.suppress_upstream_cursor_marker = true;
+        self.marker.backend = "dcc-buddy";
+        self.marker.visible = false;
+        Ok(())
+    }
+
     pub async fn start(&mut self) -> ComputerUseResult<Value> {
         if self.active {
             return Err(ComputerUseError::new(

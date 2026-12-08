@@ -11,15 +11,39 @@ async fn suppress_upstream_cursor_marker_toggles_and_rejects_active_session() {
     session.set_suppress_upstream_cursor_marker(true).unwrap();
     assert_eq!(session.marker.backend, "dcc-buddy");
     assert!(!session.marker.visible);
+    assert_eq!(session.banner_status()["managed_by"], "dcc-buddy");
 
     session.set_suppress_upstream_cursor_marker(false).unwrap();
     assert_eq!(session.marker.backend, "cua-driver-sdk");
+    assert_eq!(session.banner_status()["managed_by"], "dcc-cua");
 
     session.active = true;
     let error = session
         .set_suppress_upstream_cursor_marker(true)
         .unwrap_err();
     assert_eq!(error.code, ComputerUseErrorCode::InvalidAction);
+}
+
+#[rstest]
+#[tokio::test]
+async fn a_confirmed_companion_can_take_over_and_fall_back_in_the_same_session() {
+    let (mut session, _, names) = counting_session_with_names();
+    session.driver.upstream_cursor_renderer_enabled = true;
+    session.active = true;
+    session.upstream_session_state = UpstreamSessionState::Active;
+    session.delegate_upstream_cursor_marker().await.unwrap();
+    assert_eq!(session.banner_status()["managed_by"], "dcc-buddy");
+    assert!(!session.marker.visible);
+    session.restore_upstream_cursor_marker().await.unwrap();
+    assert_eq!(session.banner_status()["managed_by"], "dcc-cua");
+    assert!(session.marker.visible);
+    assert!(
+        names
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|name| name == "set_agent_cursor_enabled")
+    );
 }
 
 #[rstest]
@@ -58,6 +82,7 @@ async fn restore_upstream_cursor_marker_reenables_native_marker() {
     assert!(!session.suppress_upstream_cursor_marker);
     assert_eq!(session.marker.backend, "cua-driver-sdk");
     assert!(session.marker.visible);
+    assert_eq!(session.banner_status()["managed_by"], "dcc-cua");
     let recorded = names.lock().expect("read remote tool names").clone();
     assert_eq!(
         recorded,

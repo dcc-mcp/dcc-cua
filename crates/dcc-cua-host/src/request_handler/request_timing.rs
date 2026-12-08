@@ -35,9 +35,53 @@ pub(crate) async fn handle_request_with_security_services(
             Request::OpenSession { .. }
                 | Request::OpenDesktopSession { .. }
                 | Request::DesktopSnapshot {}
+                | Request::LaunchApp { .. }
         );
-        if buddy_boundary {
-            sessions.ensure_buddy_connected();
+        let feedback_request = matches!(
+            request,
+            Request::Snapshot { .. }
+                | Request::AccessibilitySnapshot { .. }
+                | Request::ExecuteAction { .. }
+                | Request::ExecuteActionSequence(_)
+                | Request::ExecuteDesktopAction { .. }
+        );
+        let reconnected = (buddy_boundary || feedback_request) && sessions.ensure_buddy_connected();
+        if reconnected {
+            for (id, host) in &mut sessions.windows {
+                let Some(target) = host.session.target() else {
+                    continue;
+                };
+                if buddy::emit_window_session_start(
+                    &sessions.buddy,
+                    &sessions.connection_id,
+                    id,
+                    host.target_process_id,
+                    host.target_window_handle,
+                    &sessions.agent_name,
+                    &target,
+                ) {
+                    host.session.delegate_upstream_cursor_marker().await?;
+                } else {
+                    host.session.restore_upstream_cursor_marker().await?;
+                }
+            }
+            for (id, host) in &mut sessions.desktops {
+                if buddy::emit_desktop_session_start(&sessions.buddy, &sessions.connection_id, id) {
+                    host.session.delegate_upstream_cursor_marker().await?;
+                } else {
+                    host.session.restore_upstream_cursor_marker().await?;
+                }
+            }
+        }
+        if feedback_request && !sessions.buddy.is_connected() {
+            // A dead companion must not leave an active session without its
+            // normal CUA cursor. This changes presentation, never authority.
+            for host in sessions.windows.values_mut() {
+                host.session.restore_upstream_cursor_marker().await?;
+            }
+            for host in sessions.desktops.values_mut() {
+                host.session.restore_upstream_cursor_marker().await?;
+            }
         }
         buddy::clear_trusted_overlay_pid_if_disconnected(&sessions.buddy, &sessions.connection_id);
         #[cfg(windows)]

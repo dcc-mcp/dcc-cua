@@ -259,13 +259,44 @@ async fn handle_request_inner(
                 ));
             }
             let runtime_session_id = new_runtime_session_id("launch");
+            buddy::emit_launch_progress(
+                buddy_client,
+                &session_id,
+                &grant.application_label,
+                None,
+                dcc_buddy_protocol::BuddyStatus::Connecting,
+                "Starting application",
+            );
             let result = driver
                 .launch_app_for_session(&launch, &runtime_session_id)
-                .await?;
+                .await;
+            let result = match result {
+                Ok(result) => result,
+                Err(error) => {
+                    buddy::emit_launch_progress(
+                        buddy_client,
+                        &session_id,
+                        &grant.application_label,
+                        None,
+                        dcc_buddy_protocol::BuddyStatus::Failed,
+                        "Application launch failed",
+                    );
+                    buddy::emit_session_end(buddy_client, connection_id, &session_id);
+                    return Err(error.into());
+                }
+            };
             let process_id = result["structuredContent"]["pid"]
                 .as_u64()
                 .and_then(|pid| u32::try_from(pid).ok());
             if let Some(process_id) = process_id {
+                buddy::emit_launch_progress(
+                    buddy_client,
+                    &session_id,
+                    &grant.application_label,
+                    Some(process_id),
+                    dcc_buddy_protocol::BuddyStatus::Connecting,
+                    "Waiting for application window",
+                );
                 launch_sessions.insert(
                     session_id.clone(),
                     HostLaunchSession {
@@ -277,6 +308,7 @@ async fn handle_request_inner(
                 );
             } else {
                 let _ = driver.end_launch_session(&runtime_session_id).await;
+                buddy::emit_session_end(buddy_client, connection_id, &session_id);
             }
             Ok((
                 json!({
@@ -1762,11 +1794,17 @@ async fn handle_request_inner(
                 buddy::host_target_ref(host),
                 &action,
             );
+            let yield_guard = buddy::OverlayYieldGuard::yield_if_pixels_only(
+                buddy_client,
+                host.observation_mode,
+                host.target_window_handle,
+            );
             let result = timed(
                 Phase::NativeAction,
                 host.session.perform_action_with_deadline(&action, deadline),
             )
             .await;
+            drop(yield_guard);
             action.text.zeroize();
             let result = host.finish_observation_sensitive_attempt(result);
             let result = if host.observation_mode == TaskObservationMode::PixelsOnly {

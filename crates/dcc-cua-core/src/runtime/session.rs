@@ -120,6 +120,21 @@ impl ComputerUseSession {
         Ok(())
     }
 
+    /// Hand presentation to a companion only after the Host confirmed its session.
+    pub async fn delegate_upstream_cursor_marker(&mut self) -> ComputerUseResult<()> {
+        if self.suppress_upstream_cursor_marker {
+            return Ok(());
+        }
+        if matches!(self.upstream_session_state, UpstreamSessionState::Active) {
+            disable_session_marker(&self.driver, &self.session_id, "delegate CUA cursor marker")
+                .await?;
+        }
+        self.suppress_upstream_cursor_marker = true;
+        self.marker.backend = "dcc-buddy";
+        self.marker.visible = false;
+        Ok(())
+    }
+
     /// Return the monotonic receipt for all action-scoped evidence.
     #[must_use]
     pub const fn action_evidence_epoch(&self) -> ActionEvidenceEpoch {
@@ -1605,9 +1620,18 @@ impl ComputerUseSession {
         Ok(())
     }
 
-    /// Read live upstream lifecycle and the Host's immutable exact-window policy.
+    /// Read the owning lifecycle without starting an accessibility provider.
     pub async fn session_state(&mut self) -> ComputerUseResult<Value> {
         self.ensure_active()?;
+        if !matches!(self.upstream_session_state, UpstreamSessionState::Active) {
+            let native = self.window_state().await?;
+            let state = super::session_status::native_window_session_state(
+                native,
+                &self.session_id,
+                self.upstream_session_status(),
+            )?;
+            return Ok(attach_banner_status(state, self.banner_status()));
+        }
         self.refresh_upstream_session_before_state_if_needed()
             .await?;
         let lifecycle = self

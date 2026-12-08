@@ -3,10 +3,10 @@ use crate::execution_fence::{FenceFailureKind, IndicatorMotionPolicy, IndicatorM
 
 impl ComputerUseSession {
     pub fn banner_status(&self) -> Value {
-        self.execution_fence.as_ref().map_or_else(
+        let mut status = self.execution_fence.as_ref().map_or_else(
             || {
                 json!({
-                    "managed_by": "dcc-buddy",
+                    "managed_by": "dcc-cua",
                     "stop_key": "Escape",
                     "interrupted": false,
                     "target_frame_visible": false,
@@ -14,7 +14,13 @@ impl ComputerUseSession {
                 })
             },
             |fence| json!(fence.status()),
-        )
+        );
+        status["managed_by"] = json!(if self.suppress_upstream_cursor_marker {
+            "dcc-buddy"
+        } else {
+            "dcc-cua"
+        });
+        status
     }
 
     pub fn execution_fence_interrupted(&self) -> bool {
