@@ -10,6 +10,7 @@ mod connection_runner;
 mod error_projection;
 mod frame_recovery;
 mod framing;
+pub(crate) mod http_server;
 mod interaction_recovery;
 mod owned_host;
 mod performance;

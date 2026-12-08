@@ -472,13 +472,34 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         "host" => {
             let _keep_awake =
                 keep_awake::KeepAwakeGuard::acquire(has_flag(&flags, "--keep-awake"))?;
-            let transport = if has_flag(&flags, "--stdio") {
-                HostTransport::Stdio
+            let (transport, mcp_host_endpoint) = if has_flag(&flags, "--stdio") {
+                (HostTransport::Stdio, None)
             } else {
-                HostTransport::Endpoint(
-                    flag_value(&flags, "--endpoint")
-                        .unwrap_or_else(HostTransport::default_endpoint),
-                )
+                let endpoint = flag_value(&flags, "--endpoint")
+                    .unwrap_or_else(HostTransport::default_endpoint);
+                (HostTransport::Endpoint(endpoint.clone()), Some(endpoint))
+            };
+            let _mcp_http_guard = match mcp_host_endpoint {
+                Some(ep)
+                    if !has_flag(&flags, "--no-mcp-http")
+                        && !mcp_server::http_server::mcp_http_disabled_by_env() =>
+                {
+                    let cfg = mcp_server::http_server::McpHttpConfig::for_host(
+                        ep,
+                        flag_value(&flags, "--mcp-http-addr"),
+                    );
+                    match mcp_server::http_server::McpHttpServerGuard::start(cfg).await {
+                        Ok(guard) => Some(guard),
+                        Err(err) => {
+                            let _ = writeln!(
+                                std::io::stderr().lock(),
+                                "dcc-cua: failed to start embedded HTTP /mcp server: {err}"
+                            );
+                            None
+                        }
+                    }
+                }
+                _ => None,
             };
             let security_services = HostSecurityServices::default()
                 .with_secret_vault(secret_vault::native_secret_vault())
