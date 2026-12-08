@@ -2,6 +2,38 @@
 use super::*;
 use crate::timing::{HostTimingRequestKind as Kind, measure_request};
 
+/// Requests whose preamble probes/reconnects the optional companion and
+/// restores the normal CUA feedback path when it is absent. Desktop-session
+/// snapshots are included: the handler captures pixels and must use the same
+/// feedback recovery as window snapshots after a companion exit.
+pub(crate) fn is_feedback_request(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Snapshot { .. }
+            | Request::AccessibilitySnapshot { .. }
+            | Request::DesktopSessionSnapshot { .. }
+            | Request::ExecuteAction { .. }
+            | Request::ExecuteActionSequence(_)
+            | Request::ExecuteDesktopAction { .. }
+    )
+}
+
+/// Replay a launch tracked while the companion was absent. It publishes the
+/// same registration and waiting status as an original launch, using only the
+/// stored label and PID (never command lines or executable paths).
+pub(crate) fn replay_tracked_launches(sessions: &mut ConnectionSessions) {
+    for (id, launch) in &sessions.launches {
+        buddy::emit_launch_progress(
+            &sessions.buddy,
+            id,
+            &launch.application_label,
+            Some(launch.process_id),
+            dcc_buddy_protocol::BuddyStatus::Connecting,
+            "Waiting for application window",
+        );
+    }
+}
+
 pub(crate) async fn handle_request_with_security_services(
     driver: &ComputerUseDriver,
     security_services: &HostSecurityServices,
@@ -37,16 +69,14 @@ pub(crate) async fn handle_request_with_security_services(
                 | Request::DesktopSnapshot {}
                 | Request::LaunchApp { .. }
         );
-        let feedback_request = matches!(
-            request,
-            Request::Snapshot { .. }
-                | Request::AccessibilitySnapshot { .. }
-                | Request::ExecuteAction { .. }
-                | Request::ExecuteActionSequence(_)
-                | Request::ExecuteDesktopAction { .. }
-        );
+        let feedback_request = is_feedback_request(&request);
         let reconnected = (buddy_boundary || feedback_request) && sessions.ensure_buddy_connected();
         if reconnected {
+            // Presentation handoffs are best effort and scoped to one session.
+            // A failed cursor update must not end an active upstream session
+            // or abort a snapshot/action for a healthy session. The helpers
+            // only clear a session's suppression flag after success, so a
+            // failed restore stays retryable on a later feedback request.
             for (id, host) in &mut sessions.windows {
                 let Some(target) = host.session.target() else {
                     continue;
@@ -60,27 +90,35 @@ pub(crate) async fn handle_request_with_security_services(
                     &sessions.agent_name,
                     &target,
                 ) {
-                    host.session.delegate_upstream_cursor_marker().await?;
+                    let _ = host.session.delegate_upstream_cursor_marker().await;
                 } else {
-                    host.session.restore_upstream_cursor_marker().await?;
+                    let _ = host.session.restore_upstream_cursor_marker().await;
                 }
             }
             for (id, host) in &mut sessions.desktops {
                 if buddy::emit_desktop_session_start(&sessions.buddy, &sessions.connection_id, id) {
-                    host.session.delegate_upstream_cursor_marker().await?;
+                    let _ = host.session.delegate_upstream_cursor_marker().await;
                 } else {
-                    host.session.restore_upstream_cursor_marker().await?;
+                    let _ = host.session.restore_upstream_cursor_marker().await;
                 }
             }
+            // A launch started while the companion was absent never published
+            // its registration or waiting status. Replay every tracked launch
+            // with its stored label and PID so the reconnected companion can
+            // show progress until the process resolves to a window session.
+            replay_tracked_launches(sessions);
         }
         if feedback_request && !sessions.buddy.is_connected() {
             // A dead companion must not leave an active session without its
             // normal CUA cursor. This changes presentation, never authority.
+            // Isolate each session: one failed restore must not block dispatch
+            // for healthy sessions, and the failed session keeps its
+            // suppression flag so the next feedback request retries it.
             for host in sessions.windows.values_mut() {
-                host.session.restore_upstream_cursor_marker().await?;
+                let _ = host.session.restore_upstream_cursor_marker().await;
             }
             for host in sessions.desktops.values_mut() {
-                host.session.restore_upstream_cursor_marker().await?;
+                let _ = host.session.restore_upstream_cursor_marker().await;
             }
         }
         buddy::clear_trusted_overlay_pid_if_disconnected(&sessions.buddy, &sessions.connection_id);

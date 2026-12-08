@@ -68,6 +68,33 @@ async fn disable_session_marker_propagates_tool_failure_and_cleans_up_session() 
 
 #[rstest]
 #[tokio::test]
+async fn live_delegate_failure_keeps_session_active_and_retryable() {
+    // A window session that is already active fails the cursor disable call.
+    // Live delegation must not send `end_session` (which would kill the
+    // upstream session while the Host still considers it active) and must
+    // leave the suppression flag untouched so a later request can retry.
+    let (mut session, _, names) = counting_session_with_response(true, true);
+    session.driver.upstream_cursor_renderer_enabled = true;
+    session.active = true;
+    session.upstream_session_state = UpstreamSessionState::Active;
+
+    let error = session.delegate_upstream_cursor_marker().await.unwrap_err();
+    assert!(error.message.contains("delegate CUA cursor marker"));
+    assert!(
+        !session.suppress_upstream_cursor_marker,
+        "failed delegation must stay retryable"
+    );
+    assert_eq!(session.banner_status()["managed_by"], "dcc-cua");
+    let recorded = names.lock().expect("read remote tool names").clone();
+    assert!(
+        !recorded.iter().any(|name| name == "end_session"),
+        "live handoff must never end the active upstream session: {recorded:?}"
+    );
+    assert_eq!(recorded, vec!["set_agent_cursor_enabled".to_string()]);
+}
+
+#[rstest]
+#[tokio::test]
 async fn restore_upstream_cursor_marker_reenables_native_marker() {
     let (mut session, _, names) = counting_session_with_names();
     session.driver.upstream_cursor_renderer_enabled = true;

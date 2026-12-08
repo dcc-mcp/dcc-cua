@@ -10,7 +10,7 @@ mod confirmation_evidence;
 mod desktop_session;
 mod evidence_epoch;
 pub(crate) mod native_menu;
-mod request_timing;
+pub(crate) mod request_timing;
 mod session_helpers;
 mod verification;
 use crate::timing::{HostTimingPhase as Phase, measure_phase as timed};

@@ -94,6 +94,70 @@ fn launch_feedback_exposes_stages_without_executable_arguments() {
         }
     ));
 }
+
+/// Desktop-session snapshots capture pixels through the same feedback path as
+/// window snapshots, so a companion exit must restore the native cursor and
+/// probe for a reconnect on them too.
+#[rstest]
+fn desktop_session_snapshots_use_feedback_recovery() {
+    use crate::request_handler::request_timing::is_feedback_request;
+    assert!(is_feedback_request(&Request::DesktopSessionSnapshot {
+        session_id: "desk-1".into(),
+        task_grant_id: "grant-desk-1".into(),
+        desktop_capability: "cap-desk-1".into(),
+    }));
+    assert!(is_feedback_request(&Request::Snapshot {
+        session_id: "window-1".into(),
+        task_grant_id: "grant-1".into(),
+        window_capability: "cap-1".into(),
+        max_depth: 0,
+        max_nodes: 0,
+        activate_before: false,
+        capture_diagnostics: false,
+        native_capture_popup_window_handles: Vec::new(),
+    }));
+}
+
+/// A launch that succeeded while the companion was absent keeps its PID-bearing
+/// session in `sessions.launches`. Reconnect must replay it with the stored
+/// label and PID and report its waiting status, without any executable path.
+#[rstest]
+fn reconnect_replays_tracked_launch_sessions() {
+    use crate::session_state::HostLaunchSession;
+
+    let (client, _emitted, synced) = mock_buddy_pair();
+    let mut sessions = ConnectionSessions::with_buddy_client(client);
+    sessions.launches.insert(
+        "launch-waiting".into(),
+        HostLaunchSession {
+            runtime_session_id: "runtime-launch-waiting".into(),
+            task_grant_id: "grant-waiting".into(),
+            application_label: "Maya".into(),
+            process_id: 4242,
+        },
+    );
+
+    crate::request_handler::request_timing::replay_tracked_launches(&mut sessions);
+
+    let commands = synced.lock().unwrap();
+    let events: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            BuddyCommand::Emit { event, .. } => Some(event),
+            _ => None,
+        })
+        .collect();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BuddyEvent::SessionStart { session, label, target: Some(target), .. }
+            if session == "launch-waiting" && label == "Maya" && target.pid == Some(4242)
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BuddyEvent::Status { session, detail: Some(detail), .. }
+            if session == "launch-waiting" && detail == "Waiting for application window"
+    )));
+}
 use crate::session_state::ConnectionSessions;
 use crate::{CancellationRegistry, HostAction, Request, SnapshotTransport, TaskGrant};
 

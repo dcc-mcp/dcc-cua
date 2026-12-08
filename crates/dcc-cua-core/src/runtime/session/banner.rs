@@ -29,8 +29,12 @@ impl ComputerUseSession {
             return Ok(());
         }
         if matches!(self.upstream_session_state, UpstreamSessionState::Active) {
-            disable_session_marker(&self.driver, &self.session_id, "delegate CUA cursor marker")
-                .await?;
+            disable_session_marker_without_cleanup(
+                &self.driver,
+                &self.session_id,
+                "delegate CUA cursor marker",
+            )
+            .await?;
         }
         self.suppress_upstream_cursor_marker = true;
         self.marker.backend = "dcc-buddy";
