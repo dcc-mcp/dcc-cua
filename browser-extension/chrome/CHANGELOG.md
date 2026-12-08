@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.5.1](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.5.0...dcc-cua-browser-extension-v0.5.1) (2026-12-08)
+
+
+### Bug Fixes
+
+* **extension,cli:** harden paired form automation, deferred reload, and store preflight pin ([#534](https://github.com/dcc-mcp/dcc-cua/issues/534)) ([c8431aa](https://github.com/dcc-mcp/dcc-cua/commit/c8431aa80957939614304a3c2fb5f40b251b34d1))
+
 ## [0.5.0](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.4.2...dcc-cua-browser-extension-v0.5.0) (2026-12-08)
 
 
