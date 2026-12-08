@@ -21,7 +21,12 @@ pub(super) fn task_remote_error(
         serde_json::to_value(projected).expect("typed remote error projection must serialize"),
     );
     let payload = &mut result["structuredContent"];
-    annotate(payload, method, proposal);
+    match proposal.observation_mode {
+        TaskObservationMode::Semantic => {
+            annotate_foreground_handoff(payload, method, task_id, proposal, session.target())
+        }
+        TaskObservationMode::PixelsOnly => annotate(payload, method, proposal),
+    }
     payload["task_context"] = json!({
         "provider": "dcc-cua",
         "runtime_version": env!("CARGO_PKG_VERSION"),
@@ -34,6 +39,73 @@ pub(super) fn task_remote_error(
     });
     result["content"] = json!([{"type":"text", "text": result["structuredContent"].to_string()}]);
     result
+}
+
+fn exact_activation_refusal(
+    host: &Value,
+    method: &str,
+    process_id: u32,
+    window_handle: u64,
+) -> Option<ComputerUseForegroundActivationDiagnostic> {
+    if method != "change_window_state"
+        || host["code"] != "foreground_activation_refused"
+        || host["ok"] != false
+    {
+        return None;
+    }
+    let diagnostic: ComputerUseForegroundActivationDiagnostic =
+        remote_error_field(&host["details"], "foreground_activation")?;
+    (diagnostic.target.process_id == process_id && diagnostic.target.window_handle == window_handle)
+        .then_some(diagnostic)
+}
+
+// Only annotate projected remote errors, after the task call passed its method and lease checks.
+fn annotate_foreground_handoff(
+    host: &mut Value,
+    method: &str,
+    task_id: &str,
+    proposal: &TaskProposal,
+    session_target: &Value,
+) {
+    let TrustedTaskAuthorizationTarget::ExactWindow {
+        process_id,
+        window_handle,
+    } = proposal.registration.target
+    else {
+        return;
+    };
+    let details = &host["details"];
+    if exact_activation_refusal(host, method, process_id, window_handle).is_none()
+        || session_target["process_id"].as_u64() != Some(process_id.into())
+        || session_target["window_handle"].as_u64() != Some(window_handle)
+        || details["local_session_invalidated"] == true
+        || details["session_remains_active"] == false
+        || details["explicit_rebind_required"] == true
+        || proposal.registration.expires_at_unix_ms <= super::unix_time_millis()
+    {
+        return;
+    }
+    let mut handoff = json!({
+        "target": {"process_id": process_id, "window_handle": window_handle},
+        "automatic_retry": false,
+        "authorizes_input": false,
+        "fresh_observation_required": true,
+        "exact_target_revalidation_required": true,
+    });
+    if proposal
+        .allowed_methods
+        .iter()
+        .any(|allowed| allowed == "get_window_state")
+    {
+        handoff["next_call"] = json!({"tool":"dcc_cua_task_call", "arguments":{
+            "task_id":task_id, "method":"get_window_state", "params":{},
+        }});
+    } else {
+        handoff["manual_step"] = json!(
+            "If foreground interaction is still needed, ask the user once to focus this exact window. Stop unless a fresh authorized observation verifies the same target and foreground state."
+        );
+    }
+    host["foreground_handoff"] = handoff;
 }
 
 pub(super) fn annotate(host: &mut Value, method: &str, proposal: &TaskProposal) {
@@ -64,20 +136,12 @@ pub(super) fn annotate(host: &mut Value, method: &str, proposal: &TaskProposal) 
             };
             (Some(foreground), false)
         }
-        "change_window_state"
-            if host["code"] == "foreground_activation_refused" && host["ok"] == false =>
-        {
-            let Some(diagnostic) = remote_error_field::<ComputerUseForegroundActivationDiagnostic>(
-                &host["details"],
-                "foreground_activation",
-            ) else {
+        "change_window_state" => {
+            let Some(diagnostic) =
+                exact_activation_refusal(host, method, process_id, window_handle)
+            else {
                 return;
             };
-            if diagnostic.target.process_id != process_id
-                || diagnostic.target.window_handle != window_handle
-            {
-                return;
-            }
             (
                 diagnostic.final_foreground.map(|target| {
                     target.process_id == process_id && target.window_handle == window_handle

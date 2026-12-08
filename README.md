@@ -1136,10 +1136,14 @@ dcc-cua browser-extension install-native-host --browser chrome --extension-id PU
 
 `install-native-host` registers the current checksum-verified `dcc-cua` binary as
 `com.dcc_mcp.dcc_cua` for the exact published extension identity. It does not
-silently sideload an extension. Ordinary users install the signed store package
-with browser/user authorization, then click the extension action in the exact
+silently sideload an extension. Once the store listing is published, ordinary
+users install the signed store package with browser/user authorization. Unpacked
+development copies use a [separate update path](browser-extension/chrome/README.md#which-installation-gets-updated);
+a GitHub ZIP is not a store release. To pair, click the extension action in the exact
 tab once. That click starts the Native Messaging bridge, which registers the
 paired provider with the persistent Host.
+
+For long forms, follow the [paired form editing and save verification guide](browser-extension/chrome/README.md#automating-a-signed-in-form). A locally matching field or successful native write is not evidence that a website saved or published the item.
 
 On the existing logical-task session, call `browser_extension_status` with its
 exact session credentials. If a provider is ready, call

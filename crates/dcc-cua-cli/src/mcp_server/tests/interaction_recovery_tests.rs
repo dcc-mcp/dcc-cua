@@ -26,6 +26,14 @@ async fn public_response(task: Value, method: &str, response: Value) -> Value {
 }
 
 async fn public_responses(task: Value, calls: Vec<(&str, Value)>) -> Vec<Value> {
+    responses_for_session(task, calls, json!({"process_id":42,"window_handle":7})).await
+}
+
+async fn responses_for_session(
+    task: Value,
+    calls: Vec<(&str, Value)>,
+    target: Value,
+) -> Vec<Value> {
     // Only the real framed client and MCP projection run; no native UI is opened.
     let (client_stream, mut host_stream) = tokio::io::duplex(32 * 1024);
     let responses = calls
@@ -38,7 +46,7 @@ async fn public_responses(task: Value, calls: Vec<(&str, Value)>) -> Vec<Value> 
             (
                 "open_session".into(),
                 json!({"type":"session_opened", "session_id":"recovery-session",
-                "window_capability":"test-capability", "target":{"process_id":42,"window_handle":7}}),
+                "window_capability":"test-capability", "target":target}),
             ),
         ];
         for (step, (expected_method, mut value)) in
@@ -208,6 +216,7 @@ async fn refusal_preserves_native_diagnostics_without_granting_background_input(
     )
     .await;
     assert_eq!(response["ok"], false);
+    assert!(response.get("foreground_handoff").is_none());
     assert_eq!(
         response["details"]["foreground_activation"],
         foreground_remote_diagnostic_fixture()
@@ -225,6 +234,127 @@ async fn refusal_preserves_native_diagnostics_without_granting_background_input(
         recovery["activation"]["next_step"],
         "diagnose_native_refusal"
     );
+}
+
+fn semantic_task(surface: &str, methods: &[&str]) -> Value {
+    json!({"application_label":"Exact window handoff", "surface":surface,
+        "target_process_id":42, "target_window_handle":7,
+        "observation_mode":"semantic", "allowed_methods":methods, "allowed_actions":[]})
+}
+
+#[rstest]
+#[case("window", true)]
+#[case("window", false)]
+#[case("browser", true)]
+#[tokio::test]
+async fn semantic_refusal_preserves_error_and_only_recommends_in_scope_readback(
+    #[case] surface: &str,
+    #[case] can_read: bool,
+) {
+    let mut methods = vec!["change_window_state"];
+    if can_read {
+        methods.push("get_window_state");
+    }
+    let response = public_response(
+        semantic_task(surface, &methods),
+        "change_window_state",
+        activation_refusal(),
+    )
+    .await;
+    assert_eq!(response["ok"], false);
+    assert_eq!(response["code"], "foreground_activation_refused");
+    assert_eq!(
+        response["details"]["foreground_activation"],
+        foreground_remote_diagnostic_fixture()
+    );
+    assert!(response.get("interaction_recovery").is_none());
+    let handoff = &response["foreground_handoff"];
+    assert_eq!(
+        handoff["target"],
+        json!({"process_id":42,"window_handle":7})
+    );
+    assert_eq!(handoff["authorizes_input"], false);
+    assert_eq!(handoff["automatic_retry"], false);
+    assert_eq!(handoff["fresh_observation_required"], true);
+    assert_eq!(handoff["exact_target_revalidation_required"], true);
+    if can_read {
+        assert_eq!(
+            handoff["next_call"],
+            json!({"tool":"dcc_cua_task_call", "arguments":{
+                "task_id":response["task_context"]["task_id"], "method":"get_window_state", "params":{}
+            }})
+        );
+    } else {
+        assert!(handoff.get("next_call").is_none());
+        assert!(handoff["manual_step"].as_str().unwrap().contains("once"));
+    }
+}
+
+#[rstest]
+#[tokio::test]
+async fn ungranted_semantic_activation_still_stops_before_any_handoff() {
+    let mut server = test_server();
+    let prepared = server
+        .prepare_task(semantic_task("window", &["get_window_state"]))
+        .unwrap();
+    let error = server
+        .task_call(json!({"task_id":prepared["task_id"],
+        "method":"change_window_state", "params":{"operation":"activate"}}))
+        .await
+        .unwrap_err();
+    assert!(error.contains("outside the configured task method scope"));
+}
+
+#[rstest]
+#[case("missing_diagnostic")]
+#[case("malformed_diagnostic")]
+#[case("different_pid")]
+#[case("different_hwnd")]
+#[case("session_disagrees")]
+#[case("owned_browser")]
+#[case("hard_deny")]
+#[case("wrong_method")]
+#[case("success_envelope")]
+#[case("session_ended")]
+#[case("session_invalidated")]
+#[case("rebind_required")]
+#[tokio::test]
+async fn semantic_handoff_never_follows_an_unverified_refusal(#[case] variant: &str) {
+    let mut task = semantic_task("window", &["get_window_state", "change_window_state"]);
+    let mut target = json!({"process_id":42,"window_handle":7});
+    let mut method = "change_window_state";
+    let mut response = activation_refusal();
+    match variant {
+        "missing_diagnostic" => response["details"] = Value::Null,
+        "malformed_diagnostic" => {
+            response["details"]["foreground_activation"]["attempts"] = json!(false)
+        }
+        "different_pid" => {
+            response["details"]["foreground_activation"]["target"]["process_id"] = json!(99)
+        }
+        "different_hwnd" => {
+            response["details"]["foreground_activation"]["target"]["window_handle"] = json!(9)
+        }
+        "session_disagrees" => target["process_id"] = json!(99),
+        "owned_browser" => {
+            task = owned_browser_task();
+            task["allowed_methods"] = json!(["change_window_state"]);
+        }
+        "hard_deny" => response["code"] = json!("permission_denied"),
+        "wrong_method" => method = "get_window_state",
+        "success_envelope" => {
+            response["type"] = json!("window_state_changed");
+            response["ok"] = json!(false);
+        }
+        "session_ended" => response["details"]["session_remains_active"] = json!(false),
+        "session_invalidated" => response["details"]["local_session_invalidated"] = json!(true),
+        "rebind_required" => response["details"]["explicit_rebind_required"] = json!(true),
+        _ => unreachable!(),
+    }
+    let result = responses_for_session(task, vec![(method, response)], target)
+        .await
+        .remove(0);
+    assert!(result.get("foreground_handoff").is_none());
 }
 
 #[rstest]

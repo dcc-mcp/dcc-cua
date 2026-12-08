@@ -303,6 +303,26 @@ export default defineUnlistedScript(() => {
     return results;
   }
 
+  function isSensitiveTextTarget(element: Element): boolean {
+    if (element instanceof HTMLInputElement && ["password", "hidden"].includes(element.type)) return true;
+    const autofill = element.getAttribute("autocomplete");
+    return Boolean(autofill && /(?:^|\s)(?:username|current-password|new-password|one-time-code|webauthn|cc-[^\s]+)(?:$|\s)/iu.test(autofill));
+  }
+
+  const EDITOR_TEXT_SELECTOR = 'textarea,[contenteditable]:not([contenteditable="false" i]),[role~="textbox" i],[role~="searchbox" i],[role~="combobox" i]';
+
+  // Called for direct text fallback *and* label references. Either can contain
+  // a draft, for example a label wrapping a textarea, or an element inside an
+  // editor. Do not fetch any body text and then try to redact it after the fact.
+  function mayReadNameText(element: Element): boolean {
+    return element !== document.body && element !== document.documentElement &&
+      element.tagName !== "INPUT" && element.tagName !== "TEXTAREA" &&
+      !(element as HTMLElement).isContentEditable &&
+      !TYPABLE_ROLES.has(element.getAttribute("role")?.toLowerCase() ?? "") &&
+      !isSensitiveTextTarget(element) &&
+      !element.closest?.(EDITOR_TEXT_SELECTOR) && !element.querySelector?.(EDITOR_TEXT_SELECTOR);
+  }
+
   function labelledByText(element: HTMLElement): string {
     const ids = element.getAttribute("aria-labelledby");
     if (!ids || typeof document.getElementById !== "function") return "";
@@ -310,7 +330,7 @@ export default defineUnlistedScript(() => {
     for (const id of ids.trim().split(/\s+/u)) {
       if (!id) continue;
       const target = document.getElementById(id);
-      const text = target?.textContent?.trim();
+      const text = target && mayReadNameText(target) ? target.textContent?.trim() : "";
       if (text) parts.push(text);
       if (parts.join(" ").length >= MAX_NAME_CHARS) break;
     }
@@ -326,7 +346,7 @@ export default defineUnlistedScript(() => {
         ? CSS.escape(id)
         : id.replace(/["\\]/gu, "\\$&");
       const label = document.querySelector(`label[for="${escaped}"]`);
-      return label?.textContent?.trim() ?? "";
+      return label && mayReadNameText(label) ? label.textContent?.trim() ?? "" : "";
     } catch {
       return "";
     }
@@ -364,6 +384,7 @@ export default defineUnlistedScript(() => {
     if (ariaLabel || alt || title || placeholder) {
       return snapshotElementName({ ariaLabel, alt, title, placeholder });
     }
+    if (!mayReadNameText(element)) return "";
     const textContent = element.textContent ?? "";
     if (textContent.trim()) {
       return snapshotElementName({ innerText: textContent });
@@ -406,12 +427,8 @@ export default defineUnlistedScript(() => {
     return inViewport ? "in_viewport" : "offscreen";
   }
 
-  function isOccluded(element: HTMLElement): boolean {
+  function isOccluded(element: HTMLElement, cx: number, cy: number): boolean {
     if (typeof document.elementsFromPoint !== "function") return false;
-    const rect = element.getBoundingClientRect();
-    const cx = rect.left + rect.width / 2;
-    const cy = rect.top + rect.height / 2;
-    if (cx < 0 || cy < 0 || cx > window.innerWidth || cy > window.innerHeight) return false;
     const stack = document.elementsFromPoint(cx, cy);
     if (!Array.isArray(stack) || stack.length === 0) return false;
     const top = stack.find(
@@ -607,7 +624,7 @@ export default defineUnlistedScript(() => {
       const states: Record<string, unknown> = {
         disabled: false,
         focusable: element.tabIndex >= 0,
-        sensitive: element instanceof HTMLInputElement && ["password", "hidden"].includes(element.type),
+        sensitive: isSensitiveTextTarget(element),
       };
       if (fileInput) {
         states.file_input = true;
@@ -639,78 +656,111 @@ export default defineUnlistedScript(() => {
     };
   }
 
-  function resolveRef(
-    command: ClickCommand | TypeCommand | SetInputFilesCommand,
-    action: Action,
-  ): HTMLElement {
-    if (state.documentUrl !== location.href || command.snapshot_id !== state.snapshotId) {
-      throw Object.assign(new Error("snapshot is no longer current"), {
-        code: "stale_observation",
-      });
-    }
-    const entry = state.refs.get(command.ref);
-    const allowHiddenFile = action === "set_input_files" && entry !== undefined && isFileInput(entry.element);
-    const vis = entry ? visibility(entry.element) : "hidden";
-    const visOk = allowHiddenFile || vis === "in_viewport" || vis === "offscreen";
-    if (!entry || !entry.element.isConnected || !entry.actions.includes(action)
-      || !elementActions(entry.element).includes(action)
-      || !visOk
-      || elementName(entry.element) !== entry.name || elementRole(entry.element) !== entry.role) {
-      throw Object.assign(new Error("semantic ref is stale or does not allow this action"), {
-        code: "stale_observation",
-      });
-    }
-    if (!allowHiddenFile && vis === "offscreen" && typeof entry.element.scrollIntoView === "function") {
-      entry.element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
-    }
-    if (action === "click" && isOccluded(entry.element)) {
-      throw Object.assign(new Error("target element is occluded by another layer"), {
-        code: "element_occluded",
-      });
-    }
-    state.refs.clear();
-    state.snapshotId = null;
-    return entry.element;
+  function staleTarget(reason: string): never {
+    throw Object.assign(new Error(`${reason}; take a fresh snapshot`), { code: "stale_observation" });
   }
 
-  function revalidateDeferredTarget(
-    sessionNonce: string,
-    element: HTMLElement,
-    action: "click" | "type",
-    expectedName: string,
-    expectedRole: string,
-  ): void {
-    assertNotPausedByHuman();
-    if (!state.sessionNonce || state.sessionNonce !== sessionNonce || state.documentUrl !== location.href) {
-      throw Object.assign(new Error("pairing ended before deferred action dispatch"), {
-        code: "pairing_mismatch",
-      });
+  // For one selected ref, intersect its viewport fragment with nested scrollports.
+  // A target can have a viewport rect yet sit outside its scrolling panel.
+  function viewportPoint(element: HTMLElement): { clientX: number; clientY: number } | null {
+    const rect = element.getBoundingClientRect();
+    let left = Math.max(0, rect.left), right = Math.min(window.innerWidth, rect.right);
+    let top = Math.max(0, rect.top), bottom = Math.min(window.innerHeight, rect.bottom);
+    for (let node: Element = element; left < right && top < bottom;) {
+      const parent: Element | null = node.assignedSlot || node.parentElement ||
+        (node.getRootNode?.() as ShadowRoot | undefined)?.host || null;
+      if (!parent) break;
+      node = parent;
+      if (parent === document.scrollingElement) continue;
+      const style = getComputedStyle(parent);
+      if (style.display === "contents") continue;
+      const clipsX = /^(auto|scroll|hidden|clip|overlay)$/.test(style.overflowX);
+      const clipsY = /^(auto|scroll|hidden|clip|overlay)$/.test(style.overflowY);
+      if (!clipsX && !clipsY) continue;
+      const box = parent.getBoundingClientRect();
+      if (clipsX) {
+        const scale = (parent as HTMLElement).offsetWidth ? box.width / (parent as HTMLElement).offsetWidth : 1;
+        const x = box.left + parent.clientLeft * scale;
+        left = Math.max(left, x); right = Math.min(right, x + parent.clientWidth * scale);
+      }
+      if (clipsY) {
+        const scale = (parent as HTMLElement).offsetHeight ? box.height / (parent as HTMLElement).offsetHeight : 1;
+        const y = box.top + parent.clientTop * scale;
+        top = Math.max(top, y); bottom = Math.min(bottom, y + parent.clientHeight * scale);
+      }
     }
-    const vis = visibility(element);
-    const visOk = vis === "in_viewport" || vis === "offscreen";
-    if (
-      !element.isConnected ||
-      !visOk ||
-      !elementActions(element).includes(action) ||
-      elementName(element) !== expectedName ||
-      elementRole(element) !== expectedRole
-    ) {
-      throw Object.assign(new Error("target changed or detached during action lead-in"), {
-        code: "stale_observation",
-      });
+    return left < right && top < bottom ? { clientX: (left + right) / 2, clientY: (top + bottom) / 2 } : null;
+  }
+
+  function resolveRef(command: ClickCommand | TypeCommand | SetInputFilesCommand, action: Action) {
+    if (state.documentUrl !== location.href || command.snapshot_id !== state.snapshotId) {
+      staleTarget("snapshot is no longer current");
     }
-    if (action === "click" && isOccluded(element)) {
-      throw Object.assign(new Error("target element became occluded before click"), {
-        code: "element_occluded",
-      });
+    const entry = state.refs.get(command.ref);
+    if (!entry || !entry.actions.includes(action)) staleTarget("ref does not allow this action");
+    const { element, name, role } = entry;
+    const { documentId, documentUrl, generation } = state;
+    const allowHiddenFile = action === "set_input_files" && isFileInput(element);
+
+    function checkTarget(checkName: boolean) {
+      assertNotPausedByHuman();
+      if (command.session_nonce !== state.sessionNonce || documentId !== state.documentId) {
+        throw Object.assign(new Error("target no longer belongs to the paired session"), { code: "pairing_mismatch" });
+      }
+      if (generation !== state.generation || documentUrl !== location.href || documentUrl !== state.documentUrl ||
+          !element.isConnected || (element.ownerDocument && element.ownerDocument !== document)) {
+        staleTarget("document or observed target changed");
+      }
+      // The background's browser-window check predates any scroll or paced
+      // lead-in. Do not focus/activate the page if the user has moved away.
+      if (action !== "set_input_files" && (document.visibilityState === "hidden" || document.hasFocus?.() === false)) {
+        throw Object.assign(new Error("paired document is no longer in the foreground"), { code: "target_not_foreground" });
+      }
+      if (action === "type") assertOrdinaryTextTarget(element);
+      if (elementRole(element) !== role || (checkName && elementName(element) !== name) ||
+          !elementActions(element).includes(action)) {
+        staleTarget("observed target changed");
+      }
     }
+
+    function revalidate(checkName = true) {
+      checkTarget(checkName);
+      const point = visibility(element) === "in_viewport" ? viewportPoint(element) : null;
+      if (!point) staleTarget("target is not in the viewport");
+      if (action === "click" && isOccluded(element, point.clientX, point.clientY)) {
+        throw Object.assign(new Error("target element is occluded by another layer"), { code: "element_occluded" });
+      }
+      return point;
+    }
+
+    function consume() {
+      state.refs.clear();
+      state.snapshotId = null;
+    }
+    checkTarget(true);
+    if (allowHiddenFile) {
+      consume();
+    } else {
+      const vis = visibility(element);
+      if (!vis) staleTarget("target is hidden");
+      if (vis === "offscreen" || !viewportPoint(element)) {
+        // Scrolling itself changes the observed UI. Consume before doing it so
+        // even a failed/throwing scroll cannot be retried on the old evidence.
+        consume();
+        try { element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }); }
+        catch { staleTarget("target could not be scrolled into view"); }
+        revalidate();
+      } else {
+        revalidate();
+        consume();
+      }
+    }
+    return { element, revalidate: () => revalidate(), revalidateAfterEdit: () => revalidate(false) };
   }
 
   function click(command: ClickCommand) {
     assertNotPausedByHuman();
-    const element = resolveRef(command, "click");
-    const expectedName = elementName(element);
-    const expectedRole = elementRole(element);
+    const { element, revalidate } = resolveRef(command, "click");
     const rect = element.getBoundingClientRect();
     const cx = rect.left + rect.width * 0.5;
     const cy = rect.top + rect.height * 0.5;
@@ -744,25 +794,21 @@ export default defineUnlistedScript(() => {
     });
     const dispatchClick = () => {
       if (typeof element.dispatchEvent === "function") {
-        const coords = {
-          bubbles: true,
-          cancelable: true,
-          clientX: rect.left + rect.width / 2,
-          clientY: rect.top + rect.height / 2,
-        };
+        const coords = () => ({ bubbles: true, cancelable: true, ...revalidate() });
         if (typeof PointerEvent === "function") {
-          element.dispatchEvent(new PointerEvent("pointerdown", { ...coords, pointerId: 1, isPrimary: true }));
+          element.dispatchEvent(new PointerEvent("pointerdown", { ...coords(), pointerId: 1, isPrimary: true }));
         }
         if (typeof MouseEvent === "function") {
-          element.dispatchEvent(new MouseEvent("mousedown", coords));
+          element.dispatchEvent(new MouseEvent("mousedown", coords()));
         }
         if (typeof PointerEvent === "function") {
-          element.dispatchEvent(new PointerEvent("pointerup", { ...coords, pointerId: 1, isPrimary: true }));
+          element.dispatchEvent(new PointerEvent("pointerup", { ...coords(), pointerId: 1, isPrimary: true }));
         }
         if (typeof MouseEvent === "function") {
-          element.dispatchEvent(new MouseEvent("mouseup", coords));
+          element.dispatchEvent(new MouseEvent("mouseup", coords()));
         }
       }
+      revalidate();
       element.click();
       return {
         action_attempted: true,
@@ -777,7 +823,6 @@ export default defineUnlistedScript(() => {
       return new Promise((resolve, reject) => {
         setTimeout(() => {
           try {
-            revalidateDeferredTarget(command.session_nonce, element, "click", expectedName, expectedRole);
             resolve(dispatchClick());
           } catch (err) {
             reject(err);
@@ -788,21 +833,36 @@ export default defineUnlistedScript(() => {
     return dispatchClick();
   }
 
-  function replaceText(command: TypeCommand) {
-    assertNotPausedByHuman();
-    const element = resolveRef(command, "type");
-    const expectedName = elementName(element);
-    const expectedRole = elementRole(element);
-    if (element instanceof HTMLInputElement && ["password", "hidden"].includes(element.type)) {
-      throw Object.assign(new Error("password fields remain a trusted human boundary"), {
+  // Only ordinary text controls may be written or compared. Re-run this check
+  // after page callbacks: an input may still be connected but now hold a secret.
+  function assertOrdinaryTextTarget(element: HTMLElement): void {
+    const input = element instanceof HTMLInputElement;
+    if (isSensitiveTextTarget(element)) {
+      throw Object.assign(new Error("credential and payment fields require trusted human input"), {
         code: "trusted_human_required",
       });
     }
-    if (isFileInput(element)) {
-      throw Object.assign(new Error("file inputs require authorized set_input_files"), {
+    const native = input || element instanceof HTMLTextAreaElement;
+    // Replacing a rich editor's subtree could destroy markup, embedded controls,
+    // or unrelated selections. Accept plain editing hosts, including a browser's
+    // lone BR placeholder, but never body/document or an inherited editable.
+    const plainEditor = !native && element.isContentEditable &&
+      element !== document.body && element !== document.documentElement &&
+      element.hasAttribute("contenteditable") && !element.parentElement?.isContentEditable &&
+      (element.childElementCount === 0 ||
+        (element.childNodes.length === 1 && element.firstElementChild?.tagName === "BR"));
+    if ((input && !["text", "search", "email", "url", "tel"].includes(element.type)) ||
+        (native && element.readOnly) || element.getAttribute("aria-readonly") === "true" ||
+        (!native && !plainEditor)) {
+      throw Object.assign(new Error("semantic ref is not a writable plain text control"), {
         code: "unsupported_control",
       });
     }
+  }
+
+  function replaceText(command: TypeCommand) {
+    assertNotPausedByHuman();
+    const { element, revalidate, revalidateAfterEdit } = resolveRef(command, "type");
     const rect = element.getBoundingClientRect();
     const cx = rect.left + rect.width * 0.5;
     const cy = rect.top + rect.height * 0.5;
@@ -834,44 +894,45 @@ export default defineUnlistedScript(() => {
       signal: { domain: "browser", impression: "type", subd_level: 1 },
     });
     const dispatchType = () => {
-      if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
-        const prototype =
-          element instanceof HTMLTextAreaElement
-            ? HTMLTextAreaElement.prototype
-            : HTMLInputElement.prototype;
-        const setter = Object.getOwnPropertyDescriptor(prototype, "value")?.set;
-        if (!setter) {
-          throw Object.assign(new Error("text control has no native value setter"), {
-            code: "unsupported_control",
-          });
-        }
-        setter.call(element, command.text);
-      } else if (element.isContentEditable) {
-        if (typeof element.focus === "function") element.focus();
-        let inserted = false;
-        if (typeof document.execCommand === "function") {
-          try {
-            document.execCommand("selectAll", false);
-            inserted = document.execCommand("insertText", false, command.text);
-          } catch {
-            inserted = false;
-          }
-        }
-        if (!inserted) {
-          element.textContent = command.text;
-        }
-      } else {
-        throw Object.assign(new Error("semantic ref is not a supported text control"), {
-          code: "unsupported_control",
-        });
+      revalidate();
+      const native = element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement;
+      const value = native ? Object.getOwnPropertyDescriptor(
+        element instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype,
+        "value",
+      ) : undefined;
+      if (native && !value?.set) {
+        throw Object.assign(new Error("text control has no native value setter"), { code: "unsupported_control" });
       }
-      element.dispatchEvent(new InputEvent("input", { bubbles: true, inputType: "insertText", data: command.text }));
-      element.dispatchEvent(new Event("change", { bubbles: true }));
+      const init = { bubbles: true, composed: true, inputType: "insertReplacementText", data: command.text };
+      if (!element.dispatchEvent(new InputEvent("beforeinput", { ...init, cancelable: true }))) {
+        throw Object.assign(new Error("page canceled the proposed text replacement"), { code: "edit_canceled" });
+      }
+      // beforeinput can change the bound control, the page, or the pairing. No
+      // focus-dependent commands or document-wide selection for plain editors.
+      revalidate();
+      if (native) value!.set!.call(element, command.text);
+      else element.textContent = command.text;
+      element.dispatchEvent(new InputEvent("input", init));
+
+      // Synchronous handlers can normalize, roll back or remount a control.
+      // Never follow its replacement, read a newly sensitive field, or expose
+      // either text. Equality here is not evidence of an application save.
+      let fieldReadback: "matched" | "mismatched" | "unavailable" = "unavailable";
+      try {
+        revalidateAfterEdit();
+        element.dispatchEvent(new Event("change", { bubbles: true, composed: true }));
+        revalidateAfterEdit();
+        const current = native ? value?.get?.call(element) : element.textContent;
+        if (typeof current === "string") fieldReadback = current === command.text ? "matched" : "mismatched";
+      } catch {
+        // Input was delivered. Losing readback does not prove no effect.
+      }
       return {
         action_attempted: true,
         dom_event_dispatched: true,
         physical_input_sent: false,
         effect: "unverified",
+        field_readback: fieldReadback,
         fresh_observation_required: true,
       };
     };
@@ -880,7 +941,6 @@ export default defineUnlistedScript(() => {
       return new Promise((resolve, reject) => {
         setTimeout(() => {
           try {
-            revalidateDeferredTarget(command.session_nonce, element, "type", expectedName, expectedRole);
             resolve(dispatchType());
           } catch (err) {
             reject(err);
@@ -956,7 +1016,7 @@ export default defineUnlistedScript(() => {
   async function setInputFiles(command: SetInputFilesCommand) {
     assertNotPausedByHuman();
     try {
-      const element = resolveRef(command, "set_input_files");
+      const { element } = resolveRef(command, "set_input_files");
       if (!isFileInput(element)) {
         throw Object.assign(new Error("semantic ref is not a file input control"), {
           code: "unsupported_control",

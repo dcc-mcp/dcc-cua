@@ -26,6 +26,16 @@ the dcc-cua repository but versioned and released independently as
 - Firefox declares the website activity and content transferred to the local
   native host as required primary-function data.
 
+## Automating a signed-in form
+
+Use an explicitly paired tab and a task restricted to the intended origin and actions. An authorized `browser_extension_call` with `method: "snapshot"` returns a `snapshot_id` and element refs. Use those refs rather than screen coordinates. A paired `click` or `type` can bring an offscreen control into view; the extension must still recognize the same control after the scroll. If it moved, was replaced, or remains offscreen, take a fresh snapshot instead of replaying the old ref. You do not need to add a site-wide host permission for this workflow.
+
+Do not confuse a field edit with a saved draft. A successful paired `type` can report `field_readback: "matched"`, `"mismatched"`, or `"unavailable"`; this compares the requested text with the field after its synchronous edit handlers, without returning its contents. A match says nothing about an autosave or server response. The CUA task bridge exposes a content-free `form_edit` object on successful paired text edits and native semantic `set_text` / `set_value`: `field_readback` is the same enum (`unavailable` for a native acknowledgement or legacy extension); `persistence` is always `unverified`, and `automatic_retry` is always `false`. Use a newly observed **Save** control if authorized, then reopen or refresh the *same item* and verify its saved fields or authoritative status. Report an upload, submission, or publication only after seeing that specific outcome. Don't reload a form with unsaved changes merely to check an input event.
+
+Text replacement is for ordinary text inputs, textareas, and plain editable hosts. Read-only controls, credential/payment autocomplete targets, and structured editors with embedded markup are not force-written. A page may cancel `beforeinput`; `edit_canceled` means the bridge did not perform the proposed replacement, not that any earlier change was rolled back. Keep password entry and security challenges with the user.
+
+If Windows refuses activation, reconcile the exact window state: restoring a minimized window can succeed while bringing it forward fails. On newer CUA clients a semantic task may receive `foreground_handoff` on a matching `foreground_activation_refused` error. Its `next_call`, when present, is a **read-only** `get_window_state` for that same task; without that grant the handoff gives a manual step instead. Neither is authorization for input. An older client or incomplete target evidence may provide no hint. Don't send keys to the current foreground window, switch providers to get around the refusal, or automatically retry a publish click. A task grant is scoped consent, not permission to bypass browser or OS controls.
+
 ## Connection diagnostics
 
 Hover over the extension action to read its current bounded diagnostic code.
@@ -61,9 +71,21 @@ python -B scripts/package_extension.py --browser edge --output dist/dcc-cua-brow
 python -B scripts/package_extension.py --browser firefox --output dist/dcc-cua-browser-extension-firefox.zip
 ```
 
-Load the matching `.output/<browser>-mv3` directory as an unpacked extension
-only for local development. Production users install the signed package from
-Chrome Web Store, Edge Add-ons, or Firefox Add-ons.
+## Which installation gets updated?
+
+| Installation | Update source and activation |
+| --- | --- |
+| Signed store item | Once the item is published and installed **from that store**, the browser checks for signed updates on its own schedule. The extension defers reloading while its native connection is in use. A GitHub release alone does not update this channel. |
+| Managed unpacked directory (development) | `dcc-cua browser-extension update` checks or applies an independent GitHub extension release, requiring the matching ZIP and SHA-256 sidecar. After a native CLI upgrade, `dcc-cua update` also attempts to sync **existing default managed directories**. This is not a periodic check and does not run if the native binary is already current. Reload the extension to activate the files. |
+| An unpacked build or extracted ZIP in Downloads | The browser continues to load **that exact directory**. Neither store updates nor the default managed-directory sync writes to it. Reload alone rereads the same files. The version in extension details comes from the manifest, not the directory name. |
+
+**Existing Chrome development install (Windows):**
+
+1. With a CLI that supports it, run `dcc-cua browser-extension update --browser chrome --check`. Compare `target_dir`, `current_version` and `available_version` with Chrome's extension details. The check reads the directory on disk, not the running extension. If the loaded directory already has the new files, end the current task and reload; no download or migration is needed to activate them.
+2. To opt into the managed path, run `dcc-cua browser-extension update --browser chrome --apply`, then use **Load unpacked** once on the returned directory (normally `%LOCALAPPDATA%\dcc-cua\browser-extension\chrome`). Disable the old copy to avoid pairing the wrong one.
+3. A different path can mean a different Chromium extension ID. Register the native host against the **actual ID shown by Chrome** with `dcc-cua browser-extension install-native-host --browser chrome --extension-id <actual-id>`, then pair and verify the new copy. Do not use an unpacked ID as the store item ID. Do not use an unpacked ID as the store item ID.
+
+For later updates keep the same directory. After applying an update, reload in the extensions manager, or use the paired `reload_extension` method if the running version advertises `extension_reload_v1`. Verify the version in extension details and re-pair before starting a task. The updater never silently installs an extension into a browser profile.
 
 ## Store publishing
 
@@ -85,6 +107,7 @@ Environment variables:
 - `CHROME_WEBSTORE_EXTENSION_ID`
 - `EDGE_ADDONS_CLIENT_ID`
 - `EDGE_ADDONS_PRODUCT_ID`
+- `DCC_CUA_BROWSER_STORE_ENVIRONMENT_PROTECTION_V1` (reviewer contract; see [ADR 0026](../../docs/adr/0026-read-browser-store-readiness.md))
 
 Environment secrets:
 

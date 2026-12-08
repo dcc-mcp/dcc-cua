@@ -5,6 +5,13 @@ publication state is established by this directory. Confirm the live state in
 each owned developer dashboard before changing anything; do not create a
 duplicate item because a CI probe was not run.
 
+## Resume an interrupted first submission
+
+1. Find the **extension** tag in [GitHub Releases](https://github.com/dcc-mcp/dcc-cua/releases), not the native CLI tag. In its producer run check `attach-browser-extension-assets` separately from `publish-chrome-web-store`, `publish-edge-addons` and `publish-firefox-addons`. A successful run with skipped store jobs published only to GitHub. Enabling the ready variable later does not replay those jobs.
+2. Run the [read-only readiness workflow](https://github.com/dcc-mcp/dcc-cua/actions/workflows/browser-store-preflight.yml) on `main`. Check `github_identity`, `action_pins` and `environment` separately in its job summary. If `read-store-state` was skipped, the run did not observe **any** store dashboard state. Do not treat missing read permission as a missing listing.
+3. The repository owner should reconcile the [environment contract](../../../docs/adr/0026-read-browser-store-readiness.md): exact `main` custom branch, required reviewers with self-review prevented, no admin bypass, and the environment's `DCC_CUA_BROWSER_STORE_ENVIRONMENT_PROTECTION_V1` reviewer contract. Keep `DCC_CUA_BROWSER_STORE_PUBLISH_READY=false` during first-item onboarding; do not relax these controls to get a green run.
+4. Start with the owner's [Chrome developer dashboard](https://chrome.google.com/webstore/devconsole). Resume an existing draft if present. Confirm its store-assigned item ID (not the ID of a local unpacked copy), publisher and review status. Once the actual materials below and owner gates are satisfied, use the matching `-chrome.zip` from the verified tag for the first submission. Record the submission receipt; only a **published** readback or listing proves availability for store installs. Repeat independently in Partner Center and AMO before enabling the shared publish gate. An older tracking issue being closed is not a submission receipt.
+
 ## Prepared assets
 
 | Item | Location | State |
@@ -14,7 +21,7 @@ duplicate item because a CI probe was not run.
 | Small promotional tile | `assets/promo-440x280.png` | 440 x 280px PNG; owner artwork review pending |
 | Listing text and permission rationale | [listing.md](listing.md) | Draft for owner review |
 | Privacy description | [privacy.md](privacy.md) | Draft; verify the complete deployed data path before approval |
-| Real product screenshots | Not supplied | Capture only after trusted integration and real runtime acceptance |
+| Browser companion showcase | [1280 × 800 screenshot](assets/browser-voxy-demo-1280x800.png) | RGB PNG from 00:25 of the operator-provided Chrome/Voxy recording; the address bar is cropped. Caption identifies the DCC-CUA + DCC Buddy demo, not standalone proof of Native Messaging task acceptance. |
 
 Chrome requires a packaged 128px PNG, a small promotional tile and at least one
 real screenshot (1280 x 800 or 640 x 400). The prepared tile is promotional
