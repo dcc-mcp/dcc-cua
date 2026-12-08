@@ -12,10 +12,12 @@ use super::*;
 #[tokio::test]
 async fn owner_exit_finishes_transport_and_runs_ordered_shutdown() {
     let temporary = tempfile::tempdir().unwrap();
+    // Canonicalize so the registry's symlink guard accepts the path: on macOS
+    // the tempdir root lives under `/var`, a symlink to `/private/var`.
     // Do not pre-create `diagnostics_dir`: `ConnectionDiagnostics::new`
     // creates it with private `0o700` permissions on Unix as required by
     // `connection_diagnostics::registry::read_records`.
-    let diagnostics_dir = temporary.path().join("connections");
+    let diagnostics_dir = temporary.path().canonicalize().unwrap().join("connections");
     let mut server = TaskAuthorizationServer::automatic();
     server.diagnostics = Some(ConnectionDiagnostics::new(
         runtime_build(),
@@ -56,7 +58,7 @@ async fn owner_exit_finishes_transport_and_runs_ordered_shutdown() {
 #[tokio::test]
 async fn owner_exit_during_rpc_lets_in_flight_response_finish_before_drain() {
     let temporary = tempfile::tempdir().unwrap();
-    let diagnostics_dir = temporary.path().join("connections");
+    let diagnostics_dir = temporary.path().canonicalize().unwrap().join("connections");
     let mut server = TaskAuthorizationServer::automatic();
     server.diagnostics = Some(ConnectionDiagnostics::new(
         runtime_build(),

@@ -12,9 +12,9 @@ fn suppressed_caller_passes_buddy_disable_to_spawned_host() {
 
     let mut command = std::process::Command::new("dcc-cua");
     configure_spawned_host(&mut command);
-    let injected = command.get_envs().any(|(key, value)| {
-        key == "DCC_BUDDY_DISABLE" && value == Some(std::ffi::OsStr::new("1"))
-    });
+    let injected = command
+        .get_envs()
+        .any(|(key, value)| key == "DCC_BUDDY_DISABLE" && value == Some(std::ffi::OsStr::new("1")));
     assert!(
         injected,
         "spawned Host must inherit suppression from the test caller"
