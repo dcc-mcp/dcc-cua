@@ -292,6 +292,28 @@ def _ci_executable_surface(workflow: str) -> str:
 
 
 class ReleaseWorkflowTests(unittest.TestCase):
+    def test_extension_publication_preserves_updater_checksum_sidecars(self):
+        workflow = _RestrictedWorkflowYamlParser(
+            WORKFLOW.read_text(encoding="utf-8")
+        ).parse()
+        steps = workflow["jobs"]["package-browser-extension"]["steps"]
+        package = next(
+            step for step in steps if step.get("name") == "Package browser extensions"
+        )
+        run = package["run"]["text"]
+        self.assertNotRegex(run, r"(?m)^\s*rm\s.*\.sha256")
+        self.assertIn(
+            "python -B scripts/release_integrity.py write-extension-checksums", run
+        )
+        self.assertLess(
+            run.index("firefox-sources.zip"), run.index("write-extension-checksums")
+        )
+        verify = next(
+            step for step in steps
+            if step.get("name") == "Verify browser extension asset set"
+        )
+        self.assertLess(steps.index(package), steps.index(verify))
+
     def test_native_release_budget_covers_cold_intel_build_and_artifact_checks(self):
         workflow = _RestrictedWorkflowYamlParser(
             WORKFLOW.read_text(encoding="utf-8")

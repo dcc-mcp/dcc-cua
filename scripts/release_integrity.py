@@ -354,7 +354,7 @@ def _copy_bounded_zip_member(source, target, expected_size: int) -> None:
         raise ValueError("ZIP member size does not match its declaration")
 
 
-def extension_asset_names(version: str) -> tuple[str, ...]:
+def extension_archive_names(version: str) -> tuple[str, ...]:
     if _VERSION_PATTERN.fullmatch(version) is None:
         raise ValueError("browser extension version must use stable semver")
     return (
@@ -365,21 +365,25 @@ def extension_asset_names(version: str) -> tuple[str, ...]:
     )
 
 
+def extension_asset_names(version: str) -> tuple[str, ...]:
+    return tuple(
+        name
+        for archive in extension_archive_names(version)
+        for name in (archive, archive + ".sha256")
+    )
+
+
 def _is_regular_unlinked_file(path: Path) -> bool:
     return is_regular_unlinked_file(path)
 
 
-def verify_extension_asset_set(directory: Path, version: str) -> None:
-    """Validate the exact browser asset set and inner ZIP bytes without writes."""
-    expected_names = extension_asset_names(version)
+def _extension_archive_digests(directory: Path, version: str) -> dict[str, str]:
+    digests: dict[str, str] = {}
     try:
-        entries = list(directory.iterdir())
-        if {path.name for path in entries} != set(expected_names) or any(
-            not _is_regular_unlinked_file(path) for path in entries
-        ):
-            raise ValueError("browser extension asset set has missing or extra entries")
-        for name in expected_names:
+        for name in extension_archive_names(version):
             path = directory / name
+            if not _is_regular_unlinked_file(path):
+                raise ValueError("browser extension archive is not a regular file")
             with zipfile.ZipFile(path) as archive:
                 members = _validated_zip_members(
                     archive, f"browser extension asset {name}"
@@ -389,10 +393,59 @@ def verify_extension_asset_set(directory: Path, version: str) -> None:
                         continue
                     with archive.open(member) as source:
                         _copy_bounded_zip_member(source, None, member.file_size)
+            digests[name] = _sha256(path)
     except ValueError:
         raise
     except (OSError, RuntimeError, zipfile.BadZipFile) as exc:
         raise ValueError("browser extension asset set contains an invalid ZIP") from exc
+    return digests
+
+
+def _extension_checksum(name: str, digest: str) -> str:
+    return f"{digest}  {name}\n"
+
+
+def _extension_file_names(directory: Path) -> set[str]:
+    try:
+        entries = list(directory.iterdir())
+    except OSError as exc:
+        raise ValueError("browser extension asset directory is unreadable") from exc
+    if any(not _is_regular_unlinked_file(path) for path in entries):
+        raise ValueError("browser extension asset set has missing or extra entries")
+    return {path.name for path in entries}
+
+
+def write_extension_checksums(directory: Path, version: str) -> None:
+    """Complete updater sidecars without replacing existing publication inputs."""
+    names = _extension_file_names(directory)
+    if (
+        not set(extension_archive_names(version)) <= names
+        or not names <= set(extension_asset_names(version))
+    ):
+        raise ValueError("browser extension asset set has missing or extra entries")
+    digests = _extension_archive_digests(directory, version)
+    missing: list[tuple[Path, str]] = []
+    for name, digest in digests.items():
+        path = directory / (name + ".sha256")
+        expected = _extension_checksum(name, digest)
+        if path.name in names:
+            if path.read_text(encoding="utf-8") != expected:
+                raise ValueError("browser extension checksum does not match archive")
+        else:
+            missing.append((path, expected))
+    for path, expected in missing:
+        with path.open("x", encoding="utf-8", newline="\n") as stream:
+            stream.write(expected)
+
+
+def verify_extension_asset_set(directory: Path, version: str) -> None:
+    """Validate exact ZIPs and legacy updater sidecars without writes."""
+    if _extension_file_names(directory) != set(extension_asset_names(version)):
+        raise ValueError("browser extension asset set has missing or extra entries")
+    for name, digest in _extension_archive_digests(directory, version).items():
+        checksum = directory / (name + ".sha256")
+        if checksum.read_text(encoding="utf-8") != _extension_checksum(name, digest):
+            raise ValueError("browser extension checksum does not match archive")
 
 
 def verify_native_archive_documentation(archive_path: Path, source: Path) -> None:
@@ -727,6 +780,10 @@ def main() -> None:
     extension_assets.add_argument("--directory", type=Path, required=True)
     extension_assets.add_argument("--version", required=True)
 
+    extension_checksums = subparsers.add_parser("write-extension-checksums")
+    extension_checksums.add_argument("--directory", type=Path, required=True)
+    extension_checksums.add_argument("--version", required=True)
+
     native_docs = subparsers.add_parser("verify-native-docs")
     native_docs.add_argument("--archive", type=Path, required=True)
     native_docs.add_argument("--source", type=Path, required=True)
@@ -801,6 +858,8 @@ def main() -> None:
         verify_and_extract_artifact(args.archive, args.expected_digest, args.output)
     elif args.command == "verify-extension-assets":
         verify_extension_asset_set(args.directory, args.version)
+    elif args.command == "write-extension-checksums":
+        write_extension_checksums(args.directory, args.version)
     elif args.command == "verify-native-docs":
         verify_native_archive_documentation(args.archive, args.source)
     elif args.command == "write-native-plan":

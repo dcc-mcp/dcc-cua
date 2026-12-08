@@ -280,7 +280,7 @@ const RUN_STATEMENT_DIGESTS: Record<string, string> = {
   "package-browser-extension|#5": "ad3642d0e2d48d1a364750fae19b60f784cd61cba09d4307334190a6289097d6",
   "package-browser-extension|#6": "e15b990e0610e87d68ac5416283eeb310f1be29247f6ea1f707038c3454272a0",
   "package-browser-extension|#7": "fe87b566d1909517db3c2bac37c836fee08779f2e1b2b3d8fc73a9022c5e9347",
-  "package-browser-extension|Package browser extensions": "4f361fe03fad1e3554746753016c0808aa35289a6e6fd056defeb9f73d309d43",
+  "package-browser-extension|Package browser extensions": "a36ad9657587b4c868a9ba38ae4246f52c2a2cb6d5fd4e2eeb8c498d35990a93",
   "package-browser-extension|Verify browser extension asset set": "f75d416f0b832a307b0820123f4eb8a9318561734b4249f56e8d36be9d56246b",
   "attach-browser-extension-assets|Verify immutable browser extension artifact identity": "dcfc8adc9cfe1836b7290a3d2100001f84fa68af97c51b5969e176985eca33ca",
   "attach-browser-extension-assets|Download and extract verified browser extension artifact": "1dda8d720c3ad3fc6fdc88d28c6ebf0ae9e8cc8fa6be77d3b361b38a3c236cb8",
