@@ -276,7 +276,8 @@ jobs:
             archive: tar.gz
             arch: x86_64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
+    # Cold Intel CLI + SDK builds have exceeded 45m before artifact verification.
+    timeout-minutes: ${{ matrix.platform == 'macos-x86_64' && 90 || 45 }}
     permissions:
       actions: read
       contents: read
