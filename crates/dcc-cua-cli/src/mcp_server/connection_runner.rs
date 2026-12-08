@@ -82,7 +82,7 @@ async fn run_connection_with_owner_exit<R: AsyncBufRead + Unpin, W: AsyncWrite +
             tokio::select! {
                 res = run_transport(&mut server, input, output, &mut reason, framing) => res,
                 () = notify.notified() => {
-                    reason = CloseReason::ClientEof;
+                    reason = CloseReason::ProcessExited;
                     exited_due_to_owner = true;
                     Ok(())
                 }
