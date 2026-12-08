@@ -37,7 +37,7 @@ type Job = {
   outputs?: Record<string, unknown>;
   permissions?: Record<string, string>;
   steps?: Step[];
-  "timeout-minutes"?: number;
+  "timeout-minutes"?: number | string;
 };
 
 type Workflow = {
@@ -478,13 +478,21 @@ function validateReleaseWorkflow(source: string): void {
     const permissions = expectedPermissions[jobName];
     assert.ok(permissions, `unexpected ${jobName} job`);
     assert.deepEqual(job.permissions, permissions);
-    const maximumTimeout = jobName === "verify-source-ci" ? 250 : 45;
-    assert.ok(
-      Number.isInteger(job["timeout-minutes"]) &&
-        (job["timeout-minutes"] ?? 0) > 0 &&
-        (job["timeout-minutes"] ?? 0) <= maximumTimeout,
-      `${jobName} must have a bounded timeout`,
-    );
+    const timeout = job["timeout-minutes"];
+    if (jobName === "build") {
+      assert.equal(
+        timeout,
+        "${{ matrix.platform == 'macos-x86_64' && 90 || 45 }}",
+        "build must use the reviewed bounded timeout",
+      );
+    } else {
+      const maximumTimeout = jobName === "verify-source-ci" ? 250 : 45;
+      assert.ok(
+        typeof timeout === "number" && Number.isInteger(timeout) &&
+          timeout > 0 && timeout <= maximumTimeout,
+        `${jobName} must have a bounded timeout`,
+      );
+    }
     assert.deepEqual(
       steps(job).map(stepIdentity),
       STEP_ALLOWLIST[jobName],
@@ -918,6 +926,26 @@ function validateReleaseWorkflow(source: string): void {
 
 test("release workflow is immutable, least-privilege, and source-bound", () => {
   validateReleaseWorkflow(readFileSync(WORKFLOW_URL, "utf8"));
+});
+
+test("native release build rejects unreviewed time budgets", () => {
+  const source = readFileSync(WORKFLOW_URL, "utf8");
+  for (const timeout of [
+    undefined, 0, 45, 90,
+    "${{ inputs.timeout }}",
+    "${{ matrix.platform == 'macos-x86_64' && 999999 || 45 }}",
+  ]) {
+    const mutation = mutateWorkflow(source, (workflow) => {
+      const job = requiredJob(workflow.jobs ?? {}, "build");
+      if (timeout === undefined) delete job["timeout-minutes"];
+      else job["timeout-minutes"] = timeout;
+    });
+    assert.throws(
+      () => validateReleaseWorkflow(mutation),
+      /build must use the reviewed bounded timeout/,
+      String(timeout),
+    );
+  }
 });
 
 test("extension publication waits for native success and admits extension-only runs", () => {
