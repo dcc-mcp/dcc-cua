@@ -531,11 +531,27 @@ impl HostProcess {
     }
 }
 
-fn configure_host_process(_command: &mut Command) {
+/// Configure a spawned Host process so a suppressed test caller does not leak
+/// Buddy overlays into an automated run. A spawned Host is a release binary
+/// outside `target/.../deps/`, so its own test-binary path heuristic cannot
+/// detect a `cargo test` GUI E2E run; the caller's decision must be passed down.
+///
+/// When the caller forces Buddy on (`DCC_BUDDY_MODE=force` /
+/// `SIDECARKIT_MODE=force`), no hint is injected and the inherited override
+/// reaches the child unchanged, preserving the explicit force opt-in.
+pub fn configure_spawned_host(command: &mut std::process::Command) {
+    if sidecarkit::is_suppressed("DCC_BUDDY") {
+        command.env("DCC_BUDDY_DISABLE", "1");
+    }
     #[cfg(windows)]
     {
-        _command.creation_flags(HOST_CREATE_NO_WINDOW);
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(HOST_CREATE_NO_WINDOW);
     }
+}
+
+fn configure_host_process(command: &mut Command) {
+    configure_spawned_host(command.as_std_mut());
 }
 
 #[cfg(windows)]

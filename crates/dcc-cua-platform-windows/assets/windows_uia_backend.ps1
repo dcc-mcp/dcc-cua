@@ -155,8 +155,25 @@ function Cached-Pattern-Checked([System.Windows.Automation.AutomationElement]$el
   return $null
 }
 
+function Is-Non-Secret-Selection-ControlType([string]$controlType) {
+  return $controlType -cin @(
+    "ControlType.RadioButton",
+    "ControlType.TabItem",
+    "ControlType.ListItem",
+    "ControlType.TreeItem",
+    "ControlType.Text",
+    "ControlType.Group",
+    "ControlType.StatusBar",
+    "ControlType.Header",
+    "ControlType.HeaderItem"
+  )
+}
+
 function Has-Authentication-Secret-Marker-From-Facts($facts) {
   try {
+    if (Is-Non-Secret-Selection-ControlType ([string]$facts.control_type)) {
+      return $false
+    }
     $normalized = ((([string]$facts.name) + " " + ([string]$facts.automation_id) + " " + ([string]$facts.class_name)) -replace '[^A-Za-z0-9]+', ' ').Trim().ToLowerInvariant()
     foreach ($phrase in @("password", "credential", "authentication code", "auth code", "verification code", "one time code", "passcode")) {
       if ($normalized.Contains($phrase)) { return $true }
@@ -356,10 +373,12 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
   $script:nodeCount = $script:nodeCount + 1
   $cached = if ($script:snapshotCached) { $element.Cached } else { $element.Current }
   $isPassword = [bool]$cached.IsPassword
+  $controlTypeName = [string]$cached.ControlType.ProgrammaticName
   $secretFacts = @{
     name = [string]$cached.Name
     automation_id = [string]$cached.AutomationId
     class_name = [string]$cached.ClassName
+    control_type = $controlTypeName
   }
   $policyFacts = @{
     is_password = $isPassword
@@ -367,6 +386,7 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     name = $secretFacts.name
     automation_id = $secretFacts.automation_id
     class_name = $secretFacts.class_name
+    control_type = $controlTypeName
   }
   $redactValue = $isPassword -or [bool]$policyFacts.secret_marker
   if ($script:snapshotCached) {
@@ -450,6 +470,7 @@ function Has-Authentication-Secret-Marker([System.Windows.Automation.AutomationE
       name = [string]$current.Name
       automation_id = [string]$current.AutomationId
       class_name = [string]$current.ClassName
+      control_type = [string]$current.ControlType.ProgrammaticName
     }
   } catch {
     return $true
@@ -458,6 +479,7 @@ function Has-Authentication-Secret-Marker([System.Windows.Automation.AutomationE
 
 function Control-Policy-Category-From-Facts($facts) {
   if ([bool]$facts.is_password -or [bool]$facts.secret_marker) { return "credential" }
+  $nonSecretSelection = Is-Non-Secret-Selection-ControlType ([string]$facts.control_type)
   $text = (([string]$facts.name) + " " + ([string]$facts.automation_id) + " " + ([string]$facts.class_name)).ToLowerInvariant()
   foreach ($needle in @("windows run", "command prompt", "powershell", "terminal")) {
     if ($text.Contains($needle)) { return "hard_deny" }
@@ -465,7 +487,7 @@ function Control-Policy-Category-From-Facts($facts) {
   foreach ($needle in @("password", "credential", "authentication code", "security settings", "privacy settings")) {
     if ($text.Contains($needle)) {
       if ($needle -in @("security settings", "privacy settings")) { return "account_security" }
-      return "credential"
+      if (-not $nonSecretSelection) { return "credential" }
     }
   }
   if ((Is-Common-Save-Label ([string]$facts.name)) -or
@@ -514,6 +536,7 @@ function Control-Policy-Tier([System.Windows.Automation.AutomationElement]$eleme
       name = [string]$current.Name
       automation_id = [string]$current.AutomationId
       class_name = [string]$current.ClassName
+      control_type = [string]$current.ControlType.ProgrammaticName
     }
   } catch { return "hard_deny" }
 }
@@ -527,6 +550,7 @@ function Control-Policy-Category([System.Windows.Automation.AutomationElement]$e
       name = [string]$current.Name
       automation_id = [string]$current.AutomationId
       class_name = [string]$current.ClassName
+      control_type = [string]$current.ControlType.ProgrammaticName
     }
   } catch { return "hard_deny" }
 }

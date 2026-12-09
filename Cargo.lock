@@ -1250,6 +1250,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "sidecarkit",
  "tempfile",
  "thiserror 2.0.19",
  "tokio",
@@ -1265,6 +1266,7 @@ dependencies = [
  "dcc-cua-workspace-hack",
  "rstest",
  "serde_json",
+ "sidecarkit",
  "tempfile",
  "thiserror 2.0.19",
  "tokio",
@@ -1343,6 +1345,7 @@ dependencies = [
  "serde_jcs",
  "serde_json",
  "sha2",
+ "sidecarkit",
  "tempfile",
  "thiserror 2.0.19",
  "tokio",
@@ -4718,6 +4721,20 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "sidecarkit"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "13ffcc7094e0149e147c0bd208c37355173cebb8da2d5d2968ed9da219ecc0ca"
+dependencies = [
+ "ipckit",
+ "semver",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.19",
+ "tracing",
+]
 
 [[package]]
 name = "signal-hook-registry"

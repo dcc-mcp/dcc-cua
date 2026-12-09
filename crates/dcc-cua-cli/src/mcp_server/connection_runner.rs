@@ -7,6 +7,8 @@ use super::super::connection_diagnostics::{
     CloseReason, ConnectionDiagnostics, RuntimeBuildIdentity,
 };
 use super::framing::Framing;
+use super::stdin_reader::StdinReader;
+use super::stdout_writer::StdoutWriter;
 use super::transport::run_transport;
 use super::{TaskAuthorizationServer, workflows};
 
@@ -29,16 +31,44 @@ pub(crate) async fn run(
     server.host_route = host_route;
     server.workflows = workflows::startup_policy()?;
     server.diagnostics = Some(ConnectionDiagnostics::new(runtime_build(), diagnostics_dir));
-    let mut input = BufReader::new(tokio::io::stdin());
-    let mut output = BufWriter::new(tokio::io::stdout());
-    run_connection(server, &mut input, &mut output, framing).await
+    // Read stdin on a detached thread: Tokio's `io::stdin()` blocks a runtime
+    // worker that cannot be cancelled, so a held-open pipe would keep the process
+    // alive after the owner exits and ordered cleanup has finished.
+    let mut input = BufReader::new(StdinReader::spawn());
+    // Write stdout on a detached thread: a readerless stdout pipe can block a
+    // runtime worker forever, preventing ordered shutdown after the owner
+    // exits. The async adapter makes each write cancellable by owner exit.
+    let mut output = BufWriter::new(StdoutWriter::spawn());
+    // Keep the watch handle alive until connection shutdown completes. The
+    // transport drains in-flight work when the signal fires instead of
+    // cancelling the RPC mid-rollback.
+    let parent = sidecarkit::watch_parent("DCC_CUA");
+    run_connection_with_owner_exit(
+        server,
+        &mut input,
+        &mut output,
+        framing,
+        Some(parent.signal()),
+    )
+    .await
 }
 
+#[allow(dead_code)]
 pub(super) async fn run_connection<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
+    server: TaskAuthorizationServer,
+    input: &mut R,
+    output: &mut W,
+    framing: Framing,
+) -> Result<(), Box<dyn Error>> {
+    run_connection_with_owner_exit(server, input, output, framing, None).await
+}
+
+async fn run_connection_with_owner_exit<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin>(
     mut server: TaskAuthorizationServer,
     input: &mut R,
     output: &mut W,
     framing: Framing,
+    owner_signal: Option<sidecarkit::ShutdownSignal>,
 ) -> Result<(), Box<dyn Error>> {
     let mut reason = CloseReason::InputError;
     if framing == Framing::Terminal {
@@ -46,7 +76,19 @@ pub(super) async fn run_connection<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpi
             "name": "dcc-cua-task-jsonl", "title": "DCC-CUA CLI", "version": env!("CARGO_PKG_VERSION")
         }}));
     }
-    let result = run_transport(&mut server, input, output, &mut reason, framing).await;
+    // The owner signal only interrupts the transport's next frame read. An
+    // in-flight `handle_rpc` runs to completion and its response is written
+    // before the drain; ordered shutdown (task revoke, owned-host session stop
+    // and acknowledgement) then runs in full before this function returns.
+    let result = run_transport(
+        &mut server,
+        input,
+        output,
+        &mut reason,
+        framing,
+        owner_signal.as_ref(),
+    )
+    .await;
     server.update_diagnostics();
     if let Some(diagnostics) = server.diagnostics.as_mut() {
         diagnostics.close(reason);
@@ -110,3 +152,6 @@ impl ScriptServerSession {
         cleanup_failures
     }
 }
+
+#[cfg(test)]
+mod tests;

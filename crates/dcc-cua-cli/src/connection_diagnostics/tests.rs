@@ -206,6 +206,20 @@ fn unavailable_registry_preserves_current_resource_without_touching_transport() 
 }
 
 #[rstest]
+fn write_pending_is_published_and_cleared_on_close() {
+    let (_temporary, path) = directory();
+    let mut diagnostics = ConnectionDiagnostics::new(build(), Some(path.clone()));
+    assert!(!list_connections(Some(path.clone())).connections[0].write_pending);
+    diagnostics.set_write_pending(true);
+    assert!(list_connections(Some(path.clone())).connections[0].write_pending);
+    diagnostics.set_write_pending(false);
+    assert!(!list_connections(Some(path.clone())).connections[0].write_pending);
+    diagnostics.set_write_pending(true);
+    diagnostics.close(CloseReason::ProcessExited);
+    assert!(!list_connections(Some(path)).connections[0].write_pending);
+}
+
+#[rstest]
 fn querying_absent_registry_is_read_only_and_returns_an_explicit_limit() {
     let (_temporary, path) = directory();
     let report = list_connections(Some(path.clone()));

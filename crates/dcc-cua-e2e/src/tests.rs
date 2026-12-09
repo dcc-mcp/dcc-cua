@@ -471,6 +471,7 @@ async fn start_endpoint_clients(
         .arg(&endpoint)
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
+    dcc_cua_client::configure_spawned_host(&mut host_command);
     reaper
         .spawn(&mut host_command)
         .expect("launch endpoint dcc-cua Host");

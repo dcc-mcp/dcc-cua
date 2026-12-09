@@ -130,6 +130,10 @@ pub struct ConnectionRecord {
     pub created_at_unix_ms: u64,
     pub last_activity_at_unix_ms: u64,
     pub request_in_flight: bool,
+    /// A response write is awaiting the detached stdout writer's ack. A write
+    /// that stays pending on a readerless pipe is released on owner exit.
+    #[serde(default)]
+    pub write_pending: bool,
     pub initialized_at_unix_ms: Option<u64>,
     pub closed_at_unix_ms: Option<u64>,
     pub state: ConnectionState,
@@ -177,6 +181,7 @@ impl ConnectionDiagnostics {
                 created_at_unix_ms: now,
                 last_activity_at_unix_ms: now,
                 request_in_flight: false,
+                write_pending: false,
                 initialized_at_unix_ms: None,
                 closed_at_unix_ms: None,
                 state: ConnectionState::Connected,
@@ -262,6 +267,13 @@ impl ConnectionDiagnostics {
         }
     }
 
+    pub fn set_write_pending(&mut self, pending: bool) {
+        if self.record.write_pending != pending {
+            self.record.write_pending = pending;
+            self.publish();
+        }
+    }
+
     pub fn close(&mut self, reason: CloseReason) {
         if self.record.state == ConnectionState::Closed {
             return;
@@ -271,6 +283,7 @@ impl ConnectionDiagnostics {
         self.record.closed_at_unix_ms = Some(now);
         self.record.state = ConnectionState::Closed;
         self.record.request_in_flight = false;
+        self.record.write_pending = false;
         self.record.close_reason = Some(reason);
         self.record.close_reason_source = Some("observed".into());
         self.record.shutdown.cleanup_status = CleanupStatus::Pending;

@@ -267,3 +267,101 @@ fn rebind_never_retargets_a_removed_or_ambiguous_element() {
         .is_err()
     );
 }
+
+#[cfg(windows)]
+#[rstest]
+fn powershell_credential_policy_is_role_aware_for_non_secret_selection_controls() {
+    let _guard = super::policy_fixture_test_guard();
+    let mut worker = super::UiaWorker::start().expect("start role-aware policy fixture worker");
+    for (control_type, is_password, name, expected_tier, expected_category) in [
+        (
+            "ControlType.RadioButton",
+            false,
+            "Yes, I need to provide credentials, accounts, or other info for testers",
+            "task_grant",
+            "ordinary",
+        ),
+        (
+            "ControlType.TabItem",
+            false,
+            "Partner Center credentials",
+            "task_grant",
+            "ordinary",
+        ),
+        (
+            "ControlType.Text",
+            false,
+            "Does a tester need credentials, accounts, or any other info?",
+            "task_grant",
+            "ordinary",
+        ),
+        (
+            "ControlType.Edit",
+            false,
+            "Enter credentials",
+            "action_confirmation",
+            "credential",
+        ),
+        (
+            "ControlType.Edit",
+            false,
+            "Authentication code",
+            "action_confirmation",
+            "credential",
+        ),
+        (
+            "ControlType.CheckBox",
+            false,
+            "Show password",
+            "action_confirmation",
+            "credential",
+        ),
+        (
+            "ControlType.Button",
+            false,
+            "Submit credentials",
+            "action_confirmation",
+            "credential",
+        ),
+        (
+            "ControlType.RadioButton",
+            true,
+            "Yes, I need to provide credentials",
+            "action_confirmation",
+            "credential",
+        ),
+    ] {
+        let facts = json!({
+            "is_password": is_password,
+            "secret_marker": false,
+            "name": name,
+            "automation_id": "",
+            "class_name": "",
+            "control_type": control_type,
+        });
+        let tier = super::evaluate_policy_fixture(
+            &mut worker,
+            json!({
+                "operation": "control_policy_tier",
+                "facts": facts.clone(),
+            }),
+        )
+        .expect("tier fixture response");
+        assert_eq!(
+            tier["result"], expected_tier,
+            "unexpected tier for {control_type} ({name})"
+        );
+        let category = super::evaluate_policy_fixture(
+            &mut worker,
+            json!({
+                "operation": "control_policy_category",
+                "facts": facts,
+            }),
+        )
+        .expect("category fixture response");
+        assert_eq!(
+            category["result"], expected_category,
+            "unexpected category for {control_type} ({name})"
+        );
+    }
+}
