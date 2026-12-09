@@ -1242,6 +1242,7 @@ dependencies = [
  "dcc-cua-workspace-hack",
  "keyring",
  "libc",
+ "platform-macos",
  "platform-windows",
  "reqwest",
  "rstest",
