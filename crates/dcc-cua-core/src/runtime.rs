@@ -1524,7 +1524,25 @@ pub(crate) fn tool_schema_from_inventory(
         })
 }
 
+/// Disable the upstream marker during startup. A failure here means the
+/// session may be half-started, so it is safe to end the upstream session.
 async fn disable_session_marker(
+    driver: &ComputerUseDriver,
+    session_id: &str,
+    context: &str,
+) -> ComputerUseResult<()> {
+    if let Err(error) = disable_session_marker_without_cleanup(driver, session_id, context).await {
+        cleanup_started_session(driver, session_id).await;
+        return Err(error);
+    }
+    Ok(())
+}
+
+/// Disable the upstream marker for a live handoff. The session is already
+/// active and owned by the Host: a failed marker update must leave it running
+/// so retry and subsequent requests still work. Only startup uses the
+/// cleanup-triggering variant above.
+async fn disable_session_marker_without_cleanup(
     driver: &ComputerUseDriver,
     session_id: &str,
     context: &str,
@@ -1538,18 +1556,8 @@ async fn disable_session_marker(
         json!({"session": session_id, "enabled": false}).to_string(),
         context,
     )
-    .await;
-    let result = match result {
-        Ok(result) => result,
-        Err(error) => {
-            cleanup_started_session(driver, session_id).await;
-            return Err(error);
-        }
-    };
-    if let Err(error) = ensure_tool_ok(context, &result) {
-        cleanup_started_session(driver, session_id).await;
-        return Err(error);
-    }
+    .await?;
+    ensure_tool_ok(context, &result)?;
     Ok(())
 }
 
@@ -1888,6 +1896,25 @@ impl ComputerUseDesktopSession {
         }
         self.suppress_upstream_cursor_marker = false;
         self.marker.backend = "cua-driver-sdk";
+        Ok(())
+    }
+
+    /// Delegate only after the Host has confirmed the companion's session.
+    pub async fn delegate_upstream_cursor_marker(&mut self) -> ComputerUseResult<()> {
+        if self.suppress_upstream_cursor_marker {
+            return Ok(());
+        }
+        if self.active {
+            disable_session_marker_without_cleanup(
+                &self.driver,
+                &self.session_id,
+                "delegate CUA desktop marker",
+            )
+            .await?;
+        }
+        self.suppress_upstream_cursor_marker = true;
+        self.marker.backend = "dcc-buddy";
+        self.marker.visible = false;
         Ok(())
     }
 

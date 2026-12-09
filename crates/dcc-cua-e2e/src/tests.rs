@@ -616,7 +616,7 @@ async fn controlled_electron_round_trip() {
     )
     .await;
     assert_eq!(opened.value["marker"]["visible"], true);
-    assert_eq!(opened.value["banner"]["managed_by"], "dcc-buddy");
+    assert_eq!(opened.value["banner"]["managed_by"], "dcc-cua");
     // The exterior execution frame is a live fence state: the worker exposes it
     // only while the exact target is foreground, after session_opened is built.
     // session_opened therefore reports the stable contract fields, not a frame
