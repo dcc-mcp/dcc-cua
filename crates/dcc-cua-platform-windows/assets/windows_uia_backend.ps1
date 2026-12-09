@@ -218,6 +218,17 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     $rangeValuePatternAvailable = Pattern-Available $element ([System.Windows.Automation.RangeValuePattern]::Pattern)
     $checked = Pattern-Checked $element
   }
+  # Native Win32 Edit controls inside #32770 dialogs often lack ValuePattern.
+  # Read their text via WM_GETTEXT so value-based readback remains possible.
+  # Use the guarded Try-Get-NativeEditText helper: it performs a live
+  # IsPassword check and rejects password/secret controls before reading.
+  if ($null -eq $valuePattern.value -and -not $redactValue -and
+      ([string]$cached.ClassName).Equals("Edit", [System.StringComparison]::OrdinalIgnoreCase)) {
+    try {
+      $nativeText = Try-Get-NativeEditText $element
+      if ($null -ne $nativeText) { $valuePattern.value = $nativeText }
+    } catch {}
+  }
   $runtimeId = Runtime-Id $element
   $children = @()
   if ($depth -lt $payload.max_depth -and $script:nodeCount -lt $payload.max_nodes) {
@@ -1055,6 +1066,79 @@ function Verify-SetText-Readback(
   return $result
 }
 
+function Find-Live-By-AutomationId($root, [string]$automationId) {
+  if ($null -eq $root -or [string]::IsNullOrEmpty($automationId)) { return $null }
+  $queue = [System.Collections.Generic.Queue[object]]::new()
+  $queue.Enqueue(@($root, 0))
+  $visited = 0
+  while ($queue.Count -gt 0 -and $visited -lt 5000) {
+    $item = $queue.Dequeue()
+    $node = $item[0]
+    $depth = [int]$item[1]
+    $visited++
+    try {
+      if ([string]$node.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $true) -ceq $automationId) {
+        return $node
+      }
+      if ($depth -ge 16) { continue }
+      $children = $node.FindAll($ChildScope, $TrueCondition)
+      for ($i = 0; $i -lt $children.Count; $i++) { $queue.Enqueue(@($children.Item($i), $depth + 1)) }
+    } catch {}
+  }
+  return $null
+}
+
+function Read-Live-FileDialog-Text($root, [string]$automationId) {
+  $element = Find-Live-By-AutomationId $root $automationId
+  if ($null -eq $element) { return $null }
+  try {
+    $info = $element.Current
+    if ([bool]$info.IsPassword) { return $null }
+    $pattern = $null
+    if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+      try {
+        $value = $pattern.Current.Value
+        if ($value -is [string]) { return $value }
+      } catch {}
+    }
+    # Native dialog Edit controls often lack ValuePattern; use the guarded
+    # helper that rechecks live IsPassword/ES_PASSWORD before reading.
+    return Try-Get-NativeEditText $element
+  } catch {}
+  return $null
+}
+
+function File-Dialog-Path-Matches($live, [string]$expected) {
+  if ($null -eq $live) { return $false }
+  return ([string]$live).TrimEnd("`r", "`n").Equals($expected, [System.StringComparison]::Ordinal)
+}
+
+function File-Dialog-Filter-Matches($live, [string]$expected) {
+  if ($null -eq $live) { return $false }
+  return ([string]$live).ToLowerInvariant().Contains($expected.ToLowerInvariant())
+}
+
+function Confirm-FileDialog-Expectations($root) {
+  $expectedPath = [string]$payload.action.expected_file_path
+  $expectedFilter = [string]$payload.action.expected_filter
+  if ([string]::IsNullOrEmpty($expectedPath) -and [string]::IsNullOrEmpty($expectedFilter)) {
+    return @{ok = $true}
+  }
+  if (-not [string]::IsNullOrEmpty($expectedPath)) {
+    $live = Read-Live-FileDialog-Text $root "1148"
+    if (-not (File-Dialog-Path-Matches $live $expectedPath)) {
+      return @{ok = $false; error = "stale_observation"; message = "The file name changed before confirmation; refusing to click Open."}
+    }
+  }
+  if (-not [string]::IsNullOrEmpty($expectedFilter)) {
+    $liveFilter = Read-Live-FileDialog-Text $root "1136"
+    if (-not (File-Dialog-Filter-Matches $liveFilter $expectedFilter)) {
+      return @{ok = $false; error = "stale_observation"; message = "The active file filter changed before confirmation; refusing to click Open."}
+    }
+  }
+  return @{ok = $true}
+}
+
 function Invoke-Action($element) {
   $action = [string]$payload.action.action
   if ($action -eq "focus") {
@@ -1103,6 +1187,8 @@ function Invoke-Action($element) {
     return @{ok = $false; error = "unsupported_action"; message = "select_option requires SelectionItemPattern"}
   }
   if ($action -eq "click") {
+    $expectation = Confirm-FileDialog-Expectations $root
+    if (-not [bool]$expectation.ok) { return $expectation }
     $pattern = $null
     if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
       try {
@@ -1202,6 +1288,12 @@ function Invoke-UiaRequest($requestPayload) {
         }
         "resolve_set_text_readback_poll" {
           return @{ok = $true; result = Resolve-SetText-Readback-Poll-From-Samples $requestPayload.samples}
+        }
+        "file_dialog_path_matches" {
+          return @{ok = $true; result = File-Dialog-Path-Matches $requestPayload.live $requestPayload.expected}
+        }
+        "file_dialog_filter_matches" {
+          return @{ok = $true; result = File-Dialog-Filter-Matches $requestPayload.live $requestPayload.expected}
         }
         default {
           return @{ok = $false; error = "unsupported_action"; message = "Unknown policy fixture operation."}

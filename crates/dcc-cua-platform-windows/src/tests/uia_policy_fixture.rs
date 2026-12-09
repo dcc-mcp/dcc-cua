@@ -192,3 +192,75 @@ fn native_edit_set_text_policy_requires_visible_enabled_non_password_edit_handle
         assert_eq!(response["result"], expected, "guard field {field}");
     }
 }
+
+#[rstest]
+fn file_dialog_dispatch_assertions_fail_closed_on_changed_path_or_filter() {
+    let _guard = policy_fixture_test_guard();
+    let mut worker = UiaWorker::start().expect("start file-dialog assertion fixture worker");
+
+    fn assert_fixture(
+        worker: &mut UiaWorker,
+        operation: &str,
+        live: serde_json::Value,
+        expected: &str,
+    ) -> bool {
+        evaluate_policy_fixture(
+            worker,
+            json!({"operation":operation,"live":live,"expected":expected}),
+        )
+        .expect("file-dialog assertion fixture response")["result"]
+            .as_bool()
+            .expect("boolean assertion result")
+    }
+
+    let path = "C:/pictures/photo.png";
+    assert!(assert_fixture(
+        &mut worker,
+        "file_dialog_path_matches",
+        json!(path),
+        path
+    ));
+    assert!(assert_fixture(
+        &mut worker,
+        "file_dialog_path_matches",
+        json!(format!("{path}\r\n")),
+        path
+    ));
+    assert!(!assert_fixture(
+        &mut worker,
+        "file_dialog_path_matches",
+        json!("C:/pictures/other.png"),
+        path
+    ));
+    assert!(!assert_fixture(
+        &mut worker,
+        "file_dialog_path_matches",
+        json!(null),
+        path
+    ));
+
+    assert!(assert_fixture(
+        &mut worker,
+        "file_dialog_filter_matches",
+        json!("Images (*.png)"),
+        "png"
+    ));
+    assert!(assert_fixture(
+        &mut worker,
+        "file_dialog_filter_matches",
+        json!("Images (*.PNG)"),
+        "Png"
+    ));
+    assert!(!assert_fixture(
+        &mut worker,
+        "file_dialog_filter_matches",
+        json!("Images (*.png)"),
+        "jpeg"
+    ));
+    assert!(!assert_fixture(
+        &mut worker,
+        "file_dialog_filter_matches",
+        json!(null),
+        "png"
+    ));
+}

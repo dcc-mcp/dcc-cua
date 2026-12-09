@@ -80,6 +80,8 @@ impl WindowsUiaFallback {
             element_token: action.element_token.clone(),
             text: action.text.clone(),
             checked: None,
+            expected_file_path: action.expected_file_path.clone(),
+            expected_filter: action.expected_filter.clone(),
             delivery_mode: action.delivery_mode.clone(),
         };
         let value = tokio::task::spawn_blocking(move || {

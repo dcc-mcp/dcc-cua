@@ -14,6 +14,7 @@ mod desktop_context;
 mod diagnostics_only;
 mod driver_factory;
 mod execution_fence;
+pub mod file_dialog;
 mod input_state;
 mod interactive_desktop;
 mod live_observation;
@@ -123,6 +124,8 @@ pub use semantic_memory::{
 };
 pub use session_health::*;
 pub use window_target::native_inventory as native_window_inventory;
+#[cfg(windows)]
+pub use window_target::{windows_file_dialogs_for_owner, windows_owner_chain};
 
 #[cfg(test)]
 mod tests;

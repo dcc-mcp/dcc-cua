@@ -210,6 +210,10 @@ pub struct UiaAction {
     pub element_token: Option<String>,
     pub text: Option<String>,
     pub checked: Option<bool>,
+    /// Dispatch-time file-dialog confirmation assertions. The backend re-reads
+    /// the live filename/filter and refuses to click when either changed.
+    pub expected_file_path: Option<String>,
+    pub expected_filter: Option<String>,
     pub delivery_mode: Option<String>,
 }
 

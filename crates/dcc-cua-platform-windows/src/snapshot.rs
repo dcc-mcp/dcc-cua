@@ -5,6 +5,12 @@ use crate::UiaError;
 
 pub(crate) const TOKEN_PREFIX: &str = "dcc-wuia";
 
+/// Well-known automation ids of the native `#32770` common file dialog.
+mod file_dialog_ids {
+    pub(crate) const FILE_NAME_EDIT_AUTOMATION_ID: &str = "1148";
+    pub(crate) const FILE_OPEN_BUTTON_AUTOMATION_ID: &str = "1";
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ElementFence {
     pub control_id: String,
@@ -174,6 +180,10 @@ fn role(node: &Value) -> String {
     let stripped = control_type
         .strip_prefix("ControlType.")
         .unwrap_or(&control_type);
+    // Native Win32 common dialogs report `ControlType.Pane` (or no control
+    // type at all) for their Edit/Button/ComboBox children, which breaks
+    // role-based matching. Fall back to the class name first, then to the
+    // well-known `#32770` automation ids when no class name is reported.
     if stripped.is_empty() || stripped == "Pane" {
         let class_name = string(node, "class_name");
         if class_name.eq_ignore_ascii_case("Edit") {
@@ -187,6 +197,17 @@ fn role(node: &Value) -> String {
         {
             return "ComboBox".to_owned();
         }
+        // A reported but unrecognized class is authoritative (e.g.
+        // DirectUIHWND); the automation ids must not override it.
+        if class_name.is_empty() {
+            let automation_id = string(node, "automation_id");
+            if automation_id == file_dialog_ids::FILE_NAME_EDIT_AUTOMATION_ID {
+                return "Edit".to_owned();
+            }
+            if automation_id == file_dialog_ids::FILE_OPEN_BUTTON_AUTOMATION_ID {
+                return "Button".to_owned();
+            }
+        }
     }
     stripped.to_owned()
 }
@@ -198,3 +219,6 @@ fn string(value: &Value, key: &str) -> String {
         .unwrap_or_default()
         .to_owned()
 }
+
+#[cfg(test)]
+mod tests;

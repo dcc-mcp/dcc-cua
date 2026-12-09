@@ -99,6 +99,8 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--escalate",
     "--escalation-detail",
     "--escalation-reason",
+    "--discover",
+    "--expect-filter",
     "--etag",
     "--export-frame",
     "--extension-id",
@@ -748,6 +750,8 @@ pub(super) fn global_help_text() -> String {
   desktop-act --action-json JSON [--session ID] [--output FILE]
   clipboard-read --app APP|--pid PID|--window-id ID|--title TITLE [--include-text]
   clipboard-write --app APP|--pid PID|--window-id ID|--title TITLE --text TEXT|--image-path FILE|--file-path FILE
+  file-dialog --window-id BROWSER_ID [--expect-filter TEXT] --file-path ABS_PATH   # fill + confirm #32770 picker
+  file-dialog --window-id BROWSER_ID --discover                                    # read-only dialog discovery
   doctor [--route full|visual|semantic] [--via auto|host|local] [--endpoint PATH|--spawn BINARY]
   doctor --context-only            # borrowed current-executor metadata; no input-desktop/cursor/foreground queries
   doctor --diagnostics-only        # local diagnostics including cursor probes; no SDK startup
