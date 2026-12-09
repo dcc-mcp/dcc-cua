@@ -3,8 +3,23 @@ use std::time::Duration;
 use tokio::time::{Instant, sleep_until, timeout_at};
 
 pub(super) async fn wait_for_marker(
-    mut capture: impl AsyncFnMut() -> HostResponse,
+    capture: impl AsyncFnMut() -> HostResponse,
     marker: &str,
+    budget: Duration,
+    interval: Duration,
+) -> Result<HostResponse, String> {
+    wait_for_markers(capture, &[marker], budget, interval).await
+}
+
+/// Wait until every required marker is present in the same AX observation.
+///
+/// `find` reads the cached snapshot root, so a readiness check that only waits
+/// for one marker can return before later DOM fields enter the renderer's AX
+/// tree on slower hosts. Requiring all markers on one snapshot keeps the
+/// cached root that `find` reads consistent with the locator the test needs.
+pub(super) async fn wait_for_markers(
+    mut capture: impl AsyncFnMut() -> HostResponse,
+    markers: &[&str],
     budget: Duration,
     interval: Duration,
 ) -> Result<HostResponse, String> {
@@ -17,7 +32,7 @@ pub(super) async fn wait_for_marker(
             format!("fixture AX deadline after {attempts} observations; last root: {last_root}")
         })?;
         let root = snapshot.value["root"].to_string();
-        if root.contains(marker) {
+        if markers.iter().all(|marker| root.contains(marker)) {
             return Ok(snapshot);
         }
         last_root = root.chars().take(2_048).collect();
@@ -61,6 +76,30 @@ async fn delayed_ax_tree_returns_the_fresh_ready_observation() {
     .expect("AX tree becomes ready");
     assert_eq!(calls, 3);
     assert_eq!(ready.value["observation_id"], "ready-3");
+}
+
+#[rstest]
+#[tokio::test]
+async fn delayed_field_requires_the_same_observation_as_the_marker() {
+    let mut calls = 0;
+    let ready = wait_for_markers(
+        async || {
+            calls += 1;
+            snapshot(match calls {
+                1 => json!({"root": {"name": "page-marker"}, "observation_id": "marker-1"}),
+                _ => {
+                    json!({"root": {"name": "page-marker txt-input"}, "observation_id": "ready-2"})
+                }
+            })
+        },
+        &["page-marker", "txt-input"],
+        Duration::from_secs(10),
+        Duration::ZERO,
+    )
+    .await
+    .expect("both AX markers appear in one observation");
+    assert_eq!(calls, 2);
+    assert_eq!(ready.value["observation_id"], "ready-2");
 }
 
 #[rstest]
