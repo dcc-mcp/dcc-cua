@@ -468,7 +468,7 @@ async fn external_pixels_only_cli_covers_provider_free_capture_failure_and_clean
             before
         );
     }
-    assert_eq!(started["banner"]["managed_by"], "dcc-buddy");
+    assert_eq!(started["banner"]["managed_by"], "dcc-cua");
     assert_eq!(started["banner"]["stop_key"], "Escape");
     let label = started["marker"]["label"]
         .as_str()
@@ -516,7 +516,7 @@ async fn external_pixels_only_cli_covers_provider_free_capture_failure_and_clean
         .await
         .expect("restart same exact session");
     fixture.block_capture(true);
-    assert_eq!(restarted["banner"]["managed_by"], "dcc-buddy");
+    assert_eq!(restarted["banner"]["managed_by"], "dcc-cua");
     let label = restarted["marker"]["label"]
         .as_str()
         .expect("exact restarted session marker label");

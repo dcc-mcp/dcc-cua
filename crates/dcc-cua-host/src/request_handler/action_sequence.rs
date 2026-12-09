@@ -138,11 +138,17 @@ pub(super) async fn handle_execute_action_sequence(
             buddy::host_target_ref(host),
             &action,
         );
+        let yield_guard = OverlayYieldGuard::yield_if_pixels_only(
+            buddy_client,
+            host.observation_mode,
+            host.target_window_handle,
+        );
         let step_result = timed(
             Phase::NativeAction,
             host.session.perform_action_with_deadline(&action, None),
         )
         .await;
+        drop(yield_guard);
         action.text.zeroize();
         let step_result = host.finish_observation_sensitive_attempt(step_result);
         let step_result = if host.observation_mode == TaskObservationMode::PixelsOnly {

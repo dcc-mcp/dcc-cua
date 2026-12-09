@@ -11,6 +11,9 @@ public static class DccMcpNativeUi {
   private const int EsPassword = 0x0020;
   private const int EsReadOnly = 0x0800;
   private const uint WmSetText = 0x000C;
+  private const uint WmGetText = 0x000D;
+  private const uint WmGetTextLength = 0x000E;
+  private const int MaxNativeEditReadbackChars = 65536;
 
   [StructLayout(LayoutKind.Sequential)]
   private struct NativeRect {
@@ -38,6 +41,9 @@ public static class DccMcpNativeUi {
 
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   public static extern IntPtr SendMessageW(IntPtr hWnd, uint message, IntPtr wParam, string lParam);
+
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")]
+  public static extern IntPtr SendMessageGetText(IntPtr hWnd, uint message, IntPtr wParam, StringBuilder lParam);
 
   [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
   public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
@@ -146,6 +152,10 @@ public static class DccMcpNativeUi {
   }
 
   public static string ReadNativeEditText(IntPtr hWnd, uint expectedProcessId) {
+    return TryGetNativeEditText(hWnd, expectedProcessId);
+  }
+
+  public static string TryGetNativeEditText(IntPtr hWnd, uint expectedProcessId) {
     if (hWnd == IntPtr.Zero) {
       return null;
     }
@@ -153,23 +163,33 @@ public static class DccMcpNativeUi {
     if (GetWindowThreadProcessId(hWnd, out processId) == 0 || processId != expectedProcessId) {
       return null;
     }
+    if (!IsWindowVisible(hWnd)) {
+      return null;
+    }
     var className = new StringBuilder(256);
     if (GetClassName(hWnd, className, className.Capacity) <= 0 ||
         !String.Equals(className.ToString(), "Edit", StringComparison.OrdinalIgnoreCase)) {
       return null;
     }
-    var text = new StringBuilder(32768);
-    int length = SendMessageText(hWnd, WmGetText, (IntPtr)text.Capacity, text);
+    int style = GetWindowLong(hWnd, GwlStyle);
+    if ((style & EsPassword) != 0) {
+      return null;
+    }
+    int length = unchecked((int)SendMessage(hWnd, WmGetTextLength, IntPtr.Zero, IntPtr.Zero).ToInt64());
     if (length < 0) {
       return null;
     }
-    return text.ToString();
+    if (length == 0) {
+      return string.Empty;
+    }
+    int bounded = Math.Min(length, MaxNativeEditReadbackChars);
+    var buffer = new StringBuilder(bounded + 1);
+    int copied = unchecked((int)SendMessageGetText(hWnd, WmGetText, new IntPtr(buffer.Capacity), buffer).ToInt64());
+    if (copied < 0) {
+      return null;
+    }
+    return buffer.ToString(0, Math.Min(copied, buffer.Length));
   }
-
-  private const uint WmGetText = 0x000D;
-
-  [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")]
-  private static extern int SendMessageText(IntPtr hWnd, uint message, IntPtr wParam, StringBuilder lParam);
 }
 "@
 
@@ -245,5 +265,18 @@ function Invoke-NativeEditSetText($element, [string]$text) {
     return [DccMcpNativeUi]::TrySetNativeEditText($handle, [uint32]$info.ProcessId, $text)
   } catch {
     return $false
+  }
+}
+
+function Try-Get-NativeEditText($element) {
+  try {
+    $info = $element.Current
+    if ([bool]$info.IsPassword) { return $null }
+    if (-not ([string]$info.ClassName).Equals("Edit", [System.StringComparison]::OrdinalIgnoreCase)) { return $null }
+    $handle = [IntPtr]::new([long]$info.NativeWindowHandle)
+    if ($handle -eq [IntPtr]::Zero) { return $null }
+    return [DccMcpNativeUi]::TryGetNativeEditText($handle, [uint32]$info.ProcessId)
+  } catch {
+    return $null
   }
 }

@@ -289,7 +289,7 @@ impl PlatformFence {
 
     pub(super) fn status(&self) -> ExecutionFenceStatus {
         ExecutionFenceStatus {
-            managed_by: "dcc-buddy",
+            managed_by: "dcc-cua",
             stop_key: "Escape",
             interrupted: self.interrupted(),
             target_frame_visible: self.input_suppression.execution_frame_visible(),

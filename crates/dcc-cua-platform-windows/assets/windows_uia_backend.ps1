@@ -82,6 +82,10 @@ function Value-Pattern-Metadata([System.Windows.Automation.AutomationElement]$el
       }
     } else {
       $result.available = $false
+      if (-not $redactValue -and (Get-Command Try-Get-NativeEditText -ErrorAction SilentlyContinue)) {
+        $nativeText = Try-Get-NativeEditText $element
+        if ($null -ne $nativeText) { $result.value = $nativeText }
+      }
     }
   } catch {}
   return $result
@@ -99,6 +103,9 @@ function Cached-Value-Pattern-Metadata([System.Windows.Automation.AutomationElem
       $value = $element.GetCurrentPropertyValue([System.Windows.Automation.ValuePattern]::ValueProperty, $true)
       if ($value -is [string]) { $result.value = $value }
     } catch {}
+  } elseif (-not $redactValue -and (Get-Command Try-Get-NativeEditText -ErrorAction SilentlyContinue)) {
+    $nativeText = Try-Get-NativeEditText $element
+    if ($null -ne $nativeText) { $result.value = $nativeText }
   }
   return $result
 }
@@ -1097,6 +1104,10 @@ function Invoke-Action($element) {
       $pattern.Toggle()
       return @{ok = $true; message = "toggled control"}
     }
+    if ($element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
+      $pattern.Select()
+      return @{ok = $true; message = "selected item"}
+    }
     $expandCollapseResult = Invoke-ExpandCollapseClick $element
     if ($null -ne $expandCollapseResult -and $expandCollapseResult.ok) { return $expandCollapseResult }
     if (Invoke-LegacyDefaultAction $element) {
@@ -1115,7 +1126,7 @@ function Invoke-Action($element) {
     return @{
       ok = $false
       error = "unsupported_action"
-      message = "click requires InvokePattern, TogglePattern, ExpandCollapsePattern, LegacyIAccessiblePattern, or a native button handle"
+      message = "click requires InvokePattern, TogglePattern, SelectionItemPattern, ExpandCollapsePattern, LegacyIAccessiblePattern, or a native button handle"
     }
   }
   return @{ok = $false; error = "unsupported_action"; message = "unsupported Windows UIA action"}

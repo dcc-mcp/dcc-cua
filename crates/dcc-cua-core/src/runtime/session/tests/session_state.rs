@@ -1,6 +1,27 @@
 use super::*;
-use crate::runtime::session_status::window_session_state;
+use crate::runtime::session_status::{native_window_session_state, window_session_state};
 use rstest::rstest;
+
+#[rstest]
+fn native_session_state_reports_its_own_lifecycle_and_feedback() {
+    let native = json!({"exists": true, "process_id": 42, "window_handle": 7});
+    let state =
+        native_window_session_state(native.clone(), "pixels", json!({"state":"visual_only"}))
+            .unwrap();
+    assert_eq!(state["structuredContent"]["active"], true);
+    assert_eq!(state["structuredContent"]["native_window"], native);
+    assert_eq!(state["structuredContent"]["effective_scope"], "window");
+    assert_eq!(
+        state["structuredContent"]["lifecycle_source"],
+        "host_exact_window_binding"
+    );
+    assert_eq!(
+        native_window_session_state(json!({"exists": false}), "pixels", Value::Null)
+            .unwrap_err()
+            .code,
+        ComputerUseErrorCode::TargetUnavailable
+    );
+}
 
 #[rstest]
 fn lifecycle_state_retains_the_host_window_contract_and_its_source() {

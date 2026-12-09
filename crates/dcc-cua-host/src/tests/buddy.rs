@@ -27,6 +27,137 @@ use crate::request_handler::buddy::{
     emit_desktop_session_start_detail, emit_session_end, emit_window_session_start,
     emit_window_session_start_detail, invocation_session_id, typing_rect_from_gui_info,
 };
+
+#[rstest]
+fn companion_endpoint_override_is_exclusive_and_prefers_canonical_name() {
+    use crate::request_handler::buddy::companion_endpoints;
+    assert_eq!(
+        companion_endpoints(Some(" agent-test "), Some("old-test")),
+        vec!["agent-test"]
+    );
+    assert_eq!(
+        companion_endpoints(None, Some("old-test")),
+        vec!["old-test"]
+    );
+    assert_eq!(
+        companion_endpoints(Some(" "), Some("old-test")),
+        vec!["old-test"]
+    );
+    #[cfg(windows)]
+    assert_eq!(
+        companion_endpoints(None, None),
+        vec![r"\\.\pipe\agent-buddy-v1", r"\\.\pipe\dcc-buddy-v1"]
+    );
+}
+
+#[rstest]
+fn launch_feedback_exposes_stages_without_executable_arguments() {
+    let (client, _, synced) = mock_buddy_pair();
+    crate::request_handler::buddy::emit_launch_progress(
+        &client,
+        "launch-test",
+        "Maya",
+        None,
+        BuddyStatus::Connecting,
+        "Starting application",
+    );
+    crate::request_handler::buddy::emit_launch_progress(
+        &client,
+        "launch-test",
+        "Maya",
+        Some(42),
+        BuddyStatus::Connecting,
+        "Waiting for application window",
+    );
+    let commands = synced.lock().unwrap();
+    let events: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            BuddyCommand::Emit { event, .. } => Some(event),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(events.len(), 4);
+    assert!(matches!(
+        events[0],
+        BuddyEvent::SessionStart { target: None, .. }
+    ));
+    assert!(
+        matches!(events[2], BuddyEvent::SessionStart { target: Some(target), .. }
+        if target.pid == Some(42) && target.hwnd.is_none())
+    );
+    assert!(matches!(
+        events[3],
+        BuddyEvent::Status {
+            status: BuddyStatus::Connecting,
+            ..
+        }
+    ));
+}
+
+/// Desktop-session snapshots capture pixels through the same feedback path as
+/// window snapshots, so a companion exit must restore the native cursor and
+/// probe for a reconnect on them too.
+#[rstest]
+fn desktop_session_snapshots_use_feedback_recovery() {
+    use crate::request_handler::request_timing::is_feedback_request;
+    assert!(is_feedback_request(&Request::DesktopSessionSnapshot {
+        session_id: "desk-1".into(),
+        task_grant_id: "grant-desk-1".into(),
+        desktop_capability: "cap-desk-1".into(),
+    }));
+    assert!(is_feedback_request(&Request::Snapshot {
+        session_id: "window-1".into(),
+        task_grant_id: "grant-1".into(),
+        window_capability: "cap-1".into(),
+        max_depth: 0,
+        max_nodes: 0,
+        activate_before: false,
+        capture_diagnostics: false,
+        native_capture_popup_window_handles: Vec::new(),
+    }));
+}
+
+/// A launch that succeeded while the companion was absent keeps its PID-bearing
+/// session in `sessions.launches`. Reconnect must replay it with the stored
+/// label and PID and report its waiting status, without any executable path.
+#[rstest]
+fn reconnect_replays_tracked_launch_sessions() {
+    use crate::session_state::HostLaunchSession;
+
+    let (client, _emitted, synced) = mock_buddy_pair();
+    let mut sessions = ConnectionSessions::with_buddy_client(client);
+    sessions.launches.insert(
+        "launch-waiting".into(),
+        HostLaunchSession {
+            runtime_session_id: "runtime-launch-waiting".into(),
+            task_grant_id: "grant-waiting".into(),
+            application_label: "Maya".into(),
+            process_id: 4242,
+        },
+    );
+
+    crate::request_handler::request_timing::replay_tracked_launches(&mut sessions);
+
+    let commands = synced.lock().unwrap();
+    let events: Vec<_> = commands
+        .iter()
+        .filter_map(|command| match command {
+            BuddyCommand::Emit { event, .. } => Some(event),
+            _ => None,
+        })
+        .collect();
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BuddyEvent::SessionStart { session, label, target: Some(target), .. }
+            if session == "launch-waiting" && label == "Maya" && target.pid == Some(4242)
+    )));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        BuddyEvent::Status { session, detail: Some(detail), .. }
+            if session == "launch-waiting" && detail == "Waiting for application window"
+    )));
+}
 use crate::session_state::ConnectionSessions;
 use crate::{CancellationRegistry, HostAction, Request, SnapshotTransport, TaskGrant};
 
@@ -1372,9 +1503,8 @@ fn failed_default_construction_does_not_seed_reconnect_cooldown() {
 
 /// Finding 10: a cached `is_connected == true` that is stale after a daemon
 /// restart must not keep a PID from the dead connection scoped to the request.
-/// A failed reconnect must also stay immediately retryable (finding 12), so
-/// the observable contract is the liveness probe and PID-scope clear, not a
-/// cooldown timestamp that only a successful connection may set.
+/// Failed reconnects are throttled as well; the first retry after a proven
+/// dead link still runs immediately and clears its trusted PID scope.
 #[rstest]
 fn stale_buddy_link_is_probed_and_its_pid_scope_cleared() {
     #[cfg(windows)]
@@ -1397,17 +1527,16 @@ fn stale_buddy_link_is_probed_and_its_pid_scope_cleared() {
     // The boundary probe writes a ping; the failing transport flips the cached
     // flag to false, which proves the stale link was detected. Whether the
     // replacement connects depends on a daemon being present, so assert the
-    // invariant shared by both outcomes: the cooldown is seeded if and only if
-    // the replacement actually connected (a failed attempt stays retryable).
+    // invariant shared by both outcomes: every attempted replacement seeds
+    // the cooldown, including a missing optional service.
     let reconnected = sessions.ensure_buddy_connected();
     assert!(
         !sessions.buddy.is_connected() || reconnected,
         "a stale link must either be replaced by a live client or marked dead"
     );
-    assert_eq!(
+    assert!(
         sessions.last_buddy_connect_attempt.is_some(),
-        reconnected,
-        "only a successful reconnect may start the cooldown"
+        "failed attempts must also be throttled"
     );
     #[cfg(windows)]
     assert_eq!(

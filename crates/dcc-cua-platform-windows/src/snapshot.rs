@@ -177,31 +177,34 @@ pub(crate) fn resolve_index(
 
 fn role(node: &Value) -> String {
     let control_type = string(node, "control_type");
-    let role = control_type
+    let stripped = control_type
         .strip_prefix("ControlType.")
-        .unwrap_or(&control_type)
-        .to_owned();
-    // Native Win32 common dialogs report `ControlType.Pane` for their Edit
-    // and Button children, which breaks role-based matching. Fall back to the
-    // class name for the well-known `#32770` dialog controls.
-    if role == "Pane" {
-        let class_name = string(node, "class_name").to_ascii_lowercase();
+        .unwrap_or(&control_type);
+    // Native Win32 common dialogs report `ControlType.Pane` for their Edit,
+    // Button, and ComboBox children, which breaks role-based matching. Fall
+    // back to the class name or well-known `#32770` automation IDs.
+    if stripped.is_empty() || stripped == "Pane" {
+        let class_name = string(node, "class_name");
+        if class_name.eq_ignore_ascii_case("Edit") {
+            return "Edit".to_owned();
+        }
+        if class_name.eq_ignore_ascii_case("Button") {
+            return "Button".to_owned();
+        }
+        if class_name.eq_ignore_ascii_case("ComboBox")
+            || class_name.eq_ignore_ascii_case("ComboBoxEx32")
+        {
+            return "ComboBox".to_owned();
+        }
         let automation_id = string(node, "automation_id");
-        match class_name.as_str() {
-            "edit" => return "Edit".to_owned(),
-            "button" => return "Button".to_owned(),
-            "combobox" => return "ComboBox".to_owned(),
-            _ => {
-                if automation_id == file_dialog_ids::FILE_NAME_EDIT_AUTOMATION_ID {
-                    return "Edit".to_owned();
-                }
-                if automation_id == file_dialog_ids::FILE_OPEN_BUTTON_AUTOMATION_ID {
-                    return "Button".to_owned();
-                }
-            }
+        if automation_id == file_dialog_ids::FILE_NAME_EDIT_AUTOMATION_ID {
+            return "Edit".to_owned();
+        }
+        if automation_id == file_dialog_ids::FILE_OPEN_BUTTON_AUTOMATION_ID {
+            return "Button".to_owned();
         }
     }
-    role
+    stripped.to_owned()
 }
 
 fn string(value: &Value, key: &str) -> String {

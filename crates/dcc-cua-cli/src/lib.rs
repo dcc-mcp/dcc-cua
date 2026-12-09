@@ -109,6 +109,12 @@ pub fn run() {
     {
         std::process::exit(code);
     }
+    // On macOS, `launch_app` re-invokes this executable with a clean launch
+    // environment so launched apps do not inherit host environment variables.
+    #[cfg(target_os = "macos")]
+    if let Some(code) = platform_macos::apps::launch_helper::run_launch_helper_if_requested() {
+        std::process::exit(code);
+    }
     std::panic::set_hook(Box::new(|_| {
         let _ = writeln!(std::io::stderr().lock(), "{INTERNAL_FAILURE_DIAGNOSTIC}");
     }));
