@@ -1031,6 +1031,7 @@ impl HostAction {
             type_chars_only: self.type_chars_only,
             keys: self.keys,
             modifiers: self.modifiers,
+            ..ComputerUseAction::default()
         })
     }
 }

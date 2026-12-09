@@ -105,6 +105,25 @@ fn filter_verification_accepts_all_files_filters() {
         filter_admits_path(Some("所有文件 (*.*)"), "C:/doc.pdf").unwrap(),
         "pdf"
     );
+    // An all-files filter must accept an extensionless file as well.
+    assert_eq!(
+        filter_admits_path(Some("All files (*.*)"), "C:/README").unwrap(),
+        ""
+    );
+}
+
+#[rstest]
+fn filter_verification_matches_compound_extensions_in_full() {
+    assert_eq!(
+        filter_admits_path(Some("Archives (*.tar.gz)"), "C:/archive.tar.gz").unwrap(),
+        "gz"
+    );
+    // A bare .tar file must not be accepted by an explicit *.tar.gz filter.
+    assert!(filter_admits_path(Some("Archives (*.tar.gz)"), "C:/archive.tar").is_err());
+    assert_eq!(
+        filter_admits_path(Some("Archives (*.tar.gz;*.zip)"), "C:/bundle.zip").unwrap(),
+        "zip"
+    );
 }
 
 #[rstest]
@@ -161,7 +180,7 @@ fn verified_confirmation_uses_single_snapshot_token() {
     let path = "C:/pictures/photo.png";
     let snapshot = confirmation_snapshot(path, "Images (*.png)", "fresh-token");
     assert_eq!(
-        verified_confirmation_token(&snapshot, path).unwrap(),
+        verified_confirmation_token(&snapshot, path, None).unwrap(),
         "fresh-token"
     );
 }
@@ -169,7 +188,7 @@ fn verified_confirmation_uses_single_snapshot_token() {
 #[rstest]
 fn verified_confirmation_rejects_changed_filename_in_same_snapshot() {
     let snapshot = confirmation_snapshot("C:/pictures/other.png", "Images (*.png)", "fresh-token");
-    let error = verified_confirmation_token(&snapshot, "C:/pictures/photo.png").unwrap_err();
+    let error = verified_confirmation_token(&snapshot, "C:/pictures/photo.png", None).unwrap_err();
     assert!(error.contains("readback did not match"));
 }
 
@@ -177,8 +196,28 @@ fn verified_confirmation_rejects_changed_filename_in_same_snapshot() {
 fn verified_confirmation_rejects_changed_filter_in_same_snapshot() {
     let path = "C:/pictures/photo.jpg";
     let snapshot = confirmation_snapshot(path, "Images (*.png)", "fresh-token");
-    let error = verified_confirmation_token(&snapshot, path).unwrap_err();
+    let error = verified_confirmation_token(&snapshot, path, None).unwrap_err();
     assert!(error.contains("does not accept"));
+}
+
+#[rstest]
+fn verified_confirmation_rechecks_expected_filter_at_confirmation() {
+    let path = "C:/pictures/photo.png";
+    let snapshot = confirmation_snapshot(path, "Images (*.png)", "fresh-token");
+    assert_eq!(
+        verified_confirmation_token(&snapshot, path, Some("PNG")).unwrap(),
+        "fresh-token"
+    );
+    let error = verified_confirmation_token(&snapshot, path, Some("JPEG")).unwrap_err();
+    assert!(error.contains("does not contain expected"));
+}
+
+#[rstest]
+fn check_expected_filter_rejects_missing_or_empty_expectation() {
+    assert!(check_expected_filter(Some("Images (*.png)"), None).is_ok());
+    assert!(check_expected_filter(Some("Images (*.png)"), Some("png")).is_ok());
+    assert!(check_expected_filter(None, Some("png")).is_err());
+    assert!(check_expected_filter(Some("Images (*.png)"), Some("jpeg")).is_err());
 }
 
 #[rstest]

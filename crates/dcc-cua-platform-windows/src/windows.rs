@@ -298,6 +298,8 @@ impl UiaSession {
                 "action": action_name,
                 "text": action.text.as_deref().unwrap_or(""),
                 "checked": action.checked.unwrap_or(false),
+                "expected_file_path": action.expected_file_path,
+                "expected_filter": action.expected_filter,
             },
         });
         let raw = self.request(&payload);

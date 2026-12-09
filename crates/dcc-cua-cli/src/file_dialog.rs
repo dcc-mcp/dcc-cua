@@ -23,7 +23,13 @@ pub(crate) async fn execute(
     if let Some(path) = file_path.as_deref() {
         validate_absolute_path(path)?;
     }
-    let expected_filter = flag_value(flags, "--expect-filter");
+    let expected_filter_values = checked_flag_values(flags, "--expect-filter")?;
+    if expected_filter_values.len() > 1 {
+        return Err("--expect-filter must be supplied at most once".into());
+    }
+    let expected_filter = expected_filter_values.into_iter().next();
+    let max_elements = bounded_u32(flags, "--max-elements", 2_000, 5_000)?;
+    let max_depth = bounded_u32(flags, "--max-depth", 32, 64)?;
 
     // Resolve the bound browser window exactly as other window commands do.
     let query = window_selector_query_from_flags(flags)?;
@@ -59,7 +65,7 @@ pub(crate) async fn execute(
     }
     if discovered.len() > 1 {
         return Err(format!(
-            "found {} file dialogs owned by the bound window; bind an exact --window-id for the picker",
+            "found {} file dialogs owned by the bound window; bind the picker's exact --window-id (discover it with `dcc-cua list --app ...`)",
             discovered.len()
         )
         .into());
@@ -85,8 +91,6 @@ pub(crate) async fn execute(
         flag_value(flags, "--session").unwrap_or_else(|| "dcc-cua-file-dialog-cli".into());
     let mut session = driver.session(dialog_scope, app.clone(), session_id.clone())?;
     session.start().await?;
-    let max_elements = bounded_u32(flags, "--max-elements", 2_000, 5_000)?;
-    let max_depth = bounded_u32(flags, "--max-depth", 32, 64)?;
     let snapshot_result = session
         .accessibility_snapshot(max_elements, max_depth)
         .await;
@@ -99,20 +103,11 @@ pub(crate) async fn execute(
     };
 
     let filter_label = dialog::snapshot_filter_label(&snapshot);
-    if let Some(expected) = expected_filter.as_deref()
-        && !filter_label.as_deref().is_some_and(|actual| {
-            actual
-                .to_ascii_lowercase()
-                .contains(&expected.to_ascii_lowercase())
-        })
+    if let Err(error) =
+        dialog::check_expected_filter(filter_label.as_deref(), expected_filter.as_deref())
     {
         let _ = session.stop().await;
-        return Err(format!(
-            "file-dialog filter '{}' does not contain expected '{}'",
-            filter_label.as_deref().unwrap_or("<unknown>"),
-            expected
-        )
-        .into());
+        return Err(error.into());
     }
 
     let metadata = dialog::dialog_metadata(&discovered[0], filter_label.as_deref());
@@ -169,11 +164,34 @@ pub(crate) async fn execute(
             return Err(format!("post-write dialog snapshot failed: {error}").into());
         }
     };
-    // Re-verify the path AND re-check the filter in this single snapshot, then
-    // take the confirm button token from the same observation. If the filename
-    // or filter changed since the earlier snapshot, verification fails here and
-    // no click is issued.
-    let button_token = match dialog::verified_confirmation_token(&verification, path) {
+    // Re-verify the path AND re-check the expected filter in the verification
+    // snapshot. If the filename or filter changed since the earlier snapshot,
+    // verification fails here and no click is issued.
+    if let Err(error) =
+        dialog::verified_confirmation_token(&verification, path, expected_filter.as_deref())
+    {
+        let _ = session.stop().await;
+        return Err(format!("{error}; refusing to confirm").into());
+    }
+    // Re-check the live filename and filter one final time immediately before
+    // dispatch. The button token is re-read from this same observation so the
+    // click target and the asserted file state are guaranteed to be the ones
+    // the backend actually sees at dispatch time.
+    let dispatch_snapshot = session
+        .accessibility_snapshot(max_elements, max_depth)
+        .await;
+    let dispatch_snapshot = match dispatch_snapshot {
+        Ok(value) => value,
+        Err(error) => {
+            let _ = session.stop().await;
+            return Err(format!("pre-dispatch dialog snapshot failed: {error}").into());
+        }
+    };
+    let button_token = match dialog::verified_confirmation_token(
+        &dispatch_snapshot,
+        path,
+        expected_filter.as_deref(),
+    ) {
         Ok(token) => token,
         Err(error) => {
             let _ = session.stop().await;
@@ -184,10 +202,14 @@ pub(crate) async fn execute(
         .latest_observation_id()
         .ok_or("verification snapshot returned no observation id")?
         .to_owned();
+    // The backend re-reads these values from the live dialog at dispatch and
+    // refuses to invoke the button if either changed since this snapshot.
     let click_action = ComputerUseAction {
         action: "click".into(),
         element_token: Some(button_token),
         observation_id: Some(confirm_observation_id),
+        expected_file_path: Some(path.to_owned()),
+        expected_filter: expected_filter.clone(),
         ..ComputerUseAction::default()
     };
     let click_result = session.perform_action(&click_action).await;

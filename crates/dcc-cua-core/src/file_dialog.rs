@@ -107,12 +107,6 @@ struct NodePosition {
 /// admits every extension. Every other label is parsed into exact `*.ext`
 /// tokens so `*.jpeg2000` cannot be mistaken for acceptance of `.jpeg`.
 pub fn filter_admits_path(filter_label: Option<&str>, path: &str) -> Result<String, String> {
-    let extension = path
-        .rsplit_once('.')
-        .map(|(_, value)| value)
-        .filter(|value| !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric()))
-        .map(|value| value.to_ascii_lowercase())
-        .ok_or_else(|| "file path has no usable extension for filter verification".to_owned())?;
     let Some(label) = filter_label
         .map(str::trim)
         .filter(|label| !label.is_empty())
@@ -126,49 +120,101 @@ pub fn filter_admits_path(filter_label: Option<&str>, path: &str) -> Result<Stri
     let is_all_files =
         lower.contains("*.*") || matches!(lower.as_str(), "all files" | "所有文件" | "所有档案");
     if is_all_files {
-        return Ok(extension);
+        // An all-files filter admits even extensionless names, but still
+        // return a normalized extension suffix when one is present.
+        return Ok(path_extension(path).unwrap_or_default());
     }
-    let admitted = filter_extensions(&lower)
+    let extension = path_extension(path)
+        .ok_or_else(|| "file path has no usable extension for filter verification".to_owned())?;
+    let admitted = filter_patterns(&lower)
         .iter()
-        .any(|candidate| candidate == &extension);
+        .any(|pattern| pattern_matches_path(pattern, path, &extension));
     if admitted {
         Ok(extension)
     } else {
-        Err(format!(
-            "dialog filter '{label}' does not accept .{extension} files"
-        ))
+        Err(format!("dialog filter '{label}' does not accept '{path}'"))
     }
 }
 
-/// Extract exact extension tokens following `*.` in a filter label.
-///
-/// Only the characters after a wildcard-dot pair are collected, so a label
-/// such as `Images (*.jpeg2000)` yields exactly `jpeg2000` and never the
-/// prefix `jpeg`. Labels with no recognizable extension yield no tokens and
-/// therefore fail closed in [`filter_admits_path`].
-fn filter_extensions(label: &str) -> Vec<String> {
+/// Return the final alphanumeric extension of a path, lowercased.
+fn path_extension(path: &str) -> Option<String> {
+    path.rsplit_once('.')
+        .map(|(_, value)| value)
+        .filter(|value| !value.is_empty() && value.chars().all(|c| c.is_ascii_alphanumeric()))
+        .map(|value| value.to_ascii_lowercase())
+}
+
+/// Extract wildcard patterns from a filter label, e.g. `*.tar.gz`, `*.rs`,
+/// `image.*`. Each pattern is lowercased and kept verbatim so compound
+/// extensions are matched in full: `Archives (*.tar.gz)` accepts only
+/// `.tar.gz` files, never bare `.tar`.
+fn filter_patterns(label: &str) -> Vec<String> {
     let bytes = label.as_bytes();
-    let mut extensions = Vec::new();
+    let mut patterns = Vec::new();
     let mut index = 0;
     while index < bytes.len() {
         if bytes[index] != b'*' {
             index += 1;
             continue;
         }
+        let start = index;
         let mut cursor = index + 1;
-        if cursor < bytes.len() && bytes[cursor] == b'.' {
+        while cursor < bytes.len()
+            && (bytes[cursor].is_ascii_alphanumeric()
+                || bytes[cursor] == b'.'
+                || bytes[cursor] == b'*'
+                || bytes[cursor] == b'?')
+        {
             cursor += 1;
-            let start = cursor;
-            while cursor < bytes.len() && bytes[cursor].is_ascii_alphanumeric() {
-                cursor += 1;
-            }
-            if cursor > start {
-                extensions.push(label[start..cursor].to_ascii_lowercase());
-            }
+        }
+        if cursor > start + 1 {
+            patterns.push(label[start..cursor].to_ascii_lowercase());
         }
         index = cursor.max(index + 1);
     }
-    extensions
+    patterns
+}
+
+/// Match a single wildcard filter pattern against a path.
+///
+/// The pattern is anchored to the end of the path so `*.gz` also accepts
+/// `archive.tar.gz`, while `*.tar.gz` requires the full compound suffix.
+/// `?` matches one alphanumeric character; `*` already consumed the leading
+/// wildcard segment. Matching is case-insensitive and never reduces a
+/// compound extension to its first segment.
+fn pattern_matches_path(pattern: &str, path: &str, extension: &str) -> bool {
+    let path_lower = path.to_ascii_lowercase();
+    if pattern == "*.*" {
+        return true;
+    }
+    if let Some(suffix) = pattern.strip_prefix('*') {
+        // Handle a leading `*.<ext>` token as an extension suffix match.
+        if let Some(ext) = suffix.strip_prefix('.') {
+            return ext.split('.').all(|part| !part.is_empty())
+                && path_lower.ends_with(&format!(".{ext}"));
+        }
+        // Patterns such as `image.*` match the final path component.
+        if suffix.starts_with('.') {
+            let file_name = path_lower.rsplit(['/', '\\']).next().unwrap_or(&path_lower);
+            return glob_match(suffix, file_name);
+        }
+    }
+    glob_match(pattern, &path_lower) || glob_match(pattern, extension)
+}
+
+/// Minimal wildcard matcher: `*` matches any byte sequence, `?` one byte.
+fn glob_match(pattern: &str, text: &str) -> bool {
+    fn inner(pattern: &[u8], text: &[u8]) -> bool {
+        if pattern.is_empty() {
+            return text.is_empty();
+        }
+        match pattern[0] {
+            b'*' => inner(&pattern[1..], text) || (!text.is_empty() && inner(pattern, &text[1..])),
+            b'?' => !text.is_empty() && inner(&pattern[1..], &text[1..]),
+            byte => !text.is_empty() && byte == text[0] && inner(&pattern[1..], &text[1..]),
+        }
+    }
+    inner(pattern.as_bytes(), text.as_bytes())
 }
 
 /// Verify the typed path against a single snapshot and return the confirm
@@ -179,7 +225,11 @@ fn filter_extensions(label: &str) -> Vec<String> {
 /// a readback snapshot and a later confirmation snapshot that supplies the
 /// button token: if either check fails, no token is returned and the caller
 /// must not click.
-pub fn verified_confirmation_token(snapshot: &Value, path: &str) -> Result<String, String> {
+pub fn verified_confirmation_token(
+    snapshot: &Value,
+    path: &str,
+    expected_filter: Option<&str>,
+) -> Result<String, String> {
     let edit = dialog_control(snapshot, FILE_NAME_EDIT_AUTOMATION_ID, Some("Edit"));
     if !path_readback_matches(edit, path) {
         let observed = edit
@@ -189,13 +239,39 @@ pub fn verified_confirmation_token(snapshot: &Value, path: &str) -> Result<Strin
             "file path readback did not match; refusing to confirm. requested='{path}' observed='{observed}'"
         ));
     }
-    filter_admits_path(snapshot_filter_label(snapshot).as_deref(), path)?;
+    let filter_label = snapshot_filter_label(snapshot);
+    check_expected_filter(filter_label.as_deref(), expected_filter)?;
+    filter_admits_path(filter_label.as_deref(), path)?;
     let button = dialog_control(snapshot, FILE_OPEN_BUTTON_AUTOMATION_ID, Some("Button"))
         .ok_or_else(|| "file-dialog confirm Button (automation_id 1) was not found".to_owned())?;
     button["element_token"]
         .as_str()
         .map(str::to_owned)
         .ok_or_else(|| "confirm Button control has no fresh element token".to_owned())
+}
+
+/// Verify the observed filter still contains the caller's `--expect-filter`
+/// substring. Used both on the initial snapshot and on the verification
+/// snapshot immediately before confirmation so a filter change cannot slip
+/// between the two observations.
+pub fn check_expected_filter(observed: Option<&str>, expected: Option<&str>) -> Result<(), String> {
+    let Some(expected) = expected else {
+        return Ok(());
+    };
+    let admits = observed.is_some_and(|actual| {
+        actual
+            .to_ascii_lowercase()
+            .contains(&expected.to_ascii_lowercase())
+    });
+    if admits {
+        Ok(())
+    } else {
+        Err(format!(
+            "file-dialog filter '{}' does not contain expected '{}'",
+            observed.unwrap_or("<unknown>"),
+            expected
+        ))
+    }
 }
 
 /// Select a control from an accessibility snapshot by automation id and,

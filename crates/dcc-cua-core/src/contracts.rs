@@ -346,6 +346,14 @@ pub struct ComputerUseAction {
     pub element_index: Option<u32>,
     #[serde(default)]
     pub element_token: Option<String>,
+    /// Optional dispatch-time assertion for native file-dialog confirmation:
+    /// the backend must re-read the filename edit and abort the click if it no
+    /// longer matches this path. Bounded to the file path length at validation.
+    #[serde(default)]
+    pub expected_file_path: Option<String>,
+    /// Optional dispatch-time assertion on the active file filter label.
+    #[serde(default)]
+    pub expected_filter: Option<String>,
     #[serde(default)]
     pub delivery_mode: Option<String>,
     #[serde(default)]

@@ -210,3 +210,16 @@ fn file_dialog_flags_are_accepted_and_help_lists_command() {
     assert!(help.contains("file-dialog --window-id BROWSER_ID"));
     assert!(help.contains("--expect-filter TEXT"));
 }
+
+#[rstest]
+fn expect_filter_rejects_missing_or_empty_value() {
+    let missing = strings(&["--window-id", "12345", "--expect-filter"]);
+    assert!(super::checked_flag_values(&missing, "--expect-filter").is_err());
+    let empty = strings(&["--expect-filter=", "--window-id", "12345"]);
+    assert!(super::checked_flag_values(&empty, "--expect-filter").is_err());
+    let valid = strings(&["--expect-filter", "Images (*.png)"]);
+    assert_eq!(
+        super::checked_flag_values(&valid, "--expect-filter").unwrap(),
+        vec!["Images (*.png)".to_owned()]
+    );
+}

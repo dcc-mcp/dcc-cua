@@ -151,10 +151,6 @@ public static class DccMcpNativeUi {
     return SendMessageW(hWnd, WmSetText, IntPtr.Zero, text ?? string.Empty) != IntPtr.Zero;
   }
 
-  public static string ReadNativeEditText(IntPtr hWnd, uint expectedProcessId) {
-    return TryGetNativeEditText(hWnd, expectedProcessId);
-  }
-
   public static string TryGetNativeEditText(IntPtr hWnd, uint expectedProcessId) {
     if (hWnd == IntPtr.Zero) {
       return null;
