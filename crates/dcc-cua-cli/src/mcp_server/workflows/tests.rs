@@ -169,13 +169,17 @@ fn owned_preflight_server(
     TaskAuthorizationServer,
     std::path::PathBuf,
 ) {
-    use sha2::{Digest, Sha256};
     let executable = std::env::current_exe().unwrap();
     let directory = tempfile::tempdir_in(executable.parent().unwrap()).unwrap();
     let root = directory.path().join("install");
     std::fs::create_dir(&root).unwrap();
-    let input = json!({"version":1,"environment_id":"preflight-env","session_id":"preflight-host","expires_at_unix_ms":unix_time_millis()+60_000,
-        "recipes":[{"id":"fixture","kind":"install","executable":executable,"executable_sha256":format!("{:x}",Sha256::digest(std::fs::read(&executable).unwrap())),
+    // These refusal fixtures never launch the recipe, so the digest is never
+    // verified. Hashing the (large) test executable here made policy setup
+    // exceed the expiry under a contended parallel run; use a valid-format
+    // placeholder and generous (still bounded) expiry headroom instead.
+    let executable_sha256 = "00".repeat(32);
+    let input = json!({"version":1,"environment_id":"preflight-env","session_id":"preflight-host","expires_at_unix_ms":unix_time_millis()+3_600_000,
+        "recipes":[{"id":"fixture","kind":"install","executable":executable,"executable_sha256":executable_sha256,
         "arguments":["--ignored","--exact","workflow::tests::synthetic_owned_process","--test-threads=1"],"working_directory":root,"artifact_root":root,
         "result":{"relative_path":"result.txt","present":true},"allowed_exit_codes":[0],"timeout_ms":1000,"allow_cancel":true,"gui":gui,
         "allowed_methods":["snapshot","execute_action"],"allowed_actions":[{"action":"click","input_kind":"semantic","secret_input":false,"authorization_category":"task_grant"}]}]});
