@@ -6,8 +6,8 @@
 
 use std::time::Duration;
 
-use dcc_buddy_client::BuddyClient;
-use dcc_buddy_protocol::{
+use agent_buddy_client::BuddyClient;
+use agent_buddy_protocol::{
     BuddyEvent, BuddyRole, BuddyStatus, DEFAULT_QUERY_TIMEOUT_MS, InteractionKind,
     InteractionPhase, OravPhase, ScreenPoint, ScreenRect, TargetRef,
 };
@@ -32,7 +32,7 @@ pub(crate) fn connect() -> BuddyClient {
         std::env::var("DCC_BUDDY_ENDPOINT").ok().as_deref(),
     );
     for endpoint in endpoints {
-        let client = BuddyClient::try_connect_to(dcc_buddy_protocol::expand_tilde(&endpoint));
+        let client = BuddyClient::try_connect_to(agent_buddy_protocol::expand_tilde(&endpoint));
         if client.is_connected() {
             return client;
         }
@@ -50,11 +50,14 @@ pub(crate) fn companion_endpoints(agent: Option<&str>, legacy: Option<&str>) -> 
     }
     #[cfg(windows)]
     return vec![
-        r"\\.\pipe\agent-buddy-v1".to_owned(),
-        dcc_buddy_protocol::DEFAULT_ENDPOINT.to_owned(),
+        agent_buddy_protocol::DEFAULT_ENDPOINT.to_owned(),
+        r"\\.\pipe\dcc-buddy-v1".to_owned(),
     ];
     #[cfg(not(windows))]
-    vec![dcc_buddy_protocol::DEFAULT_ENDPOINT.to_owned()]
+    vec![
+        agent_buddy_protocol::DEFAULT_ENDPOINT.to_owned(),
+        "~/.dcc-buddy/dcc-buddy-v1.sock".to_owned(),
+    ]
 }
 
 /// Distinguishes a confirmed CUA session start from the additional overlay-PID
@@ -94,6 +97,7 @@ pub(crate) fn target_ref_from_window(pid: u32, hwnd: u64, target: Option<&Value>
         rect,
         element_ref: None,
         label,
+        ..Default::default()
     }
 }
 
@@ -101,10 +105,7 @@ pub(crate) fn host_target_ref(host: &HostSession) -> TargetRef {
     TargetRef {
         pid: (host.target_process_id != 0).then_some(host.target_process_id),
         hwnd: (host.target_window_handle != 0).then_some(host.target_window_handle),
-        app: None,
-        rect: None,
-        element_ref: None,
-        label: None,
+        ..Default::default()
     }
 }
 

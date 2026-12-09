@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use dcc_buddy_client::BuddyClient;
+use agent_buddy_client::BuddyClient;
 use dcc_cua_core::{ComputerUseError, ComputerUseErrorCode, ComputerUseToolResult};
 use dcc_cua_protocol::action_chunk::MAX_ACTION_SEQUENCE_STEPS;
 use serde_json::{Value, json};

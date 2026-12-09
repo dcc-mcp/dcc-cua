@@ -719,7 +719,10 @@ async fn controlled_electron_round_trip() {
 
     // DOM load is journaled before macOS necessarily exposes the renderer's AX
     // tree. Observe this same bound session until that tree is ready for input.
-    let snapshot = snapshot_readiness::wait_for_marker(
+    // Both the page marker and the editable field must appear in the same AX
+    // observation: `find` reads the cached snapshot root, and on slower hosts
+    // the field can enter the tree after the marker.
+    let snapshot = snapshot_readiness::wait_for_markers(
         async || {
             let snapshot = host_request(
                 &mut host,
@@ -741,7 +744,7 @@ async fn controlled_electron_round_trip() {
             );
             snapshot
         },
-        FIXTURE_MARKER,
+        &[FIXTURE_MARKER, "txt-input"],
         Duration::from_secs(10),
         Duration::from_millis(100),
     )

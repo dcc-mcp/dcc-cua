@@ -5,7 +5,7 @@ pub(super) async fn interrupt_all(
     sessions: &mut HashMap<String, HostSession>,
     desktop_sessions: &mut HashMap<String, HostDesktopSession>,
     launch_sessions: &mut HashMap<String, HostLaunchSession>,
-    buddy_client: &dcc_buddy_client::BuddyClient,
+    buddy_client: &agent_buddy_client::BuddyClient,
 ) -> Value {
     let generation = broadcast_interrupt();
     let (window_sessions, desktop_sessions, launch_sessions) = stop_sessions(

@@ -696,13 +696,13 @@ pub(super) struct ConnectionSessions {
     pub(super) windows: HashMap<String, HostSession>,
     pub(super) desktops: HashMap<String, HostDesktopSession>,
     pub(super) launches: HashMap<String, HostLaunchSession>,
-    pub(super) buddy: dcc_buddy_client::BuddyClient,
+    pub(super) buddy: agent_buddy_client::BuddyClient,
     pub(super) allow_buddy_reconnect: bool,
     pub(super) last_buddy_connect_attempt: Option<Instant>,
 }
 
 impl ConnectionSessions {
-    pub(crate) fn with_buddy_client(buddy: dcc_buddy_client::BuddyClient) -> Self {
+    pub(crate) fn with_buddy_client(buddy: agent_buddy_client::BuddyClient) -> Self {
         Self {
             connection_id: format!("host-connection-{}", uuid::Uuid::new_v4()),
             agent_name: String::new(),
@@ -761,10 +761,10 @@ impl ConnectionSessions {
 
 impl Default for ConnectionSessions {
     fn default() -> Self {
-        if sidecarkit::is_suppressed("DCC_BUDDY") {
+        if sidecarkit::is_suppressed("AGENT_BUDDY") {
             // Automated tests must not connect to a real Buddy daemon; a noop
             // client keeps the session inert and must never be reconnected.
-            let mut sessions = Self::with_buddy_client(dcc_buddy_client::BuddyClient::noop());
+            let mut sessions = Self::with_buddy_client(agent_buddy_client::BuddyClient::noop());
             sessions.allow_buddy_reconnect = false;
             sessions
         } else {

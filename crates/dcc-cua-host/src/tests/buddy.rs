@@ -4,15 +4,15 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use agent_buddy_client::{BuddyClient, BuddyTransport};
+use agent_buddy_protocol::{
+    BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, InteractionKind, InteractionPhase, OravPhase,
+    ScreenRect, TargetRef,
+};
 use cua_driver_sdk::TrustedSessionOptions;
 use cua_driver_sdk::remote::{
     DRIVER_ENVELOPE_VERSION, DriverChannelCapabilities, DriverEnvelopeChannel,
     DriverRequestEnvelope, DriverResponseEnvelope,
-};
-use dcc_buddy_client::{BuddyClient, BuddyTransport};
-use dcc_buddy_protocol::{
-    BuddyCommand, BuddyEvent, BuddyRole, BuddyStatus, InteractionKind, InteractionPhase, OravPhase,
-    ScreenRect, TargetRef,
 };
 use dcc_cua_core::{ComputerUseAction, ComputerUseDriver};
 use dcc_cua_shm::SharedImage;

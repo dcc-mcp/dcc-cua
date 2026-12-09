@@ -264,7 +264,7 @@ async fn handle_request_inner(
                 &session_id,
                 &grant.application_label,
                 None,
-                dcc_buddy_protocol::BuddyStatus::Connecting,
+                agent_buddy_protocol::BuddyStatus::Connecting,
                 "Starting application",
             );
             let result = driver
@@ -291,7 +291,7 @@ async fn handle_request_inner(
                     &session_id,
                     &grant.application_label,
                     Some(process_id),
-                    dcc_buddy_protocol::BuddyStatus::Connecting,
+                    agent_buddy_protocol::BuddyStatus::Connecting,
                     "Waiting for application window",
                 );
                 launch_sessions.insert(
