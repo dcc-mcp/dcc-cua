@@ -1,5 +1,28 @@
 use super::*;
 
+pub(super) fn native_window_session_state(
+    native: Value,
+    session: &str,
+    upstream: Value,
+) -> ComputerUseResult<Value> {
+    if native["exists"] != true {
+        return Err(ComputerUseError::new(
+            ComputerUseErrorCode::TargetUnavailable,
+            "the native window no longer exists",
+        ));
+    }
+    window_session_state(
+        json!({"structuredContent": {
+            "session": session,
+            "state": "active",
+            "native_window": native,
+            "upstream_session": upstream,
+            "lifecycle_source": "host_exact_window_binding",
+        }}),
+        session,
+    )
+}
+
 /// Driver 0.49 reports lifecycle through get_session. DCC's capture policy is
 /// fixed to window when it starts that exact session; it never grants desktop
 /// scope. Keep those Host facts distinct from the upstream lifecycle receipt.

@@ -749,23 +749,19 @@ impl ConnectionSessions {
         {
             return false;
         }
-        let replacement = dcc_buddy_client::BuddyClient::try_connect();
+        let replacement = crate::request_handler::buddy::connect();
         let connected = replacement.is_connected();
         self.buddy = replacement;
-        // Only a successful reconnect starts the cooldown. A failed attempt
-        // (daemon not ready yet) stays immediately retryable at the next
-        // eligible boundary request; consecutive failures are still throttled
-        // by the cooldown left over from the last successful connect.
-        if connected {
-            self.last_buddy_connect_attempt = Some(now);
-        }
+        // Do not probe a missing optional daemon on every frame. The first
+        // request after construction still probes immediately.
+        self.last_buddy_connect_attempt = Some(now);
         connected
     }
 }
 
 impl Default for ConnectionSessions {
     fn default() -> Self {
-        let buddy = dcc_buddy_client::BuddyClient::try_connect();
+        let buddy = crate::request_handler::buddy::connect();
         let connected = buddy.is_connected();
         let mut sessions = Self::with_buddy_client(buddy);
         sessions.allow_buddy_reconnect = true;

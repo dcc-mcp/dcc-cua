@@ -1748,6 +1748,7 @@ async fn stop_sessions(
     let ended_session_ids: Vec<String> = sessions
         .keys()
         .chain(desktop_sessions.keys())
+        .chain(launch_sessions.keys())
         .cloned()
         .collect();
     for (_, mut session) in sessions.drain() {
