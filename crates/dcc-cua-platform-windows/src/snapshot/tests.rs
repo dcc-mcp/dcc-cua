@@ -32,6 +32,18 @@ fn role_falls_back_to_automation_id_when_class_missing() {
 }
 
 #[rstest]
+fn role_keeps_unrecognized_class_authoritative_over_automation_id() {
+    // A reported but unrecognized class is authoritative: the file-dialog
+    // automation ids must not override it and misreport the role.
+    assert_eq!(
+        role(
+            &json!({"control_type": "ControlType.Pane", "class_name": "DirectUIHWND", "automation_id": "1148"})
+        ),
+        "Pane"
+    );
+}
+
+#[rstest]
 fn role_preserves_normal_control_types() {
     assert_eq!(
         role(&json!({"control_type": "ControlType.Window"})),
