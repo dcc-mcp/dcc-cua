@@ -11,7 +11,8 @@ if ($parseErrors.Count -ne 0) { throw "Backend parse failed" }
 $functions = @(
   "Runtime-Id", "Bounds-Object", "Value-Pattern-Metadata", "Cached-Value-Pattern-Metadata",
   "Cached-Pattern-Available", "Pattern-Available", "Pattern-Checked", "Cached-Pattern-Checked",
-  "Has-Authentication-Secret-Marker-From-Facts", "Element-Raw", "Is-Common-Save-Label",
+  "Is-Non-Secret-Selection-ControlType", "Has-Authentication-Secret-Marker-From-Facts",
+  "Element-Raw", "Is-Common-Save-Label",
   "Control-Policy-Category-From-Facts", "Control-Policy-Tier-From-Facts"
 )
 foreach ($function in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
