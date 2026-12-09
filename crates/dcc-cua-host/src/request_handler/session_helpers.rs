@@ -531,8 +531,8 @@ pub(crate) async fn handle_accessibility_snapshot(
     session_id: String,
     task_grant_id: String,
     window_capability: String,
-    max_depth: Option<u32>,
-    max_nodes: Option<u32>,
+    max_depth: u32,
+    max_nodes: u32,
     scope: Option<String>,
     diff: bool,
     disable_diff: bool,
@@ -555,8 +555,8 @@ pub(crate) async fn handle_accessibility_snapshot(
         diff,
         disable_diff,
     };
-    let root = super::request_timing::timed(
-        super::request_timing::Phase::Snapshot,
+    let root = timed(
+        Phase::Snapshot,
         host.session
             .accessibility_snapshot_with_options(max_nodes, max_depth, options),
     )
