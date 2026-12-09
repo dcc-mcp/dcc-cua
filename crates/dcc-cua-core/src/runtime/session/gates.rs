@@ -185,7 +185,7 @@ where
 }
 
 impl ComputerUseSession {
-    pub(super) fn ensure_active(&self) -> ComputerUseResult<()> {
+    pub(in crate::runtime) fn ensure_active(&self) -> ComputerUseResult<()> {
         if let Some(authorization) = &self.native_task_authorization {
             authorization.validate(
                 &self.session_id,
