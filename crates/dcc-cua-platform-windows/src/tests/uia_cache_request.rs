@@ -112,3 +112,45 @@ fn powershell_value_metadata_redacts_secrets_without_provider_reads() {
         String::from_utf8_lossy(&output.stderr),
     );
 }
+
+#[rstest]
+#[case("ControlType.Pane", "Edit", "Edit")]
+#[case("ControlType.Pane", "Button", "Button")]
+#[case("ControlType.Pane", "ComboBox", "ComboBox")]
+#[case("ControlType.Pane", "ComboBoxEx32", "ComboBox")]
+#[case("ControlType.Pane", "DirectUIHWND", "Pane")]
+#[case("ControlType.TabItem", "Tab", "TabItem")]
+fn snapshot_normalization_maps_win32_pane_control_classes_to_semantic_roles(
+    #[case] control_type: &str,
+    #[case] class_name: &str,
+    #[case] expected_role: &str,
+) {
+    let (snapshot, _) = crate::snapshot::normalize(&json!({"root": {
+        "runtime_id": "42.99",
+        "fallback_path": "0",
+        "name": "dialog control",
+        "automation_id": "1148",
+        "class_name": class_name,
+        "control_type": control_type,
+        "is_password": false,
+        "policy_tier": "task_grant",
+        "policy_category": "ordinary",
+        "value": "C:\\temp\\ext.zip",
+        "value_pattern_available": false,
+        "children": []
+    }}))
+    .unwrap();
+    assert_eq!(snapshot["elements"][0]["role"], expected_role);
+    assert_eq!(snapshot["elements"][0]["value"], "C:\\temp\\ext.zip");
+}
+
+#[rstest]
+fn windows_uia_click_handler_supports_selection_item_pattern() {
+    let backend = include_str!("../../assets/windows_uia_backend.ps1");
+    let click_start = backend
+        .find("if ($action -eq \"click\")")
+        .expect("click handler present");
+    let click_section = &backend[click_start..];
+    assert!(click_section.contains("[System.Windows.Automation.SelectionItemPattern]::Pattern"));
+    assert!(click_section.contains("$pattern.Select()"));
+}
