@@ -6,6 +6,39 @@ pub struct UiaTarget {
     pub window_handle: u64,
 }
 
+/// Which part of a scoped window the UIA snapshot walks.
+///
+/// `Document` restricts the walk to active web `Document` subtrees, excluding
+/// browser chrome; `Chrome` keeps the window shell; `All` is the default and
+/// preserves the historical full-window behavior.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum UiaSnapshotScope {
+    #[default]
+    All,
+    Document,
+    Chrome,
+}
+
+impl UiaSnapshotScope {
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "all" => Some(Self::All),
+            "document" => Some(Self::Document),
+            "chrome" => Some(Self::Chrome),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Document => "document",
+            Self::Chrome => "chrome",
+        }
+    }
+}
+
 /// One HWND/PID identity sampled from the interactive Windows desktop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WindowsWindowIdentity {
@@ -254,4 +287,19 @@ pub enum UiaError {
         suggested_delivery_mode: Option<String>,
         diagnostic: Option<Box<WindowsForegroundActivationDiagnostic>>,
     },
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn snapshot_scope_wire_round_trip() {
+        for wire in ["all", "document", "chrome"] {
+            let scope = UiaSnapshotScope::from_wire(wire).expect("valid scope");
+            assert_eq!(scope.as_wire(), wire);
+        }
+        assert!(UiaSnapshotScope::from_wire("unknown").is_none());
+        assert_eq!(UiaSnapshotScope::default(), UiaSnapshotScope::All);
+    }
 }

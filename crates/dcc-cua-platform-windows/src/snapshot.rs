@@ -34,7 +34,7 @@ pub(crate) fn normalize(raw: &Value) -> Result<(Value, SnapshotState), UiaError>
     let mut fences = Vec::new();
     flatten(root, 0, &snapshot_id, &mut elements, &mut fences);
     let node_count = elements.len();
-    let value = json!({
+    let mut value = json!({
         "accessibility_available": true,
         "backend": "windows_uia",
         "degraded": false,
@@ -44,6 +44,16 @@ pub(crate) fn normalize(raw: &Value) -> Result<(Value, SnapshotState), UiaError>
         "node_count": node_count,
         "snapshot_id": snapshot_id,
     });
+    for key in [
+        "document_title",
+        "document_url",
+        "focused_element",
+        "selected_elements",
+    ] {
+        if let Some(metadata) = raw.get(key) {
+            value[key] = metadata.clone();
+        }
+    }
     Ok((
         value,
         SnapshotState {
@@ -127,6 +137,7 @@ fn flatten(
     element.insert("is_password".into(), node["is_password"].clone());
     element.insert("offscreen".into(), node["offscreen"].clone());
     element.insert("focused".into(), node["focused"].clone());
+    element.insert("selected".into(), node["selected"].clone());
     element.insert("policy_tier".into(), json!(policy_tier));
     element.insert("policy_category".into(), json!(policy_category));
     element.insert("backend".into(), json!("windows_uia"));

@@ -27,8 +27,10 @@ foreach ($property in @(
   [System.Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty,
   [System.Windows.Automation.AutomationElement]::IsRangeValuePatternAvailableProperty,
   [System.Windows.Automation.AutomationElement]::IsTogglePatternAvailableProperty,
-  [System.Windows.Automation.TogglePattern]::ToggleStateProperty
+  [System.Windows.Automation.TogglePattern]::ToggleStateProperty,
+  [System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty
 )) { $SnapshotCacheRequest.Add($property) }
+$DocumentControlType = [System.Windows.Automation.ControlType]::Document
 
 function As-Array($value) {
   if ($null -eq $value) { return @() }
@@ -168,6 +170,126 @@ function Has-Authentication-Secret-Marker-From-Facts($facts) {
   return $false
 }
 
+function Is-Document-Element([System.Windows.Automation.AutomationElement]$element) {
+  try {
+    $controlType = $element.Current.ControlType
+    return ($controlType -eq $DocumentControlType)
+  } catch {
+    return $false
+  }
+}
+
+function Element-Url([System.Windows.Automation.AutomationElement]$element) {
+  try {
+    $pattern = $null
+    if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+      $value = $pattern.Current.Value
+      if ($value -is [string] -and $value -match '^(https?|file):\/\/\S+') { return $value }
+    }
+  } catch {}
+  return $null
+}
+
+# Select the roots whose subtree is emitted for a snapshot scope. Browser
+# chrome (toolbar, tab strip, bookmarks, side panels) lives outside the web
+# Document subtree, so scoping to Document removes that noise and prevents it
+# from consuming the node budget before web content.
+function Snapshot-Scope-Roots([System.Windows.Automation.AutomationElement]$root) {
+  $scope = if ($null -ne $requestPayload -and $null -ne $requestPayload.PSObject.Properties["snapshot_scope"]) {
+    [string]$requestPayload.snapshot_scope
+  } else {
+    "all"
+  }
+  if ($scope -eq "all") { return @($root) }
+  $documents = @()
+  $queue = New-Object System.Collections.Queue
+  $queue.Enqueue($root)
+  while ($queue.Count -gt 0 -and $documents.Count -lt 32) {
+    $current = $queue.Dequeue()
+    if (Is-Document-Element $current) {
+      $documents += $current
+      # Web content Document already owns its entire subtree; do not descend
+      # into nested documents inside it.
+      continue
+    }
+    try {
+      $items = $current.FindAll($ChildScope, $TrueCondition)
+      for ($i = 0; $i -lt $items.Count; $i++) { $queue.Enqueue($items.Item($i)) }
+    } catch {}
+  }
+  if ($scope -eq "chrome") {
+    # Chrome scope keeps the window and everything except web Document trees.
+    return @($root)
+  }
+  if ($documents.Count -eq 0) {
+    # No web Document (native app): fall back to the full tree so callers
+    # still receive an actionable snapshot instead of an empty one.
+    return @($root)
+  }
+  return $documents
+}
+
+# Summary metadata is derived from the raw (pre-flattened) UIA tree so the
+# document title/URL/focused element are available to callers without scanning
+# the element array.
+function Document-Metadata([System.Windows.Automation.AutomationElement]$root) {
+  $result = [ordered]@{
+    document_title = $null
+    document_url = $null
+    focused_element = $null
+    selected_elements = @()
+  }
+  $documents = @()
+  $queue = New-Object System.Collections.Queue
+  $queue.Enqueue($root)
+  $selected = @()
+  $visited = 0
+  while ($queue.Count -gt 0 -and $visited -lt 5000) {
+    $current = $queue.Dequeue()
+    $visited++
+    if (Is-Document-Element $current) {
+      $documents += $current
+      continue
+    }
+    try {
+      $pattern = $null
+      if ($current.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern) -and [bool]$pattern.Current.IsSelected) {
+        $selected += [string]$current.Current.Name
+        if ($selected.Count -ge 32) { break }
+      }
+    } catch {}
+    try {
+      $items = $current.FindAll($ChildScope, $TrueCondition)
+      for ($i = 0; $i -lt $items.Count; $i++) { $queue.Enqueue($items.Item($i)) }
+    } catch {}
+  }
+  if ($selected.Count -gt 0) { $result.selected_elements = $selected }
+  foreach ($document in $documents) {
+    try {
+      $name = [string]$document.Current.Name
+      if (-not [string]::IsNullOrWhiteSpace($name) -and $null -eq $result.document_title) {
+        $result.document_title = $name
+      }
+    } catch {}
+    $url = Element-Url $document
+    if ($null -ne $url -and $null -eq $result.document_url) { $result.document_url = $url }
+  }
+  $focused = $null
+  try { $focused = [System.Windows.Automation.AutomationElement]::FocusedElement } catch {}
+  if ($null -ne $focused) {
+    try {
+      if ($focused.HasKeyboardFocus) {
+        $result.focused_element = [ordered]@{
+          name = [string]$focused.Current.Name
+          role = [string]$focused.Current.ControlType.ProgrammaticName
+          automation_id = [string]$focused.Current.AutomationId
+        }
+      }
+    } catch {}
+  }
+  return $result
+}
+
 function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int]$depth, [string]$path) {
   $script:nodeCount = $script:nodeCount + 1
   $cached = if ($script:snapshotCached) { $element.Cached } else { $element.Current }
@@ -191,12 +313,24 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     $invokePatternAvailable = Cached-Pattern-Available $element ([System.Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty)
     $rangeValuePatternAvailable = Cached-Pattern-Available $element ([System.Windows.Automation.AutomationElement]::IsRangeValuePatternAvailableProperty)
     $checked = Cached-Pattern-Checked $element
+    $selected = $null
+    try {
+      $selectedValue = $element.GetCachedPropertyValue([System.Windows.Automation.SelectionItemPattern]::IsSelectedProperty, $true)
+      if ($selectedValue -is [bool]) { $selected = $selectedValue }
+    } catch {}
   } else {
     $valuePattern = Value-Pattern-Metadata $element $redactValue
     $textPatternAvailable = Pattern-Available $element ([System.Windows.Automation.TextPattern]::Pattern)
     $invokePatternAvailable = Pattern-Available $element ([System.Windows.Automation.InvokePattern]::Pattern)
     $rangeValuePatternAvailable = Pattern-Available $element ([System.Windows.Automation.RangeValuePattern]::Pattern)
     $checked = Pattern-Checked $element
+    $selected = $null
+    try {
+      $pattern = $null
+      if ($element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
+        $selected = [bool]$pattern.Current.IsSelected
+      }
+    } catch {}
   }
   $runtimeId = Runtime-Id $element
   $children = @()
@@ -205,7 +339,10 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
       $items = $element.FindAll($ChildScope, $TrueCondition)
       for ($i = 0; $i -lt $items.Count; $i++) {
         if ($script:nodeCount -ge $payload.max_nodes) { break }
-        $children += Element-Raw $items.Item($i) ($depth + 1) "$path.$i"
+        $child = $items.Item($i)
+        # Chrome scope intentionally omits web Document content.
+        if ($script:snapshotScope -eq "chrome" -and (Is-Document-Element $child)) { continue }
+        $children += Element-Raw $child ($depth + 1) "$path.$i"
       }
     } catch {}
   }
@@ -229,6 +366,7 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     invoke_pattern_available = $invokePatternAvailable
     range_value_pattern_available = $rangeValuePatternAvailable
     checked = $checked
+    selected = $selected
     policy_tier = Control-Policy-Tier-From-Facts $policyFacts
     policy_category = Control-Policy-Category-From-Facts $policyFacts
     children = $children
@@ -1288,24 +1426,48 @@ function Invoke-UiaRequest($requestPayload) {
       }
     }
     $script:rootTraversalStarted = $true
-    $rawRoot = $null
+    $script:snapshotScope = if ($null -ne $requestPayload -and $null -ne $requestPayload.PSObject.Properties["snapshot_scope"]) {
+      [string]$requestPayload.snapshot_scope
+    } else {
+      "all"
+    }
+    $summary = Document-Metadata $root
+    $scopeRoots = Snapshot-Scope-Roots $root
+    $rawRoots = @()
     $snapshotCache = $SnapshotCacheRequest.Activate()
     try {
       $script:snapshotCached = $true
-      $cachedRoot = $root.GetUpdatedCache($SnapshotCacheRequest)
-      $rawRoot = Element-Raw $cachedRoot 0 "0"
+      foreach ($scopeRoot in $scopeRoots) {
+        $cachedRoot = $scopeRoot.GetUpdatedCache($SnapshotCacheRequest)
+        $rawRoots += Element-Raw $cachedRoot 0 "0"
+      }
     } finally {
       $script:snapshotCached = $false
       if ($null -ne $snapshotCache -and $snapshotCache -is [System.IDisposable]) {
         $snapshotCache.Dispose()
       }
     }
-    return @{
+    $rawRoot = if ($rawRoots.Count -eq 1) { $rawRoots[0] } else {
+      # Multiple document roots: expose them as children of a synthetic root so
+      # the existing flat normalization keeps one stable element array.
+      [ordered]@{
+        runtime_id = "dcc:scope-root"
+        fallback_path = "scope"
+        name = "Document scope"
+        control_type = [string][System.Windows.Automation.ControlType]::Group.ProgrammaticName
+        children = $rawRoots
+      }
+    }
+    $response = @{
       ok = $true
       root = $rawRoot
       focus_runtime_id = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
       node_count = $script:nodeCount
     }
+    foreach ($key in @("document_title", "document_url", "focused_element", "selected_elements")) {
+      if ($null -ne $summary[$key]) { $response[$key] = $summary[$key] }
+    }
+    return $response
   } catch {
     if ([string]$requestPayload.mode -eq "focus_root") {
       if ($script:rootFocusAttempted) {

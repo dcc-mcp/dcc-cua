@@ -1534,6 +1534,17 @@ pipe instead of being written to a same-user-writable temporary file or using
 protocol version, and the PowerShell policy-tier, sensitive-target, and stale
 fence decisions have fixture-driven behavioral tests.
 
+`accessibility_snapshot` accepts optional `scope`, `diff`, and `disable_diff`
+parameters. `scope: "document"` walks only the active web `Document` subtree
+in Chromium/Edge windows and excludes browser chrome; `"chrome"` keeps the
+window shell; `"all"` (the default) preserves the full-window behavior. The
+response header always reports `document_title`, `document_url`,
+`focused_element`, and `selected_elements`, and includes a compact
+line-oriented `compact_text` rendering. With `diff: true`, the response returns
+only nodes added, removed, or changed since the previous snapshot in the task,
+while the session retains the full tree for semantic authorization; set
+`disable_diff: true` to force a full refresh.
+
 On Windows, background semantic UIA actions also accept a UIA descendant that
 belongs to a different renderer process only when that descendant is inside the
 exact selected window's native child hierarchy. The process image must be

@@ -246,6 +246,21 @@ impl UiaSession {
         max_depth: u32,
         allow_owned_standard_menu_popup: bool,
     ) -> Result<Value, UiaError> {
+        self.snapshot_scoped(
+            max_nodes,
+            max_depth,
+            allow_owned_standard_menu_popup,
+            crate::UiaSnapshotScope::All,
+        )
+    }
+
+    pub fn snapshot_scoped(
+        &mut self,
+        max_nodes: u32,
+        max_depth: u32,
+        allow_owned_standard_menu_popup: bool,
+        snapshot_scope: crate::UiaSnapshotScope,
+    ) -> Result<Value, UiaError> {
         self.root_activation_snapshot = None;
         let instance_before = crate::visible_capture::exact_window_instance_evidence(
             self.target.process_id,
@@ -255,6 +270,7 @@ impl UiaSession {
         let payload = json!({
             "mode": "snapshot",
             "scope": self.scope(allow_owned_standard_menu_popup),
+            "snapshot_scope": snapshot_scope.as_wire(),
             "max_depth": max_depth.clamp(1, 64),
             "max_nodes": max_nodes.clamp(1, 5_000),
         });

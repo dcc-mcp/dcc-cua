@@ -91,6 +91,41 @@ fn snapshot_normalization_redacts_credential_values(
     assert_eq!(element["value_pattern_available"], true);
 }
 
+#[rstest]
+fn snapshot_normalization_carries_document_metadata_and_selection() {
+    let raw = json!({
+        "root": {
+            "runtime_id": "document",
+            "control_type": "ControlType.Document",
+            "selected": true,
+            "children": []
+        },
+        "document_title": "Example",
+        "document_url": "https://example.test/",
+        "focused_element": {"name": "Email", "role": "Edit"},
+        "selected_elements": ["Option A"],
+    });
+    let (snapshot, _) = normalize(&raw).unwrap();
+    assert_eq!(snapshot["document_title"], "Example");
+    assert_eq!(snapshot["document_url"], "https://example.test/");
+    assert_eq!(snapshot["focused_element"]["name"], "Email");
+    assert_eq!(snapshot["selected_elements"][0], "Option A");
+    assert_eq!(snapshot["elements"][0]["selected"], true);
+}
+
+#[rstest]
+fn powershell_backend_supports_document_scope_and_summary_metadata() {
+    let backend = include_str!("../../assets/windows_uia_backend.ps1");
+    assert!(backend.contains("function Snapshot-Scope-Roots"));
+    assert!(backend.contains("function Document-Metadata"));
+    assert!(backend.contains("snapshot_scope"));
+    assert!(backend.contains("document_title"));
+    assert!(backend.contains("document_url"));
+    assert!(backend.contains("focused_element"));
+    assert!(backend.contains("selected_elements"));
+    assert!(backend.contains("Is-Document-Element"));
+}
+
 #[cfg(windows)]
 #[rstest]
 fn powershell_value_metadata_redacts_secrets_without_provider_reads() {

@@ -58,7 +58,7 @@ pub use capture_geometry::{
     resolve_exact_wgc_geometry, validate_native_window_geometry, validate_wgc_frame_geometry,
 };
 pub use contracts::{
-    UiaAction, UiaError, UiaTarget, WindowsAttachedFocusDiagnostic,
+    UiaAction, UiaError, UiaSnapshotScope, UiaTarget, WindowsAttachedFocusDiagnostic,
     WindowsForegroundActivationAttempt, WindowsForegroundActivationDiagnostic,
     WindowsForegroundActivationPhase, WindowsForegroundRelation, WindowsPointerButton,
     WindowsRawInputSnapshot, WindowsSemanticRootFocusDiagnostic, WindowsSemanticRootFocusOutcome,
@@ -173,6 +173,16 @@ impl UiaSession {
         _max_nodes: u32,
         _max_depth: u32,
         _allow_owned_standard_menu_popup: bool,
+    ) -> Result<serde_json::Value, UiaError> {
+        Err(UiaError::Unsupported)
+    }
+
+    pub fn snapshot_scoped(
+        &mut self,
+        _max_nodes: u32,
+        _max_depth: u32,
+        _allow_owned_standard_menu_popup: bool,
+        _snapshot_scope: UiaSnapshotScope,
     ) -> Result<serde_json::Value, UiaError> {
         Err(UiaError::Unsupported)
     }

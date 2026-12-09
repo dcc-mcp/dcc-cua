@@ -1446,6 +1446,30 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
 
 fn validate_task_method_params(method: &str, params: &Value) -> Result<(), String> {
     capture_popup::validate_params(method, params)?;
+    if method == "accessibility_snapshot" {
+        let object = params
+            .as_object()
+            .ok_or_else(|| "accessibility_snapshot params must be an object".to_owned())?;
+        let allowed = ["max_nodes", "max_depth", "scope", "diff", "disable_diff"];
+        if !object
+            .keys()
+            .all(|key| allowed.contains(&key.as_str()))
+        {
+            return Err("accessibility_snapshot contains unsupported fields".into());
+        }
+        if let Some(scope) = object.get("scope")
+            && !scope
+                .as_str()
+                .is_some_and(|value| matches!(value, "all" | "document" | "chrome"))
+        {
+            return Err("accessibility_snapshot scope must be all, document, or chrome".into());
+        }
+        for key in ["diff", "disable_diff"] {
+            if object.get(key).is_some_and(|value| !value.is_boolean()) {
+                return Err(format!("accessibility_snapshot {key} must be boolean"));
+            }
+        }
+    }
     if method == "execute_action" {
         validate_execute_action_params(params)?;
     }

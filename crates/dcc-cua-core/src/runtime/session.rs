@@ -156,6 +156,7 @@ impl ComputerUseSession {
             target: None,
             observation: None,
             latest_target_frame_digest: None,
+            last_accessibility_snapshot: None,
             sdk_element_tokens: None,
             #[cfg(any(windows, test))]
             observed_element_bounds: None,
@@ -1202,6 +1203,7 @@ impl ComputerUseSession {
         }
         self.observation = None;
         self.latest_target_frame_digest = None;
+        self.last_accessibility_snapshot = None;
         self.post_action_live_sequence_fence = None;
         #[cfg(windows)]
         {

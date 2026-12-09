@@ -76,6 +76,14 @@ impl ComputerUseSession {
         self.observation.as_ref()
     }
 
+    /// Return the full accessibility root from the most recent snapshot, even
+    /// when the caller requested a diff projection. Semantic actions and
+    /// policy checks must resolve against this complete tree.
+    #[must_use]
+    pub fn latest_full_accessibility_root(&self) -> Option<&Value> {
+        self.last_accessibility_snapshot.as_ref()
+    }
+
     /// Return the latest pixel or semantic observation fence.
     pub fn latest_observation_id(&self) -> Option<&str> {
         self.observation
