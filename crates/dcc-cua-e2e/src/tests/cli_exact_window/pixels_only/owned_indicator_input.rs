@@ -108,7 +108,7 @@ pub(super) async fn verify(fixture: &Fixture, driver: &ComputerUseDriver) {
         .unwrap();
     let before_own = owned_presenter::snapshot(pid);
     let started = bounded_session(session.start_pixels_only()).await.unwrap();
-    assert_eq!(started["banner"]["managed_by"], "dcc-buddy");
+    assert_eq!(started["banner"]["managed_by"], "dcc-cua");
     assert_eq!(started["banner"]["stop_key"], "Escape");
 
     let (own_family, own_frames) = family(&before_own);

@@ -259,10 +259,18 @@ dcc-cua browser-extension install-native-host --browser chrome --extension-id PU
 ```
 
 该安装命令只为精确的已发布扩展 ID 注册 Native Messaging Host，不会静默旁加载
-扩展。普通用户仍从浏览器商店安装签名扩展并授权，然后在目标标签页点击一次扩展
-图标完成配对。Agent 随后在原有逻辑任务会话上调用
+扩展。普通用户应在对应商店条目正式上架后，从商店安装签名扩展并授权，再点击目标
+标签页上的扩展图标完成配对。GitHub Release 有 ZIP 不代表商城已上架。
+
+开发者如果从 Downloads **加载已解压的扩展程序**，Chrome 只会重新读取那个目录，不会替换成商城版。
+`dcc-cua browser-extension update --browser chrome --check` 查询的是默认托管目录，不是浏览器内存中的版本；
+请对照扩展详情里的加载路径和版本。迁移及重新配对见[插件更新指引](browser-extension/chrome/README.md#which-installation-gets-updated)。
+
+Agent 随后在原有逻辑任务会话上调用
 `browser_extension_status` 和 `browser_extension_call`；权限、来源、身份、配对或
 协议失败后不得静默切回 CDP。
+
+**已授权的浏览器表单**：给任务绑定具体窗口、已配对标签页、来源和动作；不要只凭标题匹配。对可见性变化或重渲染，重新观察控件再操作，不复用旧引用。扩展填值后的 `field_readback: matched` 只表示当时字段吻合，不表示网站已保存。把「填入字段」「保存同一条目」「审核或公开」分开验证。若恢复窗口后仍未获系统前台焦点，只能核对状态或交还用户，不能换一路输入来绕过拒绝。见[表单自动化与回执](browser-extension/chrome/README.md#automating-a-signed-in-form)。
 
 ## 独立语义 Profile
 

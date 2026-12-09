@@ -17,6 +17,9 @@ function event() {
 }
 function fixture() {
   const clicked = event();
+  const onUpdateAvailable = event();
+  const timers: (() => void)[] = [];
+  let reloads = 0;
   const ports: any[] = [];
   const responses: any[] = [];
   let focused = true;
@@ -40,6 +43,7 @@ function fixture() {
     action: { onClicked: clicked, setBadgeText: async ({ text }: { text: string }) => { badge = text; }, setBadgeBackgroundColor: async () => {}, setTitle: async (value: { title: string }) => { title = value.title; } },
     runtime: {
       id: "published-extension", lastError: null, getManifest: () => ({ version: "0.3.1" }),
+      onUpdateAvailable, reload: () => { reloads += 1; },
       connectNative: () => {
         const port = {
           onDisconnect: event(), onMessage: event(), disconnected: false,
@@ -61,14 +65,28 @@ function fixture() {
   };
   const source = readFileSync(new URL("../entrypoints/background.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?;\r?\n/gm, "").replace(/export default /g, "").replace(/export /g, "");
-  runInNewContext(stripTypeScriptTypes(source), { ...protocol, ...content, PairingLifecycle, navigatePairedTab, createTabGroupsController, browser, defineBackground: (run: () => void) => run(), crypto: { randomUUID }, URL });
-  return { ports, responses, navigations, tabs: browser.tabs, emitLoadingOnUpdate() { fireLoadingOnUpdate = true; }, pauseNavigation() { let resume!: () => void; navigationGate = new Promise<void>(resolve => { resume = resolve; }); return resume; }, badge: () => badge, title: () => title, disconnectError(message: string, source: "runtime" | "port") { if (source === "port") { ports.at(-1).error = { message }; (browser.runtime as any).lastError = { message: "different runtime error" }; } else { (browser.runtime as any).lastError = { message }; } }, pauseClear: () => pauseStorage("remove"), pauseSave: () => pauseStorage("set"), loseFocus: () => { focused = false; }, commands: () => commands, stored: () => stored, async pair() { clicked.fire({ id: 1, windowId: 2, url: "https://example.com" }); await flush(); } };
+  runInNewContext(stripTypeScriptTypes(source), { ...protocol, ...content, PairingLifecycle, navigatePairedTab, createTabGroupsController, browser, defineBackground: (run: () => void) => run(), crypto: { randomUUID }, URL,
+    setTimeout: (callback: () => void) => timers.push(callback),
+  });
+  return {
+    onUpdateAvailable, reloads: () => reloads,
+    runTimers() { const due = timers.splice(0); for (const callback of due) callback(); return due.length; },
+    ports, responses, navigations, tabs: browser.tabs, emitLoadingOnUpdate() { fireLoadingOnUpdate = true; }, pauseNavigation() { let resume!: () => void; navigationGate = new Promise<void>(resolve => { resume = resolve; }); return resume; }, badge: () => badge, title: () => title, disconnectError(message: string, source: "runtime" | "port") { if (source === "port") { ports.at(-1).error = { message }; (browser.runtime as any).lastError = { message: "different runtime error" }; } else { (browser.runtime as any).lastError = { message }; } }, pauseClear: () => pauseStorage("remove"), pauseSave: () => pauseStorage("set"), loseFocus: () => { focused = false; }, commands: () => commands, stored: () => stored, async pair() { clicked.fire({ id: 1, windowId: 2, url: "https://example.com" }); await flush(); } };
 }
 
 for (const [name, clearTab] of [
   ["navigation", (f: ReturnType<typeof fixture>, tab: number) => f.tabs.onUpdated.fire(tab, { status: "loading" })],
   ["removal", (f: ReturnType<typeof fixture>, tab: number) => f.tabs.onRemoved.fire(tab)],
 ] as const) {
+  test(`${name} of the paired tab applies a deferred update only once`, async () => {
+    const f = fixture(); await flush(); await f.pair();
+    f.onUpdateAvailable.fire(); clearTab(f, 99); await flush(); f.runTimers();
+    assert.equal(f.reloads(), 0);
+    clearTab(f, 1); await flush();
+    f.ports[0].onDisconnect.fire(); f.runTimers();
+    assert.equal(f.reloads(), 1);
+  });
+
   test(`${name} fences a late native hello acknowledgement`, async () => {
     const f = fixture(); await flush(); await f.pair();
     const port = f.ports[0];
@@ -137,6 +155,46 @@ test("background clears restored pairing and requires explicit pairing after dis
   f.ports[0].onDisconnect.fire(); await flush();
   assert.equal(f.stored(), undefined); assert.equal(f.ports.length, 1);
 });
+
+test("an idle store update reloads immediately and only once", async () => {
+  const f = fixture(); await flush();
+  f.onUpdateAvailable.fire(); f.onUpdateAvailable.fire();
+  assert.equal(f.reloads(), 1);
+  assert.equal(f.runTimers(), 0);
+});
+
+test("a store update waits for the current native host to disconnect", async () => {
+  const f = fixture(); await flush(); await f.pair();
+  f.onUpdateAvailable.fire(); f.runTimers();
+  assert.equal(f.reloads(), 0);
+  f.ports[0].onDisconnect.fire(); await flush(); f.runTimers();
+  assert.equal(f.reloads(), 1);
+});
+
+test("a deferred update never interrupts replacement pairing before or after it connects", async () => {
+  const f = fixture(); await flush(); await f.pair();
+  const old = f.ports[0]; f.onUpdateAvailable.fire();
+  old.onDisconnect.fire(); await flush();
+  const resume = f.pauseSave(); await f.pair();
+  f.onUpdateAvailable.fire(); f.runTimers(); assert.equal(f.reloads(), 0);
+  resume(); await flush();
+  old.onDisconnect.fire(); await flush(); f.runTimers(); assert.equal(f.reloads(), 0);
+  f.ports[1].onDisconnect.fire(); await flush(); f.runTimers(); assert.equal(f.reloads(), 1);
+});
+
+for (const method of ["unpair", "reload_extension"]) {
+  test(`${method} replies before one reload even if another update or disconnect arrives`, async () => {
+    const f = fixture(); await flush(); await f.pair();
+    const port = f.ports[0];
+    port.onMessage.fire({ schema: protocol.PROTOCOL_SCHEMA, type: "hello_ack", protocol: 1, capabilities: ["task_owned_pairing_v1"] });
+    await flush(); f.onUpdateAvailable.fire();
+    port.onMessage.fire({ schema: protocol.PROTOCOL_SCHEMA, request_id: method, method, session_nonce: (f.stored() as any).session_nonce, tab_id: 1 });
+    await flush(); assert.equal(f.responses.at(-1).ok, true);
+    port.onDisconnect.fire(); await flush(); f.onUpdateAvailable.fire();
+    assert.equal(f.reloads(), 0);
+    assert.equal(f.runTimers(), 1); assert.equal(f.reloads(), 1);
+  });
+}
 
 test("old native port cannot clear a replacement pairing and old hosts fail closed", async () => {
   const f = fixture(); await flush(); await f.pair(); await f.pair();
@@ -232,8 +290,10 @@ test("real background navigates only its paired tab and consumes pairing before 
   const pairing = f.stored() as any;
   const request = { schema: protocol.PROTOCOL_SCHEMA, request_id: "navigate-1", method: "navigate",
     session_nonce: pairing.session_nonce, tab_id: 1, snapshot_id: "fresh", url: "https://example.com/next", deadline_unix_ms: Date.now() + 10000 };
-  port.onMessage.fire(request); await flush();
+  const resume = f.pauseNavigation(); port.onMessage.fire(request); await flush();
   assert.deepEqual(f.navigations, [request.url]);
+  f.onUpdateAvailable.fire(); f.runTimers(); assert.equal(f.reloads(), 0);
+  resume(); await flush();
   assert.equal(f.stored(), undefined);
   assert.equal(f.badge(), "");
   assert.match(f.title(), /unpaired/);
@@ -244,7 +304,9 @@ test("real background navigates only its paired tab and consumes pairing before 
   await f.pair();
   const replacement = f.stored();
   port.onDisconnect.fire(); await flush();
-  assert.equal(f.stored(), replacement);
+  assert.equal(f.runTimers(), 1, "the navigation response scheduled the pending update");
+  assert.equal(f.reloads(), 0); assert.equal(f.stored(), replacement);
+  f.ports[1].onDisconnect.fire(); await flush(); f.runTimers(); assert.equal(f.reloads(), 1);
 });
 
 test("late navigation completion cannot clear or report success for a replacement pairing", async () => {

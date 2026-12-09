@@ -171,10 +171,24 @@ pub(crate) fn resolve_index(
 
 fn role(node: &Value) -> String {
     let control_type = string(node, "control_type");
-    control_type
+    let stripped = control_type
         .strip_prefix("ControlType.")
-        .unwrap_or(&control_type)
-        .to_owned()
+        .unwrap_or(&control_type);
+    if stripped.is_empty() || stripped == "Pane" {
+        let class_name = string(node, "class_name");
+        if class_name.eq_ignore_ascii_case("Edit") {
+            return "Edit".to_owned();
+        }
+        if class_name.eq_ignore_ascii_case("Button") {
+            return "Button".to_owned();
+        }
+        if class_name.eq_ignore_ascii_case("ComboBox")
+            || class_name.eq_ignore_ascii_case("ComboBoxEx32")
+        {
+            return "ComboBox".to_owned();
+        }
+    }
+    stripped.to_owned()
 }
 
 fn string(value: &Value, key: &str) -> String {

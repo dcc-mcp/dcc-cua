@@ -464,7 +464,7 @@ mod windows {
 
         pub(super) fn status(&self) -> ExecutionFenceStatus {
             ExecutionFenceStatus {
-                managed_by: "dcc-buddy",
+                managed_by: "dcc-cua",
                 stop_key: "Escape",
                 interrupted: false,
                 target_frame_visible: false,

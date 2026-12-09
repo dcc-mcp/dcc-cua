@@ -134,7 +134,10 @@ export default defineBackground(() => {
   let nativePortTabId: number | null = null;
   let nativePortGeneration = 0;
   let nativeHandshakeComplete = false;
-  let pendingStoreReload = false;
+  let pendingReload = false;
+  let reloadScheduled = false;
+  let pairingAttempts = 0;
+  let nativePortReleased = false; // Pairing revoked and final response posted.
   let currentStatus: NativeStatus = "unpaired";
   let humanPaused = false;
   let actionLog: SessionActionEntry[] = [];
@@ -248,6 +251,21 @@ export default defineBackground(() => {
     });
   }
 
+  function flushPendingReload(immediate = false): void {
+    if (!pendingReload || reloadScheduled || pairingAttempts > 0 ||
+        (nativePort !== null && !nativePortReleased) || typeof browser.runtime.reload !== "function") return;
+    reloadScheduled = true;
+    if (immediate) {
+      browser.runtime.reload();
+    } else {
+      // Give the native reply time to leave, then recheck any replacement pairing.
+      setTimeout(() => {
+        reloadScheduled = false;
+        flushPendingReload(true);
+      }, 60);
+    }
+  }
+
   function failCurrentPort(port: Browser.runtime.Port, reason: NativeStatus): void {
     if (nativePort !== port) return;
     const generation = nativePortGeneration;
@@ -261,13 +279,14 @@ export default defineBackground(() => {
       } finally {
         if (nativePortGeneration === generation) await setStatus(reason);
       }
-    }).catch(() => {});
+    }).catch(() => {}).finally(flushPendingReload);
   }
 
   function connectNative(pairing: Pairing): void {
     const previous = nativePort;
     const port = browser.runtime.connectNative(NATIVE_HOST);
     nativePort = port;
+    nativePortReleased = false;
     nativePortTabId = pairing.tab_id;
     nativePortGeneration += 1;
     previous?.disconnect();
@@ -417,10 +436,7 @@ export default defineBackground(() => {
         recordAction("unpair", pairing.origin, "host requested unpair", "ok");
         void browser.tabs.sendMessage(pairedTabId, { type: "dcc_cua_session_unpaired" }).catch(() => {});
         port.postMessage(successResponse(request.request_id, { unpaired: true }));
-        if (pendingStoreReload && typeof browser.runtime.reload === "function") {
-          pendingStoreReload = false;
-          setTimeout(() => browser.runtime.reload(), 60);
-        }
+        if (nativePort === port) nativePortReleased = true;
         return;
       }
       if (request.method === "reload_extension") {
@@ -450,8 +466,9 @@ export default defineBackground(() => {
             update_check: updateStatus,
           }),
         );
-        if (typeof browser.runtime.reload === "function") {
-          setTimeout(() => browser.runtime.reload(), 60);
+        if (nativePort === port) {
+          nativePortReleased = true;
+          pendingReload = true;
         }
         return;
       }
@@ -491,11 +508,19 @@ export default defineBackground(() => {
           error instanceof Error ? error.message : "native request failed",
         ),
       );
+    } finally {
+      // Navigation also revokes the tab, but the port stays open to report its outcome.
+      if (nativePort === port && nativePortTabId === null) nativePortReleased = true;
+      flushPendingReload();
     }
   }
 
   browser.action.onClicked.addListener((tab) => {
-    void pairTab(tab).catch(() => setStatus("pairing_failed"));
+    pairingAttempts++;
+    void pairTab(tab).catch(() => setStatus("pairing_failed")).finally(() => {
+      pairingAttempts--;
+      flushPendingReload();
+    });
   });
 
   function invalidateNativePortForTab(tabId: number): void {
@@ -521,7 +546,7 @@ export default defineBackground(() => {
         invalidateNativePortForTab(tabId);
         await setStatus("unpaired");
       }
-    }).catch(() => {});
+    }).catch(() => {}).finally(flushPendingReload);
   }
 
   browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
@@ -688,11 +713,8 @@ export default defineBackground(() => {
     typeof browser.runtime.onUpdateAvailable.addListener === "function"
   ) {
     browser.runtime.onUpdateAvailable.addListener(() => {
-      if (nativePort === null && typeof browser.runtime.reload === "function") {
-        browser.runtime.reload();
-      } else {
-        pendingStoreReload = true;
-      }
+      pendingReload = true;
+      flushPendingReload(true);
     });
   }
 

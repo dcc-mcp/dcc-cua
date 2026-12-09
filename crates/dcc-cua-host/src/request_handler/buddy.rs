@@ -17,6 +17,46 @@ use serde_json::Value;
 
 use crate::{HostSession, TaskObservationMode};
 
+mod startup;
+pub(super) use startup::attach_open_window;
+
+/// Attach to either published v2 endpoint without starting a companion.
+/// An explicit endpoint is exclusive: it must not fall through to another
+/// user's daemon when the requested service is unavailable.
+pub(crate) fn connect() -> BuddyClient {
+    if startup::disabled() {
+        return BuddyClient::noop();
+    }
+    let endpoints = companion_endpoints(
+        std::env::var("AGENT_BUDDY_ENDPOINT").ok().as_deref(),
+        std::env::var("DCC_BUDDY_ENDPOINT").ok().as_deref(),
+    );
+    for endpoint in endpoints {
+        let client = BuddyClient::try_connect_to(dcc_buddy_protocol::expand_tilde(&endpoint));
+        if client.is_connected() {
+            return client;
+        }
+    }
+    BuddyClient::noop()
+}
+
+pub(crate) fn companion_endpoints(agent: Option<&str>, legacy: Option<&str>) -> Vec<String> {
+    if let Some(endpoint) = agent
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .or_else(|| legacy.map(str::trim).filter(|value| !value.is_empty()))
+    {
+        return vec![endpoint.to_owned()];
+    }
+    #[cfg(windows)]
+    return vec![
+        r"\\.\pipe\agent-buddy-v1".to_owned(),
+        dcc_buddy_protocol::DEFAULT_ENDPOINT.to_owned(),
+    ];
+    #[cfg(not(windows))]
+    vec![dcc_buddy_protocol::DEFAULT_ENDPOINT.to_owned()]
+}
+
 /// Distinguishes a confirmed CUA session start from the additional overlay-PID
 /// probe. A timed-out PID probe must not suppress the matching `SessionEnd`.
 #[derive(Debug, Clone, Copy)]
@@ -233,6 +273,66 @@ pub(crate) fn emit_session_end(buddy: &BuddyClient, connection_id: &str, session
         return;
     }
     let _ = buddy.session_end(session_id);
+}
+
+/// Publish launch progress without retaining command lines or executable paths.
+pub(crate) fn emit_launch_progress(
+    buddy: &BuddyClient,
+    session: &str,
+    label: &str,
+    pid: Option<u32>,
+    status: BuddyStatus,
+    detail: &str,
+) {
+    if !buddy.is_connected() {
+        return;
+    }
+    let target = pid.map(|pid| TargetRef {
+        pid: Some(pid),
+        ..Default::default()
+    });
+    emit_event(
+        buddy,
+        BuddyEvent::SessionStart {
+            session: session.to_owned(),
+            role: BuddyRole::Lead,
+            parent: None,
+            label: label.to_owned(),
+            dcc_type: None,
+            target: target.clone(),
+        },
+        true,
+    );
+    emit_event(
+        buddy,
+        BuddyEvent::Status {
+            session: session.to_owned(),
+            status,
+            detail: Some(detail.to_owned()),
+            progress: None,
+            target,
+        },
+        true,
+    );
+}
+
+/// Report a failed launch and close its companion session without leaking the
+/// failure into the request's error payload.
+pub(crate) fn emit_launch_failed(
+    buddy: &BuddyClient,
+    connection_id: &str,
+    session_id: &str,
+    label: &str,
+) {
+    emit_launch_progress(
+        buddy,
+        session_id,
+        label,
+        None,
+        BuddyStatus::Failed,
+        "Application launch failed",
+    );
+    emit_session_end(buddy, connection_id, session_id);
 }
 
 /// RAII capture-yield fence: hides companion overlays for up to 15 ms before a
@@ -923,7 +1023,7 @@ pub(crate) fn invocation_session_id(logical: &str) -> String {
 impl CliBuddySession {
     pub fn connect(session_id: impl Into<String>) -> Self {
         let logical = session_id.into();
-        Self::with_client(BuddyClient::try_connect(), invocation_session_id(&logical))
+        Self::with_client(connect(), invocation_session_id(&logical))
     }
 
     pub(crate) fn with_client(client: BuddyClient, session_id: impl Into<String>) -> Self {

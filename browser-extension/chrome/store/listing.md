@@ -42,7 +42,8 @@ bounded, authorized browser task.
 | `activeTab` | Access the tab deliberately selected through the extension action |
 | `scripting` | Inject the bundled tab bridge into that selected tab |
 | `nativeMessaging` | Exchange bounded requests and results with the installed local DCC-CUA host |
-| `storage` | Keep pairing identity in browser session storage across extension worker restarts |
+| `storage` | Keep the pairing identity in session storage; save display preferences and virtual tab-group metadata in local extension storage |
+| `tabGroups` (optional) | If the user enables native groups in the extension options, list and organize browser tab groups for the task. Virtual groups work without this permission. Group membership does not pair or authorize a tab. |
 
 The extension bundles its executable JavaScript and does not download remote
 code. Firefox declares browsing activity, website content and website activity
@@ -55,8 +56,8 @@ Provide the exact released runtime version, supported client integration and
 native-host installation instructions. Demonstrate pairing, a bounded action
 on a non-sensitive test page, fresh post-action verification, navigation
 invalidation and revocation. Do not give reviewers a fabricated grant or a
-generic automation fallback. Resolve [#237](https://github.com/dcc-mcp/dcc-cua/issues/237)
-before claiming a supported client workflow.
+generic automation fallback. [#237](https://github.com/dcc-mcp/dcc-cua/issues/237)
+tracks the authorization integration; verify the actual released client/runtime combination before claiming it works.
 
 Support: [project issue tracker](https://github.com/dcc-mcp/dcc-cua/issues).
 License: MIT. Privacy: [review draft](privacy.md), not yet a published policy.
