@@ -5,6 +5,12 @@ use crate::UiaError;
 
 pub(crate) const TOKEN_PREFIX: &str = "dcc-wuia";
 
+/// Well-known automation ids of the native `#32770` common file dialog.
+mod file_dialog_ids {
+    pub(crate) const FILE_NAME_EDIT_AUTOMATION_ID: &str = "1148";
+    pub(crate) const FILE_OPEN_BUTTON_AUTOMATION_ID: &str = "1";
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct ElementFence {
     pub control_id: String,
@@ -171,10 +177,31 @@ pub(crate) fn resolve_index(
 
 fn role(node: &Value) -> String {
     let control_type = string(node, "control_type");
-    control_type
+    let role = control_type
         .strip_prefix("ControlType.")
         .unwrap_or(&control_type)
-        .to_owned()
+        .to_owned();
+    // Native Win32 common dialogs report `ControlType.Pane` for their Edit
+    // and Button children, which breaks role-based matching. Fall back to the
+    // class name for the well-known `#32770` dialog controls.
+    if role == "Pane" {
+        let class_name = string(node, "class_name").to_ascii_lowercase();
+        let automation_id = string(node, "automation_id");
+        match class_name.as_str() {
+            "edit" => return "Edit".to_owned(),
+            "button" => return "Button".to_owned(),
+            "combobox" => return "ComboBox".to_owned(),
+            _ => {
+                if automation_id == file_dialog_ids::FILE_NAME_EDIT_AUTOMATION_ID {
+                    return "Edit".to_owned();
+                }
+                if automation_id == file_dialog_ids::FILE_OPEN_BUTTON_AUTOMATION_ID {
+                    return "Button".to_owned();
+                }
+            }
+        }
+    }
+    role
 }
 
 fn string(value: &Value, key: &str) -> String {
@@ -183,4 +210,64 @@ fn string(value: &Value, key: &str) -> String {
         .and_then(Value::as_str)
         .unwrap_or_default()
         .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn native_dialog_pane_controls_get_role_from_class() {
+        assert_eq!(
+            role(&json!({"control_type": "ControlType.Pane", "class_name": "Edit"})),
+            "Edit"
+        );
+        assert_eq!(
+            role(&json!({"control_type": "ControlType.Pane", "class_name": "Button"})),
+            "Button"
+        );
+        assert_eq!(
+            role(&json!({"control_type": "ControlType.Pane", "class_name": "ComboBox"})),
+            "ComboBox"
+        );
+    }
+
+    #[test]
+    fn role_falls_back_to_automation_id_when_class_missing() {
+        assert_eq!(
+            role(&json!({"control_type": "ControlType.Pane", "automation_id": "1148"})),
+            "Edit"
+        );
+        assert_eq!(
+            role(&json!({"control_type": "ControlType.Pane", "automation_id": "1"})),
+            "Button"
+        );
+    }
+
+    #[test]
+    fn role_preserves_normal_control_types() {
+        assert_eq!(role(&json!({"control_type": "ControlType.Window"})), "Window");
+        assert_eq!(role(&json!({"control_type": "Edit"})), "Edit");
+        assert_eq!(
+            role(&json!({"control_type": "ControlType.Pane", "class_name": "Static"})),
+            "Pane"
+        );
+    }
+
+    #[test]
+    fn normalize_exposes_roles_and_native_edit_value() {
+        let raw = json!({"root": {
+            "runtime_id": "1",
+            "control_type": "ControlType.Pane",
+            "class_name": "Edit",
+            "automation_id": "1148",
+            "name": "File name:",
+            "value": "C:/pic.png"
+        }});
+        let (snapshot, _) = normalize(&raw).unwrap();
+        let element = &snapshot["elements"][0];
+        assert_eq!(element["role"], "Edit");
+        assert_eq!(element["value"], "C:/pic.png");
+    }
 }

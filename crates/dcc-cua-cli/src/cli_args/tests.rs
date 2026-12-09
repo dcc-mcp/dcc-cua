@@ -193,3 +193,20 @@ fn global_help_documents_coordinate_spaces_and_bounds_observation_fields() {
         assert!(help.contains(expected), "global help missing `{expected}`");
     }
 }
+
+#[rstest]
+fn file_dialog_flags_are_accepted_and_help_lists_command() {
+    let flags = strings(&[
+        "--window-id",
+        "12345",
+        "--file-path",
+        "C:/pictures/photo.png",
+        "--expect-filter",
+        "Images",
+        "--discover",
+    ]);
+    assert_eq!(super::reject_unknown_flags("file-dialog", &flags), Ok(()));
+    let help = super::global_help_text();
+    assert!(help.contains("file-dialog --window-id BROWSER_ID"));
+    assert!(help.contains("--expect-filter TEXT"));
+}

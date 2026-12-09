@@ -20,6 +20,7 @@ mod connection_diagnostics;
 mod cua_config;
 mod extension_transport;
 mod failure_output;
+mod file_dialog;
 mod host_lifecycle;
 mod host_service;
 mod keep_awake;
@@ -469,6 +470,7 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         "terminate" => terminate_app(&driver, &flags).await?,
         "clipboard-read" => clipboard_read(&driver, &flags).await?,
         "clipboard-write" => clipboard_write(&driver, &flags).await?,
+        "file-dialog" => file_dialog::execute(&driver, &flags).await?,
         "host" => {
             let _keep_awake =
                 keep_awake::KeepAwakeGuard::acquire(has_flag(&flags, "--keep-awake"))?;

@@ -191,6 +191,16 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     $rangeValuePatternAvailable = Pattern-Available $element ([System.Windows.Automation.RangeValuePattern]::Pattern)
     $checked = Pattern-Checked $element
   }
+  # Native Win32 Edit controls inside #32770 dialogs often lack ValuePattern.
+  # Read their text via WM_GETTEXT so value-based readback remains possible.
+  if ($null -eq $valuePattern.value -and -not $redactValue -and
+      ([string]$cached.ClassName).Equals("Edit", [System.StringComparison]::OrdinalIgnoreCase)) {
+    try {
+      $editHandle = [IntPtr]::new([long]$cached.NativeWindowHandle)
+      $nativeText = [DccMcpNativeUi]::ReadNativeEditText($editHandle, [uint32]$cached.ProcessId)
+      if ($null -ne $nativeText) { $valuePattern.value = $nativeText }
+    } catch {}
+  }
   $runtimeId = Runtime-Id $element
   $children = @()
   if ($depth -lt $payload.max_depth -and $script:nodeCount -lt $payload.max_nodes) {

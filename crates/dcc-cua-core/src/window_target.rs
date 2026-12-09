@@ -391,6 +391,57 @@ fn process_name(pid: u32) -> Result<String, String> {
         .ok_or_else(|| format!("QueryFullProcessImageNameW({pid}): executable name unavailable"))
 }
 
+/// Discover `#32770` file dialogs owned by a bound browser window.
+///
+/// The dialog may run in a separate utility process, so matching uses the
+/// owner HWND chain and window class rather than an exact PID. The returned
+/// metadata names the filter automation id so callers can correlate it with
+/// their own UIA snapshot to read the active file type before submitting a
+/// path.
+#[cfg(windows)]
+pub fn windows_file_dialogs_for_owner(
+    bound_window_id: u64,
+) -> ComputerUseResult<Vec<serde_json::Value>> {
+    let rows = windows_inventory(None, false)?;
+    let mut dialogs = Vec::new();
+    for row in rows {
+        let Some(window_id) = row["window_id"].as_u64() else {
+            continue;
+        };
+        let owners = windows_owner_chain(window_id);
+        if crate::file_dialog::dialog_belongs_to_owner(&row, bound_window_id, &owners) {
+            dialogs.push(crate::file_dialog::dialog_metadata(
+                &row,
+                None, // filter label is read from the UIA snapshot by the caller
+            ));
+        }
+    }
+    Ok(dialogs)
+}
+
+/// Collect the owner HWND chain of a window, stopping at the desktop root.
+/// Used to associate an out-of-process `#32770` file dialog with its bound
+/// browser window without requiring a matching PID.
+#[cfg(windows)]
+pub fn windows_owner_chain(window_id: u64) -> Vec<u64> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GW_OWNER, GetWindow, IsWindow};
+
+    let mut current = window_id as *mut std::ffi::c_void;
+    let mut owners = Vec::new();
+    for _ in 0..16 {
+        if current.is_null() || unsafe { IsWindow(current) } == 0 {
+            break;
+        }
+        let owner = unsafe { GetWindow(current, GW_OWNER) };
+        if owner.is_null() {
+            break;
+        }
+        owners.push(owner as usize as u64);
+        current = owner;
+    }
+    owners
+}
+
 #[cfg(windows)]
 unsafe extern "system" fn enum_window(
     hwnd: windows_sys::Win32::Foundation::HWND,
@@ -398,7 +449,7 @@ unsafe extern "system" fn enum_window(
 ) -> i32 {
     use windows_sys::Win32::Foundation::RECT;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
+        GW_OWNER, GetWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     };
 
     let context = unsafe { &mut *(context as *mut WindowsInventoryContext) };
@@ -436,6 +487,7 @@ unsafe extern "system" fn enum_window(
     if context.on_screen_only && rect_ok && !on_screen {
         return 1;
     }
+    let owner_handle = unsafe { GetWindow(hwnd, GW_OWNER) };
     let title = window_title(hwnd);
     if is_ghost_window(
         class_name.as_deref(),
@@ -465,6 +517,11 @@ unsafe extern "system" fn enum_window(
     context.rows.push(json!({
         "pid": pid,
         "window_id": hwnd as usize as u64,
+        "class_name": class_name,
+        "owner_window_id": (owner_handle.is_null()).then_some(0_u64).or_else(|| {
+            let handle = owner_handle as usize as u64;
+            (handle != 0).then_some(handle)
+        }),
         "title": title.ok(),
         "app_name": app_name.ok(),
         "bounds": rect_ok.then(|| json!({"x":rect.left, "y":rect.top, "width":width, "height":height})),

@@ -144,6 +144,32 @@ public static class DccMcpNativeUi {
     }
     return SendMessageW(hWnd, WmSetText, IntPtr.Zero, text ?? string.Empty) != IntPtr.Zero;
   }
+
+  public static string ReadNativeEditText(IntPtr hWnd, uint expectedProcessId) {
+    if (hWnd == IntPtr.Zero) {
+      return null;
+    }
+    uint processId;
+    if (GetWindowThreadProcessId(hWnd, out processId) == 0 || processId != expectedProcessId) {
+      return null;
+    }
+    var className = new StringBuilder(256);
+    if (GetClassName(hWnd, className, className.Capacity) <= 0 ||
+        !String.Equals(className.ToString(), "Edit", StringComparison.OrdinalIgnoreCase)) {
+      return null;
+    }
+    var text = new StringBuilder(32768);
+    int length = SendMessageText(hWnd, WmGetText, (IntPtr)text.Capacity, text);
+    if (length < 0) {
+      return null;
+    }
+    return text.ToString();
+  }
+
+  private const uint WmGetText = 0x000D;
+
+  [DllImport("user32.dll", CharSet = CharSet.Unicode, EntryPoint = "SendMessageW")]
+  private static extern int SendMessageText(IntPtr hWnd, uint message, IntPtr wParam, StringBuilder lParam);
 }
 "@
 
