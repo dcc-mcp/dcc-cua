@@ -72,41 +72,7 @@ pub(crate) async fn handle_request_with_security_services(
         let feedback_request = is_feedback_request(&request);
         let reconnected = (buddy_boundary || feedback_request) && sessions.ensure_buddy_connected();
         if reconnected {
-            // Presentation handoffs are best effort and scoped to one session.
-            // A failed cursor update must not end an active upstream session
-            // or abort a snapshot/action for a healthy session. The helpers
-            // only clear a session's suppression flag after success, so a
-            // failed restore stays retryable on a later feedback request.
-            for (id, host) in &mut sessions.windows {
-                let Some(target) = host.session.target() else {
-                    continue;
-                };
-                if buddy::emit_window_session_start(
-                    &sessions.buddy,
-                    &sessions.connection_id,
-                    id,
-                    host.target_process_id,
-                    host.target_window_handle,
-                    &sessions.agent_name,
-                    &target,
-                ) {
-                    let _ = host.session.delegate_upstream_cursor_marker().await;
-                } else {
-                    let _ = host.session.restore_upstream_cursor_marker().await;
-                }
-            }
-            for (id, host) in &mut sessions.desktops {
-                if buddy::emit_desktop_session_start(&sessions.buddy, &sessions.connection_id, id) {
-                    let _ = host.session.delegate_upstream_cursor_marker().await;
-                } else {
-                    let _ = host.session.restore_upstream_cursor_marker().await;
-                }
-            }
-            // A launch started while the companion was absent never published
-            // its registration or waiting status. Replay every tracked launch
-            // with its stored label and PID so the reconnected companion can
-            // show progress until the process resolves to a window session.
-            replay_tracked_launches(sessions);
+            replay_connected_sessions(sessions).await;
         }
         if feedback_request && !sessions.buddy.is_connected() {
             // A dead companion must not leave an active session without its
@@ -147,4 +113,42 @@ pub(crate) async fn handle_request_with_security_services(
         finish_window_evidence_request(sessions, evidence_route, result)
     })
     .await
+}
+
+pub(super) async fn replay_connected_sessions(sessions: &mut ConnectionSessions) {
+    // Presentation handoffs are best effort and scoped to one session.
+    // A failed cursor update must not end an active upstream session
+    // or abort a snapshot/action for a healthy session. The helpers
+    // only clear a session's suppression flag after success, so a
+    // failed restore stays retryable on a later feedback request.
+    for (id, host) in &mut sessions.windows {
+        let Some(target) = host.session.target() else {
+            continue;
+        };
+        if buddy::emit_window_session_start(
+            &sessions.buddy,
+            &sessions.connection_id,
+            id,
+            host.target_process_id,
+            host.target_window_handle,
+            &sessions.agent_name,
+            &target,
+        ) {
+            let _ = host.session.delegate_upstream_cursor_marker().await;
+        } else {
+            let _ = host.session.restore_upstream_cursor_marker().await;
+        }
+    }
+    for (id, host) in &mut sessions.desktops {
+        if buddy::emit_desktop_session_start(&sessions.buddy, &sessions.connection_id, id) {
+            let _ = host.session.delegate_upstream_cursor_marker().await;
+        } else {
+            let _ = host.session.restore_upstream_cursor_marker().await;
+        }
+    }
+    // A launch started while the companion was absent never published
+    // its registration or waiting status. Replay every tracked launch
+    // with its stored label and PID so the reconnected companion can
+    // show progress until the process resolves to a window session.
+    replay_tracked_launches(sessions);
 }

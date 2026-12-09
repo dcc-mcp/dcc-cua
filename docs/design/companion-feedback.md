@@ -7,8 +7,14 @@ must be confirmed first.
 
 When the service is absent or disconnects, active sessions restore the normal
 CUA cursor and report `managed_by: dcc-cua`. A later confirmed connection can
-take over the same session. Missing-service probes are bounded and throttled;
-they do not install or launch a companion implicitly.
+take over the same session. Once an exact-window or browser task has its target
+and authorization, the Host reuses a connected companion. When disconnected,
+it looks for an installed `agent-buddy` or legacy `dcc-buddy` CLI beside the
+Host executable and on absolute PATH entries, and runs its bounded `ensure`
+operation. Buddy owns daemon election and keepalive across tasks. Either
+`AGENT_BUDDY_DISABLE=1` or `DCC_BUDDY_DISABLE=1` selects native CUA feedback.
+Missing or unavailable installations also use native feedback. Later snapshots
+and actions only probe for reconnection. Task startup never installs software.
 
 On Windows, discovery checks the Agent Buddy v2 pipe, then the older DCC Buddy
 v2 pipe. `AGENT_BUDDY_ENDPOINT` takes precedence over `DCC_BUDDY_ENDPOINT`;

@@ -17,16 +17,14 @@ use serde_json::Value;
 
 use crate::{HostSession, TaskObservationMode};
 
+mod startup;
+pub(super) use startup::attach_open_window;
+
 /// Attach to either published v2 endpoint without starting a companion.
 /// An explicit endpoint is exclusive: it must not fall through to another
 /// user's daemon when the requested service is unavailable.
 pub(crate) fn connect() -> BuddyClient {
-    if std::env::var("AGENT_BUDDY_DISABLE").is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "yes" | "true" | "on"
-        )
-    }) {
+    if startup::disabled() {
         return BuddyClient::noop();
     }
     let endpoints = companion_endpoints(

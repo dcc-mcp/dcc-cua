@@ -25,7 +25,7 @@ pub(crate) use session_helpers::*;
 async fn handle_request_inner(
     driver: &ComputerUseDriver,
     security_services: &HostSecurityServices,
-    sessions: &mut ConnectionSessions,
+    connection: &mut ConnectionSessions,
     snapshot_transport: &mut Option<SnapshotTransport>,
     desktop_shared_image: &mut Option<SharedImage>,
     cancellation_registry: &CancellationRegistry,
@@ -39,13 +39,13 @@ async fn handle_request_inner(
             ));
         }
         let transport = SnapshotTransport::from_hello(params)?;
-        sessions.agent_name = params.client_name.clone();
+        connection.agent_name = params.client_name.clone();
         *snapshot_transport = Some(transport);
         return Ok((
             json!({
                 "type": "hello",
                 "protocol_version": HOST_PROTOCOL_VERSION,
-                "connection_id": sessions.connection_id,
+                "connection_id": connection.connection_id,
                 "client_name": params.client_name,
                 "snapshot_transport": match transport {
                     SnapshotTransport::SharedMemory => "shared_memory",
@@ -60,8 +60,8 @@ async fn handle_request_inner(
     }
     let mode = snapshot_transport
         .ok_or_else(|| HostError::Protocol("hello is required before stateful requests".into()))?;
-    let agent_name = sessions.agent_name.clone();
-    task_authorization_scope::enforce_task_authorized_method(sessions, &request)?;
+    let agent_name = connection.agent_name.clone();
+    task_authorization_scope::enforce_task_authorized_method(connection, &request)?;
     // Buddy liveness probing/reconnect happens in the outer request boundary
     // (request_timing.rs), before the trusted-overlay PID scope is computed.
     let ConnectionSessions {
@@ -73,7 +73,7 @@ async fn handle_request_inner(
         buddy: buddy_client,
         allow_buddy_reconnect: _,
         last_buddy_connect_attempt: _,
-    } = sessions;
+    } = connection;
     buddy::clear_trusted_overlay_pid_if_disconnected(buddy_client, connection_id);
     let request = match browser_extension::route_host_request(
         request,
@@ -598,7 +598,7 @@ async fn handle_request_inner(
                 activate_before,
                 indicator_motion,
             };
-            let mut buddy_owns_cursor = buddy_client.is_connected();
+            let buddy_owns_cursor = buddy_client.is_connected();
             let (mut session, started) = timed(
                 Phase::SessionPreparation,
                 start_granted_window_session(
@@ -667,23 +667,14 @@ async fn handle_request_inner(
                 &mut session,
             )
             .await?;
-            if !buddy_owns_cursor {
-                buddy::clear_trusted_overlay_pid_if_disconnected(buddy_client, connection_id);
-            } else if !buddy::emit_window_session_start(
-                buddy_client,
-                connection_id,
-                &session_id,
-                target_process_id,
-                target_window_handle,
-                &agent_name,
+            let buddy_owns_cursor = buddy::attach_open_window(
+                connection,
+                &mut session,
+                &input_target,
                 &target,
-            ) {
-                if let Err(error) = session.restore_upstream_cursor_marker().await {
-                    let _ = session.stop().await;
-                    return Err(error.into());
-                }
-                buddy_owns_cursor = false;
-            }
+                task_authorization.is_some(),
+            )
+            .await?;
             let status = session.status();
             let marker = status["marker"].clone();
             let banner = status["banner"].clone();
@@ -699,7 +690,7 @@ async fn handle_request_inner(
                 },
                 "motion_backend": if buddy_owns_cursor { "dcc-buddy" } else { "cua-driver-sdk" },
             });
-            launch_sessions.remove(&session_id);
+            connection.launches.remove(&session_id);
             let (input_readiness, observed_at) = crate::session_events::input_readiness_sample();
             let input_events =
                 crate::session_events::SessionInputEventQueue::new_with_restore_capability(
@@ -713,7 +704,7 @@ async fn handle_request_inner(
             let initial_target_state = input_events.target_state().clone();
             let initial_sequence = input_events.latest_sequence();
             let synchronized_action_evidence_epoch = session.action_evidence_epoch();
-            sessions.insert(
+            connection.windows.insert(
                 session_id.clone(),
                 HostSession {
                     extension_observation: None,
