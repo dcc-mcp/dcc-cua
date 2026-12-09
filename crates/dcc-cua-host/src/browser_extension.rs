@@ -565,7 +565,7 @@ pub(super) enum RoutedBrowserExtensionRequest {
 pub(super) async fn route_host_request(
     request: Request,
     sessions: &mut HashMap<String, HostSession>,
-    buddy_client: &dcc_buddy_client::BuddyClient,
+    buddy_client: &agent_buddy_client::BuddyClient,
     services: &crate::HostSecurityServices,
 ) -> RoutedBrowserExtensionRequest {
     let result = match request {

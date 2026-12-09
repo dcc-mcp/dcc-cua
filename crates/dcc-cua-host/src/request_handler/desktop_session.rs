@@ -1,7 +1,7 @@
 //! Desktop-scope session and snapshot handlers extracted from `request_handler`.
 
-use dcc_buddy_client::BuddyClient;
-use dcc_buddy_protocol::TargetRef;
+use agent_buddy_client::BuddyClient;
+use agent_buddy_protocol::TargetRef;
 
 use super::buddy::{self, InteractionGuard, ObserveGuard, OverlayYieldGuard};
 use super::*;

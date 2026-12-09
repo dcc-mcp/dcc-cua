@@ -1,5 +1,5 @@
 //! Snapshot orchestration for independently authorized secondary roots.
-use dcc_buddy_client::BuddyClient;
+use agent_buddy_client::BuddyClient;
 
 use super::buddy::{self, ObserveGuard, OverlayYieldGuard};
 use super::*;

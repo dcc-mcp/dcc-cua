@@ -1729,7 +1729,7 @@ async fn stop_sessions(
     sessions: &mut HashMap<String, HostSession>,
     desktop_sessions: &mut HashMap<String, HostDesktopSession>,
     launch_sessions: &mut HashMap<String, HostLaunchSession>,
-    buddy_client: &dcc_buddy_client::BuddyClient,
+    buddy_client: &agent_buddy_client::BuddyClient,
 ) -> (usize, usize, usize) {
     let counts = (
         sessions.len(),
