@@ -40,6 +40,11 @@ pub(crate) async fn execute(
     let bound_window = selector.window_handle.ok_or(
         "file-dialog requires an exact --window-id (discover it with `dcc-cua list --app ...`)",
     )?;
+    // Native #32770 discovery is Windows-only. Keep the exact-window
+    // validation identical on every platform, but mark the handle consumed
+    // where the discovery call is compiled out so `-D warnings` stays green.
+    #[cfg(not(windows))]
+    let _ = bound_window;
 
     #[cfg(windows)]
     let discovered = dcc_cua_core::windows_file_dialogs_for_owner(bound_window)?;
