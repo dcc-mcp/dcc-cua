@@ -16,7 +16,9 @@ pub(crate) async fn execute(
     let discover_only = has_flag(flags, "--discover");
     let file_path = flag_value(flags, "--file-path");
     if !discover_only && file_path.is_none() {
-        return Err("file-dialog requires --file-path (or --discover for read-only discovery)".into());
+        return Err(
+            "file-dialog requires --file-path (or --discover for read-only discovery)".into(),
+        );
     }
     if let Some(path) = file_path.as_deref() {
         validate_absolute_path(path)?;
@@ -74,13 +76,15 @@ pub(crate) async fn execute(
         window_title: None,
     };
     let app = application_label(flags);
-    let session_id = flag_value(flags, "--session")
-        .unwrap_or_else(|| "dcc-cua-file-dialog-cli".into());
+    let session_id =
+        flag_value(flags, "--session").unwrap_or_else(|| "dcc-cua-file-dialog-cli".into());
     let mut session = driver.session(dialog_scope, app.clone(), session_id.clone())?;
     session.start().await?;
     let max_elements = bounded_u32(flags, "--max-elements", 2_000, 5_000)?;
     let max_depth = bounded_u32(flags, "--max-depth", 32, 64)?;
-    let snapshot_result = session.accessibility_snapshot(max_elements, max_depth).await;
+    let snapshot_result = session
+        .accessibility_snapshot(max_elements, max_depth)
+        .await;
     let snapshot = match snapshot_result {
         Ok(snapshot) => snapshot,
         Err(error) => {
@@ -92,7 +96,9 @@ pub(crate) async fn execute(
     let filter_label = dialog::snapshot_filter_label(&snapshot);
     if let Some(expected) = expected_filter.as_deref()
         && !filter_label.as_deref().is_some_and(|actual| {
-            actual.to_ascii_lowercase().contains(&expected.to_ascii_lowercase())
+            actual
+                .to_ascii_lowercase()
+                .contains(&expected.to_ascii_lowercase())
         })
     {
         let _ = session.stop().await;
@@ -112,9 +118,9 @@ pub(crate) async fn execute(
     }
 
     let path = file_path.as_deref().expect("validated above");
-    if let Some(label) = filter_label.as_deref()
-        && let Err(error) = dialog::filter_admits_path(Some(label), path)
-    {
+    // Fail closed before writing anything: an unreadable filter must not
+    // silently bypass the upload verification path.
+    if let Err(error) = dialog::filter_admits_path(filter_label.as_deref(), path) {
         let _ = session.stop().await;
         return Err(error.into());
     }
@@ -148,7 +154,9 @@ pub(crate) async fn execute(
         let _ = session.stop().await;
         return Err(format!("failed to write file path into dialog: {error}").into());
     }
-    let verification = session.accessibility_snapshot(max_elements, max_depth).await;
+    let verification = session
+        .accessibility_snapshot(max_elements, max_depth)
+        .await;
     let verification = match verification {
         Ok(value) => value,
         Err(error) => {
@@ -156,43 +164,20 @@ pub(crate) async fn execute(
             return Err(format!("post-write dialog snapshot failed: {error}").into());
         }
     };
-    let verified_edit = dialog::dialog_control(
-        &verification,
-        dialog::FILE_NAME_EDIT_AUTOMATION_ID,
-        Some("Edit"),
-    );
-    if !dialog::path_readback_matches(verified_edit, path) {
-        let _ = session.stop().await;
-        let observed = verified_edit
-            .and_then(|element| element["value"].as_str())
-            .unwrap_or("<unreadable>");
-        return Err(format!(
-            "file path readback did not match; refusing to confirm. requested='{path}' observed='{observed}'"
-        )
-        .into());
-    }
-
-    let confirmation = session.accessibility_snapshot(max_elements, max_depth).await;
-    let confirmation = match confirmation {
-        Ok(value) => value,
+    // Re-verify the path AND re-check the filter in this single snapshot, then
+    // take the confirm button token from the same observation. If the filename
+    // or filter changed since the earlier snapshot, verification fails here and
+    // no click is issued.
+    let button_token = match dialog::verified_confirmation_token(&verification, path) {
+        Ok(token) => token,
         Err(error) => {
             let _ = session.stop().await;
-            return Err(format!("pre-confirm dialog snapshot failed: {error}").into());
+            return Err(format!("{error}; refusing to confirm").into());
         }
     };
-    let button = dialog::dialog_control(
-        &confirmation,
-        dialog::FILE_OPEN_BUTTON_AUTOMATION_ID,
-        Some("Button"),
-    )
-    .ok_or("file-dialog confirm Button (automation_id 1) was not found")?;
-    let button_token = button["element_token"]
-        .as_str()
-        .ok_or("confirm Button control has no fresh element token")?
-        .to_owned();
     let confirm_observation_id = session
         .latest_observation_id()
-        .ok_or("confirmation snapshot returned no observation id")?
+        .ok_or("verification snapshot returned no observation id")?
         .to_owned();
     let click_action = ComputerUseAction {
         action: "click".into(),
@@ -230,15 +215,4 @@ fn validate_absolute_path(path: &str) -> Result<(), Box<dyn std::error::Error>> 
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn requires_absolute_clean_path() {
-        assert!(validate_absolute_path("C:/pictures/photo.png").is_ok());
-        #[cfg(not(windows))]
-        assert!(validate_absolute_path("/tmp/photo.png").is_ok());
-        assert!(validate_absolute_path("relative/photo.png").is_err());
-        assert!(validate_absolute_path("C:/a\nC:/b").is_err());
-    }
-}
+mod tests;

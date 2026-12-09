@@ -25,7 +25,11 @@ const MAX_FILTER_LABEL_CHARS: usize = 512;
 /// `owner_chain` lists HWNDs from the candidate's immediate owner up to the
 /// desktop root. A candidate qualifies when the chain contains the exact
 /// bound HWND; its own process may differ (utility child process).
-pub fn dialog_belongs_to_owner(candidate: &Value, bound_window_id: u64, owner_chain: &[u64]) -> bool {
+pub fn dialog_belongs_to_owner(
+    candidate: &Value,
+    bound_window_id: u64,
+    owner_chain: &[u64],
+) -> bool {
     if candidate["class_name"].as_str() != Some(FILE_DIALOG_CLASS) {
         return false;
     }
@@ -71,10 +75,8 @@ pub fn dialog_filter_label(filter_element: Option<&Value>) -> Option<String> {
 /// descendant value when the control itself has no useful label.
 pub fn snapshot_filter_label(snapshot: &Value) -> Option<String> {
     let elements = snapshot["elements"].as_array()?;
-    let NodePosition { index, depth } = elements
-        .iter()
-        .enumerate()
-        .find_map(|(index, element)| {
+    let NodePosition { index, depth } =
+        elements.iter().enumerate().find_map(|(index, element)| {
             (element["automation_id"].as_str() == Some(FILE_FILTER_AUTOMATION_ID)).then(|| {
                 NodePosition {
                     index,
@@ -99,9 +101,11 @@ struct NodePosition {
 
 /// Validate that the dialog filter admits the requested file path.
 ///
-/// Returns the lowercase file extension (without dot) on success. An empty
-/// filter label means "unknown" and is accepted conservatively; a concrete
-/// filter that lists extensions must contain the requested one.
+/// Returns the lowercase file extension (without dot) on success. An empty or
+/// unreadable filter label is rejected: an upload must never proceed when the
+/// active filter cannot be verified. `*.*` denotes an all-files filter and
+/// admits every extension. Every other label is parsed into exact `*.ext`
+/// tokens so `*.jpeg2000` cannot be mistaken for acceptance of `.jpeg`.
 pub fn filter_admits_path(filter_label: Option<&str>, path: &str) -> Result<String, String> {
     let extension = path
         .rsplit_once('.')
@@ -113,12 +117,20 @@ pub fn filter_admits_path(filter_label: Option<&str>, path: &str) -> Result<Stri
         .map(str::trim)
         .filter(|label| !label.is_empty())
     else {
-        return Ok(extension);
+        return Err(
+            "dialog filter label is unreadable; refusing upload without filter verification"
+                .to_owned(),
+        );
     };
     let lower = label.to_ascii_lowercase();
-    // Match a `.ext` token anywhere in the label; labels like
-    // "Image Files (*.png;*.jpg)" and "压缩文件 (*.zip)" both work.
-    let admitted = lower.contains(&format!(".{extension}"));
+    let is_all_files =
+        lower.contains("*.*") || matches!(lower.as_str(), "all files" | "所有文件" | "所有档案");
+    if is_all_files {
+        return Ok(extension);
+    }
+    let admitted = filter_extensions(&lower)
+        .iter()
+        .any(|candidate| candidate == &extension);
     if admitted {
         Ok(extension)
     } else {
@@ -128,6 +140,64 @@ pub fn filter_admits_path(filter_label: Option<&str>, path: &str) -> Result<Stri
     }
 }
 
+/// Extract exact extension tokens following `*.` in a filter label.
+///
+/// Only the characters after a wildcard-dot pair are collected, so a label
+/// such as `Images (*.jpeg2000)` yields exactly `jpeg2000` and never the
+/// prefix `jpeg`. Labels with no recognizable extension yield no tokens and
+/// therefore fail closed in [`filter_admits_path`].
+fn filter_extensions(label: &str) -> Vec<String> {
+    let bytes = label.as_bytes();
+    let mut extensions = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'*' {
+            index += 1;
+            continue;
+        }
+        let mut cursor = index + 1;
+        if cursor < bytes.len() && bytes[cursor] == b'.' {
+            cursor += 1;
+            let start = cursor;
+            while cursor < bytes.len() && bytes[cursor].is_ascii_alphanumeric() {
+                cursor += 1;
+            }
+            if cursor > start {
+                extensions.push(label[start..cursor].to_ascii_lowercase());
+            }
+        }
+        index = cursor.max(index + 1);
+    }
+    extensions
+}
+
+/// Verify the typed path against a single snapshot and return the confirm
+/// button token from that same observation.
+///
+/// The readback, the active filter and the confirm button are all read from
+/// one snapshot. This closes the gap where the filename could change between
+/// a readback snapshot and a later confirmation snapshot that supplies the
+/// button token: if either check fails, no token is returned and the caller
+/// must not click.
+pub fn verified_confirmation_token(snapshot: &Value, path: &str) -> Result<String, String> {
+    let edit = dialog_control(snapshot, FILE_NAME_EDIT_AUTOMATION_ID, Some("Edit"));
+    if !path_readback_matches(edit, path) {
+        let observed = edit
+            .and_then(|element| element["value"].as_str())
+            .unwrap_or("<unreadable>");
+        return Err(format!(
+            "file path readback did not match; refusing to confirm. requested='{path}' observed='{observed}'"
+        ));
+    }
+    filter_admits_path(snapshot_filter_label(snapshot).as_deref(), path)?;
+    let button = dialog_control(snapshot, FILE_OPEN_BUTTON_AUTOMATION_ID, Some("Button"))
+        .ok_or_else(|| "file-dialog confirm Button (automation_id 1) was not found".to_owned())?;
+    button["element_token"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "confirm Button control has no fresh element token".to_owned())
+}
+
 /// Select a control from an accessibility snapshot by automation id and,
 /// optionally, class name. Returns the element and its mutable token.
 pub fn dialog_control<'a>(
@@ -135,17 +205,14 @@ pub fn dialog_control<'a>(
     automation_id: &str,
     class_name: Option<&str>,
 ) -> Option<&'a Value> {
-    snapshot["elements"]
-        .as_array()?
-        .iter()
-        .find(|element| {
-            element["automation_id"].as_str() == Some(automation_id)
-                && class_name.is_none_or(|class| {
-                    element["class_name"]
-                        .as_str()
-                        .is_some_and(|actual| actual.eq_ignore_ascii_case(class))
-                })
-        })
+    snapshot["elements"].as_array()?.iter().find(|element| {
+        element["automation_id"].as_str() == Some(automation_id)
+            && class_name.is_none_or(|class| {
+                element["class_name"]
+                    .as_str()
+                    .is_some_and(|actual| actual.eq_ignore_ascii_case(class))
+            })
+    })
 }
 
 /// Verify the filename edit readback after a `set_text` action.
@@ -163,7 +230,9 @@ pub fn path_readback_matches(element: Option<&Value>, expected_path: &str) -> bo
             if observed == expected_path {
                 return true;
             }
-            let trimmed = observed.strip_suffix("\r\n").or_else(|| observed.strip_suffix('\n'));
+            let trimmed = observed
+                .strip_suffix("\r\n")
+                .or_else(|| observed.strip_suffix('\n'));
             trimmed == Some(expected_path)
         })
 }
@@ -182,138 +251,4 @@ pub fn dialog_metadata(dialog: &Value, filter_label: Option<&str>) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn dialog(class: &str) -> Value {
-        json!({
-            "class_name": class,
-            "window_id": 9000,
-            "pid": 4242,
-            "title": "Open",
-        })
-    }
-
-    #[test]
-    fn discovers_32770_owned_by_bound_window_under_different_pid() {
-        let candidate = dialog(FILE_DIALOG_CLASS);
-        assert!(dialog_belongs_to_owner(
-            &candidate,
-            100,
-            &[9001, 100, 1]
-        ));
-    }
-
-    #[test]
-    fn rejects_other_classes_and_unrelated_owners() {
-        let candidate = dialog("Chrome_WidgetWin_1");
-        assert!(!dialog_belongs_to_owner(&candidate, 100, &[100]));
-        let candidate = dialog(FILE_DIALOG_CLASS);
-        assert!(!dialog_belongs_to_owner(&candidate, 100, &[200]));
-        assert!(!dialog_belongs_to_owner(&candidate, 0, &[100]));
-    }
-
-    #[test]
-    fn bounds_owner_walk() {
-        let candidate = dialog(FILE_DIALOG_CLASS);
-        let mut chain = vec![7_u64; MAX_DIALOG_OWNER_DEPTH + 4];
-        chain.push(100);
-        assert!(!dialog_belongs_to_owner(&candidate, 100, &chain));
-    }
-
-    #[test]
-    fn filter_label_reads_name_label_or_value() {
-        assert_eq!(
-            dialog_filter_label(Some(&json!({"name": "Image Files (*.png)"}))).as_deref(),
-            Some("Image Files (*.png)")
-        );
-        assert_eq!(
-            dialog_filter_label(Some(&json!({"value": "*.zip"}))).as_deref(),
-            Some("*.zip")
-        );
-        assert_eq!(dialog_filter_label(Some(&json!({"name": "  "}))), None);
-        assert_eq!(dialog_filter_label(None), None);
-    }
-
-    #[test]
-    fn snapshot_filter_label_reads_descendant_value() {
-        let snapshot = json!({"elements": [
-            {"automation_id": "1136", "class_name": "ComboBox", "name": "File name:", "depth": 2},
-            {"class_name": "Edit", "value": "Image Files (*.png;*.jpg)", "depth": 3},
-            {"class_name": "Button", "name": "Open", "depth": 2},
-        ]});
-        assert_eq!(
-            snapshot_filter_label(&snapshot).as_deref(),
-            Some("Image Files (*.png;*.jpg)")
-        );
-    }
-
-    #[test]
-    fn filter_verification_accepts_matching_extension() {
-        assert_eq!(
-            filter_admits_path(Some("Image Files (*.png;*.jpg)"), "C:/pic.PNG").unwrap(),
-            "png"
-        );
-        assert_eq!(
-            filter_admits_path(Some("压缩文件 (*.zip)"), "C:/bundle.zip").unwrap(),
-            "zip"
-        );
-    }
-
-    #[test]
-    fn filter_verification_rejects_mismatch_and_missing_extension() {
-        assert!(filter_admits_path(Some("Images (*.png)"), "C:/doc.pdf").is_err());
-        assert!(filter_admits_path(None, "C:/noextension").is_err());
-    }
-
-    #[test]
-    fn unknown_filter_is_accepted_conservatively() {
-        assert_eq!(
-            filter_admits_path(None, "C:/doc.pdf").unwrap(),
-            "pdf"
-        );
-        assert_eq!(filter_admits_path(Some("  "), "C:/doc.pdf").unwrap(), "pdf");
-    }
-
-    #[test]
-    fn finds_control_by_automation_id_and_class() {
-        let snapshot = json!({"elements": [
-            {"automation_id": "1148", "class_name": "Edit", "element_token": "t1"},
-            {"automation_id": "1", "class_name": "Button", "element_token": "t2"},
-            {"automation_id": "1136", "class_name": "ComboBox", "element_token": "t3"},
-        ]});
-        assert_eq!(
-            dialog_control(&snapshot, "1148", Some("edit"))
-                .and_then(|e| e["element_token"].as_str()),
-            Some("t1")
-        );
-        assert_eq!(
-            dialog_control(&snapshot, "1", Some("Button"))
-                .and_then(|e| e["element_token"].as_str()),
-            Some("t2")
-        );
-        assert!(dialog_control(&snapshot, "1148", Some("Button")).is_none());
-    }
-
-    #[test]
-    fn verifies_path_readback_with_optional_newline() {
-        let path = "C:/pictures/photo.png";
-        assert!(path_readback_matches(
-            Some(&json!({"value": path, "name": "File name:"})),
-            path
-        ));
-        assert!(path_readback_matches(Some(&json!({"value": "photo.png\r\n"})), "photo.png"));
-        assert!(!path_readback_matches(Some(&json!({"value": "other.png"})), path));
-        assert!(!path_readback_matches(None, path));
-    }
-
-    #[test]
-    fn metadata_exposes_filter_and_identity() {
-        let candidate = dialog(FILE_DIALOG_CLASS);
-        let meta = dialog_metadata(&candidate, Some("Images (*.png)"));
-        assert_eq!(meta["class_name"], FILE_DIALOG_CLASS);
-        assert_eq!(meta["window_id"], 9000);
-        assert_eq!(meta["filter_automation_id"], FILE_FILTER_AUTOMATION_ID);
-        assert_eq!(meta["filter_label"], "Images (*.png)");
-    }
-}
+mod tests;

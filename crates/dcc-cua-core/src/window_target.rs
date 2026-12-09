@@ -411,8 +411,7 @@ pub fn windows_file_dialogs_for_owner(
         let owners = windows_owner_chain(window_id);
         if crate::file_dialog::dialog_belongs_to_owner(&row, bound_window_id, &owners) {
             dialogs.push(crate::file_dialog::dialog_metadata(
-                &row,
-                None, // filter label is read from the UIA snapshot by the caller
+                &row, None, // filter label is read from the UIA snapshot by the caller
             ));
         }
     }
