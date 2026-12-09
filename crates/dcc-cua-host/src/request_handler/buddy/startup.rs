@@ -102,8 +102,7 @@ pub(in crate::request_handler) async fn attach_open_window(
     target: &serde_json::Value,
     task_authorized: bool,
 ) -> Result<bool, crate::HostError> {
-    let was_connected = connection.buddy.is_connected();
-    if task_authorized && connection.allow_buddy_reconnect && !was_connected {
+    if task_authorized && connection.allow_buddy_reconnect && !connection.buddy.is_connected() {
         connection.buddy = connect_for_task().await;
         if connection.buddy.is_connected() {
             crate::request_handler::request_timing::replay_connected_sessions(connection).await;
@@ -111,10 +110,6 @@ pub(in crate::request_handler) async fn attach_open_window(
     }
     let client = &connection.buddy;
     let id = &connection.connection_id;
-    if !client.is_connected() {
-        super::clear_trusted_overlay_pid_if_disconnected(client, id);
-        return Ok(false);
-    }
     let registered = super::emit_window_session_start(
         client,
         id,
@@ -125,7 +120,7 @@ pub(in crate::request_handler) async fn attach_open_window(
         target,
     );
     if registered {
-        if was_connected || session.delegate_upstream_cursor_marker().await.is_ok() {
+        if session.delegate_upstream_cursor_marker().await.is_ok() {
             return Ok(true);
         }
         super::emit_session_end(client, id, &input.session_id);
