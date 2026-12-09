@@ -20,6 +20,7 @@ dcc-cua-browser = { path = "../dcc-cua-browser" }
 dcc-cua-core = { path = "../dcc-cua-core" }
 dcc-buddy-protocol = "0.2.2"
 dcc-buddy-client = "0.2.2"
+sidecarkit = "0.3"
 dcc-cua-interrupt = { path = "../dcc-cua-interrupt" }
 dcc-cua-protocol = { path = "../dcc-cua-protocol" }
 dcc-cua-shm = { path = "../dcc-cua-shm" }

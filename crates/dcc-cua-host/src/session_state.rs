@@ -761,12 +761,20 @@ impl ConnectionSessions {
 
 impl Default for ConnectionSessions {
     fn default() -> Self {
-        let buddy = crate::request_handler::buddy::connect();
-        let connected = buddy.is_connected();
-        let mut sessions = Self::with_buddy_client(buddy);
-        sessions.allow_buddy_reconnect = true;
-        // A failed construction must not burn the first retry window.
-        sessions.last_buddy_connect_attempt = connected.then(Instant::now);
-        sessions
+        if sidecarkit::is_suppressed("DCC_BUDDY") {
+            // Automated tests must not connect to a real Buddy daemon; a noop
+            // client keeps the session inert and must never be reconnected.
+            let mut sessions = Self::with_buddy_client(dcc_buddy_client::BuddyClient::noop());
+            sessions.allow_buddy_reconnect = false;
+            sessions
+        } else {
+            let buddy = crate::request_handler::buddy::connect();
+            let connected = buddy.is_connected();
+            let mut sessions = Self::with_buddy_client(buddy);
+            sessions.allow_buddy_reconnect = true;
+            // A failed construction must not burn the first retry window.
+            sessions.last_buddy_connect_attempt = connected.then(Instant::now);
+            sessions
+        }
     }
 }
