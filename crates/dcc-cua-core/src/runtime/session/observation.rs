@@ -1226,12 +1226,7 @@ impl ComputerUseSession {
         self.require_observed_exact_window_observation_available()?;
         #[cfg(windows)]
         let mut accessibility = self
-            .windows_accessibility_snapshot_scoped(
-                &target,
-                max_elements,
-                max_depth,
-                options.scope,
-            )
+            .windows_accessibility_snapshot_scoped(&target, max_elements, max_depth, options.scope)
             .await?;
         #[cfg(not(windows))]
         let mut accessibility = {

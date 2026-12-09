@@ -190,6 +190,82 @@ function Element-Url([System.Windows.Automation.AutomationElement]$element) {
   return $null
 }
 
+# Bounded traversal collecting the web Document elements under a scoped root.
+# The visited cap is mandatory: a malformed provider must not make discovery
+# walk an unbounded tree. Nested documents are not re-discovered because their
+# outer Document already owns their entire subtree.
+function Find-Documents([System.Windows.Automation.AutomationElement]$root) {
+  $documents = @()
+  $queue = New-Object System.Collections.Queue
+  $queue.Enqueue($root)
+  $visited = 0
+  while ($queue.Count -gt 0 -and $visited -lt 5000 -and $documents.Count -lt 32) {
+    $current = $queue.Dequeue()
+    $visited++
+    if (Is-Document-Element $current) {
+      $documents += $current
+      continue
+    }
+    try {
+      $items = $current.FindAll($ChildScope, $TrueCondition)
+      for ($i = 0; $i -lt $items.Count; $i++) { $queue.Enqueue($items.Item($i)) }
+    } catch {}
+  }
+  return $documents
+}
+
+# Walk ancestors (including self) up to the authorized root looking for the
+# Document that owns an element. Returning at the root keeps focus resolution
+# bound to the authorized target scope.
+function Enclosing-Document([System.Windows.Automation.AutomationElement]$element, [System.Windows.Automation.AutomationElement]$root) {
+  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+  $current = $element
+  $rootId = Runtime-Id $root
+  $steps = 0
+  while ($null -ne $current -and $steps -lt 256) {
+    $steps++
+    if (Is-Document-Element $current) { return $current }
+    $currentId = Runtime-Id $current
+    if ($rootId -ne "" -and $currentId -eq $rootId) { return $null }
+    try { $current = $walker.GetParent($current) } catch { return $null }
+  }
+  return $null
+}
+
+# Whether an element is inside the authorized root subtree (by runtime id).
+function Is-In-Subtree([System.Windows.Automation.AutomationElement]$element, [System.Windows.Automation.AutomationElement]$root) {
+  $rootId = Runtime-Id $root
+  if ($rootId -eq "") { return $false }
+  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+  $current = $element
+  $steps = 0
+  while ($null -ne $current -and $steps -lt 256) {
+    $steps++
+    if ((Runtime-Id $current) -eq $rootId) { return $true }
+    try { $current = $walker.GetParent($current) } catch { return $false }
+  }
+  return $false
+}
+
+# Select the single active document: the one owning keyboard focus inside the
+# authorized root, otherwise the first discovered document. Scope and header
+# share this choice so multiple documents never leak into one snapshot.
+function Active-Document([System.Windows.Automation.AutomationElement]$root, $documents) {
+  if ($documents.Count -eq 0) { return $null }
+  $focused = $null
+  try { $focused = [System.Windows.Automation.AutomationElement]::FocusedElement } catch {}
+  if ($null -ne $focused) {
+    $owner = Enclosing-Document $focused $root
+    if ($null -ne $owner) {
+      foreach ($candidate in $documents) {
+        $candidateId = Runtime-Id $candidate
+        if ($candidateId -ne "" -and $candidateId -eq (Runtime-Id $owner)) { return $candidate }
+      }
+    }
+  }
+  return $documents[0]
+}
+
 # Select the roots whose subtree is emitted for a snapshot scope. Browser
 # chrome (toolbar, tab strip, bookmarks, side panels) lives outside the web
 # Document subtree, so scoping to Document removes that noise and prevents it
@@ -200,38 +276,24 @@ function Snapshot-Scope-Roots([System.Windows.Automation.AutomationElement]$root
   } else {
     "all"
   }
-  if ($scope -eq "all") { return @($root) }
-  $documents = @()
-  $queue = New-Object System.Collections.Queue
-  $queue.Enqueue($root)
-  while ($queue.Count -gt 0 -and $documents.Count -lt 32) {
-    $current = $queue.Dequeue()
-    if (Is-Document-Element $current) {
-      $documents += $current
-      # Web content Document already owns its entire subtree; do not descend
-      # into nested documents inside it.
-      continue
-    }
-    try {
-      $items = $current.FindAll($ChildScope, $TrueCondition)
-      for ($i = 0; $i -lt $items.Count; $i++) { $queue.Enqueue($items.Item($i)) }
-    } catch {}
-  }
   if ($scope -eq "chrome") {
-    # Chrome scope keeps the window and everything except web Document trees.
+    # Chrome scope keeps the window shell; Element-Raw omits Document children.
     return @($root)
   }
+  if ($scope -ne "document") { return @($root) }
+  $documents = @(Find-Documents $root)
   if ($documents.Count -eq 0) {
     # No web Document (native app): fall back to the full tree so callers
     # still receive an actionable snapshot instead of an empty one.
     return @($root)
   }
-  return $documents
+  $active = Active-Document $root $documents
+  return @($active)
 }
 
-# Summary metadata is derived from the raw (pre-flattened) UIA tree so the
-# document title/URL/focused element are available to callers without scanning
-# the element array.
+# Summary metadata is derived from the raw (pre-flattened) UIA tree and bound
+# to the single active document so title/url/focus/selection cannot be mixed
+# across different documents. Selection is collected from inside that document.
 function Document-Metadata([System.Windows.Automation.AutomationElement]$root) {
   $result = [ordered]@{
     document_title = $null
@@ -239,46 +301,46 @@ function Document-Metadata([System.Windows.Automation.AutomationElement]$root) {
     focused_element = $null
     selected_elements = @()
   }
-  $documents = @()
-  $queue = New-Object System.Collections.Queue
-  $queue.Enqueue($root)
-  $selected = @()
-  $visited = 0
-  while ($queue.Count -gt 0 -and $visited -lt 5000) {
-    $current = $queue.Dequeue()
-    $visited++
-    if (Is-Document-Element $current) {
-      $documents += $current
-      continue
+  $documents = @(Find-Documents $root)
+  $active = Active-Document $root $documents
+  if ($null -ne $active) {
+    try {
+      $name = [string]$active.Current.Name
+      if (-not [string]::IsNullOrWhiteSpace($name)) { $result.document_title = $name }
+    } catch {}
+    $url = Element-Url $active
+    if ($null -ne $url) { $result.document_url = $url }
+
+    $selected = @()
+    $queue = New-Object System.Collections.Queue
+    $queue.Enqueue($active)
+    $visited = 0
+    while ($queue.Count -gt 0 -and $visited -lt 5000) {
+      $current = $queue.Dequeue()
+      $visited++
+      try {
+        $pattern = $null
+        if ($current.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern) -and [bool]$pattern.Current.IsSelected) {
+          $selectedName = [string]$current.Current.Name
+          if (-not [string]::IsNullOrWhiteSpace($selectedName)) {
+            $selected += $selectedName
+            if ($selected.Count -ge 32) { break }
+          }
+        }
+      } catch {}
+      try {
+        $items = $current.FindAll($ChildScope, $TrueCondition)
+        for ($i = 0; $i -lt $items.Count; $i++) { $queue.Enqueue($items.Item($i)) }
+      } catch {}
     }
-    try {
-      $pattern = $null
-      if ($current.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern) -and [bool]$pattern.Current.IsSelected) {
-        $selected += [string]$current.Current.Name
-        if ($selected.Count -ge 32) { break }
-      }
-    } catch {}
-    try {
-      $items = $current.FindAll($ChildScope, $TrueCondition)
-      for ($i = 0; $i -lt $items.Count; $i++) { $queue.Enqueue($items.Item($i)) }
-    } catch {}
+    if ($selected.Count -gt 0) { $result.selected_elements = $selected }
   }
-  if ($selected.Count -gt 0) { $result.selected_elements = $selected }
-  foreach ($document in $documents) {
-    try {
-      $name = [string]$document.Current.Name
-      if (-not [string]::IsNullOrWhiteSpace($name) -and $null -eq $result.document_title) {
-        $result.document_title = $name
-      }
-    } catch {}
-    $url = Element-Url $document
-    if ($null -ne $url -and $null -eq $result.document_url) { $result.document_url = $url }
-  }
+
   $focused = $null
   try { $focused = [System.Windows.Automation.AutomationElement]::FocusedElement } catch {}
-  if ($null -ne $focused) {
+  if ($null -ne $focused -and (Is-In-Subtree $focused $root)) {
     try {
-      if ($focused.HasKeyboardFocus) {
+      if ($focused.Current.HasKeyboardFocus) {
         $result.focused_element = [ordered]@{
           name = [string]$focused.Current.Name
           role = [string]$focused.Current.ControlType.ProgrammaticName

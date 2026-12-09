@@ -19,7 +19,7 @@ pub(crate) struct ElementFence {
     pub native_window_handle: i64,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct SnapshotState {
     pub id: String,
     pub fences: Vec<ElementFence>,
@@ -156,28 +156,77 @@ fn flatten(
     }
 }
 
-pub(crate) fn resolve_index(
+/// Resolve an element token to an index in `state` (the current snapshot).
+///
+/// A token minted by a recent snapshot (`history`, newest first) is relocated
+/// to the current tree by its stable UIA `control_id`. This lets an unchanged
+/// element stay actionable across an incremental snapshot that omitted it from
+/// the projected delta. Crucially, the returned index always addresses the
+/// *current* state, so the fence sent with the action and the backend's
+/// `expected_fence` check continue to validate the element as it exists now.
+/// Tokens whose element no longer exists, or whose identity is ambiguous in
+/// the current tree, remain rejected.
+pub(crate) fn resolve_index_with_history(
     state: &SnapshotState,
+    history: &[SnapshotState],
     _element_index: Option<u32>,
     element_token: Option<&str>,
 ) -> Result<usize, UiaError> {
-    if let Some(token) = element_token {
-        let mut parts = token.split(':');
-        let valid_prefix = parts.next() == Some(TOKEN_PREFIX);
-        let snapshot_id = parts.next();
-        let index = parts.next().and_then(|value| value.parse::<usize>().ok());
-        if !valid_prefix || parts.next().is_some() || snapshot_id != Some(state.id.as_str()) {
-            return Err(UiaError::StaleSnapshot(
-                "element token does not belong to the current snapshot".into(),
-            ));
-        }
-        return index
-            .filter(|index| *index < state.fences.len())
-            .ok_or_else(|| UiaError::StaleSnapshot("element token index is invalid".into()));
+    let Some(token) = element_token else {
+        return Err(UiaError::InvalidAction(
+            "a current element token is required for mutation".into(),
+        ));
+    };
+    let mut parts = token.split(':');
+    let valid_prefix = parts.next() == Some(TOKEN_PREFIX);
+    let snapshot_id = parts.next();
+    let index = parts.next().and_then(|value| value.parse::<usize>().ok());
+    if !valid_prefix || parts.next().is_some() {
+        return Err(UiaError::StaleSnapshot(
+            "element token has an invalid format".into(),
+        ));
     }
-    Err(UiaError::InvalidAction(
-        "a current element token is required for mutation".into(),
-    ))
+    let index =
+        index.ok_or_else(|| UiaError::StaleSnapshot("element token index is invalid".into()))?;
+
+    if snapshot_id == Some(state.id.as_str()) {
+        return if index < state.fences.len() {
+            Ok(index)
+        } else {
+            Err(UiaError::StaleSnapshot(
+                "element token index is invalid".into(),
+            ))
+        };
+    }
+
+    // Locate the fence this token originally identified in a recent snapshot.
+    let origin = history
+        .iter()
+        .find(|prior| snapshot_id == Some(prior.id.as_str()))
+        .and_then(|prior| prior.fences.get(index));
+    let Some(origin) = origin else {
+        return Err(UiaError::StaleSnapshot(
+            "element token does not belong to the current snapshot".into(),
+        ));
+    };
+
+    // Relocate by stable identity in the current tree. Require exactly one
+    // match so a token can never be silently retargeted to a different element.
+    let mut matches = state
+        .fences
+        .iter()
+        .enumerate()
+        .filter(|(_, fence)| fence.control_id == origin.control_id);
+    let relocated = matches.next();
+    if relocated.is_none() || matches.next().is_some() {
+        return Err(UiaError::StaleSnapshot(
+            "the element identified by this token is no longer present in the current snapshot"
+                .into(),
+        ));
+    }
+    relocated.map(|(index, _)| index).ok_or_else(|| {
+        UiaError::StaleSnapshot("element token could not be rebound to the current snapshot".into())
+    })
 }
 
 fn role(node: &Value) -> String {

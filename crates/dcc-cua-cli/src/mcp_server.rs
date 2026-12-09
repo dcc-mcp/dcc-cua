@@ -1451,10 +1451,7 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
             .as_object()
             .ok_or_else(|| "accessibility_snapshot params must be an object".to_owned())?;
         let allowed = ["max_nodes", "max_depth", "scope", "diff", "disable_diff"];
-        if !object
-            .keys()
-            .all(|key| allowed.contains(&key.as_str()))
-        {
+        if !object.keys().all(|key| allowed.contains(&key.as_str())) {
             return Err("accessibility_snapshot contains unsupported fields".into());
         }
         if let Some(scope) = object.get("scope")

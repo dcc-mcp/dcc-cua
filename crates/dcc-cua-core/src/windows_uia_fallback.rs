@@ -193,6 +193,7 @@ impl ComputerUseSession {
         .await
     }
 
+    #[cfg(windows)]
     pub(crate) async fn windows_accessibility_snapshot_scoped(
         &mut self,
         target: &WindowTarget,

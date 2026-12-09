@@ -32,7 +32,7 @@ use crate::{
     WindowsForegroundRelation, WindowsPointerButton, WindowsRawInputSnapshot,
     WindowsWindowIdentity,
     activation_probe::probe_activation_input_queue,
-    snapshot::{ElementFence, SnapshotState, normalize, resolve_index},
+    snapshot::{ElementFence, SnapshotState, normalize, resolve_index_with_history},
     visible_capture::ThreadDpiAwarenessGuard,
 };
 
@@ -227,6 +227,9 @@ pub struct UiaSession {
     target: UiaTarget,
     worker: Option<UiaWorker>,
     snapshot: Option<SnapshotState>,
+    /// The immediately previous snapshot, retained so a token omitted from an
+    /// incremental projection can still be rebound to its current element.
+    previous_snapshot: Option<SnapshotState>,
     root_activation_snapshot: Option<(crate::ExactWindowPixelInstanceEvidence, std::time::Instant)>,
 }
 
@@ -236,6 +239,7 @@ impl UiaSession {
             target,
             worker: None,
             snapshot: None,
+            previous_snapshot: None,
             root_activation_snapshot: None,
         }
     }
@@ -281,7 +285,10 @@ impl UiaSession {
         })?;
         ensure_ok(&raw)?;
         let (value, state) = normalize(&raw)?;
-        self.snapshot = Some(state);
+        // Retain the previous state so tokens minted before this observation
+        // can still be rebound to unchanged elements during an incremental
+        // snapshot. Replaced on every snapshot, so only one generation survives.
+        self.previous_snapshot = self.snapshot.replace(state);
         self.root_activation_snapshot = instance_before.and_then(|before| {
             let after = crate::visible_capture::exact_window_instance_evidence(
                 self.target.process_id,
@@ -294,10 +301,16 @@ impl UiaSession {
     }
 
     pub fn perform(&mut self, action: &UiaAction) -> Result<Value, UiaError> {
+        let history = self.previous_snapshot.clone();
         let state = self.snapshot.as_ref().ok_or_else(|| {
             UiaError::StaleSnapshot("take a fresh Windows UIA snapshot before acting".into())
         })?;
-        let index = resolve_index(state, action.element_index, action.element_token.as_deref())?;
+        let index = resolve_index_with_history(
+            state,
+            history.as_slice(),
+            action.element_index,
+            action.element_token.as_deref(),
+        )?;
         let fence = state.fences[index].clone();
         reject_app_shell_text_target(action, &fence)?;
         let action_name = normalized_action(&action.action)?;
@@ -318,6 +331,7 @@ impl UiaSession {
         });
         let raw = self.request(&payload);
         self.snapshot = None;
+        self.previous_snapshot = None;
         self.root_activation_snapshot = None;
         let foreground = if delivery_mode == "background" {
             let (restore_attempted, restore_result) =

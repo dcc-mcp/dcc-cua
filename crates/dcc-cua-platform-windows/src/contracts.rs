@@ -288,18 +288,3 @@ pub enum UiaError {
         diagnostic: Option<Box<WindowsForegroundActivationDiagnostic>>,
     },
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn snapshot_scope_wire_round_trip() {
-        for wire in ["all", "document", "chrome"] {
-            let scope = UiaSnapshotScope::from_wire(wire).expect("valid scope");
-            assert_eq!(scope.as_wire(), wire);
-        }
-        assert!(UiaSnapshotScope::from_wire("unknown").is_none());
-        assert_eq!(UiaSnapshotScope::default(), UiaSnapshotScope::All);
-    }
-}

@@ -70,6 +70,8 @@ fn identical_trees_produce_empty_diff() {
 
 #[rstest]
 fn diff_returns_only_added_removed_and_changed_nodes() {
+    // "Go" stays identical, "Email" changes value, and "New" replaces "Old"
+    // with a different automation id (a genuine remove + add).
     let before = root(vec![
         element(0, "Email", "Edit", ""),
         element(1, "Go", "Button", ""),
@@ -99,7 +101,10 @@ fn diff_returns_only_added_removed_and_changed_nodes() {
     assert_eq!(response["diff"]["added"][0]["name"], "New");
     assert_eq!(response["diff"]["removed"][0]["name"], "Old");
     assert_eq!(response["diff"]["changed"][0]["name"], "Email");
-    assert_eq!(response["diff"]["changed"][0]["changes"]["value"]["to"], "changed@example.test");
+    assert_eq!(
+        response["diff"]["changed"][0]["changes"]["value"]["to"],
+        "changed@example.test"
+    );
     assert_eq!(response["diff_from_state_id"], "snapshot-1");
     // Only changed and added nodes are transmitted in the projected response.
     assert_eq!(response["elements"].as_array().unwrap().len(), 2);
@@ -130,4 +135,89 @@ fn scope_is_propagated_to_wire() {
     };
     let (response, _) = apply_options(&root(vec![]), options, None);
     assert_eq!(response["snapshot_scope"], "document");
+}
+
+#[rstest]
+fn repeated_identities_are_matched_positionally_and_decrease_reports_removal() {
+    // Two nodes share all identity fields; they must pair one-to-one instead of
+    // collapsing onto the first match. A reduced count must surface a removal.
+    let before = root(vec![
+        element(0, "Row", "ListItem", ""),
+        element(1, "Row", "ListItem", ""),
+    ]);
+    let after = root(vec![element(0, "Row", "ListItem", "")]);
+    let diff = diff_elements(&before, &after);
+    assert_eq!(diff.added.len(), 0);
+    assert_eq!(diff.changed.len(), 0);
+    assert_eq!(diff.removed.len(), 1);
+}
+
+#[rstest]
+fn rename_is_reported_as_a_change_not_a_remove_and_add() {
+    // A rename keeps the structural identity (role / automation id / class)
+    // and changes only the name. The helper ties automation_id to name, so
+    // build these two nodes explicitly to model a genuine rename.
+    let before_node = json!({
+        "element_index": 0, "element_token": "snapshot:0",
+        "role": "Button", "name": "Old name",
+        "automation_id": "stable-id", "class_name": "Control",
+        "value": "", "enabled": true, "checked": null, "selected": null,
+        "focused": false, "offscreen": false, "policy_tier": "task_grant",
+    });
+    let after_node = json!({
+        "element_index": 0, "element_token": "snapshot:2:0",
+        "role": "Button", "name": "New name",
+        "automation_id": "stable-id", "class_name": "Control",
+        "value": "", "enabled": true, "checked": null, "selected": null,
+        "focused": false, "offscreen": false, "policy_tier": "task_grant",
+    });
+    let diff = diff_elements(&root(vec![before_node]), &root(vec![after_node]));
+    assert_eq!(diff.added.len(), 0);
+    assert_eq!(diff.removed.len(), 0);
+    assert_eq!(diff.changed.len(), 1);
+    assert_eq!(diff.changed[0]["changes"]["name"]["from"], "Old name");
+    assert_eq!(diff.changed[0]["changes"]["name"]["to"], "New name");
+}
+
+#[rstest]
+fn empty_diff_projected_text_is_empty_and_all_tokens_can_rebind() {
+    let before = root(vec![element(0, "Email", "Edit", "")]);
+    let mut after = before.clone();
+    after["snapshot_id"] = json!("snapshot-2");
+    after["elements"][0]["element_token"] = json!("snapshot:2:0");
+
+    let options = AccessibilitySnapshotOptions {
+        diff: true,
+        ..Default::default()
+    };
+    let (response, cached) = apply_options(&after, options, Some(&before));
+
+    assert_eq!(response["elements"].as_array().unwrap().len(), 0);
+    assert_eq!(response["node_count"], 0);
+    assert_eq!(response["full_node_count"], 1);
+    // No tree dump in the compact projection for an empty diff.
+    assert_eq!(response["compact_text"], "");
+    // The unchanged element's stale token has a published fresh token.
+    assert_eq!(
+        response["diff"]["token_rebind"]["snapshot:0"],
+        "snapshot:2:0"
+    );
+    // The full actionable tree is still cached as the next baseline.
+    assert_eq!(cached["elements"].as_array().unwrap().len(), 1);
+}
+
+#[rstest]
+fn compact_text_of_full_snapshot_lists_every_element() {
+    let (response, _) = apply_options(
+        &root(vec![
+            element(0, "Email", "Edit", "a@b.test"),
+            element(1, "Go", "Button", ""),
+        ]),
+        AccessibilitySnapshotOptions::default(),
+        None,
+    );
+    assert_eq!(
+        response["compact_text"],
+        "[0] Edit \"Email\" value=a@b.test\n[1] Button \"Go\"\n"
+    );
 }

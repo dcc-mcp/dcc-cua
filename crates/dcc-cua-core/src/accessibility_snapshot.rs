@@ -4,13 +4,15 @@
 //! These transformations are pure JSON operations so they are testable on any
 //! host and never widen the exact-window authorization scope.
 
+use std::collections::HashMap;
+
 use serde_json::{Map, Value, json};
 
 use crate::contracts::AccessibilitySnapshotOptions;
 
-/// Identity fields used to decide whether two observed nodes are the same.
-/// Element tokens embed a per-snapshot id, so they cannot be used for diffing;
-/// these stable UIA identity fields can.
+/// Content fields compared to decide whether a matched node changed. Element
+/// tokens embed a per-snapshot id, so they cannot be used for diffing; these
+/// stable UIA fields can.
 const COMPARED_KEYS: [&str; 8] = [
     "name",
     "value",
@@ -22,17 +24,18 @@ const COMPARED_KEYS: [&str; 8] = [
     "policy_tier",
 ];
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Stable structural identity of a node. `name` is deliberately excluded so a
+/// rename keeps its identity and is reported as a content change rather than an
+/// unrelated removal plus addition.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 struct ElementKey {
     role: String,
     automation_id: String,
     class_name: String,
-    name: String,
-    index: usize,
 }
 
 impl ElementKey {
-    fn from_element(element: &Value, index: usize) -> Self {
+    fn from_element(element: &Value) -> Self {
         Self {
             role: element["role"].as_str().unwrap_or_default().to_owned(),
             automation_id: element["automation_id"]
@@ -43,8 +46,6 @@ impl ElementKey {
                 .as_str()
                 .unwrap_or_default()
                 .to_owned(),
-            name: element["name"].as_str().unwrap_or_default().to_owned(),
-            index,
         }
     }
 }
@@ -55,13 +56,23 @@ pub struct SnapshotDiff {
     pub added: Vec<Value>,
     pub removed: Vec<Value>,
     pub changed: Vec<Value>,
+    /// Maps a token seen in the previous snapshot to the token of the same
+    /// element in this snapshot. Element tokens embed the backend's per-snapshot
+    /// id, so an unchanged element omitted from the projected delta cannot
+    /// otherwise tell the caller its new token. The caller uses this map to
+    /// rebind tokens before the next semantic action; the action path keeps
+    /// its current-window, observation, and fence checks unchanged.
+    pub token_rebind: Map<String, Value>,
 }
 
 impl SnapshotDiff {
     #[must_use]
     #[allow(dead_code)]
     pub fn is_empty(&self) -> bool {
-        self.added.is_empty() && self.removed.is_empty() && self.changed.is_empty()
+        self.added.is_empty()
+            && self.removed.is_empty()
+            && self.changed.is_empty()
+            && self.token_rebind.is_empty()
     }
 
     #[must_use]
@@ -99,34 +110,66 @@ fn content_equal(left: &Value, right: &Value) -> bool {
 
 /// Diff two flat element arrays. Unchanged nodes are omitted; changed nodes
 /// keep their *new* token so the caller can act on them directly.
+///
+/// Nodes are matched by structural identity (role / automation id / class),
+/// consuming one previous node per current node so duplicate identities are
+/// handled positionally. A node with no remaining match is an addition; a
+/// previous node that was never consumed is a removal. This makes a decreased
+/// count visible as removals and a rename visible as a change rather than an
+/// unrelated remove plus add.
 #[must_use]
 pub fn diff_elements(previous: &Value, current: &Value) -> SnapshotDiff {
     let previous = previous["elements"].as_array().cloned().unwrap_or_default();
     let current = current["elements"].as_array().cloned().unwrap_or_default();
-    let previous_keys: Vec<ElementKey> = previous
-        .iter()
-        .enumerate()
-        .map(|(index, element)| ElementKey::from_element(element, index))
-        .collect();
-    let current_keys: Vec<ElementKey> = current
-        .iter()
-        .enumerate()
-        .map(|(index, element)| ElementKey::from_element(element, index))
-        .collect();
+
+    let mut by_key: HashMap<ElementKey, Vec<usize>> = HashMap::new();
+    for (index, element) in previous.iter().enumerate() {
+        by_key
+            .entry(ElementKey::from_element(element))
+            .or_default()
+            .push(index);
+    }
+    // Previous nodes claimed by a current node (matched or changed).
+    let mut consumed = vec![false; previous.len()];
 
     let mut added = Vec::new();
     let mut changed = Vec::new();
-    for (index, element) in current.iter().enumerate() {
-        let key = &current_keys[index];
-        match previous_keys.iter().find(|candidate| {
-            candidate.role == key.role
-                && candidate.automation_id == key.automation_id
-                && candidate.class_name == key.class_name
-                && candidate.name == key.name
-        }) {
+    let mut token_rebind = Map::new();
+    for element in &current {
+        let key = ElementKey::from_element(element);
+        let match_index = by_key.get(&key).and_then(|candidates| {
+            // Pair duplicate identities deterministically: an unconsumed node
+            // with identical content first, then one with the same name, then
+            // any remaining unconsumed node. Name/content are preferences only
+            // for disambiguation, never identity gates, so a rename still
+            // matches by its stable structural identity and is reported changed.
+            let choose = |predicate: &dyn Fn(&usize) -> bool| {
+                candidates
+                    .iter()
+                    .position(|index| !consumed[*index] && predicate(index))
+                    .map(|position| candidates[position])
+            };
+            choose(&|index| content_equal(&previous[*index], element))
+                .or_else(|| choose(&|index| previous[*index]["name"] == element["name"]))
+                .or_else(|| choose(&|_| true))
+        });
+
+        match match_index {
             None => added.push(element.clone()),
-            Some(previous_key) => {
-                let before = &previous[previous_key.index];
+            Some(index) => {
+                consumed[index] = true;
+                let before = &previous[index];
+                // Publish the old -> new token mapping even for unchanged nodes
+                // so a caller holding a stale token can rebind it without a
+                // full refresh. Only structurally matched elements are mapped;
+                // additions and removals never reuse a token.
+                if let (Some(old), Some(new)) = (
+                    before["element_token"].as_str(),
+                    element["element_token"].as_str(),
+                ) && old != new
+                {
+                    token_rebind.insert(old.to_owned(), json!(new));
+                }
                 if !content_equal(before, element) {
                     let mut node = element.clone();
                     let mut changes = Map::new();
@@ -148,22 +191,17 @@ pub fn diff_elements(previous: &Value, current: &Value) -> SnapshotDiff {
             }
         }
     }
-    let mut removed = Vec::new();
-    for (index, element) in previous.iter().enumerate() {
-        let key = &previous_keys[index];
-        if !current_keys.iter().any(|candidate| {
-            candidate.role == key.role
-                && candidate.automation_id == key.automation_id
-                && candidate.class_name == key.class_name
-                && candidate.name == key.name
-        }) {
-            removed.push(element.clone());
-        }
-    }
+    let removed = previous
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| !consumed[*index])
+        .map(|(_, element)| element.clone())
+        .collect();
     SnapshotDiff {
         added,
         removed,
         changed,
+        token_rebind,
     }
 }
 
@@ -205,15 +243,12 @@ pub fn apply_options(
     root["document_url"] = header["document_url"].clone();
     root["focused_element"] = header["focused_element"].clone();
     root["selected_elements"] = header["selected_elements"].clone();
-    root["compact_text"] = json!(compact_lines(&root));
     root["snapshot_scope"] = json!(options.scope.as_wire());
 
     // The cached baseline always retains the complete tree so semantic actions
-    // and policy checks resolve against every actionable element.
-    let mut cached = root.clone();
-    if let Some(object) = cached.as_object_mut() {
-        object.remove("compact_text");
-    }
+    // and policy checks resolve against every actionable element. It never
+    // carries the projected text payload.
+    let cached = root.clone();
 
     let mut response = root;
     if options.diff_enabled()
@@ -233,6 +268,7 @@ pub fn apply_options(
             "added_count": diff.added_count(),
             "removed_count": removed_count,
             "changed_count": changed_count,
+            "token_rebind": diff.token_rebind,
         });
         if let Some(object) = response.as_object_mut() {
             object.insert("elements".into(), json!(visible));
@@ -240,9 +276,17 @@ pub fn apply_options(
             object.insert("diff_from_state_id".into(), previous["snapshot_id"].clone());
             object.insert("header_changed".into(), json!(previous_header != header));
             object.insert("node_count".into(), json!(visible.len()));
-            object.insert("full_node_count".into(), json!(cached["elements"].as_array().map_or(0, Vec::len)));
+            object.insert(
+                "full_node_count".into(),
+                json!(cached["elements"].as_array().map_or(0, Vec::len)),
+            );
         }
     }
+    // Generate the line-oriented text from the *projected* element set so an
+    // incremental response transmits only the delta, not the entire tree.
+    // An empty diff therefore carries an empty compact_text instead of a full
+    // tree dump.
+    response["compact_text"] = json!(compact_lines(&response));
     (response, cached)
 }
 
