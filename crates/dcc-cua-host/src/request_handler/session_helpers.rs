@@ -524,3 +524,79 @@ pub(crate) fn native_frame_pre_dispatch_failure(error: HostError) -> HostError {
     }
     HostError::ComputerUse(error)
 }
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn handle_accessibility_snapshot(
+    sessions: &mut HashMap<String, HostSession>,
+    session_id: String,
+    task_grant_id: String,
+    window_capability: String,
+    max_depth: Option<u32>,
+    max_nodes: Option<u32>,
+    scope: Option<String>,
+    diff: bool,
+    disable_diff: bool,
+) -> Result<(Value, Option<Vec<u8>>), HostError> {
+    let host =
+        authorized_session(sessions, &session_id, &task_grant_id, &window_capability).await?;
+    let snapshot_scope = match scope.as_deref() {
+        None | Some("all") => dcc_cua_core::AccessibilitySnapshotScope::All,
+        Some("document") => dcc_cua_core::AccessibilitySnapshotScope::Document,
+        Some("chrome") => dcc_cua_core::AccessibilitySnapshotScope::Chrome,
+        Some(other) => {
+            return Err(HostError::coded_protocol(
+                HostProtocolErrorCode::ProtocolMismatch,
+                format!("unknown accessibility snapshot scope: {other}"),
+            ));
+        }
+    };
+    let options = dcc_cua_core::AccessibilitySnapshotOptions {
+        scope: snapshot_scope,
+        diff,
+        disable_diff,
+    };
+    let root = super::request_timing::timed(
+        super::request_timing::Phase::Snapshot,
+        host.session
+            .accessibility_snapshot_with_options(max_nodes, max_depth, options),
+    )
+    .await;
+    let root = host.finish_observation_sensitive_attempt(root)?;
+    let observation_id = host
+        .session
+        .latest_observation_id()
+        .ok_or_else(|| {
+            HostError::Protocol("accessibility snapshot returned no observation".into())
+        })?
+        .to_owned();
+    let state_id = observation_id.clone();
+    host.latest_observation_id = Some(observation_id.clone());
+    host.latest_accessibility_state_id = Some(state_id.clone());
+    // Diff projections omit unchanged nodes; keep the full tree for
+    // semantic authorization and follow-up actions.
+    host.latest_accessibility_root = host
+        .session
+        .latest_full_accessibility_root()
+        .cloned()
+        .or_else(|| Some(root.clone()));
+    let target = host
+        .session
+        .target()
+        .ok_or_else(|| HostError::Protocol("CUA did not return a target".into()))?;
+    Ok((
+        json!({
+            "type":"accessibility_snapshot",
+            "observation_id":observation_id,
+            "accessibility_state_id":state_id,
+            "target":target_wire(&target),
+            "document_title":root["document_title"].clone(),
+            "document_url":root["document_url"].clone(),
+            "focused_element":root["focused_element"].clone(),
+            "selected_elements":root["selected_elements"].clone(),
+            "snapshot_scope":root["snapshot_scope"].clone(),
+            "root":root,
+            "node_count":root["elements"].as_array().map_or(0, Vec::len),
+        }),
+        None,
+    ))
+}

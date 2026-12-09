@@ -183,3 +183,31 @@ where
     let target = revalidate_target().await?;
     Ok((live_observation_start_disposition(existing_state), target))
 }
+
+impl ComputerUseSession {
+    pub(super) fn ensure_active(&self) -> ComputerUseResult<()> {
+        if let Some(authorization) = &self.native_task_authorization {
+            authorization.validate(
+                &self.session_id,
+                self.scope.process_id.unwrap_or_default(),
+                self.scope.window_handle.unwrap_or_default(),
+            )?;
+        }
+        if self.active {
+            Ok(())
+        } else {
+            Err(ComputerUseError::new(
+                ComputerUseErrorCode::BackendUnavailable,
+                "Computer Use session is not active",
+            ))
+        }
+    }
+
+    pub(super) fn validate_target_policy(&self, target: &WindowTarget) -> ComputerUseResult<()> {
+        crate::window_target::validate_target_policy_with_authorization(
+            target,
+            &self.session_id,
+            self.native_task_authorization.as_deref(),
+        )
+    }
+}
