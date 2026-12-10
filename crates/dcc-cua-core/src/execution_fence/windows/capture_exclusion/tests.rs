@@ -12,6 +12,19 @@ fn gate_acquisition_budget_covers_fence_startup_hold() {
 }
 
 #[rstest]
+#[case(std::io::Error::from_raw_os_error(32), true)] // ERROR_SHARING_VIOLATION
+#[case(std::io::Error::from_raw_os_error(33), true)] // ERROR_LOCK_VIOLATION
+#[case(std::io::Error::from(std::io::ErrorKind::WouldBlock), true)]
+#[case(std::io::Error::from_raw_os_error(5), false)] // ERROR_ACCESS_DENIED
+#[case(std::io::Error::from(std::io::ErrorKind::NotFound), false)]
+fn only_transient_gate_open_errors_are_retried(
+    #[case] error: std::io::Error,
+    #[case] expected: bool,
+) {
+    assert_eq!(is_retryable_gate_open_error(&error), expected);
+}
+
+#[rstest]
 fn cleanup_waits_for_the_watcher_handoff_even_when_restore_queues_are_empty() {
     let watcher = state().watcher_cursors.lock().unwrap();
     let (started, ready) = mpsc::channel();

@@ -67,9 +67,12 @@ pub(super) fn begin_capture(
                 let owner = pool.publish(ExclusionResources::Capture { _guard: guard })?;
                 return Ok(CaptureGuard::Exclusive { _guard: owner });
             }
-            Err(error) if Instant::now() >= deadline => {
+            Err(error)
+                if !capture_exclusion::is_retryable_gate_open_error(&error)
+                    || Instant::now() >= deadline =>
+            {
                 return Err(FenceError::CaptureExclusion(format!(
-                    "timed out while serializing cross-process DCC-CUA cursor capture exclusion ({:?}, os={:?})",
+                    "unable to acquire cross-process DCC-CUA cursor capture exclusion ({:?}, os={:?})",
                     error.kind(),
                     error.raw_os_error(),
                 )));

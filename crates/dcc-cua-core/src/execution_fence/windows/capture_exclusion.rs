@@ -24,6 +24,16 @@ pub(super) const CAPTURE_EXCLUSION_TIMEOUT: Duration = Duration::from_secs(1);
 /// The acquisition budget must therefore cover the maximum hold window.
 pub(super) const CROSS_PROCESS_GATE_ACQUIRE_TIMEOUT: Duration =
     super::FENCE_START_TIMEOUT.saturating_add(Duration::from_secs(2));
+
+/// The gate file is opened with `share_mode(0)`, so a live holder surfaces as
+/// a sharing/lock violation. That is the only open failure waiting can
+/// resolve; permanent failures (for example access denied) must fail fast
+/// instead of consuming the whole acquisition budget.
+pub(super) fn is_retryable_gate_open_error(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(32 | 33)) // ERROR_SHARING_VIOLATION / ERROR_LOCK_VIOLATION
+        || error.kind() == std::io::ErrorKind::WouldBlock
+}
+
 const CAPTURE_REQUEST_NAME: windows::core::PCWSTR =
     w!("Local\\DccCuaControlBannerCaptureExclusionV1");
 const CURSOR_CLASS_NAME: &str = "Cua.AgentCursorOverlay";
@@ -75,14 +85,13 @@ impl CrossProcessGate {
                 .open(&lock_path)
             {
                 Ok(file) => return Ok(Self { _file: file }),
-                Err(error) if Instant::now() < deadline => {
-                    let _ = error;
+                Err(error) if is_retryable_gate_open_error(&error) && Instant::now() < deadline => {
                     thread::sleep(Duration::from_millis(1));
                 }
                 Err(error) => {
                     let kind = error.kind();
                     return Err(FenceError::CaptureExclusion(format!(
-                        "timed out while serializing cross-process DCC-CUA cursor capture exclusion ({kind:?})"
+                        "unable to acquire cross-process DCC-CUA cursor capture exclusion ({kind:?})"
                     )));
                 }
             }
