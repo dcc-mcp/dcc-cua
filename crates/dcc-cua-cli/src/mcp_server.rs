@@ -523,7 +523,16 @@ impl TaskAuthorizationServer {
                 "other".to_owned()
             }
         });
-        let mut result = if name == "dcc_cua_task_call" {
+        // A standalone instance has no persistent in-process executor, so it
+        // cannot host stateful skills. Return a typed, machine-readable
+        // degradation instead of an unknown-tool error that downstream
+        // classifiers may mislabel as an idempotent "already loaded" outcome.
+        let skill_degradation =
+            crate::skill_capability::degraded_payload_for_tool(name, &arguments);
+        let mut result = if let Some(degradation) = skill_degradation {
+            metric_name = "skill_capability_degraded";
+            tool_result(degradation)
+        } else if name == "dcc_cua_task_call" {
             match self.task_call(arguments).await {
                 Ok(result) => result,
                 Err(message) => tool_error(message),

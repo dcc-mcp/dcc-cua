@@ -43,6 +43,7 @@ use resident_host::{apply_dispatch_context, parse_host_batch};
 mod secret_vault;
 mod semantic_memory;
 mod semantic_profile;
+mod skill_capability;
 mod task_script;
 mod update;
 mod update_notice;

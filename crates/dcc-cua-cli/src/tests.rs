@@ -32,6 +32,7 @@ mod login_acceptance;
 mod owned_process;
 mod process_output;
 mod profile_listing;
+mod skill_capability_manifest;
 mod snapshot_activation;
 mod supervisor_errors;
 mod task_authorization_manifest;
