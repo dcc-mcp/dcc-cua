@@ -1,10 +1,9 @@
 use super::*;
-use dcc_cua_core::{
-    SKILL_CAPABILITY_DEGRADATIONS, SKILL_EXECUTOR_DEGRADATION,
-};
+use dcc_cua_core::{SKILL_CAPABILITY_DEGRADATIONS, SKILL_EXECUTOR_DEGRADATION};
+use rstest::rstest;
 use serde_json::json;
 
-#[test]
+#[rstest]
 fn degradation_reason_is_distinct_from_skill_already_loaded() {
     let payload = degraded_payload("ui-control");
     let kind = payload["error"]["kind"].as_str().unwrap();
@@ -16,7 +15,7 @@ fn degradation_reason_is_distinct_from_skill_already_loaded() {
     assert_eq!(payload["registered_tools"], json!([]));
 }
 
-#[test]
+#[rstest]
 fn degradation_payload_carries_deterministic_reason_and_next_hop() {
     let payload = degraded_payload("ui-control");
     let error = &payload["error"];
@@ -31,7 +30,7 @@ fn degradation_payload_carries_deterministic_reason_and_next_hop() {
     assert_eq!(error["recommended_next_action"], error["next_hop"]);
 }
 
-#[test]
+#[rstest]
 fn only_stateful_skill_tools_are_intercepted() {
     assert!(degraded_payload_for_tool("load_skill", &json!({})).is_some());
     assert!(degraded_payload_for_tool("unload_skill", &json!({})).is_some());
@@ -42,10 +41,10 @@ fn only_stateful_skill_tools_are_intercepted() {
     assert!(degraded_payload_for_tool("ping", &json!({})).is_none());
 }
 
-#[test]
+#[rstest]
 fn requested_skill_name_is_echoed_with_safe_default() {
-    let explicit = degraded_payload_for_tool("load_skill", &json!({"skill_name": "ui-control"}))
-        .unwrap();
+    let explicit =
+        degraded_payload_for_tool("load_skill", &json!({"skill_name": "ui-control"})).unwrap();
     assert_eq!(explicit["skill_name"], "ui-control");
     let default = degraded_payload_for_tool("load_skill", &json!({})).unwrap();
     assert_eq!(default["skill_name"], "ui-control");
@@ -53,7 +52,7 @@ fn requested_skill_name_is_echoed_with_safe_default() {
     assert_eq!(blank["skill_name"], "ui-control");
 }
 
-#[test]
+#[rstest]
 fn taxonomy_exposes_only_closed_deterministic_reasons() {
     let values: Vec<&str> = SKILL_CAPABILITY_DEGRADATIONS
         .iter()

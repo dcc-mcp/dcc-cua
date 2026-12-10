@@ -1,9 +1,10 @@
 //! The published manifest must expose a single deterministic degradation
 //! vocabulary for stateful skills on a standalone instance.
 
+use rstest::rstest;
 use serde_json::json;
 
-#[test]
+#[rstest]
 fn manifest_publishes_skill_capability_degradation_contract() {
     let contract = crate::manifest::document()["skill_capability"].clone();
     assert_eq!(contract["scope"], "standalone_instance");
@@ -17,7 +18,7 @@ fn manifest_publishes_skill_capability_degradation_contract() {
         .contains("--pixels-only"));
 }
 
-#[test]
+#[rstest]
 fn manifest_degraded_reasons_match_the_core_vocabulary() {
     let reasons = crate::manifest::document()["skill_capability"]["degraded_reasons"]
         .as_array()

@@ -2,7 +2,9 @@
 //! return a typed degradation reason, never an "already loaded" lifecycle code.
 
 use super::*;
+use rstest::rstest;
 
+#[rstest]
 #[tokio::test]
 async fn load_skill_returns_typed_degradation_not_already_loaded() {
     let mut server = test_server();
@@ -27,6 +29,7 @@ async fn load_skill_returns_typed_degradation_not_already_loaded() {
     assert!(error["next_hop"].as_str().unwrap().contains("--pixels-only"));
 }
 
+#[rstest]
 #[tokio::test]
 async fn stateful_ui_control_tool_return_same_degradation_reason() {
     let mut server = test_server();
@@ -40,6 +43,7 @@ async fn stateful_ui_control_tool_return_same_degradation_reason() {
     assert_eq!(payload["error"]["kind"], "in_process_executor_unavailable");
 }
 
+#[rstest]
 #[tokio::test]
 async fn ordinary_tools_are_not_intercepted_by_the_degradation_contract() {
     let mut server = test_server();
