@@ -1667,9 +1667,15 @@ pub struct ComputerUseSession {
     target: Option<WindowTarget>,
     pub(crate) observation: Option<ComputerUseObservation>,
     pub(crate) latest_target_frame_digest: Option<u64>,
-    /// Full accessibility root from the previous snapshot, used only as the
-    /// incremental-diff baseline. Cleared whenever observations are invalidated.
+    /// Full accessibility root from the most recent snapshot, retained for
+    /// semantic-action authorization. Cleared whenever observations are
+    /// invalidated, so actions never authorize against a stale tree.
     pub(crate) last_accessibility_snapshot: Option<serde_json::Value>,
+    /// Incremental-diff baseline, kept separate from action-authorization
+    /// state so an ordinary `snapshot -> action -> diff snapshot` cycle still
+    /// reports a delta instead of degrading to a full tree. Bound to the
+    /// window identity and cleared on session invalidation.
+    pub(crate) diff_baseline: Option<(u32, u64, serde_json::Value)>,
     sdk_element_tokens: Option<sdk_action_compat::ObservedSdkElementTokens>,
     #[cfg(any(windows, test))]
     observed_element_bounds: Option<element_fallback::ObservedElementBounds>,

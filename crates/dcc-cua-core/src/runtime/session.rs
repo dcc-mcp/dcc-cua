@@ -157,6 +157,7 @@ impl ComputerUseSession {
             observation: None,
             latest_target_frame_digest: None,
             last_accessibility_snapshot: None,
+            diff_baseline: None,
             sdk_element_tokens: None,
             #[cfg(any(windows, test))]
             observed_element_bounds: None,
@@ -1204,6 +1205,10 @@ impl ComputerUseSession {
         self.observation = None;
         self.latest_target_frame_digest = None;
         self.last_accessibility_snapshot = None;
+        // Action authorization state is discarded, but the diff baseline is
+        // deliberately preserved so a follow-up snapshot can still be
+        // incremental. It is invalidated only when the session or target
+        // changes (see invalidate_local_session / snapshot target rebinding).
         self.post_action_live_sequence_fence = None;
         #[cfg(windows)]
         {
@@ -1540,6 +1545,8 @@ impl ComputerUseSession {
         self.last_upstream_session_refresh = None;
         self.marker.visible = false;
         self.target = None;
+        // A new session must not diff against the previous one's tree.
+        self.diff_baseline = None;
         self.invalidate_action_observations();
         self.post_action_live_sequence_fence = None;
         self.observation_transition_live_sequence_fence = None;

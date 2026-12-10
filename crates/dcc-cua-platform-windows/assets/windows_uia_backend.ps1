@@ -272,12 +272,25 @@ function Active-Document([System.Windows.Automation.AutomationElement]$root, $do
   $focused = $null
   try { $focused = [System.Windows.Automation.AutomationElement]::FocusedElement } catch {}
   if ($null -ne $focused) {
-    $owner = Enclosing-Document $focused $root
-    if ($null -ne $owner) {
+    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+    $current = $focused
+    $rootId = Runtime-Id $root
+    $steps = 0
+    # Walk focus ancestors up to the authorized root and select the first
+    # candidate document by stable runtime id. This preserves the existing
+    # behavior when focus is directly on a candidate Document and also handles
+    # nested Documents: a focused control inside an inner Document resolves to
+    # the outer candidate that owns it instead of falling back to the first
+    # candidate. The walk is bounded and never escapes the authorized scope.
+    while ($null -ne $current -and $steps -lt 256) {
+      $steps++
+      $currentId = Runtime-Id $current
       foreach ($candidate in $documents) {
         $candidateId = Runtime-Id $candidate
-        if ($candidateId -ne "" -and $candidateId -eq (Runtime-Id $owner)) { return $candidate }
+        if ($candidateId -ne "" -and $candidateId -eq $currentId) { return $candidate }
       }
+      if ($rootId -ne "" -and $currentId -eq $rootId) { break }
+      try { $current = $walker.GetParent($current) } catch { break }
     }
   }
   return $documents[0]
@@ -287,7 +300,7 @@ function Active-Document([System.Windows.Automation.AutomationElement]$root, $do
 # chrome (toolbar, tab strip, bookmarks, side panels) lives outside the web
 # Document subtree, so scoping to Document removes that noise and prevents it
 # from consuming the node budget before web content.
-function Snapshot-Scope-Roots([System.Windows.Automation.AutomationElement]$root) {
+function Snapshot-Scope-Roots([System.Windows.Automation.AutomationElement]$root, $activeDocument) {
   $scope = if ($null -ne $requestPayload -and $null -ne $requestPayload.PSObject.Properties["snapshot_scope"]) {
     [string]$requestPayload.snapshot_scope
   } else {
@@ -298,28 +311,25 @@ function Snapshot-Scope-Roots([System.Windows.Automation.AutomationElement]$root
     return @($root)
   }
   if ($scope -ne "document") { return @($root) }
-  $documents = @(Find-Documents $root)
-  if ($documents.Count -eq 0) {
+  if ($null -eq $activeDocument) {
     # No web Document (native app): fall back to the full tree so callers
     # still receive an actionable snapshot instead of an empty one.
     return @($root)
   }
-  $active = Active-Document $root $documents
-  return @($active)
+  return @($activeDocument)
 }
 
 # Summary metadata is derived from the raw (pre-flattened) UIA tree and bound
 # to the single active document so title/url/focus/selection cannot be mixed
 # across different documents. Selection is collected from inside that document.
-function Document-Metadata([System.Windows.Automation.AutomationElement]$root) {
+function Document-Metadata([System.Windows.Automation.AutomationElement]$root, $activeDocument) {
   $result = [ordered]@{
     document_title = $null
     document_url = $null
     focused_element = $null
     selected_elements = @()
   }
-  $documents = @(Find-Documents $root)
-  $active = Active-Document $root $documents
+  $active = $activeDocument
   if ($null -ne $active) {
     try {
       $name = [string]$active.Current.Name
@@ -1609,8 +1619,13 @@ function Invoke-UiaRequest($requestPayload) {
     } else {
       "all"
     }
-    $summary = Document-Metadata $root
-    $scopeRoots = Snapshot-Scope-Roots $root
+    # Resolve the active document ONCE per request so the header and the
+    # element tree cannot be taken from different documents if focus or
+    # selection changes between two independent discovery passes.
+    $documents = @(Find-Documents $root)
+    $activeDocument = Active-Document $root $documents
+    $summary = Document-Metadata $root $activeDocument
+    $scopeRoots = Snapshot-Scope-Roots $root $activeDocument
     $rawRoots = @()
     $snapshotCache = $SnapshotCacheRequest.Activate()
     try {

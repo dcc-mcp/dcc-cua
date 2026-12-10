@@ -1269,12 +1269,21 @@ impl ComputerUseSession {
         #[cfg(any(windows, test))]
         self.remember_element_observation_bounds(&accessibility, &observation);
         self.remember_sdk_element_tokens(&accessibility, &observation);
-        let previous = self.last_accessibility_snapshot.clone();
+        // The diff baseline lives separately from action-authorization state,
+        // so an intervening action does not collapse the next diff into a full
+        // tree. A different window must never diff against the old one's tree.
+        let window = (target.pid, target.window_id);
+        let baseline = self
+            .diff_baseline
+            .as_ref()
+            .filter(|(pid, hwnd, _)| (*pid, *hwnd) == window)
+            .map(|(_, _, root)| root.clone());
         let (response, cached) = crate::accessibility_snapshot::apply_options(
             &accessibility,
             options,
-            previous.as_ref(),
+            baseline.as_ref(),
         );
+        self.diff_baseline = Some((window.0, window.1, cached.clone()));
         self.last_accessibility_snapshot = Some(cached);
         self.observation = Some(observation);
         self.target = Some(target);

@@ -129,6 +129,77 @@ fn powershell_backend_supports_document_scope_and_summary_metadata() {
     assert!(backend.contains("focused_element"));
     assert!(backend.contains("selected_elements"));
     assert!(backend.contains("Is-Document-Element"));
+    // One active document is resolved per request and shared by the header and
+    // the element tree, so focus/selection changes cannot mix two documents.
+    assert!(backend.contains("$activeDocument = Active-Document $root $documents"));
+    assert!(backend.contains("Document-Metadata $root $activeDocument"));
+    assert!(backend.contains("Snapshot-Scope-Roots $root $activeDocument"));
+    // Action lookup starts from the window root (Find-By-Id), so its bounded
+    // depth must exceed the snapshot's document-relative budget to keep deep
+    // document controls reachable. Both remain bounded and fence-checked.
+    let windows_source = include_str!("../../src/windows.rs");
+    assert!(windows_source.contains("\"max_depth\": 256"));
+    assert!(backend.contains("if ($depth -ge $payload.max_depth) { return $null }"));
+}
+
+#[rstest]
+fn normalized_elements_carry_stable_backend_identity() {
+    let raw = json!({"root": {
+        "runtime_id": "root", "control_type": "ControlType.Window",
+        "children": [
+            {
+                "runtime_id": "stable-email", "control_type": "ControlType.Edit",
+                "name": "Email", "children": []
+            },
+            {
+                "fallback_path": "0.1", "control_type": "ControlType.Button",
+                "name": "Go", "children": []
+            }
+        ]
+    }});
+    let (snapshot, _) = normalize(&raw).unwrap();
+    let elements = snapshot["elements"].as_array().unwrap();
+    assert_eq!(elements[1]["element_identity"], "stable-email");
+    // A positional fallback has no stable identity, so it must not be used to
+    // authorize a token rebind after a new snapshot.
+    assert_eq!(elements[2]["element_identity"], "");
+}
+
+#[rstest]
+fn positional_token_cannot_rebind_even_when_replaced_at_the_same_path() {
+    // First snapshot: a positional control at fallback path 0.0.
+    let before_raw = json!({"root": {
+        "runtime_id": "root", "control_type": "ControlType.Window",
+        "children": [{
+            "fallback_path": "0.0", "control_type": "ControlType.Edit",
+            "name": "Old", "children": []
+        }]
+    }});
+    let (before, previous) = normalize(&before_raw).unwrap();
+    let old_token = before["elements"][1]["element_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Second snapshot: a DIFFERENT control now occupies the same position.
+    let after_raw = json!({"root": {
+        "runtime_id": "root", "control_type": "ControlType.Window",
+        "children": [{
+            "fallback_path": "0.0", "control_type": "ControlType.Edit",
+            "name": "New", "children": []
+        }]
+    }});
+    let (_, current) = normalize(&after_raw).unwrap();
+    assert!(
+        resolve_index_with_history(
+            &current,
+            std::slice::from_ref(&previous),
+            None,
+            Some(&old_token),
+        )
+        .is_err(),
+        "a positional control id must never rebind a stale token"
+    );
 }
 
 #[cfg(windows)]
