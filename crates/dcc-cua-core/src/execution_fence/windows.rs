@@ -65,7 +65,7 @@ const OVERLAY_INSTANCE_PROP: PCWSTR = w!("DccCuaOwnedPresenterInstance");
 static NEXT_OVERLAY_INSTANCE: AtomicUsize = AtomicUsize::new(1);
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const ESCAPE_HOOK_WATCHDOG_INTERVAL_MS: u32 = 1_000;
-const FENCE_START_TIMEOUT: Duration = Duration::from_secs(8);
+pub(super) const FENCE_START_TIMEOUT: Duration = Duration::from_secs(8);
 const TARGET_FRAME_ALPHA_MAX: u8 = theme_tokens::FRAME_ALPHA_MAX;
 
 const ACTION_COLOR: COLORREF = rgb(

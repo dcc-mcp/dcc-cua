@@ -3,6 +3,15 @@ use rstest::rstest;
 use std::sync::mpsc::{self, RecvTimeoutError};
 
 #[rstest]
+fn gate_acquisition_budget_covers_fence_startup_hold() {
+    // `PlatformFence::start` keeps the cross-process gate while it waits for
+    // the fence thread. A competing session must wait at least as long, or a
+    // healthy concurrent startup is misclassified as an exclusion timeout.
+    assert!(CROSS_PROCESS_GATE_ACQUIRE_TIMEOUT > super::super::FENCE_START_TIMEOUT);
+    assert!(CROSS_PROCESS_GATE_ACQUIRE_TIMEOUT > CAPTURE_EXCLUSION_TIMEOUT);
+}
+
+#[rstest]
 fn cleanup_waits_for_the_watcher_handoff_even_when_restore_queues_are_empty() {
     let watcher = state().watcher_cursors.lock().unwrap();
     let (started, ready) = mpsc::channel();

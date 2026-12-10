@@ -47,7 +47,7 @@ pub(super) fn begin_capture(
     active: &AtomicBool,
     allow_input_borrow: bool,
 ) -> Result<CaptureGuard, FenceError> {
-    let deadline = Instant::now() + capture_exclusion::CAPTURE_EXCLUSION_TIMEOUT;
+    let deadline = Instant::now() + capture_exclusion::CROSS_PROCESS_GATE_ACQUIRE_TIMEOUT;
     loop {
         if !active.load(std::sync::atomic::Ordering::Acquire) {
             return Err(FenceError::CaptureExclusion(
