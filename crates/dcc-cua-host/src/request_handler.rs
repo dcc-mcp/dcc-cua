@@ -1769,10 +1769,21 @@ async fn handle_request_inner(
             };
             let before_frame_digest = host.session.latest_target_frame_digest();
             let before_windows = host.session.capture_window_list_snapshot();
+            let feedback_target = if buddy_client.is_connected() {
+                buddy::observed_action_target(
+                    host.target_process_id,
+                    host.target_window_handle,
+                    &action,
+                    host.latest_accessibility_root.as_ref(),
+                    host.session.latest_observation(),
+                )
+            } else {
+                buddy::host_target_ref(host)
+            };
             let interaction = buddy::InteractionGuard::begin_action(
                 buddy_client,
                 &session_id,
-                buddy::host_target_ref(host),
+                feedback_target,
                 &action,
             );
             let yield_guard = buddy::OverlayYieldGuard::yield_if_pixels_only(

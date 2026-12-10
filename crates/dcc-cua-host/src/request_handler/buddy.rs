@@ -17,7 +17,9 @@ use serde_json::Value;
 
 use crate::{HostSession, TaskObservationMode};
 
+mod action_target;
 mod startup;
+pub(crate) use action_target::observed_action_target;
 pub(super) use startup::attach_open_window;
 
 /// Attach to either published v2 endpoint without starting a companion.

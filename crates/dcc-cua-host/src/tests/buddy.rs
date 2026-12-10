@@ -28,6 +28,108 @@ use crate::request_handler::buddy::{
     emit_window_session_start_detail, invocation_session_id, typing_rect_from_gui_info,
 };
 
+fn action_observation() -> dcc_cua_core::ComputerUseObservation {
+    dcc_cua_core::ComputerUseObservation {
+        observation_id: "control-observation".into(),
+        window_handle: 42,
+        process_id: 77,
+        window_title: "Native tool".into(),
+        width: 400,
+        height: 200,
+        source_rect: [-1800, 120, 800, 400],
+        capture_backend: "native".into(),
+        capture_provenance: json!({}),
+        session_id: "task".into(),
+    }
+}
+
+#[rstest]
+fn semantic_feedback_uses_the_observed_control_in_physical_screen_coordinates() {
+    use crate::request_handler::buddy::observed_action_target;
+    let action = ComputerUseAction {
+        observation_id: Some("control-observation".into()),
+        element_token: Some("current-control".into()),
+        text: Some("private typed content".into()),
+        ..Default::default()
+    };
+    let root = json!({"elements":[{
+        "element_token":"current-control", "name":"Notes", "value":"private typed content",
+        "bounds_observation":{"x":10.0,"y":20.0,"width":100.0,"height":25.0}
+    }]});
+    let target = observed_action_target(77, 42, &action, Some(&root), Some(&action_observation()));
+    assert_eq!(
+        target.rect,
+        Some(ScreenRect {
+            x: -1780.0,
+            y: 160.0,
+            width: 200.0,
+            height: 50.0
+        })
+    );
+    assert_eq!(
+        target.coord_space,
+        Some(agent_buddy_protocol::CoordSpace::ScreenPhysical)
+    );
+    assert_eq!(target.label.as_deref(), Some("Notes"));
+    assert!(
+        !serde_json::to_string(&target)
+            .unwrap()
+            .contains("private typed content")
+    );
+}
+
+#[rstest]
+#[case("stale-observation", 77, 42)]
+#[case("control-observation", 78, 42)]
+#[case("control-observation", 77, 43)]
+fn feedback_does_not_reuse_another_observation_or_native_target(
+    #[case] observation_id: &str,
+    #[case] pid: u32,
+    #[case] hwnd: u64,
+) {
+    let action = ComputerUseAction {
+        observation_id: Some(observation_id.into()),
+        x: Some(10.0),
+        y: Some(20.0),
+        ..Default::default()
+    };
+    let target = crate::request_handler::buddy::observed_action_target(
+        pid,
+        hwnd,
+        &action,
+        None,
+        Some(&action_observation()),
+    );
+    assert!(target.rect.is_none());
+}
+
+#[rstest]
+fn feedback_retains_raw_pointer_geometry_without_inventing_a_control() {
+    let action = ComputerUseAction {
+        observation_id: Some("control-observation".into()),
+        x: Some(15.0),
+        y: Some(30.0),
+        ..Default::default()
+    };
+    let target = crate::request_handler::buddy::observed_action_target(
+        77,
+        42,
+        &action,
+        None,
+        Some(&action_observation()),
+    );
+    assert_eq!(
+        target.rect,
+        Some(ScreenRect {
+            x: -1770.0,
+            y: 180.0,
+            width: 2.0,
+            height: 2.0
+        })
+    );
+    assert!(target.label.is_none());
+}
+
 #[rstest]
 fn companion_endpoint_override_is_exclusive_and_prefers_canonical_name() {
     use crate::request_handler::buddy::companion_endpoints;
