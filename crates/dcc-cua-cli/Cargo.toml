@@ -35,6 +35,7 @@ sidecarkit = "0.3"
 thiserror = "2"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
+zip = { version = "6", default-features = false, features = ["deflate"] }
 dcc-cua-workspace-hack = { version = "1", path = "../dcc-cua-workspace-hack" }
 
 [dev-dependencies]
@@ -48,6 +49,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Securit
 
 [target.'cfg(target_os = "macos")'.dependencies]
 platform-macos.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+flate2 = "1"
+tar = "0.4"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

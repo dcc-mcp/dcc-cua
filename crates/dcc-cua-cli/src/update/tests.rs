@@ -1,7 +1,6 @@
-use crate::update::{
-    companion_binary_names, install_single_with, install_single_with_replacer,
-    is_missing_archive_entry, latest_release_assets, lock_installation, release_archive_name,
-    should_install_release, update_entry_name,
+use super::{
+    companion_binary_names, install_runtime, latest_release_assets, lock_installation,
+    release_archive_name, replace_companion_binary, should_install_release, update_entry_name,
 };
 use rstest::rstest;
 use self_update::update::{Release, ReleaseAsset};
@@ -204,17 +203,6 @@ fn invalid_platform_companion_refuses_before_replacing_cli() {
 }
 
 #[rstest]
-fn missing_tar_archive_member_error_is_recognized() {
-    let tar_missing = self_update::errors::Error::Update(
-        "Could not find the required path in the archive".into(),
-    );
-    assert!(is_missing_archive_entry(&tar_missing));
-
-    let corrupt = self_update::errors::Error::Update("corrupt tar header".into());
-    assert!(!is_missing_archive_entry(&corrupt));
-}
-
-#[rstest]
 fn later_companion_failure_rolls_back_cli_and_earlier_companions() {
     let root = tempfile::tempdir().unwrap();
     let (executable, extracted) = update_fixture(root.path());
@@ -258,4 +246,65 @@ fn later_companion_failure_rolls_back_cli_and_earlier_companions() {
         b"old first"
     );
     assert!(!root.path().join(second_name).exists());
+}
+
+/// Replace the canonical executable and any extracted platform companion
+/// binaries (such as `dcc-cua-uia.exe` on Windows), preserving the
+/// installation lock and recovery bytes. Historical unowned sibling binaries
+/// are never adopted or deleted.
+pub(super) fn install_single_with(
+    executable: &Path,
+    extracted: &Path,
+    replace_current: impl Fn(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    install_single_with_replacer(
+        executable,
+        extracted,
+        replace_current,
+        replace_companion_binary,
+    )
+}
+
+fn install_single_with_replacer(
+    executable: &Path,
+    extracted: &Path,
+    replace_current: impl Fn(&Path) -> io::Result<()>,
+    replace_companion: impl FnMut(&Path, &Path) -> io::Result<()>,
+) -> io::Result<()> {
+    install_runtime(
+        executable,
+        extracted,
+        replace_current,
+        replace_companion,
+        None,
+    )
+}
+
+#[cfg(windows)]
+pub(super) fn write_archive(archive: &Path, files: &[(&str, &[u8])]) {
+    use std::io::Write;
+
+    let mut zip = zip::ZipWriter::new(fs::File::create(archive).unwrap());
+    for &(name, data) in files {
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data).unwrap();
+    }
+    zip.finish().unwrap();
+}
+
+#[cfg(not(windows))]
+pub(super) fn write_archive(archive: &Path, files: &[(&str, &[u8])]) {
+    let gzip = flate2::write::GzEncoder::new(
+        fs::File::create(archive).unwrap(),
+        flate2::Compression::default(),
+    );
+    let mut tar = tar::Builder::new(gzip);
+    for &(name, data) in files {
+        let mut header = tar::Header::new_gnu();
+        header.set_size(data.len() as u64);
+        header.set_mode(0o755);
+        tar.append_data(&mut header, name, data).unwrap();
+    }
+    tar.into_inner().unwrap().finish().unwrap();
 }

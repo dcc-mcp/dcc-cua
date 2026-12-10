@@ -2,13 +2,17 @@ use std::env;
 use std::error::Error;
 use std::fs::{self, File};
 use std::io::{self, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use self_update::update::{Release, ReleaseAsset};
 use sha2::{Digest, Sha256};
 
 use crate::cli_args::has_flag;
+
+mod backup;
+mod skill_sync;
+mod sku;
 
 const OWNER: &str = "dcc-mcp";
 const REPOSITORY: &str = "dcc-cua";
@@ -53,15 +57,19 @@ pub fn run(flags: &[String]) -> UpdateResult<()> {
     if mode == UpdateMode::Prompt {
         confirm_update(current, &release.version)?;
     }
-    install_release(&std::env::current_exe()?, &asset, &checksum)?;
+    let versions = backup::ReleaseVersions {
+        running: current,
+        target: &release.version,
+    };
+    let skills = install_release(&std::env::current_exe()?, &asset, &checksum, versions)?;
     stdoutln!(
-        "dcc-cua installed at v{}; reconnect MCP clients to load the installed runtime",
+        "dcc-cua v{} installed. Reconnect MCP clients to load the updated runtime.",
         release.version
     );
     for note in crate::browser_extension::sync_existing_managed_extensions() {
         stdoutln!("{note}");
     }
-    Ok(())
+    skills.report()
 }
 
 pub(crate) fn update_mode(flags: &[String]) -> UpdateResult<UpdateMode> {
@@ -116,7 +124,9 @@ pub(crate) fn github_token() -> Option<String> {
 /// Discover the newest release through the public web redirect instead of the
 /// rate-limited REST API.
 fn latest_release_fallback() -> UpdateResult<Release> {
-    let location = latest_release_location()?;
+    let handle = tokio::runtime::Handle::try_current()
+        .map_err(|_| "release discovery requires a running tokio runtime")?;
+    let location = handle.block_on(latest_release_location(RELEASE_DISCOVERY_TIMEOUT))?;
     let version = version_from_release_location(&location)
         .ok_or_else(|| format!("unexpected latest-release redirect target: {location}"))?;
     Ok(fallback_release(&version, self_update::get_target()))
@@ -125,37 +135,33 @@ fn latest_release_fallback() -> UpdateResult<Release> {
 /// Request `releases/latest` without following redirects and return its
 /// `Location` header, e.g.
 /// `https://github.com/dcc-mcp/dcc-cua/releases/tag/v1.3.0`.
-fn latest_release_location() -> UpdateResult<String> {
-    let handle = tokio::runtime::Handle::try_current()
-        .map_err(|_| "release discovery requires a running tokio runtime")?;
-    handle.block_on(async {
-        let client = reqwest::Client::builder()
-            .timeout(RELEASE_DISCOVERY_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()?;
-        let latest_url = format!("https://github.com/{OWNER}/{REPOSITORY}/releases/latest");
-        let response = client.get(latest_url).send().await?;
-        if !matches!(
-            response.status(),
-            reqwest::StatusCode::MOVED_PERMANENTLY
-                | reqwest::StatusCode::FOUND
-                | reqwest::StatusCode::SEE_OTHER
-                | reqwest::StatusCode::TEMPORARY_REDIRECT
-                | reqwest::StatusCode::PERMANENT_REDIRECT
-        ) {
-            return Err(format!(
-                "latest-release query returned HTTP {}",
-                response.status().as_u16()
-            )
-            .into());
-        }
-        response
-            .headers()
-            .get(reqwest::header::LOCATION)
-            .and_then(|value| value.to_str().ok())
-            .map(str::to_owned)
-            .ok_or_else(|| "latest-release query returned no Location header".into())
-    })
+pub(crate) async fn latest_release_location(timeout: Duration) -> UpdateResult<String> {
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let latest_url = format!("https://github.com/{OWNER}/{REPOSITORY}/releases/latest");
+    let response = client.get(latest_url).send().await?;
+    if !matches!(
+        response.status(),
+        reqwest::StatusCode::MOVED_PERMANENTLY
+            | reqwest::StatusCode::FOUND
+            | reqwest::StatusCode::SEE_OTHER
+            | reqwest::StatusCode::TEMPORARY_REDIRECT
+            | reqwest::StatusCode::PERMANENT_REDIRECT
+    ) {
+        return Err(format!(
+            "latest-release query returned HTTP {}",
+            response.status().as_u16()
+        )
+        .into());
+    }
+    response
+        .headers()
+        .get(reqwest::header::LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_owned)
+        .ok_or_else(|| "latest-release query returned no Location header".into())
 }
 
 /// Synthesize the release entry the updater expects from a validated version.
@@ -266,7 +272,8 @@ fn install_release(
     executable: &Path,
     asset: &ReleaseAsset,
     checksum_asset: &ReleaseAsset,
-) -> UpdateResult<()> {
+    versions: backup::ReleaseVersions<'_>,
+) -> UpdateResult<skill_sync::Report> {
     let install_root = executable
         .parent()
         .ok_or("current executable has no installation directory")?;
@@ -306,23 +313,15 @@ fn install_release(
 
     let extracted = transaction.path().join("extracted");
     fs::create_dir(&extracted)?;
-    self_update::Extract::from_source(&archive_path).extract_file(&extracted, &current_name)?;
-    for companion in companion_binary_names() {
-        if let Err(error) =
-            self_update::Extract::from_source(&archive_path).extract_file(&extracted, companion)
-        {
-            let _ = fs::remove_file(extracted.join(companion));
-            if !is_missing_archive_entry(&error) {
-                return Err(
-                    format!("failed to extract companion binary {companion}: {error}").into(),
-                );
-            }
-        }
-    }
-    install_single_with(executable, &extracted, |replacement| {
-        self_update::self_replace::self_replace(replacement)
-    })?;
-    Ok(())
+    let skills = sku::stage(&archive_path, &extracted, &current_name)?;
+    install_runtime(
+        executable,
+        &extracted,
+        |replacement| self_update::self_replace::self_replace(replacement),
+        replace_companion_binary,
+        Some(versions),
+    )?;
+    Ok(skill_sync::refresh_installed(&extracted, &skills))
 }
 
 pub(crate) fn should_install_release(current: &str, latest: &str) -> UpdateResult<bool> {
@@ -335,7 +334,7 @@ pub(crate) fn lock_installation(install_root: &Path) -> io::Result<File> {
     // could allow two processes to acquire locks on different files.
     let lock_path = install_root.join(".dcc-cua-update.lock");
     match fs::symlink_metadata(&lock_path) {
-        Ok(metadata) if !metadata.is_file() || metadata.file_type().is_symlink() => {
+        Ok(metadata) if !metadata.is_file() || sku::linked(&metadata) => {
             return Err(io::Error::other("update lock is not a regular file"));
         }
         Ok(_) => {}
@@ -365,7 +364,7 @@ pub(crate) fn update_entry_name(executable: &Path) -> io::Result<String> {
 
 fn bounded_executable(path: &Path) -> io::Result<()> {
     let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink()
+    if sku::linked(&metadata)
         || !metadata.is_file()
         || metadata.len() == 0
         || metadata.len() > MAX_BINARY_BYTES
@@ -390,164 +389,185 @@ pub(crate) fn companion_binary_names() -> &'static [&'static str] {
     }
 }
 
-/// Replace the canonical executable and any extracted platform companion
-/// binaries (such as `dcc-cua-uia.exe` on Windows), preserving the
-/// installation lock and recovery bytes. Historical unowned sibling binaries
-/// are never adopted or deleted.
-pub(crate) fn install_single_with(
+fn install_runtime(
     executable: &Path,
     extracted: &Path,
     replace_current: impl Fn(&Path) -> io::Result<()>,
-) -> io::Result<()> {
-    install_single_with_replacer(
-        executable,
-        extracted,
-        replace_current,
-        replace_companion_binary,
-    )
-}
-
-pub(crate) fn install_single_with_replacer(
-    executable: &Path,
-    extracted: &Path,
-    replace_current: impl Fn(&Path) -> io::Result<()>,
-    mut replace_companion: impl FnMut(&Path, &Path) -> io::Result<()>,
+    replace_companion: impl FnMut(&Path, &Path) -> io::Result<()>,
+    versions: Option<backup::ReleaseVersions<'_>>,
 ) -> io::Result<()> {
     let name = update_entry_name(executable)?;
-    let install_root = executable
+    let root = executable
         .parent()
         .ok_or_else(|| io::Error::other("executable has no installation directory"))?;
-    let _lock = lock_installation(install_root)?;
-    let replacement = extracted.join(name);
+    let _lock = lock_installation(root)?;
+    let replacement = extracted.join(&name);
     bounded_executable(&replacement)?;
     bounded_executable(executable)?;
-
-    let mut companions = Vec::new();
-    for &companion_name in companion_binary_names() {
-        let source = extracted.join(companion_name);
-        if fs::symlink_metadata(&source).is_ok() {
-            bounded_executable(&source)?;
-            let destination = install_root.join(companion_name);
-            let existed = match fs::symlink_metadata(&destination) {
-                Ok(_) => {
-                    bounded_executable(&destination)?;
-                    true
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => false,
-                Err(error) => return Err(error),
-            };
-            companions.push((companion_name, source, destination, existed));
+    let mut changes = BundleChanges::default();
+    for &name in companion_binary_names() {
+        if sku::existing_file(&extracted.join(name))? {
+            changes.replacements.push(name.into());
         }
     }
 
-    let backup = self_update::TempDir::new_in(install_root)?;
+    let backup = self_update::TempDir::new_in(root)?;
     let old_current = backup.path().join("current");
     fs::copy(executable, &old_current)?;
-    for (companion_name, _, destination, existed) in &companions {
-        if *existed {
-            fs::copy(destination, backup.path().join(companion_name))?;
-        }
+    for relative in &changes.replacements {
+        bounded_executable(&extracted.join(relative))?;
     }
-
-    if let Err(error) = replace_current(&replacement) {
-        let restore = match fs::symlink_metadata(executable) {
-            Ok(_) => bounded_executable(executable),
-            Err(missing) if missing.kind() == io::ErrorKind::NotFound => {
-                fs::rename(&old_current, executable)
+    let mut files = FileTransaction::prepare(root, backup.path(), &changes)?;
+    let previous = match versions {
+        Some(versions) => {
+            backup::PreviousRelease::prepare(root, backup.path(), &name, &replacement, versions)?
+        }
+        None => None,
+    };
+    let mut attempted_main = false;
+    let result = files
+        .apply(extracted, &changes, replace_companion)
+        .and_then(|()| {
+            attempted_main = true;
+            replace_current(&replacement)?;
+            if let Some(previous) = previous {
+                previous.publish()?;
             }
-            Err(other) => Err(other),
-        };
-        if restore.is_err() {
+            Ok(())
+        });
+    if let Err(error) = result {
+        let mut restored = files.rollback();
+        if attempted_main {
+            restored &= restore_executable(executable, &old_current, replace_current).is_ok();
+        }
+        if !restored {
             let _recovery_directory = backup.keep();
-            return Err(io::Error::other(
-                "update failed and rollback was incomplete; recovery bytes retained; close clients and reinstall dcc-cua",
-            ));
-        }
-        return Err(error);
-    }
-
-    for (index, (companion_name, source, destination, _)) in companions.iter().enumerate() {
-        if let Err(error) = replace_companion(source, destination) {
-            let mut rollback_ok = true;
-            for (prev_name, _, prev_destination, prev_existed) in companions[..=index].iter().rev()
-            {
-                let step_result = if *prev_existed {
-                    replace_companion_binary(&backup.path().join(prev_name), prev_destination)
-                        .and_then(|_| bounded_executable(prev_destination))
-                } else {
-                    match fs::remove_file(prev_destination) {
-                        Ok(()) => Ok(()),
-                        Err(remove_err) if remove_err.kind() == io::ErrorKind::NotFound => Ok(()),
-                        Err(remove_err) => Err(remove_err),
-                    }
-                };
-                if step_result.is_err() {
-                    rollback_ok = false;
-                }
-            }
-            if replace_current(&old_current)
-                .and_then(|_| bounded_executable(executable))
-                .is_err()
-            {
-                rollback_ok = false;
-            }
-            if !rollback_ok {
-                let _recovery_directory = backup.keep();
-                return Err(io::Error::other(format!(
-                    "failed to install companion binary {companion_name} and rollback was incomplete; recovery bytes retained; close clients and reinstall dcc-cua"
-                )));
-            }
             return Err(io::Error::other(format!(
-                "failed to install companion binary {companion_name}; rolled back update: {error}"
+                "{error}; rollback was incomplete; recovery bytes retained; close clients and reinstall dcc-cua"
             )));
         }
+        return Err(io::Error::other(format!("{error}; rolled back update")));
     }
     Ok(())
 }
 
-pub(crate) fn is_missing_archive_entry(error: &self_update::errors::Error) -> bool {
-    match error {
-        self_update::errors::Error::Io(io_error) if io_error.kind() == io::ErrorKind::NotFound => {
-            true
+#[derive(Default)]
+struct BundleChanges {
+    replacements: Vec<PathBuf>,
+    retirements: Vec<PathBuf>,
+    directories: Vec<PathBuf>,
+}
+
+struct FileTransaction<'a> {
+    root: &'a Path,
+    backup: &'a Path,
+    existing: std::collections::HashSet<&'a PathBuf>,
+    attempted_files: Vec<&'a PathBuf>,
+    created_dirs: Vec<&'a PathBuf>,
+}
+
+impl<'a> FileTransaction<'a> {
+    fn prepare(root: &'a Path, backup: &'a Path, changes: &'a BundleChanges) -> io::Result<Self> {
+        let mut existing = std::collections::HashSet::new();
+        for relative in changes.replacements.iter().chain(&changes.retirements) {
+            let destination = root.join(relative);
+            if sku::existing_file(&destination)? {
+                let copy = backup.join(relative);
+                fs::create_dir_all(copy.parent().expect("backup file parent"))?;
+                fs::copy(destination, copy)?;
+                existing.insert(relative);
+            }
         }
-        other => {
-            let message = other.to_string().to_ascii_lowercase();
-            message.contains("specified file not found")
-                || message.contains("not found in archive")
-                || message.contains("could not find the required path in the archive")
+        Ok(Self {
+            root,
+            backup,
+            existing,
+            attempted_files: Vec::new(),
+            created_dirs: Vec::new(),
+        })
+    }
+
+    fn apply(
+        &mut self,
+        source: &Path,
+        changes: &'a BundleChanges,
+        mut replace: impl FnMut(&Path, &Path) -> io::Result<()>,
+    ) -> io::Result<()> {
+        for directory in &changes.directories {
+            fs::create_dir(directory)?;
+            self.created_dirs.push(directory);
         }
+        for relative in &changes.replacements {
+            self.attempted_files.push(relative);
+            replace(&source.join(relative), &self.root.join(relative)).map_err(|error| {
+                io::Error::other(format!("failed to install {}: {error}", relative.display()))
+            })?;
+        }
+        for relative in &changes.retirements {
+            self.attempted_files.push(relative);
+            fs::remove_file(self.root.join(relative))?;
+        }
+        Ok(())
+    }
+
+    fn rollback(self) -> bool {
+        let mut restored = true;
+        for relative in self.attempted_files.into_iter().rev() {
+            let destination = self.root.join(relative);
+            let result = if self.existing.contains(relative) {
+                replace_companion_binary(&self.backup.join(relative), &destination)
+            } else {
+                remove_if_present(&destination, |path| fs::remove_file(path))
+            };
+            restored &= result.is_ok();
+        }
+        for directory in self.created_dirs.into_iter().rev() {
+            restored &= remove_if_present(directory, |path| fs::remove_dir(path)).is_ok();
+        }
+        restored
+    }
+}
+
+fn restore_executable(
+    executable: &Path,
+    backup: &Path,
+    replace: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    match fs::symlink_metadata(executable) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return fs::rename(backup, executable);
+        }
+        Err(error) => return Err(error),
+        Ok(_) => bounded_executable(executable)?,
+    }
+    if sha256_file(executable)? != sha256_file(backup)? {
+        replace(backup)?;
+        bounded_executable(executable)?;
+    }
+    Ok(())
+}
+
+fn remove_if_present(path: &Path, remove: impl FnOnce(&Path) -> io::Result<()>) -> io::Result<()> {
+    match remove(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
     }
 }
 
 fn replace_companion_binary(source: &Path, destination: &Path) -> io::Result<()> {
     let parent = destination
         .parent()
-        .ok_or_else(|| io::Error::other("companion binary has no installation directory"))?;
-    let staging = parent.join(format!(
-        ".{}.staging-{}",
-        destination
-            .file_name()
-            .and_then(|value| value.to_str())
-            .unwrap_or("companion"),
-        std::process::id()
-    ));
-    if let Err(error) = fs::copy(source, &staging) {
-        let _ = fs::remove_file(&staging);
-        return Err(error);
-    }
-    if let Err(error) = fs::rename(&staging, destination) {
-        if destination.exists() {
-            let _ = fs::remove_file(destination);
-            if let Err(retry_error) = fs::rename(&staging, destination) {
-                let _ = fs::remove_file(&staging);
-                return Err(retry_error);
-            }
-            return Ok(());
-        }
-        let _ = fs::remove_file(&staging);
-        return Err(error);
-    }
-    Ok(())
+        .ok_or_else(|| io::Error::other("bundle file has no installation directory"))?;
+    let transaction = self_update::TempDir::new_in(parent)?;
+    let staging = transaction.path().join("replacement");
+    fs::copy(source, &staging)?;
+    fs::rename(staging, destination)
+}
+
+pub(super) fn sha256_file(path: &Path) -> io::Result<String> {
+    let mut digest = Sha256::new();
+    io::copy(&mut File::open(path)?, &mut digest)?;
+    Ok(format!("{:x}", digest.finalize()))
 }
 
 fn download_asset(asset: &ReleaseAsset, destination: &mut File) -> UpdateResult<()> {
@@ -574,8 +594,7 @@ pub(crate) fn verify_sha256(path: &Path, sidecar: &str, expected_name: &str) -> 
     if fields.next().is_some() || name != expected_name || expected.len() != 64 {
         return Err("checksum sidecar does not name the exact archive".into());
     }
-    let bytes = fs::read(path)?;
-    let actual = format!("{:x}", Sha256::digest(bytes));
+    let actual = sha256_file(path)?;
     if !actual.eq_ignore_ascii_case(expected) {
         return Err("release archive SHA-256 mismatch".into());
     }
@@ -596,3 +615,6 @@ fn confirm_update(current: &str, latest: &str) -> UpdateResult<()> {
         Err("update aborted".into())
     }
 }
+
+#[cfg(test)]
+mod tests;

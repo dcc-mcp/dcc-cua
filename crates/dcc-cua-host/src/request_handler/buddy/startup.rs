@@ -46,6 +46,23 @@ fn installed_cli(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     None
 }
 
+fn installed_companion_cli() -> Option<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(executable) = env::current_exe()
+        && let Some(directory) = executable.parent()
+    {
+        dirs.push(directory.to_path_buf());
+    }
+    #[cfg(windows)]
+    if let Some(local) = env::var_os("LOCALAPPDATA") {
+        dirs.push(PathBuf::from(local).join("dcc-mcp/bin"));
+    }
+    dirs.push(agent_buddy_protocol::resolve_runtime_dir().join("bin"));
+    let path = env::var_os("PATH").unwrap_or_default();
+    dirs.extend(env::split_paths(&path));
+    installed_cli(dirs)
+}
+
 async fn connect_for_task() -> BuddyClient {
     if disabled() || flag("AGENT_BUDDY_HEADLESS") || flag("DCC_BUDDY_HEADLESS") {
         return BuddyClient::noop();
@@ -57,19 +74,15 @@ async fn connect_for_task() -> BuddyClient {
     {
         return BuddyClient::noop();
     }
-    let path = env::var_os("PATH").unwrap_or_default();
-    let sibling = env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(PathBuf::from));
-    let Some(cli) = installed_cli(sibling.into_iter().chain(env::split_paths(&path))) else {
-        return BuddyClient::noop();
-    };
     timeout(START_BUDGET, async {
         let _guard = STARTING.lock().await;
         let existing = connect();
         if existing.is_connected() {
             return existing;
         }
+        let Some(cli) = installed_companion_cli() else {
+            return BuddyClient::noop();
+        };
         let mut cmd = Command::new(&cli);
         cmd.args(["ensure", "--json"]);
         // Both CLI generations understand this option, including a legacy CLI

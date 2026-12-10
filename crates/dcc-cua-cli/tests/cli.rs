@@ -1068,3 +1068,37 @@ fn resident_host_routing_supports_list_apps_doctor_and_task_jsonl() {
     assert_eq!(script_json["ok"], true);
     assert_eq!(script_json["steps_completed"], 2);
 }
+
+#[rstest]
+fn cached_update_notice_preserves_cli_json_and_explicit_opt_out() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let home = tempfile::tempdir().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(
+        home.path().join("update-check.json"),
+        serde_json::json!({"checked_at": now, "latest": "999.0.0"}).to_string(),
+    )
+    .unwrap();
+    let run = |command: &str, disabled: bool| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
+            .arg(command)
+            .env("DCC_CUA_HOME", home.path())
+            .env_remove("CI")
+            .env("DCC_CUA_NO_UPDATE_CHECK", if disabled { "1" } else { "0" })
+            .output()
+            .unwrap()
+    };
+    let output = run("tools", false);
+    assert!(output.status.success());
+    serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
+    let notice = String::from_utf8(output.stderr).unwrap();
+    assert!(notice.contains("-> v999.0.0"));
+    assert!(notice.contains("dcc-cua update --apply"));
+
+    assert!(run("tools", true).stderr.is_empty());
+    assert!(run("manifest", false).stderr.is_empty());
+}
