@@ -330,6 +330,21 @@ async function syncTabGroupsPermissionState(): Promise<void> {
   }
 }
 
+async function syncTabLookupPermissionState(): Promise<void> {
+  const checkbox = byId<HTMLInputElement>("chk-tab-lookup");
+  const status = byId<HTMLSpanElement>("tab-lookup-status");
+  try {
+    checkbox.checked = await browser.permissions.contains({ permissions: ["tabs"] });
+    checkbox.disabled = false;
+  } catch {
+    checkbox.checked = false;
+    checkbox.disabled = true;
+  }
+  status.textContent = checkbox.checked
+    ? "已开启，可按网址查找已绑定窗口中的现有标签页"
+    : "开启后可按网址查找尚未配对的标签页";
+}
+
 async function init(): Promise<void> {
   const stored = await browser.storage.local.get(POLICY_DRAFTS_STORAGE_KEY);
   drafts = normalizePolicyDrafts(stored[POLICY_DRAFTS_STORAGE_KEY]);
@@ -386,6 +401,20 @@ async function init(): Promise<void> {
     await syncTabGroupsPermissionState();
   });
 
+  byId<HTMLInputElement>("chk-tab-lookup").addEventListener("change", async (event) => {
+    const checkbox = event.target as HTMLInputElement;
+    try {
+      if (checkbox.checked) {
+        await browser.permissions.request({ permissions: ["tabs"] });
+      } else {
+        await browser.permissions.remove({ permissions: ["tabs"] });
+      }
+    } catch {
+      showToast("未能更新标签页查找权限");
+    }
+    await syncTabLookupPermissionState();
+  });
+
   byId<HTMLButtonElement>("btn-pause").addEventListener("click", async () => {
     await browser.runtime.sendMessage({ type: "dcc_cua_set_paused", paused: !paused });
     await refreshState();
@@ -429,7 +458,7 @@ async function init(): Promise<void> {
     void copyText(cmds.bash, "Bash 写入命令");
   });
 
-  await Promise.all([refreshState(), syncTabGroupsPermissionState()]);
+  await Promise.all([refreshState(), syncTabGroupsPermissionState(), syncTabLookupPermissionState()]);
 }
 
 void init();

@@ -1473,6 +1473,17 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
         validate_execute_action_params(params)?;
     }
     if method == "browser_extension_call"
+        && let Some(lookup) = params["method"]
+            .as_str()
+            .filter(|method| dcc_cua_host::is_browser_task_group_lookup(method))
+    {
+        return dcc_cua_host::validate_browser_task_group_lookup(
+            lookup,
+            &params.get("params").cloned().unwrap_or_else(|| json!({})),
+        )
+        .map_err(|error| error.to_string());
+    }
+    if method == "browser_extension_call"
         && !matches!(
             params.get("method").and_then(Value::as_str),
             Some(
@@ -1544,6 +1555,7 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
             .ok_or_else(|| "browser_extension_pair params must be an object".to_owned())?;
         let allowed_keys = [
             "expected_origin",
+            "expected_tab_id",
             "extension_name",
             "activate_if_needed",
             "timeout_ms",
@@ -1571,6 +1583,13 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
                 .as_u64()
                 .is_some_and(|ms| (1_000..=30_000).contains(&ms))
         });
+        if let Some(tab_id) = object.get("expected_tab_id")
+            && !tab_id
+                .as_u64()
+                .is_some_and(dcc_cua_host::valid_extension_tab_id)
+        {
+            return Err("expected_tab_id must be a positive safe browser tab ID".into());
+        }
         if !(origin_ok && name_ok && activate_ok && timeout_ok) {
             return Err(
                 "browser_extension_pair requires a bounded expected_origin and optional extension_name, activate_if_needed, and timeout_ms (1000..=30000)"

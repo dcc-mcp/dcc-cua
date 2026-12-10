@@ -905,3 +905,55 @@ test("regression round 3: disambiguated native group key survives storage round-
   assert.deepEqual(group20.origin_patterns, ["https://pypi.org/b"]);
   assert.deepEqual(group20.paired_tab_ids, [2]);
 });
+
+test("task lookup uses the exact URL and paired window without changing browser groups", async () => {
+  const harness = createNativeHarness({
+    initialTabs: [
+      { id: 4, windowId: 1, groupId: 10, url: "https://ci.example.test/runs/1", active: true },
+      { id: 5, windowId: 1, groupId: 10, url: "https://ci.example.test/runs/2" },
+      { id: 6, windowId: 1, groupId: 10 },
+      { id: 7, windowId: 2, groupId: 20, url: "https://ci.example.test/runs/3" },
+    ],
+    initialGroups: [
+      { id: 10, windowId: 1, title: "Orange CI" },
+      { id: 20, windowId: 2, title: "Orange CI" },
+    ],
+  });
+  const lookup = (group: string, path: string) => harness.controller.resolveExistingTaskTab({
+    group, window_id: 1, paired_tab_id: 4, url_hint: "https://ci.example.test" + path,
+  });
+
+  const listed = await harness.controller.listTaskGroups(1);
+  assert.deepEqual(listed.groups.map((group) => group.group_key), ["orange-ci#10"]);
+  const paired = await lookup("Orange CI", "/runs/1");
+  assert.equal(paired.tab_id, 4);
+  assert.equal(paired.requires_explicit_pairing, false);
+  const existing = await lookup("Orange CI", "/runs/2");
+  assert.equal(existing.tab_id, 5);
+  assert.equal(existing.requires_explicit_pairing, true);
+  const outside = await lookup("Orange CI", "/runs/3");
+  assert.equal(outside.tab_id, null);
+  assert.equal(outside.metadata_unavailable, true);
+  const missing = await lookup("Unlisted workspace", "/runs/1");
+  assert.equal(missing.group, null);
+  assert.equal(missing.tab_id, null);
+  assert.equal(harness.tabs.length, 4);
+  assert.deepEqual(harness.storage.data, {});
+
+  const get = harness.api.tabs!.get!;
+  harness.api.tabs!.get = async (id) => ({ ...await get(id), url: "https://ci.example.test/changed" });
+  assert.equal((await lookup("Orange CI", "/runs/2")).tab_id, null);
+});
+
+test("task lookup wire request is read-only and advertises independent capability", () => {
+  const pairing = { session_nonce: "nonce", tab_id: 4, window_id: 1, origin: "https://ci.example.test", document_id: "doc" };
+  const request = {
+    schema: PROTOCOL_SCHEMA, request_id: "lookup", session_nonce: "nonce", tab_id: 4,
+    method: "resolve_existing_task_tab", group: "Orange CI", url_hint: "https://ci.example.test/runs/2",
+  };
+  assert.equal(validateNativeRequest(request).method, "resolve_existing_task_tab");
+  assert.throws(() => validateNativeRequest({ ...request, create_if_missing: true }));
+  assert.throws(() => validateNativeRequest({ ...request, window_id: 2 }));
+  assert.throws(() => validateNativeRequest({ ...request, url_hint: "https://user:secret@ci.example.test/" }));
+  assert.ok(buildHello(pairing, { id: "extension", version: "0.5.1" }).capabilities.includes("task_tab_group_lookup_v1"));
+});

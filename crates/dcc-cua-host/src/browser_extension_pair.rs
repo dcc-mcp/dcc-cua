@@ -468,19 +468,27 @@ pub fn find_extensions_menu_item(root: &Value, extension_name: &str) -> Option<U
     None
 }
 
-fn find_matching_providers(status: &Value, expected_origin: &str) -> Vec<Value> {
+fn provider_matches_tab(
+    provider: &Value,
+    expected_origin: &str,
+    expected_tab_id: Option<u64>,
+) -> bool {
+    let pairing = &provider["pairing"];
+    pairing["origin"].as_str() == Some(expected_origin)
+        && expected_tab_id.is_none_or(|tab_id| pairing["tab_id"].as_u64() == Some(tab_id))
+}
+
+fn find_matching_providers(
+    status: &Value,
+    expected_origin: &str,
+    expected_tab_id: Option<u64>,
+) -> Vec<Value> {
     let Some(providers) = status.get("providers").and_then(Value::as_array) else {
         return Vec::new();
     };
     providers
         .iter()
-        .filter(|provider| {
-            provider
-                .get("pairing")
-                .and_then(|pairing| pairing.get("origin"))
-                .and_then(Value::as_str)
-                == Some(expected_origin)
-        })
+        .filter(|provider| provider_matches_tab(provider, expected_origin, expected_tab_id))
         .cloned()
         .collect()
 }
@@ -488,6 +496,7 @@ fn find_matching_providers(status: &Value, expected_origin: &str) -> Vec<Value> 
 fn find_mismatched_providers(
     status: &Value,
     expected_origin: &str,
+    expected_tab_id: Option<u64>,
     prior_ids: &[String],
 ) -> Vec<(String, String)> {
     let Some(providers) = status.get("providers").and_then(Value::as_array) else {
@@ -504,7 +513,8 @@ fn find_mismatched_providers(
                 .get("pairing")
                 .and_then(|pairing| pairing.get("origin"))
                 .and_then(Value::as_str)?;
-            (origin != expected_origin).then(|| (id.to_owned(), origin.to_owned()))
+            (!provider_matches_tab(provider, expected_origin, expected_tab_id))
+                .then(|| (id.to_owned(), origin.to_owned()))
         })
         .collect()
 }
@@ -614,11 +624,17 @@ pub(super) async fn execute_browser_extension_pair(
     services: &HostSecurityServices,
     session_id: &str,
     expected_origin: &str,
+    expected_tab_id: Option<u64>,
     extension_name: &str,
     activate_if_needed: bool,
     timeout_ms: u64,
 ) -> Result<Value, HostError> {
     parse_expected_origin(expected_origin)?;
+    if expected_tab_id.is_some_and(|id| !crate::valid_extension_tab_id(id)) {
+        return Err(HostError::Protocol(
+            "expected_tab_id must be a positive safe browser tab ID".into(),
+        ));
+    }
     host.require_task_authorized_method("browser_extension_pair")?;
     host.require_allowed_browser_origin(expected_origin)?;
     if !host.allow_browser_input {
@@ -651,7 +667,7 @@ pub(super) async fn execute_browser_extension_pair(
 
     let registry = browser_extension_registry();
     let initial_status = registry.status_for_process(host.target_process_id).await;
-    for existing in find_matching_providers(&initial_status, expected_origin) {
+    for existing in find_matching_providers(&initial_status, expected_origin, expected_tab_id) {
         if let Some(provider_id) = existing.get("provider_id").and_then(Value::as_str)
             && registry
                 .claim(
@@ -670,6 +686,7 @@ pub(super) async fn execute_browser_extension_pair(
                 "already_paired": true,
                 "trigger": "already_paired",
                 "provider_id": provider_id,
+                "tab_id": existing["pairing"]["tab_id"],
                 "origin": expected_origin,
                 "capabilities": existing.get("capabilities").cloned().unwrap_or_else(|| json!([])),
                 "window_binding": {
@@ -793,7 +810,7 @@ pub(super) async fn execute_browser_extension_pair(
 
     loop {
         let status = registry.status_for_process(host.target_process_id).await;
-        for matched in find_matching_providers(&status, expected_origin) {
+        for matched in find_matching_providers(&status, expected_origin, expected_tab_id) {
             if let Some(provider_id) = matched.get("provider_id").and_then(Value::as_str)
                 && registry
                     .claim(
@@ -813,6 +830,7 @@ pub(super) async fn execute_browser_extension_pair(
                     "trigger": trigger,
                     "observed_omnibox_origin": verified_omnibox_origin,
                     "provider_id": provider_id,
+                    "tab_id": matched["pairing"]["tab_id"],
                     "origin": expected_origin,
                     "capabilities": matched.get("capabilities").cloned().unwrap_or_else(|| json!([])),
                     "window_binding": {
@@ -822,8 +840,9 @@ pub(super) async fn execute_browser_extension_pair(
                 }));
             }
         }
-        // Fail closed if a newly registered provider for THIS window reported a mismatched origin.
-        for (bad_id, bad_origin) in find_mismatched_providers(&status, expected_origin, &prior_ids)
+        // Revoke a newly registered provider for this window if its origin or tab differs.
+        for (bad_id, bad_origin) in
+            find_mismatched_providers(&status, expected_origin, expected_tab_id, &prior_ids)
         {
             if registry
                 .unpair_if_owned_mismatch(
@@ -837,9 +856,13 @@ pub(super) async fn execute_browser_extension_pair(
             {
                 return Err(HostError::coded_protocol(
                     HostProtocolErrorCode::TaskAuthorizationDenied,
-                    format!(
-                        "extension_pair_origin_mismatch: paired tab reported origin {bad_origin} instead of authorized {expected_origin}; pairing was revoked"
-                    ),
+                    if bad_origin == expected_origin {
+                        "extension_pair_tab_mismatch: the selected tab did not match expected_tab_id; pairing was revoked".into()
+                    } else {
+                        format!(
+                            "extension_pair_origin_mismatch: paired tab reported origin {bad_origin} instead of authorized {expected_origin}; pairing was revoked"
+                        )
+                    },
                 ));
             }
         }

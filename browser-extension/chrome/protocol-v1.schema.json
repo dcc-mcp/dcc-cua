@@ -13,6 +13,8 @@
     { "$ref": "#/$defs/upload_chunk" },
     { "$ref": "#/$defs/set_input_files" },
     { "$ref": "#/$defs/list_tab_groups" },
+    { "$ref": "#/$defs/list_task_tab_groups" },
+    { "$ref": "#/$defs/resolve_existing_task_tab" },
     { "$ref": "#/$defs/ensure_tab_group" },
     { "$ref": "#/$defs/assign_tab_to_group" },
     { "$ref": "#/$defs/resolve_tab_in_group" },
@@ -220,6 +222,32 @@
         "tab_id": { "$ref": "#/$defs/tab_id" }
       },
       "required": ["schema", "request_id", "method", "session_nonce", "tab_id"]
+    },
+    "list_task_tab_groups": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "$ref": "#/$defs/schema" },
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "method": { "const": "list_task_tab_groups" },
+        "session_nonce": { "$ref": "#/$defs/session_nonce" },
+        "tab_id": { "$ref": "#/$defs/tab_id" }
+      },
+      "required": ["schema", "request_id", "method", "session_nonce", "tab_id"]
+    },
+    "resolve_existing_task_tab": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "$ref": "#/$defs/schema" },
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "method": { "const": "resolve_existing_task_tab" },
+        "session_nonce": { "$ref": "#/$defs/session_nonce" },
+        "tab_id": { "$ref": "#/$defs/tab_id" },
+        "group": { "$ref": "#/$defs/tab_group_name" },
+        "url_hint": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^https?://" }
+      },
+      "required": ["schema", "request_id", "method", "session_nonce", "tab_id", "group", "url_hint"]
     },
     "ensure_tab_group": {
       "type": "object",

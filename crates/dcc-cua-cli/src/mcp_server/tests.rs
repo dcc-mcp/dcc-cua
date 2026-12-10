@@ -1,3 +1,4 @@
+mod browser_group_lookup_tests;
 use rstest::rstest;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;

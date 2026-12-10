@@ -34,6 +34,8 @@ export type NativeMethod =
   | "upload_chunk"
   | "set_input_files"
   | "list_tab_groups"
+  | "list_task_tab_groups"
+  | "resolve_existing_task_tab"
   | "ensure_tab_group"
   | "assign_tab_to_group"
   | "resolve_tab_in_group"
@@ -89,6 +91,8 @@ export type NativeRequest =
       files: UploadFileDescriptor[];
     })
   | (PairedRequestBase & { method: "list_tab_groups" })
+  | (PairedRequestBase & { method: "list_task_tab_groups" })
+  | (PairedRequestBase & { method: "resolve_existing_task_tab"; group: string; url_hint: string })
   | (PairedRequestBase & {
       method: "ensure_tab_group";
       title: string;
@@ -130,6 +134,8 @@ const METHODS = new Set<NativeMethod>([
   "upload_chunk",
   "set_input_files",
   "list_tab_groups",
+  "list_task_tab_groups",
+  "resolve_existing_task_tab",
   "ensure_tab_group",
   "assign_tab_to_group",
   "resolve_tab_in_group",
@@ -146,6 +152,8 @@ const METHOD_KEYS: Record<NativeMethod, ReadonlySet<string>> = {
   upload_chunk: new Set(["upload_id", "file_index", "chunk_index", "total_chunks", "data_base64"]),
   set_input_files: new Set(["snapshot_id", "ref", "upload_id", "files"]),
   list_tab_groups: new Set(),
+  list_task_tab_groups: new Set(),
+  resolve_existing_task_tab: new Set(["group", "url_hint"]),
   ensure_tab_group: new Set(["title", "color", "origin_patterns"]),
   assign_tab_to_group: new Set(["group", "target_tab_id", "color", "origin_pattern"]),
   resolve_tab_in_group: new Set(["group", "url_hint", "title_hint", "create_if_missing", "color"]),
@@ -325,7 +333,7 @@ export function validateNativeRequest(message: unknown): NativeRequest {
     return { ...base, method, max_nodes: maxNodes as number };
   }
 
-  if (method === "unpair" || method === "reload_extension" || method === "list_tab_groups") {
+  if (method === "unpair" || method === "reload_extension" || method === "list_tab_groups" || method === "list_task_tab_groups") {
     return { ...base, method };
   }
   if (method === "ensure_tab_group") {
@@ -407,6 +415,16 @@ export function validateNativeRequest(message: unknown): NativeRequest {
       ...(color !== undefined ? { color } : {}),
       ...(origin_pattern !== undefined ? { origin_pattern } : {}),
     };
+  }
+  if (method === "resolve_existing_task_tab") {
+    const group = boundedCodePointString(message.group, "group", MAX_TAB_GROUP_TITLE_CHARS);
+    if (CONTROL_CHAR_RE.test(group) || group.trim().length === 0) {
+      throw new Error("group must contain non-empty printable characters");
+    }
+    const url_hint = validateHttpUrlHint(
+      boundedCodePointString(message.url_hint, "url_hint", MAX_TAB_GROUP_URL_HINT_CHARS),
+    );
+    return { ...base, method, group, url_hint };
   }
   if (method === "resolve_tab_in_group") {
     const group = boundedCodePointString(message.group, "group", MAX_TAB_GROUP_TITLE_CHARS);
@@ -515,6 +533,7 @@ export function buildHello(pairing: Pairing, extension: { id: string; version: s
       "tab_navigation_v1",
       "dom_set_input_files_v1",
       "semantic_tab_groups_v1",
+      "task_tab_group_lookup_v1",
       "extension_reload_v1",
     ],
     pairing,

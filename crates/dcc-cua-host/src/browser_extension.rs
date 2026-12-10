@@ -12,6 +12,13 @@ use crate::{
     Request, authorized_session,
 };
 
+mod tab_group_lookup;
+
+use tab_group_lookup::TaskTabGroupLookup;
+pub use tab_group_lookup::{
+    is_browser_task_group_lookup, valid_extension_tab_id, validate_browser_task_group_lookup,
+};
+
 const EXTENSION_SCHEMA: &str = "dcc-cua.browser-extension.v1";
 const EXTENSION_PROTOCOL_VERSION: u64 = 1;
 const MAX_EXTENSION_CALL_TIMEOUT_MS: u64 = 30_000;
@@ -269,6 +276,13 @@ impl ResidentBrowserExtensionState {
                 "expected_origin is outside the task's allowed_browser_origins",
             ));
         }
+        if is_browser_task_group_lookup(method) {
+            return TaskTabGroupLookup::parse(method, params)?.require_origin(|origin| {
+                self.allowed_browser_origins
+                    .iter()
+                    .any(|allowed| allowed == origin)
+            });
+        }
         if !matches!(
             method,
             "snapshot" | "click" | "type" | "navigate" | "set_input_files" | "reload_extension"
@@ -380,6 +394,30 @@ impl ResidentBrowserExtensionState {
                 HostProtocolErrorCode::TaskAuthorizationDenied,
                 "expected_origin is outside the task's allowed_browser_origins",
             ));
+        }
+        if is_browser_task_group_lookup(method) {
+            let lookup = TaskTabGroupLookup::parse(method, params)?;
+            lookup.require_origin(|origin| {
+                self.allowed_browser_origins
+                    .iter()
+                    .any(|allowed| allowed == origin)
+            })?;
+            let remaining = self
+                .lease
+                .expires_at_unix_ms
+                .saturating_sub(crate::session_events::observed_at_millis());
+            return browser_extension_registry()
+                .lookup_task_tab_group(
+                    provider_id,
+                    self.target_process_id,
+                    self.target_window_handle,
+                    expected_origin,
+                    &self.window_capability,
+                    method,
+                    &lookup,
+                    timeout_ms.min(remaining),
+                )
+                .await;
         }
         if !matches!(
             method,
@@ -728,6 +766,41 @@ pub(super) async fn route_host_request(
                     "the browser origin is outside the resident session's allowed_browser_origins",
                 )));
             }
+            if is_browser_task_group_lookup(&method) {
+                let lookup = async {
+                    let lookup = TaskTabGroupLookup::parse(&method, &params)?;
+                    lookup.require_origin(|origin| {
+                        host.require_allowed_browser_origin(origin).is_ok()
+                            && (host.task_authorization.is_some()
+                                || host
+                                    .allowed_browser_origins
+                                    .iter()
+                                    .any(|item| item == origin))
+                    })?;
+                    let remaining = host
+                        .task_authorization
+                        .as_ref()
+                        .map_or(timeout_ms, |lease| {
+                            lease
+                                .expires_at_unix_ms
+                                .saturating_sub(crate::session_events::observed_at_millis())
+                        });
+                    browser_extension_registry()
+                        .lookup_task_tab_group(
+                            &provider_id,
+                            host.target_process_id,
+                            host.target_window_handle,
+                            &expected_origin,
+                            &host.capability,
+                            &method,
+                            &lookup,
+                            timeout_ms.min(remaining),
+                        )
+                        .await
+                }
+                .await;
+                return RoutedBrowserExtensionRequest::Handled(lookup.map(|value| (value, None)));
+            }
             if !matches!(
                 method.as_str(),
                 "snapshot" | "click" | "type" | "navigate" | "set_input_files" | "reload_extension"
@@ -966,6 +1039,7 @@ pub(super) async fn route_host_request(
             task_grant_id,
             window_capability,
             expected_origin,
+            expected_tab_id,
             extension_name,
             activate_if_needed,
             timeout_ms,
@@ -999,6 +1073,7 @@ pub(super) async fn route_host_request(
                 services,
                 &session_id,
                 &expected_origin,
+                expected_tab_id,
                 name,
                 activate_if_needed,
                 timeout_ms,
@@ -1008,6 +1083,88 @@ pub(super) async fn route_host_request(
         request => return RoutedBrowserExtensionRequest::Unhandled(Box::new(request)),
     };
     RoutedBrowserExtensionRequest::Handled(result.map(|response| (response, None)))
+}
+
+async fn exchange_provider_command(
+    provider: &Provider,
+    method: &str,
+    mut command: serde_json::Map<String, Value>,
+    timeout_ms: u64,
+) -> Result<Value, HostError> {
+    let request_id = Uuid::new_v4().to_string();
+    command.insert("schema".into(), Value::String(EXTENSION_SCHEMA.into()));
+    command.insert("request_id".into(), Value::String(request_id.clone()));
+    command.insert("method".into(), Value::String(method.into()));
+    command.insert(
+        "session_nonce".into(),
+        Value::String(provider.pairing.session_nonce.clone()),
+    );
+    command.insert("tab_id".into(), Value::from(provider.pairing.tab_id));
+    command.insert(
+        "_dcc_deadline_unix_ms".into(),
+        Value::from(crate::session_events::observed_at_millis().saturating_add(timeout_ms)),
+    );
+    if method == "navigate" {
+        command.insert(
+            "deadline_unix_ms".into(),
+            command["_dcc_deadline_unix_ms"].clone(),
+        );
+    }
+    if let Some(owner) = provider.owner.lock().await.as_ref() {
+        command.insert(
+            "_dcc_task_owner".into(),
+            Value::String(format!("{:x}", Sha256::digest(owner.as_bytes()))),
+        );
+    }
+    let (sender, receiver) = oneshot::channel();
+    provider
+        .pending
+        .lock()
+        .await
+        .insert(request_id.clone(), sender);
+    if !matches!(
+        tokio::time::timeout(
+            Duration::from_millis(timeout_ms),
+            provider.commands_tx.send(Value::Object(command))
+        )
+        .await,
+        Ok(Ok(()))
+    ) {
+        provider.pending.lock().await.remove(&request_id);
+        return Err(HostError::Protocol(
+            "browser extension provider disconnected".into(),
+        ));
+    }
+    let response = match tokio::time::timeout(Duration::from_millis(timeout_ms), receiver).await {
+        Ok(Ok(response)) => response,
+        Ok(Err(_)) => {
+            provider.pending.lock().await.remove(&request_id);
+            return Err(HostError::Protocol(
+                "browser extension provider dropped the pending call".into(),
+            ));
+        }
+        Err(_) => {
+            provider.pending.lock().await.remove(&request_id);
+            return Err(HostError::Protocol(
+                if method == "navigate" { "navigation_outcome_unknown: navigation may have been dispatched; re-pair before further work" } else { "browser extension call timed out" }.into(),
+            ));
+        }
+    };
+    if response["schema"] != EXTENSION_SCHEMA || response["type"] != "response" {
+        return Err(HostError::Protocol(
+            "browser extension returned an invalid response envelope".into(),
+        ));
+    }
+    if response["ok"] == false {
+        let code = response["error"]["code"]
+            .as_str()
+            .unwrap_or("browser_extension_error");
+        let message = response["error"]["message"]
+            .as_str()
+            .unwrap_or("browser extension call failed");
+        return Err(HostError::Protocol(format!("{code}: {message}")));
+    }
+    Ok(response)
 }
 
 pub(super) fn navigation_provider_must_revoke(result: &Result<Value, HostError>) -> bool {
@@ -1353,7 +1510,6 @@ impl BrowserExtensionRegistry {
         if method == "set_input_files" {
             self.require_set_input_files_capability(provider_id).await?;
         }
-        let request_id = Uuid::new_v4().to_string();
         let mut command = params.as_object().cloned().ok_or_else(|| {
             HostError::Protocol("browser extension call params must be a JSON object".into())
         })?;
@@ -1429,79 +1585,7 @@ impl BrowserExtensionRegistry {
                 ),
             );
         }
-        command.insert("schema".into(), Value::String(EXTENSION_SCHEMA.into()));
-        command.insert("request_id".into(), Value::String(request_id.clone()));
-        command.insert("method".into(), Value::String(method.into()));
-        command.insert(
-            "session_nonce".into(),
-            Value::String(provider.pairing.session_nonce.clone()),
-        );
-        command.insert("tab_id".into(), Value::from(provider.pairing.tab_id));
-        command.insert(
-            "_dcc_deadline_unix_ms".into(),
-            Value::from(crate::session_events::observed_at_millis().saturating_add(timeout_ms)),
-        );
-        if method == "navigate" {
-            command.insert(
-                "deadline_unix_ms".into(),
-                command["_dcc_deadline_unix_ms"].clone(),
-            );
-        }
-        if let Some(owner) = provider.owner.lock().await.as_ref() {
-            command.insert(
-                "_dcc_task_owner".into(),
-                Value::String(format!("{:x}", Sha256::digest(owner.as_bytes()))),
-            );
-        }
-        let (sender, receiver) = oneshot::channel();
-        provider
-            .pending
-            .lock()
-            .await
-            .insert(request_id.clone(), sender);
-        if !matches!(
-            tokio::time::timeout(
-                Duration::from_millis(timeout_ms),
-                provider.commands_tx.send(Value::Object(command))
-            )
-            .await,
-            Ok(Ok(()))
-        ) {
-            provider.pending.lock().await.remove(&request_id);
-            return Err(HostError::Protocol(
-                "browser extension provider disconnected".into(),
-            ));
-        }
-        let response = match tokio::time::timeout(Duration::from_millis(timeout_ms), receiver).await
-        {
-            Ok(Ok(response)) => response,
-            Ok(Err(_)) => {
-                provider.pending.lock().await.remove(&request_id);
-                return Err(HostError::Protocol(
-                    "browser extension provider dropped the pending call".into(),
-                ));
-            }
-            Err(_) => {
-                provider.pending.lock().await.remove(&request_id);
-                return Err(HostError::Protocol(
-                    if method == "navigate" { "navigation_outcome_unknown: navigation may have been dispatched; re-pair before further work" } else { "browser extension call timed out" }.into(),
-                ));
-            }
-        };
-        if response["schema"] != EXTENSION_SCHEMA || response["type"] != "response" {
-            return Err(HostError::Protocol(
-                "browser extension returned an invalid response envelope".into(),
-            ));
-        }
-        if response["ok"] == false {
-            let code = response["error"]["code"]
-                .as_str()
-                .unwrap_or("browser_extension_error");
-            let message = response["error"]["message"]
-                .as_str()
-                .unwrap_or("browser extension call failed");
-            return Err(HostError::Protocol(format!("{code}: {message}")));
-        }
+        let response = exchange_provider_command(&provider, method, command, timeout_ms).await?;
         if method == "snapshot"
             && provider.owner.lock().await.is_some()
             && response["result"]["document"]["id"].as_str()
