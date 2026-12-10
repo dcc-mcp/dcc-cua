@@ -65,7 +65,7 @@ const OVERLAY_INSTANCE_PROP: PCWSTR = w!("DccCuaOwnedPresenterInstance");
 static NEXT_OVERLAY_INSTANCE: AtomicUsize = AtomicUsize::new(1);
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const ESCAPE_HOOK_WATCHDOG_INTERVAL_MS: u32 = 1_000;
-const FENCE_START_TIMEOUT: Duration = Duration::from_secs(8);
+pub(super) const FENCE_START_TIMEOUT: Duration = Duration::from_secs(8);
 const TARGET_FRAME_ALPHA_MAX: u8 = theme_tokens::FRAME_ALPHA_MAX;
 
 const ACTION_COLOR: COLORREF = rgb(
@@ -261,6 +261,19 @@ impl PlatformFence {
         drop(registration_gate);
         let ready = ready_rx.recv_timeout(FENCE_START_TIMEOUT);
         drop(cross_process_registration_gate);
+
+        // The cross-process gate may be held for the full startup window. If
+        // the user interrupted while we waited for it, do not report a
+        // successfully started fence: run_fence signals readiness before it
+        // checks the interrupt generation, so success here would leave an
+        // interrupted fence marked ready. Fail with cleanup instead.
+        if interrupt_generation_changed(generation, interrupt_generation()) {
+            stop.store(true, Ordering::Release);
+            let _ = thread.join();
+            return Err(FenceError::Backend(
+                "execution fence start was interrupted while acquiring capture exclusion".into(),
+            ));
+        }
 
         match ready {
             Ok(Ok(())) => Ok(Self {
