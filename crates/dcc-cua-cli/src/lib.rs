@@ -44,6 +44,7 @@ mod semantic_memory;
 mod semantic_profile;
 mod task_script;
 mod update;
+mod update_notice;
 mod workflow;
 
 pub(crate) use resident_host::{desktop_context_non_interactive, resolve_host_endpoint};
@@ -210,10 +211,19 @@ fn run_with_arguments<F>(arguments: Vec<String>, start: F) -> Result<(), Box<dyn
 where
     F: FnOnce(Vec<String>) -> Result<(), Box<dyn std::error::Error>>,
 {
+    if arguments.as_slice() == [update_notice::WORKER_COMMAND] {
+        update_notice::refresh();
+        return Ok(());
+    }
     if local_doctor_report(&arguments)? {
         return Ok(());
     }
-    start(arguments)
+    let notice = update_notice::for_command(&arguments);
+    start(arguments)?;
+    if let Some(notice) = notice {
+        notice.report();
+    }
+    Ok(())
 }
 
 fn local_doctor_report(arguments: &[String]) -> Result<bool, Box<dyn std::error::Error>> {

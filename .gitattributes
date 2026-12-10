@@ -4,3 +4,8 @@
 /skills/dcc-model-quality/** text eol=lf
 /plugins/dcc-cua-computer-use/skills/dcc-model-quality/** text eol=lf
 /plugins/dcc-cua-computer-use/skills/cua-cli/SKILL.md text eol=lf
+/assets/agent-skills/** text eol=lf
+
+# Preserve the canonical Agent Skill snapshot, including its final blank lines.
+/assets/agent-skills/dcc-cua/references/BROWSER_AND_DESKTOP.md whitespace=-blank-at-eof
+/assets/agent-skills/dcc-cua/references/DCC_HOST.md whitespace=-blank-at-eof

@@ -373,9 +373,21 @@ dcc-cua update --check
 dcc-cua update --apply
 ```
 
-所有命令都不会自动输出动态更新提示，确保机器可读结果在任意 TTY 与重定向组合下都不受
-stderr 状态文本污染。需要交互式安装完整发布包时，请显式执行 `dcc-cua update`；自动化
-环境可使用非交互式的 `dcc-cua update --apply`。
+常规 CLI 命令会在后台检查新版本。发现当前平台有更新包时，CLI 会在 stderr
+显示版本号和更新命令。MCP 客户端可在初始化说明里收到同样的提示。
+检查结果缓存 24 小时，失败后一小时重试。设置 `DCC_CUA_NO_UPDATE_CHECK=1`
+可关闭自动检查和提示。
+
+`dcc-cua update --check` 会立即查询发布版本。确认更新可运行
+`dcc-cua update`，自动化可用 `dcc-cua update --apply`。
+更新会校验平台包的 SHA-256，再更新主程序及平台配套组件。成功升级后，
+安装目录中的 `.dcc-cua-previous.zip` 只保留上一版运行时及其配套组件，包括
+当时已安装的 SDK。重装同版本沿用这份备份，自建备份单独保留。
+包含官方 `dcc-cua` 路由 Skill 的发行版，也会同步刷新
+用户和当前项目的 Agent Skill 目录中已安装的副本。多个 Agent 共用的目录只刷新一次，
+额外的自定义文件和版本更高的 Skill 会保留。后续更新只清理发布包已移除、且仍匹配
+旧清单校验值的文件。没有清单的旧安装会保留其额外文件。重装当前版本可修复安装并重试 Skill
+刷新。Windows 更新前关闭受影响的客户端，更新后重新连接并开启新的 Agent 会话。
 
 发布包只提供 `dcc-cua` 一个可执行入口，CLI 与 MCP 共用运行时。
 Windows MSVC 构建保留 Console 子系统，并嵌入 detached 控制台分配清单；
