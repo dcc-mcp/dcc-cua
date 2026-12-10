@@ -1576,7 +1576,12 @@ async fn handle_request_inner(
             let host =
                 authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
                     .await?;
-            timed(
+            let feedback = buddy::ObserveGuard::begin_wait(
+                buddy_client,
+                &session_id,
+                Some(buddy::host_target_ref(host)),
+            );
+            let result = timed(
                 Phase::ConditionWait,
                 crate::wait::handle_wait_for(
                     host,
@@ -1587,7 +1592,15 @@ async fn handle_request_inner(
                     interval_ms,
                 ),
             )
-            .await
+            .await;
+            if let Some(feedback) = feedback {
+                feedback.finish(
+                    result
+                        .as_ref()
+                        .is_ok_and(|(value, _)| value["success"] == true),
+                );
+            }
+            result
         }
         Request::ExecuteAction {
             session_id,
@@ -1756,10 +1769,21 @@ async fn handle_request_inner(
             };
             let before_frame_digest = host.session.latest_target_frame_digest();
             let before_windows = host.session.capture_window_list_snapshot();
+            let feedback_target = if buddy_client.is_connected() {
+                buddy::observed_action_target(
+                    host.target_process_id,
+                    host.target_window_handle,
+                    &action,
+                    host.latest_accessibility_root.as_ref(),
+                    host.session.latest_observation(),
+                )
+            } else {
+                buddy::host_target_ref(host)
+            };
             let interaction = buddy::InteractionGuard::begin_action(
                 buddy_client,
                 &session_id,
-                buddy::host_target_ref(host),
+                feedback_target,
                 &action,
             );
             let yield_guard = buddy::OverlayYieldGuard::yield_if_pixels_only(

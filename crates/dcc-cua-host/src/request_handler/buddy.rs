@@ -17,7 +17,9 @@ use serde_json::Value;
 
 use crate::{HostSession, TaskObservationMode};
 
+mod action_target;
 mod startup;
+pub(crate) use action_target::observed_action_target;
 pub(super) use startup::attach_open_window;
 
 /// Attach to either published v2 endpoint without starting a companion.
@@ -387,6 +389,7 @@ pub struct ObserveGuard<'a> {
     target: Option<TargetRef>,
     finished: bool,
     sync: bool,
+    phase: OravPhase,
 }
 
 impl<'a> ObserveGuard<'a> {
@@ -412,6 +415,42 @@ impl<'a> ObserveGuard<'a> {
         target: Option<TargetRef>,
         sync: bool,
     ) -> Option<Self> {
+        Self::begin_kind(
+            buddy,
+            session_id,
+            target,
+            sync,
+            OravPhase::Observe,
+            BuddyStatus::Capture,
+            "snapshot",
+        )
+    }
+
+    pub(crate) fn begin_wait(
+        buddy: &'a BuddyClient,
+        session_id: &str,
+        target: Option<TargetRef>,
+    ) -> Option<Self> {
+        Self::begin_kind(
+            buddy,
+            session_id,
+            target,
+            false,
+            OravPhase::Verify,
+            BuddyStatus::Busy,
+            "Waiting for application",
+        )
+    }
+
+    fn begin_kind(
+        buddy: &'a BuddyClient,
+        session_id: &str,
+        target: Option<TargetRef>,
+        sync: bool,
+        phase: OravPhase,
+        status: BuddyStatus,
+        detail: &str,
+    ) -> Option<Self> {
         if !buddy.is_connected() {
             return None;
         }
@@ -419,8 +458,8 @@ impl<'a> ObserveGuard<'a> {
             buddy,
             BuddyEvent::Status {
                 session: session_id.to_owned(),
-                status: BuddyStatus::Capture,
-                detail: Some("snapshot".to_owned()),
+                status,
+                detail: Some(detail.to_owned()),
                 progress: None,
                 target: target.clone(),
             },
@@ -430,7 +469,7 @@ impl<'a> ObserveGuard<'a> {
             buddy,
             BuddyEvent::Orav {
                 session: session_id.to_owned(),
-                phase: OravPhase::Observe,
+                phase,
                 ok: None,
                 detail: None,
                 target: target.clone(),
@@ -443,6 +482,7 @@ impl<'a> ObserveGuard<'a> {
             target,
             finished: false,
             sync,
+            phase,
         })
     }
 
@@ -461,7 +501,7 @@ impl<'a> ObserveGuard<'a> {
             self.buddy,
             BuddyEvent::Orav {
                 session: self.session_id.clone(),
-                phase: OravPhase::Observe,
+                phase: self.phase,
                 ok: Some(ok),
                 detail: None,
                 target: self.target.clone(),

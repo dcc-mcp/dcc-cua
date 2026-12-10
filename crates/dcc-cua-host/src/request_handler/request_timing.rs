@@ -10,6 +10,7 @@ pub(crate) fn is_feedback_request(request: &Request) -> bool {
     matches!(
         request,
         Request::Snapshot { .. }
+            | Request::WaitFor { .. }
             | Request::AccessibilitySnapshot { .. }
             | Request::DesktopSessionSnapshot { .. }
             | Request::ExecuteAction { .. }

@@ -63,6 +63,24 @@ fn installed_companion_cli() -> Option<PathBuf> {
     installed_cli(dirs)
 }
 
+fn reported_owner(json: &[u8], pinned: Option<&str>) -> Option<(String, u32)> {
+    #[derive(serde::Deserialize)]
+    struct Receipt {
+        running: bool,
+        endpoint: String,
+        pid: u32,
+    }
+    let receipt: Receipt = serde_json::from_slice(json).ok()?;
+    if !receipt.running || receipt.pid == 0 || pinned.is_some_and(|p| p != receipt.endpoint) {
+        return None;
+    }
+    #[cfg(windows)]
+    let local = receipt.endpoint.starts_with(r"\\.\pipe\");
+    #[cfg(not(windows))]
+    let local = std::path::Path::new(&receipt.endpoint).is_absolute();
+    local.then_some((receipt.endpoint, receipt.pid))
+}
+
 async fn connect_for_task() -> BuddyClient {
     if disabled() || flag("AGENT_BUDDY_HEADLESS") || flag("DCC_BUDDY_HEADLESS") {
         return BuddyClient::noop();
@@ -87,22 +105,44 @@ async fn connect_for_task() -> BuddyClient {
         cmd.args(["ensure", "--json"]);
         // Both CLI generations understand this option, including a legacy CLI
         // running with only the canonical AGENT_BUDDY_ENDPOINT configured.
-        if let Some(endpoint) = ["AGENT_BUDDY_ENDPOINT", "DCC_BUDDY_ENDPOINT"]
+        let pinned = ["AGENT_BUDDY_ENDPOINT", "DCC_BUDDY_ENDPOINT"]
             .iter()
             .filter_map(|key| env::var(key).ok())
-            .find(|s| !s.trim().is_empty())
-        {
-            cmd.args(["--endpoint", endpoint.trim()]);
+            .find(|s| !s.trim().is_empty());
+        let pinned = pinned.as_deref().map(str::trim);
+        if let Some(endpoint) = pinned {
+            cmd.args(["--endpoint", endpoint]);
         }
         cmd.current_dir(cli.parent().expect("installed CLI has a directory"))
             .stdin(Stdio::null())
-            .stdout(Stdio::null())
+            .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);
         #[cfg(windows)]
         cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-        let _ = cmd.status().await;
-        connect()
+        let result = cmd.output().await;
+        let client = connect();
+        if client.is_connected() {
+            return client;
+        }
+        // Older owners on a custom endpoint may only be discoverable through ensure.
+        let Some((endpoint, pid)) = result
+            .ok()
+            .filter(|r| r.status.success())
+            .and_then(|r| reported_owner(&r.stdout, pinned))
+        else {
+            return BuddyClient::noop();
+        };
+        let owner = BuddyClient::try_connect_to(endpoint);
+        if owner.is_connected()
+            && owner.ping(Duration::from_millis(150)).is_some_and(|pong| {
+                pong.pid == pid && pong.protocol_version == agent_buddy_protocol::PROTOCOL_VERSION
+            })
+        {
+            owner
+        } else {
+            BuddyClient::noop()
+        }
     })
     .await
     .unwrap_or_else(|_| BuddyClient::noop())
