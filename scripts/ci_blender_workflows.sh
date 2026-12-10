@@ -69,7 +69,13 @@ case "$RUNNER_OS" in
     runner+=(--window-geometry 80 160 700 420)
     ;;
   Windows)
-    unzip -q "$scratch/$file" -d "$scratch"
+    # Hosted Windows runners do not always ship `unzip` in their Git Bash;
+    # fall back to Python's zipfile module, which the runner below requires.
+    if command -v unzip >/dev/null 2>&1; then
+      unzip -q "$scratch/$file" -d "$scratch"
+    else
+      python -B -m zipfile -e "$scratch/$file" "$scratch"
+    fi
     mesa=/c/msys64/ucrt64/bin
     cp "$mesa/opengl32.dll" "$scratch/${file%.zip}/"
     export PATH="$mesa:$PATH"

@@ -125,6 +125,10 @@ pub fn run_private_worker_with_appkit(generation: String) -> Result<(), String> 
             if result.is_err() {
                 eprintln!("{PRIVATE_WORKER_FAILURE_DIAGNOSTIC}");
             }
+            // The worker thread exits the whole process while the main thread
+            // runs the AppKit loop. Flush first so the fixed diagnostic is not
+            // truncated by an abrupt process exit on macOS.
+            let _ = io::stderr().flush();
             std::process::exit(i32::from(result.is_err()));
         })
         .map_err(|error| format!("spawn private worker runtime: {error}"))?;

@@ -565,8 +565,12 @@ fn private_worker_failure_stays_on_its_protocol_native_boundary() {
         String::from_utf8_lossy(&output.stdout)
     );
     let stderr = String::from_utf8(output.stderr).expect("stderr should be UTF-8");
+    // The contract is a single fixed diagnostic with no dynamic content or
+    // marker leak. AppKit's process exit on macOS may drop the trailing
+    // newline, so compare the diagnostic itself rather than its line ending.
     assert!(
-        stderr.is_empty() || stderr == "dcc-cua: private worker failed\n",
+        stderr.trim_end_matches(['\r', '\n']).is_empty()
+            || stderr.trim_end_matches(['\r', '\n']) == "dcc-cua: private worker failed",
         "private-worker failure exposed dynamic stderr: {stderr:?}"
     );
     assert!(
