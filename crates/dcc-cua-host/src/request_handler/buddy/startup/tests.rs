@@ -15,3 +15,23 @@ fn installed_cli_prefers_agent_name_and_ignores_relative_paths() {
         assert_eq!(installed_cli([root.path().into()]), Some(file));
     }
 }
+
+#[rstest]
+fn adoption_requires_a_live_local_owner_and_respects_an_explicit_endpoint() {
+    #[cfg(windows)]
+    let endpoint = r"\\.\pipe\buddy-owner";
+    #[cfg(not(windows))]
+    let endpoint = "/tmp/buddy-owner.sock";
+    let receipt =
+        serde_json::to_vec(&serde_json::json!({"running":true,"endpoint":endpoint,"pid":12}))
+            .unwrap();
+    assert_eq!(reported_owner(&receipt, None), Some((endpoint.into(), 12)));
+    assert!(reported_owner(&receipt, Some("other-endpoint")).is_none());
+    for bad in [
+        r#"{"running":false,"endpoint":"elsewhere","pid":12}"#,
+        r#"{"running":true,"endpoint":"https://example.invalid","pid":12}"#,
+        "{}",
+    ] {
+        assert!(reported_owner(bad.as_bytes(), None).is_none());
+    }
+}
