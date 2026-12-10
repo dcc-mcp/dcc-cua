@@ -44,6 +44,7 @@ bounded, authorized browser task.
 | `nativeMessaging` | Exchange bounded requests and results with the installed local DCC-CUA host |
 | `storage` | Keep the pairing identity in session storage; save display preferences and virtual tab-group metadata in local extension storage |
 | `tabGroups` (optional) | If the user enables native groups in the extension options, list and organize browser tab groups for the task. Virtual groups work without this permission. Group membership does not pair or authorize a tab. |
+| `tabs` (optional) | Enables URL lookup for unpaired tabs. Task lookups use only the paired browser window and a task-authorized URL. Lookup does not pair or activate a tab. |
 
 The extension bundles its executable JavaScript and does not download remote
 code. Firefox declares browsing activity, website content and website activity

@@ -80,7 +80,7 @@ class ExtensionContractTests(unittest.TestCase):
 
     def test_wxt_builds_minimal_mv3_for_all_targets(self) -> None:
         expected_permissions = {"activeTab", "nativeMessaging", "scripting", "storage"}
-        expected_optional_permissions = {"tabGroups"}
+        expected_optional_permissions = {"tabGroups", "tabs"}
         for browser in PACKAGE_EXTENSION.SUPPORTED_BROWSERS:
             manifest = json_file(ROOT / ".output" / f"{browser}-mv3" / "manifest.json")
             self.assertEqual(3, manifest["manifest_version"], browser)

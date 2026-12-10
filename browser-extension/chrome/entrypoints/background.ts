@@ -381,6 +381,19 @@ export default defineBackground(() => {
         }
         await pairings.requireMatch(request);
       };
+      if (request.method === "list_task_tab_groups" || request.method === "resolve_existing_task_tab") {
+        const result = request.method === "list_task_tab_groups"
+          ? await tabGroups.listTaskGroups(pairing.window_id)
+          : await tabGroups.resolveExistingTaskTab({
+              window_id: pairing.window_id,
+              paired_tab_id: pairing.tab_id,
+              group: request.group,
+              url_hint: request.url_hint,
+            });
+        await assertTabGroupAuthorized();
+        port.postMessage(successResponse(request.request_id, result));
+        return;
+      }
       if (request.method === "list_tab_groups") {
         const result = await tabGroups.listGroups();
         await assertTabGroupAuthorized();

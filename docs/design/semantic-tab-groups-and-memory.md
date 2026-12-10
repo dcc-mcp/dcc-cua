@@ -57,7 +57,44 @@ Browser support for native tab groups spans Chromium-based browsers (Chrome, Edg
 
 All four methods are implemented in the browser extension under `dcc-cua.browser-extension.v1` and advertised by the extension via the `semantic_tab_groups_v1` capability in `hello`.
 
-> **Extension capability vs. task-host routing**: `semantic_tab_groups_v1` indicates that the browser extension and `dcc-cua-browser` framing layer support these four methods. Forwarding them through the default `dcc-cua-host` task route (`crates/dcc-cua-host/src/browser_extension.rs`) is tracked as a separate host-routing integration so the host's allowlisted command surface remains explicitly gated until wired end-to-end.
+### Task-scoped group lookup
+
+The default MCP and `task-jsonl` task routes expose read-only `list_tab_groups`
+and `resolve_tab_in_group` submethods of `browser_extension_call`. Update and
+pair an extension that advertises `task_tab_group_lookup_v1`, then use its
+provider ID and paired origin. The task must allow `browser_extension_call`
+and the requested URL origin. Listing is limited to groups with live tabs in
+the paired browser window. Resolution requires both the group name or key
+and an exact HTTP(S) URL. It ignores same-origin lookalikes and never creates
+a tab or group.
+
+For example, with an active browser task, either transport accepts these
+`dcc_cua_task_call` arguments:
+
+```json
+{
+  "task_id": "<task>",
+  "method": "browser_extension_call",
+  "params": {
+    "provider_id": "<paired provider>",
+    "expected_origin": "https://ci.example.test",
+    "method": "resolve_tab_in_group",
+    "params": {"group": "Orange CI", "url_hint": "https://ci.example.test/runs/123"}
+  }
+}
+```
+
+If the result identifies the already paired tab, continue using that provider.
+If `requires_explicit_pairing` is true, select the existing tab in the bound
+browser window and call the separately authorized `browser_extension_pair`
+with its `expected_tab_id` and origin. Verify the paired document before
+operating. The lookup does not activate tabs or give them DOM authority.
+For unpaired tabs, enable URL lookup in the extension options to grant the
+optional `tabs` permission. When the browser withholds URL metadata, the
+result can report `metadata_unavailable`. Tab and group IDs are session-local,
+so rediscover them by name and URL when a browser restarts.
+
+The extension protocol also supports the following lower-level group methods:
 
 | Method | Request Parameters (beyond `session_nonce` + `tab_id`) | Result Summary |
 | --- | --- | --- |

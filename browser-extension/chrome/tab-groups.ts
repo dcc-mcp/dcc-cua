@@ -376,9 +376,30 @@ function selectGroupBySelector(
   return matches[0]!;
 }
 
+type TaskTabGroup = Pick<SemanticTabGroup, "group_key" | "title" | "color" | "collapsed"> & {
+  tab_count: number;
+};
+
+type ExistingTaskTab = {
+  group: TaskTabGroup | null;
+  track: TabGroupTrack;
+  window_id: number;
+  tab_id: number | null;
+  url: string | null;
+  title: string | null;
+  requires_explicit_pairing: boolean;
+  metadata_unavailable: boolean;
+};
+
 export type TabGroupsController = {
   detectTrack(): Promise<TabGroupTrack>;
   listGroups(): Promise<{ track: TabGroupTrack; groups: SemanticTabGroup[] }>;
+  listTaskGroups(windowId: number): Promise<{
+    track: TabGroupTrack; window_id: number; groups: TaskTabGroup[]; truncated: boolean;
+  }>;
+  resolveExistingTaskTab(input: {
+    window_id: number; paired_tab_id: number; group: string; url_hint: string;
+  }): Promise<ExistingTaskTab>;
   ensureGroup(input: {
     title: string;
     color?: TabGroupColor;
@@ -453,10 +474,10 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
     await api.storage.local.set({ [VIRTUAL_TAB_GROUPS_STORAGE_KEY]: plain });
   }
 
-  async function queryAllTabsOrThrow(): Promise<BrowserTabLike[]> {
+  async function queryAllTabsOrThrow(windowId?: number): Promise<BrowserTabLike[]> {
     if (typeof api.tabs?.query !== "function") return [];
     try {
-      return await api.tabs.query({});
+      return await api.tabs.query(windowId === undefined ? {} : { windowId });
     } catch (error) {
       throw Object.assign(
         new Error(error instanceof Error ? `tab query failed: ${error.message}` : "tab query failed"),
@@ -619,6 +640,77 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
   async function listGroups(): Promise<{ track: TabGroupTrack; groups: SemanticTabGroup[] }> {
     const tabs = await queryAllTabsOrThrow();
     return listGroupsWithTabs(tabs);
+  }
+
+  async function groupsInWindow(windowId: number) {
+    const tabs = (await queryAllTabsOrThrow(windowId)).filter((tab) => tab.windowId === windowId);
+    const { track, groups } = await listGroupsWithTabs(tabs);
+    const scoped: SemanticTabGroup[] = [];
+    for (const group of groups) {
+      if (group.native_group_id !== null && group.window_id !== windowId) continue;
+      const candidates = tabs.filter((tab) =>
+        tab.id !== undefined && group.tab_ids.includes(tab.id) &&
+        (group.native_group_id === null || tab.groupId === group.native_group_id));
+      if (candidates.length) {
+        scoped.push({ ...group, tab_ids: candidates.map((tab) => tab.id!) });
+      }
+    }
+    return { track, groups: scoped, tabs };
+  }
+
+  function taskGroupSummary(group: SemanticTabGroup): TaskTabGroup {
+    return {
+      group_key: group.group_key, title: group.title, color: group.color,
+      collapsed: group.collapsed, tab_count: group.tab_ids.length,
+    };
+  }
+
+  async function listTaskGroups(windowId: number) {
+    const { track, groups } = await groupsInWindow(windowId);
+    return {
+      track, window_id: windowId, groups: groups.slice(0, 128).map(taskGroupSummary),
+      truncated: groups.length > 128,
+    };
+  }
+
+  async function resolveExistingTaskTab(input: {
+    window_id: number; paired_tab_id: number; group: string; url_hint: string;
+  }): Promise<ExistingTaskTab> {
+    const url = validateHttpUrlHint(input.url_hint);
+    const { track, groups, tabs } = await groupsInWindow(input.window_id);
+    const group = selectGroupBySelector(groups, input.group, normalizeGroupKey(input.group));
+    const candidates = tabs.filter((tab) => tab.id !== undefined && group?.tab_ids.includes(tab.id));
+    const matchesUrl = (tab: BrowserTabLike): boolean => {
+      if (!tab.url) return false;
+      try {
+        return validateHttpUrlHint(tab.url) === url;
+      } catch {
+        return false;
+      }
+    };
+    const matches = candidates.filter(matchesUrl);
+    const preferred = matches.find((tab) => tab.id === input.paired_tab_id) ??
+      matches.find((tab) => tab.active);
+    if (!preferred && matches.length > 1) {
+      throw Object.assign(new Error("multiple existing tabs in the group match the exact URL"), {
+        code: "ambiguous_tab_group_match",
+      });
+    }
+    const selected = preferred ?? matches[0];
+    const live = selected?.id === undefined ? null : await getTabSafe(selected.id);
+    const target = live && live.id === selected?.id && live.windowId === input.window_id &&
+      (group?.native_group_id == null || live.groupId === group.native_group_id) &&
+      matchesUrl(live) ? live : undefined;
+    return {
+      group: group ? taskGroupSummary(group) : null,
+      track,
+      window_id: input.window_id,
+      tab_id: target?.id ?? null,
+      url: target ? url : null,
+      title: target?.title ? Array.from(target.title).slice(0, 512).join("") : null,
+      requires_explicit_pairing: target !== undefined && target.id !== input.paired_tab_id,
+      metadata_unavailable: !target && (group ? candidates : tabs).some((tab) => !tab.url),
+    };
   }
 
   function upsertVirtualMetadata(input: {
@@ -1124,6 +1216,8 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
   return {
     detectTrack,
     listGroups,
+    listTaskGroups,
+    resolveExistingTaskTab,
     ensureGroup,
     assignTabToGroup,
     resolveTabInGroup,

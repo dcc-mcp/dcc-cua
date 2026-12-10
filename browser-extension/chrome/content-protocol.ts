@@ -64,6 +64,8 @@ type ForwardedNativeRequest = Exclude<
       | "unpair"
       | "reload_extension"
       | "list_tab_groups"
+      | "list_task_tab_groups"
+      | "resolve_existing_task_tab"
       | "ensure_tab_group"
       | "assign_tab_to_group"
       | "resolve_tab_in_group";

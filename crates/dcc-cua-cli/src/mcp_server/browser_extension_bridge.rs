@@ -78,6 +78,11 @@ pub(super) async fn dispatch_resident_extension_method(
         })?;
         Ok(state.status().await)
     } else if method == "browser_extension_pair" {
+        if params.get("expected_tab_id").is_some() {
+            return Err(
+                "exact-tab pairing requires a current resident Host extension relay".into(),
+            );
+        }
         let expected_origin = required_string(&params, "expected_origin")?.to_owned();
         let extension_name = params
             .get("extension_name")
@@ -117,7 +122,9 @@ pub(super) async fn dispatch_resident_extension_method(
             .get("timeout_ms")
             .and_then(Value::as_u64)
             .unwrap_or(10_000);
-        let foreground_ready = if ext_method == "snapshot" {
+        let foreground_ready = if ext_method == "snapshot"
+            || dcc_cua_host::is_browser_task_group_lookup(&ext_method)
+        {
             true
         } else {
             let window_state = session

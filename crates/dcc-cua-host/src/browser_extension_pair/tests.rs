@@ -200,3 +200,30 @@ fn pixel_fallback_click_action_binds_exact_observation_and_foreground_coords() {
     assert!(action.element_token.is_none());
     assert!(action.element_index.is_none());
 }
+
+#[rstest]
+fn pairing_requires_the_resolved_tab_even_when_origins_match() {
+    use super::provider_matches_tab;
+
+    let provider = json!({"pairing":{"origin":"https://ci.example.test","tab_id":7}});
+    assert!(provider_matches_tab(
+        &provider,
+        "https://ci.example.test",
+        None
+    ));
+    assert!(provider_matches_tab(
+        &provider,
+        "https://ci.example.test",
+        Some(7)
+    ));
+    assert!(!provider_matches_tab(
+        &provider,
+        "https://ci.example.test",
+        Some(8)
+    ));
+    assert!(!provider_matches_tab(
+        &provider,
+        "https://other.example.test",
+        Some(7)
+    ));
+}

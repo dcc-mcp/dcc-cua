@@ -40,7 +40,10 @@ pub use action_confirmation::{
 };
 use action_policy::HostActionSafetyTier;
 use action_response::*;
-pub use browser_extension::ResidentBrowserExtensionState;
+pub use browser_extension::{
+    ResidentBrowserExtensionState, is_browser_task_group_lookup, valid_extension_tab_id,
+    validate_browser_task_group_lookup,
+};
 pub use cross_client_task_authorization::{
     CROSS_CLIENT_TASK_AUTHORIZATION_CHALLENGE_SCHEMA,
     CROSS_CLIENT_TASK_AUTHORIZATION_RECEIPT_SCHEMA, CrossClientTaskAuthorizationAudience,
@@ -360,6 +363,8 @@ enum Request {
         task_grant_id: String,
         window_capability: String,
         expected_origin: String,
+        #[serde(default)]
+        expected_tab_id: Option<u64>,
         #[serde(default)]
         extension_name: Option<String>,
         #[serde(default = "default_extension_pair_activate")]
