@@ -91,17 +91,21 @@ fn parse_cli_config_overrides(
     })
 }
 
-fn default_home_dir() -> Option<PathBuf> {
+pub(crate) fn default_home_dir() -> Option<PathBuf> {
     if let Some(explicit) = std::env::var_os("DCC_CUA_HOME").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(explicit));
     }
+    user_home_dir().map(|dir| dir.join(".dcc-cua"))
+}
+
+pub(crate) fn user_home_dir() -> Option<PathBuf> {
     #[cfg(windows)]
-    let home = std::env::var_os("USERPROFILE")
+    return std::env::var_os("USERPROFILE")
         .or_else(|| std::env::var_os("HOME"))
         .map(PathBuf::from);
+
     #[cfg(not(windows))]
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    home.map(|dir| dir.join(".dcc-cua"))
+    std::env::var_os("HOME").map(PathBuf::from)
 }
 
 fn default_home_config_path() -> Option<PathBuf> {

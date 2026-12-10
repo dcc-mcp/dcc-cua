@@ -88,10 +88,12 @@ diagnostics remain on stderr. Do not call FreeConsole or attach a console after
 startup to conceal a console allocation. A changed plugin entry takes effect
 only after normal client rediscovery; it does not close existing connections.
 
-The updater validates and replaces only the canonical `dcc-cua` executable,
-retaining its installation lock and recovery bytes on incomplete rollback.
-Historical sibling binaries are unowned and are never automatically deleted.
-Close affected resident clients before updating on Windows, then reconnect.
+The updater verifies the release archive before updating the runtime. When the archive
+includes the official `dcc-cua` router Skill, the updater also refreshes copies
+in supported Agent Skill directories. A shared installation is refreshed once,
+and its Agent aliases keep pointing to it. Agent-managed marketplace plugins
+use their own update channels. Close affected resident clients before updating
+on Windows, then reconnect and start a new Agent session.
 
 The checkout also includes `.claude-plugin/marketplace.json` and a portable
 `.mcp.json`. Hosts without Codex plugin support may launch `dcc-cua mcp-server`

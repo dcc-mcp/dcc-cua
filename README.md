@@ -536,13 +536,13 @@ responsible for reset and outcome evaluation.
 
 On Windows, `vx.toml` selects MSVC 14.44 with Spectre-mitigated libraries and
 injects its Windows SDK environment into Cargo. Release archives contain the
-single `dcc-cua` executable plus assets, Skills, and both
-project and upstream license notices.
+`dcc-cua` executable, platform companions, the C ABI SDK, assets, bundled
+Skills, plugins, and project and upstream license notices.
 Each target also publishes a stable
 `dcc-cua-install-manifest-<target>.json` containing the exact HTTPS archive URL
 and SHA-256 digest for package managers such as `dcc-mcp-cli`. The built-in
 updater requires the exact `<archive>.sha256` sidecar and verifies it before
-extracting or replacing the executable.
+extracting any bundle files.
 
 ## CLI
 
@@ -587,23 +587,32 @@ cargo run -p dcc-cua-cli -- update --check
 cargo run -p dcc-cua-cli -- update --apply
 ```
 
-`update` downloads one exact platform archive, validates the canonical executable,
-and replaces only `dcc-cua`. Keep its original filename in a writable directory.
-Applying the current release again repairs the executable without downgrading a
-newer installation. Updates retain the installation lock and recovery bytes on
-incomplete rollback; they never terminate resident clients or delete historical
-sibling binaries. Close affected clients before updating on Windows and reconnect
-afterwards. The SDK runtime is statically linked into the versioned executable.
-Release discovery uses the GitHub REST API first and
-falls back to the public `releases/latest` redirect when the API is rate limited
-(HTTP 403); set `GITHUB_TOKEN` or `GH_TOKEN` to raise the unauthenticated API
-quota of 60 requests per hour per IP address.
+Normal CLI commands check for updates in the background. When a newer platform
+bundle is available, the CLI prints the version and update command to stderr.
+MCP clients can receive the same notice in their initialization instructions.
+The check is cached for 24 hours and retries after an hour if GitHub is unreachable.
+Set `DCC_CUA_NO_UPDATE_CHECK=1` to disable automatic checks and notices.
 
-Automatic update notices are not emitted by commands. This keeps successful
-machine-readable output free from dynamic stderr status text under every TTY
-and redirection combination. Use the explicit `dcc-cua update` command for an
-interactive installation, or `dcc-cua update --apply` for a non-interactive
-installation of a complete release bundle.
+Use `dcc-cua update --check` to query releases immediately, `dcc-cua update` for
+an interactive installation, or `dcc-cua update --apply` for a non-interactive
+installation. The updater verifies the platform archive's SHA-256 before updating
+the executable and its platform companions. A successful upgrade rotates
+`.dcc-cua-previous.zip` in the install directory to the immediate previous
+runtime and its platform companions, including the SDK if present. Reapplying a
+release keeps the same recovery archive. Historical user backups remain separate. Releases that bundle the official
+`dcc-cua` router Skill also
+refresh existing copies in supported user and current-project Agent Skill
+directories. Shared aliases keep pointing to the same installation. Extra local
+files and newer router versions are preserved. Subsequent updates remove retired
+Skill files whose checksums still match the updater's inventory. When adopting
+an older Skill without an inventory, the updater preserves extra files.
+Reapplying the current release
+repairs the runtime and retries failed Skill refreshes. On Windows, close
+affected clients before updating, then reconnect and start a new Agent session.
+
+Release discovery for explicit updates uses the GitHub REST API first and falls
+back to the public `releases/latest` redirect when the API is rate limited.
+Set `GITHUB_TOKEN` or `GH_TOKEN` to raise the unauthenticated API quota.
 
 `manifest` is the stable machine-readable discovery entry for Core and other
 independent callers. It reports the current platform, Host protocol, frame
@@ -613,9 +622,9 @@ launch arguments, and that no separate driver executable is required.
 One-shot CLI commands write their normal structured success or error envelope
 to stdout. A command error preserves a non-zero exit code and emits exactly one
 JSON envelope, so stdout pipelines, redirects, and command substitution can
-parse failures without merging stderr. Stderr is reserved for fixed, safe
-process diagnostics such as an internal panic or an unavailable stdout pipe;
-it never duplicates the command envelope. Public error codes come only from
+parse failures directly. Stderr carries update notices and fixed process
+diagnostics such as an internal panic or an unavailable stdout pipe. Public
+error codes come only from
 bounded local categories and the message is fixed; raw command/option text,
 error strings, paths, arguments, tokens, and remote payloads are never copied
 into the one-shot envelope. Long-lived `host-jsonl`, native
