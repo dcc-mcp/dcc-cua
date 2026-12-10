@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.26.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.25.0...v1.26.0) (2026-12-10)
+
+
+### Features
+
+* **cua:** add document-scoped accessibility snapshots and incremental diffing ([#543](https://github.com/dcc-mcp/dcc-cua/issues/543)) ([e0a474c](https://github.com/dcc-mcp/dcc-cua/commit/e0a474c9183a9ad6eaa775a1592a2c3fe3e68f09))
+* **cua:** add out-of-process file-dialog discovery and typed upload ([#544](https://github.com/dcc-mcp/dcc-cua/issues/544)) ([fa5e837](https://github.com/dcc-mcp/dcc-cua/commit/fa5e837596339efc53d039ff798ee2af2e7e5b7a))
+* **host,mcp-server:** integrate sidecarkit 0.3.0 (watch_parent, is_suppressed) ([#529](https://github.com/dcc-mcp/dcc-cua/issues/529)) ([1ef3f0b](https://github.com/dcc-mcp/dcc-cua/commit/1ef3f0b50b32971a8f929f10d459e8d22afa309f))
+* **host:** expose default loopback Streamable HTTP /mcp endpoint and atomic cua-mcp.json discovery ([#531](https://github.com/dcc-mcp/dcc-cua/issues/531)) ([0260521](https://github.com/dcc-mcp/dcc-cua/commit/02605214966d86b9807ee5cd7f5f0ccad29d55a0))
+* **host:** migrate from dcc-buddy 0.2.2 to agent-buddy 0.3.0 ([#546](https://github.com/dcc-mcp/dcc-cua/issues/546)) ([a681090](https://github.com/dcc-mcp/dcc-cua/commit/a681090da3cccf8eb06655620e0f70c80e33b88f))
+
+
+### Bug Fixes
+
+* **buddy:** ensure DCC Buddy triggers reliably across CUA CLI, Host, and MCP ([#520](https://github.com/dcc-mcp/dcc-cua/issues/520)) ([e620e36](https://github.com/dcc-mcp/dcc-cua/commit/e620e369923eeade281db7ecebfbf387994abad7))
+* **extension,cli:** harden paired form automation, deferred reload, and store preflight pin ([#534](https://github.com/dcc-mcp/dcc-cua/issues/534)) ([c8431aa](https://github.com/dcc-mcp/dcc-cua/commit/c8431aa80957939614304a3c2fb5f40b251b34d1))
+* recover optional companion feedback across reconnects ([#533](https://github.com/dcc-mcp/dcc-cua/issues/533)) ([e2fcf16](https://github.com/dcc-mcp/dcc-cua/commit/e2fcf16ecc06236056cfe1bd47176dbaa856bf10))
+* **windows-uia:** make credential policy classification role-aware for non-secret controls ([#545](https://github.com/dcc-mcp/dcc-cua/issues/545)) ([f553573](https://github.com/dcc-mcp/dcc-cua/commit/f5535739b781185c444656d1dd2cf7a9d6e66c9f))
+* **windows-uia:** support TabItem SelectionItemPattern click, [#32770](https://github.com/dcc-mcp/dcc-cua/issues/32770) role/readback, and bump cua-driver 0.74.1 ([#542](https://github.com/dcc-mcp/dcc-cua/issues/542)) ([6af8748](https://github.com/dcc-mcp/dcc-cua/commit/6af874870d2fc4949c61878f6970e10100b47438))
+
 ## [1.25.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.24.0...v1.25.0) (2026-12-08)
 
 
