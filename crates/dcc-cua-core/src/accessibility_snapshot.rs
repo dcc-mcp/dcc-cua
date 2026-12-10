@@ -50,6 +50,31 @@ impl ElementKey {
     }
 }
 
+/// Stable backend identity emitted by the Windows UIA normalizer. Empty for
+/// positional or unknown identities: structural heuristics (role / automation
+/// id / class / name) are suitable for presenting a diff but are not proof of
+/// element continuity and must never authorize an executable token rebind.
+fn stable_identity(element: &Value) -> &str {
+    element["element_identity"]
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .unwrap_or_default()
+}
+
+/// Count how often each stable backend identity occurs in a flat element
+/// array. A rebind is only trustworthy when the identity is unique on both
+/// sides, so an ambiguous match can never silently retarget an action.
+fn identity_counts(elements: &[Value]) -> HashMap<&str, usize> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for element in elements {
+        let identity = stable_identity(element);
+        if !identity.is_empty() {
+            *counts.entry(identity).or_insert(0) += 1;
+        }
+    }
+    counts
+}
+
 /// Result of diffing one observation against the previous one.
 #[derive(Clone, Debug, Default)]
 pub struct SnapshotDiff {
@@ -129,6 +154,11 @@ pub fn diff_elements(previous: &Value, current: &Value) -> SnapshotDiff {
             .or_default()
             .push(index);
     }
+    // Executable token rebinds require a stable backend identity that is
+    // unique on both sides. Structural key matches remain valid for diff
+    // presentation only.
+    let previous_identity_counts = identity_counts(&previous);
+    let current_identity_counts = identity_counts(&current);
     // Previous nodes claimed by a current node (matched or changed).
     let mut consumed = vec![false; previous.len()];
 
@@ -159,14 +189,25 @@ pub fn diff_elements(previous: &Value, current: &Value) -> SnapshotDiff {
             Some(index) => {
                 consumed[index] = true;
                 let before = &previous[index];
-                // Publish the old -> new token mapping even for unchanged nodes
-                // so a caller holding a stale token can rebind it without a
-                // full refresh. Only structurally matched elements are mapped;
-                // additions and removals never reuse a token.
-                if let (Some(old), Some(new)) = (
-                    before["element_token"].as_str(),
-                    element["element_token"].as_str(),
-                ) && old != new
+                // Publish an executable old -> new token mapping only when a
+                // stable backend identity proves this is the same element:
+                // present and unique in both snapshots. Role/automation/class
+                // heuristics can pair two different controls that merely share
+                // a structural key, and a fence built from the replacement
+                // (or a positional path) cannot recover the original identity.
+                // Such matches still appear in the diff for display, but never
+                // in this executable rebind map.
+                let identity = stable_identity(before);
+                let same_stable_identity = !identity.is_empty()
+                    && identity == stable_identity(element)
+                    && previous_identity_counts.get(identity) == Some(&1)
+                    && current_identity_counts.get(identity) == Some(&1);
+                if same_stable_identity
+                    && let (Some(old), Some(new)) = (
+                        before["element_token"].as_str(),
+                        element["element_token"].as_str(),
+                    )
+                    && old != new
                 {
                     token_rebind.insert(old.to_owned(), json!(new));
                 }

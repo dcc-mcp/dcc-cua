@@ -319,7 +319,12 @@ impl UiaSession {
         let payload = json!({
             "mode": "act",
             "scope": self.scope(true),
-            "max_depth": 64,
+            // Action lookup walks from the window root, while document-scoped
+            // snapshots walk from the Document. A control deep inside a
+            // document can exceed the snapshot's depth budget measured from
+            // the window, so keep a generous bounded lookup depth. Fence,
+            // scope, and target-policy checks remain unchanged.
+            "max_depth": 256,
             "max_nodes": 5_000,
             "expected_fence": fence_value(&fence),
             "action": {

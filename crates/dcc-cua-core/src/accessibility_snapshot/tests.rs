@@ -7,6 +7,8 @@ fn element(index: u64, name: &str, role: &str, value: &str) -> Value {
     json!({
         "element_index": index,
         "element_token": format!("snapshot:{index}"),
+        // Stable backend identity so structural matches can publish a rebind.
+        "element_identity": format!("stable:{name}"),
         "role": role,
         "name": name,
         "automation_id": format!("id-{name}"),
@@ -204,6 +206,87 @@ fn empty_diff_projected_text_is_empty_and_all_tokens_can_rebind() {
     );
     // The full actionable tree is still cached as the next baseline.
     assert_eq!(cached["elements"].as_array().unwrap().len(), 1);
+}
+
+#[rstest]
+fn token_rebind_requires_unique_stable_identity_not_structural_heuristics() {
+    // Two controls share a structural key (role/automation/class). Their names
+    // are swapped between snapshots. The heuristic pairer may match them, but
+    // because their stable backend identities are distinct, no executable
+    // rebind may be published: otherwise old-A-token could map to new B.
+    let node = |identity: &str, name: &str, token: &str| {
+        json!({
+            "element_index": 0,
+            "element_token": token,
+            "element_identity": identity,
+            "role": "Button",
+            "name": name,
+            "automation_id": "shared-id",
+            "class_name": "Control",
+            "value": "", "enabled": true, "checked": null, "selected": null,
+            "focused": false, "offscreen": false, "policy_tier": "task_grant",
+        })
+    };
+    let before = root(vec![
+        node("id-A", "First", "old:A"),
+        node("id-B", "Second", "old:B"),
+    ]);
+    let after = root(vec![
+        node("id-B", "First", "new:B"),
+        node("id-A", "Second", "new:A"),
+    ]);
+    let diff = diff_elements(&before, &after);
+
+    // The structural pairer matched by name, pairing old:A with new:B and
+    // old:B with new:A. Their stable identities differ, so NO executable
+    // rebind may be published: a caller must not be handed a token that
+    // resolves to a different control through a legitimately-current fence.
+    assert!(diff.token_rebind.is_empty());
+
+    // When the same stable identity keeps the same structural key and name,
+    // the rebind is published as before.
+    let stable_before = root(vec![node("id-A", "First", "old:A")]);
+    let stable_after = root(vec![node("id-A", "First", "new:A")]);
+    let stable_diff = diff_elements(&stable_before, &stable_after);
+    assert_eq!(stable_diff.token_rebind.get("old:A"), Some(&json!("new:A")));
+}
+
+#[rstest]
+fn token_rebind_refuses_ambiguous_or_positional_identity() {
+    // Same structural key and the SAME stable identity appearing twice means
+    // the pairing cannot prove which element is which, so no rebind is safe.
+    let node = |identity: &str, token: &str| {
+        json!({
+            "element_index": 0,
+            "element_token": token,
+            "element_identity": identity,
+            "role": "ListItem", "name": "Row",
+            "automation_id": "row", "class_name": "Control",
+            "value": "", "enabled": true, "checked": null, "selected": null,
+            "focused": false, "offscreen": false, "policy_tier": "task_grant",
+        })
+    };
+    let before = root(vec![node("row", "old:0"), node("row", "old:1")]);
+    let after = root(vec![node("row", "new:0"), node("row", "new:1")]);
+    let diff = diff_elements(&before, &after);
+    assert!(diff.token_rebind.is_empty());
+
+    // No stable identity at all (e.g. positional fallback): never rebind.
+    let positional_before = root(vec![element_without_identity("old:p")]);
+    let positional_after = root(vec![element_without_identity("new:p")]);
+    let diff = diff_elements(&positional_before, &positional_after);
+    assert!(diff.token_rebind.is_empty());
+}
+
+fn element_without_identity(token: &str) -> Value {
+    json!({
+        "element_index": 0,
+        "element_token": token,
+        "role": "Button", "name": "Go",
+        "automation_id": "go", "class_name": "Control",
+        "value": "", "enabled": true, "checked": null, "selected": null,
+        "focused": false, "offscreen": false, "policy_tier": "task_grant",
+    })
 }
 
 #[rstest]

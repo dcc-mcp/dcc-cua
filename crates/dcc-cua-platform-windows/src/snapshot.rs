@@ -5,6 +5,14 @@ use crate::UiaError;
 
 pub(crate) const TOKEN_PREFIX: &str = "dcc-wuia";
 
+/// A control id backed by a UIA runtime id is a stable backend identity.
+/// `uia:path:...` ids are positional fallbacks: the element at that position
+/// may be replaced by an unrelated control, so they must never be used to
+/// prove token continuity.
+fn is_stable_control_id(control_id: &str) -> bool {
+    control_id.starts_with("uia:") && !control_id.starts_with("uia:path:")
+}
+
 /// Well-known automation ids of the native `#32770` common file dialog.
 mod file_dialog_ids {
     pub(crate) const FILE_NAME_EDIT_AUTOMATION_ID: &str = "1148";
@@ -79,6 +87,11 @@ fn flatten(
     let index = elements.len() as u32;
     let runtime_id = string(node, "runtime_id");
     let fallback_path = string(node, "fallback_path");
+    let stable_identity = if runtime_id.is_empty() {
+        String::new()
+    } else {
+        runtime_id.clone()
+    };
     let (control_id, identity) = if runtime_id.is_empty() {
         (format!("uia:path:{fallback_path}"), fallback_path)
     } else {
@@ -110,6 +123,11 @@ fn flatten(
         "element_token".into(),
         json!(format!("{TOKEN_PREFIX}:{snapshot_id}:{index}")),
     );
+    // Stable backend identity, used by downstream diffing to decide whether a
+    // stale token may be rebound to a new token. A positional (`uia:path:`)
+    // control has no stable identity here, so this stays empty and any rebind
+    // is refused rather than guessing by role/name heuristics.
+    element.insert("element_identity".into(), json!(stable_identity));
     element.insert("role".into(), json!(role(node)));
     element.insert("name".into(), json!(name));
     element.insert("label".into(), json!(string(node, "name")));
@@ -165,13 +183,18 @@ fn flatten(
 /// Resolve an element token to an index in `state` (the current snapshot).
 ///
 /// A token minted by a recent snapshot (`history`, newest first) is relocated
-/// to the current tree by its stable UIA `control_id`. This lets an unchanged
-/// element stay actionable across an incremental snapshot that omitted it from
-/// the projected delta. Crucially, the returned index always addresses the
-/// *current* state, so the fence sent with the action and the backend's
-/// `expected_fence` check continue to validate the element as it exists now.
-/// Tokens whose element no longer exists, or whose identity is ambiguous in
-/// the current tree, remain rejected.
+/// to the current tree by its stable UIA runtime-id `control_id`. This lets an
+/// unchanged element stay actionable across an incremental snapshot that
+/// omitted it from the projected delta. Positional `uia:path:` control ids are
+/// deliberately *not* rebinding identities: a control replaced at the same
+/// position would otherwise inherit the old token even though it is a
+/// different element, and the current fence would still validate because the
+/// fence follows the relocated element. Only a stable runtime id can prove
+/// continuity. Crucially, the returned index always addresses the *current*
+/// state, so the fence sent with the action and the backend's `expected_fence`
+/// check continue to validate the element as it exists now. Tokens whose
+/// element no longer exists, or whose identity is ambiguous in the current
+/// tree, remain rejected.
 pub(crate) fn resolve_index_with_history(
     state: &SnapshotState,
     history: &[SnapshotState],
@@ -215,6 +238,17 @@ pub(crate) fn resolve_index_with_history(
             "element token does not belong to the current snapshot".into(),
         ));
     };
+
+    // Rebind only when the origin carries a stable backend identity. A path
+    // fallback identifies a position, not an element: if a different control
+    // takes that slot the fence follows the new control and cannot detect the
+    // swap, so the old token must stay rejected.
+    if !is_stable_control_id(&origin.control_id) {
+        return Err(UiaError::StaleSnapshot(
+            "tokens minted from a positional control id cannot be rebound after a new snapshot"
+                .into(),
+        ));
+    }
 
     // Relocate by stable identity in the current tree. Require exactly one
     // match so a token can never be silently retargeted to a different element.

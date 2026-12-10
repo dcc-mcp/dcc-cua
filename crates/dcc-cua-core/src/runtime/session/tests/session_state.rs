@@ -61,3 +61,33 @@ fn malformed_foreign_or_broader_lifecycle_receipts_cannot_publish_window_state(
         window_session_state(json!({"structuredContent": receipt}), "owned-state").unwrap_err();
     assert_eq!(error.code, expected);
 }
+
+#[rstest]
+fn ordinary_action_keeps_diff_baseline_but_clears_authorization_tree() {
+    let driver = ComputerUseDriver::create().unwrap();
+    let mut session = driver
+        .session(
+            ComputerUseTargetScope {
+                process_id: Some(42),
+                window_handle: Some(77),
+                window_title: None,
+            },
+            "Test DCC",
+            "session-diff-baseline",
+        )
+        .unwrap();
+    let tree = json!({
+        "snapshot_id": "snapshot-1",
+        "elements": [{"element_index": 0, "element_token": "t:0", "role": "Edit", "name": "Email"}],
+    });
+    session.last_accessibility_snapshot = Some(tree.clone());
+    session.diff_baseline = Some((42, 77, tree.clone()));
+
+    // A normal mutating action invalidates action-scoped evidence and the
+    // authorization tree, but must retain the incremental diff baseline so a
+    // follow-up snapshot still reports a delta instead of the full tree.
+    session.invalidate_action_observations();
+
+    assert!(session.last_accessibility_snapshot.is_none());
+    assert_eq!(session.diff_baseline, Some((42, 77, tree)));
+}
