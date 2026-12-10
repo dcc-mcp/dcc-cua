@@ -1,4 +1,5 @@
 use super::*;
+use rstest::rstest;
 
 const SOURCE_SKILL: &[u8] = include_bytes!("../../../../../assets/agent-skills/dcc-cua/SKILL.md");
 const SOURCE_SCRIPT: &[u8] =
@@ -11,7 +12,7 @@ fn create_skill(root: &Path, version: &str, homepage: &str) {
     )).unwrap();
 }
 
-#[test]
+#[rstest]
 fn refreshes_installed_router_copies_only_and_is_idempotent() {
     let fixture = tempfile::tempdir().unwrap();
     let extracted = fixture.path().join("extracted");
@@ -20,7 +21,7 @@ fn refreshes_installed_router_copies_only_and_is_idempotent() {
     let doc_path = format!("{SKILL_PREFIX}/{SKILL_DOCUMENT}");
     let script = "scripts/shared_skill_links.py";
     let script_path = format!("{SKILL_PREFIX}/{script}");
-    sku::tests::write_archive(
+    crate::update::tests::write_archive(
         &archive,
         &[
             (&binary, b"updated runtime"),
@@ -36,7 +37,7 @@ fn refreshes_installed_router_copies_only_and_is_idempotent() {
     fs::create_dir(&install).unwrap();
     let executable = install.join(&binary);
     fs::write(&executable, b"old runtime").unwrap();
-    crate::update::install_single_with(&executable, &extracted, |source| {
+    crate::update::tests::install_single_with(&executable, &extracted, |source| {
         fs::rename(source, &executable)
     })
     .unwrap();

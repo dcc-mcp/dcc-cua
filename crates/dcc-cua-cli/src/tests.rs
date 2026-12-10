@@ -35,7 +35,6 @@ mod profile_listing;
 mod snapshot_activation;
 mod supervisor_errors;
 mod task_authorization_manifest;
-mod update_tests;
 mod window_selectors;
 
 #[rstest]

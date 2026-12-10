@@ -211,19 +211,10 @@ fn run_with_arguments<F>(arguments: Vec<String>, start: F) -> Result<(), Box<dyn
 where
     F: FnOnce(Vec<String>) -> Result<(), Box<dyn std::error::Error>>,
 {
-    if arguments.as_slice() == [update_notice::WORKER_COMMAND] {
-        update_notice::refresh();
+    if update_notice::handle_worker(&arguments) || local_doctor_report(&arguments)? {
         return Ok(());
     }
-    if local_doctor_report(&arguments)? {
-        return Ok(());
-    }
-    let notice = update_notice::for_command(&arguments);
-    start(arguments)?;
-    if let Some(notice) = notice {
-        notice.report();
-    }
-    Ok(())
+    update_notice::run_with_notice(arguments, start)
 }
 
 fn local_doctor_report(arguments: &[String]) -> Result<bool, Box<dyn std::error::Error>> {

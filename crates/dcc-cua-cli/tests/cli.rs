@@ -1065,7 +1065,7 @@ fn resident_host_routing_supports_list_apps_doctor_and_task_jsonl() {
     assert_eq!(script_json["steps_completed"], 2);
 }
 
-#[test]
+#[rstest]
 fn cached_update_notice_preserves_cli_json_and_explicit_opt_out() {
     use std::time::{SystemTime, UNIX_EPOCH};
 

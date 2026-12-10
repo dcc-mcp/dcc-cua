@@ -1,7 +1,8 @@
 use super::*;
+use rstest::rstest;
 use std::io::Read;
 
-#[test]
+#[rstest]
 fn rotates_one_previous_release_preserving_sdk_and_unowned_copies() {
     let fixture = tempfile::tempdir().unwrap();
     let root = fixture.path();

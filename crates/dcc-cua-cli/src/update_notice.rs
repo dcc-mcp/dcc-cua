@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{cli_args::is_help_request, cua_config, update};
 
-pub(crate) const WORKER_COMMAND: &str = "__update-notice-worker";
+const WORKER_COMMAND: &str = "__update-notice-worker";
 const CACHE_NAME: &str = "update-check.json";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const CHECK_TIMEOUT: Duration = Duration::from_secs(5);
@@ -72,17 +72,17 @@ fn enabled_home() -> Option<PathBuf> {
     cua_config::default_home_dir()
 }
 
-pub(crate) struct Notice(PathBuf);
+struct Notice(PathBuf);
 
 impl Notice {
-    pub(crate) fn report(&self) {
+    fn report(&self) {
         if let Some(message) = cached_notice(&self.0) {
             let _ = writeln!(std::io::stderr().lock(), "{message}");
         }
     }
 }
 
-pub(crate) fn for_command(arguments: &[String]) -> Option<Notice> {
+fn for_command(arguments: &[String]) -> Option<Notice> {
     let (command, flags) = arguments.split_first()?;
     if command.starts_with(['-', '_'])
         || matches!(
@@ -105,6 +105,27 @@ pub(crate) fn for_command(arguments: &[String]) -> Option<Notice> {
         return None;
     }
     schedule().map(Notice)
+}
+
+pub(crate) fn handle_worker(arguments: &[String]) -> bool {
+    if arguments == [WORKER_COMMAND] {
+        let _ = refresh_cache();
+        true
+    } else {
+        false
+    }
+}
+
+pub(crate) fn run_with_notice<E>(
+    arguments: Vec<String>,
+    start: impl FnOnce(Vec<String>) -> Result<(), E>,
+) -> Result<(), E> {
+    let notice = for_command(&arguments);
+    start(arguments)?;
+    if let Some(notice) = notice {
+        notice.report();
+    }
+    Ok(())
 }
 
 pub(crate) fn mcp_notice() -> Option<String> {
@@ -137,10 +158,6 @@ fn schedule() -> Option<PathBuf> {
         }
     }
     Some(home)
-}
-
-pub(crate) fn refresh() {
-    let _ = refresh_cache();
 }
 
 fn refresh_cache() -> Option<()> {

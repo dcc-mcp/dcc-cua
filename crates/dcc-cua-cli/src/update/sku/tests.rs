@@ -1,35 +1,8 @@
 use super::*;
+use crate::update::tests::write_archive;
+use rstest::rstest;
 
-#[cfg(windows)]
-pub(in crate::update) fn write_archive(archive: &Path, files: &[(&str, &[u8])]) {
-    use std::io::Write;
-
-    let mut zip = zip::ZipWriter::new(File::create(archive).unwrap());
-    for &(name, data) in files {
-        zip.start_file(name, zip::write::SimpleFileOptions::default())
-            .unwrap();
-        zip.write_all(data).unwrap();
-    }
-    zip.finish().unwrap();
-}
-
-#[cfg(not(windows))]
-pub(in crate::update) fn write_archive(archive: &Path, files: &[(&str, &[u8])]) {
-    let gzip = flate2::write::GzEncoder::new(
-        File::create(archive).unwrap(),
-        flate2::Compression::default(),
-    );
-    let mut tar = tar::Builder::new(gzip);
-    for &(name, data) in files {
-        let mut header = tar::Header::new_gnu();
-        header.set_size(data.len() as u64);
-        header.set_mode(0o755);
-        tar.append_data(&mut header, name, data).unwrap();
-    }
-    tar.into_inner().unwrap().finish().unwrap();
-}
-
-#[test]
+#[rstest]
 fn stages_only_runtime_files_and_router_skill() {
     let fixture = tempfile::tempdir().unwrap();
     let archive = fixture.path().join("release");
@@ -51,7 +24,7 @@ fn stages_only_runtime_files_and_router_skill() {
     assert!(!extracted.join("README.md").exists());
 }
 
-#[test]
+#[rstest]
 fn refuses_noncanonical_filepaths() {
     for path in [
         "skills/../outside",

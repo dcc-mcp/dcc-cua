@@ -389,40 +389,6 @@ pub(crate) fn companion_binary_names() -> &'static [&'static str] {
     }
 }
 
-/// Replace the canonical executable and any extracted platform companion
-/// binaries (such as `dcc-cua-uia.exe` on Windows), preserving the
-/// installation lock and recovery bytes. Historical unowned sibling binaries
-/// are never adopted or deleted.
-#[cfg(test)]
-pub(crate) fn install_single_with(
-    executable: &Path,
-    extracted: &Path,
-    replace_current: impl Fn(&Path) -> io::Result<()>,
-) -> io::Result<()> {
-    install_single_with_replacer(
-        executable,
-        extracted,
-        replace_current,
-        replace_companion_binary,
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn install_single_with_replacer(
-    executable: &Path,
-    extracted: &Path,
-    replace_current: impl Fn(&Path) -> io::Result<()>,
-    replace_companion: impl FnMut(&Path, &Path) -> io::Result<()>,
-) -> io::Result<()> {
-    install_runtime(
-        executable,
-        extracted,
-        replace_current,
-        replace_companion,
-        None,
-    )
-}
-
 fn install_runtime(
     executable: &Path,
     extracted: &Path,
@@ -649,3 +615,6 @@ fn confirm_update(current: &str, latest: &str) -> UpdateResult<()> {
         Err("update aborted".into())
     }
 }
+
+#[cfg(test)]
+mod tests;

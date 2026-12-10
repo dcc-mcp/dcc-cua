@@ -181,4 +181,4 @@ pub(super) fn missing_directories(root: &Path, relative: &Path) -> io::Result<Ve
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+mod tests;
