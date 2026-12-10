@@ -52,17 +52,18 @@ impl WindowsUiaFallback {
         self.target.process_id == process_id && self.target.window_handle == window_handle
     }
 
-    pub(crate) async fn snapshot(
+    pub(crate) async fn snapshot_scoped(
         &self,
         max_nodes: u32,
         max_depth: u32,
+        scope: dcc_cua_platform_windows::UiaSnapshotScope,
     ) -> ComputerUseResult<Value> {
         let session = Arc::clone(&self.session);
         tokio::task::spawn_blocking(move || {
             session
                 .lock()
                 .map_err(|_| backend_error("Windows UIA session lock was poisoned"))?
-                .snapshot(max_nodes, max_depth, true)
+                .snapshot_scoped(max_nodes, max_depth, true, scope)
                 .map_err(map_error)
         })
         .await
@@ -185,13 +186,42 @@ impl ComputerUseSession {
         max_elements: u32,
         max_depth: u32,
     ) -> ComputerUseResult<Value> {
+        self.windows_accessibility_snapshot_scoped(
+            target,
+            max_elements,
+            max_depth,
+            crate::AccessibilitySnapshotScope::All,
+        )
+        .await
+    }
+
+    #[cfg(windows)]
+    pub(crate) async fn windows_accessibility_snapshot_scoped(
+        &mut self,
+        target: &WindowTarget,
+        max_elements: u32,
+        max_depth: u32,
+        scope: crate::AccessibilitySnapshotScope,
+    ) -> ComputerUseResult<Value> {
+        let scope = match scope {
+            crate::AccessibilitySnapshotScope::All => {
+                dcc_cua_platform_windows::UiaSnapshotScope::All
+            }
+            crate::AccessibilitySnapshotScope::Document => {
+                dcc_cua_platform_windows::UiaSnapshotScope::Document
+            }
+            crate::AccessibilitySnapshotScope::Chrome => {
+                dcc_cua_platform_windows::UiaSnapshotScope::Chrome
+            }
+        };
         self.activate_windows_uia_fallback(target);
         self.windows_uia
             .as_ref()
             .expect("Windows UIA fallback was initialized")
-            .snapshot(
+            .snapshot_scoped(
                 bounded_snapshot_elements(max_elements),
                 bounded_snapshot_depth(max_depth),
+                scope,
             )
             .await
     }

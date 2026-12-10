@@ -182,6 +182,48 @@ fn extension_methods_are_browser_only_and_closed() {
 }
 
 #[rstest]
+fn task_call_schema_advertises_scoped_diffing_params() {
+    let tools = tool_definitions();
+    let task_call = tools
+        .iter()
+        .find(|tool| tool["name"] == "dcc_cua_task_call")
+        .unwrap();
+    let conditional = task_call["inputSchema"]["allOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["if"]["properties"]["method"]["const"] == "accessibility_snapshot")
+        .expect("accessibility_snapshot schema branch");
+    let properties = &conditional["then"]["properties"]["params"]["properties"];
+    assert_eq!(
+        properties["scope"]["enum"],
+        json!(["all", "document", "chrome"])
+    );
+    assert_eq!(properties["scope"]["default"], "all");
+    assert_eq!(properties["diff"]["default"], false);
+    assert_eq!(properties["disable_diff"]["default"], false);
+}
+
+#[rstest]
+fn accessibility_snapshot_params_are_validated() {
+    assert!(validate_task_method_params("accessibility_snapshot", &json!({})).is_ok());
+    assert!(
+        validate_task_method_params(
+            "accessibility_snapshot",
+            &json!({"scope":"document","diff":true,"max_nodes":256})
+        )
+        .is_ok()
+    );
+    assert!(
+        validate_task_method_params("accessibility_snapshot", &json!({"scope":"unknown"})).is_err()
+    );
+    assert!(validate_task_method_params("accessibility_snapshot", &json!({"diff":"yes"})).is_err());
+    assert!(
+        validate_task_method_params("accessibility_snapshot", &json!({"unexpected":1})).is_err()
+    );
+}
+
+#[rstest]
 fn execute_action_rejects_missing_nested_action_before_host_dispatch() {
     let missing_action = json!({"observation_id":"obs-1"});
     let error = validate_task_method_params("execute_action", &missing_action).unwrap_err();

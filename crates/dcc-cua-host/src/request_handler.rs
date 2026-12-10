@@ -1119,42 +1119,22 @@ async fn handle_request_inner(
             window_capability,
             max_depth,
             max_nodes,
+            scope,
+            diff,
+            disable_diff,
         } => {
-            let host =
-                authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
-                    .await?;
-            let root = timed(
-                Phase::Snapshot,
-                host.session.accessibility_snapshot(max_nodes, max_depth),
+            session_helpers::handle_accessibility_snapshot(
+                sessions,
+                session_id,
+                task_grant_id,
+                window_capability,
+                max_depth,
+                max_nodes,
+                scope,
+                diff,
+                disable_diff,
             )
-            .await;
-            let root = host.finish_observation_sensitive_attempt(root)?;
-            let observation_id = host
-                .session
-                .latest_observation_id()
-                .ok_or_else(|| {
-                    HostError::Protocol("accessibility snapshot returned no observation".into())
-                })?
-                .to_owned();
-            let state_id = observation_id.clone();
-            host.latest_observation_id = Some(observation_id.clone());
-            host.latest_accessibility_state_id = Some(state_id.clone());
-            host.latest_accessibility_root = Some(root.clone());
-            let target = host
-                .session
-                .target()
-                .ok_or_else(|| HostError::Protocol("CUA did not return a target".into()))?;
-            Ok((
-                json!({
-                    "type":"accessibility_snapshot",
-                    "observation_id":observation_id,
-                    "accessibility_state_id":state_id,
-                    "target":target_wire(&target),
-                    "root":root,
-                    "node_count":root["elements"].as_array().map_or(0, Vec::len),
-                }),
-                None,
-            ))
+            .await
         }
         Request::VerifyState {
             session_id,

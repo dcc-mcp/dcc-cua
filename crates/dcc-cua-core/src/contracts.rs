@@ -53,6 +53,54 @@ pub(crate) const DEFAULT_SNAPSHOT_MAX_ELEMENTS: u32 = 512;
 pub(crate) const DEFAULT_SNAPSHOT_MAX_DEPTH: u32 = 16;
 pub(crate) const MAX_SNAPSHOT_ELEMENTS: u32 = 5_000;
 pub(crate) const MAX_SNAPSHOT_DEPTH: u32 = 32;
+
+/// Which part of the scoped window an accessibility snapshot walks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessibilitySnapshotScope {
+    #[default]
+    All,
+    Document,
+    Chrome,
+}
+
+impl AccessibilitySnapshotScope {
+    pub fn from_wire(value: &str) -> Option<Self> {
+        match value {
+            "all" => Some(Self::All),
+            "document" => Some(Self::Document),
+            "chrome" => Some(Self::Chrome),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub fn as_wire(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Document => "document",
+            Self::Chrome => "chrome",
+        }
+    }
+}
+
+/// Bounded options for a single `accessibility_snapshot` call.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AccessibilitySnapshotOptions {
+    pub scope: AccessibilitySnapshotScope,
+    /// Return only nodes changed since the previous observation in this session.
+    pub diff: bool,
+    /// Force a full refresh even when `diff` is requested.
+    pub disable_diff: bool,
+}
+
+impl AccessibilitySnapshotOptions {
+    #[must_use]
+    pub fn diff_enabled(self) -> bool {
+        self.diff && !self.disable_diff
+    }
+}
+
 pub(crate) static OBSERVATION_COUNTER: AtomicU64 = AtomicU64::new(1);
 pub const DEFAULT_LIVE_OBSERVATION_FPS: u32 = 10;
 pub const MAX_LIVE_OBSERVATION_FPS: u32 = 30;

@@ -1204,6 +1204,21 @@ impl ComputerUseSession {
         max_elements: u32,
         max_depth: u32,
     ) -> ComputerUseResult<Value> {
+        self.accessibility_snapshot_with_options(
+            max_elements,
+            max_depth,
+            crate::contracts::AccessibilitySnapshotOptions::default(),
+        )
+        .await
+    }
+
+    /// Read a scoped, optionally incremental accessibility snapshot.
+    pub async fn accessibility_snapshot_with_options(
+        &mut self,
+        max_elements: u32,
+        max_depth: u32,
+        options: crate::contracts::AccessibilitySnapshotOptions,
+    ) -> ComputerUseResult<Value> {
         self.ensure_active()?;
         self.refresh_upstream_session_before_observation_if_needed()
             .await?;
@@ -1211,7 +1226,7 @@ impl ComputerUseSession {
         self.require_observed_exact_window_observation_available()?;
         #[cfg(windows)]
         let mut accessibility = self
-            .windows_accessibility_snapshot(&target, max_elements, max_depth)
+            .windows_accessibility_snapshot_scoped(&target, max_elements, max_depth, options.scope)
             .await?;
         #[cfg(not(windows))]
         let mut accessibility = {
@@ -1254,9 +1269,16 @@ impl ComputerUseSession {
         #[cfg(any(windows, test))]
         self.remember_element_observation_bounds(&accessibility, &observation);
         self.remember_sdk_element_tokens(&accessibility, &observation);
+        let previous = self.last_accessibility_snapshot.clone();
+        let (response, cached) = crate::accessibility_snapshot::apply_options(
+            &accessibility,
+            options,
+            previous.as_ref(),
+        );
+        self.last_accessibility_snapshot = Some(cached);
         self.observation = Some(observation);
         self.target = Some(target);
-        Ok(accessibility)
+        Ok(response)
     }
 
     /// Verify bounded structured predicates against this exact native window.

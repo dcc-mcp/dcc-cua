@@ -1,7 +1,7 @@
 use rstest::rstest;
 use serde_json::{Value, json};
 
-use crate::snapshot::normalize;
+use crate::snapshot::{normalize, resolve_index_with_history};
 
 #[rstest]
 #[case(json!(true))]
@@ -91,6 +91,46 @@ fn snapshot_normalization_redacts_credential_values(
     assert_eq!(element["value_pattern_available"], true);
 }
 
+#[rstest]
+fn snapshot_normalization_carries_document_metadata_and_selection() {
+    let raw = json!({
+        "root": {
+            "runtime_id": "document",
+            "control_type": "ControlType.Document",
+            "selected": true,
+            "children": []
+        },
+        "document_title": "Example",
+        "document_url": "https://example.test/",
+        "focused_element": {"name": "Email", "role": "Edit"},
+        "selected_elements": ["Option A"],
+    });
+    let (snapshot, _) = normalize(&raw).unwrap();
+    assert_eq!(snapshot["document_title"], "Example");
+    assert_eq!(snapshot["document_url"], "https://example.test/");
+    assert_eq!(snapshot["focused_element"]["name"], "Email");
+    assert_eq!(snapshot["selected_elements"][0], "Option A");
+    assert_eq!(snapshot["elements"][0]["selected"], true);
+}
+
+#[rstest]
+fn powershell_backend_supports_document_scope_and_summary_metadata() {
+    let backend = include_str!("../../assets/windows_uia_backend.ps1");
+    assert!(backend.contains("function Snapshot-Scope-Roots"));
+    assert!(backend.contains("function Document-Metadata"));
+    assert!(backend.contains("function Find-Documents"));
+    assert!(backend.contains("function Active-Document"));
+    assert!(backend.contains("function Enclosing-Document"));
+    assert!(backend.contains("function Is-In-Subtree"));
+    assert!(backend.contains("$focused.Current.HasKeyboardFocus"));
+    assert!(backend.contains("snapshot_scope"));
+    assert!(backend.contains("document_title"));
+    assert!(backend.contains("document_url"));
+    assert!(backend.contains("focused_element"));
+    assert!(backend.contains("selected_elements"));
+    assert!(backend.contains("Is-Document-Element"));
+}
+
 #[cfg(windows)]
 #[rstest]
 fn powershell_value_metadata_redacts_secrets_without_provider_reads() {
@@ -153,6 +193,79 @@ fn windows_uia_click_handler_supports_selection_item_pattern() {
     let click_section = &backend[click_start..];
     assert!(click_section.contains("[System.Windows.Automation.SelectionItemPattern]::Pattern"));
     assert!(click_section.contains("$pattern.Select()"));
+}
+
+#[rstest]
+fn token_from_incremental_snapshot_rebinds_to_unchanged_element() {
+    // Two observations of the same window. The element keeps its stable UIA
+    // identity (runtime_id) but the backend mints a new snapshot id/token.
+    let raw = json!({"root": {
+        "runtime_id": "root", "control_type": "ControlType.Window",
+        "children": [{
+            "runtime_id": "email-field", "control_type": "ControlType.Edit",
+            "name": "Email", "value": "", "children": []
+        }]
+    }});
+    let (before, previous) = normalize(&raw).unwrap();
+    let old_token = before["elements"][1]["element_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let (after, current) = normalize(&raw).unwrap();
+    let new_token = after["elements"][1]["element_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(old_token, new_token);
+
+    // The prior token still resolves to the same logical element, but the
+    // returned index addresses the *current* fence (so expected_fence is fresh).
+    let index = resolve_index_with_history(
+        &current,
+        std::slice::from_ref(&previous),
+        None,
+        Some(&old_token),
+    )
+    .unwrap();
+    assert_eq!(index, 1);
+    assert_eq!(current.fences[index].control_id, "uia:email-field");
+}
+
+#[rstest]
+fn rebind_never_retargets_a_removed_or_ambiguous_element() {
+    let before_raw = json!({"root": {
+        "runtime_id": "root", "control_type": "ControlType.Window",
+        "children": [{
+            "runtime_id": "removed", "control_type": "ControlType.Button",
+            "name": "Old", "children": []
+        }]
+    }});
+    let (before, previous) = normalize(&before_raw).unwrap();
+    let old_token = before["elements"][1]["element_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Current tree has a different element: the old token must be rejected,
+    // never silently retargeted to an unrelated control.
+    let after_raw = json!({"root": {
+        "runtime_id": "root", "control_type": "ControlType.Window",
+        "children": [{
+            "runtime_id": "new", "control_type": "ControlType.Button",
+            "name": "New", "children": []
+        }]
+    }});
+    let (_, current) = normalize(&after_raw).unwrap();
+    assert!(
+        resolve_index_with_history(
+            &current,
+            std::slice::from_ref(&previous),
+            None,
+            Some(&old_token),
+        )
+        .is_err()
+    );
 }
 
 #[cfg(windows)]

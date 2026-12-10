@@ -483,6 +483,9 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         }}
                     }}}
                 }, {
+                    "if": {"properties": {"method": {"const": "accessibility_snapshot"}}},
+                    "then": {"properties": {"params": accessibility_snapshot_params_schema()}}
+                }, {
                     "if":{"properties":{"method":{"const":"recording_start"}}},
                     "then":{"properties":{"params":{"type":"object","additionalProperties":false,
                         "properties":{"request":{"type":"object","additionalProperties":false,
@@ -517,6 +520,20 @@ fn task_id_schema() -> Value {
         "additionalProperties": false,
         "required": ["task_id"],
         "properties": {"task_id": {"type": "string"}}
+    })
+}
+
+fn accessibility_snapshot_params_schema() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+            "max_nodes": {"type": "integer", "minimum": 1, "maximum": 5000},
+            "max_depth": {"type": "integer", "minimum": 1, "maximum": 32},
+            "scope": {"type":"string","enum":["all","document","chrome"],"default":"all","description":"document walks only the active web Document subtree; chrome keeps the window shell; all is the full window."},
+            "diff": {"type":"boolean","default":false,"description":"Return only nodes added, removed, or changed since the prior snapshot in this task."},
+            "disable_diff": {"type":"boolean","default":false,"description":"Force a full refresh even when diff is requested."}
+        }
     })
 }
 

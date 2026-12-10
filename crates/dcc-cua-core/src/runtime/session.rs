@@ -156,6 +156,7 @@ impl ComputerUseSession {
             target: None,
             observation: None,
             latest_target_frame_digest: None,
+            last_accessibility_snapshot: None,
             sdk_element_tokens: None,
             #[cfg(any(windows, test))]
             observed_element_bounds: None,
@@ -1202,6 +1203,7 @@ impl ComputerUseSession {
         }
         self.observation = None;
         self.latest_target_frame_digest = None;
+        self.last_accessibility_snapshot = None;
         self.post_action_live_sequence_fence = None;
         #[cfg(windows)]
         {
@@ -2170,31 +2172,5 @@ impl ComputerUseSession {
             .collect::<Vec<_>>();
         mark_foreground_window(&mut windows);
         Ok(windows)
-    }
-
-    pub(super) fn ensure_active(&self) -> ComputerUseResult<()> {
-        if let Some(authorization) = &self.native_task_authorization {
-            authorization.validate(
-                &self.session_id,
-                self.scope.process_id.unwrap_or_default(),
-                self.scope.window_handle.unwrap_or_default(),
-            )?;
-        }
-        if self.active {
-            Ok(())
-        } else {
-            Err(ComputerUseError::new(
-                ComputerUseErrorCode::BackendUnavailable,
-                "Computer Use session is not active",
-            ))
-        }
-    }
-
-    fn validate_target_policy(&self, target: &WindowTarget) -> ComputerUseResult<()> {
-        crate::window_target::validate_target_policy_with_authorization(
-            target,
-            &self.session_id,
-            self.native_task_authorization.as_deref(),
-        )
     }
 }

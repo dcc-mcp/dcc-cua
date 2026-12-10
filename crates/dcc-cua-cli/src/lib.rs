@@ -1,3 +1,7 @@
+// The MCP tool-definition JSON schema nests many conditional branches in a
+// single json! invocation; raise the default recursion limit for that macro.
+#![recursion_limit = "256"]
+
 use std::env;
 use std::ffi::OsString;
 use std::fs;

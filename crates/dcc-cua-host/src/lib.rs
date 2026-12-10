@@ -552,6 +552,15 @@ enum Request {
         #[allow(dead_code)]
         #[serde(default = "default_accessibility_snapshot_max_nodes")]
         max_nodes: u32,
+        /// Snapshot walk scope: all, document, or chrome.
+        #[serde(default)]
+        scope: Option<String>,
+        /// Return only nodes changed since the previous observation.
+        #[serde(default)]
+        diff: bool,
+        /// Force a full refresh even when `diff` is requested.
+        #[serde(default)]
+        disable_diff: bool,
     },
     VerifyState {
         session_id: String,

@@ -21,9 +21,9 @@ use super::{
     capture_visible_window, exact_window_capture_route, exact_window_pixel_evidence,
 };
 use super::{
-    UiaAction, UiaTarget, WindowsForegroundRelation, WindowsRawInputSnapshot,
+    UiaAction, UiaSnapshotScope, UiaTarget, WindowsForegroundRelation, WindowsRawInputSnapshot,
     WindowsWindowIdentity,
-    snapshot::{TOKEN_PREFIX, normalize, resolve_index},
+    snapshot::{TOKEN_PREFIX, normalize, resolve_index_with_history},
 };
 #[cfg(windows)]
 use crate::visible_capture::{
@@ -1371,10 +1371,11 @@ fn snapshot_normalization_emits_flat_agent_friendly_elements() {
             .unwrap()
             .starts_with(TOKEN_PREFIX)
     );
-    let index_only = resolve_index(&state, Some(1), None).unwrap_err();
+    let index_only = resolve_index_with_history(&state, &[], Some(1), None).unwrap_err();
     assert!(matches!(index_only, super::UiaError::InvalidAction(_)));
     assert_eq!(
-        resolve_index(&state, None, elements[1]["element_token"].as_str()).unwrap(),
+        resolve_index_with_history(&state, &[], None, elements[1]["element_token"].as_str())
+            .unwrap(),
         1
     );
     let fence = &state.fences[1];
@@ -1399,8 +1400,8 @@ fn stale_or_foreign_tokens_are_rejected() {
         "policy_tier": "task_grant", "children": []
     }});
     let (_, state) = normalize(&raw).unwrap();
-    assert!(resolve_index(&state, None, Some("dcc-wuia:old:0")).is_err());
-    assert!(resolve_index(&state, Some(99), None).is_err());
+    assert!(resolve_index_with_history(&state, &[], None, Some("dcc-wuia:old:0")).is_err());
+    assert!(resolve_index_with_history(&state, &[], Some(99), None).is_err());
 }
 
 #[rstest]
@@ -2164,6 +2165,16 @@ fn foreground_activation_platform_contract_refuses_unbounded_or_open_metadata(
         _ => unreachable!(),
     }
     assert!(serde_json::from_value::<crate::WindowsForegroundActivationDiagnostic>(value).is_err());
+}
+
+#[rstest]
+fn snapshot_scope_wire_round_trip() {
+    for wire in ["all", "document", "chrome"] {
+        let scope = UiaSnapshotScope::from_wire(wire).expect("valid scope");
+        assert_eq!(scope.as_wire(), wire);
+    }
+    assert!(UiaSnapshotScope::from_wire("unknown").is_none());
+    assert_eq!(UiaSnapshotScope::default(), UiaSnapshotScope::All);
 }
 
 #[cfg(windows)]
