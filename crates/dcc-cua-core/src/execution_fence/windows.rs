@@ -262,6 +262,19 @@ impl PlatformFence {
         let ready = ready_rx.recv_timeout(FENCE_START_TIMEOUT);
         drop(cross_process_registration_gate);
 
+        // The cross-process gate may be held for the full startup window. If
+        // the user interrupted while we waited for it, do not report a
+        // successfully started fence: run_fence signals readiness before it
+        // checks the interrupt generation, so success here would leave an
+        // interrupted fence marked ready. Fail with cleanup instead.
+        if interrupt_generation_changed(generation, interrupt_generation()) {
+            stop.store(true, Ordering::Release);
+            let _ = thread.join();
+            return Err(FenceError::Backend(
+                "execution fence start was interrupted while acquiring capture exclusion".into(),
+            ));
+        }
+
         match ready {
             Ok(Ok(())) => Ok(Self {
                 input_suppression,
