@@ -12,10 +12,12 @@ fn manifest_publishes_skill_capability_degradation_contract() {
     assert_eq!(contract["stateful_skills"], json!(["ui-control"]));
     assert_eq!(contract["error_kind_field"], "error.kind");
     assert_eq!(contract["never_report"], json!(["skill-already-loaded"]));
-    assert!(contract["next_hop_route"]
-        .as_str()
-        .unwrap()
-        .contains("--pixels-only"));
+    assert!(
+        contract["next_hop_route"]
+            .as_str()
+            .unwrap()
+            .contains("--pixels-only")
+    );
 }
 
 #[rstest]

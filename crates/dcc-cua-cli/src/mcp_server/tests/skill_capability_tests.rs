@@ -26,7 +26,12 @@ async fn load_skill_returns_typed_degradation_not_already_loaded() {
     assert_eq!(error["reason_code"], error["kind"]);
     assert_eq!(payload["loaded"], false);
     assert_eq!(payload["registered_tools"], json!([]));
-    assert!(error["next_hop"].as_str().unwrap().contains("--pixels-only"));
+    assert!(
+        error["next_hop"]
+            .as_str()
+            .unwrap()
+            .contains("--pixels-only")
+    );
 }
 
 #[rstest]
