@@ -494,6 +494,52 @@ fn buddy_hooks_roundtrip_lifecycle_status_interaction_and_yield_restore() {
     assert_eq!(restores, vec![yield_req.token]);
 }
 
+#[rstest]
+#[case(true)]
+#[case(false)]
+fn condition_wait_reports_pending_then_verified_or_interrupted(#[case] completed: bool) {
+    let (client, emitted, _) = mock_buddy_pair();
+    let target = TargetRef {
+        pid: Some(42),
+        hwnd: Some(100),
+        ..Default::default()
+    };
+    let guard = ObserveGuard::begin_wait(&client, "condition", Some(target)).expect("wait guard");
+    if completed {
+        guard.finish(true);
+    } else {
+        drop(guard);
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while emitted.lock().unwrap().len() < 4 {
+        assert!(Instant::now() < deadline, "missing wait feedback");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let events: Vec<BuddyEvent> = emitted
+        .lock()
+        .unwrap()
+        .iter()
+        .filter_map(|cmd| match cmd {
+            BuddyCommand::Emit { event, .. } => Some(event.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        matches!(&events[0], BuddyEvent::Status { status: BuddyStatus::Busy, target: Some(t), .. } if t.hwnd == Some(100))
+    );
+    assert!(matches!(
+        &events[1],
+        BuddyEvent::Orav {
+            phase: OravPhase::Verify,
+            ok: None,
+            ..
+        }
+    ));
+    assert!(
+        matches!(&events[2], BuddyEvent::Orav { phase: OravPhase::Verify, ok: Some(ok), .. } if *ok == completed)
+    );
+}
+
 struct FailingSyncTransport;
 
 impl BuddyTransport for FailingSyncTransport {
