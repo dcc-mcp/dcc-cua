@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.0](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.5.1...dcc-cua-browser-extension-v0.6.0) (2026-12-10)
+
+
+### Features
+
+* wire browser tab group lookup into task routes ([ebc3fcb](https://github.com/dcc-mcp/dcc-cua/commit/ebc3fcb04213dedfd797279bd76d9b6d4a1c81d8))
+
 ## [0.5.1](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.5.0...dcc-cua-browser-extension-v0.5.1) (2026-12-08)
 
 
