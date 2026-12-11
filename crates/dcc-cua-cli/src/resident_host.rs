@@ -6,6 +6,39 @@ use dcc_cua_client::{HostClient, SnapshotTransport};
 use dcc_cua_core::{ComputerUseDriver, ComputerUseWindowQuery};
 use serde_json::{Value, json};
 
+pub(crate) fn apply_dispatch_context(
+    method: &str,
+    params: &mut serde_json::Value,
+) -> Result<(), String> {
+    if method == "open_session"
+        && let Some(grant) = params
+            .get_mut("grant")
+            .and_then(serde_json::Value::as_object_mut)
+        && let Some(context) = dcc_cua_host::AgentContext::resolve(grant.get("agent_context"))?
+    {
+        grant.insert("agent_context".into(), json!(context));
+    }
+    Ok(())
+}
+
+pub(crate) fn parse_host_batch(
+    value: serde_json::Value,
+) -> Result<Vec<HostBatchRequest>, Box<dyn std::error::Error>> {
+    let requests = value
+        .as_array()
+        .ok_or("host-batch JSON must be an array of {method, params} objects")?;
+    requests
+        .iter()
+        .enumerate()
+        .map(|(index, request)| {
+            dcc_cua_protocol::RequestEnvelope::from_value(request)
+                .map_err(|error| format!("host-batch request {index}: {error}").into())
+        })
+        .collect()
+}
+
+type HostBatchRequest = dcc_cua_protocol::RequestEnvelope;
+
 pub(crate) fn desktop_context_non_interactive() -> bool {
     #[cfg(windows)]
     {

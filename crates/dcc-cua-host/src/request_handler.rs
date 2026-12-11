@@ -31,7 +31,6 @@ async fn handle_request_inner(
     cancellation_registry: &CancellationRegistry,
     request: Request,
 ) -> Result<(Value, Option<Vec<u8>>), HostError> {
-    security_services.require_provider_transport_request(&request)?;
     if let Request::Hello(params) = &request {
         if snapshot_transport.is_some() {
             return Err(HostError::Protocol(
@@ -61,7 +60,6 @@ async fn handle_request_inner(
     let mode = snapshot_transport
         .ok_or_else(|| HostError::Protocol("hello is required before stateful requests".into()))?;
     let agent_name = connection.agent_name.clone();
-    task_authorization_scope::enforce_task_authorized_method(connection, &request)?;
     // Buddy liveness probing/reconnect happens in the outer request boundary
     // (request_timing.rs), before the trusted-overlay PID scope is computed.
     let ConnectionSessions {
@@ -71,7 +69,7 @@ async fn handle_request_inner(
         desktops: desktop_sessions,
         launches: launch_sessions,
         buddy: buddy_client,
-        allow_buddy_reconnect: _,
+        allow_buddy_reconnect,
         last_buddy_connect_attempt: _,
     } = connection;
     buddy::clear_trusted_overlay_pid_if_disconnected(buddy_client, connection_id);
@@ -79,6 +77,7 @@ async fn handle_request_inner(
         request,
         sessions,
         buddy_client,
+        allow_buddy_reconnect.then_some(agent_name.as_str()),
         security_services,
     )
     .await
@@ -667,12 +666,13 @@ async fn handle_request_inner(
                 &mut session,
             )
             .await?;
-            let buddy_owns_cursor = buddy::attach_open_window(
+            let (buddy_owns_cursor, agent_buddy) = buddy::attach_open_window(
                 connection,
                 &mut session,
                 &input_target,
                 &target,
                 task_authorization.is_some(),
+                grant.agent_context.take(),
             )
             .await?;
             let status = session.status();
@@ -707,6 +707,7 @@ async fn handle_request_inner(
             connection.windows.insert(
                 session_id.clone(),
                 HostSession {
+                    agent_buddy,
                     extension_observation: None,
                     runtime_session_id,
                     target_process_id,
@@ -1772,7 +1773,7 @@ async fn handle_request_inner(
             };
             let before_frame_digest = host.session.latest_target_frame_digest();
             let before_windows = host.session.capture_window_list_snapshot();
-            let feedback_target = if buddy_client.is_connected() {
+            let feedback_target = if buddy::feedback_connected(buddy_client) {
                 buddy::observed_action_target(
                     host.target_process_id,
                     host.target_window_handle,
@@ -2190,7 +2191,9 @@ async fn handle_request_inner(
         Request::StopSession { session_id } => {
             let mut host = take_connection_session(sessions, &session_id)?;
             let result = timed(Phase::SessionCleanup, host.session.stop()).await?;
-            buddy::emit_session_end(buddy_client, connection_id, &session_id);
+            if host.agent_buddy.is_none() {
+                buddy::emit_session_end(buddy_client, connection_id, &session_id);
+            }
             Ok((session_stopped_response(&session_id, result), None))
         }
     }

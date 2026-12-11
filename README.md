@@ -632,6 +632,62 @@ messaging, and MCP commands keep their protocol-specific stdout framing.
 
 ### Connection, task and observation lifetimes
 
+A dispatcher can identify an agent to the visual companion on the first
+`tools/call` for `start_task`. Set `params._meta.agent_context` to an object
+such as `{"session_id":"maya-modeler","parent_session_id":"lead","role":"model","label":"Modeler"}`.
+Allocate the session ID when dispatching the worker and reuse it for its MCP
+and CUA calls. Concurrent siblings receive distinct IDs. Parent and label are
+optional. The role defaults to `lead` and also accepts `model`, `rig`, `skin`,
+`anim`, `param`, `lookdev`, and `code`.
+
+MCP servers and direct CLI workers inherit dispatch defaults from
+`DCC_MCP_AGENT_SESSION_ID`, `DCC_MCP_AGENT_PARENT_SESSION_ID`,
+`DCC_MCP_AGENT_ROLE`, and `DCC_MCP_AGENT_LABEL`. Explicit metadata overrides
+the optional defaults. The session ID must agree when supplied both ways.
+Window feedback uses the native PID and HWND bound during session startup.
+The Host keeps its task ID and capabilities independent of companion identity.
+Shared actors require a v2 companion with connection-owned starts. Each CUA
+attachment registers, reports activity, and detaches on one acknowledged IPC
+stream so another attachment can keep the same actor active.
+
+For an interactive DCC launch or reconnect, the official CUA skill calls
+`prepare_workspace` after reporting the new task binding and before the
+first editing action. Pass `{"task_id":"<task-id>"}` on that connection. It
+selects the profile from the bound process image and title, uses the existing
+grants, runs welcome recovery, and reports the verification observation.
+A read-only task returns `not_interactive`. Discovery and ordinary desktop
+tasks do not trigger workspace preparation.
+
+On Windows, call `dismiss_welcome` on the same open task to recover a recognized
+English startup screen or Simplified Chinese Maya Application Home. For Blender, Maya, or Houdini use an exact `pixels_only`
+window grant with `get_window_state`, `snapshot`, and `execute_action`. Grant
+only the non-secret `raw_input` actions the profile needs. Blender Quick Setup
+uses a click on the observed Continue control; the ordinary Blender splash
+uses `keypress` Escape. Maya Application Home uses its Go to Maya button.
+Houdini Start Here requires its product-specific cards and a unique Close
+label. In an Unreal semantic task, an introductory tutorial additionally
+requires a unique, current Close this Message button and a semantic click grant.
+For Simplified Chinese Maya, the exit must read `转到 Maya` and match the
+App Home navigation labels `最近`, `快速入门`, `学习`, and `社区`. Generic close or confirmation text is never a dismissal target. Simplified Chinese Unreal project selection and
+tutorial panels require operator handling; a translated close tooltip alone
+does not identify a welcome screen. The Unreal project chooser requires
+operator selection.
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"dismiss_welcome","arguments":{"task_id":"<task-id>","profile":"blender"}}}
+```
+
+If activation is needed, grant `change_window_state` and call it separately
+with `operation: activate`. Recognition uses passive snapshots, local Windows
+OCR, the installed application profile, and the process image for the exact
+HWND. Each gesture uses its own observation ID and the normal foreground input
+guard. The result includes the action IDs and verification observation.
+`workspace_observed` needs no input. `dismissed` confirms the recognized
+transition. An unrecognized or protected screen, missing affordance, or
+unverified transition needs inspection. Repeating the call on the same task
+preserves the fence around a previously attempted gesture. Only a verified
+workspace or another recognized stage permits the flow to advance.
+
 Keep one `dcc-cua mcp-server` stdio connection open for the entire automation
 loop: `start_task` → `dcc_cua_task_call` (`snapshot`, then `execute_action`,
 then another observation as needed) → `stop_task`. Use the returned `task_id`

@@ -506,6 +506,15 @@ pub(super) fn tool_definitions() -> Vec<Value> {
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}
         }),
+        json!({"name":"prepare_workspace","title":"Prepare an interactive DCC workspace",
+            "description":"After reporting the exact binding on interactive DCC startup or reconnect, prepare the existing task. Detect the bound application profile and dismiss recognized startup screens. Read-only tasks and other applications receive no input. Separately granted activation must precede this call if needed.",
+            "inputSchema":task_id_schema()}),
+        json!({
+            "name":"dismiss_welcome","title":"Dismiss a recognized startup screen",
+            "description":"On an open exact Windows task, inspect a passive native snapshot, dismiss only a recognized startup screen and verify the transition. Supports English screens and Simplified Chinese Maya Application Home. Requires get_window_state, snapshot, execute_action and the corresponding raw click/keypress grants. For an Unreal introductory tutorial use a semantic task with a fresh enabled Close this Message button and semantic click authorization. The caller handles foreground activation.",
+            "inputSchema":{"type":"object","additionalProperties":false,"required":["task_id","profile"],
+                "properties":{"task_id":{"type":"string"},"profile":{"type":"string","enum":["blender","maya","houdini","ue"]}}}
+        }),
     ];
     recording_audio::configure_schema(&mut tools[0]);
     tools[0]["inputSchema"]["properties"]["allow_native_capture_popup_keyboard"] =

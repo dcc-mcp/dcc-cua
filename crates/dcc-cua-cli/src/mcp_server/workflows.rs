@@ -22,6 +22,7 @@ impl TaskAuthorizationServer {
     pub(super) async fn start_workflow_task(
         &mut self,
         mut arguments: Value,
+        agent_context: Option<dcc_cua_host::AgentContext>,
     ) -> Result<Value, String> {
         let recipe = required_string(&arguments, "workflow_recipe_id")?.to_owned();
         arguments
@@ -55,7 +56,8 @@ impl TaskAuthorizationServer {
             let (pid, hwnd) = self.derive_workflow_window(&workflow_id).await?;
             arguments["target_process_id"] = json!(pid);
             arguments["target_window_handle"] = json!(hwnd);
-            let prepared = self.prepare_scoped_task(arguments, Some(&workflow_id))?;
+            let prepared =
+                self.prepare_scoped_task(arguments, Some(&workflow_id), agent_context)?;
             let task_id = required_string(&prepared, "task_id")?.to_owned();
             let proposal = self
                 .proposals

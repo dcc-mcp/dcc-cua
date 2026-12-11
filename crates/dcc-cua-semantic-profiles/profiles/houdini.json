@@ -10,7 +10,8 @@
   "selectors": [
     {
       "application_names": [
-        "houdini.exe"
+        "houdini.exe",
+        "houdinifx.exe"
       ],
       "window_title_contains": [
         "Houdini"

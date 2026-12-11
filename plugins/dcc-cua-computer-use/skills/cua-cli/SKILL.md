@@ -39,6 +39,22 @@ replace the requested UI gestures or their evidence.
 Before the first observation or input, report
 `provider=dcc-cua runtime=<version> pid=<pid> hwnd=<hwnd>` for the bound target.
 
+### Prepare an interactive DCC workspace
+
+On an authorized interactive launch, scene reopen, or reconnect for Blender,
+Maya, Houdini, or Unreal, run the workspace-preparation phase automatically.
+First bind the exact PID/HWND with `start_task` and publicly report the
+returned provider, runtime and native target. Use a separately granted
+`change_window_state` activation on this task only if needed, then call
+`prepare_workspace` with `{"task_id":"<task-id>"}` on the same connection.
+The provider selects the profile and runs the bounded observe/act/verify flow.
+For an earlier runtime that does not advertise this tool, inspect the exact
+window with the existing scoped snapshot flow and yield on uncertain screens.
+Continue editing on `dismissed` or `workspace_observed`; inspect the fresh
+observation or yield on any other status. For an inspection, discovery or
+read-only task, take the requested observation directly. Preserve the original
+task's method and action grant and serialize physical input with other callers.
+
 ## Recognize complex work
 
 Use a bounded decision program automatically when the next actions depend on
@@ -188,7 +204,6 @@ a running companion or calls the installed Buddy CLI's `ensure` operation.
 If Buddy is missing or disabled, the task uses CUA's native feedback.
 
 - **Companion overlay daemon (`dcc-buddy` v0.2.2+)**: `dcc-buddy daemon` runs `dcc-buddy-daemon` out-of-process, tracks target window Z-order, clamps maximized windows to `MONITORINFO::rcWork` with DPI-safe header dock slots, and ghost-fades (`18%` alpha) + dodges aside when the human pointer approaches.
-- **Closed-loop ORAV gate before scene scripts or recordings**: Always inspect the initial exact-window `snapshot` first; if a startup splash card, welcome screen, or modal dialog (e.g. Blender Welcome Splash, Maya Home/Warning dialog) obscures the workspace, decide and execute the dismissal action via `dcc-cua` and verify with a fresh post-action snapshot before proceeding.
 - **Automatic `dcc-cua-host` telemetry**: `OpenSession` / `OpenDesktopSession`
   emits `SessionStart`, `StopSession` / `StopDesktopSession` emits `SessionEnd`,
   `Snapshot` / `DesktopSnapshot` emits `Status(capture)` + `Orav(observe)`, and

@@ -32,8 +32,7 @@ dependencies = [
 [[package]]
 name = "agent-buddy-client"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8583f280fec088099dc2f1708beb05cf3a6e1794f1b10b7e83b9d913a7b5cb61"
+source = "git+https://github.com/dcc-mcp/agent-buddy.git?rev=9f9d81f486b9a072f6255964060557590ed5a4dc#9f9d81f486b9a072f6255964060557590ed5a4dc"
 dependencies = [
  "agent-buddy-protocol",
  "ipckit",
@@ -44,8 +43,7 @@ dependencies = [
 [[package]]
 name = "agent-buddy-protocol"
 version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fcf683972011276d967b8612826851b49053036ec0ec622dfc04a391ec974e7b"
+source = "git+https://github.com/dcc-mcp/agent-buddy.git?rev=9f9d81f486b9a072f6255964060557590ed5a4dc#9f9d81f486b9a072f6255964060557590ed5a4dc"
 dependencies = [
  "serde",
  "serde_json",
@@ -1258,6 +1256,7 @@ dependencies = [
  "thiserror 2.0.19",
  "tokio",
  "uuid",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "zip",
 ]
@@ -1555,6 +1554,8 @@ dependencies = [
  "uniffi_core",
  "uuid",
  "windows 0.61.3",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-sys 0.61.2",
  "winnow 1.0.4",
  "x11rb",

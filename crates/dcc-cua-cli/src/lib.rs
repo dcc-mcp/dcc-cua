@@ -39,6 +39,7 @@ mod profile_context;
 mod profile_package;
 mod profile_state;
 mod resident_host;
+use resident_host::{apply_dispatch_context, parse_host_batch};
 mod secret_vault;
 mod semantic_memory;
 mod semantic_profile;
@@ -706,7 +707,8 @@ fn window_wait_request(
 
 async fn host_call(flags: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let method = flag_value(flags, "--method").ok_or("host-call requires --method NAME")?;
-    let params = json_arguments(flags)?;
+    let mut params = json_arguments(flags)?;
+    apply_dispatch_context(&method, &mut params)?;
     let snapshot_transport = snapshot_transport(flags)?;
     let mut connection = connect_host(flags, snapshot_transport).await?;
     let response = connection.client_mut().request(method, params).await?;
@@ -744,7 +746,10 @@ async fn host_interrupt_all(flags: &[String]) -> Result<(), Box<dyn std::error::
 }
 
 async fn host_batch(flags: &[String]) -> Result<(), Box<dyn std::error::Error>> {
-    let requests = parse_host_batch(json_arguments(flags)?)?;
+    let mut requests = parse_host_batch(json_arguments(flags)?)?;
+    for request in &mut requests {
+        apply_dispatch_context(&request.method, &mut request.params)?;
+    }
     let snapshot_transport = snapshot_transport(flags)?;
     let mut connection = connect_host(flags, snapshot_transport).await?;
     let requests = requests.into_iter().enumerate().map(|(index, request)| {
@@ -1502,7 +1507,9 @@ fn parse_jsonl_envelope(line: &str) -> Result<(JsonlRequest, ResponseProjection)
     let line = line.strip_prefix('\u{feff}').unwrap_or(line);
     let value: serde_json::Value = serde_json::from_str(line)
         .map_err(|error| format!("JSONL request is invalid JSON: {error}"))?;
-    let request = RequestEnvelope::from_value(&value).map_err(|error| format!("JSONL {error}"))?;
+    let mut request =
+        RequestEnvelope::from_value(&value).map_err(|error| format!("JSONL {error}"))?;
+    apply_dispatch_context(&request.method, &mut request.params)?;
     let projection = ResponseProjection::parse(&value)?;
     Ok((request, projection))
 }
@@ -1654,24 +1661,6 @@ async fn write_jsonl_response<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
-fn parse_host_batch(
-    value: serde_json::Value,
-) -> Result<Vec<HostBatchRequest>, Box<dyn std::error::Error>> {
-    let requests = value
-        .as_array()
-        .ok_or("host-batch JSON must be an array of {method, params} objects")?;
-    requests
-        .iter()
-        .enumerate()
-        .map(|(index, request)| {
-            RequestEnvelope::from_value(request)
-                .map_err(|error| format!("host-batch request {index}: {error}").into())
-        })
-        .collect()
-}
-
-type HostBatchRequest = RequestEnvelope;
-
 fn snapshot_transport(flags: &[String]) -> Result<SnapshotTransport, Box<dyn std::error::Error>> {
     match flag_value(flags, "--snapshot-transport").as_deref() {
         None | Some("binary_frame") => Ok(SnapshotTransport::BinaryFrame),
@@ -1821,7 +1810,10 @@ async fn desktop_snapshot(
     flags: &[String],
 ) -> Result<(), Box<dyn std::error::Error>> {
     let output = flag_value(flags, "--output").unwrap_or_else(|| "desktop.png".into());
-    let mut buddy = dcc_cua_host::CliBuddySession::connect("dcc-cua-desktop-snapshot-cli");
+    let mut buddy = dcc_cua_host::CliBuddySession::connect_dispatched(
+        "dcc-cua-desktop-snapshot-cli",
+        dcc_cua_host::AgentContext::resolve(None)?,
+    );
     let _ = buddy.start_desktop();
     let snapshot = buddy
         .scope_trusted_overlay(async {

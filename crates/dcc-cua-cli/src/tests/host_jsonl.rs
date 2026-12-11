@@ -5,6 +5,14 @@ use tokio::io::AsyncReadExt;
 use super::*;
 
 #[rstest]
+fn invalid_dispatch_context_is_a_per_request_parse_error() {
+    let invalid = json!({"method":"open_session", "params":{"grant":{"agent_context":null}}});
+    assert!(parse_jsonl_envelope(&invalid.to_string()).is_err());
+    let (next, _) = parse_jsonl_envelope(r#"{"method":"ping","params":{}}"#).unwrap();
+    assert_eq!(next.method, "ping");
+}
+
+#[rstest]
 fn metrics_record_host_request_and_batch_latency() {
     let mut metrics = HostJsonlMetrics::default();
     metrics.record_request_latency(std::time::Duration::from_millis(7));

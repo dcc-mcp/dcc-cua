@@ -28,6 +28,7 @@ use error_projection::{
     remote_error_field,
 };
 pub(crate) use framing::Framing;
+mod welcome;
 mod workflows;
 
 use std::collections::BTreeMap;
@@ -273,6 +274,9 @@ impl TaskSurface {
 }
 
 struct TaskProposal {
+    #[cfg(windows)]
+    welcome_pending: Option<welcome::Screen>,
+    agent_context: Option<dcc_cua_host::AgentContext>,
     workflow_id: Option<String>,
     user_action_required: Option<String>,
     surface: TaskSurface,
@@ -526,7 +530,23 @@ impl TaskAuthorizationServer {
             }
         } else {
             let result = match name {
-                "start_task" => self.start_automatic_task(arguments).await.map(tool_result),
+                "start_task" => {
+                    let context =
+                        dcc_cua_host::AgentContext::resolve(params.pointer("/_meta/agent_context"));
+                    match context {
+                        Ok(context) => self
+                            .start_automatic_task(arguments, context)
+                            .await
+                            .map(tool_result),
+                        Err(error) => Err(error),
+                    }
+                }
+                "prepare_workspace" => Box::pin(self.prepare_workspace(arguments))
+                    .await
+                    .map(tool_result),
+                "dismiss_welcome" => Box::pin(self.dismiss_welcome(arguments))
+                    .await
+                    .map(tool_result),
                 "stop_task" => self.revoke_task(arguments).await.map(tool_result),
                 "task_status" => self.task_status(arguments).map(tool_result),
                 "dcc_cua_metrics" => Ok(tool_result(self.performance.report())),
@@ -570,14 +590,11 @@ impl TaskAuthorizationServer {
         Ok(self.performance.report())
     }
 
-    fn prepare_task(&mut self, arguments: Value) -> Result<Value, String> {
-        self.prepare_scoped_task(arguments, None)
-    }
-
     fn prepare_scoped_task(
         &mut self,
         arguments: Value,
         owned_workflow: Option<&str>,
+        agent_context: Option<dcc_cua_host::AgentContext>,
     ) -> Result<Value, String> {
         let input: PrepareTaskInput = serde_json::from_value(arguments)
             .map_err(|error| format!("invalid task request: {error}"))?;
@@ -728,6 +745,9 @@ impl TaskAuthorizationServer {
             },
         )?;
         let proposal = TaskProposal {
+            #[cfg(windows)]
+            welcome_pending: None,
+            agent_context,
             workflow_id: None,
             user_action_required: None,
             surface: input.surface,
@@ -749,15 +769,15 @@ impl TaskAuthorizationServer {
         Ok(payload)
     }
 
-    async fn start_automatic_task(&mut self, arguments: Value) -> Result<Value, String> {
+    async fn start_automatic_task(
+        &mut self,
+        arguments: Value,
+        context: Option<dcc_cua_host::AgentContext>,
+    ) -> Result<Value, String> {
         if arguments.get("workflow_recipe_id").is_some() {
-            return self.start_workflow_task(arguments).await;
+            return self.start_workflow_task(arguments, context).await;
         }
-        self.start_exact_task(arguments).await
-    }
-
-    async fn start_exact_task(&mut self, arguments: Value) -> Result<Value, String> {
-        let prepared = self.prepare_task(arguments)?;
+        let prepared = self.prepare_scoped_task(arguments, None, context)?;
         let proposal_id = prepared["task_id"]
             .as_str()
             .expect("a prepared task always has an id")
@@ -1384,6 +1404,9 @@ fn task_session_grant_with_receipt(
         "allow_browser_download": allow_browser_download,
         "allow_trusted_confirmation": true,
     });
+    if let Some(context) = &proposal.agent_context {
+        grant["agent_context"] = json!(context);
+    }
     if let Some(receipt) = receipt {
         grant["task_authorization_id"] = json!(receipt.authorization_id);
         grant["task_authorization_window_capability"] = json!(receipt.window_capability);
@@ -1927,6 +1950,7 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 
 fn mcp_instructions() -> String {
     let mut instructions = "Call start_task once with the exact target and bounded task scope. The connected Agent Host owns user authorization; DCC-CUA does not show a second confirmation card. Reuse the user's existing task authorization when it covers the target, origins and actions; a bounded runtime lease is not a request for another user approval. Browser preparation and a fresh task lease may be obtained automatically within that authorization. Ask for missing factual information rather than repeating permission questions. Honor Escape and revoked grants, and never blindly replay an action with unknown completion. Report provider/runtime/PID/HWND before the first observation or input, then use dcc_cua_task_call and verify every mutation.".to_owned();
+    instructions.push_str(" After publicly reporting a new interactive DCC task binding on launch or reconnect, call prepare_workspace on that task before the first edit. Inspection-only tasks proceed directly to their authorized readback.");
     if let Some(notice) = crate::update_notice::mcp_notice() {
         instructions.push_str("\n\n");
         instructions.push_str(&notice);

@@ -42,6 +42,7 @@ pub(super) fn evidence_epoch_sync_plan(
 }
 
 pub(super) struct HostSession {
+    pub(super) agent_buddy: Option<crate::CliBuddySession>,
     pub(super) extension_observation: Option<crate::extension_input::ExtensionObservation>,
     pub(super) runtime_session_id: String,
     pub(super) target_process_id: u32,

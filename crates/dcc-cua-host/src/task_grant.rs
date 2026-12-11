@@ -48,6 +48,8 @@ impl TaskObservationMode {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TaskGrant {
+    #[serde(default)]
+    pub(super) agent_context: Option<crate::AgentContext>,
     pub(super) task_grant_id: String,
     pub(super) application_label: String,
     #[serde(default)]

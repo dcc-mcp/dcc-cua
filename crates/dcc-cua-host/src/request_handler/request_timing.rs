@@ -19,6 +19,25 @@ pub(crate) fn is_feedback_request(request: &Request) -> bool {
     )
 }
 
+// Optional presentation recovery belongs to activity producers. Diagnostic
+// methods must remain usable for an interrupted or expired session.
+pub(crate) fn window_actor_activity(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Snapshot { .. }
+            | Request::WaitFor { .. }
+            | Request::AccessibilitySnapshot { .. }
+            | Request::ExecuteAction { .. }
+            | Request::ExecuteActionSequence(_)
+            | Request::CapturePreparationSnapshot(_)
+            | Request::BrowserSnapshot { .. }
+            | Request::BrowserNavigate { .. }
+            | Request::BrowserClick { .. }
+            | Request::BrowserType { .. }
+            | Request::BrowserPointer { .. }
+    )
+}
+
 /// Replay a launch tracked while the companion was absent. It publishes the
 /// same registration and waiting status as an original launch, using only the
 /// stored label and PID (never command lines or executable paths).
@@ -59,6 +78,14 @@ pub(crate) async fn handle_request_with_security_services(
         _ => Kind::Other,
     };
     measure_request(security_services.timing_observer.clone(), kind, async {
+        security_services.require_provider_transport_request(&request)?;
+        if snapshot_transport.is_some() {
+            task_authorization_scope::enforce_task_authorized_method(sessions, &request)?;
+        } else if !matches!(request, Request::Hello(_)) {
+            return Err(HostError::Protocol(
+                "hello is required before stateful requests".into(),
+            ));
+        }
         // At session-open boundaries, probe/reconnect the daemon before the
         // trusted-overlay PID scope is read. A stale `is_connected` flag after
         // a daemon restart would otherwise scope the request with a PID from
@@ -82,6 +109,13 @@ pub(crate) async fn handle_request_with_security_services(
             // for healthy sessions, and the failed session keeps its
             // suppression flag so the next feedback request retries it.
             for host in sessions.windows.values_mut() {
+                if host
+                    .agent_buddy
+                    .as_ref()
+                    .is_some_and(|actor| actor.lease_alive())
+                {
+                    continue;
+                }
                 let _ = host.session.restore_upstream_cursor_marker().await;
             }
             for host in sessions.desktops.values_mut() {
@@ -96,6 +130,28 @@ pub(crate) async fn handle_request_with_security_services(
             None
         };
         let evidence_route = window_evidence_epoch_route(&request);
+        if sessions.allow_buddy_reconnect
+            && sessions.buddy.is_connected()
+            && window_actor_activity(&request)
+            && let Some((id, grant, capability, _)) = request.window_method_scope()
+            && sessions
+                .windows
+                .get(id)
+                .and_then(|host| host.agent_buddy.as_ref())
+                .is_some_and(|actor| !actor.lease_alive())
+        {
+            let host = authorized_session(&mut sessions.windows, id, grant, capability).await?;
+            buddy::reattach_actor(host, &sessions.buddy, &sessions.agent_name).await;
+        }
+        let actor = evidence_route
+            .as_ref()
+            .and_then(|route| sessions.windows.get(&route.session_id))
+            .and_then(|host| host.agent_buddy.as_ref());
+        #[cfg(windows)]
+        let scoped_buddy_pid = actor
+            .map(|a| a.trusted_overlay_pid())
+            .unwrap_or(scoped_buddy_pid);
+        let actor = actor.map(|a| a.activity());
         prepare_window_evidence_request(sessions, evidence_route.as_ref());
         // Bound the inline state of both enabled and disabled timing wrappers.
         let inner = Box::pin(handle_request_inner(
@@ -107,6 +163,12 @@ pub(crate) async fn handle_request_with_security_services(
             cancellation_registry,
             request,
         ));
+        let inner = async move {
+            match actor {
+                Some(actor) => buddy::DISPATCHED_FEEDBACK.scope(actor, inner).await,
+                None => inner.await,
+            }
+        };
         #[cfg(windows)]
         let result = dcc_cua_core::scope_trusted_buddy_overlay_pid(scoped_buddy_pid, inner).await;
         #[cfg(not(windows))]
@@ -126,7 +188,11 @@ pub(super) async fn replay_connected_sessions(sessions: &mut ConnectionSessions)
         let Some(target) = host.session.target() else {
             continue;
         };
-        if buddy::emit_window_session_start(
+        if host.agent_buddy.is_some() {
+            // The next authorized request recovers this independent attachment.
+            continue;
+        }
+        let registered = buddy::emit_window_session_start(
             &sessions.buddy,
             &sessions.connection_id,
             id,
@@ -134,7 +200,8 @@ pub(super) async fn replay_connected_sessions(sessions: &mut ConnectionSessions)
             host.target_window_handle,
             &sessions.agent_name,
             &target,
-        ) {
+        );
+        if registered {
             let _ = host.session.delegate_upstream_cursor_marker().await;
         } else {
             let _ = host.session.restore_upstream_cursor_marker().await;
