@@ -423,9 +423,26 @@ pub(crate) fn validate_unscoped_native_tool_route(name: &str) -> ComputerUseResu
     if native_tool_allowed_globally(name) {
         return Ok(());
     }
+    // Driver tools that are not Host IPC methods commonly trip up callers of
+    // `call --tool` / `host-call`. Point them at the persistent task bridge
+    // instead of returning a generic InvalidAction with no next step.
+    let hint = match name {
+        "get_guide" | "guide" => {
+            "driver tool discovery is not a Host IPC method; use the dcc-cua MCP start_task / dcc_cua_task_call tool schemas for the task and action contract"
+        }
+        "start_session" | "open_session" => {
+            "sessions belong to one Host connection; use start_task and dcc_cua_task_call on a single persistent mcp-server connection"
+        }
+        "browser_prepare" | "get_browser_state" | "page" => {
+            "browser tools require a task-bound session; use start_task with surface=browser and call them through dcc_cua_task_call"
+        }
+        _ => {
+            "use start_task and dcc_cua_task_call on one persistent mcp-server connection, or an authorized Host client session"
+        }
+    };
     Err(ComputerUseError::new(
         ComputerUseErrorCode::InvalidAction,
-        format!("CUA tool {name:?} must use its dedicated or window-bound route"),
+        format!("CUA tool {name:?} must use its dedicated or window-bound route; {hint}"),
     ))
 }
 

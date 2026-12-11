@@ -1646,16 +1646,19 @@ async fn handle_request_inner(
             let authorization_category =
                 action.authorization_category(host.latest_accessibility_root.as_ref());
             if let Some((policy_tier, code, message)) = safety_tier.rejection() {
-                return Ok((
-                    json!({
-                        "type":"action_completed",
-                        "success":false,
-                        "policy_tier":policy_tier,
-                        "message":message,
-                        "error":code,
-                    }),
-                    None,
-                ));
+                let mut response = json!({
+                    "type":"action_completed",
+                    "success":false,
+                    "policy_tier":policy_tier,
+                    "message":message,
+                    "error":code,
+                });
+                if let Some(guidance) =
+                    action.semantic_denial_guidance(host.latest_accessibility_root.as_ref())
+                {
+                    response["guidance"] = guidance;
+                }
+                return Ok((response, None));
             }
             if safety_tier.requires_confirmation() || host.task_authorization.is_some() {
                 let confirmation_observation =

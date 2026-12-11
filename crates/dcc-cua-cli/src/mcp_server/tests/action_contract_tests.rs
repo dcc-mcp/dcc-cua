@@ -267,6 +267,31 @@ fn task_action_schema_matches_the_closed_runtime_contract() {
 }
 
 #[rstest]
+fn task_call_schema_documents_semantic_authorization_and_guidance() {
+    let call = tool_definitions()
+        .into_iter()
+        .find(|tool| tool["name"] == "dcc_cua_task_call")
+        .unwrap();
+    let description = call["description"].as_str().unwrap();
+    assert!(
+        description.contains("policy_tier"),
+        "must explain that semantic authorization comes from observed element evidence"
+    );
+    assert!(
+        description.contains("authorization_category"),
+        "must state that the task scope category does not set the action tier"
+    );
+    assert!(
+        description.contains("guidance"),
+        "must state that hard-denied actions return actionable guidance"
+    );
+    assert!(
+        description.contains("browser_click"),
+        "must point browser interactions to the dedicated browser methods"
+    );
+}
+
+#[rstest]
 fn pixel_move_scope_matches_native_platform_support() {
     let mut task = pixels_task();
     task["allowed_methods"] = json!(["snapshot", "execute_action"]);

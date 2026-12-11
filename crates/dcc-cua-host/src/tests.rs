@@ -1666,6 +1666,92 @@ fn semantic_actions_require_element_locator() {
 }
 
 #[rstest]
+fn semantic_denial_exposes_actionable_guidance() {
+    let semantic_click = |token: &str| HostAction {
+        action: "click".into(),
+        element_index: None,
+        element_token: Some(token.into()),
+        delivery_mode: None,
+        input_backend_id: None,
+        input_kind: "semantic".into(),
+        intent: "navigate".into(),
+        x: None,
+        y: None,
+        button: None,
+        scroll_x: None,
+        scroll_y: None,
+        scroll_by: None,
+        path: Vec::new(),
+        text: None,
+        secret_handle: None,
+        delay_ms: None,
+        type_chars_only: false,
+        checked: None,
+        keys: Vec::new(),
+        modifiers: Vec::new(),
+        duration_ms: None,
+        steps: None,
+    };
+
+    // Missing element evidence: the scope category cannot substitute for it.
+    let no_element = semantic_click("fresh-token")
+        .semantic_denial_guidance(None)
+        .unwrap();
+    assert_eq!(
+        no_element["effective_authorization_category"],
+        "unclassified_sensitive"
+    );
+    assert!(
+        no_element["reason"]
+            .as_str()
+            .unwrap()
+            .contains("not present in the latest accessibility state")
+    );
+    let suggestions = no_element["suggestions"].as_array().unwrap();
+    assert_eq!(suggestions.len(), 3);
+    assert!(suggestions[0].as_str().unwrap().contains("browser_click"));
+    assert!(
+        suggestions[2]
+            .as_str()
+            .unwrap()
+            .contains("authorization_category alone never sets the action tier")
+    );
+
+    // Unknown tier: explain that the observed tier, not the label, decides.
+    let unknown_tier = semantic_click("fresh-token")
+        .semantic_denial_guidance(Some(&json!({"elements": [{
+            "element_token": "fresh-token",
+            "policy_tier": "unexpected_tier",
+        }]})))
+        .unwrap();
+    assert!(
+        unknown_tier["reason"]
+            .as_str()
+            .unwrap()
+            .contains("unknown policy_tier")
+    );
+
+    // Missing policy_tier on a present element.
+    let no_tier = semantic_click("fresh-token")
+        .semantic_denial_guidance(Some(&json!({"elements": [{
+            "element_token": "fresh-token",
+        }]})))
+        .unwrap();
+    assert!(
+        no_tier["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no closed policy_tier")
+    );
+
+    // Raw input never produces semantic guidance.
+    let mut raw_click = semantic_click("fresh-token");
+    raw_click.input_kind = "raw_input".into();
+    raw_click.element_token = None;
+    assert!(raw_click.semantic_denial_guidance(None).is_none());
+}
+
+#[rstest]
 fn semantic_actions_forward_element_tokens_and_delivery_mode() {
     let action = HostAction {
         action: "click".into(),
