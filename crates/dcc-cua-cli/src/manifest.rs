@@ -1,4 +1,6 @@
-use dcc_cua_core::{COMPUTER_USE_ESCALATION_REASONS, MAX_ESCALATION_DETAIL_CHARS};
+use dcc_cua_core::{
+    COMPUTER_USE_ESCALATION_REASONS, MAX_ESCALATION_DETAIL_CHARS, SKILL_CAPABILITY_DEGRADATIONS,
+};
 use dcc_cua_host::{
     DEFAULT_SESSION_IDLE_TIMEOUT_MS, HOST_HELLO_TIMEOUT_MS, HOST_PROTOCOL_VERSION, HostTransport,
     MAX_APPLICATION_LABEL_CHARS, MAX_BINARY_FRAME_BYTES, MAX_HOST_CONNECTIONS,
@@ -253,6 +255,22 @@ pub(crate) fn document_for_platform(exact_window_pixels_available: bool) -> Valu
             "terminal_task": {"command":"task-jsonl","request_fields":["id","name","arguments"],"result":"MCP CallToolResult","lifetime":"same_connection_from_start_task_to_stop_task"},
             "response_projection": {"methods": ["snapshot", "execute_action"], "default": "full", "values": ["full", "structured_only"]},
             "rust_crate": "dcc-cua-client",
+        },
+        "skill_capability": {
+            "scope": "standalone_instance",
+            "stateful_skills": ["ui-control"],
+            "in_process_executor": false,
+            "degraded_reasons": SKILL_CAPABILITY_DEGRADATIONS
+                .iter()
+                .map(|reason| json!({
+                    "value": reason.value,
+                    "meaning": reason.meaning,
+                    "next_hop": reason.next_hop,
+                }))
+                .collect::<Vec<_>>(),
+            "error_kind_field": "error.kind",
+            "never_report": ["skill-already-loaded"],
+            "next_hop_route": "snapshot --pid PID --window-id HWND --pixels-only",
         },
         "runtime": {
             "backend": "cua-driver-sdk",

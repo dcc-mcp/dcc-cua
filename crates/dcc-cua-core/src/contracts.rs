@@ -485,6 +485,41 @@ pub const COMPUTER_USE_ESCALATION_REASONS: &[ComputerUseEscalationReasonDescript
 
 pub const MAX_ESCALATION_DETAIL_CHARS: usize = 200;
 
+/// One stable, machine-readable reason why a standalone dcc-cua instance
+/// cannot host a stateful DCC-MCP skill such as `ui-control`.
+///
+/// These reasons are deliberately distinct from the gateway's skill lifecycle
+/// codes (notably `skill-already-loaded`): a missing in-process executor is a
+/// capability degradation, never an idempotent "already loaded" outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct SkillCapabilityDegradationDescriptor {
+    pub value: &'static str,
+    pub meaning: &'static str,
+    pub next_hop: &'static str,
+}
+
+/// Bounded vocabulary for stateful-skill capability degradations on a
+/// standalone instance. Shared by the CLI manifest, the MCP error payload and
+/// documentation so callers get one deterministic classification and an
+/// actionable next hop instead of a misleading lifecycle status.
+pub const SKILL_CAPABILITY_DEGRADATIONS: &[SkillCapabilityDegradationDescriptor] = &[
+    SkillCapabilityDegradationDescriptor {
+        value: "in_process_executor_unavailable",
+        meaning: "the standalone instance has no persistent in-process executor for stateful UI tools",
+        next_hop: "use the dcc-cua exact-window route (snapshot --pid PID --window-id HWND --pixels-only) instead of load-skill ui-control on this instance",
+    },
+    SkillCapabilityDegradationDescriptor {
+        value: "skill_not_available",
+        meaning: "the requested skill is not available on this standalone instance",
+        next_hop: "check dcc-cua doctor and load a skill only on an instance that advertises it",
+    },
+];
+
+/// The canonical reason for a standalone instance that cannot host a stateful
+/// `ui-control` skill because no persistent in-process executor is set.
+pub const SKILL_EXECUTOR_DEGRADATION: &SkillCapabilityDegradationDescriptor =
+    &SKILL_CAPABILITY_DEGRADATIONS[0];
+
 /// Metadata binding model coordinates to one fresh target capture.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ComputerUseObservation {
