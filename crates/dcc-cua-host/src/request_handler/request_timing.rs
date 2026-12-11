@@ -59,6 +59,14 @@ pub(crate) async fn handle_request_with_security_services(
         _ => Kind::Other,
     };
     measure_request(security_services.timing_observer.clone(), kind, async {
+        security_services.require_provider_transport_request(&request)?;
+        if snapshot_transport.is_some() {
+            task_authorization_scope::enforce_task_authorized_method(sessions, &request)?;
+        } else if !matches!(request, Request::Hello(_)) {
+            return Err(HostError::Protocol(
+                "hello is required before stateful requests".into(),
+            ));
+        }
         // At session-open boundaries, probe/reconnect the daemon before the
         // trusted-overlay PID scope is read. A stale `is_connected` flag after
         // a daemon restart would otherwise scope the request with a PID from
@@ -82,6 +90,13 @@ pub(crate) async fn handle_request_with_security_services(
             // for healthy sessions, and the failed session keeps its
             // suppression flag so the next feedback request retries it.
             for host in sessions.windows.values_mut() {
+                if host
+                    .agent_buddy
+                    .as_ref()
+                    .is_some_and(|actor| actor.lease_alive())
+                {
+                    continue;
+                }
                 let _ = host.session.restore_upstream_cursor_marker().await;
             }
             for host in sessions.desktops.values_mut() {
@@ -96,20 +111,32 @@ pub(crate) async fn handle_request_with_security_services(
             None
         };
         let evidence_route = window_evidence_epoch_route(&request);
-        if !reconnected
-            && sessions.allow_buddy_reconnect
+        if sessions.allow_buddy_reconnect
             && sessions.buddy.is_connected()
-            && let Some(host) = evidence_route
-                .as_ref()
-                .and_then(|route| sessions.windows.get_mut(&route.session_id))
-            && let Some(actor) = host.agent_buddy.as_mut()
-            && !actor.lease_alive()
-            && let Some(target) = host.session.target()
+            && let Some((id, grant, capability, _)) = request.window_method_scope()
+            && sessions
+                .windows
+                .get(id)
+                .and_then(|host| host.agent_buddy.as_ref())
+                .is_some_and(|actor| !actor.lease_alive())
         {
-            if actor.reconnect_window(&sessions.buddy, &target, &sessions.agent_name) {
-                let _ = host.session.delegate_upstream_cursor_marker().await;
-            } else {
-                let _ = host.session.restore_upstream_cursor_marker().await;
+            // Reclaim only the requested attachment, after its live authorization
+            // and interruption checks. Other connections own independent leases.
+            let host = authorized_session(&mut sessions.windows, id, grant, capability).await?;
+            if let (Some(actor), Some(target)) = (host.agent_buddy.as_mut(), host.session.target())
+            {
+                let registered =
+                    actor.reconnect_window(&sessions.buddy, &target, &sessions.agent_name);
+                if !registered
+                    || host
+                        .session
+                        .delegate_upstream_cursor_marker()
+                        .await
+                        .is_err()
+                {
+                    actor.finish_inner();
+                    let _ = host.session.restore_upstream_cursor_marker().await;
+                }
             }
         }
         let actor = evidence_route
@@ -157,19 +184,19 @@ pub(super) async fn replay_connected_sessions(sessions: &mut ConnectionSessions)
         let Some(target) = host.session.target() else {
             continue;
         };
-        let registered = if let Some(actor) = host.agent_buddy.as_mut() {
-            actor.reconnect_window(&sessions.buddy, &target, &sessions.agent_name)
-        } else {
-            buddy::emit_window_session_start(
-                &sessions.buddy,
-                &sessions.connection_id,
-                id,
-                host.target_process_id,
-                host.target_window_handle,
-                &sessions.agent_name,
-                &target,
-            )
-        };
+        if host.agent_buddy.is_some() {
+            // The next authorized request recovers this independent attachment.
+            continue;
+        }
+        let registered = buddy::emit_window_session_start(
+            &sessions.buddy,
+            &sessions.connection_id,
+            id,
+            host.target_process_id,
+            host.target_window_handle,
+            &sessions.agent_name,
+            &target,
+        );
         if registered {
             let _ = host.session.delegate_upstream_cursor_marker().await;
         } else {

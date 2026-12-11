@@ -898,7 +898,6 @@ async fn host_jsonl_inner(
                 continue;
             }
         };
-        apply_dispatch_context(&request.method, &mut request.params)?;
         metrics.record_request(&request);
         if let Some(directory) = showcase_dir.as_deref() {
             enable_showcase(&mut request, directory, line_index)?;
@@ -1508,7 +1507,9 @@ fn parse_jsonl_envelope(line: &str) -> Result<(JsonlRequest, ResponseProjection)
     let line = line.strip_prefix('\u{feff}').unwrap_or(line);
     let value: serde_json::Value = serde_json::from_str(line)
         .map_err(|error| format!("JSONL request is invalid JSON: {error}"))?;
-    let request = RequestEnvelope::from_value(&value).map_err(|error| format!("JSONL {error}"))?;
+    let mut request =
+        RequestEnvelope::from_value(&value).map_err(|error| format!("JSONL {error}"))?;
+    apply_dispatch_context(&request.method, &mut request.params)?;
     let projection = ResponseProjection::parse(&value)?;
     Ok((request, projection))
 }

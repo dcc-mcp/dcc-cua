@@ -72,7 +72,9 @@ fn start_task_projects_dispatch_metadata_and_environment_to_both_host_routes() {
             for (meta, expected_role) in [
                 (None, "model"),
                 (
-                    Some(json!({"session_id":"worker", "role":"rig", "target_window_handle":999})),
+                    Some(
+                        json!({"session_id":" worker ", "role":"rig", "target_window_handle":999}),
+                    ),
                     "rig",
                 ),
             ] {

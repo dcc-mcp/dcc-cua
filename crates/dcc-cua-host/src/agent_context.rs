@@ -62,7 +62,7 @@ impl AgentContext {
         };
         let session = env("DCC_MCP_AGENT_SESSION_ID");
         if let (Some(id), Some(inherited)) = (fields.get("session_id"), session.as_ref())
-            && id.as_str() != Some(inherited.trim())
+            && id.as_str().map(str::trim) != Some(inherited.trim())
         {
             return Err("agent context session_id conflicts with DCC_MCP_AGENT_SESSION_ID".into());
         }

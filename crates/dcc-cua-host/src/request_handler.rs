@@ -31,7 +31,6 @@ async fn handle_request_inner(
     cancellation_registry: &CancellationRegistry,
     request: Request,
 ) -> Result<(Value, Option<Vec<u8>>), HostError> {
-    security_services.require_provider_transport_request(&request)?;
     if let Request::Hello(params) = &request {
         if snapshot_transport.is_some() {
             return Err(HostError::Protocol(
@@ -61,7 +60,6 @@ async fn handle_request_inner(
     let mode = snapshot_transport
         .ok_or_else(|| HostError::Protocol("hello is required before stateful requests".into()))?;
     let agent_name = connection.agent_name.clone();
-    task_authorization_scope::enforce_task_authorized_method(connection, &request)?;
     // Buddy liveness probing/reconnect happens in the outer request boundary
     // (request_timing.rs), before the trusted-overlay PID scope is computed.
     let ConnectionSessions {
@@ -1771,7 +1769,7 @@ async fn handle_request_inner(
             };
             let before_frame_digest = host.session.latest_target_frame_digest();
             let before_windows = host.session.capture_window_list_snapshot();
-            let feedback_target = if buddy_client.is_connected() {
+            let feedback_target = if buddy::feedback_connected(buddy_client) {
                 buddy::observed_action_target(
                     host.target_process_id,
                     host.target_window_handle,

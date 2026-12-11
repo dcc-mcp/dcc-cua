@@ -31,14 +31,28 @@ enum Delivery {
     Owned,
 }
 
+pub(super) fn feedback_connected(client: &BuddyClient) -> bool {
+    DISPATCHED_FEEDBACK
+        .try_with(|(actor, _)| actor.is_connected())
+        .unwrap_or_else(|_| client.is_connected())
+}
+
 fn feedback_route<'a>(
     client: &'a BuddyClient,
     session: &str,
     delivery: Delivery,
-) -> (Cow<'a, BuddyClient>, String, Delivery) {
+) -> Option<(Cow<'a, BuddyClient>, String, Delivery)> {
     DISPATCHED_FEEDBACK
-        .try_with(|(client, id)| (Cow::Owned(client.clone()), id.clone(), Delivery::Owned))
-        .unwrap_or_else(|_| (Cow::Borrowed(client), session.to_owned(), delivery))
+        .try_with(|(actor, id)| {
+            actor
+                .is_connected()
+                .then(|| (Cow::Owned(actor.clone()), id.clone(), Delivery::Owned))
+        })
+        .unwrap_or_else(|_| {
+            client
+                .is_connected()
+                .then(|| (Cow::Borrowed(client), session.to_owned(), delivery))
+        })
 }
 
 mod action_target;
@@ -489,13 +503,7 @@ impl<'a> ObserveGuard<'a> {
         status: BuddyStatus,
         detail: &str,
     ) -> Option<Self> {
-        if !buddy.is_connected() {
-            return None;
-        }
-        let (buddy, session_id, delivery) = feedback_route(buddy, session_id, delivery);
-        if !buddy.is_connected() {
-            return None;
-        }
+        let (buddy, session_id, delivery) = feedback_route(buddy, session_id, delivery)?;
         emit_event(
             &buddy,
             BuddyEvent::Status {
@@ -600,13 +608,7 @@ impl<'a> InteractionGuard<'a> {
         mut target: TargetRef,
         delivery: Delivery,
     ) -> Option<Self> {
-        if !buddy.is_connected() {
-            return None;
-        }
-        let (buddy, session_id, delivery) = feedback_route(buddy, session_id, delivery);
-        if !buddy.is_connected() {
-            return None;
-        }
+        let (buddy, session_id, delivery) = feedback_route(buddy, session_id, delivery)?;
         if let InteractionKind::Type { text_len } = &kind
             && target.rect.is_none()
         {
@@ -648,7 +650,7 @@ impl<'a> InteractionGuard<'a> {
         action: &ComputerUseAction,
         delivery: Delivery,
     ) -> Option<Self> {
-        if !buddy.is_connected() {
+        if !feedback_connected(buddy) {
             return None;
         }
         Self::begin_with(
@@ -666,7 +668,7 @@ impl<'a> InteractionGuard<'a> {
         mut target: TargetRef,
         request: &BrowserClickRequest,
     ) -> Option<Self> {
-        if !buddy.is_connected() {
+        if !feedback_connected(buddy) {
             return None;
         }
         target.element_ref = request.element_ref.clone();
@@ -687,7 +689,7 @@ impl<'a> InteractionGuard<'a> {
         element_ref: String,
         text_len: usize,
     ) -> Option<Self> {
-        if !buddy.is_connected() {
+        if !feedback_connected(buddy) {
             return None;
         }
         target.element_ref = Some(element_ref);
@@ -705,7 +707,7 @@ impl<'a> InteractionGuard<'a> {
         mut target: TargetRef,
         request: &BrowserPointerRequest,
     ) -> Option<Self> {
-        if !buddy.is_connected() {
+        if !feedback_connected(buddy) {
             return None;
         }
         target.element_ref = request.element_ref.clone();
@@ -733,7 +735,7 @@ impl<'a> InteractionGuard<'a> {
         mut target: TargetRef,
         url: &str,
     ) -> Option<Self> {
-        if !buddy.is_connected() {
+        if !feedback_connected(buddy) {
             return None;
         }
         if !url.trim().is_empty() {
@@ -756,7 +758,7 @@ impl<'a> InteractionGuard<'a> {
         method: &str,
         params: &Value,
     ) -> Option<Self> {
-        if !buddy.is_connected() {
+        if !feedback_connected(buddy) {
             return None;
         }
         // Match the field the Host actually dispatches: extension_input.rs
@@ -1306,7 +1308,7 @@ impl CliBuddySession {
         self.finish_inner();
     }
 
-    fn finish_inner(&mut self) {
+    pub(super) fn finish_inner(&mut self) {
         if self.finished {
             return;
         }

@@ -264,12 +264,20 @@ use crate::session_state::ConnectionSessions;
 use crate::{CancellationRegistry, HostAction, Request, SnapshotTransport, TaskGrant};
 
 #[rstest]
+#[case(true)]
+#[case(false)]
 #[tokio::test]
-async fn dispatched_window_feedback_uses_the_actors_own_acknowledged_connection() {
+async fn dispatched_window_feedback_uses_the_actors_own_acknowledged_connection(
+    #[case] shared_connected: bool,
+) {
     let driver =
         ComputerUseDriver::from_test_remote_channel(Arc::new(MockDesktopEnvelopeChannel)).unwrap();
     let (shared, _, shared_frames) = mock_buddy_pair();
-    let mut sessions = ConnectionSessions::with_buddy_client(shared);
+    let mut sessions = ConnectionSessions::with_buddy_client(if shared_connected {
+        shared
+    } else {
+        BuddyClient::noop()
+    });
     let mut recordings = Vec::new();
     // The first two CUA tasks are simultaneous attachments to the same agent.
     for (task, actor_id, role) in [
@@ -302,6 +310,8 @@ async fn dispatched_window_feedback_uses_the_actors_own_acknowledged_connection(
         };
         let mut transport = Some(SnapshotTransport::BinaryFrame);
         let registry = CancellationRegistry::default();
+        sessions.allow_buddy_reconnect = shared_connected;
+        let before_rejection = shared_frames.lock().unwrap().len();
         assert!(
             handle_request(
                 &driver,
@@ -314,6 +324,8 @@ async fn dispatched_window_feedback_uses_the_actors_own_acknowledged_connection(
             .await
             .is_err()
         );
+        assert_eq!(shared_frames.lock().unwrap().len(), before_rejection);
+        sessions.allow_buddy_reconnect = false;
         assert_eq!(
             synced
                 .lock()
