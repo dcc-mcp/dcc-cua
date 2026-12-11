@@ -1256,6 +1256,7 @@ dependencies = [
  "thiserror 2.0.19",
  "tokio",
  "uuid",
+ "windows 0.62.2",
  "windows-sys 0.61.2",
  "zip",
 ]
@@ -1553,6 +1554,8 @@ dependencies = [
  "uniffi_core",
  "uuid",
  "windows 0.61.3",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
  "windows-sys 0.61.2",
  "winnow 1.0.4",
  "x11rb",

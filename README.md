@@ -650,6 +650,32 @@ Shared actors require a v2 companion with connection-owned starts. Each CUA
 attachment registers, reports activity, and detaches on one acknowledged IPC
 stream so another attachment can keep the same actor active.
 
+On Windows, call `dismiss_welcome` on the same open task to recover a recognized
+English startup screen. For Blender, Maya, or Houdini use an exact `pixels_only`
+window grant with `get_window_state`, `snapshot`, and `execute_action`. Grant
+only the non-secret `raw_input` actions the profile needs. Blender Quick Setup
+uses a click on the observed Continue control; the ordinary Blender splash
+uses `keypress` Escape. Maya Application Home uses its Go to Maya button.
+Houdini Start Here requires its product-specific cards and a unique Close
+label. In an Unreal semantic task, an introductory tutorial additionally
+requires a unique, current Close this Message button and a semantic click grant.
+The Unreal project chooser requires operator selection.
+
+```json
+{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"dismiss_welcome","arguments":{"task_id":"<task-id>","profile":"blender"}}}
+```
+
+If activation is needed, grant `change_window_state` and call it separately
+with `operation: activate`. Recognition uses passive snapshots, local Windows
+OCR, the installed application profile, and the process image for the exact
+HWND. Each gesture uses its own observation ID and the normal foreground input
+guard. The result includes the action IDs and verification observation.
+`workspace_observed` needs no input. `dismissed` confirms the recognized
+transition. An unrecognized or protected screen, missing affordance, or
+unverified transition needs inspection. Repeating the call on the same task
+preserves the fence around a previously attempted gesture. Only a verified
+workspace or another recognized stage permits the flow to advance.
+
 Keep one `dcc-cua mcp-server` stdio connection open for the entire automation
 loop: `start_task` → `dcc_cua_task_call` (`snapshot`, then `execute_action`,
 then another observation as needed) → `stop_task`. Use the returned `task_id`

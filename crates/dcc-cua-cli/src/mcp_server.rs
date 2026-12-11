@@ -28,6 +28,7 @@ use error_projection::{
     remote_error_field,
 };
 pub(crate) use framing::Framing;
+mod welcome;
 mod workflows;
 
 use std::collections::BTreeMap;
@@ -273,6 +274,8 @@ impl TaskSurface {
 }
 
 struct TaskProposal {
+    #[cfg(windows)]
+    welcome_pending: Option<welcome::Screen>,
     agent_context: Option<dcc_cua_host::AgentContext>,
     workflow_id: Option<String>,
     user_action_required: Option<String>,
@@ -538,6 +541,9 @@ impl TaskAuthorizationServer {
                         Err(error) => Err(error),
                     }
                 }
+                "dismiss_welcome" => Box::pin(self.dismiss_welcome(arguments))
+                    .await
+                    .map(tool_result),
                 "stop_task" => self.revoke_task(arguments).await.map(tool_result),
                 "task_status" => self.task_status(arguments).map(tool_result),
                 "dcc_cua_metrics" => Ok(tool_result(self.performance.report())),
@@ -736,6 +742,8 @@ impl TaskAuthorizationServer {
             },
         )?;
         let proposal = TaskProposal {
+            #[cfg(windows)]
+            welcome_pending: None,
             agent_context,
             workflow_id: None,
             user_action_required: None,

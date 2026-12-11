@@ -506,6 +506,12 @@ pub(super) fn tool_definitions() -> Vec<Value> {
             },
             "annotations": {"readOnlyHint": false, "destructiveHint": false, "idempotentHint": false, "openWorldHint": true}
         }),
+        json!({
+            "name":"dismiss_welcome","title":"Dismiss a recognized startup screen",
+            "description":"On an open exact-window Windows pixels_only task, inspect the passive native snapshot, apply only a recognized English startup dismissal, and verify the transition. Requires get_window_state, snapshot, execute_action and the corresponding raw click/keypress grants. For an Unreal introductory tutorial use a semantic task with a fresh enabled Close this Message button and semantic click authorization. The caller handles foreground activation.",
+            "inputSchema":{"type":"object","additionalProperties":false,"required":["task_id","profile"],
+                "properties":{"task_id":{"type":"string"},"profile":{"type":"string","enum":["blender","maya","houdini","ue"]}}}
+        }),
     ];
     recording_audio::configure_schema(&mut tools[0]);
     tools[0]["inputSchema"]["properties"]["allow_native_capture_popup_keyboard"] =
