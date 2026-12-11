@@ -21,7 +21,7 @@ use crate::{HostSession, TaskObservationMode};
 
 // A Host request may cross await points and share its executor with other agents.
 tokio::task_local! {
-    pub(super) static DISPATCHED_FEEDBACK: (BuddyClient, String);
+    pub(crate) static DISPATCHED_FEEDBACK: (BuddyClient, String);
 }
 
 #[derive(Clone, Copy)]
@@ -138,6 +138,22 @@ pub(crate) fn target_ref_from_window(pid: u32, hwnd: u64, target: Option<&Value>
         element_ref: None,
         label,
         ..Default::default()
+    }
+}
+
+pub(crate) async fn reattach_actor(host: &mut HostSession, client: &BuddyClient, name: &str) {
+    if let (Some(actor), Some(target)) = (host.agent_buddy.as_mut(), host.session.target()) {
+        let registered = actor.reconnect_window(client, &target, name);
+        if !registered
+            || host
+                .session
+                .delegate_upstream_cursor_marker()
+                .await
+                .is_err()
+        {
+            actor.finish_inner();
+            let _ = host.session.restore_upstream_cursor_marker().await;
+        }
     }
 }
 
@@ -1120,7 +1136,7 @@ impl CliBuddySession {
         attachment
     }
 
-    pub(super) fn lease_alive(&self) -> bool {
+    pub(crate) fn lease_alive(&self) -> bool {
         self.start_emitted
             && !self.finished
             && self.overlay_pid_confirmed
@@ -1144,7 +1160,7 @@ impl CliBuddySession {
         self.start_window(Some(target), app)
     }
 
-    pub(super) fn activity(&self) -> (BuddyClient, String) {
+    pub(crate) fn activity(&self) -> (BuddyClient, String) {
         let client = if self.start_emitted && !self.finished {
             self.client.clone()
         } else {

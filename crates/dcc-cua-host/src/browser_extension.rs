@@ -604,6 +604,7 @@ pub(super) async fn route_host_request(
     request: Request,
     sessions: &mut HashMap<String, HostSession>,
     buddy_client: &agent_buddy_client::BuddyClient,
+    reconnect_name: Option<&str>,
     services: &crate::HostSecurityServices,
 ) -> RoutedBrowserExtensionRequest {
     let result = match request {
@@ -960,25 +961,44 @@ pub(super) async fn route_host_request(
                 })
                 .unwrap_or(timeout_ms);
             let timeout_ms = timeout_ms.min(remaining);
-            let observe = if method == "snapshot" {
-                crate::request_handler::buddy::ObserveGuard::begin(
-                    buddy_client,
-                    &session_id,
-                    Some(crate::request_handler::buddy::host_target_ref(host)),
-                )
-            } else {
-                None
+            // Extension calls have their own method, target and origin checks
+            // above. Recover the actor only after those checks have succeeded.
+            use crate::request_handler::buddy;
+            if let Some(name) = reconnect_name
+                && buddy_client.is_connected()
+                && host
+                    .agent_buddy
+                    .as_ref()
+                    .is_some_and(|actor| !actor.lease_alive())
+            {
+                buddy::reattach_actor(host, buddy_client, name).await;
+            }
+            let begin = || {
+                let observe = if method == "snapshot" {
+                    buddy::ObserveGuard::begin(
+                        buddy_client,
+                        &session_id,
+                        Some(buddy::host_target_ref(host)),
+                    )
+                } else {
+                    None
+                };
+                let interaction = if method != "snapshot" {
+                    buddy::InteractionGuard::begin_browser_extension_call(
+                        buddy_client,
+                        &session_id,
+                        buddy::host_target_ref(host),
+                        &method,
+                        &params,
+                    )
+                } else {
+                    None
+                };
+                (observe, interaction)
             };
-            let interaction = if method != "snapshot" {
-                crate::request_handler::buddy::InteractionGuard::begin_browser_extension_call(
-                    buddy_client,
-                    &session_id,
-                    crate::request_handler::buddy::host_target_ref(host),
-                    &method,
-                    &params,
-                )
-            } else {
-                None
+            let (observe, interaction) = match &host.agent_buddy {
+                Some(actor) => buddy::DISPATCHED_FEEDBACK.sync_scope(actor.activity(), begin),
+                None => begin(),
             };
             let response = registry
                 .call_with_upload_files(

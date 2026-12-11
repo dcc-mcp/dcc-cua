@@ -69,7 +69,7 @@ async fn handle_request_inner(
         desktops: desktop_sessions,
         launches: launch_sessions,
         buddy: buddy_client,
-        allow_buddy_reconnect: _,
+        allow_buddy_reconnect,
         last_buddy_connect_attempt: _,
     } = connection;
     buddy::clear_trusted_overlay_pid_if_disconnected(buddy_client, connection_id);
@@ -77,6 +77,7 @@ async fn handle_request_inner(
         request,
         sessions,
         buddy_client,
+        allow_buddy_reconnect.then_some(agent_name.as_str()),
         security_services,
     )
     .await

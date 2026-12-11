@@ -960,6 +960,45 @@ fn disconnected_session_clears_only_its_own_overlay_pid() {
 
 #[rstest]
 #[tokio::test]
+async fn interrupted_session_health_survives_a_disconnected_actor() {
+    let driver =
+        ComputerUseDriver::from_test_remote_channel(Arc::new(MockDesktopEnvelopeChannel)).unwrap();
+    let (shared, _, _) = mock_buddy_pair();
+    let mut sessions = ConnectionSessions::with_buddy_client(shared);
+    sessions.allow_buddy_reconnect = true;
+    let mut host = super::cached_host_session(&driver);
+    host.interrupted = true;
+    host.agent_buddy = Some(CliBuddySession::with_context(
+        BuddyClient::noop(),
+        serde_json::from_value(json!({"session_id":"worker"})).unwrap(),
+    ));
+    sessions.windows.insert("session-1".into(), host);
+    let (result, _) = handle_request(
+        &driver,
+        &mut sessions,
+        &mut Some(SnapshotTransport::BinaryFrame),
+        &mut None,
+        &CancellationRegistry::default(),
+        Request::SessionHealth {
+            session_id: "session-1".into(),
+            task_grant_id: "grant-1".into(),
+            window_capability: "capability-1".into(),
+            policy: Default::default(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(result["type"], "session_health");
+    assert!(
+        result["health"]["blockers"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("session_interrupted"))
+    );
+}
+
+#[rstest]
+#[tokio::test]
 async fn two_connections_yield_distinct_overlay_decisions_for_same_window_pid() {
     #[cfg(windows)]
     {

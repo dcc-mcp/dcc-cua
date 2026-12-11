@@ -19,6 +19,25 @@ pub(crate) fn is_feedback_request(request: &Request) -> bool {
     )
 }
 
+// Optional presentation recovery belongs to activity producers. Diagnostic
+// methods must remain usable for an interrupted or expired session.
+pub(crate) fn window_actor_activity(request: &Request) -> bool {
+    matches!(
+        request,
+        Request::Snapshot { .. }
+            | Request::WaitFor { .. }
+            | Request::AccessibilitySnapshot { .. }
+            | Request::ExecuteAction { .. }
+            | Request::ExecuteActionSequence(_)
+            | Request::CapturePreparationSnapshot(_)
+            | Request::BrowserSnapshot { .. }
+            | Request::BrowserNavigate { .. }
+            | Request::BrowserClick { .. }
+            | Request::BrowserType { .. }
+            | Request::BrowserPointer { .. }
+    )
+}
+
 /// Replay a launch tracked while the companion was absent. It publishes the
 /// same registration and waiting status as an original launch, using only the
 /// stored label and PID (never command lines or executable paths).
@@ -113,6 +132,7 @@ pub(crate) async fn handle_request_with_security_services(
         let evidence_route = window_evidence_epoch_route(&request);
         if sessions.allow_buddy_reconnect
             && sessions.buddy.is_connected()
+            && window_actor_activity(&request)
             && let Some((id, grant, capability, _)) = request.window_method_scope()
             && sessions
                 .windows
@@ -120,24 +140,8 @@ pub(crate) async fn handle_request_with_security_services(
                 .and_then(|host| host.agent_buddy.as_ref())
                 .is_some_and(|actor| !actor.lease_alive())
         {
-            // Reclaim only the requested attachment, after its live authorization
-            // and interruption checks. Other connections own independent leases.
             let host = authorized_session(&mut sessions.windows, id, grant, capability).await?;
-            if let (Some(actor), Some(target)) = (host.agent_buddy.as_mut(), host.session.target())
-            {
-                let registered =
-                    actor.reconnect_window(&sessions.buddy, &target, &sessions.agent_name);
-                if !registered
-                    || host
-                        .session
-                        .delegate_upstream_cursor_marker()
-                        .await
-                        .is_err()
-                {
-                    actor.finish_inner();
-                    let _ = host.session.restore_upstream_cursor_marker().await;
-                }
-            }
+            buddy::reattach_actor(host, &sessions.buddy, &sessions.agent_name).await;
         }
         let actor = evidence_route
             .as_ref()
