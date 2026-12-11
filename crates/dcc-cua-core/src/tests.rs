@@ -1122,6 +1122,27 @@ fn foreground_fallback_uses_the_highest_known_z_index() {
 }
 
 #[rstest]
+fn unscoped_driver_tools_return_actionable_task_bridge_guidance() {
+    for (name, hint) in [
+        ("get_guide", "start_task"),
+        ("start_session", "start_task"),
+        ("browser_prepare", "surface=browser"),
+        ("unknown_tool", "start_task"),
+    ] {
+        let error = validate_unscoped_native_tool_route(name).unwrap_err();
+        assert_eq!(error.code, ComputerUseErrorCode::InvalidAction);
+        assert!(
+            error.message.contains(hint),
+            "error for {name} must point to the task bridge"
+        );
+        assert!(
+            error.message.contains("dcc_cua_task_call"),
+            "error for {name} must name the persistent task call"
+        );
+    }
+}
+
+#[rstest]
 fn native_tool_boundary_rejects_reserved_and_dedicated_routes() {
     assert!(validate_native_tool_request("debug_window_info", &json!({})).is_ok());
     assert!(validate_native_tool_request("bad-name", &json!({})).is_err());

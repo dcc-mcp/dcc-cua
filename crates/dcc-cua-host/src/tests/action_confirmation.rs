@@ -351,6 +351,71 @@ async fn approved_semantic_keyboard_shape_still_requires_the_raw_input_grant() {
 }
 
 #[rstest]
+#[tokio::test]
+async fn degraded_semantic_click_is_hard_denied_with_actionable_guidance() {
+    // Reproduces the browser acceptance flow: an owned-browser task grants a
+    // semantic/external_effect click scope, but the observed element publishes
+    // no closed policy_tier (degraded UIA / browser snapshot). The action must
+    // fail closed and explain an executable route instead of a bare denial.
+    let (driver, mut sessions, channel) = synthetic_confirmation_session(false);
+    {
+        let host = sessions.windows.get_mut("session-1").unwrap();
+        host.latest_accessibility_root = Some(json!({
+            "elements": [{
+                "element_index": 7,
+                "element_token": "combobox-ref",
+                "role": "combobox"
+            }]
+        }));
+    }
+    let request: Request = serde_json::from_value(json!({
+        "method": "execute_action",
+        "params": {
+            "session_id": "session-1",
+            "task_grant_id": "grant-1",
+            "window_capability": "capability-1",
+            "observation_id": "observation-before-transition",
+            "accessibility_state_id": "accessibility-before-transition",
+            "action": {
+                "action": "click",
+                "input_kind": "semantic",
+                "intent": "navigate",
+                "element_token": "combobox-ref",
+                "element_index": 7,
+                "delivery_mode": "foreground"
+            }
+        }
+    }))
+    .unwrap();
+
+    let response = execute_with_default_security(&driver, &mut sessions, request)
+        .await
+        .unwrap();
+    assert_eq!(response["success"], false);
+    assert_eq!(response["error"], "hard_denied");
+    assert_eq!(response["policy_tier"], "hard_deny");
+    let guidance = &response["guidance"];
+    assert!(guidance.is_object(), "hard denial must carry guidance");
+    assert!(
+        guidance["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no closed policy_tier")
+    );
+    assert_eq!(
+        guidance["effective_authorization_category"],
+        "unclassified_sensitive"
+    );
+    assert!(
+        guidance["suggestions"][0]
+            .as_str()
+            .unwrap()
+            .contains("browser_click")
+    );
+    assert_no_input_calls(&channel);
+}
+
+#[rstest]
 fn legal_semantic_non_keyboard_action_keeps_its_element_policy() {
     let action = confirmation_action();
     let root = json!({

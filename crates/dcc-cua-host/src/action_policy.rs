@@ -1,8 +1,44 @@
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::HostAction;
 
 impl HostAction {
+    /// Content-free guidance for a hard-denied semantic action.
+    ///
+    /// Semantic authorization is derived from the observed element's published
+    /// `policy_tier`, never from the caller-supplied `authorization_category`.
+    /// When that evidence is missing or unknown the action fails closed (ADR
+    /// 0017); this helper turns the generic refusal into an actionable one
+    /// without echoing any observed text, coordinates or private state.
+    pub(super) fn semantic_denial_guidance(
+        &self,
+        accessibility_root: Option<&Value>,
+    ) -> Option<Value> {
+        if self.input_kind != "semantic" {
+            return None;
+        }
+        let element = accessibility_root.and_then(|root| self.semantic_element(root));
+        let reason = if element.is_none() {
+            "the action element_index/element_token is not present in the latest accessibility state"
+        } else if element
+            .and_then(|element| element["policy_tier"].as_str())
+            .is_none()
+        {
+            "the observed semantic element publishes no closed policy_tier"
+        } else {
+            "the observed semantic element publishes an unknown policy_tier"
+        };
+        Some(json!({
+            "reason": reason,
+            "effective_authorization_category": self.authorization_category(accessibility_root),
+            "suggestions": [
+                "Browser tasks: click and type with the browser_click and browser_type methods using refs from a fresh browser_snapshot; those are granted by semantic/external_effect and semantic/content_change scopes.",
+                "Window tasks: take a fresh accessibility_snapshot and act on an element whose policy_tier is published as task_grant or a reviewable sensitive tier.",
+                "Otherwise grant a task-granted raw_input scope and act with exact coordinates from a fresh snapshot; authorization_category alone never sets the action tier."
+            ]
+        }))
+    }
+
     pub(super) fn safety_tier(&self, accessibility_root: Option<&Value>) -> HostActionSafetyTier {
         let base_tier = if self.uses_physical_keyboard() {
             if self.input_kind == "raw_input" && self.is_task_granted_keyboard_input() {

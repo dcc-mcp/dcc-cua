@@ -89,17 +89,20 @@ pub(super) async fn handle_execute_action_sequence(
         }
         let safety_tier = step.safety_tier(host.latest_accessibility_root.as_ref());
         if let Some((policy_tier, code, message)) = safety_tier.rejection() {
-            return Ok((
-                json!({
-                    "type": "action_sequence_completed",
-                    "success": false,
-                    "completed_steps": 0,
-                    "policy_tier": policy_tier,
-                    "error": code,
-                    "message": message,
-                }),
-                None,
-            ));
+            let mut response = json!({
+                "type": "action_sequence_completed",
+                "success": false,
+                "completed_steps": 0,
+                "policy_tier": policy_tier,
+                "error": code,
+                "message": message,
+            });
+            if let Some(guidance) =
+                step.semantic_denial_guidance(host.latest_accessibility_root.as_ref())
+            {
+                response["guidance"] = guidance;
+            }
+            return Ok((response, None));
         }
         if safety_tier.requires_confirmation() || host.task_authorization.is_some() {
             return Err(denied(

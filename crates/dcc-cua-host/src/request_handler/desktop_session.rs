@@ -216,16 +216,17 @@ pub(super) async fn handle_execute_desktop_action(
     action.validate_secret_source()?;
     let safety_tier = action.safety_tier(None);
     if let Some((policy_tier, code, message)) = safety_tier.rejection() {
-        return Ok((
-            json!({
-                "type":"action_completed",
-                "success":false,
-                "policy_tier":policy_tier,
-                "message":message,
-                "error":code,
-            }),
-            None,
-        ));
+        let mut response = json!({
+            "type":"action_completed",
+            "success":false,
+            "policy_tier":policy_tier,
+            "message":message,
+            "error":code,
+        });
+        if let Some(guidance) = action.semantic_denial_guidance(None) {
+            response["guidance"] = guidance;
+        }
+        return Ok((response, None));
     }
     if safety_tier.requires_confirmation() {
         let request = TrustedActionConfirmationRequest::for_desktop_action(
