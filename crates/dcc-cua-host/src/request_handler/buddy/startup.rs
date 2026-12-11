@@ -154,7 +154,8 @@ pub(in crate::request_handler) async fn attach_open_window(
     input: &dcc_cua_core::ComputerUseInputTarget,
     target: &serde_json::Value,
     task_authorized: bool,
-) -> Result<bool, crate::HostError> {
+    context: Option<crate::AgentContext>,
+) -> Result<(bool, Option<super::CliBuddySession>), crate::HostError> {
     if task_authorized && connection.allow_buddy_reconnect && !connection.buddy.is_connected() {
         connection.buddy = connect_for_task().await;
         if connection.buddy.is_connected() {
@@ -163,26 +164,43 @@ pub(in crate::request_handler) async fn attach_open_window(
     }
     let client = &connection.buddy;
     let id = &connection.connection_id;
-    let registered = super::emit_window_session_start(
-        client,
-        id,
-        &input.session_id,
-        input.process_id,
-        input.window_handle,
-        &connection.agent_name,
-        target,
-    );
+    let mut actor = context.map(|context| {
+        // A cloned BuddyClient shares its IPC stream. Each attachment needs its
+        // own native connection so closing one task cannot release another.
+        let client = client
+            .endpoint()
+            .map(BuddyClient::try_connect_to)
+            .unwrap_or_else(BuddyClient::noop);
+        super::CliBuddySession::with_context(client, context)
+    });
+    let registered = if let Some(actor) = actor.as_mut() {
+        actor.start_window(Some(target), &connection.agent_name)
+    } else {
+        super::emit_window_session_start(
+            client,
+            id,
+            &input.session_id,
+            input.process_id,
+            input.window_handle,
+            &connection.agent_name,
+            target,
+        )
+    };
     if registered {
         if session.delegate_upstream_cursor_marker().await.is_ok() {
-            return Ok(true);
+            return Ok((true, actor));
         }
-        super::emit_session_end(client, id, &input.session_id);
+        if let Some(actor) = actor.as_mut() {
+            actor.finish_inner();
+        } else {
+            super::emit_session_end(client, id, &input.session_id);
+        }
     }
     if let Err(error) = session.restore_upstream_cursor_marker().await {
         let _ = session.stop().await;
         return Err(error.into());
     }
-    Ok(false)
+    Ok((false, actor))
 }
 
 #[cfg(test)]

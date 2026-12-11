@@ -10,6 +10,7 @@ mod action_contract_tests;
 mod activation_probe_projection_tests;
 mod capture_popup_tests;
 mod capture_preparation_tests;
+mod dispatched_agent_tests;
 mod form_edit_receipt_tests;
 mod interaction_recovery_tests;
 mod lifetime_tests;

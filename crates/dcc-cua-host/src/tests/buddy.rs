@@ -263,6 +263,122 @@ fn reconnect_replays_tracked_launch_sessions() {
 use crate::session_state::ConnectionSessions;
 use crate::{CancellationRegistry, HostAction, Request, SnapshotTransport, TaskGrant};
 
+#[rstest]
+#[tokio::test]
+async fn dispatched_window_feedback_uses_the_actors_own_acknowledged_connection() {
+    let driver =
+        ComputerUseDriver::from_test_remote_channel(Arc::new(MockDesktopEnvelopeChannel)).unwrap();
+    let (shared, _, shared_frames) = mock_buddy_pair();
+    let mut sessions = ConnectionSessions::with_buddy_client(shared);
+    let mut recordings = Vec::new();
+    // The first two CUA tasks are simultaneous attachments to the same agent.
+    for (task, actor_id, role) in [
+        ("task-a", "worker", "model"),
+        ("task-b", "worker", "model"),
+        ("task-c", "sibling", "rig"),
+    ] {
+        let (client, queued, synced) = mock_buddy_pair_with_ownership(true);
+        let context = serde_json::from_value(json!({"session_id":actor_id,
+            "parent_session_id":"lead","role":role}))
+        .unwrap();
+        let mut actor = CliBuddySession::with_context(client, context);
+        let mut host = super::cached_host_session(&driver);
+        let target = json!({"pid":host.target_process_id,"window_id":host.target_window_handle});
+        assert!(actor.start_window(Some(&target), "DCC"));
+        host.agent_buddy = Some(actor);
+        sessions.windows.insert(task.into(), host);
+        recordings.push((task, actor_id, role, queued, synced));
+    }
+    for (task, actor_id, role, queued, synced) in recordings {
+        let request = |capability: &str| Request::Snapshot {
+            session_id: task.into(),
+            task_grant_id: "grant-1".into(),
+            window_capability: capability.into(),
+            max_depth: 0,
+            max_nodes: 0,
+            activate_before: false,
+            capture_diagnostics: false,
+            native_capture_popup_window_handles: vec![],
+        };
+        let mut transport = Some(SnapshotTransport::BinaryFrame);
+        let registry = CancellationRegistry::default();
+        assert!(
+            handle_request(
+                &driver,
+                &mut sessions,
+                &mut transport,
+                &mut None,
+                &registry,
+                request("wrong-capability")
+            )
+            .await
+            .is_err()
+        );
+        assert_eq!(
+            synced
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|c| matches!(c, BuddyCommand::Emit { .. }))
+                .count(),
+            1
+        );
+        // The fake driver cannot capture pixels; the real Host still emits the observe lifecycle.
+        let _ = handle_request(
+            &driver,
+            &mut sessions,
+            &mut transport,
+            &mut None,
+            &registry,
+            request("capability-1"),
+        )
+        .await;
+        let _ = handle_request(
+            &driver,
+            &mut sessions,
+            &mut transport,
+            &mut None,
+            &registry,
+            Request::StopSession {
+                session_id: task.into(),
+            },
+        )
+        .await;
+        let events: Vec<_> = synced
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|c| match c {
+                BuddyCommand::Emit { event, .. } => Some(event.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            matches!(&events[0], BuddyEvent::SessionStart {session,role: actual,parent,target:Some(target),..}
+            if session == actor_id && json!(actual) == role && parent.as_deref() == Some("lead")
+                && target.pid == Some(42) && target.hwnd == Some(77))
+        );
+        assert!(
+            events.iter().any(
+                |e| matches!(e, BuddyEvent::Status { session, target: Some(t),.. }
+            if session == actor_id && t.hwnd == Some(77))
+            ),
+            "{events:?}"
+        );
+        assert!(
+            matches!(events.last(), Some(BuddyEvent::SessionEnd {session}) if session == actor_id)
+        );
+        assert!(queued.lock().unwrap().is_empty());
+    }
+    assert!(
+        !shared_frames
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| matches!(c, BuddyCommand::Emit { .. }))
+    );
+}
+
 struct MockEmitTransport {
     commands: Arc<Mutex<Vec<BuddyCommand>>>,
 }
@@ -281,6 +397,7 @@ impl BuddyTransport for MockEmitTransport {
 }
 
 struct MockSyncTransport {
+    owned_start: bool,
     commands: Arc<Mutex<Vec<BuddyCommand>>>,
     responses: VecDeque<String>,
 }
@@ -289,6 +406,19 @@ impl BuddyTransport for MockSyncTransport {
     fn write_frame(&mut self, jsonl: &str) -> std::io::Result<()> {
         let cmd = BuddyCommand::from_jsonl(jsonl)
             .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+        if matches!(
+            &cmd,
+            BuddyCommand::Emit {
+                event: BuddyEvent::SessionStart { .. },
+                ..
+            }
+        ) {
+            let wire: serde_json::Value = serde_json::from_str(jsonl).unwrap();
+            assert_eq!(
+                wire["connection_owned"].as_bool().unwrap_or(false),
+                self.owned_start
+            );
+        }
         match &cmd {
             BuddyCommand::YieldOverlay { request, .. } => {
                 self.responses.push_back(format!(
@@ -298,7 +428,7 @@ impl BuddyTransport for MockSyncTransport {
             }
             BuddyCommand::Ping { token } => {
                 self.responses.push_back(format!(
-                    "{{\"pong\":{},\"version\":\"0.2.2\",\"protocol_version\":2,\"pid\":4242}}\n",
+                    "{{\"pong\":{},\"version\":\"0.2.2\",\"protocol_version\":2,\"pid\":4242,\"capabilities\":[\"connection_owned\"]}}\n",
                     token
                 ));
             }
@@ -316,6 +446,12 @@ impl BuddyTransport for MockSyncTransport {
 type RecordedCommands = Arc<Mutex<Vec<BuddyCommand>>>;
 
 fn mock_buddy_pair() -> (BuddyClient, RecordedCommands, RecordedCommands) {
+    mock_buddy_pair_with_ownership(false)
+}
+
+fn mock_buddy_pair_with_ownership(
+    owned_start: bool,
+) -> (BuddyClient, RecordedCommands, RecordedCommands) {
     let emitted = Arc::new(Mutex::new(Vec::new()));
     let synced = Arc::new(Mutex::new(Vec::new()));
     let client = BuddyClient::from_transports(
@@ -324,6 +460,7 @@ fn mock_buddy_pair() -> (BuddyClient, RecordedCommands, RecordedCommands) {
             commands: Arc::clone(&emitted),
         }),
         Box::new(MockSyncTransport {
+            owned_start,
             commands: Arc::clone(&synced),
             responses: VecDeque::new(),
         }),
@@ -697,7 +834,7 @@ impl BuddyTransport for DisconnectOnSecondPingSyncTransport {
             self.pings_seen += 1;
             if self.pings_seen == 1 {
                 self.responses.push_back(format!(
-                    "{{\"pong\":{},\"version\":\"0.2.2\",\"protocol_version\":2,\"pid\":4242}}\n",
+                    "{{\"pong\":{},\"version\":\"0.2.2\",\"protocol_version\":2,\"pid\":4242,\"capabilities\":[\"connection_owned\"]}}\n",
                     token
                 ));
                 return Ok(());
@@ -1575,6 +1712,33 @@ impl BuddyTransport for StalePidSyncTransport {
     fn read_line_timeout(&mut self, _timeout: Duration) -> std::io::Result<Option<String>> {
         Ok(self.responses.pop_front())
     }
+}
+
+#[rstest]
+fn dispatched_actor_on_legacy_daemon_sends_no_mutations() {
+    let commands = Arc::new(Mutex::new(Vec::new()));
+    let client = BuddyClient::from_transports(
+        "mock://legacy",
+        Box::new(MockEmitTransport {
+            commands: Arc::clone(&commands),
+        }),
+        Box::new(StalePidSyncTransport {
+            commands: Arc::clone(&commands),
+            ping_count: Arc::new(Mutex::new(0)),
+            responses: VecDeque::new(),
+        }),
+    );
+    let mut actor = CliBuddySession::with_context(
+        client,
+        serde_json::from_value(json!({"session_id":"shared-worker","role":"model"})).unwrap(),
+    );
+    let target = json!({"pid":42,"window_id":7});
+    assert!(!actor.start_window(Some(&target), "DCC"));
+    if let Some(guard) = actor.begin_observe(Some(&target)) {
+        guard.finish(false);
+    }
+    actor.finish();
+    assert!(commands.lock().unwrap().is_empty());
 }
 
 #[rstest]

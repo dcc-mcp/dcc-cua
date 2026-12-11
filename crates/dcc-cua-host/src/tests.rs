@@ -218,6 +218,7 @@ fn cached_host_session(driver: &ComputerUseDriver) -> HostSession {
         .unwrap();
     let synchronized_action_evidence_epoch = session.action_evidence_epoch();
     HostSession {
+        agent_buddy: None,
         extension_observation: None,
         runtime_session_id: "runtime-session-1".into(),
         target_process_id: 42,

@@ -632,6 +632,24 @@ messaging, and MCP commands keep their protocol-specific stdout framing.
 
 ### Connection, task and observation lifetimes
 
+A dispatcher can identify an agent to the visual companion on the first
+`tools/call` for `start_task`. Set `params._meta.agent_context` to an object
+such as `{"session_id":"maya-modeler","parent_session_id":"lead","role":"model","label":"Modeler"}`.
+Allocate the session ID when dispatching the worker and reuse it for its MCP
+and CUA calls. Concurrent siblings receive distinct IDs. Parent and label are
+optional. The role defaults to `lead` and also accepts `model`, `rig`, `skin`,
+`anim`, `param`, `lookdev`, and `code`.
+
+MCP servers and direct CLI workers inherit dispatch defaults from
+`DCC_MCP_AGENT_SESSION_ID`, `DCC_MCP_AGENT_PARENT_SESSION_ID`,
+`DCC_MCP_AGENT_ROLE`, and `DCC_MCP_AGENT_LABEL`. Explicit metadata overrides
+the optional defaults. The session ID must agree when supplied both ways.
+Window feedback uses the native PID and HWND bound during session startup.
+The Host keeps its task ID and capabilities independent of companion identity.
+Shared actors require a v2 companion with connection-owned starts. Each CUA
+attachment registers, reports activity, and detaches on one acknowledged IPC
+stream so another attachment can keep the same actor active.
+
 Keep one `dcc-cua mcp-server` stdio connection open for the entire automation
 loop: `start_task` → `dcc_cua_task_call` (`snapshot`, then `execute_action`,
 then another observation as needed) → `stop_task`. Use the returned `task_id`

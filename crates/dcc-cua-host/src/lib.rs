@@ -8,6 +8,7 @@
 mod action_confirmation;
 mod action_policy;
 mod action_response;
+mod agent_context;
 mod browser_extension;
 pub mod browser_extension_pair;
 mod cross_client_task_authorization;
@@ -20,6 +21,7 @@ mod request_contract;
 mod request_handler;
 mod secret_vault;
 mod session_events;
+pub use agent_context::AgentContext;
 mod session_identity;
 mod session_state;
 mod task_authorization;
@@ -1752,7 +1754,8 @@ async fn stop_sessions(
         launch_sessions.len(),
     );
     let ended_session_ids: Vec<String> = sessions
-        .keys()
+        .iter()
+        .filter_map(|(id, host)| host.agent_buddy.is_none().then_some(id))
         .chain(desktop_sessions.keys())
         .chain(launch_sessions.keys())
         .cloned()

@@ -49,7 +49,7 @@ async fn workflow_request_cannot_enable_a_policy_or_override_a_command() {
     let task = json!({"workflow_recipe_id":"test", "application_label":"fixture", "surface":"window", "allowed_methods":["snapshot"], "allowed_actions":[]});
     assert!(
         server
-            .start_automatic_task(task.clone())
+            .start_automatic_task(task.clone(), None)
             .await
             .unwrap_err()
             .contains("not configured")
@@ -67,7 +67,7 @@ async fn workflow_request_cannot_enable_a_policy_or_override_a_command() {
         spoof[field] = json!(true);
         assert!(
             server
-                .start_automatic_task(spoof)
+                .start_automatic_task(spoof, None)
                 .await
                 .unwrap_err()
                 .contains("invalid owned")
@@ -222,7 +222,10 @@ async fn invalid_owned_contract_is_refused_before_any_executable_start(#[case] i
             "application_label"
         }
     };
-    let error = server.start_automatic_task(request).await.unwrap_err();
+    let error = server
+        .start_automatic_task(request, None)
+        .await
+        .unwrap_err();
     assert!(
         error.contains(expected),
         "unexpected preflight refusal: {error}"
@@ -237,7 +240,7 @@ async fn full_task_capacity_and_non_gui_recipes_are_refused_before_launch() {
     let (_directory, mut server, root) = owned_preflight_server(false);
     assert!(
         server
-            .start_automatic_task(owned_preflight_request())
+            .start_automatic_task(owned_preflight_request(), None)
             .await
             .unwrap_err()
             .contains("GUI recipe")
@@ -248,7 +251,7 @@ async fn full_task_capacity_and_non_gui_recipes_are_refused_before_launch() {
         full.prepare_task(json!({"application_label":"read fixture","surface":"window","target_process_id":7,"target_window_handle":19,"allowed_methods":["snapshot"],"allowed_actions":[]})).unwrap();
     }
     assert_eq!(
-        full.start_automatic_task(owned_preflight_request())
+        full.start_automatic_task(owned_preflight_request(), None)
             .await
             .unwrap_err(),
         "too many live tasks"

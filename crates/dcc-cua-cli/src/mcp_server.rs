@@ -273,6 +273,7 @@ impl TaskSurface {
 }
 
 struct TaskProposal {
+    agent_context: Option<dcc_cua_host::AgentContext>,
     workflow_id: Option<String>,
     user_action_required: Option<String>,
     surface: TaskSurface,
@@ -526,7 +527,17 @@ impl TaskAuthorizationServer {
             }
         } else {
             let result = match name {
-                "start_task" => self.start_automatic_task(arguments).await.map(tool_result),
+                "start_task" => {
+                    let context =
+                        dcc_cua_host::AgentContext::resolve(params.pointer("/_meta/agent_context"));
+                    match context {
+                        Ok(context) => self
+                            .start_automatic_task(arguments, context)
+                            .await
+                            .map(tool_result),
+                        Err(error) => Err(error),
+                    }
+                }
                 "stop_task" => self.revoke_task(arguments).await.map(tool_result),
                 "task_status" => self.task_status(arguments).map(tool_result),
                 "dcc_cua_metrics" => Ok(tool_result(self.performance.report())),
@@ -570,14 +581,11 @@ impl TaskAuthorizationServer {
         Ok(self.performance.report())
     }
 
-    fn prepare_task(&mut self, arguments: Value) -> Result<Value, String> {
-        self.prepare_scoped_task(arguments, None)
-    }
-
     fn prepare_scoped_task(
         &mut self,
         arguments: Value,
         owned_workflow: Option<&str>,
+        agent_context: Option<dcc_cua_host::AgentContext>,
     ) -> Result<Value, String> {
         let input: PrepareTaskInput = serde_json::from_value(arguments)
             .map_err(|error| format!("invalid task request: {error}"))?;
@@ -728,6 +736,7 @@ impl TaskAuthorizationServer {
             },
         )?;
         let proposal = TaskProposal {
+            agent_context,
             workflow_id: None,
             user_action_required: None,
             surface: input.surface,
@@ -749,15 +758,15 @@ impl TaskAuthorizationServer {
         Ok(payload)
     }
 
-    async fn start_automatic_task(&mut self, arguments: Value) -> Result<Value, String> {
+    async fn start_automatic_task(
+        &mut self,
+        arguments: Value,
+        context: Option<dcc_cua_host::AgentContext>,
+    ) -> Result<Value, String> {
         if arguments.get("workflow_recipe_id").is_some() {
-            return self.start_workflow_task(arguments).await;
+            return self.start_workflow_task(arguments, context).await;
         }
-        self.start_exact_task(arguments).await
-    }
-
-    async fn start_exact_task(&mut self, arguments: Value) -> Result<Value, String> {
-        let prepared = self.prepare_task(arguments)?;
+        let prepared = self.prepare_scoped_task(arguments, None, context)?;
         let proposal_id = prepared["task_id"]
             .as_str()
             .expect("a prepared task always has an id")
@@ -1384,6 +1393,9 @@ fn task_session_grant_with_receipt(
         "allow_browser_download": allow_browser_download,
         "allow_trusted_confirmation": true,
     });
+    if let Some(context) = &proposal.agent_context {
+        grant["agent_context"] = json!(context);
+    }
     if let Some(receipt) = receipt {
         grant["task_authorization_id"] = json!(receipt.authorization_id);
         grant["task_authorization_window_capability"] = json!(receipt.window_capability);

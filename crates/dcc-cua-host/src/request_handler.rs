@@ -667,12 +667,13 @@ async fn handle_request_inner(
                 &mut session,
             )
             .await?;
-            let buddy_owns_cursor = buddy::attach_open_window(
+            let (buddy_owns_cursor, agent_buddy) = buddy::attach_open_window(
                 connection,
                 &mut session,
                 &input_target,
                 &target,
                 task_authorization.is_some(),
+                grant.agent_context.take(),
             )
             .await?;
             let status = session.status();
@@ -707,6 +708,7 @@ async fn handle_request_inner(
             connection.windows.insert(
                 session_id.clone(),
                 HostSession {
+                    agent_buddy,
                     extension_observation: None,
                     runtime_session_id,
                     target_process_id,
@@ -2187,7 +2189,9 @@ async fn handle_request_inner(
         Request::StopSession { session_id } => {
             let mut host = take_connection_session(sessions, &session_id)?;
             let result = timed(Phase::SessionCleanup, host.session.stop()).await?;
-            buddy::emit_session_end(buddy_client, connection_id, &session_id);
+            if host.agent_buddy.is_none() {
+                buddy::emit_session_end(buddy_client, connection_id, &session_id);
+            }
             Ok((session_stopped_response(&session_id, result), None))
         }
     }

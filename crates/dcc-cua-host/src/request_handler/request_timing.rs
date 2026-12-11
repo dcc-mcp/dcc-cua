@@ -96,6 +96,31 @@ pub(crate) async fn handle_request_with_security_services(
             None
         };
         let evidence_route = window_evidence_epoch_route(&request);
+        if !reconnected
+            && sessions.allow_buddy_reconnect
+            && sessions.buddy.is_connected()
+            && let Some(host) = evidence_route
+                .as_ref()
+                .and_then(|route| sessions.windows.get_mut(&route.session_id))
+            && let Some(actor) = host.agent_buddy.as_mut()
+            && !actor.lease_alive()
+            && let Some(target) = host.session.target()
+        {
+            if actor.reconnect_window(&sessions.buddy, &target, &sessions.agent_name) {
+                let _ = host.session.delegate_upstream_cursor_marker().await;
+            } else {
+                let _ = host.session.restore_upstream_cursor_marker().await;
+            }
+        }
+        let actor = evidence_route
+            .as_ref()
+            .and_then(|route| sessions.windows.get(&route.session_id))
+            .and_then(|host| host.agent_buddy.as_ref());
+        #[cfg(windows)]
+        let scoped_buddy_pid = actor
+            .map(|a| a.trusted_overlay_pid())
+            .unwrap_or(scoped_buddy_pid);
+        let actor = actor.map(|a| a.activity());
         prepare_window_evidence_request(sessions, evidence_route.as_ref());
         // Bound the inline state of both enabled and disabled timing wrappers.
         let inner = Box::pin(handle_request_inner(
@@ -107,6 +132,12 @@ pub(crate) async fn handle_request_with_security_services(
             cancellation_registry,
             request,
         ));
+        let inner = async move {
+            match actor {
+                Some(actor) => buddy::DISPATCHED_FEEDBACK.scope(actor, inner).await,
+                None => inner.await,
+            }
+        };
         #[cfg(windows)]
         let result = dcc_cua_core::scope_trusted_buddy_overlay_pid(scoped_buddy_pid, inner).await;
         #[cfg(not(windows))]
@@ -126,15 +157,20 @@ pub(super) async fn replay_connected_sessions(sessions: &mut ConnectionSessions)
         let Some(target) = host.session.target() else {
             continue;
         };
-        if buddy::emit_window_session_start(
-            &sessions.buddy,
-            &sessions.connection_id,
-            id,
-            host.target_process_id,
-            host.target_window_handle,
-            &sessions.agent_name,
-            &target,
-        ) {
+        let registered = if let Some(actor) = host.agent_buddy.as_mut() {
+            actor.reconnect_window(&sessions.buddy, &target, &sessions.agent_name)
+        } else {
+            buddy::emit_window_session_start(
+                &sessions.buddy,
+                &sessions.connection_id,
+                id,
+                host.target_process_id,
+                host.target_window_handle,
+                &sessions.agent_name,
+                &target,
+            )
+        };
+        if registered {
             let _ = host.session.delegate_upstream_cursor_marker().await;
         } else {
             let _ = host.session.restore_upstream_cursor_marker().await;

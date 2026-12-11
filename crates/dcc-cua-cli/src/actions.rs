@@ -27,11 +27,12 @@ pub(super) async fn start_cli_window_buddy(
     session_id: &str,
     app: &str,
     pixels_only: bool,
-) -> Result<
-    (dcc_cua_host::CliBuddySession, Option<serde_json::Value>),
-    dcc_cua_core::ComputerUseError,
-> {
-    let mut buddy = dcc_cua_host::CliBuddySession::connect(session_id);
+) -> Result<(dcc_cua_host::CliBuddySession, Option<serde_json::Value>), Box<dyn std::error::Error>>
+{
+    let mut buddy = dcc_cua_host::CliBuddySession::connect_dispatched(
+        session_id,
+        dcc_cua_host::AgentContext::resolve(None)?,
+    );
     let buddy_requested = buddy.is_connected();
     if buddy_requested {
         session.set_suppress_upstream_cursor_marker(true)?;
@@ -47,7 +48,7 @@ pub(super) async fn start_cli_window_buddy(
         && let Err(error) = session.restore_upstream_cursor_marker().await
     {
         let _ = session.stop().await;
-        return Err(error);
+        return Err(error.into());
     }
     Ok((buddy, target))
 }
@@ -55,8 +56,11 @@ pub(super) async fn start_cli_window_buddy(
 pub(super) async fn start_cli_desktop_buddy(
     session: &mut dcc_cua_core::ComputerUseDesktopSession,
     session_id: &str,
-) -> Result<dcc_cua_host::CliBuddySession, dcc_cua_core::ComputerUseError> {
-    let mut buddy = dcc_cua_host::CliBuddySession::connect(session_id);
+) -> Result<dcc_cua_host::CliBuddySession, Box<dyn std::error::Error>> {
+    let mut buddy = dcc_cua_host::CliBuddySession::connect_dispatched(
+        session_id,
+        dcc_cua_host::AgentContext::resolve(None)?,
+    );
     let buddy_requested = buddy.is_connected();
     if buddy_requested {
         session.set_suppress_upstream_cursor_marker(true)?;
@@ -67,7 +71,7 @@ pub(super) async fn start_cli_desktop_buddy(
         && let Err(error) = session.restore_upstream_cursor_marker().await
     {
         let _ = session.stop().await;
-        return Err(error);
+        return Err(error.into());
     }
     Ok(buddy)
 }

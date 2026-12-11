@@ -18,8 +18,8 @@ async-trait.workspace = true
 base64 = "0.22"
 dcc-cua-browser = { path = "../dcc-cua-browser" }
 dcc-cua-core = { path = "../dcc-cua-core" }
-agent-buddy-protocol = "0.3"
-agent-buddy-client = "0.3"
+agent-buddy-protocol = { git = "https://github.com/dcc-mcp/agent-buddy.git", rev = "9f9d81f486b9a072f6255964060557590ed5a4dc" }
+agent-buddy-client = { git = "https://github.com/dcc-mcp/agent-buddy.git", rev = "9f9d81f486b9a072f6255964060557590ed5a4dc" }
 sidecarkit = "0.3"
 dcc-cua-interrupt = { path = "../dcc-cua-interrupt" }
 dcc-cua-protocol = { path = "../dcc-cua-protocol" }
