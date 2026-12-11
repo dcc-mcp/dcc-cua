@@ -80,6 +80,15 @@ fn unrelated_window_unknown_modal_and_project_choice_are_never_actions() {
 fn repeated_open_and_unconfirmed_transition_are_idempotent() {
     assert_eq!(Screen::BlenderSetup.name(), "blender_quick_setup");
     let setup = setup().decide("blender");
+    assert_eq!(
+        next(setup, Some(Screen::BlenderSplash), 1),
+        Err("unexpected_transition")
+    );
+    assert!(
+        dcc_cua_semantic_profiles::builtin_profile("houdini")
+            .unwrap()
+            .matches_window("houdinifx.exe", "Fixture - Houdini FX")
+    );
     let splash = observed(&[
         ("New File", 280., 420.),
         ("Recent Files", 620., 420.),
@@ -148,9 +157,12 @@ fn product_specific_dismissal_controls_and_semantic_tutorial_identity() {
     );
     let button = json!({"role":"Button","name":"Close this Message","element_token":"current","enabled":true});
     let mut obs = json!({"accessibility_state_id":"fresh","root":{"elements":[button.clone()]}});
-    assert_eq!(super::tutorial_button(&obs), Some("current"));
+    assert_eq!(
+        super::semantic_button(&obs, &["Close this Message"]),
+        Some("current")
+    );
     obs["root"]["elements"].as_array_mut().unwrap().push(button);
-    assert_eq!(super::tutorial_button(&obs), None);
+    assert_eq!(super::semantic_button(&obs, &["Close this Message"]), None);
 }
 
 #[cfg(windows)]
@@ -202,7 +214,7 @@ fn native_ocr_verifies_ordered_recovery_and_repeated_workspace_observation() {
     ] {
         let image = super::windows::image_text(&std::fs::read(frame).unwrap()).unwrap();
         // The same genuine pixels do not match a different application's startup rule.
-        assert!(next(image.decide("houdini"), None, 0).is_err());
+        assert_eq!(next(image.decide("houdini"), None, 0), Err("unrecognized"));
         match next(image.decide("blender"), pending, actions.len()) {
             Ok((screen, gesture)) => {
                 pending = Some(screen);
@@ -254,4 +266,112 @@ async fn welcome_is_discoverable_and_cannot_operate_without_a_task() {
         .await
         .unwrap();
     assert_eq!(rejected["result"]["isError"], true);
+}
+
+#[rstest]
+fn localized_maya_home_requires_its_named_exit_and_navigation() {
+    let mut image = observed(&[
+        ("最 近", 80., 90.),
+        ("快 速 入 门", 84., 130.),
+        ("学习", 81., 170.),
+        ("社 区", 82., 190.),
+        ("转 到 Maya", 810., 65.),
+    ]);
+    assert_eq!(
+        image.decide("maya"),
+        Decision::Act(Screen::MayaHome, Gesture::Click(810., 65.))
+    );
+    image.lines[4].words = normalize("关闭");
+    assert_ne!(
+        image.decide("maya"),
+        Decision::Act(Screen::MayaHome, Gesture::Click(810., 65.))
+    );
+    image.lines[4].words = normalize("转到 Maya");
+    image.lines.push(Line {
+        words: normalize("是否保存更改"),
+        x: 500.,
+        y: 360.,
+    });
+    assert_eq!(image.decide("maya"), Decision::Handoff);
+}
+
+#[rstest]
+fn localized_unreal_chooser_and_generic_confirmation_receive_no_input() {
+    let chooser = observed(&[
+        ("虚 幻 项 目 浏 览 器", 500., 70.),
+        ("最近打开的项目", 250., 90.),
+        ("确定", 520., 410.),
+    ]);
+    assert_eq!(chooser.decide("ue"), Decision::Handoff);
+    let generic = observed(&[("关闭", 40., 50.), ("确定", 70., 80.)]);
+    assert_eq!(generic.decide("ue"), Decision::Handoff);
+    let workspace = observed(&[
+        ("大 纲", 760., 60.),
+        ("细节", 760., 280.),
+        ("内容侧滑菜单", 90., 750.),
+    ]);
+    assert_eq!(workspace.decide("ue"), Decision::Workspace);
+}
+
+#[rstest]
+fn preparation_selects_only_the_actual_dcc_profile() {
+    assert_eq!(
+        super::supported_profile("blender.exe", "Fixture - Blender"),
+        Some("blender")
+    );
+    assert_eq!(
+        super::supported_profile("houdinifx.exe", "Fixture - Houdini FX"),
+        Some("houdini")
+    );
+    assert_eq!(
+        super::supported_profile("editor.exe", "Fixture - Blender"),
+        None
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn workspace_preparation_on_a_read_only_task_returns_without_opening_a_host() {
+    let mut server = super::super::TaskAuthorizationServer::automatic();
+    let task=server.prepare_task(json!({
+        "application_label":"fixture","target_process_id":42,"target_window_handle":7,
+        "surface":"window","observation_mode":"pixels_only","allowed_methods":["get_window_state","snapshot"],"allowed_actions":[]
+    })).unwrap();
+    let answer = server
+        .handle_rpc(
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+        "name":"prepare_workspace","arguments":{"task_id":task["task_id"]}}}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        answer["result"]["structuredContent"]["status"],
+        "not_interactive"
+    );
+    assert!(
+        server.proposals[task["task_id"].as_str().unwrap()]
+            .session
+            .is_none()
+    );
+}
+
+#[cfg(windows)]
+#[rstest]
+#[ignore = "requires local Simplified Chinese OCR label fixtures"]
+fn native_ocr_recognizes_localized_labels_without_generic_confirmation() {
+    let dir = std::path::PathBuf::from(
+        std::env::var_os("DCC_CUA_WELCOME_ZH_FIXTURES").expect("set local fixture directory"),
+    );
+    let maya =
+        super::windows::image_text(&std::fs::read(dir.join("maya-home.synthetic.png")).unwrap())
+            .unwrap();
+    assert!(matches!(
+        maya.decide("maya"),
+        Decision::Act(Screen::MayaHome, Gesture::Click(..))
+    ));
+    let ue = super::windows::image_text(
+        &std::fs::read(dir.join("unreal-browser.synthetic.png")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(ue.decide("ue"), Decision::Handoff);
 }

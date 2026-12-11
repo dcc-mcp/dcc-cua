@@ -541,6 +541,9 @@ impl TaskAuthorizationServer {
                         Err(error) => Err(error),
                     }
                 }
+                "prepare_workspace" => Box::pin(self.prepare_workspace(arguments))
+                    .await
+                    .map(tool_result),
                 "dismiss_welcome" => Box::pin(self.dismiss_welcome(arguments))
                     .await
                     .map(tool_result),
@@ -1947,6 +1950,7 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 
 fn mcp_instructions() -> String {
     let mut instructions = "Call start_task once with the exact target and bounded task scope. The connected Agent Host owns user authorization; DCC-CUA does not show a second confirmation card. Reuse the user's existing task authorization when it covers the target, origins and actions; a bounded runtime lease is not a request for another user approval. Browser preparation and a fresh task lease may be obtained automatically within that authorization. Ask for missing factual information rather than repeating permission questions. Honor Escape and revoked grants, and never blindly replay an action with unknown completion. Report provider/runtime/PID/HWND before the first observation or input, then use dcc_cua_task_call and verify every mutation.".to_owned();
+    instructions.push_str(" After publicly reporting a new interactive DCC task binding on launch or reconnect, call prepare_workspace on that task before the first edit. Inspection-only tasks proceed directly to their authorized readback.");
     if let Some(notice) = crate::update_notice::mcp_notice() {
         instructions.push_str("\n\n");
         instructions.push_str(&notice);

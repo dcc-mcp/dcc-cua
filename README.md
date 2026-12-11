@@ -650,8 +650,16 @@ Shared actors require a v2 companion with connection-owned starts. Each CUA
 attachment registers, reports activity, and detaches on one acknowledged IPC
 stream so another attachment can keep the same actor active.
 
+For an interactive DCC launch or reconnect, the official CUA skill calls
+`prepare_workspace` after reporting the new task binding and before the
+first editing action. Pass `{"task_id":"<task-id>"}` on that connection. It
+selects the profile from the bound process image and title, uses the existing
+grants, runs welcome recovery, and reports the verification observation.
+A read-only task returns `not_interactive`. Discovery and ordinary desktop
+tasks do not trigger workspace preparation.
+
 On Windows, call `dismiss_welcome` on the same open task to recover a recognized
-English startup screen. For Blender, Maya, or Houdini use an exact `pixels_only`
+English startup screen or Simplified Chinese Maya Application Home. For Blender, Maya, or Houdini use an exact `pixels_only`
 window grant with `get_window_state`, `snapshot`, and `execute_action`. Grant
 only the non-secret `raw_input` actions the profile needs. Blender Quick Setup
 uses a click on the observed Continue control; the ordinary Blender splash
@@ -659,7 +667,11 @@ uses `keypress` Escape. Maya Application Home uses its Go to Maya button.
 Houdini Start Here requires its product-specific cards and a unique Close
 label. In an Unreal semantic task, an introductory tutorial additionally
 requires a unique, current Close this Message button and a semantic click grant.
-The Unreal project chooser requires operator selection.
+For Simplified Chinese Maya, the exit must read `转到 Maya` and match the
+App Home navigation labels `最近`, `快速入门`, `学习`, and `社区`. Generic close or confirmation text is never a dismissal target. Simplified Chinese Unreal project selection and
+tutorial panels require operator handling; a translated close tooltip alone
+does not identify a welcome screen. The Unreal project chooser requires
+operator selection.
 
 ```json
 {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"dismiss_welcome","arguments":{"task_id":"<task-id>","profile":"blender"}}}

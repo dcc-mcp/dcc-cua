@@ -536,7 +536,9 @@ fn mcp_server_exposes_the_same_automation_surface_to_every_agent_host(#[case] cl
             "dcc_cua_metrics",
             "dcc_cua_record_task_outcome",
             "dcc_cua_record_model_usage",
-            "dcc_cua_task_call"
+            "dcc_cua_task_call",
+            "prepare_workspace",
+            "dismiss_welcome"
         ]
     );
     assert!(tools.iter().all(|tool| tool.get("_meta").is_none()));

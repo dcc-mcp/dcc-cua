@@ -76,6 +76,62 @@ impl ImageText {
         phrases.iter().all(|s| self.has(s))
     }
 
+    // Windows OCR may segment a Han label into several words. Compare whole
+    // labels after removing spaces; never click a partial or generic translation.
+    fn chinese_label(&self, label: &str) -> Option<&Line> {
+        let mut hits = self.lines.iter().filter(|line| {
+            line.words
+                .chars()
+                .filter(|c| !c.is_whitespace())
+                .eq(label.chars())
+        });
+        let first = hits.next()?;
+        hits.next().is_none().then_some(first)
+    }
+
+    fn chinese_protected(&self) -> bool {
+        self.lines.iter().any(|line| {
+            let text = line.words.replace(' ', "");
+            if ["确定", "关闭", "同意", "接受", "放弃"].contains(&text.as_str()) {
+                return true;
+            }
+            [
+                "许可证",
+                "许可协议",
+                "未保存",
+                "保存更改",
+                "是否保存",
+                "放弃更改",
+                "登录",
+                "密码",
+                "隐私政策",
+                "取消",
+                "确定要",
+            ]
+            .iter()
+            .any(|term| text.contains(term))
+        })
+    }
+
+    fn chinese_maya_home(&self) -> Option<Decision> {
+        let button = self.chinese_label("转到maya");
+        if button.is_none() && self.chinese_label("启动时显示主屏幕").is_none() {
+            return None;
+        }
+        let nav = ["最近", "快速入门", "学习", "社区"];
+        let controls: Option<Vec<_>> = nav.iter().map(|label| self.chinese_label(label)).collect();
+        if let (Some(b), Some(items)) = (button, controls)
+            && b.x > f64::from(self.width) * 0.5
+            && b.y < f64::from(self.height) * 0.4
+            && items.iter().all(|item| item.x < b.x)
+            && items.windows(2).all(|pair| pair[0].y < pair[1].y)
+        {
+            Some(Decision::Act(Screen::MayaHome, Gesture::Click(b.x, b.y)))
+        } else {
+            Some(Decision::Handoff)
+        }
+    }
+
     fn protected(&self) -> bool {
         [
             "license",
@@ -170,12 +226,44 @@ impl ImageText {
     }
 
     pub(super) fn decide(&self, profile: &str) -> Decision {
-        if self.protected() {
+        if self.protected() || self.chinese_protected() {
             return Decision::Handoff;
+        }
+        if profile == "maya" {
+            if let Some(decision) = self.chinese_maya_home() {
+                return decision;
+            }
+            if self.chinese_label("大纲视图").is_some()
+                && self.chinese_label("属性编辑器").is_some()
+                && (self.has("persp") || self.chinese_label("透视").is_some())
+            {
+                return Decision::Workspace;
+            }
+        }
+        if profile == "ue" {
+            if self.chinese_label("虚幻项目浏览器").is_some()
+                || (self.chinese_label("最近打开的项目").is_some()
+                    && self.chinese_label("新建项目").is_some())
+            {
+                return Decision::Handoff;
+            }
+            // Editor localization supplies the close tooltip but no qualified
+            // Simplified Chinese welcome title. Leave that tutorial to its own flow.
+            if self.chinese_label("关闭此消息").is_some() || self.chinese_label("教程").is_some()
+            {
+                return Decision::Handoff;
+            }
+            if self.chinese_label("大纲").is_some()
+                && self.chinese_label("细节").is_some()
+                && (self.chinese_label("内容侧滑菜单").is_some()
+                    || self.chinese_label("内容拉取式菜单").is_some())
+            {
+                return Decision::Workspace;
+            }
         }
         match profile {
             "blender" => self.blender(),
-            "maya" if self.all(&["recent files", "getting started", "learning", "community"]) => {
+            "maya" if self.all(&["recent", "getting started", "learning", "community"]) => {
                 // Autodesk documents Go to Maya as the non-destructive way out of Home.
                 self.unique("go to maya")
                     .filter(|b| b.x > f64::from(self.width) * 0.5)
@@ -229,6 +317,12 @@ pub(super) fn next(
         Decision::Unknown => Err("unrecognized"),
         Decision::Handoff => Err("requires_operator"),
         Decision::Act(screen, _) if pending == Some(screen) => Err("transition_unverified"),
+        Decision::Act(screen, _)
+            if pending.is_some()
+                && (pending, screen) != (Some(Screen::BlenderSetup), Screen::BlenderSplash) =>
+        {
+            Err("unexpected_transition")
+        }
         Decision::Act(_, _) if actions >= 2 => Err("budget_exhausted"),
         Decision::Act(screen, gesture) => Ok((screen, gesture)),
     }
