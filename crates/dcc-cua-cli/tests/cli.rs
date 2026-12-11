@@ -1011,12 +1011,15 @@ fn resident_host_routing_supports_list_apps_doctor_and_task_jsonl() {
         .args(["apps", "--via", "host", "--endpoint", &endpoint])
         .output()
         .expect("apps --via host");
-    assert!(
-        apps_out.status.success(),
-        "apps --via host failed: {}",
-        String::from_utf8_lossy(&apps_out.stdout)
-    );
-    let _apps: serde_json::Value = serde_json::from_slice(&apps_out.stdout).unwrap();
+    if apps_out.status.success() {
+        let _apps: serde_json::Value = serde_json::from_slice(&apps_out.stdout).unwrap();
+    } else {
+        // App enumeration needs an interactive desktop. On a headless runner the
+        // request still reaches the in-sandbox Host, which reports a remote
+        // discovery failure instead of a local routing or CLI syntax failure.
+        let envelope = parse_single_json_envelope(&apps_out.stdout);
+        assert_eq!(envelope["error"]["code"], "host_remote_failed");
+    }
 
     let mut task_child = Command::new(env!("CARGO_BIN_EXE_dcc-cua"))
         .args(["task-jsonl", "--via", "host", "--endpoint", &endpoint])
