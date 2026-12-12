@@ -15,6 +15,7 @@ use crate::session_events::SessionInputEventQueue;
 use dcc_cua_browser::BrowserSession;
 use dcc_cua_shm::SharedImageReader;
 use rstest::rstest;
+mod action_batch;
 mod buddy;
 mod extension_input;
 mod policy_confirmation;

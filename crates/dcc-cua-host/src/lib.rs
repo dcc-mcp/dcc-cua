@@ -31,9 +31,9 @@ mod task_grant;
 mod timing;
 mod wait;
 mod wire;
+mod wire_hints;
 use action_confirmation::{
-    ActionConfirmationOutcome, ConfirmationBinding, ConfirmationWindowIdentity,
-    authorize_action_confirmation,
+    ActionConfirmationOutcome, ConfirmationWindowIdentity, authorize_action_confirmation,
 };
 pub use action_confirmation::{
     TRUSTED_ACTION_CONFIRMATION_SCHEMA, TrustedActionConfirmationAction,
@@ -670,7 +670,7 @@ enum Request {
         task_grant_id: String,
         window_capability: String,
         observation_id: String,
-        #[serde(default)]
+        #[serde(default, deserialize_with = "deserialize_null_as_default")]
         accessibility_state_id: String,
         action: HostAction,
         #[serde(default)]
@@ -686,6 +686,7 @@ enum Request {
         #[serde(default)]
         conflict_policy: request_handler::ConflictPolicy,
     },
+    ExecuteBatch(Box<request_handler::ActionBatchParams>),
     ExecuteActionSequence(Box<request_handler::ActionSequenceParams>),
     ResumeSession {
         session_id: String,
@@ -782,6 +783,14 @@ impl SnapshotTransport {
             ))),
         }
     }
+}
+
+fn deserialize_null_as_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    T: Default + serde::Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1333,14 +1342,18 @@ where
             .await?
         } {
         reap_completed_parallel_requests(&mut parallel_tasks);
-        let (request_id, request) = match parse_request_frame(&frame) {
+        let (request_id, request) = match parse_request_frame_with_hint(&frame) {
             Ok(request) => request,
-            Err((request_id, error)) => {
+            Err(invalid) => {
                 write_json_locked(
                     &writer,
                     with_request_id(
-                        error_response("invalid_request", error),
-                        request_id.as_deref(),
+                        error_response_with_hint(
+                            "invalid_request",
+                            invalid.message,
+                            invalid.expected_example,
+                        ),
+                        invalid.request_id.as_deref(),
                     ),
                 )
                 .await?;
@@ -1427,12 +1440,19 @@ where
                     drop(operation);
                     return Ok(());
                 };
-                let (cancel_id, next_request) = match parse_request_frame(&frame) {
+                let (cancel_id, next_request) = match parse_request_frame_with_hint(&frame) {
                     Ok(request) => request,
-                    Err((cancel_id, error)) => {
+                    Err(invalid) => {
                         write_json_locked(
                             &writer,
-                            with_request_id(error_response("invalid_request", error), cancel_id.as_deref()),
+                            with_request_id(
+                                error_response_with_hint(
+                                    "invalid_request",
+                                    invalid.message,
+                                    invalid.expected_example,
+                                ),
+                                invalid.request_id.as_deref(),
+                            ),
                         ).await?;
                         pending_frame = Box::pin(read_frame(&mut reader, MAX_JSON_FRAME_BYTES));
                         continue;

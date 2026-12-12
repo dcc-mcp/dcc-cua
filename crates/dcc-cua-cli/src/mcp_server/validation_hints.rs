@@ -1,0 +1,83 @@
+//! Actionable validation hints for MCP `start_task` and `dcc_cua_task_call` errors.
+
+use serde_json::{Value, json};
+
+pub(super) fn expected_example_for_tool(tool_name: &str, arguments: &Value) -> Option<Value> {
+    if tool_name == "start_task" {
+        return Some(json!({
+            "application_label": "ExampleApp",
+            "target_process_id": 1234,
+            "target_window_handle": 5678,
+            "surface": "window",
+            "observation_mode": "semantic",
+            "allowed_methods": ["accessibility_snapshot", "find", "execute_action", "execute_batch"],
+            "allowed_actions": [{
+                "action": "click",
+                "input_kind": "semantic",
+                "secret_input": false,
+                "authorization_category": "content_change",
+                "browser_origin": null
+            }]
+        }));
+    }
+    if tool_name != "dcc_cua_task_call" {
+        return None;
+    }
+    match arguments.get("method").and_then(Value::as_str)? {
+        "find" => Some(json!({
+            "task_id": "<task_id>",
+            "method": "find",
+            "params": {
+                "query": {
+                    "text": "Save",
+                    "role": "Button",
+                    "max_results": 10
+                }
+            }
+        })),
+        "execute_action" => Some(json!({
+            "task_id": "<task_id>",
+            "method": "execute_action",
+            "params": {
+                "observation_id": "<latest_observation_id>",
+                "action": {
+                    "action": "click",
+                    "input_kind": "semantic",
+                    "intent": "ordinary_edit",
+                    "element_token": "<element_token>"
+                }
+            }
+        })),
+        "execute_batch" => Some(json!({
+            "task_id": "<task_id>",
+            "method": "execute_batch",
+            "params": {
+                "observation_id": "<latest_observation_id>",
+                "actions": [
+                    {
+                        "action": "set_text",
+                        "input_kind": "semantic",
+                        "intent": "ordinary_edit",
+                        "element_token": "<input_token>",
+                        "text": "value"
+                    },
+                    {
+                        "action": "click",
+                        "input_kind": "semantic",
+                        "intent": "ordinary_edit",
+                        "element_token": "<save_token>"
+                    }
+                ],
+                "settle_ms": 150,
+                "post_snapshot": {"diff": true}
+            }
+        })),
+        _ => None,
+    }
+}
+
+pub(super) fn attach_validation_hint(payload: &mut Value, tool_name: &str, arguments: &Value) {
+    if let Some(example) = expected_example_for_tool(tool_name, arguments) {
+        payload["expected_example"] = example;
+    }
+}

@@ -52,9 +52,11 @@ fn action_schema_exposes_required_fields_and_coordinate_contract() {
             .unwrap()
             .contains("do not call snapshot again")
     );
-    assert_eq!(
-        params["allOf"][0]["then"]["required"],
-        json!(["accessibility_state_id"])
+    assert!(
+        params["properties"]["accessibility_state_id"]["description"]
+            .as_str()
+            .unwrap()
+            .contains("Optional for semantic input")
     );
 }
 
