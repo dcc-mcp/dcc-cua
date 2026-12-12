@@ -898,9 +898,30 @@ impl ComputerUseSession {
         context: &str,
         result: ComputerUseResult<Result<T, cua_driver_sdk::DriverError>>,
     ) -> ComputerUseResult<T> {
+        self.finish_typed_dispatch_result_inner(context, result, false)
+            .await
+    }
+
+    pub(super) async fn finish_typed_dispatch_result_for_batch<T>(
+        &mut self,
+        context: &str,
+        result: ComputerUseResult<Result<T, cua_driver_sdk::DriverError>>,
+    ) -> ComputerUseResult<T> {
+        self.finish_typed_dispatch_result_inner(context, result, true)
+            .await
+    }
+
+    async fn finish_typed_dispatch_result_inner<T>(
+        &mut self,
+        context: &str,
+        result: ComputerUseResult<Result<T, cua_driver_sdk::DriverError>>,
+        preserve_batch_observation: bool,
+    ) -> ComputerUseResult<T> {
         match result {
             Ok(Ok(value)) => {
-                self.invalidate_action_observations();
+                if !preserve_batch_observation {
+                    self.invalidate_action_observations();
+                }
                 Ok(value)
             }
             Ok(Err(cua_driver_sdk::DriverError::ActionInterrupted {

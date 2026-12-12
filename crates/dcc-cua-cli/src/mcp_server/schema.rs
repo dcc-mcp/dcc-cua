@@ -612,6 +612,7 @@ fn batch_params_schema() -> Value {
             "post_snapshot":{
                 "type":"object",
                 "additionalProperties":false,
+                "description":"Post-batch observation settings. scope and diff/disable_diff apply to semantic snapshots only and are rejected when mode is full.",
                 "properties":{
                     "mode":{"type":"string","enum":["auto","semantic","full"],"default":"auto"},
                     "scope":{"type":"string","enum":["all","document","chrome"],"default":"all"},

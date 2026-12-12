@@ -362,6 +362,9 @@ impl UiaSession {
         } else {
             None
         };
+        let foreground_restore_failed = foreground
+            .as_ref()
+            .is_some_and(|(_, _, result)| result.is_err());
         let raw = match raw {
             Ok(raw) => raw,
             Err(error) => {
@@ -385,7 +388,9 @@ impl UiaSession {
                 return Err(error);
             }
         };
-        if result.get("success").and_then(Value::as_bool) == Some(false) {
+        if foreground_restore_failed
+            || result.get("success").and_then(Value::as_bool) == Some(false)
+        {
             self.snapshot = None;
             self.previous_snapshot = None;
             self.root_activation_snapshot = None;

@@ -46,9 +46,25 @@ fn semantic_execute_action_allows_omitted_or_null_accessibility_state_id() {
         Ok(())
     );
 
-    let mut with_empty = valid;
+    let mut with_empty = valid.clone();
     with_empty["accessibility_state_id"] = json!("");
     assert!(validate_task_method_params("execute_action", &with_empty).is_err());
+
+    let raw_with_empty = json!({
+        "observation_id": "obs-1",
+        "accessibility_state_id": "",
+        "action": {
+            "action": "click",
+            "input_kind": "raw_input",
+            "intent": "ordinary_edit",
+            "x": 10,
+            "y": 20
+        }
+    });
+    assert_eq!(
+        validate_task_method_params("execute_action", &raw_with_empty),
+        Ok(())
+    );
 }
 
 #[rstest]
@@ -87,9 +103,19 @@ fn execute_batch_validation_enforces_bounds_and_post_snapshot_options() {
     empty_actions["actions"] = json!([]);
     assert!(validate_task_method_params("execute_batch", &empty_actions).is_err());
 
-    let mut bad_scope = valid;
+    let mut bad_scope = valid.clone();
     bad_scope["post_snapshot"]["scope"] = json!("invalid");
     assert!(validate_task_method_params("execute_batch", &bad_scope).is_err());
+
+    for invalid_full in [
+        json!({"mode": "full", "scope": "document"}),
+        json!({"mode": "full", "diff": true}),
+        json!({"mode": "full", "disable_diff": true}),
+    ] {
+        let mut full_batch = valid.clone();
+        full_batch["post_snapshot"] = invalid_full;
+        assert!(validate_task_method_params("execute_batch", &full_batch).is_err());
+    }
 }
 
 #[rstest]

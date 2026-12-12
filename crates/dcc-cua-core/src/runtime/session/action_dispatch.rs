@@ -1,6 +1,51 @@
 use super::*;
 
 impl ComputerUseSession {
+    /// Run deterministic action-shape and observation-binding validation for one
+    /// batch step before acquiring the raw input queue or dispatching any input.
+    pub fn validate_batch_step_preflight(
+        &self,
+        action: &ComputerUseAction,
+        total_steps: usize,
+    ) -> ComputerUseResult<()> {
+        #[cfg(windows)]
+        let exact_windows_pixels =
+            self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly);
+        #[cfg(not(windows))]
+        let exact_windows_pixels = false;
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        let unix_input = matches!(
+            self.upstream_session_state,
+            UpstreamSessionState::UnixPixelsOnly {
+                input_available: true
+            }
+        ) && matches!(
+            action.action.as_str(),
+            "move" | "click" | "drag" | "key_sequence"
+        );
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        let unix_input = false;
+        validate_action(action)?;
+        validate_action_route(action, exact_windows_pixels || unix_input)?;
+        validate_window_action_coordinates(action)?;
+        if let Some(observation) = &self.observation {
+            validate_action_observation(action, observation)?;
+        }
+        if total_steps > 1
+            && action.delivery_mode.as_deref() == Some("foreground")
+            && self
+                .target
+                .as_ref()
+                .is_some_and(|target| !target.is_foreground)
+        {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::ForegroundActivationRefused,
+                "multi-step foreground batches require the target window to already be in the foreground",
+            ));
+        }
+        Ok(())
+    }
+
     /// Execute one scoped action through CUA after a fresh target fence.
     pub async fn perform_action(
         &mut self,
@@ -318,21 +363,25 @@ impl ComputerUseSession {
             let x = point["x"].as_f64().expect("validated cursor x") as i32;
             let y = point["y"].as_f64().expect("validated cursor y") as i32;
             let activation_preflight = self.require_observed_input_available();
-            self.run_gated_implicit_activation_attempt(activation_preflight, || {
-                activate_windows_with_interrupt_gate(
-                    dcc_cua_platform_windows::UiaTarget {
-                        process_id: target.pid,
-                        window_handle: target.window_id,
-                    },
-                    || windows_platform_input_gate("foreground_cursor_move"),
-                )
-                .map_err(|error| {
-                    map_windows_window_mutation_error(
-                        "validate the exact Windows target before moving the pointer",
-                        error,
+            if preserve_batch_observation && target.is_foreground {
+                activation_preflight?;
+            } else {
+                self.run_gated_implicit_activation_attempt(activation_preflight, || {
+                    activate_windows_with_interrupt_gate(
+                        dcc_cua_platform_windows::UiaTarget {
+                            process_id: target.pid,
+                            window_handle: target.window_id,
+                        },
+                        || windows_platform_input_gate("foreground_cursor_move"),
                     )
-                })
-            })?;
+                    .map_err(|error| {
+                        map_windows_window_mutation_error(
+                            "validate the exact Windows target before moving the pointer",
+                            error,
+                        )
+                    })
+                })?;
+            }
             {
                 let result = dcc_cua_platform_windows::move_cursor_desktop(x, y).map_err(|error| {
                     ComputerUseError::new(
@@ -378,9 +427,13 @@ impl ComputerUseSession {
             "action",
         )
         .await;
-        let result = self
-            .finish_typed_dispatch_result(&format!("execute CUA {name}"), result)
-            .await;
+        let result = if preserve_batch_observation {
+            self.finish_typed_dispatch_result_for_batch(&format!("execute CUA {name}"), result)
+                .await
+        } else {
+            self.finish_typed_dispatch_result(&format!("execute CUA {name}"), result)
+                .await
+        };
         let result = self.finish_observation_sensitive_attempt(result)?;
         let validation = ensure_tool_ok(&format!("execute CUA {name}"), &result);
         self.finish_observation_sensitive_attempt(validation)?;

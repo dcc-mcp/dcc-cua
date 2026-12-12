@@ -256,6 +256,15 @@ impl HostSession {
         session_id: &str,
         action: &crate::HostAction,
     ) -> Result<(), crate::HostError> {
+        self.require_pixels_input_grant_for_method(session_id, "execute_action", action)
+    }
+
+    pub(super) fn require_pixels_input_grant_for_method(
+        &self,
+        session_id: &str,
+        method: &str,
+        action: &crate::HostAction,
+    ) -> Result<(), crate::HostError> {
         if action.input_kind != "raw_input"
             || !crate::TrustedTaskActionScope::PIXELS_INPUT_ACTIONS
                 .contains(&action.action.as_str())
@@ -277,7 +286,7 @@ impl HostSession {
         }
         if !self.allow_raw_input
             || !self
-                .bound_task_authorization(session_id, "execute_action")
+                .bound_task_authorization(session_id, method)
                 .is_some_and(|lease| {
                     lease
                         .allowed_actions
