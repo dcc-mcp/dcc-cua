@@ -273,6 +273,172 @@ export interface SwarmOverlaySettings {
   reference_height?: number;
   show_frame_border?: boolean;
   island_mode?: "auto" | "always" | "off";
+  performance_tier?: SwarmPerformanceTier;
+  max_fps?: number;
+}
+
+export type SwarmPerformanceTier = "auto" | "full" | "balanced" | "lite" | "reduced";
+export type ResolvedPerformanceTier = "full" | "balanced" | "lite" | "reduced";
+
+export interface SpringStepResult {
+  pos: number;
+  vel: number;
+  settled: boolean;
+}
+
+export interface AdaptiveTierState {
+  configured: SwarmPerformanceTier;
+  resolved: ResolvedPerformanceTier;
+  targetFps: number;
+  emaMs: number;
+  prefersReducedMotion: boolean;
+}
+
+const VALID_PERF_TIERS = new Set<SwarmPerformanceTier>(["auto", "full", "balanced", "lite", "reduced"]);
+const TIER_BASE_FPS: Record<ResolvedPerformanceTier, number> = {
+  full: 60,
+  balanced: 45,
+  lite: 30,
+  reduced: 15,
+};
+
+export function normalizePerformanceTier(raw: unknown): SwarmPerformanceTier {
+  return typeof raw === "string" && VALID_PERF_TIERS.has(raw as SwarmPerformanceTier)
+    ? (raw as SwarmPerformanceTier)
+    : "auto";
+}
+
+export function resolveEffectiveFpsCap(tier: ResolvedPerformanceTier, maxFps?: number): number {
+  const base = TIER_BASE_FPS[tier];
+  if (typeof maxFps === "number" && Number.isFinite(maxFps)) {
+    const clamped = Math.max(10, Math.min(120, Math.round(maxFps)));
+    return Math.min(base, clamped);
+  }
+  return base;
+}
+
+/**
+ * Time-true critically damped spring step. Uses real elapsed `dtSec` up to 0.5s
+ * (instead of clamping to 0.05s) so cursors stay synchronized at 5–20fps under
+ * remote desktop / heavy loads without slow-motion lag.
+ */
+export function stepCriticallyDampedSpring(
+  pos: number,
+  target: number,
+  vel: number,
+  omega: number,
+  dtSec: number,
+): SpringStepResult {
+  const dt = Math.min(Math.max(dtSec, 0.001), 0.5);
+  if (dt >= 0.25) {
+    return { pos: target, vel: 0, settled: true };
+  }
+  const d = pos - target;
+  const exp = Math.exp(-omega * dt);
+  const nextPos = target + (d + (vel + omega * d) * dt) * exp;
+  const nextVel = (vel - omega * (vel + omega * d) * dt) * exp;
+  if (Math.abs(nextPos - target) < 0.35 && Math.abs(nextVel) < 1.5) {
+    return { pos: target, vel: 0, settled: true };
+  }
+  return { pos: nextPos, vel: nextVel, settled: false };
+}
+
+export function createFrameTierController(initial?: {
+  configured?: SwarmPerformanceTier;
+  prefersReducedMotion?: boolean;
+  maxFps?: number;
+}) {
+  let configured: SwarmPerformanceTier = normalizePerformanceTier(initial?.configured ?? "auto");
+  let prefersReducedMotion = Boolean(initial?.prefersReducedMotion);
+  let maxFps: number | undefined =
+    typeof initial?.maxFps === "number" && Number.isFinite(initial.maxFps)
+      ? Math.max(10, Math.min(120, Math.round(initial.maxFps)))
+      : undefined;
+  let resolved: ResolvedPerformanceTier =
+    configured !== "auto" ? configured : prefersReducedMotion ? "reduced" : "full";
+  let emaMs = 16.67;
+  let overBudgetMs = 0;
+  let underBudgetMs = 0;
+
+  const syncFixedTier = () => {
+    if (configured !== "auto") {
+      resolved = configured;
+      overBudgetMs = 0;
+      underBudgetMs = 0;
+    } else if (prefersReducedMotion) {
+      resolved = "reduced";
+      overBudgetMs = 0;
+      underBudgetMs = 0;
+    }
+  };
+
+  return {
+    configure(next: {
+      configured?: SwarmPerformanceTier;
+      prefersReducedMotion?: boolean;
+      maxFps?: number | null;
+    }): AdaptiveTierState {
+      if (next.configured !== undefined) {
+        configured = normalizePerformanceTier(next.configured);
+      }
+      if (next.prefersReducedMotion !== undefined) {
+        prefersReducedMotion = Boolean(next.prefersReducedMotion);
+      }
+      if (next.maxFps === null) {
+        maxFps = undefined;
+      } else if (typeof next.maxFps === "number" && Number.isFinite(next.maxFps)) {
+        maxFps = Math.max(10, Math.min(120, Math.round(next.maxFps)));
+      }
+      syncFixedTier();
+      return this.getState();
+    },
+
+    recordFrame(frameMs: number): { changed: boolean; state: AdaptiveTierState } {
+      const prev = resolved;
+      if (configured !== "auto" || prefersReducedMotion) {
+        syncFixedTier();
+        return { changed: resolved !== prev, state: this.getState() };
+      }
+      const sample = Math.min(Math.max(frameMs, 1), 250);
+      const alpha = 2 / 13;
+      emaMs += alpha * (sample - emaMs);
+      const credit = Math.min(sample, 100);
+
+      const downgradeThreshold = resolved === "full" ? 26 : resolved === "balanced" ? 42 : resolved === "lite" ? 72 : Infinity;
+      const upgradeThreshold = resolved === "reduced" ? 22 : resolved === "lite" ? 19 : resolved === "balanced" ? 17.5 : -1;
+
+      if (emaMs > downgradeThreshold) {
+        overBudgetMs += credit;
+        underBudgetMs = 0;
+        if (overBudgetMs >= 360) {
+          resolved = resolved === "full" ? "balanced" : resolved === "balanced" ? "lite" : "reduced";
+          overBudgetMs = 0;
+        }
+      } else if (emaMs < upgradeThreshold) {
+        underBudgetMs += credit;
+        overBudgetMs = 0;
+        if (underBudgetMs >= 3000) {
+          resolved = resolved === "reduced" ? "lite" : resolved === "lite" ? "balanced" : "full";
+          underBudgetMs = 0;
+        }
+      } else {
+        overBudgetMs = Math.max(0, overBudgetMs - credit * 0.5);
+        underBudgetMs = Math.max(0, underBudgetMs - credit * 0.5);
+      }
+
+      return { changed: resolved !== prev, state: this.getState() };
+    },
+
+    getState(): AdaptiveTierState {
+      return {
+        configured,
+        resolved,
+        targetFps: resolveEffectiveFpsCap(resolved, maxFps),
+        emaMs,
+        prefersReducedMotion,
+      };
+    },
+  };
 }
 
 export type SwarmIslandTone = "idle" | "active" | "done" | "paused" | "warn";
@@ -962,6 +1128,33 @@ interface CursorState {
   detailEl: HTMLDivElement;
   highlightEl: HTMLDivElement;
   lineEl: SVGLineElement;
+  fxBgKey: string;
+  fxBgNodes: SVGElement[];
+  fxFgKey: string;
+  fxFgNodes: SVGElement[];
+  lastRootTransform: string;
+  lastRootOpacity: string;
+  lastWrapTransform: string;
+  lastSubdRx: string;
+  lastEyeTransform: string;
+  lastPupilTransform: string;
+  lastPawRx: string;
+  lastPawRy: string;
+  lastPawLx: string;
+  lastPawLy: string;
+  lastPillText: string;
+  lastProgressDisplay: string;
+  lastProgressTransform: string;
+  lastDetailDisplay: string;
+  lastDetailText: string;
+  lastDetailOpacity: string;
+  lastLineX2: string;
+  lastLineY2: string;
+  lastAtlasBgPos: string;
+  lastAtlasTransform: string;
+  lastSpriteTransform: string;
+  lastWaitDotsActive: string;
+  lastAuraMode: string;
 }
 
 function colorForAgent(
@@ -1074,7 +1267,30 @@ export class BrowserSwarmOverlay {
   private referenceHeight = 1080;
   private activeBorderColor: string | null = null;
   private rafId: number | null = null;
+  private wakeTimer: ReturnType<typeof setTimeout> | null = null;
   private lastTick = 0;
+  private lastRafAt = 0;
+  private lastRenderAt = 0;
+  private needsImmediatePaint = true;
+  private activeBurstCount = 0;
+  private lastFontScaleStr = "";
+  private lastSkinPrimary = "";
+  private lastSkinSecondary = "";
+  private lastIslandText = "";
+  private lastIslandProgActive = "";
+  private lastIslandProgTransform = "";
+  private lastIslandPausedAttr = "";
+  private lifecycleHooksBound = false;
+  private tierController = createFrameTierController({
+    prefersReducedMotion:
+      typeof window !== "undefined" && typeof window.matchMedia === "function"
+        ? window.matchMedia("(prefers-reduced-motion: reduce)").matches
+        : false,
+  });
+
+  public getPerformanceState(): AdaptiveTierState {
+    return this.tierController.getState();
+  }
 
   public getActiveSkin(): SwarmSkinSpec {
     return this.skin;
@@ -1198,6 +1414,13 @@ export class BrowserSwarmOverlay {
     if (typeof settings.reference_height === "number" && Number.isFinite(settings.reference_height)) {
       this.referenceHeight = Math.max(480, Math.min(2160, Math.round(settings.reference_height)));
     }
+    if (settings.performance_tier !== undefined || settings.max_fps !== undefined) {
+      this.tierController.configure({
+        ...(settings.performance_tier !== undefined ? { configured: settings.performance_tier } : {}),
+        ...(settings.max_fps !== undefined ? { maxFps: settings.max_fps } : {}),
+      });
+    }
+    this.syncPerfTierAttr();
     if (this.host) {
       this.host.setAttribute("data-dcc-cua-skin", this.skin.id);
     }
@@ -1209,6 +1432,16 @@ export class BrowserSwarmOverlay {
     }
     this.updateIsland();
     this.updateHud();
+  }
+
+  private syncPerfTierAttr(): void {
+    const resolved = this.tierController.getState().resolved;
+    if (this.stage && this.stage.dataset.perfTier !== resolved) {
+      this.stage.dataset.perfTier = resolved;
+    }
+    if (this.host && this.host.dataset.perfTier !== resolved) {
+      this.host.dataset.perfTier = resolved;
+    }
   }
 
   private ensureMounted(): boolean {
@@ -1261,7 +1494,7 @@ export class BrowserSwarmOverlay {
       .island-text{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:240px;line-height:1.15;color:#FFF6E5;}
       .island-prog{display:none;height:3px;width:100%;min-width:110px;border-radius:999px;background:rgba(255,246,229,0.14);overflow:hidden;}
       .island-prog[data-active="true"]{display:block;}
-      .island-prog-fill{height:100%;width:0%;border-radius:999px;background:linear-gradient(90deg,#62C6D2,#16B9E6);transition:width 140ms ease-out;}
+      .island-prog-fill{height:100%;width:100%;border-radius:999px;background:linear-gradient(90deg,#62C6D2,#16B9E6);transform-origin:left center;transform:scaleX(0);will-change:transform;transition:transform 140ms ease-out;}
       .island-actions{display:flex;align-items:center;gap:3px;flex-shrink:0;margin-left:2px;padding-left:6px;border-left:1px solid rgba(255,246,229,0.12);}
       .island-btn{width:24px;height:24px;border:none;border-radius:999px;background:transparent;color:rgba(255,246,229,0.82);display:inline-flex;align-items:center;justify-content:center;cursor:pointer;padding:0;transition:background 140ms ease,color 140ms ease,transform 100ms ease;}
       .island-btn:hover{background:rgba(255,246,229,0.13);color:#FFF6E5;}
@@ -1272,7 +1505,7 @@ export class BrowserSwarmOverlay {
       .stage[data-human-yield="true"] .dango-paws{opacity:0.2;transform:scale(0.75);}
       .dango-svg{width:58px;height:58px;overflow:visible;filter:drop-shadow(0 4px 8px rgba(24,18,28,0.28));}
       .dango-paws{transition:transform 140ms cubic-bezier(.22,1,.36,1),opacity 140ms ease;}
-      .highlight{position:fixed;pointer-events:none;display:none;transition:left 90ms ease-out,top 90ms ease-out,width 90ms ease-out,height 90ms ease-out;}
+      .highlight{position:fixed;left:0;top:0;border-radius:8px;pointer-events:none;display:none;will-change:transform;transition:transform 80ms ease-out,opacity 120ms ease-out;}
       .vf-corner{position:absolute;width:14px;height:14px;pointer-events:none;box-sizing:border-box;}
       .vf-tl{top:-3px;left:-3px;border-top:2.5px solid var(--vf-c,#62C6D2);border-left:2.5px solid var(--vf-c,#62C6D2);border-top-left-radius:4px;filter:drop-shadow(0 0 1.2px #392735);}
       .vf-tr{top:-3px;right:-3px;border-top:2.5px solid var(--vf-c,#62C6D2);border-right:2.5px solid var(--vf-c,#62C6D2);border-top-right-radius:4px;filter:drop-shadow(0 0 1.2px #392735);}
@@ -1314,15 +1547,21 @@ export class BrowserSwarmOverlay {
       .pill{position:absolute;left:50%;top:32px;transform:translateX(-50%);display:flex;align-items:center;gap:6px;padding:calc(3.5px * var(--font-scale,1)) calc(10px * var(--font-scale,1)) calc(4.5px * var(--font-scale,1));border-radius:999px;background:var(--pill-bg,rgba(8,13,24,0.90));backdrop-filter:blur(8px);border:1px solid color-mix(in srgb,var(--c) 62%,rgba(255,255,255,0.16));box-shadow:0 4px 12px rgba(4,8,18,0.44);color:var(--pill-fg,#EFF7FC);font-size:calc(11.5px * var(--font-scale,1));font-weight:600;white-space:nowrap;}
       .pill-dot{width:6px;height:6px;border-radius:999px;background:var(--c);flex-shrink:0;}
       .bar{position:absolute;left:12px;right:12px;bottom:2px;height:2px;border-radius:2px;background:rgba(255,255,255,.14);overflow:hidden;display:none;}
-      .bar-fill{height:100%;background:var(--c);border-radius:2px;width:0%;}
+      .bar-fill{height:100%;width:100%;background:var(--c);border-radius:2px;transform-origin:left center;transform:scaleX(0);}
       .detail{position:absolute;left:50%;top:-38px;transform:translate(-50%,-100%);padding:3px 10px;border-radius:999px;background:rgba(8,13,24,0.92);backdrop-filter:blur(8px);border:1px solid color-mix(in srgb,var(--c) 56%,rgba(255,255,255,0.15));box-shadow:0 4px 12px rgba(4,8,18,0.42);color:#EFF7FC;font-size:calc(10.5px * var(--font-scale,1));font-weight:500;white-space:nowrap;display:none;}
-      .highlight{position:fixed;border-radius:8px;pointer-events:none;display:none;transition:all 80ms ease-out;}
-      .voxel-burst{position:fixed;width:7px;height:7px;border-radius:2px;background:var(--c);pointer-events:none;animation:voxelPop .48s cubic-bezier(.2,.8,.3,1) forwards;}
+      .voxel-burst{position:fixed;left:0;top:0;width:7px;height:7px;border-radius:2px;background:var(--c);pointer-events:none;will-change:transform,opacity;animation:voxelPop .48s cubic-bezier(.2,.8,.3,1) forwards;}
       .voxel-burst[data-kind="rings"]{width:16px;height:16px;border-radius:999px;background:transparent;border:2px solid var(--c);animation:ringPop .52s ease-out forwards;}
       .voxel-burst[data-kind="sparks"]{width:9px;height:2.5px;border-radius:2px;}
-      .voxel-burst[data-kind="stars"]{width:8px;height:8px;border-radius:1px;transform:rotate(45deg);}
-      @keyframes voxelPop{from{transform:translate(-50%,-50%) scale(1);opacity:1}to{transform:translate(calc(-50% + var(--dx)),calc(-50% + var(--dy))) scale(.2);opacity:0}}
-      @keyframes ringPop{from{transform:translate(-50%,-50%) scale(.7);opacity:.95}to{transform:translate(-50%,-50%) scale(3.2);opacity:0}}
+      .voxel-burst[data-kind="stars"]{width:8px;height:8px;border-radius:1px;}
+      .stage[data-perf-tier="balanced"] .pill,.stage[data-perf-tier="balanced"] .detail,.stage[data-perf-tier="lite"] .pill,.stage[data-perf-tier="lite"] .detail,.stage[data-perf-tier="reduced"] .pill,.stage[data-perf-tier="reduced"] .detail{backdrop-filter:none;-webkit-backdrop-filter:none;}
+      .stage[data-perf-tier="balanced"] .frame-border[data-visible="true"],.stage[data-perf-tier="lite"] .frame-border[data-visible="true"],.stage[data-perf-tier="reduced"] .frame-border[data-visible="true"]{animation:none;opacity:.82;}
+      .stage[data-perf-tier="lite"] .hud,.stage[data-perf-tier="lite"] .island,.stage[data-perf-tier="reduced"] .hud,.stage[data-perf-tier="reduced"] .island{backdrop-filter:none;-webkit-backdrop-filter:none;}
+      .stage[data-perf-tier="lite"] .dango-svg,.stage[data-perf-tier="lite"] .voxy-svg,.stage[data-perf-tier="lite"] .custom-sprite,.stage[data-perf-tier="lite"] .atlas-sprite,.stage[data-perf-tier="lite"] .vf-corner,.stage[data-perf-tier="reduced"] .dango-svg,.stage[data-perf-tier="reduced"] .voxy-svg,.stage[data-perf-tier="reduced"] .custom-sprite,.stage[data-perf-tier="reduced"] .atlas-sprite,.stage[data-perf-tier="reduced"] .vf-corner{filter:none;}
+      .stage[data-perf-tier="lite"] .aura,.stage[data-perf-tier="lite"] .wait-dots span,.stage[data-perf-tier="reduced"] .aura,.stage[data-perf-tier="reduced"] .wait-dots span{animation:none !important;}
+      .stage[data-perf-tier="reduced"] .highlight,.stage[data-perf-tier="reduced"] .island,.stage[data-perf-tier="reduced"] .custom-sprite,.stage[data-perf-tier="reduced"] .dango-paws{transition:none !important;}
+      .stage[data-perf-tier="reduced"] .custom-fx-layer{display:none;}
+      @keyframes voxelPop{from{transform:translate3d(calc(var(--bx,0px) - 50%),calc(var(--by,0px) - 50%),0) scale(1);opacity:1}to{transform:translate3d(calc(var(--bx,0px) - 50% + var(--dx)),calc(var(--by,0px) - 50% + var(--dy)),0) scale(.2);opacity:0}}
+      @keyframes ringPop{from{transform:translate3d(calc(var(--bx,0px) - 50%),calc(var(--by,0px) - 50%),0) scale(.7);opacity:.95}to{transform:translate3d(calc(var(--bx,0px) - 50%),calc(var(--by,0px) - 50%),0) scale(3.2);opacity:0}}
     `;
     const svgLayer = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svgLayer.setAttribute("class", "svg-layer");
@@ -1408,18 +1647,68 @@ export class BrowserSwarmOverlay {
     this.islandProgWrap = island.querySelector<HTMLDivElement>(".island-prog");
     this.islandProgFill = island.querySelector<HTMLDivElement>(".island-prog-fill");
     this.islandPauseBtn = pauseBtn;
+    this.syncPerfTierAttr();
+    this.bindLifecycleHooks();
     this.syncThemeVars();
     this.updateIsland();
     return true;
+  }
+
+  private bindLifecycleHooks(): void {
+    if (this.lifecycleHooksBound) return;
+    this.lifecycleHooksBound = true;
+    if (typeof document !== "undefined" && typeof document.addEventListener === "function") {
+      document.addEventListener("visibilitychange", () => {
+        if (document.hidden) {
+          this.stopLoopTimers();
+        } else if (this.cursors.size > 0) {
+          this.lastTick = performance.now();
+          this.needsImmediatePaint = true;
+          this.ensureLoop();
+        }
+      });
+    }
+    if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+      const mql = window.matchMedia("(prefers-reduced-motion: reduce)");
+      this.tierController.configure({ prefersReducedMotion: mql.matches });
+      this.syncPerfTierAttr();
+      if (typeof mql.addEventListener === "function") {
+        mql.addEventListener("change", (ev) => {
+          this.tierController.configure({ prefersReducedMotion: ev.matches });
+          this.syncPerfTierAttr();
+        });
+      }
+    }
+  }
+
+  private stopLoopTimers(): void {
+    if (this.rafId !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(this.rafId);
+    }
+    this.rafId = null;
+    if (this.wakeTimer !== null) {
+      clearTimeout(this.wakeTimer);
+      this.wakeTimer = null;
+    }
   }
 
   private syncThemeVars(): void {
     if (!this.stage) return;
     const { fontScale } = this.computeAdaptiveScales();
     const borderPrimary = this.activeBorderColor ?? this.skin.palette.primary;
-    this.stage.style.setProperty("--skin-primary", borderPrimary);
-    this.stage.style.setProperty("--skin-secondary", this.skin.palette.secondary);
-    this.stage.style.setProperty("--font-scale", fontScale.toFixed(3));
+    const fontScaleStr = fontScale.toFixed(3);
+    if (this.lastSkinPrimary !== borderPrimary) {
+      this.lastSkinPrimary = borderPrimary;
+      this.stage.style.setProperty("--skin-primary", borderPrimary);
+    }
+    if (this.lastSkinSecondary !== this.skin.palette.secondary) {
+      this.lastSkinSecondary = this.skin.palette.secondary;
+      this.stage.style.setProperty("--skin-secondary", this.skin.palette.secondary);
+    }
+    if (this.lastFontScaleStr !== fontScaleStr) {
+      this.lastFontScaleStr = fontScaleStr;
+      this.stage.style.setProperty("--font-scale", fontScaleStr);
+    }
   }
 
   public push(event: SwarmCursorEvent): void {
@@ -1552,8 +1841,7 @@ export class BrowserSwarmOverlay {
       const pad = 4;
       state.highlightEl.style.setProperty("--vf-c", color);
       state.highlightEl.style.display = "block";
-      state.highlightEl.style.left = `${hx - pad}px`;
-      state.highlightEl.style.top = `${hy - pad}px`;
+      state.highlightEl.style.transform = `translate3d(${(hx - pad).toFixed(1)}px, ${(hy - pad).toFixed(1)}px, 0)`;
       state.highlightEl.style.width = `${Math.max(12, hw + pad * 2)}px`;
       state.highlightEl.style.height = `${Math.max(12, hh + pad * 2)}px`;
       if (this.skin.body_shape !== "fold_dango" && this.skin.body_shape !== "minimal_reticle") {
@@ -1607,11 +1895,13 @@ export class BrowserSwarmOverlay {
       this.spawnVoxelBurst(bx, by, color);
     }
 
+    this.needsImmediatePaint = true;
     this.updateHud();
     this.ensureLoop();
   }
 
   public clear(): void {
+    this.stopLoopTimers();
     for (const id of [...this.cursors.keys()]) {
       this.removeCursor(id);
     }
@@ -1961,12 +2251,65 @@ export class BrowserSwarmOverlay {
       detailEl: root.querySelector(".detail")!,
       highlightEl,
       lineEl,
+      fxBgKey: "",
+      fxBgNodes: [],
+      fxFgKey: "",
+      fxFgNodes: [],
+      lastRootTransform: "",
+      lastRootOpacity: "",
+      lastWrapTransform: "",
+      lastSubdRx: "",
+      lastEyeTransform: "",
+      lastPupilTransform: "",
+      lastPawRx: "",
+      lastPawRy: "",
+      lastPawLx: "",
+      lastPawLy: "",
+      lastPillText: "",
+      lastProgressDisplay: "",
+      lastProgressTransform: "",
+      lastDetailDisplay: "",
+      lastDetailText: "",
+      lastDetailOpacity: "",
+      lastLineX2: "",
+      lastLineY2: "",
+      lastAtlasBgPos: "",
+      lastAtlasTransform: "",
+      lastSpriteTransform: "",
+      lastWaitDotsActive: "",
+      lastAuraMode: "",
     };
+  }
+
+  private maxActiveBurstsForTier(): number {
+    switch (this.tierController.getState().resolved) {
+      case "reduced":
+        return 0;
+      case "lite":
+        return 2;
+      case "balanced":
+        return 8;
+      default:
+        return 16;
+    }
+  }
+
+  private appendTransientBurst(el: HTMLElement, durationMs: number): void {
+    if (!this.stage) return;
+    if (this.activeBurstCount >= this.maxActiveBurstsForTier()) return;
+    this.activeBurstCount += 1;
+    this.stage.appendChild(el);
+    setTimeout(() => {
+      el.remove();
+      this.activeBurstCount = Math.max(0, this.activeBurstCount - 1);
+    }, durationMs);
   }
 
   /** Declarative click / extract / celebration burst respecting `effects.click_burst` & `motion.celebrate_animation`. */
   private spawnVoxelBurst(x: number, y: number, color: string, celebrate = false): void {
     if (!this.stage) return;
+    const tier = this.tierController.getState().resolved;
+    if (tier === "reduced") return;
     const burstKind = celebrate
       ? this.skin.motion?.celebrate_animation === "none"
         ? "none"
@@ -1978,29 +2321,24 @@ export class BrowserSwarmOverlay {
       : (this.skin.effects?.click_burst ?? "voxels");
     if (burstKind === "none") return;
 
+    if (tier === "lite" || burstKind === "rings") {
+      this.spawnRing(x, y, color);
+      return;
+    }
+
     const palette =
       this.skin.effects?.celebrate_colors && this.skin.effects.celebrate_colors.length > 0
         ? this.skin.effects.celebrate_colors
         : [color, this.skin.palette.success ?? "#34D399", this.skin.palette.eye];
 
-    if (burstKind === "rings") {
-      const ring = document.createElement("div");
-      ring.className = "voxel-burst";
-      ring.dataset.kind = "rings";
-      ring.style.setProperty("--c", color);
-      ring.style.left = `${x}px`;
-      ring.style.top = `${y}px`;
-      this.stage.appendChild(ring);
-      setTimeout(() => ring.remove(), 560);
-      return;
-    }
-
-    const count = celebrate
+    const rawCount = celebrate
       ? Math.max(0, Math.min(12, this.skin.effects?.celebrate_count ?? 6))
       : burstKind === "sparks"
         ? 6
         : 4;
+    const count = tier === "balanced" ? Math.min(4, rawCount) : rawCount;
     for (let idx = 0; idx < count; idx += 1) {
+      if (this.activeBurstCount >= this.maxActiveBurstsForTier()) break;
       const ang = (idx / Math.max(1, count)) * Math.PI * 2 + 0.45;
       const dist = celebrate ? 32 : 22;
       const dx = Math.cos(ang) * dist;
@@ -2011,23 +2349,21 @@ export class BrowserSwarmOverlay {
       px.style.setProperty("--c", celebrate ? (palette[idx % palette.length] ?? color) : color);
       px.style.setProperty("--dx", `${dx.toFixed(1)}px`);
       px.style.setProperty("--dy", `${dy.toFixed(1)}px`);
-      px.style.left = `${x}px`;
-      px.style.top = `${y}px`;
-      this.stage.appendChild(px);
-      setTimeout(() => px.remove(), 560);
+      px.style.setProperty("--bx", `${x.toFixed(1)}px`);
+      px.style.setProperty("--by", `${y.toFixed(1)}px`);
+      this.appendTransientBurst(px, 560);
     }
   }
 
   private spawnRing(x: number, y: number, color: string): void {
-    if (!this.stage) return;
+    if (!this.stage || this.tierController.getState().resolved === "reduced") return;
     const ring = document.createElement("div");
     ring.className = "voxel-burst";
     ring.dataset.kind = "rings";
     ring.style.setProperty("--c", color);
-    ring.style.left = `${x}px`;
-    ring.style.top = `${y}px`;
-    this.stage.appendChild(ring);
-    setTimeout(() => ring.remove(), 560);
+    ring.style.setProperty("--bx", `${x.toFixed(1)}px`);
+    ring.style.setProperty("--by", `${y.toFixed(1)}px`);
+    this.appendTransientBurst(ring, 560);
   }
 
   private spawnClickLaserRay(x1: number, y1: number, x2: number, y2: number, color: string): void {
@@ -2097,17 +2433,30 @@ export class BrowserSwarmOverlay {
     }
   }
 
-  private renderCustomFxForCursor(c: CursorState, nowSec: number, vfxScale: number): void {
+  private renderCustomFxForCursor(
+    c: CursorState,
+    nowSec: number,
+    vfxScale: number,
+    tier: ResolvedPerformanceTier,
+  ): boolean {
     const bg = c.fxBgSvg;
     const fg = c.fxFgSvg;
-    if (vfxScale <= 0.01 || c.lifecycle === "exiting") {
-      if (bg.childElementCount > 0) bg.replaceChildren();
-      if (fg.childElementCount > 0) fg.replaceChildren();
-      return;
+    if (vfxScale <= 0.01 || c.lifecycle === "exiting" || tier === "reduced") {
+      if (c.fxBgKey !== "" || bg.childElementCount > 0) {
+        c.fxBgKey = "";
+        c.fxBgNodes = [];
+        bg.replaceChildren();
+      }
+      if (c.fxFgKey !== "" || fg.childElementCount > 0) {
+        c.fxFgKey = "";
+        c.fxFgNodes = [];
+        fg.replaceChildren();
+      }
+      return false;
     }
     const imp = c.signal?.impression;
     const elements: Array<ReturnType<typeof normalizeCustomElement>> = [];
-    if (this.skin.fx_layers?.length) {
+    if (tier !== "lite" && this.skin.fx_layers?.length) {
       for (const spec of this.skin.fx_layers) {
         if (spec.element && fxLayerMatches(spec, imp, c.mood)) {
           elements.push(normalizeCustomElement(spec.element));
@@ -2118,173 +2467,258 @@ export class BrowserSwarmOverlay {
       elements.push(el);
     }
     if (elements.length === 0) {
-      if (bg.childElementCount > 0) bg.replaceChildren();
-      if (fg.childElementCount > 0) fg.replaceChildren();
-      return;
+      if (c.fxBgKey !== "" || bg.childElementCount > 0) {
+        c.fxBgKey = "";
+        c.fxBgNodes = [];
+        bg.replaceChildren();
+      }
+      if (c.fxFgKey !== "" || fg.childElementCount > 0) {
+        c.fxFgKey = "";
+        c.fxFgNodes = [];
+        fg.replaceChildren();
+      }
+      return false;
     }
 
     const ns = "http://www.w3.org/2000/svg";
-    const bgFrag = document.createDocumentFragment();
-    const fgFrag = document.createDocumentFragment();
-    const baseUnit = 23 * vfxScale;
-
+    const bgSpecs: typeof elements = [];
+    const fgSpecs: typeof elements = [];
+    let bgKey = "";
+    let fgKey = "";
     for (const el of elements) {
-      const target = el.layer === "background" ? bgFrag : fgFrag;
-      const col = el.color ?? c.color;
-      const t = nowSec * el.speed;
-      const rad = baseUnit * el.radius_ratio;
-      const cx = el.offset[0] * baseUnit;
-      const cy = el.offset[1] * baseUnit;
-      let mScale = 1.0;
-      let mAlpha = 1.0;
-      let phase = 0.0;
-      if (el.motion === "pulse") {
-        const s = 0.5 + 0.5 * Math.sin(t);
-        mScale = 0.88 + 0.24 * s;
-        mAlpha = 0.55 + 0.45 * s;
-        phase = s;
-      } else if (el.motion === "orbit") {
-        mAlpha = 0.92;
-        phase = t;
-      } else if (el.motion === "rise") {
-        phase = (t * 0.42) % 1;
-        mAlpha = Math.max(0, Math.min(1, 1 - phase * 0.82));
-      } else if (el.motion === "sweep") {
-        phase = (t * 0.48) % 1;
-        mAlpha = 0.85;
-      } else if (el.motion === "flash") {
-        const on = Math.sin(t * 2.5) > 0 ? 1.0 : 0.22;
-        mScale = 1.0 + 0.08 * on;
-        mAlpha = on;
-        phase = on;
-      }
-      const op = Math.max(0, Math.min(1, el.opacity * mAlpha));
-      const count = Math.max(1, el.count);
-
-      if (el.shape === "ring" || el.shape === "halo") {
-        if (el.shape === "halo") {
-          const glow = document.createElementNS(ns, "circle");
-          glow.setAttribute("cx", cx.toFixed(1));
-          glow.setAttribute("cy", cy.toFixed(1));
-          glow.setAttribute("r", (rad * mScale).toFixed(1));
-          glow.setAttribute("stroke", col);
-          glow.setAttribute("stroke-width", (4.5 * vfxScale).toFixed(1));
-          glow.setAttribute("stroke-opacity", (op * 0.32).toFixed(2));
-          target.appendChild(glow);
-        }
-        const ring = document.createElementNS(ns, "circle");
-        ring.setAttribute("cx", cx.toFixed(1));
-        ring.setAttribute("cy", cy.toFixed(1));
-        ring.setAttribute("r", (rad * mScale).toFixed(1));
-        ring.setAttribute("stroke", col);
-        ring.setAttribute("stroke-width", (1.8 * vfxScale).toFixed(1));
-        ring.setAttribute("stroke-opacity", op.toFixed(2));
-        target.appendChild(ring);
-      } else if (el.shape === "scanline") {
-        const sweepY =
-          el.motion === "sweep" ? (phase * 2 - 1) * rad * 0.72 : Math.sin(t) * rad * 0.65;
-        const line = document.createElementNS(ns, "line");
-        line.setAttribute("x1", (cx - rad * 0.88).toFixed(1));
-        line.setAttribute("x2", (cx + rad * 0.88).toFixed(1));
-        line.setAttribute("y1", (cy + sweepY).toFixed(1));
-        line.setAttribute("y2", (cy + sweepY).toFixed(1));
-        line.setAttribute("stroke", col);
-        line.setAttribute("stroke-width", (2.0 * vfxScale).toFixed(1));
-        line.setAttribute("stroke-opacity", op.toFixed(2));
-        target.appendChild(line);
-      } else if (el.shape === "badge_dot") {
-        const dot = document.createElementNS(ns, "circle");
-        dot.setAttribute("cx", cx.toFixed(1));
-        dot.setAttribute("cy", cy.toFixed(1));
-        dot.setAttribute("r", Math.max(2.5, 5.0 * mScale * vfxScale).toFixed(1));
-        dot.setAttribute("fill", col);
-        dot.setAttribute("fill-opacity", op.toFixed(2));
-        dot.setAttribute("stroke", "#FFFFFF");
-        dot.setAttribute("stroke-width", "1.2");
-        target.appendChild(dot);
+      const token = `${el.shape}:${Math.max(1, el.count)};`;
+      if (el.layer === "background") {
+        bgSpecs.push(el);
+        bgKey += token;
       } else {
-        for (let k = 0; k < count; k += 1) {
-          let px = cx;
-          let py = cy;
-          let localA = 1.0;
-          if (el.shape === "spark_burst") {
-            const p = (t * 0.55 + k / count) % 1;
-            if (el.motion === "rise") {
-              const spread = (k - (count - 1) * 0.5) * 9.0 * vfxScale;
-              px = cx + spread + Math.sin(p * Math.PI * 2) * 3.0 * vfxScale;
-              py = cy - p * rad * 1.15;
-            } else {
-              const ang = (k / count) * Math.PI * 2 + 0.3;
-              const dist = rad * (0.45 + p * 0.95);
-              px = cx + Math.cos(ang) * dist;
-              py = cy + Math.sin(ang) * dist;
-            }
-            localA = Math.max(0, Math.min(1, 1 - p * 0.85));
-            const sz = Math.max(1.8 * vfxScale, (5.2 - p * 2.4) * vfxScale);
-            const sq = document.createElementNS(ns, "rect");
-            sq.setAttribute("x", (px - sz * 0.5).toFixed(1));
-            sq.setAttribute("y", (py - sz * 0.5).toFixed(1));
-            sq.setAttribute("width", sz.toFixed(1));
-            sq.setAttribute("height", sz.toFixed(1));
-            sq.setAttribute("rx", (sz * 0.25).toFixed(1));
-            sq.setAttribute("fill", col);
-            sq.setAttribute("fill-opacity", (op * localA).toFixed(2));
-            target.appendChild(sq);
-            continue;
-          }
-          if (el.motion === "orbit" || el.shape === "orbiter") {
-            const ang = t + (k / count) * Math.PI * 2;
-            px = cx + Math.cos(ang) * rad * mScale;
-            py = cy + Math.sin(ang) * rad * mScale * 0.86;
-          } else if (el.motion === "rise") {
-            const p = (t * 0.45 + k / count) % 1;
-            px = cx + (k - (count - 1) * 0.5) * 11.0 * vfxScale + Math.sin(p * Math.PI * 2) * 3.0 * vfxScale;
-            py = cy - p * rad * 1.35;
-            localA = Math.max(0, Math.min(1, 1 - p * 0.85));
-          } else {
-            const ang = (k / count) * Math.PI * 2 - Math.PI * 0.5;
-            px = cx + Math.cos(ang) * rad;
-            py = cy + Math.sin(ang) * rad;
-          }
-
-          if (el.shape === "orbiter") {
-            const dot = document.createElementNS(ns, "circle");
-            dot.setAttribute("cx", px.toFixed(1));
-            dot.setAttribute("cy", py.toFixed(1));
-            dot.setAttribute("r", Math.max(1.8, 3.4 * vfxScale).toFixed(1));
-            dot.setAttribute("fill", col);
-            dot.setAttribute("fill-opacity", (op * localA).toFixed(2));
-            target.appendChild(dot);
-          } else if (el.shape === "diamond") {
-            const d = Math.max(2.5, 5.2 * mScale * vfxScale);
-            const poly = document.createElementNS(ns, "polygon");
-            poly.setAttribute(
-              "points",
-              `${px.toFixed(1)},${(py - d).toFixed(1)} ${(px + d).toFixed(1)},${py.toFixed(1)} ${px.toFixed(1)},${(py + d).toFixed(1)} ${(px - d).toFixed(1)},${py.toFixed(1)}`,
-            );
-            poly.setAttribute("stroke", col);
-            poly.setAttribute("stroke-width", (1.6 * vfxScale).toFixed(1));
-            poly.setAttribute("stroke-opacity", (op * localA).toFixed(2));
-            target.appendChild(poly);
-          } else {
-            // star
-            const s = (5.5 + 2.5 * mScale) * vfxScale;
-            const path = document.createElementNS(ns, "path");
-            path.setAttribute(
-              "d",
-              `M${px.toFixed(1)} ${(py - s).toFixed(1)} L${px.toFixed(1)} ${(py + s).toFixed(1)} M${(px - s).toFixed(1)} ${py.toFixed(1)} L${(px + s).toFixed(1)} ${py.toFixed(1)}`,
-            );
-            path.setAttribute("stroke", col);
-            path.setAttribute("stroke-width", (1.6 * vfxScale).toFixed(1));
-            path.setAttribute("stroke-linecap", "round");
-            path.setAttribute("stroke-opacity", (op * localA).toFixed(2));
-            target.appendChild(path);
-          }
-        }
+        fgSpecs.push(el);
+        fgKey += token;
       }
     }
-    bg.replaceChildren(bgFrag);
-    fg.replaceChildren(fgFrag);
+
+    const ensureLayerPool = (
+      svg: SVGSVGElement,
+      specs: typeof elements,
+      key: string,
+      prevKey: string,
+      prevNodes: SVGElement[],
+    ): SVGElement[] => {
+      if (key === prevKey) return prevNodes;
+      if (specs.length === 0) {
+        if (svg.childElementCount > 0) svg.replaceChildren();
+        return [];
+      }
+      const frag = document.createDocumentFragment();
+      const nodes: SVGElement[] = [];
+      for (const el of specs) {
+        const count = Math.max(1, el.count);
+        if (el.shape === "halo") {
+          const glow = document.createElementNS(ns, "circle");
+          const ring = document.createElementNS(ns, "circle");
+          nodes.push(glow, ring);
+          frag.append(glow, ring);
+        } else if (el.shape === "ring") {
+          const ring = document.createElementNS(ns, "circle");
+          nodes.push(ring);
+          frag.appendChild(ring);
+        } else if (el.shape === "scanline") {
+          const line = document.createElementNS(ns, "line");
+          nodes.push(line);
+          frag.appendChild(line);
+        } else if (el.shape === "badge_dot") {
+          const dot = document.createElementNS(ns, "circle");
+          dot.setAttribute("stroke", "#FFFFFF");
+          dot.setAttribute("stroke-width", "1.2");
+          nodes.push(dot);
+          frag.appendChild(dot);
+        } else {
+          const tag =
+            el.shape === "spark_burst"
+              ? "rect"
+              : el.shape === "orbiter"
+                ? "circle"
+                : el.shape === "diamond"
+                  ? "polygon"
+                  : "path";
+          for (let k = 0; k < count; k += 1) {
+            const node = document.createElementNS(ns, tag);
+            if (tag === "path") node.setAttribute("stroke-linecap", "round");
+            nodes.push(node);
+            frag.appendChild(node);
+          }
+        }
+      }
+      svg.replaceChildren(frag);
+      return nodes;
+    };
+
+    c.fxBgNodes = ensureLayerPool(bg, bgSpecs, bgKey, c.fxBgKey, c.fxBgNodes);
+    c.fxBgKey = bgKey;
+    c.fxFgNodes = ensureLayerPool(fg, fgSpecs, fgKey, c.fxFgKey, c.fxFgNodes);
+    c.fxFgKey = fgKey;
+
+    const baseUnit = 23 * vfxScale;
+    const setAttr = (el: SVGElement, attr: string, value: string) => {
+      if (el.getAttribute(attr) !== value) el.setAttribute(attr, value);
+    };
+
+    const updateLayerNodes = (specs: typeof elements, nodes: SVGElement[]) => {
+      let cursor = 0;
+      for (const el of specs) {
+        const col = el.color ?? c.color;
+        const t = nowSec * el.speed;
+        const rad = baseUnit * el.radius_ratio;
+        const cx = el.offset[0] * baseUnit;
+        const cy = el.offset[1] * baseUnit;
+        let mScale = 1.0;
+        let mAlpha = 1.0;
+        let phase = 0.0;
+        if (el.motion === "pulse") {
+          const s = 0.5 + 0.5 * Math.sin(t);
+          mScale = 0.88 + 0.24 * s;
+          mAlpha = 0.55 + 0.45 * s;
+          phase = s;
+        } else if (el.motion === "orbit") {
+          mAlpha = 0.92;
+          phase = t;
+        } else if (el.motion === "rise") {
+          phase = (t * 0.42) % 1;
+          mAlpha = Math.max(0, Math.min(1, 1 - phase * 0.82));
+        } else if (el.motion === "sweep") {
+          phase = (t * 0.48) % 1;
+          mAlpha = 0.85;
+        } else if (el.motion === "flash") {
+          const on = Math.sin(t * 2.5) > 0 ? 1.0 : 0.22;
+          mScale = 1.0 + 0.08 * on;
+          mAlpha = on;
+          phase = on;
+        }
+        const op = Math.max(0, Math.min(1, el.opacity * mAlpha));
+        const count = Math.max(1, el.count);
+
+        if (el.shape === "ring" || el.shape === "halo") {
+          if (el.shape === "halo") {
+            const glow = nodes[cursor++];
+            if (glow) {
+              setAttr(glow, "cx", cx.toFixed(1));
+              setAttr(glow, "cy", cy.toFixed(1));
+              setAttr(glow, "r", (rad * mScale).toFixed(1));
+              setAttr(glow, "stroke", col);
+              setAttr(glow, "stroke-width", (4.5 * vfxScale).toFixed(1));
+              setAttr(glow, "stroke-opacity", (op * 0.32).toFixed(2));
+            }
+          }
+          const ring = nodes[cursor++];
+          if (ring) {
+            setAttr(ring, "cx", cx.toFixed(1));
+            setAttr(ring, "cy", cy.toFixed(1));
+            setAttr(ring, "r", (rad * mScale).toFixed(1));
+            setAttr(ring, "stroke", col);
+            setAttr(ring, "stroke-width", (1.8 * vfxScale).toFixed(1));
+            setAttr(ring, "stroke-opacity", op.toFixed(2));
+          }
+        } else if (el.shape === "scanline") {
+          const sweepY =
+            el.motion === "sweep" ? (phase * 2 - 1) * rad * 0.72 : Math.sin(t) * rad * 0.65;
+          const line = nodes[cursor++];
+          if (line) {
+            setAttr(line, "x1", (cx - rad * 0.88).toFixed(1));
+            setAttr(line, "x2", (cx + rad * 0.88).toFixed(1));
+            setAttr(line, "y1", (cy + sweepY).toFixed(1));
+            setAttr(line, "y2", (cy + sweepY).toFixed(1));
+            setAttr(line, "stroke", col);
+            setAttr(line, "stroke-width", (2.0 * vfxScale).toFixed(1));
+            setAttr(line, "stroke-opacity", op.toFixed(2));
+          }
+        } else if (el.shape === "badge_dot") {
+          const dot = nodes[cursor++];
+          if (dot) {
+            setAttr(dot, "cx", cx.toFixed(1));
+            setAttr(dot, "cy", cy.toFixed(1));
+            setAttr(dot, "r", Math.max(2.5, 5.0 * mScale * vfxScale).toFixed(1));
+            setAttr(dot, "fill", col);
+            setAttr(dot, "fill-opacity", op.toFixed(2));
+          }
+        } else {
+          for (let k = 0; k < count; k += 1) {
+            const node = nodes[cursor++];
+            if (!node) continue;
+            let px = cx;
+            let py = cy;
+            let localA = 1.0;
+            if (el.shape === "spark_burst") {
+              const p = (t * 0.55 + k / count) % 1;
+              if (el.motion === "rise") {
+                const spread = (k - (count - 1) * 0.5) * 9.0 * vfxScale;
+                px = cx + spread + Math.sin(p * Math.PI * 2) * 3.0 * vfxScale;
+                py = cy - p * rad * 1.15;
+              } else {
+                const ang = (k / count) * Math.PI * 2 + 0.3;
+                const dist = rad * (0.45 + p * 0.95);
+                px = cx + Math.cos(ang) * dist;
+                py = cy + Math.sin(ang) * dist;
+              }
+              localA = Math.max(0, Math.min(1, 1 - p * 0.85));
+              const sz = Math.max(1.8 * vfxScale, (5.2 - p * 2.4) * vfxScale);
+              setAttr(node, "x", (px - sz * 0.5).toFixed(1));
+              setAttr(node, "y", (py - sz * 0.5).toFixed(1));
+              setAttr(node, "width", sz.toFixed(1));
+              setAttr(node, "height", sz.toFixed(1));
+              setAttr(node, "rx", (sz * 0.25).toFixed(1));
+              setAttr(node, "fill", col);
+              setAttr(node, "fill-opacity", (op * localA).toFixed(2));
+              continue;
+            }
+            if (el.motion === "orbit" || el.shape === "orbiter") {
+              const ang = t + (k / count) * Math.PI * 2;
+              px = cx + Math.cos(ang) * rad * mScale;
+              py = cy + Math.sin(ang) * rad * mScale * 0.86;
+            } else if (el.motion === "rise") {
+              const p = (t * 0.45 + k / count) % 1;
+              px = cx + (k - (count - 1) * 0.5) * 11.0 * vfxScale + Math.sin(p * Math.PI * 2) * 3.0 * vfxScale;
+              py = cy - p * rad * 1.35;
+              localA = Math.max(0, Math.min(1, 1 - p * 0.85));
+            } else {
+              const ang = (k / count) * Math.PI * 2 - Math.PI * 0.5;
+              px = cx + Math.cos(ang) * rad;
+              py = cy + Math.sin(ang) * rad;
+            }
+
+            if (el.shape === "orbiter") {
+              setAttr(node, "cx", px.toFixed(1));
+              setAttr(node, "cy", py.toFixed(1));
+              setAttr(node, "r", Math.max(1.8, 3.4 * vfxScale).toFixed(1));
+              setAttr(node, "fill", col);
+              setAttr(node, "fill-opacity", (op * localA).toFixed(2));
+            } else if (el.shape === "diamond") {
+              const d = Math.max(2.5, 5.2 * mScale * vfxScale);
+              setAttr(
+                node,
+                "points",
+                `${px.toFixed(1)},${(py - d).toFixed(1)} ${(px + d).toFixed(1)},${py.toFixed(1)} ${px.toFixed(1)},${(py + d).toFixed(1)} ${(px - d).toFixed(1)},${py.toFixed(1)}`,
+              );
+              setAttr(node, "stroke", col);
+              setAttr(node, "stroke-width", (1.6 * vfxScale).toFixed(1));
+              setAttr(node, "stroke-opacity", (op * localA).toFixed(2));
+            } else {
+              const s = (5.5 + 2.5 * mScale) * vfxScale;
+              setAttr(
+                node,
+                "d",
+                `M${px.toFixed(1)} ${(py - s).toFixed(1)} L${px.toFixed(1)} ${(py + s).toFixed(1)} M${(px - s).toFixed(1)} ${py.toFixed(1)} L${(px + s).toFixed(1)} ${py.toFixed(1)}`,
+              );
+              setAttr(node, "stroke", col);
+              setAttr(node, "stroke-width", (1.6 * vfxScale).toFixed(1));
+              setAttr(node, "stroke-opacity", (op * localA).toFixed(2));
+            }
+          }
+        }
+      }
+    };
+
+    updateLayerNodes(bgSpecs, c.fxBgNodes);
+    updateLayerNodes(fgSpecs, c.fxFgNodes);
+    return elements.length > 0;
   }
 
   private removeCursor(id: string): void {
@@ -2342,10 +2776,11 @@ export class BrowserSwarmOverlay {
     this.islandEl.dataset.visible = visible ? "true" : "false";
     this.islandEl.dataset.tone = this.islandState.paused ? "paused" : this.islandState.tone;
     if (this.islandTextEl) {
+      let nextText: string;
       if (this.islandState.paused) {
-        this.islandTextEl.textContent = "已暂停 · 真人接管中";
+        nextText = "已暂停 · 真人接管中";
       } else if (this.islandState.statusText) {
-        this.islandTextEl.textContent = this.islandState.statusText;
+        nextText = this.islandState.statusText;
       } else if (this.islandState.origin) {
         let host = this.islandState.origin;
         try {
@@ -2353,57 +2788,114 @@ export class BrowserSwarmOverlay {
         } catch {
           // Keep raw origin when synthetic.
         }
-        this.islandTextEl.textContent = `已连接 · ${host}`;
+        nextText = `已连接 · ${host}`;
       } else {
-        this.islandTextEl.textContent = "DCC-CUA 就绪";
+        nextText = "DCC-CUA 就绪";
+      }
+      if (this.lastIslandText !== nextText) {
+        this.lastIslandText = nextText;
+        this.islandTextEl.textContent = nextText;
       }
     }
     if (this.islandProgWrap && this.islandProgFill) {
       const hasProg = typeof this.islandState.progress === "number";
-      this.islandProgWrap.dataset.active = hasProg ? "true" : "false";
+      const progActive = hasProg ? "true" : "false";
+      if (this.lastIslandProgActive !== progActive) {
+        this.lastIslandProgActive = progActive;
+        this.islandProgWrap.dataset.active = progActive;
+      }
       if (hasProg) {
-        const pct = Math.max(0, Math.min(100, Math.round((this.islandState.progress ?? 0) * 100)));
-        this.islandProgFill.style.width = `${pct}%`;
+        const ratio = Math.max(0, Math.min(1, this.islandState.progress ?? 0));
+        const nextTransform = `scaleX(${ratio.toFixed(3)})`;
+        if (this.lastIslandProgTransform !== nextTransform) {
+          this.lastIslandProgTransform = nextTransform;
+          this.islandProgFill.style.transform = nextTransform;
+        }
       }
     }
     if (this.islandPauseBtn) {
-      this.islandPauseBtn.dataset.active = this.islandState.paused ? "true" : "false";
-      this.islandPauseBtn.title = this.islandState.paused
-        ? "恢复自动操作 (Resume)"
-        : "暂停 / 真人接管 (Pause)";
-      this.islandPauseBtn.innerHTML = this.islandState.paused
-        ? '<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M4.5 3.2L12.5 8L4.5 12.8Z"/></svg>'
-        : '<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><rect x="3.5" y="3" width="3" height="10" rx="1"/><rect x="9.5" y="3" width="3" height="10" rx="1"/></svg>';
+      const pausedAttr = this.islandState.paused ? "true" : "false";
+      if (this.lastIslandPausedAttr !== pausedAttr) {
+        this.lastIslandPausedAttr = pausedAttr;
+        this.islandPauseBtn.dataset.active = pausedAttr;
+        this.islandPauseBtn.title = this.islandState.paused
+          ? "恢复自动操作 (Resume)"
+          : "暂停 / 真人接管 (Pause)";
+        this.islandPauseBtn.innerHTML = this.islandState.paused
+          ? '<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><path d="M4.5 3.2L12.5 8L4.5 12.8Z"/></svg>'
+          : '<svg viewBox="0 0 16 16" width="12" height="12" fill="currentColor"><rect x="3.5" y="3" width="3" height="10" rx="1"/><rect x="9.5" y="3" width="3" height="10" rx="1"/></svg>';
+      }
     }
   }
 
   private ensureLoop(): void {
+    if (this.wakeTimer !== null) {
+      clearTimeout(this.wakeTimer);
+      this.wakeTimer = null;
+    }
+    if (typeof document !== "undefined" && document.hidden) return;
     if (this.rafId !== null) return;
     this.lastTick = performance.now();
+    this.lastRafAt = this.lastTick;
     const tick = (now: number) => {
-      const dt = Math.min(Math.max((now - this.lastTick) / 1000, 0.001), 0.05);
+      if (typeof document !== "undefined" && document.hidden) {
+        this.rafId = null;
+        return;
+      }
+      const rafDeltaMs = now - this.lastRafAt;
+      this.lastRafAt = now;
+      if (rafDeltaMs > 0 && rafDeltaMs < 250) {
+        const res = this.tierController.recordFrame(rafDeltaMs);
+        if (res.changed) this.syncPerfTierAttr();
+      }
+      const tierState = this.tierController.getState();
+      const tier = tierState.resolved;
+      const minIntervalMs = 1000 / tierState.targetFps;
+      if (
+        !this.needsImmediatePaint &&
+        this.lastRenderAt > 0 &&
+        now - this.lastRenderAt < minIntervalMs * 0.9 &&
+        this.cursors.size > 0
+      ) {
+        this.rafId = requestAnimationFrame(tick);
+        return;
+      }
+      this.needsImmediatePaint = false;
+      this.lastRenderAt = now;
+
+      const dt = Math.min(Math.max((now - this.lastTick) / 1000, 0.001), 0.5);
       this.lastTick = now;
       const omega = Math.max(8, Math.min(48, this.skin.motion?.spring_omega ?? SPRING_OMEGA));
-      const exp = Math.exp(-omega * dt);
-      const idleAnim = this.skin.motion?.idle_animation ?? "orbital_hover";
+      const idleAnim =
+        tier === "reduced" ? "still" : (this.skin.motion?.idle_animation ?? "orbital_hover");
       const hoverAmp = Math.max(0, Math.min(2.5, this.skin.motion?.hover_amp ?? 1.0));
       const hopHeight = Math.max(0, Math.min(2.5, this.skin.motion?.hop_height ?? 1.0));
       const gazeStr = Math.max(0, Math.min(2.0, this.skin.motion?.gaze_strength ?? 1.0));
       const flipSprite = this.skin.sprites?.flip_with_gaze !== false;
+      const dynCfg = normalizeDynamicsConfig(this.skin.dynamics);
+      const sqMul = tier === "reduced" ? 0 : dynCfg.squash_intensity;
       const expired: string[] = [];
 
       const adaptive = this.computeAdaptiveScales();
       if (this.stage) {
-        this.stage.style.setProperty("--font-scale", adaptive.fontScale.toFixed(3));
+        const nextFontScale = adaptive.fontScale.toFixed(3);
+        if (this.lastFontScaleStr !== nextFontScale) {
+          this.lastFontScaleStr = nextFontScale;
+          this.stage.style.setProperty("--font-scale", nextFontScale);
+        }
       }
       let hudDirty = false;
+      let keepAnimating = false;
+      let earliestWakeDelayMs = Infinity;
+
       for (const [id, c] of this.cursors) {
-        const dx = c.x - c.tx;
-        const dy = c.y - c.ty;
-        c.x = c.tx + (dx + (c.vx + omega * dx) * dt) * exp;
-        c.y = c.ty + (dy + (c.vy + omega * dy) * dt) * exp;
-        c.vx = (c.vx - omega * (c.vx + omega * dx) * dt) * exp;
-        c.vy = (c.vy - omega * (c.vy + omega * dy) * dt) * exp;
+        const xStep = stepCriticallyDampedSpring(c.x, c.tx, c.vx, omega, dt);
+        const yStep = stepCriticallyDampedSpring(c.y, c.ty, c.vy, omega, dt);
+        c.x = xStep.pos;
+        c.y = yStep.pos;
+        c.vx = xStep.vel;
+        c.vy = yStep.vel;
+        if (!xStep.settled || !yStep.settled) keepAnimating = true;
 
         // Lifecycle state machine: Entering -> Active <-> Waiting -> Completing -> Exiting
         const prevLifecycle = c.lifecycle;
@@ -2444,14 +2936,13 @@ export class BrowserSwarmOverlay {
         let dynOffsetX = 0;
         let lifecycleOpacity = 1.0;
         let lifecycleY = 0;
-        const dynCfg = normalizeDynamicsConfig(this.skin.dynamics);
-        const sqMul = dynCfg.squash_intensity;
         if (c.lifecycle === "entering") {
+          keepAnimating = true;
           const u = Math.min(1, Math.max(0, (now - c.enterStartedAt) / ENTER_DURATION_MS));
           const overshoot = 1 - Math.exp(-8.5 * u) * Math.cos(u * 10.5);
           lifecycleScale = 0.30 + 0.70 * overshoot;
           lifecycleOpacity = Math.min(1, u / 0.35);
-          if (dynCfg.enter_style === "none") {
+          if (dynCfg.enter_style === "none" || tier === "reduced") {
             lifecycleScale = 1.0;
           } else if (dynCfg.enter_style === "pop_in") {
             dynScaleX = 1 + 0.16 * sqMul * (1 - u);
@@ -2478,9 +2969,10 @@ export class BrowserSwarmOverlay {
             lifecycleY = -Math.sin(b * Math.PI) * (1 - b) * 10;
           }
         } else if (c.lifecycle === "exiting") {
+          keepAnimating = true;
           const exitStart = c.exitStartedAt ?? now;
           const u = Math.min(1, Math.max(0, (now - exitStart) / EXIT_DURATION_MS));
-          if (dynCfg.exit_style === "none") {
+          if (dynCfg.exit_style === "none" || tier === "reduced") {
             lifecycleOpacity = Math.max(0, 1 - u);
           } else if (dynCfg.exit_style === "shrink_fade") {
             lifecycleScale = 1 - 0.65 * u * u;
@@ -2505,53 +2997,82 @@ export class BrowserSwarmOverlay {
             lifecycleOpacity = Math.max(0, 1 - v * v);
             lifecycleY = -v * v * 40;
           }
-        } else if (c.lifecycle === "waiting") {
+        } else if (c.lifecycle === "waiting" && (tier === "full" || tier === "balanced")) {
           lifecycleScale = 1.0 + Math.sin(now * 0.0036) * 0.038;
           lifecycleOpacity = 0.92 + 0.08 * Math.cos(now * 0.0036);
           lifecycleY = Math.sin(now * 0.0036) * 2.6;
         } else if (c.lifecycle === "completing" && c.celebrateStartedAt !== null) {
           const ct = Math.max(0, (now - c.celebrateStartedAt) / 1000);
-          const hop = Math.abs(Math.sin(ct * 7.5)) * Math.exp(-ct * 1.35) * hopHeight;
-          lifecycleY = -hop * 11;
-          lifecycleScale = 1.0 + hop * 0.09;
+          if (ct < 2.2) {
+            keepAnimating = true;
+            const hop = Math.abs(Math.sin(ct * 7.5)) * Math.exp(-ct * 1.35) * hopHeight;
+            lifecycleY = -hop * 11;
+            lifecycleScale = 1.0 + hop * 0.09;
+          }
         }
         const impNow = c.signal?.impression;
-        if (impNow === "liquify") {
+        if (impNow === "liquify" && tier !== "reduced") {
           dynScaleX *= 1.58 + Math.sin(now * 0.005) * 0.06;
           dynScaleY *= 0.56 - Math.sin(now * 0.005) * 0.04;
           lifecycleY += 9;
+          if (tier === "full" || tier === "balanced") keepAnimating = true;
         } else if (impNow === "permission") {
           const age = Math.max(0, (now - c.lastEventAt) / 850);
-          if (age < 1) dynOffsetX += Math.sin(age * 36) * 10 * dynCfg.recoil_intensity * (1 - age) * (1 - age);
-        } else if (impNow === "glitch") {
+          if (age < 1) {
+            keepAnimating = true;
+            dynOffsetX += Math.sin(age * 36) * 10 * dynCfg.recoil_intensity * (1 - age) * (1 - age);
+          }
+        } else if (impNow === "glitch" && tier !== "reduced") {
           const step = Math.floor(now / 36);
           dynOffsetX += Math.sin(step * 17.3) * 4;
           lifecycleY += Math.cos(step * 31.7) * 2;
+          if (tier === "full" || tier === "balanced") keepAnimating = true;
         }
-        this.renderCustomFxForCursor(c, now / 1000, dynCfg.vfx_scale);
+        const fxActive = this.renderCustomFxForCursor(c, now / 1000, dynCfg.vfx_scale, tier);
+        if (fxActive && (tier === "full" || tier === "balanced")) {
+          keepAnimating = true;
+        }
 
         // Only show minimal wait-dots on custom PNG sprites that lack SVG sleepy eyes & atlas wait rows
         const needsSpriteWaitCue = c.lifecycle === "waiting" && !c.eyesGroup && !c.atlasEl;
-        c.waitDotsEl.dataset.active = needsSpriteWaitCue ? "true" : "false";
+        const nextWaitDots = needsSpriteWaitCue ? "true" : "false";
+        if (c.lastWaitDotsActive !== nextWaitDots) {
+          c.lastWaitDotsActive = nextWaitDots;
+          c.waitDotsEl.dataset.active = nextWaitDots;
+        }
         if (
           c.lifecycle === "waiting" &&
           !c.auraEl.dataset.mode &&
           this.skin.effects?.aura_style !== "none"
         ) {
-          c.auraEl.dataset.mode = "wait";
+          if (c.lastAuraMode !== "wait") {
+            c.lastAuraMode = "wait";
+            c.auraEl.dataset.mode = "wait";
+          }
         }
 
-        // Smooth live SubD corner morphing + dynamic sizing + 1K/2K/4K adaptive scaling!
+        // Smooth live SubD corner morphing + dynamic sizing + 1K/2K/4K adaptive scaling
         const goalRx = targetSubdRx(c.signal, c.mood);
-        c.subdRx += (goalRx - c.subdRx) * Math.min(dt * 10, 1);
-        c.radius += (c.targetRadius - c.radius) * Math.min(dt * 10, 1);
+        const morphAlpha = Math.min(dt * 10, 1);
+        c.subdRx += (goalRx - c.subdRx) * morphAlpha;
+        c.radius += (c.targetRadius - c.radius) * morphAlpha;
+        if (Math.abs(goalRx - c.subdRx) < 0.04) c.subdRx = goalRx;
+        else keepAnimating = true;
+        if (Math.abs(c.targetRadius - c.radius) < 0.08) c.radius = c.targetRadius;
+        else keepAnimating = true;
+
         const scaleFactor = Math.max(
           0.12,
           Math.min(2.8, (c.radius / 26.5) * adaptive.cursorScale * lifecycleScale),
         );
         let hoverX = 0;
         let hoverY = 0;
-        if (idleAnim !== "still" && c.lifecycle !== "exiting") {
+        if (
+          idleAnim !== "still" &&
+          c.lifecycle !== "exiting" &&
+          (tier === "full" || tier === "balanced")
+        ) {
+          keepAnimating = true;
           if (c.mood === "idle" || c.lifecycle === "waiting") {
             if (idleAnim === "figure8_float") {
               hoverX = Math.sin(now * 0.0026) * 5.2 * hoverAmp;
@@ -2568,9 +3089,17 @@ export class BrowserSwarmOverlay {
             hoverY = Math.sin(now * 0.004) * 1.6 * hoverAmp;
           }
         }
-        c.wrapEl.style.transform = `translate(calc(-50% + ${(hoverX + dynOffsetX).toFixed(1)}px), calc(-50% + ${(hoverY + lifecycleY).toFixed(1)}px)) scale(${(scaleFactor * dynScaleX).toFixed(3)}, ${(scaleFactor * dynScaleY).toFixed(3)})`;
-        if (c.bodyRect) c.bodyRect.setAttribute("rx", c.subdRx.toFixed(2));
-        if (c.sideRect) c.sideRect.setAttribute("rx", c.subdRx.toFixed(2));
+        const nextWrapTransform = `translate(calc(-50% + ${(hoverX + dynOffsetX).toFixed(1)}px), calc(-50% + ${(hoverY + lifecycleY).toFixed(1)}px)) scale(${(scaleFactor * dynScaleX).toFixed(3)}, ${(scaleFactor * dynScaleY).toFixed(3)})`;
+        if (c.lastWrapTransform !== nextWrapTransform) {
+          c.lastWrapTransform = nextWrapTransform;
+          c.wrapEl.style.transform = nextWrapTransform;
+        }
+        const nextRx = c.subdRx.toFixed(2);
+        if (c.lastSubdRx !== nextRx) {
+          c.lastSubdRx = nextRx;
+          if (c.bodyRect) c.bodyRect.setAttribute("rx", nextRx);
+          if (c.sideRect) c.sideRect.setAttribute("rx", nextRx);
+        }
 
         let gLx = 0;
         let gLy = 0;
@@ -2589,10 +3118,20 @@ export class BrowserSwarmOverlay {
             gLy = c.vy / spd;
           }
         }
-        c.lookDx += (gLx - c.lookDx) * Math.min(dt * 14, 1);
-        c.lookDy += (gLy - c.lookDy) * Math.min(dt * 14, 1);
+        const gazeAlpha = Math.min(dt * 14, 1);
+        c.lookDx += (gLx - c.lookDx) * gazeAlpha;
+        c.lookDy += (gLy - c.lookDy) * gazeAlpha;
+        if (Math.abs(gLx - c.lookDx) < 0.01) c.lookDx = gLx;
+        else keepAnimating = true;
+        if (Math.abs(gLy - c.lookDy) < 0.01) c.lookDy = gLy;
+        else keepAnimating = true;
+
         if (c.spriteImg && flipSprite) {
-          c.spriteImg.style.transform = c.lookDx < -0.22 ? "scaleX(-1)" : "scaleX(1)";
+          const nextSpriteT = c.lookDx < -0.22 ? "scaleX(-1)" : "scaleX(1)";
+          if (c.lastSpriteTransform !== nextSpriteT) {
+            c.lastSpriteTransform = nextSpriteT;
+            c.spriteImg.style.transform = nextSpriteT;
+          }
         }
         if (c.atlasEl && this.skin.sprite_atlas) {
           const atlas = this.skin.sprite_atlas;
@@ -2609,6 +3148,7 @@ export class BrowserSwarmOverlay {
             const [rIdx, frames] = atlasRowForState(atlas, facingRight ? "move_right" : "move_left");
             row = rIdx;
             col = Math.floor((now / 1000) * fps) % frames;
+            keepAnimating = true;
           } else if (c.lookAt && (c.mood === "look" || c.mood === "work") && hasLookRows && Math.hypot(c.lookDx, c.lookDy) > 0.25) {
             let ang = Math.atan2(c.lookDx, -c.lookDy);
             if (ang < 0) ang += Math.PI * 2;
@@ -2638,13 +3178,22 @@ export class BrowserSwarmOverlay {
                           : "idle";
             const [rIdx, frames] = atlasRowForState(atlas, stateKey);
             row = rIdx;
-            col = Math.floor((now / 1000) * fps) % frames;
+            col = tier === "reduced" ? 0 : Math.floor((now / 1000) * fps) % frames;
+            if (frames > 1 && (tier === "full" || tier === "balanced")) keepAnimating = true;
             flip = !hasLookRows && (stateKey === "review" || stateKey === "work") && Boolean(c.lookAt) && c.lookDx < -0.35;
           }
           const bx = cols > 1 ? (col / (cols - 1)) * 100 : 0;
           const by = rows > 1 ? (row / (rows - 1)) * 100 : 0;
-          c.atlasEl.style.backgroundPosition = `${bx.toFixed(2)}% ${by.toFixed(2)}%`;
-          c.atlasEl.style.transform = flip ? "scaleX(-1)" : "scaleX(1)";
+          const nextAtlasBg = `${bx.toFixed(2)}% ${by.toFixed(2)}%`;
+          const nextAtlasT = flip ? "scaleX(-1)" : "scaleX(1)";
+          if (c.lastAtlasBgPos !== nextAtlasBg) {
+            c.lastAtlasBgPos = nextAtlasBg;
+            c.atlasEl.style.backgroundPosition = nextAtlasBg;
+          }
+          if (c.lastAtlasTransform !== nextAtlasT) {
+            c.lastAtlasTransform = nextAtlasT;
+            c.atlasEl.style.transform = nextAtlasT;
+          }
         }
         const isDango = this.skin.body_shape === "fold_dango";
         const maxTotalX = isDango ? 0.14 : this.skin.body_shape === "diamond_prism" ? 2.4 : 4.2;
@@ -2654,33 +3203,46 @@ export class BrowserSwarmOverlay {
         const totalGazeX = Math.max(-maxTotalX, Math.min(maxTotalX, gazeUnitX));
         const totalGazeY = Math.max(-maxTotalY, Math.min(maxTotalY, gazeUnitY));
         if (c.eyesGroup) {
-          c.eyesGroup.setAttribute(
-            "transform",
-            `translate(${(totalGazeX * 0.55).toFixed(3)}, ${(totalGazeY * 0.55).toFixed(3)})`,
-          );
+          const nextEyeT = `translate(${(totalGazeX * 0.55).toFixed(3)}, ${(totalGazeY * 0.55).toFixed(3)})`;
+          if (c.lastEyeTransform !== nextEyeT) {
+            c.lastEyeTransform = nextEyeT;
+            c.eyesGroup.setAttribute("transform", nextEyeT);
+          }
         }
         if (c.pupilsGroup) {
-          c.pupilsGroup.setAttribute(
-            "transform",
-            `translate(${(totalGazeX * 0.45).toFixed(3)}, ${(totalGazeY * 0.45).toFixed(3)})`,
-          );
+          const nextPupilT = `translate(${(totalGazeX * 0.45).toFixed(3)}, ${(totalGazeY * 0.45).toFixed(3)})`;
+          if (c.lastPupilTransform !== nextPupilT) {
+            c.lastPupilTransform = nextPupilT;
+            c.pupilsGroup.setAttribute("transform", nextPupilT);
+          }
         }
         // Detached white paw reach + contact tap cue for Fold Dango!
         if (isDango && c.pawLeftEl && c.pawRightEl) {
           const tapElapsed = now - c.tapAt;
-          const reach =
-            !this.humanYieldActive && tapElapsed >= 0 && tapElapsed < 360
-              ? Math.sin((tapElapsed / 360) * Math.PI)
-              : 0;
+          const tapActive = !this.humanYieldActive && tapElapsed >= 0 && tapElapsed < 360;
+          if (tapActive) keepAnimating = true;
+          const reach = tapActive ? Math.sin((tapElapsed / 360) * Math.PI) : 0;
           const reachRight = c.lookDx >= 0;
-          const rx = reachRight ? 1.12 + reach * 0.42 * Math.max(0.25, c.lookDx) : 1.12;
-          const ry = reachRight ? 0.48 + reach * (0.36 * c.lookDy - 0.12) : 0.48;
-          const lx = !reachRight ? -1.12 + reach * 0.42 * Math.min(-0.25, c.lookDx) : -1.12;
-          const ly = !reachRight ? 0.48 + reach * (0.36 * c.lookDy - 0.12) : 0.48;
-          c.pawRightEl.setAttribute("cx", rx.toFixed(3));
-          c.pawRightEl.setAttribute("cy", ry.toFixed(3));
-          c.pawLeftEl.setAttribute("cx", lx.toFixed(3));
-          c.pawLeftEl.setAttribute("cy", ly.toFixed(3));
+          const rx = (reachRight ? 1.12 + reach * 0.42 * Math.max(0.25, c.lookDx) : 1.12).toFixed(3);
+          const ry = (reachRight ? 0.48 + reach * (0.36 * c.lookDy - 0.12) : 0.48).toFixed(3);
+          const lx = (!reachRight ? -1.12 + reach * 0.42 * Math.min(-0.25, c.lookDx) : -1.12).toFixed(3);
+          const ly = (!reachRight ? 0.48 + reach * (0.36 * c.lookDy - 0.12) : 0.48).toFixed(3);
+          if (c.lastPawRx !== rx) {
+            c.lastPawRx = rx;
+            c.pawRightEl.setAttribute("cx", rx);
+          }
+          if (c.lastPawRy !== ry) {
+            c.lastPawRy = ry;
+            c.pawRightEl.setAttribute("cy", ry);
+          }
+          if (c.lastPawLx !== lx) {
+            c.lastPawLx = lx;
+            c.pawLeftEl.setAttribute("cx", lx);
+          }
+          if (c.lastPawLy !== ly) {
+            c.lastPawLy = ly;
+            c.pawLeftEl.setAttribute("cy", ly);
+          }
         }
 
         const sigTag = formatSignalBadge(c.signal, this.skin);
@@ -2690,41 +3252,112 @@ export class BrowserSwarmOverlay {
 
         if (c.progress !== null) {
           c.displayProgress += (c.progress - c.displayProgress) * Math.min(dt * 12, 1);
+          if (Math.abs(c.progress - c.displayProgress) < 0.004) c.displayProgress = c.progress;
+          else keepAnimating = true;
           const pct = Math.round(c.displayProgress * 100);
-          c.pillText.textContent = verbPart ? `${c.name} · ${verbPart} ${pct}%` : `${c.name} · ${pct}%`;
-          c.progressBar.style.display = "block";
-          c.progressFill.style.width = `${pct}%`;
+          const nextPill = verbPart ? `${c.name} · ${verbPart} ${pct}%` : `${c.name} · ${pct}%`;
+          if (c.lastPillText !== nextPill) {
+            c.lastPillText = nextPill;
+            c.pillText.textContent = nextPill;
+          }
+          if (c.lastProgressDisplay !== "block") {
+            c.lastProgressDisplay = "block";
+            c.progressBar.style.display = "block";
+          }
+          const nextProgT = `scaleX(${c.displayProgress.toFixed(3)})`;
+          if (c.lastProgressTransform !== nextProgT) {
+            c.lastProgressTransform = nextProgT;
+            c.progressFill.style.transform = nextProgT;
+          }
         } else {
-          c.pillText.textContent = verbPart ? `${c.name} · ${verbPart}` : c.name;
-          c.progressBar.style.display = "none";
+          const nextPill = verbPart ? `${c.name} · ${verbPart}` : c.name;
+          if (c.lastPillText !== nextPill) {
+            c.lastPillText = nextPill;
+            c.pillText.textContent = nextPill;
+          }
+          if (c.lastProgressDisplay !== "none") {
+            c.lastProgressDisplay = "none";
+            c.progressBar.style.display = "none";
+          }
         }
 
         const detailAge = (now - c.detailAt) / 1000;
         if (c.detail && detailAge < 3.0) {
-          c.detailEl.style.display = "block";
-          c.detailEl.textContent = c.detail;
-          c.detailEl.style.opacity = String(detailAge <= 2.4 ? 1 : Math.max(0, 1 - (detailAge - 2.4) / 0.6));
-        } else {
+          keepAnimating = true;
+          if (c.lastDetailDisplay !== "block") {
+            c.lastDetailDisplay = "block";
+            c.detailEl.style.display = "block";
+          }
+          if (c.lastDetailText !== c.detail) {
+            c.lastDetailText = c.detail;
+            c.detailEl.textContent = c.detail;
+          }
+          const nextDetailOp = (detailAge <= 2.4 ? 1 : Math.max(0, 1 - (detailAge - 2.4) / 0.6)).toFixed(2);
+          if (c.lastDetailOpacity !== nextDetailOp) {
+            c.lastDetailOpacity = nextDetailOp;
+            c.detailEl.style.opacity = nextDetailOp;
+          }
+        } else if (c.lastDetailDisplay !== "none") {
+          c.lastDetailDisplay = "none";
           c.detailEl.style.display = "none";
         }
 
         const tilt = Math.max(-14, Math.min(14, c.vx * 0.015));
-        c.root.style.opacity = String(lifecycleOpacity);
-        c.root.style.transform = `translate3d(${c.x}px, ${c.y}px, 0) rotate(${tilt.toFixed(1)}deg)`;
-        if (c.lineEl.style.display !== "none") {
-          c.lineEl.setAttribute("x2", String(c.x));
-          c.lineEl.setAttribute("y2", String(c.y));
+        const nextOpacity = lifecycleOpacity.toFixed(3);
+        const nextRootT = `translate3d(${c.x.toFixed(1)}px, ${c.y.toFixed(1)}px, 0) rotate(${tilt.toFixed(1)}deg)`;
+        if (c.lastRootOpacity !== nextOpacity) {
+          c.lastRootOpacity = nextOpacity;
+          c.root.style.opacity = nextOpacity;
         }
-        if (c.lifecycle === "exiting" && lifecycleOpacity <= 0.005) expired.push(id);
+        if (c.lastRootTransform !== nextRootT) {
+          c.lastRootTransform = nextRootT;
+          c.root.style.transform = nextRootT;
+        }
+        if (c.lineEl.style.display !== "none") {
+          const sx = c.x.toFixed(1);
+          const sy = c.y.toFixed(1);
+          if (c.lastLineX2 !== sx) {
+            c.lastLineX2 = sx;
+            c.lineEl.setAttribute("x2", sx);
+          }
+          if (c.lastLineY2 !== sy) {
+            c.lastLineY2 = sy;
+            c.lineEl.setAttribute("y2", sy);
+          }
+        }
+        if (c.lifecycle === "exiting" && lifecycleOpacity <= 0.005) {
+          expired.push(id);
+        } else if (c.lifecycle !== "exiting") {
+          const ttlRemaining = Math.max(50, c.lastEventAt + c.ttlMs - now + 16);
+          earliestWakeDelayMs = Math.min(earliestWakeDelayMs, ttlRemaining);
+          if (
+            c.lifecycle === "active" &&
+            c.mood !== "happy" &&
+            c.mood !== "warn" &&
+            c.signal?.impression !== "done"
+          ) {
+            const waitRemaining = Math.max(50, c.lastEventAt + AUTO_WAIT_IDLE_MS - now + 16);
+            earliestWakeDelayMs = Math.min(earliestWakeDelayMs, waitRemaining);
+          }
+        }
       }
 
       for (const id of expired) this.removeCursor(id);
       if (expired.length > 0 || hudDirty) this.updateHud();
 
-      if (this.cursors.size > 0) {
+      if (this.cursors.size > 0 && keepAnimating) {
         this.rafId = requestAnimationFrame(tick);
       } else {
         this.rafId = null;
+        if (this.cursors.size > 0 && Number.isFinite(earliestWakeDelayMs)) {
+          this.wakeTimer = setTimeout(() => {
+            this.wakeTimer = null;
+            if (this.cursors.size > 0) {
+              this.needsImmediatePaint = true;
+              this.ensureLoop();
+            }
+          }, earliestWakeDelayMs);
+        }
       }
     };
     this.rafId = requestAnimationFrame(tick);

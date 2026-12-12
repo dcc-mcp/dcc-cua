@@ -1,7 +1,11 @@
 //! A private request channel to one renderer. No HWNDs or peer enumeration
 //! cross this boundary: only its window-owning thread changes presentation.
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+
+use windows::Win32::Foundation::{LPARAM, WPARAM};
+use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_NULL};
 
 use super::FenceError;
 
@@ -18,10 +22,22 @@ struct Requests {
 pub(super) struct RendererSuppression {
     requests: Mutex<Requests>,
     changed: Condvar,
+    fence_thread_id: AtomicU32,
     pub(super) execution_frame: Mutex<Option<super::execution_frame::Exposure>>,
 }
 
 impl RendererSuppression {
+    pub(super) fn bind_thread(&self, thread_id: u32) {
+        self.fence_thread_id.store(thread_id, Ordering::Release);
+    }
+
+    pub(super) fn wake_fence_thread(&self) {
+        let tid = self.fence_thread_id.load(Ordering::Acquire);
+        if tid != 0 {
+            let _ = unsafe { PostThreadMessageW(tid, WM_NULL, WPARAM(0), LPARAM(0)) };
+        }
+    }
+
     pub(super) fn acquire(self: &Arc<Self>, valid: impl Fn() -> bool) -> Result<Guard, FenceError> {
         self.acquire_until(valid, Instant::now() + ACK_TIMEOUT)
     }
@@ -36,6 +52,7 @@ impl RendererSuppression {
             return Err(unavailable());
         }
         requests.holders = requests.holders.checked_add(1).ok_or_else(unavailable)?;
+        self.wake_fence_thread();
         let guard = Guard(Arc::clone(self));
         loop {
             if requests.stopped || !valid() {
@@ -86,6 +103,7 @@ impl RendererSuppression {
     }
 
     pub(super) fn stop(&self) {
+        self.fence_thread_id.store(0, Ordering::Release);
         if let Ok(mut frame) = self.execution_frame.lock() {
             *frame = None;
         }

@@ -21,11 +21,12 @@ use windows::Win32::UI::HiDpi::{
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-    GetClientRect, GetMessageW, GetPropW, GetWindowRect, GetWindowThreadProcessId, HC_ACTION,
-    HHOOK, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST, IsWindow, IsWindowVisible, KBDLLHOOKSTRUCT,
-    KillTimer, LLKHF_INJECTED, LWA_ALPHA, MA_NOACTIVATE, MSG, PM_NOREMOVE, PeekMessageW,
-    PostThreadMessageW, RegisterClassW, RemovePropW, SPI_GETCLIENTAREAANIMATION, SW_HIDE,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
+    GetClientRect, GetMessageW, GetPropW, GetSystemMetrics, GetWindowRect,
+    GetWindowThreadProcessId, HC_ACTION, HHOOK, HTTRANSPARENT, HWND_NOTOPMOST, HWND_TOPMOST,
+    IsWindow, IsWindowVisible, KBDLLHOOKSTRUCT, KillTimer, LLKHF_INJECTED, LWA_ALPHA,
+    MA_NOACTIVATE, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW, RemovePropW,
+    SM_REMOTESESSION, SPI_GETCLIENTAREAANIMATION, SW_HIDE, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetLayeredWindowAttributes, SetPropW, SetTimer,
     SetWindowPos, SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TranslateMessage,
     UnhookWindowsHookEx, WH_KEYBOARD_LL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_KEYDOWN, WM_KEYUP,
@@ -63,6 +64,9 @@ const FRAME_CLASS: PCWSTR = w!("DccCuaControlFrame");
 const OVERLAY_INSTANCE_PROP: PCWSTR = w!("DccCuaOwnedPresenterInstance");
 static NEXT_OVERLAY_INSTANCE: AtomicUsize = AtomicUsize::new(1);
 const FRAME_INTERVAL: Duration = Duration::from_millis(33);
+const FRAME_INTERVAL_STATIONARY: Duration = Duration::from_millis(66);
+const FRAME_INTERVAL_REMOTE_STATIONARY: Duration = Duration::from_millis(100);
+const STATIONARY_BACKOFF_THRESHOLD: u8 = 3;
 const ESCAPE_HOOK_WATCHDOG_INTERVAL_MS: u32 = 1_000;
 pub(super) const FENCE_START_TIMEOUT: Duration = Duration::from_secs(8);
 const TARGET_FRAME_ALPHA_MAX: u8 = theme_tokens::FRAME_ALPHA_MAX;
@@ -205,9 +209,11 @@ impl PlatformFence {
         generation: u64,
     ) -> Result<Self, FenceError> {
         let escape_hub = EscapeHubLease::acquire()?;
-        let motion = IndicatorMotionStatus::resolve_from_system(
+        let remote_session = is_remote_session();
+        let motion = IndicatorMotionStatus::resolve_from_environment(
             requested_motion,
             system_animation_preference(),
+            remote_session,
         );
         let stop = Arc::new(AtomicBool::new(false));
         let active = Arc::new(AtomicBool::new(false));
@@ -236,6 +242,7 @@ impl PlatformFence {
         let thread_backend_failure = Arc::clone(&backend_failure);
         let thread_escape_hub = escape_hub;
         let thread_input_suppression = Arc::clone(&input_suppression.renderer);
+        let reduced_cadence = remote_session || !motion.motion_enabled;
         let thread = thread::Builder::new()
             .name("dcc-cua-execution-fence".into())
             .spawn(move || {
@@ -243,6 +250,7 @@ impl PlatformFence {
                 let mut capture_registration = capture_registration;
                 let result = run_fence(
                     target,
+                    reduced_cadence,
                     &thread_stop,
                     &thread_active,
                     &thread_interrupted,
@@ -832,6 +840,24 @@ impl Drop for ThreadDpiAwareness {
     }
 }
 
+fn is_remote_session() -> bool {
+    unsafe { GetSystemMetrics(SM_REMOTESESSION) != 0 }
+}
+
+pub(super) const fn adaptive_frame_interval(
+    changed: bool,
+    stationary_frames: u8,
+    reduced_cadence: bool,
+) -> Duration {
+    if changed || stationary_frames < STATIONARY_BACKOFF_THRESHOLD {
+        FRAME_INTERVAL
+    } else if reduced_cadence {
+        FRAME_INTERVAL_REMOTE_STATIONARY
+    } else {
+        FRAME_INTERVAL_STATIONARY
+    }
+}
+
 fn system_animation_preference() -> Option<bool> {
     let mut enabled = BOOL(1);
     unsafe {
@@ -849,6 +875,7 @@ fn system_animation_preference() -> Option<bool> {
 #[allow(clippy::too_many_arguments)]
 fn run_fence(
     target: FenceTarget,
+    reduced_cadence: bool,
     stop: &AtomicBool,
     active: &AtomicBool,
     interrupted: &AtomicBool,
@@ -861,6 +888,7 @@ fn run_fence(
     let dpi_awareness = ThreadDpiAwareness::enter()?;
     let target_window = HWND(target.window_handle as *mut core::ffi::c_void);
     validate_target(target_window, target.process_id)?;
+    input_suppression.bind_thread(unsafe { GetCurrentThreadId() });
     let mut execution_frame = match execution_frame::ExecutionFrame::new() {
         Ok(frame) => Some(frame),
         Err(error) => {
@@ -886,6 +914,9 @@ fn run_fence(
     })?;
 
     let mut cursor_exclusion = capture_exclusion::CursorSuppression::default();
+    let mut last_state: Option<(TargetPresentationPolicy, Option<TargetGeometry>, bool, bool)> =
+        None;
+    let mut stationary_frames: u8 = 0;
     while !stop.load(Ordering::Acquire) {
         if !runtime.hub_active.load(Ordering::Acquire) {
             return Err(FenceError::Backend("Escape hub stopped".into()));
@@ -918,11 +949,25 @@ fn run_fence(
         let owned_input_hidden = input_suppression.hide_if_requested(|| true)?;
         let capture_hidden =
             capture_exclusion::hide_and_acknowledge(capture_registration, &mut cursor_exclusion);
+        let current_state = (
+            presentation,
+            next_target,
+            owned_input_hidden,
+            capture_hidden,
+        );
+        let changed = last_state.as_ref() != Some(&current_state);
+        last_state = Some(current_state);
+        if changed {
+            stationary_frames = 0;
+        } else {
+            stationary_frames = stationary_frames.saturating_add(1);
+        }
+        let interval = adaptive_frame_interval(changed, stationary_frames, reduced_cadence);
         if owned_input_hidden || capture_hidden {
-            frame_wait::wait_for_frame(stop, interrupted, runtime)?;
+            frame_wait::wait_for_frame(stop, interrupted, runtime, interval)?;
             continue;
         }
-        frame_wait::wait_for_frame(stop, interrupted, runtime)?;
+        frame_wait::wait_for_frame(stop, interrupted, runtime, interval)?;
     }
     Ok(())
 }

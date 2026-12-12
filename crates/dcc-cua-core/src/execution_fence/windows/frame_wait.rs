@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dcc_cua_interrupt::{interrupt_generation, interrupt_generation_changed};
 use windows::Win32::Foundation::{WAIT_FAILED, WAIT_OBJECT_0, WAIT_TIMEOUT};
@@ -8,7 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PeekMessageW, QS_ALLINPUT, TranslateMessage, WM_QUIT,
 };
 
-use super::{FRAME_INTERVAL, FenceError, FenceRuntime};
+use super::{FenceError, FenceRuntime};
 
 /// Keep the render interval without suspending the window-owning thread's
 /// message service. Queue traffic never resets this deadline. Native message
@@ -17,8 +17,9 @@ pub(super) fn wait_for_frame(
     stop: &AtomicBool,
     interrupted: &AtomicBool,
     runtime: &FenceRuntime,
+    interval: Duration,
 ) -> Result<(), FenceError> {
-    let deadline = Instant::now() + FRAME_INTERVAL;
+    let deadline = Instant::now() + interval;
     loop {
         if stop_requested(stop, interrupted, runtime)? || Instant::now() >= deadline {
             return Ok(());

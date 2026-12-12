@@ -6,6 +6,27 @@ use super::{
     SwarmCursorStyle, SwarmDockMode, sanitize_display_text,
 };
 
+pub const MIN_MAX_FPS: u16 = 10;
+pub const MAX_MAX_FPS: u16 = 120;
+
+/// Adaptive runtime performance & animation tier for overlays.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SwarmPerformanceTier {
+    /// Automatically adapts between `Full`, `Balanced`, `Lite`, and `Reduced`
+    /// based on measured frame times, `prefers-reduced-motion`, and remote sessions.
+    #[default]
+    Auto,
+    /// Full 60fps spring dynamics, blur, shadows, and SVG/burst effects.
+    Full,
+    /// High responsiveness without backdrop blur or full-screen breathing chrome.
+    Balanced,
+    /// ~30fps, zero drop-shadows/blur, simplified aura and capped lightweight bursts.
+    Lite,
+    /// ~15fps or event-driven snap motion, static borders, no decorative particles.
+    Reduced,
+}
+
 fn default_config_schema() -> String {
     SWARM_CONFIG_SCHEMA.to_owned()
 }
@@ -34,6 +55,12 @@ pub struct SwarmCuaConfig {
     /// Default multi-agent LOD policy (`auto` | `full` | `compact` | `hive`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lod: Option<SwarmCursorLod>,
+    /// Default adaptive performance tier (`auto` | `full` | `balanced` | `lite` | `reduced`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub performance_tier: Option<SwarmPerformanceTier>,
+    /// Optional explicit frame rate cap (`10..=120`) for overlay animation loops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fps: Option<u16>,
     /// Default agent/cursor size scale multiplier (`0.5..=2.5`, default `1.0`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cursor_scale: Option<f32>,
@@ -61,6 +88,8 @@ impl Default for SwarmCuaConfig {
             cursor_style: None,
             dock: None,
             lod: None,
+            performance_tier: None,
+            max_fps: None,
             cursor_scale: None,
             font_scale: None,
             adaptive_resolution: None,
@@ -110,6 +139,7 @@ impl SwarmCuaConfig {
             .filter(|p| !p.is_empty() && p.len() <= 512 && !p.contains('\0'))
             .take(MAX_SEARCH_PATHS)
             .collect();
+        self.max_fps = self.max_fps.map(|fps| fps.clamp(MIN_MAX_FPS, MAX_MAX_FPS));
         self.cursor_scale = self
             .cursor_scale
             .filter(|v| v.is_finite())
@@ -164,6 +194,12 @@ impl SwarmCuaConfig {
         }
         if other.lod.is_some() {
             self.lod = other.lod;
+        }
+        if other.performance_tier.is_some() {
+            self.performance_tier = other.performance_tier;
+        }
+        if other.max_fps.is_some() {
+            self.max_fps = other.max_fps;
         }
         if other.cursor_scale.is_some() {
             self.cursor_scale = other.cursor_scale;

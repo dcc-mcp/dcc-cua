@@ -19,4 +19,21 @@ mod capture_source_tests {
         assert!(source.validate_active().is_err());
         assert!(cloned.begin().is_err());
     }
+
+    #[rstest]
+    #[case(true, 0, false, FRAME_INTERVAL)]
+    #[case(false, 2, false, FRAME_INTERVAL)]
+    #[case(false, 3, false, FRAME_INTERVAL_STATIONARY)]
+    #[case(false, 3, true, FRAME_INTERVAL_REMOTE_STATIONARY)]
+    fn adaptive_frame_interval_backs_off_only_when_stationary(
+        #[case] changed: bool,
+        #[case] stationary_frames: u8,
+        #[case] reduced_cadence: bool,
+        #[case] expected: Duration,
+    ) {
+        assert_eq!(
+            adaptive_frame_interval(changed, stationary_frames, reduced_cadence),
+            expected
+        );
+    }
 }

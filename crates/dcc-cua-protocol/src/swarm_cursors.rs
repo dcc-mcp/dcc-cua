@@ -1906,7 +1906,7 @@ impl SwarmOverlaySettings {
 }
 
 mod cua_config;
-pub use cua_config::SwarmCuaConfig;
+pub use cua_config::{MAX_MAX_FPS, MIN_MAX_FPS, SwarmCuaConfig, SwarmPerformanceTier};
 
 /// Coordinate space of a Swarm Cursor event.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
