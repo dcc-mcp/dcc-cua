@@ -59,6 +59,30 @@ pub struct VisibleWindowCapture {
     pub bounds: [i32; 4],
     pub redacted_regions: Vec<[i32; 4]>,
 }
+pub struct RelatedPopupSnapshotRegion {
+    pub union_bounds: [i32; 4],
+    pub related_popups: Vec<()>,
+}
+pub fn enumerate_related_popups(
+    _pid: u32,
+    _hwnd: u64,
+) -> Result<RelatedPopupSnapshotRegion, VisibleWindowCaptureError> {
+    Ok(RelatedPopupSnapshotRegion {
+        union_bounds: [0, 0, 800, 600],
+        related_popups: Vec::new(),
+    })
+}
+pub fn capture_visible_window_with_related_popups(
+    pid: u32,
+    hwnd: u64,
+) -> Result<(VisibleWindowCapture, RelatedPopupSnapshotRegion), VisibleWindowCaptureError> {
+    let capture = capture_redacted_visible_window(pid, hwnd)?;
+    let region = RelatedPopupSnapshotRegion {
+        union_bounds: capture.bounds,
+        related_popups: Vec::new(),
+    };
+    Ok((capture, region))
+}
 pub fn capture_visible_window(
     pid: u32,
     hwnd: u64,

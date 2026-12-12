@@ -65,6 +65,7 @@ fn exact_source_first_capture_instance_boundary() {
         "pub(super) fn validate_exact_window_pixel_target_state",
         "pub(super) fn validate_redaction_fence",
         "fn validate_final_exact_window_pixel_instance",
+        "pub(super) fn rect_contains(",
         "fn validate_exact_window_pixel_source",
         "pub(super) fn validate_exact_window_pixel_continuity",
         "pub(super) fn validate_final_exact_window_pixel_publication",
