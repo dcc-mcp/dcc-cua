@@ -111,8 +111,15 @@ impl PlatformCaptureExclusionSource {
     }
 
     pub(super) fn begin(&self) -> Result<PlatformCaptureExclusionGuard, FenceError> {
+        self.begin_until(None)
+    }
+
+    pub(super) fn begin_until(
+        &self,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<PlatformCaptureExclusionGuard, FenceError> {
         self.validate_active()?;
-        cooperative_capture::begin_capture(&self.input_capture, &self.active, true)
+        cooperative_capture::begin_capture(&self.input_capture, &self.active, true, deadline)
     }
 
     pub(super) fn begin_input_cursor(&self) -> Result<PlatformInputCursorGuard, FenceError> {
@@ -359,6 +366,7 @@ impl PlatformFence {
             &self.input_suppression.input_capture,
             &self.active,
             false,
+            None,
         )
     }
 }

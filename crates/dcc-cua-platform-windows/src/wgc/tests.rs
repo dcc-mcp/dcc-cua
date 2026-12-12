@@ -172,12 +172,14 @@ fn quiet_source_services_control_before_the_next_frame() {
 
     let frame_waiting = Cell::new(false);
     let serviced = Cell::new(false);
-    let mut service = || {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut service = |limit| {
+        assert_eq!(limit, deadline);
         assert!(frame_waiting.get());
         serviced.set(true);
     };
     let mut wait = FrameWait {
-        deadline: Instant::now() + Duration::from_secs(3),
+        deadline,
         service: Some(&mut service),
     };
     let frame = wait.poll(|| {
@@ -196,7 +198,7 @@ fn frames_arriving_during_owner_validation_replace_the_buffered_frame() {
 
     let arrivals = Cell::new(Some(41));
     let serviced = Cell::new(0);
-    let mut service = || {
+    let mut service = |_| {
         let count = serviced.get() + 1;
         serviced.set(count);
         if count <= 2 {
@@ -214,7 +216,8 @@ fn frames_arriving_during_owner_validation_replace_the_buffered_frame() {
 #[rstest]
 fn validation_consuming_the_remaining_budget_discards_the_buffered_frame() {
     let deadline = Instant::now() + Duration::from_millis(30);
-    let mut service = || {
+    let mut service = |limit| {
+        assert_eq!(limit, deadline);
         std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
     };
     let mut wait = FrameWait {
@@ -240,13 +243,15 @@ fn busy_gpu_services_control_without_mapping_or_flushing_twice() {
     let owner = std::thread::current().id();
     let flushes = Cell::new(0);
     let serviced = Cell::new(0);
-    let mut service = || {
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut service = |limit| {
+        assert_eq!(limit, deadline);
         assert_eq!(std::thread::current().id(), owner);
         assert_eq!(flushes.get(), 1);
         serviced.set(serviced.get() + 1);
     };
     let mut wait = FrameWait {
-        deadline: Instant::now() + Duration::from_secs(3),
+        deadline,
         service: Some(&mut service),
     };
     let mut attempts = 0;
@@ -271,7 +276,7 @@ fn busy_gpu_services_control_without_mapping_or_flushing_twice() {
 
 #[rstest]
 fn expired_wait_never_renews_its_budget_or_admits_another_frame() {
-    let mut service = || panic!("expired wait cannot start more work");
+    let mut service = |_| panic!("expired wait cannot start more work");
     let mut wait = FrameWait {
         deadline: Instant::now(),
         service: Some(&mut service),
@@ -281,7 +286,7 @@ fn expired_wait_never_renews_its_budget_or_admits_another_frame() {
 
 #[rstest]
 fn permanent_gpu_errors_are_not_retried_as_busy() {
-    let mut service = || panic!("no control pump on device failure");
+    let mut service = |_| panic!("no control pump on device failure");
     let mut wait = FrameWait {
         deadline: Instant::now() + Duration::from_secs(3),
         service: Some(&mut service),

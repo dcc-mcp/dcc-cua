@@ -335,7 +335,7 @@ fn actual_size(size: SizeInt32) -> Result<[u32; 2], WgcCaptureError> {
 /// Source wait and GPU retries share the same absolute frame deadline.
 struct FrameWait<'a> {
     deadline: Instant,
-    service: Option<&'a mut dyn FnMut()>,
+    service: Option<&'a mut dyn FnMut(Instant)>,
 }
 
 impl FrameWait<'_> {
@@ -343,7 +343,7 @@ impl FrameWait<'_> {
         if Instant::now() < self.deadline
             && let Some(service) = self.service.as_mut()
         {
-            service();
+            service(self.deadline);
         }
     }
 
@@ -523,11 +523,12 @@ impl PersistentWgcCapture {
     }
 
     /// Run owner-local control work between pending frame or GPU polls.
-    /// The callback must not start another capture or re-enter this session.
+    /// The callback receives the absolute frame deadline. It must bound its
+    /// waits by that deadline and must not re-enter this session.
     pub fn next_measured_frame_with_service(
         &mut self,
         timeout: Duration,
-        service: Option<&mut dyn FnMut()>,
+        service: Option<&mut dyn FnMut(Instant)>,
     ) -> Result<PersistentWgcFrame, WgcCaptureError> {
         self.validate_owner()?;
         if unsafe { IsIconic(self.hwnd) }.as_bool() {
