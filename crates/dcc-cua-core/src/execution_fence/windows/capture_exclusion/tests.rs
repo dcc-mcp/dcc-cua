@@ -148,6 +148,18 @@ fn hidden_and_vanished_windows_do_not_mask_visible_lookup_failures() {
 }
 
 #[rstest]
+fn publication_limit_is_not_restarted_after_cross_process_acquisition() {
+    let limit = Instant::now();
+    for timeout in [
+        CROSS_PROCESS_GATE_ACQUIRE_TIMEOUT,
+        CAPTURE_EXCLUSION_TIMEOUT,
+    ] {
+        assert_eq!(stage_deadline(timeout, Some(limit)), limit);
+    }
+    assert!(RegistrationGate::acquire_until(Some(limit)).is_err());
+}
+
+#[rstest]
 fn gate_acquisition_budget_covers_fence_startup_hold() {
     // `PlatformFence::start` keeps the cross-process gate while it waits for
     // the fence thread. A competing session must wait at least as long, or a

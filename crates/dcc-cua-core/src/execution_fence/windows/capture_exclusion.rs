@@ -25,6 +25,27 @@ pub(super) const CAPTURE_EXCLUSION_TIMEOUT: Duration = Duration::from_secs(1);
 pub(super) const CROSS_PROCESS_GATE_ACQUIRE_TIMEOUT: Duration =
     super::FENCE_START_TIMEOUT.saturating_add(Duration::from_secs(2));
 
+// Ordinary captures retain their per-stage timeouts. A publication shares
+// one absolute limit across gate contention, registration and cursor ACK.
+pub(super) fn stage_deadline(timeout: Duration, limit: Option<Instant>) -> Instant {
+    let deadline = Instant::now() + timeout;
+    limit.map_or(deadline, |end| end.min(deadline))
+}
+
+pub(super) fn check_publication_deadline(limit: Option<Instant>) -> Result<(), FenceError> {
+    if limit.is_some_and(|end| Instant::now() >= end) {
+        return Err(FenceError::CaptureExclusion(
+            "capture exclusion exceeded the native publication or frame deadline".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn wait_for_retry(deadline: Instant) {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    thread::sleep(remaining.min(Duration::from_millis(1)));
+}
+
 /// The gate file is opened with `share_mode(0)`, so a live holder surfaces as
 /// a sharing/lock violation. That is the only open failure waiting can
 /// resolve; permanent failures (for example access denied) must fail fast
@@ -405,21 +426,28 @@ pub(super) struct RegistrationGate(&'static CaptureExclusionState);
 
 impl RegistrationGate {
     pub(super) fn acquire() -> Result<Self, FenceError> {
+        Self::acquire_until(None)
+    }
+
+    fn acquire_until(limit: Option<Instant>) -> Result<Self, FenceError> {
         let state = state();
-        let deadline = Instant::now() + CAPTURE_EXCLUSION_TIMEOUT;
-        while state
-            .registration_gate
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+        let deadline = stage_deadline(CAPTURE_EXCLUSION_TIMEOUT, limit);
+        loop {
+            check_publication_deadline(limit)?;
+            if state
+                .registration_gate
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                return Ok(Self(state));
+            }
             if Instant::now() >= deadline {
                 return Err(FenceError::CaptureExclusion(
                     "timed out while serializing capture exclusion".into(),
                 ));
             }
-            thread::sleep(Duration::from_millis(1));
+            wait_for_retry(deadline);
         }
-        Ok(Self(state))
     }
 }
 
@@ -447,10 +475,13 @@ impl Drop for Guard {
 pub(super) fn begin_with_gate(
     active: &AtomicBool,
     cross_process_gate: CrossProcessGate,
+    limit: Option<Instant>,
 ) -> Result<Guard, FenceError> {
     let state = state();
-    let registration_gate = RegistrationGate::acquire()?;
+    let registration_gate = RegistrationGate::acquire_until(limit)?;
+    check_publication_deadline(limit)?;
     let cross_process_request = CrossProcessCaptureRequest::begin()?;
+    check_publication_deadline(limit)?;
     // A peer event alone may hide cursors, but cannot acknowledge a local
     // request before its new generation and zero count are published.
     state.acknowledgements().begin()?;
@@ -461,8 +492,9 @@ pub(super) fn begin_with_gate(
         _cross_process_request: cross_process_request,
         _cross_process_gate: cross_process_gate,
     };
-    let deadline = Instant::now() + CAPTURE_EXCLUSION_TIMEOUT;
+    let deadline = stage_deadline(CAPTURE_EXCLUSION_TIMEOUT, limit);
     loop {
+        check_publication_deadline(limit)?;
         let (acknowledged, registered) = {
             let counts = state.acknowledgements();
             (counts.acknowledged, counts.registered)
@@ -478,9 +510,11 @@ pub(super) fn begin_with_gate(
             ));
         }
         let Err(inspection) = inspection else {
+            check_publication_deadline(limit)?;
             break;
         };
         if Instant::now() >= deadline {
+            check_publication_deadline(limit)?;
             let mut visible: Vec<(DccCuaOverlayKind, u32, usize)> = Vec::new();
             let _ = unsafe {
                 EnumWindows(
@@ -492,7 +526,7 @@ pub(super) fn begin_with_gate(
                 "timed out while excluding DCC-CUA cursors from exact-window capture (fences {acknowledged}/{registered}, visible cursors {visible:?}, inspection: {inspection})",
             )));
         }
-        thread::sleep(Duration::from_millis(1));
+        wait_for_retry(deadline);
     }
     Ok(guard)
 }

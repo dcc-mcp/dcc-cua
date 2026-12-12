@@ -3,6 +3,26 @@ use rstest::rstest;
 use super::*;
 
 #[rstest]
+#[case(None, 1000)]
+#[case(Some(3000), 1000)]
+#[case(Some(12), 12)]
+#[case(Some(0), 0)]
+fn publication_without_a_held_guard_uses_the_earlier_absolute_deadline(
+    #[case] frame_ms: Option<u64>,
+    #[case] expected_ms: u64,
+) {
+    let start = Instant::now();
+    let exclusion = PublicationExclusion {
+        held: None,
+        frame_deadline: frame_ms.map(|ms| start + Duration::from_millis(ms)),
+    };
+    assert_eq!(
+        exclusion.deadline(start + NATIVE_PUBLICATION_TIMEOUT),
+        start + Duration::from_millis(expected_ms),
+    );
+}
+
+#[rstest]
 fn wgc_source_clock_binding_retains_raw_time_and_phase_evidence() {
     let evidence = evidence();
     let target = WindowsLiveTarget {

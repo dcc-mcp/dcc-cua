@@ -1,8 +1,6 @@
 //! Same-fence capture may borrow the exact input leases without changing peers.
-use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
-use std::thread;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use super::capture_exclusion::{self, CrossProcessGate};
 use crate::execution_fence::{FenceError, input_capture};
@@ -43,12 +41,33 @@ pub(super) fn begin_input(
 }
 
 pub(super) fn begin_capture(
-    pool: &Arc<Pool>,
+    pool: &Pool,
     active: &AtomicBool,
     allow_input_borrow: bool,
+    limit: Option<Instant>,
 ) -> Result<CaptureGuard, FenceError> {
-    let deadline = Instant::now() + capture_exclusion::CROSS_PROCESS_GATE_ACQUIRE_TIMEOUT;
+    begin_capture_with(
+        pool,
+        active,
+        allow_input_borrow,
+        limit,
+        CrossProcessGate::try_acquire,
+    )
+}
+
+fn begin_capture_with(
+    pool: &Pool,
+    active: &AtomicBool,
+    allow_input_borrow: bool,
+    limit: Option<Instant>,
+    mut try_gate: impl FnMut() -> std::io::Result<CrossProcessGate>,
+) -> Result<CaptureGuard, FenceError> {
+    let deadline = capture_exclusion::stage_deadline(
+        capture_exclusion::CROSS_PROCESS_GATE_ACQUIRE_TIMEOUT,
+        limit,
+    );
     loop {
+        capture_exclusion::check_publication_deadline(limit)?;
         if !active.load(std::sync::atomic::Ordering::Acquire) {
             return Err(FenceError::CaptureExclusion(
                 "owning capture session stopped".into(),
@@ -59,11 +78,15 @@ pub(super) fn begin_capture(
                 || matches!(guard.resources(), ExclusionResources::Capture { .. }))
         {
             capture_exclusion::confirm_overlays_hidden()?;
+            capture_exclusion::check_publication_deadline(limit)?;
             return Ok(CaptureGuard::Borrowed { _guard: guard });
         }
-        match CrossProcessGate::try_acquire() {
+        // Borrowing may have waited on the local pool. Do not open the
+        // cross-process gate after a publication or frame has expired.
+        capture_exclusion::check_publication_deadline(limit)?;
+        match try_gate() {
             Ok(gate) => {
-                let guard = capture_exclusion::begin_with_gate(active, gate)?;
+                let guard = capture_exclusion::begin_with_gate(active, gate, limit)?;
                 let owner = pool.publish(ExclusionResources::Capture { _guard: guard })?;
                 return Ok(CaptureGuard::Exclusive { _guard: owner });
             }
@@ -77,7 +100,10 @@ pub(super) fn begin_capture(
                     error.raw_os_error(),
                 )));
             }
-            Err(_) => thread::sleep(Duration::from_millis(1)),
+            Err(_) => capture_exclusion::wait_for_retry(deadline),
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
