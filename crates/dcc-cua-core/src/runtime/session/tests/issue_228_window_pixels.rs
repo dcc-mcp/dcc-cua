@@ -290,6 +290,7 @@ fn publication_fence(
             )
             .unwrap()
         }),
+        popup_union_bounds: None,
         instance: ExactWindowPixelInstanceIdentity {
             process_creation_time_100ns: 1001,
             window_thread_id: 7,
@@ -686,4 +687,54 @@ fn issue_228_final_publication_rejects_reused_numeric_pid_hwnd_with_new_instance
     assert_eq!(error.code, ComputerUseErrorCode::StaleObservation);
     assert_eq!(captured.pid, 42);
     assert_eq!(captured.window_id, 77);
+}
+
+#[rstest]
+fn issue_558_publication_fence_accepts_verified_popup_union_bounds() {
+    let captured = target(42, 77, [100, 100, 800, 600]);
+    let mut before = publication_fence(
+        captured.bounds,
+        96,
+        17,
+        ExactWindowPixelCaptureMode::RedactedDesktopCrop,
+    );
+    let mut after = publication_fence(
+        captured.bounds,
+        96,
+        18,
+        ExactWindowPixelCaptureMode::RedactedDesktopCrop,
+    );
+    let union_bounds = [100, 100, 950, 700];
+    before.source_rect = union_bounds;
+    after.source_rect = union_bounds;
+    before.popup_union_bounds = Some(union_bounds);
+    after.popup_union_bounds = Some(union_bounds);
+
+    assert!(
+        validate_final_exact_window_pixel_publication(&captured, &captured, before, after, false)
+            .is_ok()
+    );
+
+    // Union bounds that do not contain native visible bounds must be rejected.
+    let mut shrunk = after;
+    shrunk.popup_union_bounds = Some([150, 100, 900, 700]);
+    shrunk.source_rect = [150, 100, 900, 700];
+    assert_eq!(
+        validate_final_exact_window_pixel_publication(&captured, &captured, shrunk, shrunk, false)
+            .err()
+            .map(|e| e.code),
+        Some(ComputerUseErrorCode::StaleObservation)
+    );
+
+    // Non-popup capture with mismatched source_rect remains rejected.
+    let mut no_popup = after;
+    no_popup.popup_union_bounds = None;
+    assert_eq!(
+        validate_final_exact_window_pixel_publication(
+            &captured, &captured, no_popup, no_popup, false
+        )
+        .err()
+        .map(|e| e.code),
+        Some(ComputerUseErrorCode::StaleObservation)
+    );
 }

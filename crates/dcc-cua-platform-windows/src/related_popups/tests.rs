@@ -206,3 +206,82 @@ fn computes_union_bounds_clamped_to_virtual_desktop() {
     let union = compute_clamped_union_bounds(target_bounds, &popups, desktop);
     assert_eq!(union, [0, 50, 1000, 750]);
 }
+
+#[rstest]
+fn masks_uncovered_gap_pixels_between_target_and_popup() {
+    let target_bounds = [0, 0, 100, 100];
+    let popups = vec![candidate(
+        201,
+        100,
+        4200,
+        WS_POPUP_BIT,
+        "#32768",
+        [200, 0, 100, 100],
+    )];
+    let union_bounds = compute_clamped_union_bounds(target_bounds, &popups, [0, 0, 500, 500]);
+    assert_eq!(union_bounds, [0, 0, 300, 100]);
+    let gaps = uncovered_union_regions(target_bounds, union_bounds, &popups);
+    assert_eq!(gaps, vec![[100, 0, 100, 100]]);
+
+    // Contained popup creates no uncovered gap.
+    let inside = vec![candidate(
+        202,
+        100,
+        4200,
+        WS_POPUP_BIT,
+        "#32768",
+        [10, 10, 40, 40],
+    )];
+    let inside_union = compute_clamped_union_bounds(target_bounds, &inside, [0, 0, 500, 500]);
+    assert!(uncovered_union_regions(target_bounds, inside_union, &inside).is_empty());
+}
+
+#[cfg(windows)]
+#[rstest]
+fn revalidates_included_popups_in_root_z_order() {
+    let target = 100_u64;
+    let target_bounds = [0, 0, 100, 100];
+    let popup = candidate(201, target, 4200, WS_POPUP_BIT, "#32768", [50, 50, 80, 60]);
+
+    let ok_roots = [(201, [50, 50, 80, 60], true), (target, target_bounds, true)];
+    assert!(
+        validate_included_popups_in_z_order(target, std::slice::from_ref(&popup), &ok_roots)
+            .is_ok()
+    );
+
+    let closed_roots = [(target, target_bounds, true)];
+    assert!(
+        validate_included_popups_in_z_order(target, std::slice::from_ref(&popup), &closed_roots)
+            .is_err()
+    );
+
+    let hidden_roots = [
+        (201, [50, 50, 80, 60], false),
+        (target, target_bounds, true),
+    ];
+    assert!(
+        validate_included_popups_in_z_order(target, std::slice::from_ref(&popup), &hidden_roots)
+            .is_err()
+    );
+
+    let resized_roots = [(201, [50, 50, 90, 60], true), (target, target_bounds, true)];
+    assert!(
+        validate_included_popups_in_z_order(target, std::slice::from_ref(&popup), &resized_roots)
+            .is_err()
+    );
+}
+
+#[rstest]
+fn helper_scripts_exclude_cloaked_popups_and_guard_popup_refresh() {
+    let helpers = include_str!("../../assets/windows_uia_helpers.ps1");
+    assert!(helpers.contains("DwmwaCloaked"));
+    assert!(helpers.contains("IsWindowCloaked(hwnd)"));
+
+    let backend = include_str!("../../assets/windows_uia_backend.ps1");
+    let popup_section = backend
+        .split_once("for ($pIdx = 0; $pIdx -lt $relatedPopupRoots.Count; $pIdx++)")
+        .expect("popup loop present")
+        .1;
+    assert!(popup_section.contains("GetUpdatedCache($SnapshotCacheRequest)"));
+    assert!(popup_section.contains("catch {") && popup_section.contains("continue"));
+}

@@ -1699,8 +1699,12 @@ function Invoke-UiaRequest($requestPayload) {
         $rawRoots += Element-Raw $cachedRoot 0 "0"
       }
       for ($pIdx = 0; $pIdx -lt $relatedPopupRoots.Count; $pIdx++) {
-        $cachedPopup = $relatedPopupRoots[$pIdx].GetUpdatedCache($SnapshotCacheRequest)
-        $rawRoots += Element-Raw $cachedPopup 0 ("popup-$pIdx")
+        try {
+          $cachedPopup = $relatedPopupRoots[$pIdx].GetUpdatedCache($SnapshotCacheRequest)
+          $rawRoots += Element-Raw $cachedPopup 0 ("popup-$pIdx")
+        } catch {
+          continue
+        }
       }
     } finally {
       $script:snapshotCached = $false

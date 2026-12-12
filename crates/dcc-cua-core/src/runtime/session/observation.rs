@@ -1135,6 +1135,9 @@ impl ComputerUseSession {
             ));
         }
         provenance["native_visible_bounds"] = json!(final_capture.native_evidence.visible_bounds);
+        if let Some(union_bounds) = final_capture.popup_union_bounds {
+            provenance["popup_union_bounds"] = json!(union_bounds);
+        }
         if let Some(geometry) = final_capture.wgc_geometry {
             provenance["wgc_geometry"] = json!(geometry);
         }

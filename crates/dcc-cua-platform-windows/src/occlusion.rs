@@ -18,6 +18,58 @@ pub(crate) fn intersection(a: [i32; 4], b: [i32; 4]) -> Option<[i32; 4]> {
     (right > left && bottom > top).then(|| [left, top, right - left, bottom - top])
 }
 
+pub(crate) fn subtract_rect(rect: [i32; 4], cut: [i32; 4]) -> Vec<[i32; 4]> {
+    if !valid(rect) {
+        return Vec::new();
+    }
+    let Some(overlap) = intersection(rect, cut) else {
+        return vec![rect];
+    };
+    let rect_left = rect[0];
+    let rect_top = rect[1];
+    let rect_right = rect[0] + rect[2];
+    let rect_bottom = rect[1] + rect[3];
+    let ov_left = overlap[0];
+    let ov_top = overlap[1];
+    let ov_right = overlap[0] + overlap[2];
+    let ov_bottom = overlap[1] + overlap[3];
+
+    let mut strips = Vec::with_capacity(4);
+    if ov_top > rect_top {
+        strips.push([rect_left, rect_top, rect[2], ov_top - rect_top]);
+    }
+    if ov_bottom < rect_bottom {
+        strips.push([rect_left, ov_bottom, rect[2], rect_bottom - ov_bottom]);
+    }
+    if ov_left > rect_left {
+        strips.push([rect_left, ov_top, ov_left - rect_left, overlap[3]]);
+    }
+    if ov_right < rect_right {
+        strips.push([ov_right, ov_top, rect_right - ov_right, overlap[3]]);
+    }
+    strips
+}
+
+pub(crate) fn subtract_rects(base: [i32; 4], cuts: &[[i32; 4]]) -> Vec<[i32; 4]> {
+    if !valid(base) {
+        return Vec::new();
+    }
+    let mut remaining = vec![base];
+    for &cut in cuts {
+        if !valid(cut) {
+            continue;
+        }
+        remaining = remaining
+            .into_iter()
+            .flat_map(|rect| subtract_rect(rect, cut))
+            .collect();
+        if remaining.is_empty() {
+            break;
+        }
+    }
+    remaining
+}
+
 pub(crate) fn point_visible(point: (i32, i32), bounds: [i32; 4], redactions: &[[i32; 4]]) -> bool {
     let contains = |r: [i32; 4]| {
         valid(r)

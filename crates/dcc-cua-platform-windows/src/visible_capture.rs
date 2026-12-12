@@ -500,6 +500,7 @@ pub(crate) fn occlusion_regions_excluding(
     excluded_handles: &[u64],
 ) -> Result<Vec<[i32; 4]>, VisibleWindowCaptureError> {
     let mut regions = Vec::new();
+    let mut higher_included_bounds: Vec<[i32; 4]> = Vec::new();
     for &(window_handle, bounds, visible) in roots {
         if window_handle == target_window_handle {
             if !visible {
@@ -518,17 +519,25 @@ pub(crate) fn occlusion_regions_excluding(
             };
         }
         if excluded_handles.contains(&window_handle) {
+            if visible
+                && let Some(included_clip) = crate::occlusion::intersection(bounds, capture_bounds)
+            {
+                higher_included_bounds.push(included_clip);
+            }
             continue;
         }
         if visible && rectangles_intersect(bounds, capture_bounds) {
-            regions.push(
+            let foreign_rect =
                 crate::occlusion::intersection(bounds, capture_bounds).ok_or_else(|| {
                     proof_error(
                         VisibleWindowCaptureReason::RootBoundsInvalid,
                         "invalid occluder rectangle",
                     )
-                })?,
-            );
+                })?;
+            regions.extend(crate::occlusion::subtract_rects(
+                foreign_rect,
+                &higher_included_bounds,
+            ));
         }
     }
     Err(proof_error(

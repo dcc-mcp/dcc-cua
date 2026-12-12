@@ -421,6 +421,53 @@ pub fn enumerate_related_popups(
     })
 }
 
+/// Compute pixels inside `union_bounds` not covered by `target_bounds` or any
+/// included popup surface so gap pixels cannot expose unrelated desktop windows.
+#[cfg(any(windows, test))]
+#[must_use]
+pub(crate) fn uncovered_union_regions(
+    target_bounds: [i32; 4],
+    union_bounds: [i32; 4],
+    popups: &[RelatedPopupCandidate],
+) -> Vec<[i32; 4]> {
+    let mut covered = Vec::with_capacity(1 + popups.len());
+    covered.push(target_bounds);
+    covered.extend(popups.iter().map(|popup| popup.bounds));
+    crate::occlusion::subtract_rects(union_bounds, &covered)
+}
+
+/// Verify that every included popup surface is visible above `target_window_handle`
+/// in the measured root z-order with identical bounds.
+#[cfg(windows)]
+pub(crate) fn validate_included_popups_in_z_order(
+    target_window_handle: u64,
+    popups: &[RelatedPopupCandidate],
+    roots: &[(u64, [i32; 4], bool)],
+) -> Result<(), VisibleWindowCaptureError> {
+    let Some(target_pos) = roots
+        .iter()
+        .position(|&(handle, _, _)| handle == target_window_handle)
+    else {
+        return Err(proof_error(
+            VisibleWindowCaptureReason::TargetNotReached,
+            "the exact target was not reached in the complete root-window z-order",
+        ));
+    };
+    let above_target = &roots[..target_pos];
+    for popup in popups {
+        let verified = above_target.iter().any(|&(handle, bounds, visible)| {
+            handle == popup.window_handle && visible && bounds == popup.bounds
+        });
+        if !verified {
+            return Err(proof_error(
+                VisibleWindowCaptureReason::RootOverlap,
+                "related popup surface changed or was not verified above target; pixels were discarded",
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Capture `window_handle` expanded to include any same-process owned popups
 /// and `#32768` menus (clamped to the virtual desktop), redacting any unrelated
 /// higher z-order windows.
@@ -463,34 +510,50 @@ pub fn capture_visible_window_with_related_popups(
         .iter()
         .map(|popup| popup.window_handle)
         .collect();
-    let (roots, _) = unsafe { enumerate_target_roots(hwnd, target_rect, false) };
-    let mut redacted_regions = occlusion_regions_excluding(
+    let (before_roots_res, _) = unsafe { enumerate_target_roots(hwnd, target_rect, false) };
+    let before_roots = before_roots_res?;
+    validate_included_popups_in_z_order(window_handle, &region.related_popups, &before_roots)?;
+    let mut before_occlusion = occlusion_regions_excluding(
         window_handle,
         region.target_bounds,
         region.union_bounds,
-        &roots?,
+        &before_roots,
         &excluded_handles,
     )?;
-    redacted_regions.sort_unstable();
-    redacted_regions.dedup();
+    before_occlusion.sort_unstable();
+    before_occlusion.dedup();
+    let gap_regions = uncovered_union_regions(
+        region.target_bounds,
+        region.union_bounds,
+        &region.related_popups,
+    );
+    let mut combined_redactions = before_occlusion.clone();
+    combined_redactions.extend(gap_regions);
+    combined_redactions.sort_unstable();
+    combined_redactions.dedup();
 
-    let capture = bitblt_desktop_region(
-        process_id,
-        window_handle,
-        union_rect,
-        redacted_regions.clone(),
-    )?;
-    let (after_roots, _) = unsafe { enumerate_target_roots(hwnd, target_rect, false) };
-    let mut after_redacted = occlusion_regions_excluding(
+    let capture =
+        bitblt_desktop_region(process_id, window_handle, union_rect, combined_redactions)?;
+    let after_region = enumerate_related_popups(process_id, window_handle)?;
+    if after_region != region {
+        return Err(proof_error(
+            VisibleWindowCaptureReason::RootOverlap,
+            "related popup surfaces changed during capture; pixels were discarded",
+        ));
+    }
+    let (after_roots_res, _) = unsafe { enumerate_target_roots(hwnd, target_rect, false) };
+    let after_roots = after_roots_res?;
+    validate_included_popups_in_z_order(window_handle, &region.related_popups, &after_roots)?;
+    let mut after_occlusion = occlusion_regions_excluding(
         window_handle,
         region.target_bounds,
         region.union_bounds,
-        &after_roots?,
+        &after_roots,
         &excluded_handles,
     )?;
-    after_redacted.sort_unstable();
-    after_redacted.dedup();
-    if after_redacted != redacted_regions {
+    after_occlusion.sort_unstable();
+    after_occlusion.dedup();
+    if after_occlusion != before_occlusion {
         return Err(proof_error(
             VisibleWindowCaptureReason::RootOverlap,
             "root occlusion changed during capture; pixels were discarded",

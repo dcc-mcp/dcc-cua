@@ -246,9 +246,22 @@ pub(super) fn exact_native_observation_geometry(
             }
         }
         "dcc-cua-visible-exact-window" => {
-            if Some(observation.source_rect) != native.dwm_bounds
-                || !provenance["wgc_geometry"].is_null()
-            {
+            if !provenance["wgc_geometry"].is_null() {
+                return Err(stale());
+            }
+            if !provenance["popup_union_bounds"].is_null() {
+                let union_bounds: [i32; 4] =
+                    serde_json::from_value(provenance["popup_union_bounds"].clone())
+                        .map_err(|_| stale())?;
+                if provenance["fallback"].as_str() != Some("related_popups_union_visible_capture")
+                    || union_bounds != observation.source_rect
+                    || !native
+                        .dwm_bounds
+                        .is_some_and(|dwm| rect_contains(union_bounds, dwm))
+                {
+                    return Err(stale());
+                }
+            } else if Some(observation.source_rect) != native.dwm_bounds {
                 return Err(stale());
             }
         }
