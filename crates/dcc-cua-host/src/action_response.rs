@@ -241,6 +241,14 @@ pub(super) fn attach_action_effect(
     dcc_cua_core::apply_action_effect_report(result, &report);
 }
 
+pub(crate) fn is_uia_action_pending(result: &dcc_cua_core::ComputerUseToolResult) -> bool {
+    result.value.get("status").and_then(Value::as_str) == Some("pending")
+        || result.value["windows_uia"]
+            .get("status")
+            .and_then(Value::as_str)
+            == Some("pending")
+}
+
 pub(super) fn action_completed_response(
     session_id: &str,
     action_id: String,
@@ -250,6 +258,18 @@ pub(super) fn action_completed_response(
     shared_image: &mut Option<SharedImage>,
 ) -> Result<(Value, Option<Vec<u8>>), HostError> {
     let success = result.status == ComputerUseToolStatus::Succeeded;
+    let uia_pending = is_uia_action_pending(&result);
+    let pending_via = result
+        .value
+        .get("via")
+        .and_then(Value::as_str)
+        .or_else(|| {
+            result.value["windows_uia"]
+                .get("via")
+                .and_then(Value::as_str)
+        })
+        .unwrap_or("ui-automation")
+        .to_owned();
     let (mut tool_response, attachment) = native_tool_response_with_transport(
         Some(session_id),
         "action",
@@ -276,6 +296,12 @@ pub(super) fn action_completed_response(
         if !tool_response[field].is_null() {
             response[field] = tool_response[field].take();
         }
+    }
+    if uia_pending {
+        response["status"] = json!("pending");
+        response["modal_may_have_opened"] = json!(true);
+        response["via"] = json!(pending_via);
+        response["observation_required"] = json!(true);
     }
     Ok((response, attachment))
 }

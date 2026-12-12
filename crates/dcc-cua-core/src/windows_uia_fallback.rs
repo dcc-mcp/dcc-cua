@@ -84,6 +84,7 @@ impl WindowsUiaFallback {
             expected_file_path: action.expected_file_path.clone(),
             expected_filter: action.expected_filter.clone(),
             delivery_mode: action.delivery_mode.clone(),
+            pattern_timeout_ms: None,
         };
         let value = tokio::task::spawn_blocking(move || {
             session
@@ -255,9 +256,18 @@ fn map_error(error: UiaError) -> ComputerUseError {
 #[cfg(any(windows, test))]
 pub(crate) fn windows_uia_tool_result(value: Value) -> ComputerUseToolResult {
     let is_set_value_noop = value.get("error").and_then(Value::as_str) == Some("set_value_noop");
+    let is_pending = value.get("status").and_then(Value::as_str) == Some("pending");
     let rejected =
         is_set_value_noop || value.get("success").and_then(Value::as_bool) == Some(false);
-    let text = if is_set_value_noop {
+    let text = if is_pending {
+        value
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or(
+                "Windows UIA pattern invocation timed out; a modal dialog may have opened. Take a fresh snapshot.",
+            )
+            .to_owned()
+    } else if is_set_value_noop {
         value
             .get("message")
             .and_then(Value::as_str)
@@ -296,6 +306,7 @@ pub(crate) fn wrap_windows_uia_action_result(
     let success = result.status == ComputerUseToolStatus::Succeeded;
     let is_set_value_noop =
         result.value.get("error").and_then(Value::as_str) == Some("set_value_noop");
+    let is_pending = result.value.get("status").and_then(Value::as_str) == Some("pending");
     let redacted =
         result.value.get("requested_value").and_then(Value::as_str) == Some("[REDACTED]");
     let reported_action = if redacted {
@@ -327,6 +338,18 @@ pub(crate) fn wrap_windows_uia_action_result(
         if let Some(fallback) = wrapped["windows_uia"].get("suggested_fallback").cloned() {
             wrapped["suggested_fallback"] = fallback;
         }
+    }
+    if is_pending {
+        wrapped["status"] = json!("pending");
+        wrapped["modal_may_have_opened"] = wrapped["windows_uia"]
+            .get("modal_may_have_opened")
+            .cloned()
+            .unwrap_or(Value::Bool(true));
+        wrapped["via"] = wrapped["windows_uia"]
+            .get("via")
+            .cloned()
+            .unwrap_or_else(|| json!("ui-automation"));
+        wrapped["observation_required"] = json!(true);
     }
     result.value = wrapped;
 }

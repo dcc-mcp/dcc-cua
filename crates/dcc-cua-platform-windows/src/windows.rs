@@ -334,6 +334,7 @@ impl UiaSession {
                 "checked": action.checked.unwrap_or(false),
                 "expected_file_path": action.expected_file_path,
                 "expected_filter": action.expected_filter,
+                "pattern_timeout_ms": action.pattern_timeout_ms,
             },
         });
         let raw = self.request(&payload);
@@ -644,6 +645,20 @@ pub(crate) fn completed_action_result_with_evidence(
         "control": raw.get("control").cloned().unwrap_or(Value::Null),
         "foreground_restore": foreground_restore,
     });
+    if raw.get("status").and_then(Value::as_str) == Some("pending") {
+        result["status"] = json!("pending");
+        result["modal_may_have_opened"] = raw
+            .get("modal_may_have_opened")
+            .cloned()
+            .unwrap_or(Value::Bool(true));
+        result["via"] = raw
+            .get("via")
+            .cloned()
+            .unwrap_or_else(|| json!("ui-automation"));
+        if let Some(timeout_ms) = raw.get("timeout_ms").cloned() {
+            result["timeout_ms"] = timeout_ms;
+        }
+    }
     if is_set_value_noop {
         result["error"] = json!(SET_VALUE_NOOP_ERROR);
         result["requested_value"] = raw
@@ -1386,6 +1401,7 @@ pub(crate) fn ensure_ok(value: &Value) -> Result<(), UiaError> {
     {
         "stale_observation" | "not_found" => Err(UiaError::StaleSnapshot(message)),
         "permission_denied" => Err(UiaError::PermissionDenied(message)),
+        "control_disabled" => Err(UiaError::InvalidAction(message)),
         "invalid_target" | "missing_window" => Err(UiaError::InvalidTarget(message)),
         "unsupported_action" => Err(UiaError::UnsupportedAction(message)),
         "no_accessibility_provider" => Err(UiaError::NoAccessibilityProvider(message)),

@@ -124,3 +124,37 @@ fn windows_uia_redacted_set_value_noop_sanitizes_wrapped_action_text() {
     assert_eq!(result.value["action"]["text"], "[REDACTED]");
     assert!(!result.value.to_string().contains("top-secret-password"));
 }
+
+#[rstest]
+fn windows_uia_pending_pattern_timeout_hoists_pending_and_requires_observation() {
+    let mut result = windows_uia_tool_result(json!({
+        "backend": "windows_uia",
+        "success": true,
+        "action_executed": true,
+        "status": "pending",
+        "modal_may_have_opened": true,
+        "via": "ui-automation",
+        "timeout_ms": 2500,
+        "message": "UIA InvokePattern timed out; a modal dialog may have opened. Take a fresh snapshot.",
+    }));
+    assert_eq!(result.status, ComputerUseToolStatus::Succeeded);
+    assert!(!result.degraded);
+
+    let action = ComputerUseAction {
+        action: "click".into(),
+        element_index: Some(1),
+        ..Default::default()
+    };
+    wrap_windows_uia_action_result(
+        &mut result,
+        &action,
+        &sample_target(),
+        &sample_marker(),
+        &json!({"accessibility_backend": "windows_uia"}),
+    );
+    assert_eq!(result.value["success"], true);
+    assert_eq!(result.value["status"], "pending");
+    assert_eq!(result.value["modal_may_have_opened"], true);
+    assert_eq!(result.value["via"], "ui-automation");
+    assert_eq!(result.value["observation_required"], true);
+}

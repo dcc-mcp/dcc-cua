@@ -264,3 +264,55 @@ fn file_dialog_dispatch_assertions_fail_closed_on_changed_path_or_filter() {
         "png"
     ));
 }
+
+#[rstest]
+fn uia_pattern_timeout_returns_pending_promptly_and_disabled_control_refuses() {
+    let _guard = policy_fixture_test_guard();
+    let mut worker = UiaWorker::start().expect("start pattern timeout fixture worker");
+
+    let disabled = evaluate_policy_fixture(
+        &mut worker,
+        json!({
+            "operation": "uia_pattern_timeout_and_disabled",
+            "facts": {"enabled": false, "sleep_ms": 0, "timeout_ms": 100}
+        }),
+    )
+    .expect("disabled control response")["result"]
+        .clone();
+    assert_eq!(disabled["ok"], false);
+    assert_eq!(disabled["error"], "control_disabled");
+    assert_eq!(disabled["no_raw_fallback"], true);
+
+    let fast = evaluate_policy_fixture(
+        &mut worker,
+        json!({
+            "operation": "uia_pattern_timeout_and_disabled",
+            "facts": {"enabled": true, "sleep_ms": 1, "timeout_ms": 500}
+        }),
+    )
+    .expect("fast pattern response")["result"]
+        .clone();
+    assert_eq!(fast["ok"], true);
+    assert_eq!(fast["status"], "completed");
+    assert_eq!(fast["modal_may_have_opened"], false);
+
+    let started = std::time::Instant::now();
+    let pending = evaluate_policy_fixture(
+        &mut worker,
+        json!({
+            "operation": "uia_pattern_timeout_and_disabled",
+            "facts": {"enabled": true, "sleep_ms": 1500, "timeout_ms": 80}
+        }),
+    )
+    .expect("pending pattern response")["result"]
+        .clone();
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(1200),
+        "timed-out UIA worker call should return promptly without waiting full 1500ms sleep"
+    );
+    assert_eq!(pending["ok"], true);
+    assert_eq!(pending["status"], "pending");
+    assert_eq!(pending["modal_may_have_opened"], true);
+    assert_eq!(pending["via"], "ui-automation");
+    assert_eq!(pending["timeout_ms"], 80);
+}
