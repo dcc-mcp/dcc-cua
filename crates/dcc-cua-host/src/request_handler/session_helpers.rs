@@ -591,3 +591,45 @@ pub(crate) async fn handle_accessibility_snapshot(
         None,
     ))
 }
+
+pub(super) async fn probe_session_health(
+    host: &mut HostSession,
+    policy: ComputerUseSessionHealthPolicy,
+) -> ComputerUseSessionHealth {
+    let evidence_epoch_before = host.session.action_evidence_epoch();
+    let transition_sequence_before = host.input_events.latest_sequence();
+    let mut target_probe_failed = refresh_session_health_input_and_target(host).await;
+    let recording = if host.allow_recording {
+        let state = host.session.recording_state().await;
+        match host.finish_observation_sensitive_attempt(state) {
+            Ok(state) => ComputerUseRecordingHealth::from_state(true, &state, &policy),
+            Err(_) => ComputerUseRecordingHealth::from_state(true, &Value::Null, &policy),
+        }
+    } else {
+        ComputerUseRecordingHealth::from_state(false, &Value::Null, &policy)
+    };
+    // Close the preflight fence after the recording probe so an input
+    // or exact-target transition cannot produce a mixed safe snapshot.
+    target_probe_failed |= refresh_session_health_input_and_target(host).await;
+    let action_evidence_epoch = host.session.action_evidence_epoch();
+    let transition_sequence = host.input_events.latest_sequence();
+    let interrupted = host.interrupted
+        || host.session.execution_fence_interrupted()
+        || host.session.execution_fence_failure().is_some();
+    ComputerUseSessionHealth::evaluate(ComputerUseSessionHealthEvaluation {
+        policy,
+        input_state: host.input_events.current().clone(),
+        target_state: host.input_events.target_state().clone(),
+        recording,
+        action_evidence_epoch,
+        transition_sequence,
+        state_changed_during_probe: session_health_state_changed(
+            evidence_epoch_before,
+            transition_sequence_before,
+            action_evidence_epoch,
+            transition_sequence,
+        ),
+        interrupted,
+        target_probe_failed,
+    })
+}
