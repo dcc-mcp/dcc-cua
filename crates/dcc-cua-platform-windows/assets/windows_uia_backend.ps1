@@ -1276,6 +1276,19 @@ function Verify-SetText-Readback(
   return $result
 }
 
+function Test-Live-Dialog-Control([string]$automationId, [string]$role, [string]$className) {
+  # snapshot::role maps native Pane controls by Win32 class. The ID alone
+  # cannot distinguish the two 1148 wrappers from their filename Edit.
+  $generic = [string]::IsNullOrEmpty($role) -or $role -ceq "ControlType.Pane"
+  if ($automationId -ceq "1148") {
+    return $className -ieq "Edit" -and ($generic -or $role -ceq "ControlType.Edit")
+  }
+  if ($automationId -ceq "1136") {
+    return ($className -iin @("ComboBox", "ComboBoxEx32")) -and ($generic -or $role -ceq "ControlType.ComboBox")
+  }
+  return $false
+}
+
 function Find-Live-By-AutomationId($root, [string]$automationId) {
   if ($null -eq $root -or [string]::IsNullOrEmpty($automationId)) { return $null }
   $queue = [System.Collections.Generic.Queue[object]]::new()
@@ -1287,33 +1300,61 @@ function Find-Live-By-AutomationId($root, [string]$automationId) {
     $depth = [int]$item[1]
     $visited++
     try {
-      if ([string]$node.GetCurrentPropertyValue([System.Windows.Automation.AutomationElement]::AutomationIdProperty, $true) -ceq $automationId) {
-        return $node
+      $info = $node.Current
+      if ([string]$info.AutomationId -ceq $automationId) {
+        if (Test-Live-Dialog-Control -automationId $automationId -role $info.ControlType.ProgrammaticName -className $info.ClassName) {
+          return $node
+        }
       }
-      if ($depth -ge 16) { continue }
+    } catch {}
+    if ($depth -ge 16) { continue }
+    try {
       $children = $node.FindAll($ChildScope, $TrueCondition)
-      for ($i = 0; $i -lt $children.Count; $i++) { $queue.Enqueue(@($children.Item($i), $depth + 1)) }
+      for ($i = 0; $i -lt $children.Count; $i++) { $queue.Enqueue(@($children.Item($i), ($depth + 1))) }
     } catch {}
   }
   return $null
 }
 
+function Resolve-Live-FileDialog-Filter($value, [string]$name, [bool]$isComboBox) {
+  # Native #32770 pickers may expose the selected filter only through the
+  # ComboBox Name. A conflicting, readable Value must win over a stale Name.
+  if ($value -is [string] -and -not [string]::IsNullOrWhiteSpace($value)) {
+    if ($value.Length -gt 512) { return $null }
+    return $value.Trim()
+  }
+  if (-not $isComboBox -or [string]::IsNullOrWhiteSpace($name)) { return $null }
+  $label = $name.Trim()
+  if ($label.Length -gt 512) { return $null }
+  if ($label.Contains(".") -or $label.Contains("*") -or $label -ieq "All files") {
+    return $label
+  }
+  return $null
+}
+
 function Read-Live-FileDialog-Text($root, [string]$automationId) {
-  $element = Find-Live-By-AutomationId $root $automationId
+  $element = Find-Live-By-AutomationId -root $root -automationId $automationId
   if ($null -eq $element) { return $null }
   try {
     $info = $element.Current
-    if ([bool]$info.IsPassword) { return $null }
+    if ([bool]$info.IsPassword -or [int]$info.ProcessId -le 0 -or
+        [int]$info.ProcessId -ne [int]$root.Current.ProcessId -or
+        [string]$info.AutomationId -cne $automationId -or
+        -not (Test-Live-Dialog-Control -automationId $automationId -role $info.ControlType.ProgrammaticName -className $info.ClassName)) {
+      return $null
+    }
+    $value = $null
     $pattern = $null
     if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
-      try {
-        $value = $pattern.Current.Value
-        if ($value -is [string]) { return $value }
-      } catch {}
+      try { $value = $pattern.Current.Value } catch { return $null }
     }
+    if ($automationId -ceq "1136") {
+      return Resolve-Live-FileDialog-Filter -value $value -name $info.Name -isComboBox $true
+    }
+    if ($value -is [string]) { return $value }
     # Native dialog Edit controls often lack ValuePattern; use the guarded
     # helper that rechecks live IsPassword/ES_PASSWORD before reading.
-    return Try-Get-NativeEditText $element
+    return Try-Get-NativeEditText -element $element
   } catch {}
   return $null
 }
@@ -1335,21 +1376,22 @@ function Confirm-FileDialog-Expectations($root) {
     return @{ok = $true}
   }
   if (-not [string]::IsNullOrEmpty($expectedPath)) {
-    $live = Read-Live-FileDialog-Text $root "1148"
+    $live = Read-Live-FileDialog-Text -root $root -automationId "1148"
     if (-not (File-Dialog-Path-Matches $live $expectedPath)) {
       return @{ok = $false; error = "stale_observation"; message = "The file name changed before confirmation; refusing to click Open."}
     }
   }
   if (-not [string]::IsNullOrEmpty($expectedFilter)) {
-    $liveFilter = Read-Live-FileDialog-Text $root "1136"
-    if (-not (File-Dialog-Filter-Matches $liveFilter $expectedFilter)) {
+    $liveFilter = Read-Live-FileDialog-Text -root $root -automationId "1136"
+    if (-not (File-Dialog-Filter-Matches $liveFilter $expectedFilter) -or
+        ($expectedPath.Length -gt 0 -and -not $liveFilter.Equals($expectedFilter, [System.StringComparison]::Ordinal))) {
       return @{ok = $false; error = "stale_observation"; message = "The active file filter changed before confirmation; refusing to click Open."}
     }
   }
   return @{ok = $true}
 }
 
-function Invoke-Action($element) {
+function Invoke-Action($element, $scopedRoot) {
   $action = [string]$payload.action.action
   if ($action -eq "focus") {
     $element.SetFocus()
@@ -1397,7 +1439,7 @@ function Invoke-Action($element) {
     return @{ok = $false; error = "unsupported_action"; message = "select_option requires SelectionItemPattern"}
   }
   if ($action -eq "click") {
-    $expectation = Confirm-FileDialog-Expectations $root
+    $expectation = Confirm-FileDialog-Expectations -root $scopedRoot
     if (-not [bool]$expectation.ok) { return $expectation }
     $pattern = $null
     if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
@@ -1505,6 +1547,13 @@ function Invoke-UiaRequest($requestPayload) {
         "file_dialog_filter_matches" {
           return @{ok = $true; result = File-Dialog-Filter-Matches $requestPayload.live $requestPayload.expected}
         }
+        "file_dialog_live_filter" {
+          $filter = Resolve-Live-FileDialog-Filter $requestPayload.value $requestPayload.name $requestPayload.combo
+          return @{ok = $true; result = File-Dialog-Filter-Matches $filter $requestPayload.expected}
+        }
+        "file_dialog_live_role" {
+          return @{ok = $true; result = Test-Live-Dialog-Control $requestPayload.automation_id $requestPayload.role $requestPayload.class_name}
+        }
         default {
           return @{ok = $false; error = "unsupported_action"; message = "Unknown policy fixture operation."}
         }
@@ -1570,7 +1619,7 @@ function Invoke-UiaRequest($requestPayload) {
       if ($null -ne $deniedActionTargetReason) {
         return @{ok = $false; error = "permission_denied"; message = $deniedActionTargetReason}
       }
-      $actionResult = Invoke-Action $target
+      $actionResult = Invoke-Action -element $target -scopedRoot $root
       if (-not [bool]$actionResult.ok) {
         $failedResponse = @{
           ok = $false

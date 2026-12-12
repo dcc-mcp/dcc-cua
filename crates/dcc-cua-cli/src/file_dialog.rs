@@ -204,16 +204,35 @@ pub(crate) async fn execute(
         .to_owned();
     // The backend re-reads these values from the live dialog at dispatch and
     // refuses to invoke the button if either changed since this snapshot.
+    // The optional CLI substring was checked above. Bind the full admitted
+    // label to the click even when --expect-filter was omitted.
+    let dispatch_filter = dialog::snapshot_filter_label(&dispatch_snapshot)
+        .ok_or("verified file-dialog filter is missing; refusing to confirm")?;
     let click_action = ComputerUseAction {
         action: "click".into(),
         element_token: Some(button_token),
         observation_id: Some(confirm_observation_id),
         expected_file_path: Some(path.to_owned()),
-        expected_filter: expected_filter.clone(),
+        expected_filter: Some(dispatch_filter),
         ..ComputerUseAction::default()
     };
     let click_result = session.perform_action(&click_action).await;
     let stop_result = session.stop().await;
+    if let Err(error) = &click_result {
+        // Preserve the failing verification stage without exposing file names
+        // or the contents of the selected input in CLI diagnostics.
+        let message = error.to_string();
+        let stage = if message.contains("file name changed") {
+            "file_name"
+        } else if message.contains("filter changed") {
+            "file_filter"
+        } else if message.contains("action-time UI Automation target") {
+            "element_identity"
+        } else {
+            "action_dispatch"
+        };
+        eprintln!("Native picker verification failed at {stage}");
+    }
     let click_result = click_result?;
     stop_result?;
 
