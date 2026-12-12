@@ -264,3 +264,29 @@ fn file_dialog_dispatch_assertions_fail_closed_on_changed_path_or_filter() {
         "png"
     ));
 }
+
+#[rstest]
+#[case::owned_menu(json!({"visible": true, "minimized": false, "cloaked": false, "is_child": false, "target_hwnd": 100, "window_handle": 202, "target_pid": 4200, "resolved_pid": 4200, "owner_hwnd": 100, "class_name": "#32768", "is_popup": false, "overlaps_target": false}), true)]
+#[case::owned_dialog(json!({"visible": true, "minimized": false, "cloaked": false, "is_child": false, "target_hwnd": 100, "window_handle": 203, "target_pid": 4200, "resolved_pid": 4200, "owner_hwnd": 100, "class_name": "#32770", "is_popup": true, "overlaps_target": false}), true)]
+#[case::overlapping_same_pid_popup(json!({"visible": true, "minimized": false, "cloaked": false, "is_child": false, "target_hwnd": 100, "window_handle": 204, "target_pid": 4200, "resolved_pid": 4200, "owner_hwnd": 0, "class_name": "QtPopup", "is_popup": true, "overlaps_target": true}), true)]
+#[case::foreign_pid_rejected(json!({"visible": true, "minimized": false, "cloaked": false, "is_child": false, "target_hwnd": 100, "window_handle": 205, "target_pid": 4200, "resolved_pid": 9999, "owner_hwnd": 100, "class_name": "#32768", "is_popup": true, "overlaps_target": true}), false)]
+#[case::non_overlapping_unowned_rejected(json!({"visible": true, "minimized": false, "cloaked": false, "is_child": false, "target_hwnd": 100, "window_handle": 206, "target_pid": 4200, "resolved_pid": 4200, "owner_hwnd": 0, "class_name": "Toast", "is_popup": true, "overlaps_target": false}), false)]
+#[case::child_window_rejected(json!({"visible": true, "minimized": false, "cloaked": false, "is_child": true, "target_hwnd": 100, "window_handle": 207, "target_pid": 4200, "resolved_pid": 4200, "owner_hwnd": 100, "class_name": "Button", "is_popup": true, "overlaps_target": true}), false)]
+#[case::shell_tray_excluded(json!({"visible": true, "minimized": false, "cloaked": false, "is_child": false, "target_hwnd": 100, "window_handle": 208, "target_pid": 4200, "resolved_pid": 4200, "owner_hwnd": 100, "class_name": "Shell_TrayWnd", "is_popup": true, "overlaps_target": true}), false)]
+fn related_popup_policy_enforces_same_process_ownership_and_excludes_shell_classes(
+    #[case] facts: serde_json::Value,
+    #[case] expected: bool,
+) {
+    let _guard = policy_fixture_test_guard();
+    let mut worker = UiaWorker::start().expect("start related popup fixture worker");
+    let response = evaluate_policy_fixture(
+        &mut worker,
+        json!({
+            "operation": "related_popup_allowed",
+            "facts": facts,
+        }),
+    )
+    .expect("related popup fixture response");
+    assert_eq!(response["ok"], true);
+    assert_eq!(response["result"], expected);
+}
