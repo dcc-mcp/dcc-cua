@@ -115,6 +115,22 @@ test("unknown methods and fields cannot widen the protocol", () => {
     validateNativeRequest({
       ...base("claim_tab"),
       target_tab_id: 51,
+      title: "A".repeat(257),
+      url: "https://ci.example.test/runs/1",
+    }),
+  );
+  assert.throws(() =>
+    validateNativeRequest({
+      ...base("claim_tab"),
+      target_tab_id: 51,
+      title: "Bad\u0007Title",
+      url: "https://ci.example.test/runs/1",
+    }),
+  );
+  assert.throws(() =>
+    validateNativeRequest({
+      ...base("claim_tab"),
+      target_tab_id: 51,
       title: "Bad",
       url: "https://user:pass@ci.example.test/",
     }),
