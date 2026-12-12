@@ -982,3 +982,43 @@ async fn raw_input_reject_in_flight_fails_fast_when_busy() {
         .expect("reject_in_flight succeeds once queue is free");
     assert!(acquired.is_some());
 }
+
+#[rstest]
+fn action_completed_response_preserves_pending_uia_modal_fields() {
+    let mut shared = None;
+    let result = dcc_cua_core::ComputerUseToolResult {
+        status: dcc_cua_core::ComputerUseToolStatus::Succeeded,
+        value: json!({
+            "success": true,
+            "status": "pending",
+            "modal_may_have_opened": true,
+            "via": "ui-automation",
+            "observation_required": true,
+            "windows_uia": {
+                "backend": "windows_uia",
+                "status": "pending",
+                "modal_may_have_opened": true,
+                "via": "ui-automation",
+            }
+        }),
+        text: "UIA InvokePattern timed out; a modal dialog may have opened.".into(),
+        images: Vec::new(),
+        degraded: false,
+    };
+    assert!(is_uia_action_pending(&result));
+    let (response, attachment) = action_completed_response(
+        "sess-1",
+        "act-1".into(),
+        "Action pending modal",
+        result,
+        SnapshotTransport::BinaryFrame,
+        &mut shared,
+    )
+    .unwrap();
+    assert!(attachment.is_none());
+    assert_eq!(response["success"], true);
+    assert_eq!(response["status"], "pending");
+    assert_eq!(response["modal_may_have_opened"], true);
+    assert_eq!(response["via"], "ui-automation");
+    assert_eq!(response["observation_required"], true);
+}
