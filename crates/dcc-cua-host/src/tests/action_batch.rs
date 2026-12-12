@@ -400,3 +400,85 @@ fn batch_error_classifier_preserves_post_dispatch_result_conversion_outcome() {
     assert_eq!(unknown_receipt["action_attempted"], true);
     assert_eq!(unknown_receipt["completion_unknown"], true);
 }
+
+#[rstest::rstest]
+fn batch_unsuccessful_step_classifier_distinguishes_attempted_uncertain_and_rejected() {
+    use crate::request_handler::action_batch::classify_unsuccessful_batch_step_result;
+    use dcc_cua_core::{ComputerUseToolResult, ComputerUseToolStatus};
+    use serde_json::{Value, json};
+
+    let rejected_with = |label: &str, value: Value| ComputerUseToolResult {
+        status: ComputerUseToolStatus::Rejected,
+        value,
+        text: label.into(),
+        images: Vec::new(),
+        degraded: false,
+    };
+
+    let rejected = rejected_with("rejected", json!({"success": false}));
+    assert_eq!(
+        classify_unsuccessful_batch_step_result(&rejected),
+        ("rejected", json!(false), false)
+    );
+
+    let noop = rejected_with(
+        "noop",
+        json!({
+            "backend": "windows_uia",
+            "success": false,
+            "error": "set_value_noop",
+            "action_executed": true
+        }),
+    );
+    assert_eq!(
+        classify_unsuccessful_batch_step_result(&noop),
+        ("execution_failed", json!(true), false)
+    );
+
+    let wrapped_noop = rejected_with(
+        "wrapped noop",
+        json!({"windows_uia": {"action_executed": true}}),
+    );
+    assert_eq!(
+        classify_unsuccessful_batch_step_result(&wrapped_noop),
+        ("execution_failed", json!(true), false)
+    );
+
+    let drag_cleanup_failed = rejected_with(
+        "drag cleanup failed",
+        json!({
+            "delivery": {
+                "mode": "foreground",
+                "input_sent": true,
+                "path_sent": true,
+                "completion_known": false
+            }
+        }),
+    );
+    assert_eq!(
+        classify_unsuccessful_batch_step_result(&drag_cleanup_failed),
+        ("completion_unknown", json!(true), true)
+    );
+
+    let uncertain_delivery =
+        rejected_with("uncertain", json!({"delivery": {"mode": "foreground"}}));
+    assert_eq!(
+        classify_unsuccessful_batch_step_result(&uncertain_delivery),
+        ("completion_unknown", Value::Null, true)
+    );
+
+    let pre_dispatch_delivery = rejected_with(
+        "pre-dispatch rejected",
+        json!({
+            "delivery": {
+                "input_sent": false,
+                "path_sent": false,
+                "completion_known": false
+            }
+        }),
+    );
+    assert_eq!(
+        classify_unsuccessful_batch_step_result(&pre_dispatch_delivery),
+        ("rejected", json!(false), false)
+    );
+}

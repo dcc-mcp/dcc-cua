@@ -9,7 +9,7 @@ pub(crate) const TOKEN_PREFIX: &str = "dcc-wuia";
 /// `uia:path:...` ids are positional fallbacks: the element at that position
 /// may be replaced by an unrelated control, so they must never be used to
 /// prove token continuity.
-fn is_stable_control_id(control_id: &str) -> bool {
+pub(crate) fn is_stable_control_id(control_id: &str) -> bool {
     control_id.starts_with("uia:") && !control_id.starts_with("uia:path:")
 }
 
@@ -37,6 +37,7 @@ pub(crate) struct ElementFence {
 pub(crate) struct SnapshotState {
     pub id: String,
     pub fences: Vec<ElementFence>,
+    pub batch_mutated: bool,
 }
 
 pub(crate) fn normalize(raw: &Value) -> Result<(Value, SnapshotState), UiaError> {
@@ -73,6 +74,7 @@ pub(crate) fn normalize(raw: &Value) -> Result<(Value, SnapshotState), UiaError>
         SnapshotState {
             id: snapshot_id,
             fences,
+            batch_mutated: false,
         },
     ))
 }

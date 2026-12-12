@@ -1407,11 +1407,34 @@ pub(crate) fn windows_input_dispatch_unknown(error: ComputerUseError) -> Compute
 }
 
 #[cfg(windows)]
+fn ensure_batch_drag_keeps_foreground(
+    preserve_batch_observation: bool,
+    delivery_mode: Option<&str>,
+    target: dcc_cua_platform_windows::UiaTarget,
+) -> ComputerUseResult<()> {
+    if !preserve_batch_observation || delivery_mode != Some("foreground") {
+        return Ok(());
+    }
+    let foreground = dcc_cua_platform_windows::exact_window_native_state(
+        target.process_id,
+        target.window_handle,
+    )
+    .map(|state| state.foreground)
+    .unwrap_or(false);
+    super::session::action_dispatch::ensure_batch_step_keeps_foreground(
+        preserve_batch_observation,
+        delivery_mode,
+        foreground,
+    )
+}
+
+#[cfg(windows)]
 pub(crate) async fn perform_windows_foreground_fast_action(
     action: &ComputerUseAction,
     session_id: &str,
     target: &WindowTarget,
     suppress_upstream_cursor_marker: bool,
+    preserve_batch_observation: bool,
 ) -> ComputerUseResult<Option<ComputerUseToolResult>> {
     if !uses_windows_foreground_fast_path(action) {
         return Ok(None);
@@ -1554,6 +1577,11 @@ pub(crate) async fn perform_windows_foreground_fast_action(
             process_id: target.pid,
             window_handle: target.window_id,
         };
+        ensure_batch_drag_keeps_foreground(
+            preserve_batch_observation,
+            action.delivery_mode.as_deref(),
+            drag_target,
+        )?;
         activate_windows_with_interrupt_gate(drag_target, || {
             windows_platform_input_gate("foreground_drag_after_cursor_glide")
         })
@@ -1572,10 +1600,17 @@ pub(crate) async fn perform_windows_foreground_fast_action(
                 )));
             }
         };
+        let delivery_mode = action.delivery_mode.clone();
         if backend == WindowsForegroundDragBackend::SyntheticTouch {
             let result = {
                 let result_target = target.clone();
+                let delivery_mode = delivery_mode.clone();
                 crate::spawn_blocking_with_trusted_buddy_pid(move || {
+                    ensure_batch_drag_keeps_foreground(
+                        preserve_batch_observation,
+                        delivery_mode.as_deref(),
+                        drag_target,
+                    )?;
                     let input_gate = activate_windows_with_interrupt_gate(drag_target, || {
                         windows_platform_input_gate("synthetic_touch_activation")
                     })
@@ -1612,6 +1647,11 @@ pub(crate) async fn perform_windows_foreground_fast_action(
         }
         let outcome = {
             crate::spawn_blocking_with_trusted_buddy_pid(move || {
+                ensure_batch_drag_keeps_foreground(
+                    preserve_batch_observation,
+                    delivery_mode.as_deref(),
+                    drag_target,
+                )?;
                 activate_windows_with_interrupt_gate(drag_target, || {
                     windows_platform_input_gate("foreground_raw_drag_dispatch")
                 })

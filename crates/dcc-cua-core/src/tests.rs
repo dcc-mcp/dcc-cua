@@ -1431,6 +1431,31 @@ fn semantic_only_observations_reject_unscoped_pixel_actions() {
         )
         .is_ok()
     );
+
+    let mut uia_obs = observation.clone();
+    uia_obs.capture_provenance =
+        json!({"pixels_captured": false, "accessibility_backend": "windows_uia"});
+    let index_only_err = validate_action_observation(
+        &ComputerUseAction {
+            action: "click".into(),
+            element_index: Some(2),
+            ..Default::default()
+        },
+        &uia_obs,
+    )
+    .unwrap_err();
+    assert_eq!(index_only_err.code, ComputerUseErrorCode::InvalidAction);
+    assert!(
+        validate_action_observation(
+            &ComputerUseAction {
+                action: "click".into(),
+                element_token: Some("dcc-wuia:snap-1:2".into()),
+                ..Default::default()
+            },
+            &uia_obs,
+        )
+        .is_ok()
+    );
 }
 
 #[rstest]

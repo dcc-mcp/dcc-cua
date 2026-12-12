@@ -1,5 +1,5 @@
 use super::*;
-mod action_dispatch;
+pub(super) mod action_dispatch;
 mod application_name;
 pub(crate) use application_name::resolved_application_name;
 mod gates;

@@ -12,7 +12,10 @@ use crate::window_target::WindowTarget;
 #[cfg(any(windows, test))]
 use crate::{ComputerUseAction, ComputerUseMarker, ComputerUseToolResult, ComputerUseToolStatus};
 #[cfg(windows)]
-use crate::{ComputerUseError, ComputerUseErrorCode, ComputerUseResult};
+use crate::{
+    ComputerUseCompletionState, ComputerUseError, ComputerUseErrorCode, ComputerUseErrorDetails,
+    ComputerUseErrorPhase, ComputerUseInputState, ComputerUseResult,
+};
 
 #[cfg(any(windows, test))]
 pub(crate) fn accessibility_has_closed_policy_tiers(accessibility: &Value) -> bool {
@@ -247,7 +250,21 @@ impl ComputerUseSession {
 }
 
 #[cfg(windows)]
-fn map_error(error: UiaError) -> ComputerUseError {
+pub(crate) fn map_error(error: UiaError) -> ComputerUseError {
+    if let UiaError::CompletionUnknown(message) = error {
+        return ComputerUseError::new(ComputerUseErrorCode::CompletionUnknown, message)
+            .with_details(ComputerUseErrorDetails {
+                phase: Some(ComputerUseErrorPhase::ActionDispatch),
+                action_attempted: Some(true),
+                input_sent: Some(ComputerUseInputState::Sent),
+                completion: Some(ComputerUseCompletionState::Unknown),
+                session_remains_active: Some(true),
+                automatic_input: Some(false),
+                blind_retry: Some(false),
+                fresh_observation_required: Some(true),
+                ..Default::default()
+            });
+    }
     let code = match error {
         UiaError::UserInterrupted => ComputerUseErrorCode::UserInterrupted,
         UiaError::InvalidTarget(_) => ComputerUseErrorCode::InvalidTarget,
@@ -263,6 +280,8 @@ fn map_error(error: UiaError) -> ComputerUseError {
         UiaError::NoAccessibilityProvider(_) => ComputerUseErrorCode::NoAccessibilityProvider,
         UiaError::Unsupported
         | UiaError::BackendUnavailable(_)
+        | UiaError::WorkerReplyLost(_)
+        | UiaError::CompletionUnknown(_)
         | UiaError::OperationFailed(_)
         | UiaError::ActivationProbeFailed(_)
         | UiaError::ProtocolMismatch { .. }

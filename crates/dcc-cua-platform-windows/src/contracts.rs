@@ -274,6 +274,10 @@ pub enum UiaError {
     NoAccessibilityProvider(String),
     #[error("Windows UI Automation backend failed: {0}")]
     BackendUnavailable(String),
+    #[error("Windows UI Automation worker lost reply: {0}")]
+    WorkerReplyLost(String),
+    #[error("Windows UI Automation action completion is unknown: {0}")]
+    CompletionUnknown(String),
     #[error("Windows UI Automation operation failed: {0}")]
     OperationFailed(String),
     #[error(
