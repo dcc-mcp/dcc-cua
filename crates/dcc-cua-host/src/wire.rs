@@ -55,6 +55,18 @@ pub(super) fn error_response(code: &str, message: impl Into<String>) -> Value {
     json!({"type":"error", "code":code, "message":message.into()})
 }
 
+pub(super) fn error_response_with_hint(
+    code: &str,
+    message: impl Into<String>,
+    expected_example: Option<Value>,
+) -> Value {
+    let mut response = error_response(code, message);
+    if let Some(example) = expected_example {
+        response["expected_example"] = example;
+    }
+    response
+}
+
 pub(super) fn host_error_response(error: &HostError) -> Value {
     let mut response = error_response(error_code(error), error.to_string());
     if let HostError::ComputerUse(error) = error
@@ -66,23 +78,59 @@ pub(super) fn host_error_response(error: &HostError) -> Value {
     response
 }
 
-pub(super) fn parse_request_frame(
+pub(super) struct InvalidRequestFrame {
+    pub request_id: Option<String>,
+    pub message: String,
+    pub expected_example: Option<Value>,
+}
+
+pub(super) fn parse_request_frame_with_hint(
     frame: &[u8],
-) -> Result<(Option<String>, Request), (Option<String>, String)> {
+) -> Result<(Option<String>, Request), InvalidRequestFrame> {
     let envelope = match serde_json::from_slice::<Value>(frame) {
         Ok(envelope) => envelope,
-        Err(error) => return Err((None, error.to_string())),
+        Err(error) => {
+            return Err(InvalidRequestFrame {
+                request_id: None,
+                message: error.to_string(),
+                expected_example: None,
+            });
+        }
     };
     let request_id = match request_id_from(&envelope) {
         Ok(request_id) => request_id,
-        Err(error) => return Err((None, error)),
+        Err(error) => {
+            return Err(InvalidRequestFrame {
+                request_id: None,
+                message: error,
+                expected_example: None,
+            });
+        }
     };
+    let method_hint = crate::wire_hints::expected_example_for_method(
+        envelope.get("method").and_then(Value::as_str),
+    );
     if let Err(error) = RequestEnvelope::from_value(&envelope) {
-        return Err((request_id, error.to_string()));
+        return Err(InvalidRequestFrame {
+            request_id,
+            message: error.to_string(),
+            expected_example: method_hint,
+        });
     }
     serde_json::from_value(envelope)
         .map(|request| (request_id.clone(), request))
-        .map_err(|error| (request_id, error.to_string()))
+        .map_err(|error| InvalidRequestFrame {
+            request_id,
+            message: error.to_string(),
+            expected_example: method_hint,
+        })
+}
+
+#[allow(dead_code)]
+pub(super) fn parse_request_frame(
+    frame: &[u8],
+) -> Result<(Option<String>, Request), (Option<String>, String)> {
+    parse_request_frame_with_hint(frame).map_err(|err| (err.request_id, err.message))
 }
 
 pub(super) fn request_id_from(value: &Value) -> Result<Option<String>, String> {

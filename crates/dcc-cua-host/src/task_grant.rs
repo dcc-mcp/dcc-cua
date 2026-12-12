@@ -27,6 +27,7 @@ impl TaskObservationMode {
                     | "set_window_frame"
                     | "snapshot"
                     | "execute_action"
+                    | "execute_batch"
                     | "get_session_state"
                     | "get_input_state"
                     | "session_health"

@@ -2174,27 +2174,6 @@ async fn task_call_scope_rejects_methods_not_declared_by_the_agent() {
     assert!(error.contains("configured task method scope"));
 }
 
-#[rstest]
-fn task_request_rejects_surface_mismatches_and_duplicate_methods() {
-    let mut server = test_server();
-    let mut mismatch = browser_task();
-    mismatch["surface"] = json!("window");
-    assert!(
-        server
-            .prepare_task(mismatch)
-            .unwrap_err()
-            .contains("closed window")
-    );
-
-    let mut duplicate = browser_task();
-    duplicate["allowed_methods"] = json!(["browser_snapshot", "browser_snapshot"]);
-    assert!(
-        server
-            .prepare_task(duplicate)
-            .unwrap_err()
-            .contains("duplicates")
-    );
-}
-
+mod batch_actions_tests;
 mod capture_diagnostics_tests;
 mod resident_host_tests;
