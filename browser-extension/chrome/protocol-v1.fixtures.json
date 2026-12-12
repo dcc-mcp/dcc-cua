@@ -136,6 +136,31 @@
     },
     {
       "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "list-open-tabs-1",
+      "method": "list_open_tabs",
+      "session_nonce": "nonce-1",
+      "tab_id": 42
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "claim-tab-1",
+      "method": "claim_tab",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "target_tab_id": 51,
+      "title": "CI Pipeline",
+      "url": "https://ci.example.test/runs"
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "activate-tab-1",
+      "method": "activate_tab",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "target_tab_id": 51
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
       "request_id": "unpair-1",
       "method": "unpair",
       "session_nonce": "nonce-1",
@@ -292,6 +317,16 @@
       "tab_id": 42,
       "group": "Orange CI",
       "url_hint": "file:///etc/passwd"
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "claim-tab-file-url",
+      "method": "claim_tab",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "target_tab_id": 51,
+      "title": "Secrets",
+      "url": "file:///etc/passwd"
     },
     {
       "schema": "dcc-cua.browser-extension.v1",
