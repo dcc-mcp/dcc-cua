@@ -307,6 +307,12 @@ impl UiaSession {
         Ok(value)
     }
 
+    pub fn mark_batch_mutated(&mut self) {
+        if let Some(snapshot) = self.snapshot.as_mut() {
+            snapshot.batch_mutated = true;
+        }
+    }
+
     pub fn perform(&mut self, action: &UiaAction) -> Result<Value, UiaError> {
         self.perform_inner(action, false)
     }

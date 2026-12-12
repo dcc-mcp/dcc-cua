@@ -108,8 +108,13 @@ impl ComputerUseSession {
         action: &ComputerUseAction,
         authorization_deadline: Option<Instant>,
     ) -> ComputerUseResult<ComputerUseToolResult> {
-        self.perform_action_with_deadline_inner(action, authorization_deadline, true)
-            .await
+        let result = self
+            .perform_action_with_deadline_inner(action, authorization_deadline, true)
+            .await?;
+        if result.status == ComputerUseToolStatus::Succeeded {
+            self.mark_windows_uia_batch_mutated();
+        }
+        Ok(result)
     }
 
     /// Discard batch-scoped observation caches after a batch completes or fails.

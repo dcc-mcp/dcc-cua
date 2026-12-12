@@ -582,7 +582,12 @@ pub(crate) fn classify_batch_step_error_response(
 pub(crate) fn classify_unsuccessful_batch_step_result(
     result: &ComputerUseToolResult,
 ) -> (&'static str, Value, bool) {
-    let delivery = result.value.get("delivery");
+    let delivery = result.value.get("delivery").or_else(|| {
+        result
+            .value
+            .get("cua")
+            .and_then(|value| value.get("delivery"))
+    });
     let input_sent = delivery
         .and_then(|value| value.get("input_sent"))
         .and_then(Value::as_bool);

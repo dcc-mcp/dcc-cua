@@ -146,9 +146,21 @@ impl WindowsUiaFallback {
         .await
         .map_err(|_| backend_error("Windows UIA root activation worker completion is unknown"))?
     }
+
+    pub(crate) fn mark_batch_mutated(&self) {
+        if let Ok(mut session) = self.session.lock() {
+            session.mark_batch_mutated();
+        }
+    }
 }
 
 impl ComputerUseSession {
+    pub(crate) fn mark_windows_uia_batch_mutated(&self) {
+        #[cfg(windows)]
+        if let Some(fallback) = self.windows_uia.as_ref() {
+            fallback.mark_batch_mutated();
+        }
+    }
     #[cfg(windows)]
     pub(crate) fn activate_windows_uia_fallback(&mut self, target: &WindowTarget) {
         if self
@@ -256,7 +268,7 @@ pub(crate) fn map_error(error: UiaError) -> ComputerUseError {
             .with_details(ComputerUseErrorDetails {
                 phase: Some(ComputerUseErrorPhase::ActionDispatch),
                 action_attempted: Some(true),
-                input_sent: Some(ComputerUseInputState::Sent),
+                input_sent: Some(ComputerUseInputState::Unknown),
                 completion: Some(ComputerUseCompletionState::Unknown),
                 session_remains_active: Some(true),
                 automatic_input: Some(false),
