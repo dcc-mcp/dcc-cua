@@ -189,3 +189,53 @@ fn source_rejects_wrong_target_or_dead_owner_before_requesting_hide(#[case] vari
     assert!(source.begin(pid, hwnd).is_err());
     assert_eq!(state.requests.lock().unwrap().holders, 0);
 }
+
+#[rstest]
+fn suppression_wake_ends_stationary_frame_wait_immediately() {
+    use std::sync::atomic::AtomicU32;
+    use windows::Win32::System::Threading::GetCurrentThreadId;
+
+    use super::super::{FenceRuntime, frame_wait};
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let interrupted = Arc::new(AtomicBool::new(false));
+    let hub_active = Arc::new(AtomicBool::new(true));
+    let state = Arc::new(RendererSuppression::default());
+    let thread_id = Arc::new(AtomicU32::new(0));
+    let (ready_tx, ready_rx) = mpsc::channel();
+
+    let wait_stop = Arc::clone(&stop);
+    let wait_interrupted = Arc::clone(&interrupted);
+    let wait_hub = Arc::clone(&hub_active);
+    let wait_tid = Arc::clone(&thread_id);
+    let wait_state = Arc::clone(&state);
+    let worker = thread::spawn(move || {
+        let tid = unsafe { GetCurrentThreadId() };
+        wait_state.bind_thread(tid);
+        wait_tid.store(tid, Ordering::Release);
+        let runtime = FenceRuntime {
+            hub_active: wait_hub,
+            generation: dcc_cua_interrupt::interrupt_generation(),
+        };
+        let _ = ready_tx.send(());
+        let started = Instant::now();
+        frame_wait::wait_for_frame(
+            &wait_stop,
+            &wait_interrupted,
+            &runtime,
+            Duration::from_millis(800),
+        )
+        .unwrap();
+        started.elapsed()
+    });
+
+    ready_rx.recv().unwrap();
+    // Allow wait_for_frame to enter MsgWaitForMultipleObjectsEx before waking it.
+    thread::sleep(Duration::from_millis(20));
+    state.wake_fence_thread();
+    let elapsed = worker.join().unwrap();
+    assert!(
+        elapsed < Duration::from_millis(400),
+        "expected suppression wake to interrupt long wait early, took {elapsed:?}"
+    );
+}

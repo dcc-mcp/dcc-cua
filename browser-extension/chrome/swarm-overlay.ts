@@ -356,6 +356,7 @@ export function createFrameTierController(initial?: {
       : undefined;
   let resolved: ResolvedPerformanceTier =
     configured !== "auto" ? configured : prefersReducedMotion ? "reduced" : "full";
+  let lastAutoResolved: ResolvedPerformanceTier = "full";
   let emaMs = 16.67;
   let overBudgetMs = 0;
   let underBudgetMs = 0;
@@ -366,7 +367,14 @@ export function createFrameTierController(initial?: {
       overBudgetMs = 0;
       underBudgetMs = 0;
     } else if (prefersReducedMotion) {
+      if (resolved !== "reduced") {
+        lastAutoResolved = resolved;
+      }
       resolved = "reduced";
+      overBudgetMs = 0;
+      underBudgetMs = 0;
+    } else if (resolved === "reduced" && lastAutoResolved !== "reduced") {
+      resolved = lastAutoResolved;
       overBudgetMs = 0;
       underBudgetMs = 0;
     }
@@ -412,6 +420,7 @@ export function createFrameTierController(initial?: {
         underBudgetMs = 0;
         if (overBudgetMs >= 360) {
           resolved = resolved === "full" ? "balanced" : resolved === "balanced" ? "lite" : "reduced";
+          lastAutoResolved = resolved;
           overBudgetMs = 0;
         }
       } else if (emaMs < upgradeThreshold) {
@@ -419,6 +428,7 @@ export function createFrameTierController(initial?: {
         overBudgetMs = 0;
         if (underBudgetMs >= 3000) {
           resolved = resolved === "reduced" ? "lite" : resolved === "lite" ? "balanced" : "full";
+          lastAutoResolved = resolved;
           underBudgetMs = 0;
         }
       } else {
@@ -1154,7 +1164,6 @@ interface CursorState {
   lastAtlasTransform: string;
   lastSpriteTransform: string;
   lastWaitDotsActive: string;
-  lastAuraMode: string;
 }
 
 function colorForAgent(
@@ -1647,6 +1656,14 @@ export class BrowserSwarmOverlay {
     this.islandProgWrap = island.querySelector<HTMLDivElement>(".island-prog");
     this.islandProgFill = island.querySelector<HTMLDivElement>(".island-prog-fill");
     this.islandPauseBtn = pauseBtn;
+    // Invalidate mount-scoped DOM caches before populating replacement nodes.
+    this.lastFontScaleStr = "";
+    this.lastSkinPrimary = "";
+    this.lastSkinSecondary = "";
+    this.lastIslandText = "";
+    this.lastIslandProgActive = "";
+    this.lastIslandProgTransform = "";
+    this.lastIslandPausedAttr = "";
     this.syncPerfTierAttr();
     this.bindLifecycleHooks();
     this.syncThemeVars();
@@ -1663,7 +1680,17 @@ export class BrowserSwarmOverlay {
           this.stopLoopTimers();
         } else if (this.cursors.size > 0) {
           this.lastTick = performance.now();
-          this.needsImmediatePaint = true;
+          this.lastRafAt = this.lastTick;
+          this.requestRepaintIfDue(this.lastTick);
+          this.ensureLoop();
+        }
+      });
+    }
+    if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+      window.addEventListener("resize", () => {
+        if (this.cursors.size > 0) {
+          this.syncThemeVars();
+          this.requestRepaintIfDue(performance.now());
           this.ensureLoop();
         }
       });
@@ -1676,8 +1703,19 @@ export class BrowserSwarmOverlay {
         mql.addEventListener("change", (ev) => {
           this.tierController.configure({ prefersReducedMotion: ev.matches });
           this.syncPerfTierAttr();
+          if (this.cursors.size > 0) {
+            this.requestRepaintIfDue(performance.now());
+            this.ensureLoop();
+          }
         });
       }
+    }
+  }
+
+  private requestRepaintIfDue(now: number): void {
+    const minIntervalMs = 1000 / this.tierController.getState().targetFps;
+    if (this.lastRenderAt === 0 || now - this.lastRenderAt >= minIntervalMs * 0.9) {
+      this.needsImmediatePaint = true;
     }
   }
 
@@ -1895,7 +1933,7 @@ export class BrowserSwarmOverlay {
       this.spawnVoxelBurst(bx, by, color);
     }
 
-    this.needsImmediatePaint = true;
+    this.requestRepaintIfDue(now);
     this.updateHud();
     this.ensureLoop();
   }
@@ -2277,7 +2315,6 @@ export class BrowserSwarmOverlay {
       lastAtlasTransform: "",
       lastSpriteTransform: "",
       lastWaitDotsActive: "",
-      lastAuraMode: "",
     };
   }
 
@@ -2844,7 +2881,7 @@ export class BrowserSwarmOverlay {
       }
       const rafDeltaMs = now - this.lastRafAt;
       this.lastRafAt = now;
-      if (rafDeltaMs > 0 && rafDeltaMs < 250) {
+      if (rafDeltaMs > 0) {
         const res = this.tierController.recordFrame(rafDeltaMs);
         if (res.changed) this.syncPerfTierAttr();
       }
@@ -2998,6 +3035,7 @@ export class BrowserSwarmOverlay {
             lifecycleY = -v * v * 40;
           }
         } else if (c.lifecycle === "waiting" && (tier === "full" || tier === "balanced")) {
+          keepAnimating = true;
           lifecycleScale = 1.0 + Math.sin(now * 0.0036) * 0.038;
           lifecycleOpacity = 0.92 + 0.08 * Math.cos(now * 0.0036);
           lifecycleY = Math.sin(now * 0.0036) * 2.6;
@@ -3045,10 +3083,7 @@ export class BrowserSwarmOverlay {
           !c.auraEl.dataset.mode &&
           this.skin.effects?.aura_style !== "none"
         ) {
-          if (c.lastAuraMode !== "wait") {
-            c.lastAuraMode = "wait";
-            c.auraEl.dataset.mode = "wait";
-          }
+          c.auraEl.dataset.mode = "wait";
         }
 
         // Smooth live SubD corner morphing + dynamic sizing + 1K/2K/4K adaptive scaling
@@ -3353,7 +3388,7 @@ export class BrowserSwarmOverlay {
           this.wakeTimer = setTimeout(() => {
             this.wakeTimer = null;
             if (this.cursors.size > 0) {
-              this.needsImmediatePaint = true;
+              this.requestRepaintIfDue(performance.now());
               this.ensureLoop();
             }
           }, earliestWakeDelayMs);

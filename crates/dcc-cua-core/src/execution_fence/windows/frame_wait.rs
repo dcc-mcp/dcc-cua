@@ -8,7 +8,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     PeekMessageW, QS_ALLINPUT, TranslateMessage, WM_QUIT,
 };
 
-use super::{FenceError, FenceRuntime};
+use super::{FenceError, FenceRuntime, WM_SUPPRESSION_WAKE};
 
 /// Keep the render interval without suspending the window-owning thread's
 /// message service. Queue traffic never resets this deadline. Native message
@@ -33,6 +33,9 @@ pub(super) fn wait_for_frame(
                 return Err(FenceError::Backend(
                     "execution fence message queue quit".into(),
                 ));
+            }
+            if message.message == WM_SUPPRESSION_WAKE {
+                return Ok(());
             }
             unsafe {
                 let _ = TranslateMessage(&message);

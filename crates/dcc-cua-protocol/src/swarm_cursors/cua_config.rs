@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     MAX_CURSOR_SCALE, MAX_FONT_SCALE, MAX_HUD_TEXT_CHARS, MAX_REFERENCE_HEIGHT, MAX_SEARCH_PATHS,
     MIN_CURSOR_SCALE, MIN_FONT_SCALE, MIN_REFERENCE_HEIGHT, SWARM_CONFIG_SCHEMA, SwarmCursorLod,
-    SwarmCursorStyle, SwarmDockMode, sanitize_display_text,
+    SwarmCursorStyle, SwarmDockMode, SwarmOverlaySettings, sanitize_display_text,
 };
 
 pub const MIN_MAX_FPS: u16 = 10;
@@ -217,5 +217,29 @@ impl SwarmCuaConfig {
             self.hud_title = other.hud_title;
         }
         self.normalized()
+    }
+
+    /// Project the persisted config fields into a runtime [`SwarmOverlaySettings`]
+    /// payload suitable for `SwarmCursorCommand::Configure` or browser extension
+    /// `configure` messages. Unset fields remain `None` so overlay defaults hold.
+    #[must_use]
+    pub fn to_overlay_settings(&self) -> SwarmOverlaySettings {
+        SwarmOverlaySettings {
+            cursor_style: self.cursor_style,
+            skin_name: None,
+            skin: None,
+            lod: self.lod,
+            dock: self.dock,
+            hud_title: self.hud_title.clone(),
+            metrics_text: None,
+            cursor_scale: self.cursor_scale,
+            font_scale: self.font_scale,
+            adaptive_resolution: self.adaptive_resolution,
+            reference_height: self.reference_height,
+            safe_zone_patrol: None,
+            performance_tier: self.performance_tier,
+            max_fps: self.max_fps,
+        }
+        .normalized()
     }
 }

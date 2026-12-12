@@ -19,6 +19,7 @@ import {
   BrowserSwarmOverlay,
   type SwarmCursorEvent,
   type SwarmOverlaySettings,
+  type SwarmPerformanceTier,
 } from "../swarm-overlay";
 import type { ExtensionUxPreferences } from "../ux-preferences";
 
@@ -54,7 +55,12 @@ export default defineUnlistedScript(() => {
     smooth: 140,
     showcase: 280,
   };
-  let uxPrefs: ExtensionUxPreferences = {
+  type TabUxPrefs = ExtensionUxPreferences & {
+    performanceTier?: SwarmPerformanceTier;
+    maxFps?: number;
+  };
+
+  let uxPrefs: TabUxPrefs = {
     character: "fold_dango",
     islandMode: "auto",
     pace: "fast",
@@ -65,8 +71,18 @@ export default defineUnlistedScript(() => {
   let humanYieldTimer: ReturnType<typeof setTimeout> | null = null;
   const swarmOverlay = new BrowserSwarmOverlay();
 
-  function parseUxPrefs(raw: unknown): ExtensionUxPreferences {
+  function parseUxPrefs(raw: unknown): TabUxPrefs {
     if (!isObject(raw)) return { ...uxPrefs };
+    const perfTier: SwarmPerformanceTier | undefined =
+      raw.performanceTier === "auto" ||
+      raw.performanceTier === "full" ||
+      raw.performanceTier === "balanced" ||
+      raw.performanceTier === "lite" ||
+      raw.performanceTier === "reduced"
+        ? raw.performanceTier
+        : undefined;
+    const maxFps =
+      typeof raw.maxFps === "number" && Number.isFinite(raw.maxFps) ? raw.maxFps : undefined;
     return {
       character:
         raw.character === "fold_dango" || raw.character === "voxy" || raw.character === "minimal"
@@ -83,10 +99,12 @@ export default defineUnlistedScript(() => {
       humanYield: typeof raw.humanYield === "boolean" ? raw.humanYield : uxPrefs.humanYield,
       showFrameBorder:
         typeof raw.showFrameBorder === "boolean" ? raw.showFrameBorder : uxPrefs.showFrameBorder,
+      ...(perfTier ? { performanceTier: perfTier } : {}),
+      ...(maxFps !== undefined ? { maxFps } : {}),
     };
   }
 
-  function applyUxPrefs(next: ExtensionUxPreferences): void {
+  function applyUxPrefs(next: TabUxPrefs): void {
     uxPrefs = next;
     const skinName =
       next.character === "voxy"
@@ -99,6 +117,8 @@ export default defineUnlistedScript(() => {
       dock: "island",
       island_mode: next.islandMode,
       show_frame_border: next.showFrameBorder,
+      ...(next.performanceTier ? { performance_tier: next.performanceTier } : {}),
+      ...(next.maxFps !== undefined ? { max_fps: next.maxFps } : {}),
     });
   }
 

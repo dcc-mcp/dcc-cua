@@ -1869,6 +1869,12 @@ pub struct SwarmOverlaySettings {
     /// Enable gentle safe-zone idle breathing and patrol walking when idle / fullscreen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub safe_zone_patrol: Option<bool>,
+    /// Adaptive performance tier (`auto` | `full` | `balanced` | `lite` | `reduced`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub performance_tier: Option<SwarmPerformanceTier>,
+    /// Optional explicit frame rate cap (`10..=120`) for overlay animation loops.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_fps: Option<u16>,
 }
 
 impl SwarmOverlaySettings {
@@ -1901,6 +1907,7 @@ impl SwarmOverlaySettings {
         self.reference_height = self
             .reference_height
             .map(|h| h.clamp(MIN_REFERENCE_HEIGHT, MAX_REFERENCE_HEIGHT));
+        self.max_fps = self.max_fps.map(|fps| fps.clamp(MIN_MAX_FPS, MAX_MAX_FPS));
         self
     }
 }

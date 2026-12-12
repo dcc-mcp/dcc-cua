@@ -245,3 +245,31 @@ test("performance_tier and prefersReducedMotion clamp FPS and respect overrides"
   assert.equal(overlay.getPerformanceState().resolved, "lite");
   assert.equal(overlay.getPerformanceState().targetFps, 24);
 });
+
+test("auto tier restores from reduced motion when preference clears and handles sustained 300ms RAF stalls", () => {
+  const ctrl = createFrameTierController({ prefersReducedMotion: true });
+  assert.equal(ctrl.getState().resolved, "reduced");
+
+  // Leaving OS reduced-motion restores previous auto tier instead of staying stuck in reduced.
+  ctrl.configure({ prefersReducedMotion: false });
+  assert.equal(ctrl.getState().resolved, "full");
+
+  // Sustained 300ms RAF stalls (~3.3fps) still count toward auto downgrade hysteresis.
+  for (let i = 0; i < 30; i += 1) ctrl.recordFrame(300);
+  assert.notEqual(ctrl.getState().resolved, "full");
+
+  // Explicit tier remains pinned across prefersReducedMotion toggles.
+  ctrl.configure({ configured: "balanced", prefersReducedMotion: true });
+  assert.equal(ctrl.getState().resolved, "balanced");
+});
+
+test("SwarmOverlaySettings configure payload forwards lite tier and 12 FPS cleanly", () => {
+  const wireConfigure = JSON.parse(
+    JSON.stringify({ performance_tier: "lite", max_fps: 12 }),
+  );
+  const overlay = new BrowserSwarmOverlay();
+  overlay.configure(wireConfigure);
+  assert.equal(overlay.getPerformanceState().configured, "lite");
+  assert.equal(overlay.getPerformanceState().resolved, "lite");
+  assert.equal(overlay.getPerformanceState().targetFps, 12);
+});
