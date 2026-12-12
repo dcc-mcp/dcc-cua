@@ -29,13 +29,16 @@ Max recipes build the three shells and their details through native modeling
 stages. Keep the deterministic steps inside the DCC. Read back the expected
 objects and reopen the saved scene before reporting completion.
 
-For a recorded UI run, bind the foreground DCC window through the project
-DCC-CUA route and report the runtime version, PID and window handle before
-the first observation or input. Record the shortcut delivery, application
+For application UI use scoped project dcc-cua through the DCC-MCP
+`ui-control` route. Report `provider=dcc-cua runtime=<version> pid=<PID> hwnd=<HWND>`
+for the authorized target before the first observation or input. If the route
+or any binding is missing, stop UI work and report the gap. Never switch to a
+generic browser or desktop controller. Record real demonstrations with
+StageCut on the same target. Keep raw footage, timestamps and matching
+readback separate from illustrative overlays or replay. Record the shortcut delivery, application
 acceptance, first visible change and final scene verification separately.
 When acceptance is unknown, inspect the same document before sending another
-command. A batch run measures native scene execution. Use the original OBS
-frames to measure visible updates in a recording.
+command. A batch run measures native scene execution. Use the raw capture frames to measure visible updates.
 
 For native UI modeling, keep one task connection open through the plan.
 Agents use `dcc-cua mcp-server`; terminal scripts use `dcc-cua task-jsonl`.
@@ -47,4 +50,7 @@ On runtimes advertising
 verified from application state. Return `full` when judging silhouettes,
 bevels, or shading. A capture on either route must match the bound window.
 
-For a visual refinement or a matched showcase across DCCs, also use the installed `dcc-model-quality` skill.
+For each backpack and the assembled scene follow the full orbit review
+in `dcc-model-quality`. Render a complete 360° movie first, decode and
+compare each 30° view against the reference and previous version, then fix,
+export, reopen, re-render and repeat. Keep both passes and the source hashes.
