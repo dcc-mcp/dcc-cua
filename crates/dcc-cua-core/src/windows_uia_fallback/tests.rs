@@ -140,7 +140,10 @@ fn windows_uia_completion_unknown_maps_with_action_attempted_details() {
         Some(crate::ComputerUseErrorPhase::ActionDispatch)
     );
     assert_eq!(details.action_attempted, Some(true));
-    assert_eq!(details.input_sent, Some(crate::ComputerUseInputState::Sent));
+    assert_eq!(
+        details.input_sent,
+        Some(crate::ComputerUseInputState::Unknown)
+    );
     assert_eq!(
         details.completion,
         Some(crate::ComputerUseCompletionState::Unknown)

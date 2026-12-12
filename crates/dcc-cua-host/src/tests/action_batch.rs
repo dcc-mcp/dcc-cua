@@ -460,6 +460,25 @@ fn batch_unsuccessful_step_classifier_distinguishes_attempted_uncertain_and_reje
         ("completion_unknown", json!(true), true)
     );
 
+    let wrapped_drag_cleanup_failed = rejected_with(
+        "wrapped drag cleanup failed",
+        json!({
+            "success": false,
+            "cua": {
+                "delivery": {
+                    "mode": "foreground",
+                    "input_sent": true,
+                    "path_sent": true,
+                    "completion_known": false
+                }
+            }
+        }),
+    );
+    assert_eq!(
+        classify_unsuccessful_batch_step_result(&wrapped_drag_cleanup_failed),
+        ("completion_unknown", json!(true), true)
+    );
+
     let uncertain_delivery =
         rejected_with("uncertain", json!({"delivery": {"mode": "foreground"}}));
     assert_eq!(
