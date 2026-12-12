@@ -1265,6 +1265,7 @@ async fn handle_request_inner(
                     "browser preparation",
                 ));
             }
+            let _turn = browser_delivery_turn(host, request.delivery_mode.as_deref()).await?;
             let result = host.browser.prepare(&mut host.session, request).await;
             let result = host.finish_observation_sensitive_attempt(result)?;
             browser_response(
@@ -1298,6 +1299,7 @@ async fn handle_request_inner(
                 buddy::host_target_ref(host),
                 &request.url,
             );
+            let _turn = browser_delivery_turn(host, request.delivery_mode.as_deref()).await?;
             let result = host.browser.navigate(&mut host.session, request).await;
             let result = host.finish_observation_sensitive_attempt(result);
             if let Some(guard) = interaction {
@@ -1526,6 +1528,7 @@ async fn handle_request_inner(
                 ));
             }
             host.require_current_allowed_browser_origin()?;
+            let _turn = browser_delivery_turn(host, request.delivery_mode.as_deref()).await?;
             let result = host.browser.dialog(&mut host.session, request).await;
             let result = host.finish_observation_sensitive_attempt(result)?;
             browser_response(

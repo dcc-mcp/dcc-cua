@@ -185,7 +185,7 @@ fn op_click_uses_raw_coordinates_or_semantic_element_token() {
 }
 
 #[rstest]
-fn op_type_sets_type_chars_only_and_defaults_to_foreground_ordinary_edit() {
+fn physical_typing_is_selected_only_when_background_is_not_required() {
     let step: super::ScriptStep = serde_json::from_value(json!({
         "op": "type", "text": "Hello\nWorld", "delay_ms": 25
     }))
@@ -193,6 +193,26 @@ fn op_type_sets_type_chars_only_and_defaults_to_foreground_ordinary_edit() {
     let (tool, arguments) = expand_step_tool_and_arguments(&step);
     assert_eq!(tool, "dcc_cua_task_call");
     assert_eq!(arguments["method"], "execute_action");
+    let background = prepare_step_arguments(
+        &tool,
+        arguments.clone(),
+        None,
+        None,
+        None,
+        DeliveryModeDefault::Background,
+    );
+    assert_eq!(
+        background["params"]["action"]["delivery_mode"],
+        "background"
+    );
+    let arguments = prepare_step_arguments(
+        &tool,
+        arguments,
+        None,
+        None,
+        None,
+        DeliveryModeDefault::default(),
+    );
     let action = &arguments["params"]["action"];
     assert_eq!(action["action"], "type_chars");
     assert_eq!(action["type_chars_only"], true);
@@ -201,4 +221,75 @@ fn op_type_sets_type_chars_only_and_defaults_to_foreground_ordinary_edit() {
     assert_eq!(action["input_kind"], "raw_input");
     assert_eq!(action["delivery_mode"], "foreground");
     assert_eq!(action["intent"], "ordinary_edit");
+}
+
+#[rstest]
+fn semantic_setter_prefers_background_and_keeps_observation_fences() {
+    let raw =
+        json!({"version":1,"steps":[{"op":"set_text","element_token":"field","text":"demo"}]});
+    let script = parse_task_script(&raw.to_string()).unwrap();
+    let (tool, args) = expand_step_tool_and_arguments(&script.steps[0]);
+    let prepared = prepare_step_arguments(
+        &tool,
+        args,
+        Some("t"),
+        Some("o"),
+        Some("a"),
+        script.default_delivery_mode,
+    );
+    let params = &prepared["params"];
+    assert_eq!(params["action"]["delivery_mode"], "background");
+    assert_eq!(params["action"]["input_kind"], "semantic");
+    assert_eq!(params["action"]["action"], "set_text");
+    assert_eq!(params["action"]["element_token"], "field");
+    assert_eq!(params["observation_id"], "o");
+    assert_eq!(params["accessibility_state_id"], "a");
+    assert!(!super::retryable_probe(&tool, &prepared));
+    let raw = json!({"version":1,"steps":[{"op":"set_text","text":"demo"}]});
+    assert!(parse_task_script(&raw.to_string()).is_err());
+}
+
+#[rstest]
+fn retry_requires_a_passive_probe() {
+    let probe = |method: &str, activate: bool| {
+        super::retryable_probe(
+            "dcc_cua_task_call",
+            &json!({"method":method,"params":{"activate_before":activate}}),
+        )
+    };
+    assert!(probe("snapshot", false));
+    assert!(!probe("snapshot", true));
+    assert!(!probe("browser_click", false));
+    assert!(!probe("execute_action", false));
+}
+
+#[rstest]
+#[case("semantic", "click", "background")]
+#[case("semantic", "set_value", "background")]
+#[case("raw_input", "scroll", "background")]
+#[case("raw_input", "keypress", "foreground")]
+#[case("raw_input", "keyboard_shortcut", "foreground")]
+fn auto_selects_background_unless_the_requested_action_needs_focus(
+    #[case] kind: &str,
+    #[case] action: &str,
+    #[case] expected: &str,
+) {
+    let args =
+        json!({"method":"execute_action","params":{"action":{"action":action,"input_kind":kind}}});
+    let prepared = prepare_step_arguments(
+        "dcc_cua_task_call",
+        args,
+        None,
+        None,
+        None,
+        DeliveryModeDefault::default(),
+    );
+    assert_eq!(prepared["params"]["action"]["delivery_mode"], expected);
+}
+
+#[rstest]
+fn physical_typing_rejects_a_semantic_token_instead_of_ignoring_it() {
+    let script =
+        json!({"version":1,"steps":[{"op":"type","text":"example","element_token":"field"}]});
+    assert!(parse_task_script(&script.to_string()).is_err());
 }

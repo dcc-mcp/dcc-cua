@@ -119,11 +119,10 @@ impl TaskAuthorizationServer {
             let state = &state["structuredContent"]["state"];
             if state["process_id"] != process_id
                 || state["window_handle"] != window_handle
-                || state["foreground"] != true
                 || state["visible"] != true
                 || state["minimized"] != false
             {
-                return Err("exact task window must already be visible and foreground".into());
+                return Err("exact task window must be visible and restored".into());
             }
             let app = windows::application_name(process_id, window_handle)
                 .ok_or("native window binding unavailable")?;
@@ -209,7 +208,7 @@ impl TaskAuthorizationServer {
                             };
                             action_params["accessibility_state_id"] =
                                 data["accessibility_state_id"].clone();
-                            json!({"action":"click","element_token":token,"input_kind":"semantic","delivery_mode":"foreground",
+                            json!({"action":"click","element_token":token,"input_kind":"semantic","delivery_mode":"background",
                                 "intent":"Dismiss the recognized startup screen"})
                         }
                         Gesture::Click(x, y) => {
@@ -224,7 +223,7 @@ impl TaskAuthorizationServer {
                             };
                             action_params["accessibility_state_id"] =
                                 data["accessibility_state_id"].clone();
-                            json!({"action":"click","element_token":token,"input_kind":"semantic","delivery_mode":"foreground",
+                            json!({"action":"click","element_token":token,"input_kind":"semantic","delivery_mode":"background",
                                 "intent":"Close the recognized introductory tutorial"})
                         }
                         Gesture::Escape => {
@@ -232,6 +231,14 @@ impl TaskAuthorizationServer {
                             "input_kind":"raw_input","intent":"Dismiss the recognized startup screen"})
                         }
                     };
+                    if action["input_kind"] == "raw_input" && state["foreground"] != true {
+                        // No dispatch, no consumed gesture. Require a new observation
+                        // after the caller obtains the foreground through its own grant.
+                        return Ok(json!({
+                            "ok":true, "status":"foreground_required", "verified":false,
+                            "actions":actions, "observation_id":observation, "input_sent":"not_sent"
+                        }));
+                    }
                     // Keep uncertain effects fenced across calls on this task. Only a fresh
                     // transition to another recognized screen or workspace releases the guard.
                     proposal.welcome_pending = Some(screen);
