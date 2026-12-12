@@ -68,7 +68,10 @@ type ForwardedNativeRequest = Exclude<
       | "resolve_existing_task_tab"
       | "ensure_tab_group"
       | "assign_tab_to_group"
-      | "resolve_tab_in_group";
+      | "resolve_tab_in_group"
+      | "list_open_tabs"
+      | "claim_tab"
+      | "activate_tab";
   }
 >;
 type ContentMethod = ContentCommand["method"];

@@ -18,6 +18,9 @@
     { "$ref": "#/$defs/ensure_tab_group" },
     { "$ref": "#/$defs/assign_tab_to_group" },
     { "$ref": "#/$defs/resolve_tab_in_group" },
+    { "$ref": "#/$defs/list_open_tabs" },
+    { "$ref": "#/$defs/claim_tab" },
+    { "$ref": "#/$defs/activate_tab" },
     { "$ref": "#/$defs/unpair" },
     { "$ref": "#/$defs/reload_extension" },
     { "$ref": "#/$defs/success_response" },
@@ -300,6 +303,46 @@
         "color": { "$ref": "#/$defs/tab_group_color" }
       },
       "required": ["schema", "request_id", "method", "session_nonce", "tab_id", "group"]
+    },
+    "list_open_tabs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "$ref": "#/$defs/schema" },
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "method": { "const": "list_open_tabs" },
+        "session_nonce": { "$ref": "#/$defs/session_nonce" },
+        "tab_id": { "$ref": "#/$defs/tab_id" }
+      },
+      "required": ["schema", "request_id", "method", "session_nonce", "tab_id"]
+    },
+    "claim_tab": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "$ref": "#/$defs/schema" },
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "method": { "const": "claim_tab" },
+        "session_nonce": { "$ref": "#/$defs/session_nonce" },
+        "tab_id": { "$ref": "#/$defs/tab_id" },
+        "target_tab_id": { "$ref": "#/$defs/tab_id" },
+        "title": { "type": "string", "minLength": 0, "maxLength": 512 },
+        "url": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^https?://" }
+      },
+      "required": ["schema", "request_id", "method", "session_nonce", "tab_id", "target_tab_id", "title", "url"]
+    },
+    "activate_tab": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "$ref": "#/$defs/schema" },
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "method": { "const": "activate_tab" },
+        "session_nonce": { "$ref": "#/$defs/session_nonce" },
+        "tab_id": { "$ref": "#/$defs/tab_id" },
+        "target_tab_id": { "$ref": "#/$defs/tab_id" }
+      },
+      "required": ["schema", "request_id", "method", "session_nonce", "tab_id"]
     },
     "unpair": {
       "type": "object",

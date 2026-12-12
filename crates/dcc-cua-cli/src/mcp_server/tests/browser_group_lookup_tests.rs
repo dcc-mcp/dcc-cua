@@ -40,3 +40,48 @@ fn group_lookup_uses_the_same_scoped_method_in_both_stdio_entry_points(#[case] f
         .is_ok()
     );
 }
+
+#[rstest]
+#[case(Framing::Mcp)]
+#[case(Framing::Terminal)]
+fn open_tab_control_validates_in_both_stdio_entry_points(#[case] framing: Framing) {
+    for (method, params, valid) in [
+        ("list_open_tabs", json!({}), true),
+        ("list_open_tabs", json!({"extra": 1}), false),
+        (
+            "claim_tab",
+            json!({"tab_id": 12, "title": "CI Jobs", "url": "https://ci.example.test/jobs"}),
+            true,
+        ),
+        (
+            "claim_tab",
+            json!({"tab_id": 12, "title": "Bad", "url": "file:///etc/passwd"}),
+            false,
+        ),
+        ("activate_tab", json!({"tab_id": 12}), true),
+        ("activate_tab", json!({"tab_id": 0}), false),
+    ] {
+        let tool_call = json!({"name":"dcc_cua_task_call","arguments":{
+            "task_id":"browser-task","method":"browser_extension_call","params":{
+                "provider_id":"paired","expected_origin":"https://ci.example.test",
+                "method":method,"params":params
+            }
+        }});
+        let request = match framing {
+            Framing::Mcp => {
+                json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":tool_call})
+            }
+            Framing::Terminal => {
+                let mut call = tool_call;
+                call["id"] = json!(1);
+                call
+            }
+        };
+        let decoded = framing.decode(request).unwrap();
+        let args = &decoded["params"]["arguments"];
+        assert_eq!(
+            validate_task_method_params(args["method"].as_str().unwrap(), &args["params"]).is_ok(),
+            valid
+        );
+    }
+}

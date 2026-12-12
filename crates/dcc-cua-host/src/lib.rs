@@ -43,8 +43,8 @@ pub use action_confirmation::{
 use action_policy::HostActionSafetyTier;
 use action_response::*;
 pub use browser_extension::{
-    ResidentBrowserExtensionState, is_browser_task_group_lookup, valid_extension_tab_id,
-    validate_browser_task_group_lookup,
+    ResidentBrowserExtensionState, is_browser_open_tab_command, is_browser_task_group_lookup,
+    valid_extension_tab_id, validate_browser_open_tab_command, validate_browser_task_group_lookup,
 };
 pub use cross_client_task_authorization::{
     CROSS_CLIENT_TASK_AUTHORIZATION_CHALLENGE_SCHEMA,

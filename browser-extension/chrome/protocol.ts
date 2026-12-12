@@ -39,6 +39,9 @@ export type NativeMethod =
   | "ensure_tab_group"
   | "assign_tab_to_group"
   | "resolve_tab_in_group"
+  | "list_open_tabs"
+  | "claim_tab"
+  | "activate_tab"
   | "unpair"
   | "reload_extension";
 
@@ -114,6 +117,17 @@ export type NativeRequest =
       create_if_missing?: boolean;
       color?: TabGroupColor;
     })
+  | (PairedRequestBase & { method: "list_open_tabs" })
+  | (PairedRequestBase & {
+      method: "claim_tab";
+      target_tab_id: number;
+      title: string;
+      url: string;
+    })
+  | (PairedRequestBase & {
+      method: "activate_tab";
+      target_tab_id?: number;
+    })
   | (PairedRequestBase & { method: "unpair" })
   | (PairedRequestBase & { method: "reload_extension" });
 
@@ -139,6 +153,9 @@ const METHODS = new Set<NativeMethod>([
   "ensure_tab_group",
   "assign_tab_to_group",
   "resolve_tab_in_group",
+  "list_open_tabs",
+  "claim_tab",
+  "activate_tab",
   "unpair",
   "reload_extension",
 ]);
@@ -157,6 +174,9 @@ const METHOD_KEYS: Record<NativeMethod, ReadonlySet<string>> = {
   ensure_tab_group: new Set(["title", "color", "origin_patterns"]),
   assign_tab_to_group: new Set(["group", "target_tab_id", "color", "origin_pattern"]),
   resolve_tab_in_group: new Set(["group", "url_hint", "title_hint", "create_if_missing", "color"]),
+  list_open_tabs: new Set(),
+  claim_tab: new Set(["target_tab_id", "title", "url"]),
+  activate_tab: new Set(["target_tab_id"]),
   unpair: new Set(),
   reload_extension: new Set(),
 };
@@ -333,8 +353,39 @@ export function validateNativeRequest(message: unknown): NativeRequest {
     return { ...base, method, max_nodes: maxNodes as number };
   }
 
-  if (method === "unpair" || method === "reload_extension" || method === "list_tab_groups" || method === "list_task_tab_groups") {
+  if (
+    method === "unpair" ||
+    method === "reload_extension" ||
+    method === "list_tab_groups" ||
+    method === "list_task_tab_groups" ||
+    method === "list_open_tabs"
+  ) {
     return { ...base, method };
+  }
+  if (method === "claim_tab") {
+    const target_tab_id = positiveInteger(message.target_tab_id, "target_tab_id");
+    if (typeof message.title !== "string") {
+      throw new Error("title must be a string");
+    }
+    const title = message.title;
+    if (codePointLength(title) > 256 || CONTROL_CHAR_RE.test(title)) {
+      throw new Error("title must be at most 256 printable characters");
+    }
+    const url = validateHttpUrlHint(
+      boundedCodePointString(message.url, "url", MAX_TAB_GROUP_URL_HINT_CHARS),
+    );
+    return { ...base, method, target_tab_id, title, url };
+  }
+  if (method === "activate_tab") {
+    const target_tab_id =
+      message.target_tab_id !== undefined
+        ? positiveInteger(message.target_tab_id, "target_tab_id")
+        : undefined;
+    return {
+      ...base,
+      method,
+      ...(target_tab_id !== undefined ? { target_tab_id } : {}),
+    };
   }
   if (method === "ensure_tab_group") {
     const title = boundedCodePointString(message.title, "title", MAX_TAB_GROUP_TITLE_CHARS);
@@ -534,6 +585,7 @@ export function buildHello(pairing: Pairing, extension: { id: string; version: s
       "dom_set_input_files_v1",
       "semantic_tab_groups_v1",
       "task_tab_group_lookup_v1",
+      "autonomous_tab_control_v1",
       "extension_reload_v1",
     ],
     pairing,

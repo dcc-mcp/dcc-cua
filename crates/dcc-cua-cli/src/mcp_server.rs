@@ -1516,6 +1516,17 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
         .map_err(|error| error.to_string());
     }
     if method == "browser_extension_call"
+        && let Some(open_tab_method) = params["method"]
+            .as_str()
+            .filter(|method| dcc_cua_host::is_browser_open_tab_command(method))
+    {
+        return dcc_cua_host::validate_browser_open_tab_command(
+            open_tab_method,
+            &params.get("params").cloned().unwrap_or_else(|| json!({})),
+        )
+        .map_err(|error| error.to_string());
+    }
+    if method == "browser_extension_call"
         && !matches!(
             params.get("method").and_then(Value::as_str),
             Some(

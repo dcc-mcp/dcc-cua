@@ -101,6 +101,26 @@ test("unknown methods and fields cannot widen the protocol", () => {
     { id: "ext-id", version: "0.4.2" },
   );
   assert.ok(hello.capabilities.includes("extension_reload_v1"));
+  assert.ok(hello.capabilities.includes("autonomous_tab_control_v1"));
+
+  assert.equal(validateNativeRequest({ ...base("list_open_tabs") }).method, "list_open_tabs");
+  const claim = validateNativeRequest({
+    ...base("claim_tab"),
+    target_tab_id: 51,
+    title: "CI Run",
+    url: "https://ci.example.test/runs/1",
+  });
+  assert.equal(claim.method, "claim_tab");
+  assert.throws(() =>
+    validateNativeRequest({
+      ...base("claim_tab"),
+      target_tab_id: 51,
+      title: "Bad",
+      url: "https://user:pass@ci.example.test/",
+    }),
+  );
+  const activate = validateNativeRequest({ ...base("activate_tab"), target_tab_id: 51 });
+  assert.equal(activate.method, "activate_tab");
 });
 
 test("response envelopes preserve correlation and bounded errors", () => {
