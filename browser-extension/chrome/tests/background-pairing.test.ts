@@ -9,6 +9,7 @@ import * as content from "../content-protocol.ts";
 import { PairingLifecycle } from "../pairing.ts";
 import { navigatePairedTab } from "../navigation.ts";
 import { createTabGroupsController } from "../tab-groups.ts";
+import { createCdpEnhancedController, shouldPreservePairingOnNavigation } from "../cdp-enhanced.ts";
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function event() {
@@ -65,7 +66,7 @@ function fixture() {
   };
   const source = readFileSync(new URL("../entrypoints/background.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?;\r?\n/gm, "").replace(/export default /g, "").replace(/export /g, "");
-  runInNewContext(stripTypeScriptTypes(source), { ...protocol, ...content, PairingLifecycle, navigatePairedTab, createTabGroupsController, browser, defineBackground: (run: () => void) => run(), crypto: { randomUUID }, URL,
+  runInNewContext(stripTypeScriptTypes(source), { ...protocol, ...content, PairingLifecycle, navigatePairedTab, createTabGroupsController, createCdpEnhancedController, shouldPreservePairingOnNavigation, browser, defineBackground: (run: () => void) => run(), crypto: { randomUUID }, URL,
     setTimeout: (callback: () => void) => timers.push(callback),
   });
   return {

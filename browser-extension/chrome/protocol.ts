@@ -39,6 +39,9 @@ export type NativeMethod =
   | "ensure_tab_group"
   | "assign_tab_to_group"
   | "resolve_tab_in_group"
+  | "cdp_set_focus_emulation"
+  | "cdp_set_file_input_files"
+  | "cdp_ax_snapshot"
   | "unpair"
   | "reload_extension";
 
@@ -114,6 +117,20 @@ export type NativeRequest =
       create_if_missing?: boolean;
       color?: TabGroupColor;
     })
+  | (PairedRequestBase & {
+      method: "cdp_set_focus_emulation";
+      enabled: boolean;
+    })
+  | (PairedRequestBase & {
+      method: "cdp_set_file_input_files";
+      files: string[];
+      backend_node_id?: number;
+      intercept_chooser?: boolean;
+    })
+  | (PairedRequestBase & {
+      method: "cdp_ax_snapshot";
+      max_nodes?: number;
+    })
   | (PairedRequestBase & { method: "unpair" })
   | (PairedRequestBase & { method: "reload_extension" });
 
@@ -139,6 +156,9 @@ const METHODS = new Set<NativeMethod>([
   "ensure_tab_group",
   "assign_tab_to_group",
   "resolve_tab_in_group",
+  "cdp_set_focus_emulation",
+  "cdp_set_file_input_files",
+  "cdp_ax_snapshot",
   "unpair",
   "reload_extension",
 ]);
@@ -157,6 +177,9 @@ const METHOD_KEYS: Record<NativeMethod, ReadonlySet<string>> = {
   ensure_tab_group: new Set(["title", "color", "origin_patterns"]),
   assign_tab_to_group: new Set(["group", "target_tab_id", "color", "origin_pattern"]),
   resolve_tab_in_group: new Set(["group", "url_hint", "title_hint", "create_if_missing", "color"]),
+  cdp_set_focus_emulation: new Set(["enabled"]),
+  cdp_set_file_input_files: new Set(["files", "backend_node_id", "intercept_chooser"]),
+  cdp_ax_snapshot: new Set(["max_nodes"]),
   unpair: new Set(),
   reload_extension: new Set(),
 };
@@ -335,6 +358,49 @@ export function validateNativeRequest(message: unknown): NativeRequest {
 
   if (method === "unpair" || method === "reload_extension" || method === "list_tab_groups" || method === "list_task_tab_groups") {
     return { ...base, method };
+  }
+  if (method === "cdp_set_focus_emulation") {
+    if (typeof message.enabled !== "boolean") {
+      throw new Error("enabled must be a boolean");
+    }
+    return { ...base, method, enabled: message.enabled };
+  }
+  if (method === "cdp_set_file_input_files") {
+    if (!Array.isArray(message.files) || message.files.length < 1 || message.files.length > 32) {
+      throw new Error("files must contain between 1 and 32 entries");
+    }
+    const files = message.files.map((item) => boundedString(item, "file", 4096));
+    const backend_node_id =
+      message.backend_node_id !== undefined
+        ? positiveInteger(message.backend_node_id, "backend_node_id")
+        : undefined;
+    const intercept_chooser =
+      message.intercept_chooser !== undefined
+        ? (() => {
+            if (typeof message.intercept_chooser !== "boolean") {
+              throw new Error("intercept_chooser must be a boolean");
+            }
+            return message.intercept_chooser;
+          })()
+        : undefined;
+    return {
+      ...base,
+      method,
+      files,
+      ...(backend_node_id !== undefined ? { backend_node_id } : {}),
+      ...(intercept_chooser !== undefined ? { intercept_chooser } : {}),
+    };
+  }
+  if (method === "cdp_ax_snapshot") {
+    const max_nodes =
+      message.max_nodes !== undefined
+        ? (() => {
+            const count = positiveInteger(message.max_nodes, "max_nodes");
+            if (count > 512) throw new Error("max_nodes must be between 1 and 512");
+            return count;
+          })()
+        : undefined;
+    return { ...base, method, ...(max_nodes !== undefined ? { max_nodes } : {}) };
   }
   if (method === "ensure_tab_group") {
     const title = boundedCodePointString(message.title, "title", MAX_TAB_GROUP_TITLE_CHARS);
@@ -534,6 +600,7 @@ export function buildHello(pairing: Pairing, extension: { id: string; version: s
       "dom_set_input_files_v1",
       "semantic_tab_groups_v1",
       "task_tab_group_lookup_v1",
+      "cdp_enhanced_opt_in_v1",
       "extension_reload_v1",
     ],
     pairing,

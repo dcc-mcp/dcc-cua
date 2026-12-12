@@ -12,7 +12,8 @@ export default defineConfig({
     name: "DCC-CUA Browser Provider",
     description: "Explicitly pair one browser tab with the project-owned DCC-CUA runtime",
     permissions: ["activeTab", "nativeMessaging", "scripting", "storage"],
-    optional_permissions: ["tabGroups", "tabs"],
+    optional_permissions:
+      browser === "firefox" ? ["tabGroups", "tabs"] : ["tabGroups", "tabs", "debugger"],
     icons,
     action: { default_icon: icons },
     commands: {
@@ -36,7 +37,9 @@ export default defineConfig({
             },
           },
         }
-      : {}),
+      : {
+          optional_host_permissions: ["https://*/*", "http://*/*"],
+        }),
   }),
   zip: {
     artifactTemplate: "dcc-cua-browser-extension-{{version}}-{{browser}}.zip",

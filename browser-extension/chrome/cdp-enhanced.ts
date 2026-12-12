@@ -1,0 +1,346 @@
+import { isObject, type Pairing } from "./protocol.ts";
+
+export const ENHANCED_MODE_STORAGE_KEY = "dcc_cua_enhanced_mode_v1";
+export const CAPABILITY_CDP_ENHANCED = "cdp_enhanced_opt_in_v1";
+export const MAX_CDP_AX_NODES = 512;
+export const MAX_CDP_UPLOAD_FILES = 32;
+
+export type EnhancedOriginLease = {
+  enabled: boolean;
+  origins: string[];
+  updatedAt: number;
+};
+
+export const DEFAULT_ENHANCED_LEASE: EnhancedOriginLease = {
+  enabled: false,
+  origins: [],
+  updatedAt: 0,
+};
+
+export type PrunedAxNode = {
+  node_id: string;
+  role: string;
+  name: string;
+  value: string | null;
+  backend_dom_node_id: number | null;
+  focused: boolean;
+  disabled: boolean;
+};
+
+export type CdpBrowserApi = {
+  permissions?: {
+    contains?: (query: { permissions?: string[]; origins?: string[] }) => Promise<boolean>;
+    remove?: (query: { permissions?: string[]; origins?: string[] }) => Promise<boolean>;
+  };
+  debugger?: {
+    attach?: (target: { tabId: number }, requiredVersion: string) => Promise<void>;
+    detach?: (target: { tabId: number }) => Promise<void>;
+    sendCommand?: (
+      target: { tabId: number },
+      method: string,
+      commandParams?: Record<string, unknown>,
+    ) => Promise<unknown>;
+    onDetach?: {
+      addListener?: (cb: (source: { tabId?: number }, reason: string) => void) => void;
+    };
+  };
+  storage?: {
+    local?: {
+      get?: (key: string) => Promise<Record<string, unknown>>;
+      set?: (items: Record<string, unknown>) => Promise<void>;
+    };
+  };
+};
+
+export type CdpEnhancedController = {
+  getLease(): EnhancedOriginLease;
+  loadLease(): Promise<EnhancedOriginLease>;
+  setLease(next: Partial<EnhancedOriginLease>): Promise<EnhancedOriginLease>;
+  revokeAll(): Promise<EnhancedOriginLease>;
+  detachTab(tabId: number): Promise<void>;
+  setFocusEmulation(input: {
+    tabId: number;
+    origin: string;
+    enabled: boolean;
+  }): Promise<{ tab_id: number; focus_emulated: boolean }>;
+  setFileInputFiles(input: {
+    tabId: number;
+    origin: string;
+    files: string[];
+    backendNodeId?: number;
+    interceptChooser?: boolean;
+  }): Promise<{ tab_id: number; attached: boolean; file_count: number; intercepted_chooser: boolean }>;
+  captureAxSnapshot(input: {
+    tabId: number;
+    origin: string;
+    maxNodes?: number;
+  }): Promise<{
+    source: "cdp_ax_tree";
+    tab_id: number;
+    origin: string;
+    nodes: PrunedAxNode[];
+    total_seen: number;
+    truncated: boolean;
+  }>;
+};
+
+export function normalizeHttpOrigin(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    if (parsed.username || parsed.password) return null;
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeEnhancedLease(raw: unknown): EnhancedOriginLease {
+  if (!isObject(raw)) return { ...DEFAULT_ENHANCED_LEASE };
+  const originsSet = new Set<string>();
+  if (Array.isArray(raw.origins)) {
+    for (const candidate of raw.origins) {
+      const origin = normalizeHttpOrigin(candidate);
+      if (origin) originsSet.add(origin);
+      if (originsSet.size >= 32) break;
+    }
+  }
+  const updatedAt =
+    typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0;
+  return {
+    enabled: Boolean(raw.enabled),
+    origins: Array.from(originsSet),
+    updatedAt,
+  };
+}
+
+export function shouldPreservePairingOnNavigation(input: {
+  pairing: Pairing;
+  nextUrl: string | undefined;
+  lease: EnhancedOriginLease;
+}): boolean {
+  if (!input.lease.enabled || !input.nextUrl) return false;
+  if (!input.lease.origins.includes(input.pairing.origin)) return false;
+  const nextOrigin = normalizeHttpOrigin(input.nextUrl);
+  return nextOrigin !== null && nextOrigin === input.pairing.origin;
+}
+
+export function pruneAccessibilityTree(
+  rawNodes: unknown[],
+  maxNodes = MAX_CDP_AX_NODES,
+): { nodes: PrunedAxNode[]; total_seen: number; truncated: boolean } {
+  const cap = Math.max(1, Math.min(MAX_CDP_AX_NODES, Math.trunc(maxNodes)));
+  const nodes: PrunedAxNode[] = [];
+  let truncated = false;
+  let totalSeen = 0;
+
+  for (const item of rawNodes) {
+    if (!isObject(item)) continue;
+    totalSeen += 1;
+    if (item.ignored === true) continue;
+    const role = isObject(item.role) && typeof item.role.value === "string" ? item.role.value : "";
+    const name = isObject(item.name) && typeof item.name.value === "string" ? item.name.value : "";
+    const value =
+      isObject(item.value) && typeof item.value.value === "string" ? item.value.value : null;
+    if (!role || (role === "InlineTextBox" && !name) || (role === "StaticText" && !name)) {
+      continue;
+    }
+    if (nodes.length >= cap) {
+      truncated = true;
+      break;
+    }
+    const props = Array.isArray(item.properties) ? item.properties : [];
+    let focused = false;
+    let disabled = false;
+    for (const prop of props) {
+      if (!isObject(prop) || !isObject(prop.value)) continue;
+      if (prop.name === "focused") focused = Boolean(prop.value.value);
+      if (prop.name === "disabled") disabled = Boolean(prop.value.value);
+    }
+    const backendDomNodeId =
+      typeof item.backendDOMNodeId === "number" && Number.isSafeInteger(item.backendDOMNodeId)
+        ? item.backendDOMNodeId
+        : null;
+    nodes.push({
+      node_id: typeof item.nodeId === "string" ? item.nodeId.slice(0, 128) : String(totalSeen),
+      role: role.slice(0, 64),
+      name: name.slice(0, 256),
+      value: value !== null ? value.slice(0, 256) : null,
+      backend_dom_node_id: backendDomNodeId,
+      focused,
+      disabled,
+    });
+  }
+
+  return { nodes, total_seen: totalSeen, truncated };
+}
+
+export function createCdpEnhancedController(api: CdpBrowserApi): CdpEnhancedController {
+  let lease: EnhancedOriginLease = { ...DEFAULT_ENHANCED_LEASE };
+  const attachedTabs = new Set<number>();
+
+  if (typeof api.debugger?.onDetach?.addListener === "function") {
+    api.debugger.onDetach.addListener((source) => {
+      if (typeof source.tabId === "number") {
+        attachedTabs.delete(source.tabId);
+      }
+    });
+  }
+
+  async function saveLease(next: EnhancedOriginLease): Promise<EnhancedOriginLease> {
+    lease = next;
+    if (typeof api.storage?.local?.set === "function") {
+      await api.storage.local.set({ [ENHANCED_MODE_STORAGE_KEY]: lease });
+    }
+    return lease;
+  }
+
+  async function requireOptedIn(origin: string): Promise<void> {
+    if (!lease.enabled || !lease.origins.includes(origin)) {
+      throw Object.assign(
+        new Error("enhanced same-origin lease is not enabled for this origin"),
+        { code: "enhanced_mode_not_enabled" },
+      );
+    }
+    if (typeof api.permissions?.contains !== "function" || typeof api.debugger?.attach !== "function") {
+      throw Object.assign(new Error("optional debugger permission is unavailable"), {
+        code: "cdp_permission_required",
+      });
+    }
+    const granted = await api.permissions.contains({
+      permissions: ["debugger"],
+      origins: [`${origin}/*`],
+    });
+    if (granted !== true) {
+      throw Object.assign(
+        new Error("optional debugger permission is required; opt in via extension options"),
+        { code: "cdp_permission_required" },
+      );
+    }
+  }
+
+  async function ensureAttached(tabId: number, origin: string): Promise<void> {
+    await requireOptedIn(origin);
+    if (attachedTabs.has(tabId)) return;
+    await api.debugger!.attach!({ tabId }, "1.3");
+    attachedTabs.add(tabId);
+  }
+
+  async function sendCdp<T = Record<string, unknown>>(
+    tabId: number,
+    method: string,
+    params?: Record<string, unknown>,
+  ): Promise<T> {
+    if (typeof api.debugger?.sendCommand !== "function") {
+      throw Object.assign(new Error("CDP debugger sendCommand unavailable"), {
+        code: "cdp_permission_required",
+      });
+    }
+    return (await api.debugger.sendCommand({ tabId }, method, params)) as T;
+  }
+
+  async function detachTab(tabId: number): Promise<void> {
+    if (!attachedTabs.has(tabId)) return;
+    attachedTabs.delete(tabId);
+    if (typeof api.debugger?.detach === "function") {
+      await api.debugger.detach({ tabId }).catch(() => {});
+    }
+  }
+
+  return {
+    getLease() {
+      return lease;
+    },
+
+    async loadLease() {
+      if (typeof api.storage?.local?.get !== "function") return lease;
+      try {
+        const stored = await api.storage.local.get(ENHANCED_MODE_STORAGE_KEY);
+        lease = normalizeEnhancedLease(stored?.[ENHANCED_MODE_STORAGE_KEY]);
+      } catch {
+        lease = { ...DEFAULT_ENHANCED_LEASE };
+      }
+      return lease;
+    },
+
+    async setLease(next) {
+      const normalized = normalizeEnhancedLease({
+        enabled: next.enabled ?? lease.enabled,
+        origins: next.origins ?? lease.origins,
+        updatedAt: Date.now(),
+      });
+      if (!normalized.enabled) {
+        for (const tabId of Array.from(attachedTabs)) {
+          await detachTab(tabId);
+        }
+      }
+      return await saveLease(normalized);
+    },
+
+    async revokeAll() {
+      for (const tabId of Array.from(attachedTabs)) {
+        await detachTab(tabId);
+      }
+      if (typeof api.permissions?.remove === "function") {
+        await api.permissions.remove({ permissions: ["debugger"] }).catch(() => false);
+      }
+      return await saveLease({ ...DEFAULT_ENHANCED_LEASE, updatedAt: Date.now() });
+    },
+
+    detachTab,
+
+    async setFocusEmulation(input) {
+      await ensureAttached(input.tabId, input.origin);
+      await sendCdp(input.tabId, "Emulation.setFocusEmulationEnabled", {
+        enabled: input.enabled,
+      });
+      return { tab_id: input.tabId, focus_emulated: input.enabled };
+    },
+
+    async setFileInputFiles(input) {
+      if (!Array.isArray(input.files) || input.files.length === 0 || input.files.length > MAX_CDP_UPLOAD_FILES) {
+        throw Object.assign(new Error("files must contain between 1 and 32 paths"), {
+          code: "invalid_request",
+        });
+      }
+      await ensureAttached(input.tabId, input.origin);
+      const interceptChooser = input.interceptChooser !== false;
+      if (interceptChooser) {
+        await sendCdp(input.tabId, "Page.enable");
+        await sendCdp(input.tabId, "Page.setInterceptFileChooserDialog", { enabled: true });
+      }
+      await sendCdp(input.tabId, "DOM.enable");
+      await sendCdp(input.tabId, "DOM.setFileInputFiles", {
+        files: input.files,
+        ...(input.backendNodeId !== undefined ? { backendNodeId: input.backendNodeId } : {}),
+      });
+      return {
+        tab_id: input.tabId,
+        attached: true,
+        file_count: input.files.length,
+        intercepted_chooser: interceptChooser,
+      };
+    },
+
+    async captureAxSnapshot(input) {
+      await ensureAttached(input.tabId, input.origin);
+      await sendCdp(input.tabId, "Accessibility.enable");
+      const raw = await sendCdp<{ nodes?: unknown[] }>(input.tabId, "Accessibility.getFullAXTree", {
+        depth: 16,
+      });
+      const pruned = pruneAccessibilityTree(
+        Array.isArray(raw?.nodes) ? raw.nodes : [],
+        input.maxNodes ?? MAX_CDP_AX_NODES,
+      );
+      return {
+        source: "cdp_ax_tree",
+        tab_id: input.tabId,
+        origin: input.origin,
+        ...pruned,
+      };
+    },
+  };
+}
