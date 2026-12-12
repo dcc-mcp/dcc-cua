@@ -15,6 +15,26 @@ pub(super) fn ensure_batch_step_keeps_foreground(
     Ok(())
 }
 
+pub(super) fn attach_post_dispatch_result_conversion_details(
+    error: ComputerUseError,
+) -> ComputerUseError {
+    if error.details.is_some() {
+        return error;
+    }
+    let code = error.code;
+    ComputerUseError::new(code, error.message).with_details(ComputerUseErrorDetails {
+        phase: Some(ComputerUseErrorPhase::ActionDispatch),
+        action_attempted: Some(true),
+        input_sent: Some(ComputerUseInputState::Sent),
+        completion: Some(ComputerUseCompletionState::Known),
+        session_remains_active: Some(true),
+        automatic_input: Some(false),
+        blind_retry: Some(false),
+        fresh_observation_required: Some(true),
+        ..Default::default()
+    })
+}
+
 impl ComputerUseSession {
     /// Run deterministic action-shape and observation-binding validation for one
     /// batch step before acquiring the raw input queue or dispatching any input.
@@ -383,7 +403,12 @@ impl ComputerUseSession {
             let x = point["x"].as_f64().expect("validated cursor x") as i32;
             let y = point["y"].as_f64().expect("validated cursor y") as i32;
             let activation_preflight = self.require_observed_input_available();
-            if preserve_batch_observation && target.is_foreground {
+            super::action_dispatch::ensure_batch_step_keeps_foreground(
+                preserve_batch_observation,
+                effective_action.delivery_mode.as_deref(),
+                target.is_foreground,
+            )?;
+            if preserve_batch_observation {
                 activation_preflight?;
             } else {
                 self.run_gated_implicit_activation_attempt(activation_preflight, || {
@@ -457,7 +482,8 @@ impl ComputerUseSession {
         let result = self.finish_observation_sensitive_attempt(result)?;
         let validation = ensure_tool_ok(&format!("execute CUA {name}"), &result);
         self.finish_observation_sensitive_attempt(validation)?;
-        let result = native_tool_result(result);
+        let result =
+            native_tool_result(result).map_err(attach_post_dispatch_result_conversion_details);
         let mut result = self.finish_observation_sensitive_attempt(result)?;
         result.value = json!({
             "success": true,

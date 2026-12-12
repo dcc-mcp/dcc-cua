@@ -360,3 +360,43 @@ async fn execute_batch_returns_structured_receipt_on_first_dispatched_error_and_
     assert_eq!(resp["completion_unknown"], false);
     assert_eq!(resp["observation_required"], true);
 }
+
+#[rstest]
+fn batch_error_classifier_preserves_post_dispatch_result_conversion_outcome() {
+    let conversion_err = HostError::ComputerUse(ComputerUseError::new(
+        ComputerUseErrorCode::CaptureFailed,
+        "CUA native tool returned an empty image",
+    ));
+    let receipt = crate::request_handler::action_batch::classify_batch_step_error_response(
+        0,
+        0,
+        &[],
+        &conversion_err,
+        true,
+        150,
+    );
+    assert_eq!(receipt["type"], "action_batch_completed");
+    assert_eq!(receipt["success"], false);
+    assert_eq!(receipt["failed_index"], 0);
+    assert_eq!(receipt["code"], "capture_failed");
+    assert_eq!(receipt["step_dispatched"], true);
+    assert_eq!(receipt["step_outcome"], "execution_failed");
+    assert_eq!(receipt["action_attempted"], true);
+    assert_eq!(receipt["completion_unknown"], false);
+
+    let unknown_err = HostError::ComputerUse(ComputerUseError::new(
+        ComputerUseErrorCode::CompletionUnknown,
+        "action response lost",
+    ));
+    let unknown_receipt = crate::request_handler::action_batch::classify_batch_step_error_response(
+        1,
+        1,
+        &[json!({"step_index": 0, "success": true})],
+        &unknown_err,
+        true,
+        150,
+    );
+    assert_eq!(unknown_receipt["step_outcome"], "completion_unknown");
+    assert_eq!(unknown_receipt["action_attempted"], true);
+    assert_eq!(unknown_receipt["completion_unknown"], true);
+}

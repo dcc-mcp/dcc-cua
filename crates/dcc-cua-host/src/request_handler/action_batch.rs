@@ -521,6 +521,64 @@ pub(super) async fn handle_execute_action(
     Ok((response, attachment))
 }
 
+pub(crate) fn classify_batch_step_error_response(
+    index: usize,
+    completed_steps: usize,
+    step_results: &[Value],
+    error: &HostError,
+    step_dispatched: bool,
+    settle_ms: u64,
+) -> Value {
+    let failure = host_error_response(error);
+    let (is_completion_unknown, action_attempted) = if !step_dispatched {
+        (false, false)
+    } else if let HostError::ComputerUse(cu) = error {
+        let unknown = cu.code == ComputerUseErrorCode::CompletionUnknown
+            || cu.details.as_ref().and_then(|d| d.completion)
+                == Some(dcc_cua_core::ComputerUseCompletionState::Unknown);
+        let attempted = unknown
+            || cu
+                .details
+                .as_ref()
+                .and_then(|d| d.action_attempted)
+                .unwrap_or_else(|| {
+                    cu.details.as_ref().is_some_and(|d| {
+                        d.phase == Some(dcc_cua_core::ComputerUseErrorPhase::ActionDispatch)
+                    }) || cu.code == ComputerUseErrorCode::CaptureFailed
+                });
+        (unknown, attempted)
+    } else {
+        (false, false)
+    };
+    let step_outcome = if is_completion_unknown {
+        "completion_unknown"
+    } else if action_attempted {
+        "execution_failed"
+    } else {
+        "refused"
+    };
+    let mut response = json!({
+        "type": "action_batch_completed",
+        "success": false,
+        "completed_steps": completed_steps,
+        "failed_index": index,
+        "results": step_results,
+        "code": failure["code"].clone(),
+        "error": failure["code"].clone(),
+        "message": failure["message"].clone(),
+        "step_dispatched": step_dispatched,
+        "step_outcome": step_outcome,
+        "action_attempted": action_attempted,
+        "completion_unknown": is_completion_unknown,
+        "settle_ms": settle_ms,
+        "observation_required": true,
+    });
+    if let Some(details) = failure.get("details") {
+        response["details"] = details.clone();
+    }
+    response
+}
+
 pub(super) async fn handle_execute_batch(
     security_services: &HostSecurityServices,
     sessions: &mut HashMap<String, HostSession>,
@@ -677,50 +735,14 @@ pub(super) async fn handle_execute_batch(
                                 step_results: &[Value],
                                 error: &HostError,
                                 step_dispatched: bool| {
-            let failure = host_error_response(error);
-            let (is_completion_unknown, action_attempted) = if !step_dispatched {
-                (false, false)
-            } else if let HostError::ComputerUse(cu) = error {
-                let unknown = cu.code == ComputerUseErrorCode::CompletionUnknown
-                    || cu.details.as_ref().and_then(|d| d.completion)
-                        == Some(dcc_cua_core::ComputerUseCompletionState::Unknown);
-                let attempted = unknown
-                    || cu
-                        .details
-                        .as_ref()
-                        .and_then(|d| d.action_attempted)
-                        .unwrap_or(false);
-                (unknown, attempted)
-            } else {
-                (false, false)
-            };
-            let step_outcome = if is_completion_unknown {
-                "completion_unknown"
-            } else if action_attempted {
-                "execution_failed"
-            } else {
-                "refused"
-            };
-            let mut response = json!({
-                "type": "action_batch_completed",
-                "success": false,
-                "completed_steps": completed_steps,
-                "failed_index": index,
-                "results": step_results,
-                "code": failure["code"].clone(),
-                "error": failure["code"].clone(),
-                "message": failure["message"].clone(),
-                "step_dispatched": step_dispatched,
-                "step_outcome": step_outcome,
-                "action_attempted": action_attempted,
-                "completion_unknown": is_completion_unknown,
-                "settle_ms": params.settle_ms,
-                "observation_required": true,
-            });
-            if let Some(details) = failure.get("details") {
-                response["details"] = details.clone();
-            }
-            response
+            classify_batch_step_error_response(
+                index,
+                completed_steps,
+                step_results,
+                error,
+                step_dispatched,
+                params.settle_ms,
+            )
         };
         if let Err(error) = revalidate_queued_action(host, &mut step_action).await {
             step_action.text.zeroize();
