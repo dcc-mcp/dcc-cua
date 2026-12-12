@@ -1040,7 +1040,7 @@ function Invoke-LegacyDefaultAction($element, [int]$timeoutMs = 2500) {
       [System.Windows.Automation.LegacyIAccessiblePattern]::Pattern,
       [ref]$pattern
     )) { return @{ matched = $false } }
-    $outcome = Invoke-UiaPatternWithTimeout 'param($p) $p.DoDefaultAction()' $pattern $timeoutMs
+    $outcome = Invoke-UiaPatternWithTimeout 'param($pattern) $pattern.DoDefaultAction()' $pattern $timeoutMs
     if (-not [bool]$outcome.completed) {
       return @{
         matched = $true
@@ -1486,7 +1486,7 @@ function Invoke-Action($element) {
       return @{ok = $false; error = "unsupported_action"; message = "$action requires TogglePattern"}
     }
     if ($action -eq "toggle") {
-      $outcome = Invoke-UiaPatternWithTimeout 'param($p) $p.Toggle()' $pattern $patternTimeoutMs
+      $outcome = Invoke-UiaPatternWithTimeout 'param($pattern) $pattern.Toggle()' $pattern $patternTimeoutMs
       if (-not [bool]$outcome.completed) {
         return @{
           ok = $true; status = "pending"; modal_may_have_opened = $true; via = "ui-automation"
@@ -1499,7 +1499,7 @@ function Invoke-Action($element) {
     $desired = [bool]$payload.action.checked
     $current = ([string]$pattern.Current.ToggleState) -eq "On"
     if ($current -ne $desired) {
-      $outcome = Invoke-UiaPatternWithTimeout 'param($p) $p.Toggle()' $pattern $patternTimeoutMs
+      $outcome = Invoke-UiaPatternWithTimeout 'param($pattern) $pattern.Toggle()' $pattern $patternTimeoutMs
       if (-not [bool]$outcome.completed) {
         return @{
           ok = $true; status = "pending"; modal_may_have_opened = $true; via = "ui-automation"
@@ -1513,7 +1513,7 @@ function Invoke-Action($element) {
   if ($action -eq "select_option") {
     $pattern = $null
     if ($element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
-      $outcome = Invoke-UiaPatternWithTimeout 'param($p) $p.Select()' $pattern $patternTimeoutMs
+      $outcome = Invoke-UiaPatternWithTimeout 'param($pattern) $pattern.Select()' $pattern $patternTimeoutMs
       if (-not [bool]$outcome.completed) {
         return @{
           ok = $true; status = "pending"; modal_may_have_opened = $true; via = "ui-automation"
@@ -1531,7 +1531,7 @@ function Invoke-Action($element) {
     $pattern = $null
     if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
       try {
-        $outcome = Invoke-UiaPatternWithTimeout 'param($p) $p.Invoke()' $pattern $patternTimeoutMs
+        $outcome = Invoke-UiaPatternWithTimeout 'param($pattern) $pattern.Invoke()' $pattern $patternTimeoutMs
         if (-not [bool]$outcome.completed) {
           return @{
             ok = $true; status = "pending"; modal_may_have_opened = $true; via = "ui-automation"
@@ -1547,7 +1547,7 @@ function Invoke-Action($element) {
       }
     }
     if ($element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
-      $outcome = Invoke-UiaPatternWithTimeout 'param($p) $p.Toggle()' $pattern $patternTimeoutMs
+      $outcome = Invoke-UiaPatternWithTimeout 'param($pattern) $pattern.Toggle()' $pattern $patternTimeoutMs
       if (-not [bool]$outcome.completed) {
         return @{
           ok = $true; status = "pending"; modal_may_have_opened = $true; via = "ui-automation"
@@ -1558,7 +1558,7 @@ function Invoke-Action($element) {
       return @{ok = $true; message = "toggled control"}
     }
     if ($element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
-      $outcome = Invoke-UiaPatternWithTimeout 'param($p) $p.Select()' $pattern $patternTimeoutMs
+      $outcome = Invoke-UiaPatternWithTimeout 'param($pattern) $pattern.Select()' $pattern $patternTimeoutMs
       if (-not [bool]$outcome.completed) {
         return @{
           ok = $true; status = "pending"; modal_may_have_opened = $true; via = "ui-automation"
