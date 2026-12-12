@@ -1,6 +1,6 @@
 ---
 name: dcc-model-quality
-description: Audit and refine editable polygon or procedural props across DCC applications. Use for topology, normals, hard and soft edges, UV mirrors and tangents, shader or normal-map handoff, intersections, lighting, saving and cross-application acceptance.
+description: Audit 3D models, characters, props and complete scenes across DCC applications with full 360-degree video and per-angle silhouette checks. Use for topology, normals, hard and soft edges, UV mirrors and tangents, shader or normal-map handoff, intersections, lighting, saving and cross-application acceptance.
 license: MIT
 metadata:
   dcc-mcp:
@@ -21,6 +21,13 @@ Start with the failure visible at delivery size. Match front, side and three-qua
 6. **Prove contacts and clipping.** Check intended contacts separately from unintended self-intersections and part interpenetration. Retain native intersection-analysis output and the camera view used for visual confirmation. A triangulated OBJ does not establish triangle-level intersection status in this skill.
 7. **Light the delivered surface.** Compare the cage and final surface under a controlled environment plus a broad grazing light. Keep camera, lens, lights, exposure, color management, renderer and output fixed. Check silhouette, hard/soft normal breaks, normal-map detail and missing or inverted textures from more than the hero view.
 8. **Verify the saved deliverable.** Reopen the editable file and, where supported, the receiving application. Recheck the same contract and lighting rig. Review the back and attachment close-ups. Record remaining defects and every unavailable check. A finite count of quads, a smooth preview or a texture preview alone cannot establish the result.
+
+## Full orbit review for every 3D model and scene
+
+1. **Render a baseline movie first.** Reopen the actual deliverable. Freeze the evaluation pose, lighting, lens, camera height, framing, exposure and scale. Use a full 360-degree turntable per asset and an unobstructed camera orbit around the complete assembled scene. Keep real scenery, floor, occluders and back faces enabled. Include a separate object pass for anything hidden in the assembled view. Never substitute a screen-space rotation. Start at the documented front, distribute frames uniformly, and record the last-to-first seam.
+2. **Decode that finished video.** Check duration, frame count, source asset hashes and video digest. Extract at least twelve evenly spaced views, including both profiles and the rear. For example, a 72-frame movie gives frames 0, 6, …, 66 at 30-degree intervals. Keep labeled sheets and the video. Add close-ups at ambiguous angles.
+3. **Review each angle against its reference.** Align the foot or base, scale and camera before comparing contours. Check crown and hair volume, face projection, limb separation, grip and attachment contacts, edge thickness, surface penetration, missing geometry, normals and negative space. For scenes check wall thickness, scenery seams, ground contact, backing, lighting continuity and foreground occlusion. Record each angle, defect, change and residual risk. If the reference lacks a reverse view, mark the judgment as inferred.
+4. **Repair and replay.** Change the relevant geometry, rig or layout, then save and reopen. Re-render the same full orbit, extract the same frames from the new encoded movie and compare before and after. Recheck the original hero shot, animation extremes and target export. Keep prior evidence separate. A stale digest, missing turn, unchecked angle or inaccessible receiver leaves that check pending.
 
 Use the [portable audit and host evidence](references/host-tools.md) for the exact checks. In the portable triangulated-OBJ report, indexed exchange topology, winding, closed-shell orientation, OBJ corner-normal evidence and the declared UV mirror policy are machine-checkable. Native hard/soft edge identity, tangent conventions, shader execution, controlled lighting and triangle intersections must come from the host. A native pass cannot replace the portable UV audit, and the portable report cannot certify unavailable native behavior.
 
