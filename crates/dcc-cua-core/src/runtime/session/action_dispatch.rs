@@ -456,6 +456,36 @@ impl ComputerUseSession {
                 self.complete_mutating_action(result)
             });
         }
+        #[cfg(windows)]
+        if should_use_windows_foreground_unicode_type(effective_action) {
+            let preflight = self.require_observed_input_available();
+            super::action_dispatch::ensure_batch_step_keeps_foreground(
+                preserve_batch_observation,
+                effective_action.delivery_mode.as_deref(),
+                target.is_foreground,
+            )?;
+            if preserve_batch_observation {
+                preflight?;
+            } else {
+                self.run_gated_implicit_activation_attempt(preflight, || {
+                    activate_target_for_foreground_unicode_type(&target)
+                })?;
+            }
+            let result = perform_windows_foreground_unicode_type(
+                action,
+                effective_action,
+                &target,
+                &self.marker,
+                &observation.capture_provenance,
+            )
+            .await;
+            let result = self.finish_local_mutation_attempt(result)?;
+            return Ok(if preserve_batch_observation {
+                self.complete_action(result)
+            } else {
+                self.complete_mutating_action(result)
+            });
+        }
         self.require_current_upstream_session_for_evidence()?;
         let command = Self::sdk_action_command(
             effective_action,
