@@ -990,6 +990,68 @@ function Get-PatternTimeoutMs($rawTimeout) {
   return $timeout
 }
 
+if (-not ("DccCuaUiaTimeoutCleanup" -as [type])) {
+  Add-Type -TypeDefinition @"
+using System;
+using System.Threading;
+
+public static class DccCuaUiaTimeoutCleanup {
+  private sealed class CleanupState {
+    public IAsyncResult AsyncResult;
+    public IDisposable PowerShellInstance;
+    public IDisposable RunspaceInstance;
+  }
+
+  public static void Schedule(IAsyncResult asyncResult, IDisposable ps, IDisposable rs) {
+    CleanupState state = new CleanupState {
+      AsyncResult = asyncResult,
+      PowerShellInstance = ps,
+      RunspaceInstance = rs
+    };
+    ThreadPool.QueueUserWorkItem(RunCleanup, state);
+  }
+
+  private static void RunCleanup(object obj) {
+    CleanupState state = obj as CleanupState;
+    if (state == null) {
+      return;
+    }
+    WaitHandle waitHandle = null;
+    if (state.AsyncResult != null) {
+      try {
+        waitHandle = state.AsyncResult.AsyncWaitHandle;
+        if (waitHandle != null) {
+          waitHandle.WaitOne(60000);
+        }
+      } catch {}
+    }
+    try {
+      if (state.PowerShellInstance != null) {
+        state.PowerShellInstance.Dispose();
+      }
+    } catch {}
+    try {
+      if (state.RunspaceInstance != null) {
+        state.RunspaceInstance.Dispose();
+      }
+    } catch {}
+    IDisposable waitDisposable = waitHandle as IDisposable;
+    if (waitDisposable != null) {
+      try {
+        waitDisposable.Dispose();
+      } catch {}
+    }
+    IDisposable asyncDisposable = state.AsyncResult as IDisposable;
+    if (asyncDisposable != null) {
+      try {
+        asyncDisposable.Dispose();
+      } catch {}
+    }
+  }
+}
+"@
+}
+
 function Invoke-UiaPatternWithTimeout([string]$scriptBody, $targetArg, [int]$timeoutMs) {
   $rs = $null
   $ps = $null
@@ -1003,16 +1065,9 @@ function Invoke-UiaPatternWithTimeout([string]$scriptBody, $targetArg, [int]$tim
   $async = $ps.BeginInvoke()
   if (-not $async.AsyncWaitHandle.WaitOne($timeoutMs)) {
     # Dispose on a background thread once the COM call eventually returns so this
-    # caller returns immediately without blocking on an open modal dialog.
-    $pendingPs = $ps
-    $pendingRs = $rs
-    $pendingAsync = $async
-    $null = [System.Threading.ThreadPool]::QueueUserWorkItem({
-      param($state)
-      try { $null = $state.Async.AsyncWaitHandle.WaitOne(60000) } catch {}
-      try { if ($null -ne $state.Ps) { $state.Ps.Dispose() } } catch {}
-      try { if ($null -ne $state.Rs) { $state.Rs.Dispose() } } catch {}
-    }, @{ Ps = $pendingPs; Rs = $pendingRs; Async = $pendingAsync })
+    # caller returns immediately without blocking on an open modal dialog. Use a
+    # compiled C# callback because CLR ThreadPool threads have no PowerShell runspace.
+    [DccCuaUiaTimeoutCleanup]::Schedule($async, $ps, $rs)
     return @{
       completed = $false
       status = "pending"
@@ -1051,29 +1106,110 @@ function Check-ElementEnabled($element) {
   return @{ ok = $true }
 }
 
+function Format-ActActionResponse($actionResult, $beforeFocus, $target) {
+  if (-not [bool]$actionResult.ok) {
+    $failedResponse = @{
+      ok = $false
+      error = $actionResult.error
+      message = $actionResult.message
+      before_focus_runtime_id = $beforeFocus
+    }
+    if ($actionResult.ContainsKey("requested_value")) {
+      $failedResponse.requested_value = $actionResult.requested_value
+    }
+    if ($actionResult.ContainsKey("observed_value")) {
+      $failedResponse.observed_value = $actionResult.observed_value
+    }
+    if ($actionResult.ContainsKey("suggested_fallback")) {
+      $failedResponse.suggested_fallback = $actionResult.suggested_fallback
+    }
+    if ($actionResult.ContainsKey("no_raw_fallback")) {
+      $failedResponse.no_raw_fallback = $actionResult.no_raw_fallback
+    }
+    if ($actionResult.error -eq "set_value_noop" -and $null -ne $target) {
+      try {
+        $failedResponse.after_focus_runtime_id = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
+      } catch {}
+      try {
+        $failedResponse.control = Element-Raw $target 0 "target"
+      } catch {}
+    }
+    return $failedResponse
+  }
+  if ($actionResult.status -eq "pending") {
+    $pendingResponse = @{
+      ok = $true
+      status = "pending"
+      modal_may_have_opened = [bool]$actionResult.modal_may_have_opened
+      via = if ($actionResult.ContainsKey("via") -and -not [string]::IsNullOrWhiteSpace([string]$actionResult.via)) {
+        [string]$actionResult.via
+      } else {
+        "ui-automation"
+      }
+      message = $actionResult.message
+      before_focus_runtime_id = $beforeFocus
+    }
+    if ($actionResult.ContainsKey("timeout_ms")) {
+      $pendingResponse.timeout_ms = [int]$actionResult.timeout_ms
+    }
+    return $pendingResponse
+  }
+  $afterFocus = $null
+  try {
+    $afterFocus = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
+  } catch {}
+  $control = $null
+  if ($null -ne $target) {
+    try {
+      $control = Element-Raw $target 0 "target"
+    } catch {}
+  }
+  return @{
+    ok = $true
+    message = $actionResult.message
+    before_focus_runtime_id = $beforeFocus
+    after_focus_runtime_id = $afterFocus
+    control = $control
+  }
+}
+
 function Evaluate-PatternTimeoutAndDisabledFixture($facts) {
+  $projectActResponse = $null -ne $facts -and ($facts.PSObject.Properties.Name -contains "project_act_response") -and [bool]$facts.project_act_response
   if ($null -ne $facts -and ($facts.PSObject.Properties.Name -contains "enabled") -and (-not [bool]$facts.enabled)) {
-    return @{
+    $rawDisabled = @{
       ok = $false
       error = "control_disabled"
       no_raw_fallback = $true
       message = "Target UIA control is disabled and cannot be invoked."
     }
+    if ($projectActResponse) {
+      return Format-ActActionResponse $rawDisabled $null $null
+    }
+    return $rawDisabled
   }
   $sleepMs = 0
   if ($null -ne $facts -and $null -ne $facts.sleep_ms) { $sleepMs = [int]$facts.sleep_ms }
   $timeoutMs = Get-PatternTimeoutMs ($facts.timeout_ms)
   $outcome = Invoke-UiaPatternWithTimeout 'param($ms) if ($ms -gt 0) { [System.Threading.Thread]::Sleep($ms) }; return "ok"' $sleepMs $timeoutMs
   if (-not [bool]$outcome.completed) {
-    return @{
+    $rawPending = @{
       ok = $true
       status = "pending"
       modal_may_have_opened = $true
       via = "ui-automation"
       timeout_ms = [int]$outcome.timeout_ms
+      message = "UIA InvokePattern timed out; a modal dialog may have opened. Take a fresh snapshot."
     }
+    if ($projectActResponse) {
+      return Format-ActActionResponse $rawPending $null $null
+    }
+    return $rawPending
   }
-  return @{ ok = $true; status = "completed"; modal_may_have_opened = $false }
+  $rawCompleted = @{ ok = $true; status = "completed"; modal_may_have_opened = $false; message = "invoked control" }
+  if ($projectActResponse) {
+    return Format-ActActionResponse $rawCompleted $null $null
+  }
+  return $rawCompleted
 }
 
 function Invoke-LegacyDefaultAction($element, [int]$timeoutMs = 2500) {
@@ -1791,47 +1927,7 @@ function Invoke-UiaRequest($requestPayload) {
         return @{ok = $false; error = "permission_denied"; message = $deniedActionTargetReason}
       }
       $actionResult = Invoke-Action $target
-      if (-not [bool]$actionResult.ok) {
-        $failedResponse = @{
-          ok = $false
-          error = $actionResult.error
-          message = $actionResult.message
-          before_focus_runtime_id = $beforeFocus
-        }
-        if ($actionResult.ContainsKey("requested_value")) {
-          $failedResponse.requested_value = $actionResult.requested_value
-        }
-        if ($actionResult.ContainsKey("observed_value")) {
-          $failedResponse.observed_value = $actionResult.observed_value
-        }
-        if ($actionResult.ContainsKey("suggested_fallback")) {
-          $failedResponse.suggested_fallback = $actionResult.suggested_fallback
-        }
-        if ($actionResult.error -eq "set_value_noop") {
-          try {
-            $failedResponse.after_focus_runtime_id = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
-          } catch {}
-          try {
-            $failedResponse.control = Element-Raw $target 0 "target"
-          } catch {}
-        }
-        return $failedResponse
-      }
-      $afterFocus = $null
-      try {
-        $afterFocus = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
-      } catch {}
-      $control = $null
-      try {
-        $control = Element-Raw $target 0 "target"
-      } catch {}
-      return @{
-        ok = $true
-        message = $actionResult.message
-        before_focus_runtime_id = $beforeFocus
-        after_focus_runtime_id = $afterFocus
-        control = $control
-      }
+      return Format-ActActionResponse $actionResult $beforeFocus $target
     }
     $script:rootTraversalStarted = $true
     $script:snapshotScope = if ($null -ne $requestPayload -and $null -ne $requestPayload.PSObject.Properties["snapshot_scope"]) {
