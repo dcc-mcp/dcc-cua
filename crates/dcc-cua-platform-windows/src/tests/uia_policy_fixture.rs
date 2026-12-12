@@ -328,18 +328,41 @@ fn uia_pattern_timeout_returns_pending_promptly_and_disabled_control_refuses() {
         &mut worker,
         json!({
             "operation": "uia_pattern_timeout_and_disabled",
-            "facts": {"enabled": true, "sleep_ms": 1500, "timeout_ms": 80}
+            "facts": {"enabled": true, "sleep_ms": 400, "timeout_ms": 80, "project_act_response": true}
         }),
     )
     .expect("pending pattern response")["result"]
         .clone();
     assert!(
-        started.elapsed() < std::time::Duration::from_millis(1200),
-        "timed-out UIA worker call should return promptly without waiting full 1500ms sleep"
+        started.elapsed() < std::time::Duration::from_millis(350),
+        "timed-out UIA worker call should return promptly without waiting full 400ms sleep"
     );
     assert_eq!(pending["ok"], true);
     assert_eq!(pending["status"], "pending");
     assert_eq!(pending["modal_may_have_opened"], true);
     assert_eq!(pending["via"], "ui-automation");
     assert_eq!(pending["timeout_ms"], 80);
+
+    let projected =
+        crate::windows::completed_action_result_with_evidence(&pending, "ui_automation", 0, None)
+            .expect("completed_action_result_with_evidence accepts projected pending response");
+    assert_eq!(projected["status"], "pending");
+    assert_eq!(projected["modal_may_have_opened"], true);
+    assert_eq!(projected["via"], "ui-automation");
+    assert_eq!(projected["timeout_ms"], 80);
+
+    // Wait long enough for the timed-out runspace to complete and run its compiled
+    // CLR ThreadPool cleanup callback, then verify the same worker still serves requests.
+    std::thread::sleep(std::time::Duration::from_millis(550));
+    let follow_up = evaluate_policy_fixture(
+        &mut worker,
+        json!({
+            "operation": "uia_pattern_timeout_and_disabled",
+            "facts": {"enabled": true, "sleep_ms": 1, "timeout_ms": 500, "project_act_response": true}
+        }),
+    )
+    .expect("worker must survive background timeout cleanup")["result"]
+        .clone();
+    assert_eq!(follow_up["ok"], true);
+    assert_eq!(follow_up["message"], "invoked control");
 }
