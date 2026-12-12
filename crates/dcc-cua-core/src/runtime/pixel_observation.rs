@@ -113,6 +113,7 @@ pub(super) struct ExactWindowPixelPublicationFence {
     pub instance: ExactWindowPixelInstanceIdentity,
     pub native_visible_bounds: [i32; 4],
     pub wgc_geometry: Option<dcc_cua_platform_windows::ResolvedWgcGeometry>,
+    pub popup_union_bounds: Option<[i32; 4]>,
 }
 
 #[cfg(windows)]
@@ -208,6 +209,25 @@ pub(super) fn require_observed_pixel_point(
 }
 
 #[cfg(any(windows, test))]
+pub(super) fn rect_contains(outer: [i32; 4], inner: [i32; 4]) -> bool {
+    if outer[2] <= 0 || outer[3] <= 0 || inner[2] <= 0 || inner[3] <= 0 {
+        return false;
+    }
+    let outer_left = i64::from(outer[0]);
+    let outer_top = i64::from(outer[1]);
+    let outer_right = outer_left + i64::from(outer[2]);
+    let outer_bottom = outer_top + i64::from(outer[3]);
+    let inner_left = i64::from(inner[0]);
+    let inner_top = i64::from(inner[1]);
+    let inner_right = inner_left + i64::from(inner[2]);
+    let inner_bottom = inner_top + i64::from(inner[3]);
+    inner_left >= outer_left
+        && inner_top >= outer_top
+        && inner_right <= outer_right
+        && inner_bottom <= outer_bottom
+}
+
+#[cfg(any(windows, test))]
 fn validate_exact_window_pixel_source(
     fence: ExactWindowPixelPublicationFence,
 ) -> ComputerUseResult<()> {
@@ -244,7 +264,16 @@ fn validate_exact_window_pixel_source(
         }
         ExactWindowPixelCaptureMode::VisibleDesktopCrop
         | ExactWindowPixelCaptureMode::RedactedDesktopCrop => {
-            if fence.wgc_geometry.is_some() || fence.source_rect != fence.native_visible_bounds {
+            if fence.wgc_geometry.is_some() {
+                return Err(invalid());
+            }
+            if let Some(union_bounds) = fence.popup_union_bounds {
+                if !rect_contains(union_bounds, fence.native_visible_bounds)
+                    || fence.source_rect != union_bounds
+                {
+                    return Err(invalid());
+                }
+            } else if fence.source_rect != fence.native_visible_bounds {
                 return Err(invalid());
             }
         }
@@ -278,6 +307,7 @@ pub(super) fn validate_exact_window_pixel_continuity(
     }
     if captured.source_rect != final_fence.source_rect
         || captured.native_visible_bounds != final_fence.native_visible_bounds
+        || captured.popup_union_bounds != final_fence.popup_union_bounds
     {
         return Err(ComputerUseError::new(
             ComputerUseErrorCode::StaleObservation,

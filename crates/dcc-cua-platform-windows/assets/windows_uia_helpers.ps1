@@ -16,6 +16,7 @@ public static class DccMcpNativeUi {
   private const int MaxNativeEditReadbackChars = 65536;
   private const int WsPopup = unchecked((int)0x80000000);
   private const int WsChild = 0x40000000;
+  private const uint DwmwaCloaked = 14;
   private const int MaxRelatedPopups = 16;
 
   private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
@@ -93,6 +94,19 @@ public static class DccMcpNativeUi {
   [return: MarshalAs(UnmanagedType.Bool)]
   private static extern bool GetWindowRect(IntPtr hWnd, out NativeRect lpRect);
 
+  [DllImport("dwmapi.dll")]
+  private static extern int DwmGetWindowAttribute(
+    IntPtr hWnd,
+    uint dwAttribute,
+    out uint pvAttribute,
+    int cbAttribute
+  );
+
+  private static bool IsWindowCloaked(IntPtr hWnd) {
+    uint cloaked;
+    return DwmGetWindowAttribute(hWnd, DwmwaCloaked, out cloaked, sizeof(uint)) != 0 || cloaked != 0;
+  }
+
   private static bool IsExcludedShellClass(string className) {
     if (String.IsNullOrWhiteSpace(className)) {
       return false;
@@ -167,7 +181,7 @@ public static class DccMcpNativeUi {
       if (results.Count >= MaxRelatedPopups) {
         return false;
       }
-      if (hwnd == IntPtr.Zero || hwnd == targetHwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd)) {
+      if (hwnd == IntPtr.Zero || hwnd == targetHwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd) || IsWindowCloaked(hwnd)) {
         return true;
       }
       int style = GetWindowLong(hwnd, GwlStyle);
