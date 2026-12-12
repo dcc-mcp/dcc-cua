@@ -322,7 +322,7 @@ pub(super) async fn handle_execute_action(
     }
     let mut result = result?;
     let action_id = format!("cua-action-{}", Uuid::new_v4());
-    if capture_after {
+    if capture_after && !crate::action_response::is_uia_action_pending(&result) {
         if let Err(error) = timed(
             Phase::PostActionWait,
             wait_for_window_post_snapshot_delay(host, post_snapshot_delay),

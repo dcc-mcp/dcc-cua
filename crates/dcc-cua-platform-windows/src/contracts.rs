@@ -248,6 +248,7 @@ pub struct UiaAction {
     pub expected_file_path: Option<String>,
     pub expected_filter: Option<String>,
     pub delivery_mode: Option<String>,
+    pub pattern_timeout_ms: Option<u64>,
 }
 
 #[derive(Debug, thiserror::Error)]
