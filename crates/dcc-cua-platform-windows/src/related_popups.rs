@@ -14,7 +14,6 @@ use crate::{
     },
 };
 
-pub(crate) const WS_POPUP_BIT: u32 = 0x8000_0000;
 pub(crate) const WS_CHILD_BIT: u32 = 0x4000_0000;
 #[cfg(windows)]
 pub(crate) const MAX_RELATED_POPUPS: usize = 16;
@@ -79,9 +78,10 @@ fn rects_intersect(a: [i32; 4], b: [i32; 4]) -> bool {
         && a_bottom > i64::from(b[1])
 }
 
-/// Returns true only when `candidate` is an active same-process owned dialog,
-/// `#32768` menu, or overlapping non-child `WS_POPUP` belonging to the bound
-/// target process.
+/// Returns true only when `candidate` is an active same-process owned popup or
+/// dialog (`GW_OWNER == target_hwnd`), or an overlapping `#32768` menu
+/// belonging to the bound target process. Unowned non-menu `WS_POPUP` sibling
+/// windows are excluded so independent app windows/occluders are never merged.
 #[must_use]
 pub fn is_related_popup(
     target_hwnd: u64,
@@ -109,9 +109,8 @@ pub fn is_related_popup(
     if candidate.owner_window_handle == target_hwnd {
         return true;
     }
-    let is_popup_or_menu =
-        (candidate.style & WS_POPUP_BIT) != 0 || candidate.class_name.trim() == "#32768";
-    is_popup_or_menu && rects_intersect(target_bounds, candidate.bounds)
+    let is_standard_menu = candidate.class_name.trim() == "#32768";
+    is_standard_menu && rects_intersect(target_bounds, candidate.bounds)
 }
 
 /// Compute the bounding union of `target_bounds` and all `related` popups,

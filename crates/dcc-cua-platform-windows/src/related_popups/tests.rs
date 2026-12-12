@@ -1,6 +1,8 @@
 use super::*;
 use rstest::rstest;
 
+const WS_POPUP_BIT: u32 = 0x8000_0000;
+
 fn candidate(
     handle: u64,
     owner: u64,
@@ -73,26 +75,26 @@ fn includes_owned_dialog_menu_and_overlapping_same_pid_popup() {
         &menu
     ));
 
-    // Unowned overlapping WS_POPUP from same real PID (e.g. dropdown overlay).
-    let popup = candidate(
+    // Unowned overlapping #32768 menu from same real PID.
+    let menu_unowned = candidate(
         203,
         0,
         target_pid,
         WS_POPUP_BIT,
-        "QtPopupMenu",
+        "#32768",
         [500, 650, 200, 180],
     );
     assert!(is_related_popup(
         target_hwnd,
         target_pid,
         target_bounds,
-        &popup
+        &menu_unowned
     ));
 
-    // Resolved ApplicationFrameHost -> CoreWindow PID match.
+    // Resolved ApplicationFrameHost -> CoreWindow PID match for owned popup.
     let mut uwp_popup = candidate(
         204,
-        0,
+        target_hwnd,
         9999,
         WS_POPUP_BIT,
         "PopupHost",
@@ -191,6 +193,23 @@ fn excludes_foreign_non_overlapping_child_shell_and_hidden_windows() {
         target_pid,
         target_bounds,
         &shell
+    ));
+
+    // Unowned overlapping non-menu WS_POPUP from same PID must NOT be absorbed
+    // (preserves separate occluders/sibling roots such as DccCuaPixelsOnlyFixture).
+    let unowned_sibling = candidate(
+        306,
+        0,
+        target_pid,
+        WS_POPUP_BIT,
+        "DccCuaPixelsOnlyFixture",
+        [100, 100, 280, 220],
+    );
+    assert!(!is_related_popup(
+        target_hwnd,
+        target_pid,
+        target_bounds,
+        &unowned_sibling
     ));
 }
 

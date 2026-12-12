@@ -742,7 +742,7 @@ function Should-Include-Related-Popup-From-Facts($facts) {
   $className = ([string]$facts.class_name).Trim().ToLowerInvariant()
   if ($shellClasses -contains $className) { return $false }
   if ([long]$facts.owner_hwnd -eq [long]$facts.target_hwnd) { return $true }
-  return ([bool]$facts.is_popup -or $className -eq "#32768") -and [bool]$facts.overlaps_target
+  return ($className -eq "#32768") -and [bool]$facts.overlaps_target
 }
 
 function Find-Related-Popup-Roots([System.Windows.Automation.AutomationElement]$root) {
