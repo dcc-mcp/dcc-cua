@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.7.0](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.6.0...dcc-cua-browser-extension-v0.7.0) (2026-12-12)
+
+
+### Features
+
+* align companion artwork and browser icons ([dc320f2](https://github.com/dcc-mcp/dcc-cua/commit/dc320f2e0b69c3aae00d362283cb3f84c937460f))
+
 ## [0.6.0](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.5.1...dcc-cua-browser-extension-v0.6.0) (2026-12-10)
 
 
