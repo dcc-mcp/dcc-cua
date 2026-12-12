@@ -45,6 +45,7 @@ pub mod process_audio;
 mod queued_activation;
 #[cfg(any(windows, test))]
 mod snapshot;
+pub mod unicode_input;
 
 #[cfg(windows)]
 mod visible_capture;
@@ -137,6 +138,13 @@ pub fn desktop_state() -> WindowsDesktopState {
         has_foreground_window,
     }
 }
+#[cfg(windows)]
+pub use unicode_input::send_windows_unicode_text;
+pub use unicode_input::{
+    DEFAULT_UNICODE_TYPING_CHUNK_CHARS, UnicodeTypingError, UnicodeTypingEvent,
+    UnicodeTypingOutcome, encode_unicode_typing_events, send_guarded_unicode_chunks,
+    should_retry_with_alt_tap,
+};
 #[cfg(windows)]
 pub use visible_capture::{
     ExactWindowPixelEvidence, ExactWindowPixelInstanceEvidence, RootBoundsClass,

@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
-    VK_RETURN,
+    VK_RETURN, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -800,11 +800,28 @@ fn run_key_sequence<B: InputBackend>(
     transaction.finish(result)
 }
 
-fn text_events(text: &str) -> Result<Vec<Event>, Reason> {
+fn push_text_char_events(character: char, result: &mut Vec<Event>) {
+    if matches!(character, '\r' | '\n') {
+        result.extend([Event::Key(VK_RETURN, false), Event::Key(VK_RETURN, true)]);
+    } else if character == '\t' {
+        result.extend([Event::Key(VK_TAB, false), Event::Key(VK_TAB, true)]);
+    } else {
+        for unit in character.encode_utf16(&mut [0; 2]).iter().copied() {
+            result.extend([Event::Unicode(unit, false), Event::Unicode(unit, true)]);
+        }
+    }
+}
+
+fn send_unpaced_text_chunks<B: InputBackend>(
+    transaction: &mut Transaction<'_, B>,
+    text: &str,
+) -> Result<(), Reason> {
+    const UNPACED_CHUNK_CHARS: usize = 32;
     if text.is_empty() || text.encode_utf16().count() > 4096 {
         return Err(Reason::InvalidRequest);
     }
-    let mut result = Vec::new();
+    let mut chunk: Vec<Event> = Vec::with_capacity(UNPACED_CHUNK_CHARS * 4);
+    let mut chars_in_chunk = 0usize;
     let mut previous_cr = false;
     for character in text.chars() {
         if character == '\n' && previous_cr {
@@ -812,15 +829,18 @@ fn text_events(text: &str) -> Result<Vec<Event>, Reason> {
             continue;
         }
         previous_cr = character == '\r';
-        if matches!(character, '\r' | '\n') {
-            result.extend([Event::Key(VK_RETURN, false), Event::Key(VK_RETURN, true)]);
-        } else {
-            for unit in character.encode_utf16(&mut [0; 2]).iter().copied() {
-                result.extend([Event::Unicode(unit, false), Event::Unicode(unit, true)]);
-            }
+        push_text_char_events(character, &mut chunk);
+        chars_in_chunk += 1;
+        if chars_in_chunk >= UNPACED_CHUNK_CHARS {
+            transaction.mutate(&chunk, None)?;
+            chunk.clear();
+            chars_in_chunk = 0;
         }
     }
-    Ok(result)
+    if !chunk.is_empty() {
+        transaction.mutate(&chunk, None)?;
+    }
+    Ok(())
 }
 
 /// Total wall-clock pause budget for a single paced `type` / `type_chars` call.
@@ -878,7 +898,7 @@ fn run_text_with_delay<B: InputBackend>(
         pending_releases: Vec::new(),
     };
     let result = if delay_ms == 0 {
-        text_events(text).and_then(|events| transaction.mutate(&events, None))
+        send_unpaced_text_chunks(&mut transaction, text)
     } else if delay_ms > 200 || text.is_empty() || text.encode_utf16().count() > 4096 {
         Err(Reason::InvalidRequest)
     } else {
@@ -913,9 +933,7 @@ fn run_text_with_delay<B: InputBackend>(
                     )?;
                     pause_interruptible(transaction.backend, line_pause_ms)?;
                 } else {
-                    for unit in character.encode_utf16(&mut [0; 2]).iter().copied() {
-                        chunk.extend([Event::Unicode(unit, false), Event::Unicode(unit, true)]);
-                    }
+                    push_text_char_events(character, &mut chunk);
                     chars_in_chunk += 1;
                     if chars_in_chunk >= CHUNK_CHARS {
                         transaction.mutate(&chunk, None)?;

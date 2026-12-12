@@ -14,7 +14,8 @@ use windows_sys::Win32::{
     System::Threading::{AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId},
     UI::{
         Input::KeyboardAndMouse::{
-            GetAsyncKeyState, IsWindowEnabled, SetFocus, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON,
+            GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, IsWindowEnabled, KEYBDINPUT,
+            KEYEVENTF_KEYUP, SendInput, SetFocus, VK_LBUTTON, VK_MBUTTON, VK_MENU, VK_RBUTTON,
         },
         WindowsAndMessaging::{
             BringWindowToTop, GA_ROOT, GUITHREADINFO, GW_OWNER, GetAncestor, GetForegroundWindow,
@@ -910,6 +911,62 @@ fn synchronize_activated_input_queue(
     Ok(())
 }
 
+fn unlock_foreground_lock_with_bare_alt_tap(
+    expected_hwnd: windows_sys::Win32::Foundation::HWND,
+    diagnostic: &mut WindowsForegroundActivationDiagnostic,
+    activation_available: &mut impl FnMut() -> Result<(), UiaError>,
+) -> Result<(), UiaError> {
+    activation_available()?;
+    let mut alt_tap = [
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_MENU,
+                    wScan: 0,
+                    dwFlags: 0,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VK_MENU,
+                    wScan: 0,
+                    dwFlags: KEYEVENTF_KEYUP,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
+    ];
+    let inserted = unsafe {
+        SendInput(
+            alt_tap.len() as u32,
+            alt_tap.as_mut_ptr(),
+            std::mem::size_of::<INPUT>() as i32,
+        )
+    };
+    let api_return = if inserted == alt_tap.len() as u32 {
+        unsafe { SetForegroundWindow(expected_hwnd) }
+    } else {
+        0
+    };
+    let os_error = (api_return == 0).then(|| unsafe { GetLastError() });
+    diagnostic
+        .attempts
+        .push(WindowsForegroundActivationAttempt::new(
+            WindowsForegroundActivationPhase::RaisedForegroundRequest,
+            api_return,
+            None,
+            os_error,
+        ));
+    Ok(())
+}
+
 fn activate_window_after_gate(
     target: UiaTarget,
     instance: crate::ExactWindowPixelInstanceEvidence,
@@ -968,8 +1025,21 @@ fn activate_window_after_gate(
             None,
             None,
         ));
-    if unsafe { GetForegroundWindow() } != expected {
-        activate_with_attached_input(target, instance, expected, diagnostic, activation_available)?;
+    if crate::should_retry_with_alt_tap(
+        unsafe { GetForegroundWindow() } as usize,
+        expected as usize,
+        api_return,
+    ) {
+        unlock_foreground_lock_with_bare_alt_tap(expected, diagnostic, activation_available)?;
+        if unsafe { GetForegroundWindow() } != expected {
+            activate_with_attached_input(
+                target,
+                instance,
+                expected,
+                diagnostic,
+                activation_available,
+            )?;
+        }
     }
     let reads = std::cell::Cell::new(0u8);
     let activation = crate::queued_activation::run_queued_activation(

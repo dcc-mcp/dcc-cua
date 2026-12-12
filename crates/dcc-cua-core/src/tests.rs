@@ -111,6 +111,7 @@ fn windows_test_build_uses_the_production_interactive_desktop_probe() {
 }
 #[cfg(windows)]
 use crate::runtime::RawDragSequenceOutcome;
+use crate::runtime::map_windows_unicode_typing_error;
 use crate::runtime::{
     CombinedDownDragAfterDown, CombinedDownDragCleanup, CombinedDownDragPrelude,
     CombinedDownInjection, LiveObservationStartDisposition, RecordingHealth, RecordingKeepalive,
@@ -2026,6 +2027,60 @@ fn encode_bgra_to_rgb_png_strips_alpha_and_reduces_payload_size() {
     let reader = decoder.read_info().unwrap();
     assert_eq!(reader.info().color_type, png::ColorType::Rgb);
     assert_eq!((reader.info().width, reader.info().height), (width, height));
+}
+
+#[rstest]
+#[case(
+    0,
+    ComputerUseInputState::NotSent,
+    ComputerUseCompletionState::Known,
+    false
+)]
+#[case(
+    5,
+    ComputerUseInputState::Sent,
+    ComputerUseCompletionState::Unknown,
+    true
+)]
+fn map_windows_unicode_typing_error_preserves_focus_loss_receipts(
+    #[case] sent_chars: usize,
+    #[case] expected_input_sent: ComputerUseInputState,
+    #[case] expected_completion: ComputerUseCompletionState,
+    #[case] expected_effect_unknown: bool,
+) {
+    let err =
+        map_windows_unicode_typing_error(dcc_cua_platform_windows::UnicodeTypingError::FocusLost {
+            sent_chars,
+            remaining_chars: 7,
+            expected_window_handle: 0x1010,
+            current_foreground_window_handle: 0x2020,
+        });
+    assert_eq!(err.code, ComputerUseErrorCode::StaleObservation);
+    assert!(err.message.contains("0x1010"));
+    assert!(err.message.contains("0x2020"));
+    assert!(err.message.contains("7 aborted"));
+    let details = err.details.expect("focus loss error details");
+    assert_eq!(
+        details.phase,
+        Some(ComputerUseErrorPhase::LocalMutationDispatch)
+    );
+    assert_eq!(details.input_sent, Some(expected_input_sent));
+    assert_eq!(details.completion, Some(expected_completion));
+    assert_eq!(details.effect_unknown, Some(expected_effect_unknown));
+    assert_eq!(details.fresh_observation_required, Some(true));
+}
+
+#[rstest]
+fn map_windows_unicode_typing_error_maps_invalid_and_send_input_failures() {
+    let invalid = map_windows_unicode_typing_error(
+        dcc_cua_platform_windows::UnicodeTypingError::InvalidRequest("empty".into()),
+    );
+    assert_eq!(invalid.code, ComputerUseErrorCode::InvalidAction);
+
+    let failed = map_windows_unicode_typing_error(
+        dcc_cua_platform_windows::UnicodeTypingError::SendInputFailed("blocked".into()),
+    );
+    assert_eq!(failed.code, ComputerUseErrorCode::InputFailed);
 }
 
 mod sdk_action_contract;
