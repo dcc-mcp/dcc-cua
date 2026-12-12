@@ -46,12 +46,26 @@ Avoid chaining legacy one-shot commands (`snapshot`, `act`, `verify`) for multi-
 
 ## 3. Concise `task-script` Macro Format
 
-Inside `steps`, you can use either full `tool` + `arguments` calls or concise `op` operations (`snapshot`, `activate`, `click`, `right_click`, `type`), which automatically bind `$task_id` and `$last_observation`:
+The default `default_delivery_mode` is `auto`. Begin with a passive snapshot
+and a supported background action. Browser DOM actions and semantic element
+operations can run without activating the window. Use `op: "set_text"` with
+a fresh `element_token` and the matching accessibility state to replace the
+field value. Verify the result on the same target.
+
+Physical keystrokes, `op: "type"` and Windows raw pointer gestures require
+foreground delivery. The script selects the supported mode before dispatch.
+A script or step can request strict `background` or `foreground` delivery.
+The Host enforces the existing action and target grants in every mode.
+Pixel-only tasks still require a foreground target for physical input.
+Only passive probes honor retries. If delivery or readback is uncertain,
+inspect the current state before deciding whether another action is needed.
+
+Inside `steps`, you can use either full `tool` + `arguments` calls or concise `op` operations (`snapshot`, `activate`, `click`, `right_click`, `set_text`, `type`), which automatically bind `$task_id` and `$last_observation`:
 
 ```json
 {
   "version": 1,
-  "default_delivery_mode": "foreground",
+  "default_delivery_mode": "auto",
   "steps": [
     {
       "id": "start",

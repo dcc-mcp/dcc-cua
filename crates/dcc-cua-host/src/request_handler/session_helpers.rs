@@ -280,6 +280,19 @@ pub(crate) fn require_raw_input_grant(
     Ok(())
 }
 
+/// Browser DOM operations default to background delivery. Only a request that
+/// can activate the native window must join the physical input queue.
+pub(super) async fn browser_delivery_turn(
+    host: &mut HostSession,
+    delivery: Option<&str>,
+) -> Result<Option<input_turn::InputTurn>, HostError> {
+    let turn = acquire_raw_input_turn(delivery == Some("foreground")).await?;
+    if turn.is_some() {
+        revalidate_queued_window_mutation(host).await?;
+    }
+    Ok(turn)
+}
+
 pub(crate) async fn acquire_raw_input_turn(
     enabled: bool,
 ) -> Result<Option<input_turn::InputTurn>, HostError> {

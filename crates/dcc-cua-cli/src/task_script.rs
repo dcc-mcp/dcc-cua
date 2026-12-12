@@ -20,14 +20,37 @@ const MAX_RETRY_DELAY_MS: u64 = 5_000;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum DeliveryModeDefault {
     #[default]
+    Auto,
     Background,
     Foreground,
 }
 
 impl DeliveryModeDefault {
-    fn as_str(self) -> &'static str {
+    fn resolve(self, action: &serde_json::Map<String, Value>) -> &'static str {
+        let raw = action.get("input_kind").and_then(Value::as_str) == Some("raw_input");
+        let kind = action.get("action").and_then(Value::as_str);
+        // Select a physical route only for a request that requires it. An
+        // explicit mode always wins, including a background-only request.
+        let physical = matches!(
+            kind,
+            Some(
+                "type"
+                    | "type_chars"
+                    | "keypress"
+                    | "press"
+                    | "press_key"
+                    | "keyboard_shortcut"
+                    | "hotkey"
+                    | "key_sequence"
+            )
+        ) || (cfg!(windows)
+            && matches!(
+                kind,
+                Some("click" | "double_click" | "right_click" | "toggle" | "drag")
+            ));
         match self {
-            Self::Background => "background",
+            Self::Auto if raw && physical => "foreground",
+            Self::Auto | Self::Background => "background",
             Self::Foreground => "foreground",
         }
     }
@@ -138,11 +161,28 @@ pub(crate) fn parse_task_script(raw: &str) -> Result<TaskScript, String> {
         if let Some(op) = step.op.as_deref()
             && !matches!(
                 op,
-                "snapshot" | "activate" | "click" | "right_click" | "type"
+                "snapshot" | "activate" | "click" | "right_click" | "type" | "set_text"
             )
         {
             return Err(format!(
-                "step {index} has unsupported op `{op}` (expected snapshot, activate, click, right_click, or type)"
+                "step {index} has unsupported op `{op}` (expected snapshot, activate, click, right_click, type, or set_text)"
+            ));
+        }
+        if step.op.as_deref() == Some("type") && step.element_token.is_some() {
+            return Err(format!(
+                "step {index} use set_text for an element, or omit the token for physical typing"
+            ));
+        }
+        if step.op.as_deref() == Some("set_text")
+            && (step
+                .element_token
+                .as_deref()
+                .is_none_or(|s| s.trim().is_empty())
+                || step.text.is_none()
+                || step.delay_ms.is_some())
+        {
+            return Err(format!(
+                "step {index} set_text needs an element token and text without a typing delay"
             ));
         }
         if let Some(sleep_ms) = step.sleep_ms
@@ -219,15 +259,29 @@ pub(crate) fn expand_step_tool_and_arguments(step: &ScriptStep) -> (String, Valu
                 params.insert("action".into(), Value::Object(action));
                 Value::Object(params)
             }
+            "set_text" => {
+                let mut action = json!({
+                    "action":"set_text", "input_kind":"semantic",
+                    "element_token":step.element_token, "text":step.text,
+                    "intent":step.intent.as_deref().unwrap_or("ordinary_edit")
+                });
+                if let Some(mode) = &step.delivery_mode {
+                    action["delivery_mode"] = json!(mode);
+                }
+                json!({
+                    "observation_id":"$last_observation",
+                    "accessibility_state_id":step.accessibility_state_id.as_deref().unwrap_or("$last_accessibility_state"),
+                    "action":action
+                })
+            }
             "type" => {
                 let mut action = serde_json::Map::new();
                 action.insert("action".into(), json!("type_chars"));
                 action.insert("type_chars_only".into(), json!(true));
                 action.insert("input_kind".into(), json!("raw_input"));
-                action.insert(
-                    "delivery_mode".into(),
-                    json!(step.delivery_mode.as_deref().unwrap_or("foreground")),
-                );
+                if let Some(mode) = &step.delivery_mode {
+                    action.insert("delivery_mode".into(), json!(mode));
+                }
                 action.insert(
                     "intent".into(),
                     json!(step.intent.as_deref().unwrap_or("ordinary_edit")),
@@ -240,16 +294,6 @@ pub(crate) fn expand_step_tool_and_arguments(step: &ScriptStep) -> (String, Valu
                 }
                 let mut params = serde_json::Map::new();
                 params.insert("observation_id".into(), json!("$last_observation"));
-                if step.element_token.is_some() {
-                    params.insert(
-                        "accessibility_state_id".into(),
-                        json!(
-                            step.accessibility_state_id
-                                .as_deref()
-                                .unwrap_or("$last_accessibility_state")
-                        ),
-                    );
-                }
                 params.insert("action".into(), Value::Object(action));
                 Value::Object(params)
             }
@@ -296,11 +340,29 @@ pub(crate) fn prepare_step_arguments(
             .and_then(|params| params.get_mut("action"))
             .and_then(Value::as_object_mut)
     {
-        action
-            .entry("delivery_mode")
-            .or_insert_with(|| json!(default_delivery_mode.as_str()));
+        let mode = default_delivery_mode.resolve(action);
+        action.entry("delivery_mode").or_insert_with(|| json!(mode));
     }
     arguments
+}
+
+fn retryable_probe(tool: &str, arguments: &Value) -> bool {
+    tool == "dcc_cua_task_call"
+        && arguments.pointer("/params/activate_before") != Some(&Value::Bool(true))
+        && matches!(
+            arguments["method"].as_str(),
+            Some(
+                "get_window_state"
+                    | "snapshot"
+                    | "accessibility_snapshot"
+                    | "browser_snapshot"
+                    | "get_session_state"
+                    | "get_input_state"
+                    | "session_health"
+                    | "find"
+                    | "wait_for"
+            )
+        )
 }
 
 fn substitute_placeholders(
@@ -458,7 +520,13 @@ async fn run_script(
         }
         let (tool_owned, raw_arguments) = expand_step_tool_and_arguments(step);
         let tool = tool_owned.as_str();
-        let max_attempts = step.retry.as_ref().map_or(1, |retry| retry.max_attempts);
+        // Missing readback or a transport error does not prove that a click
+        // or edit failed. Only retry passive probes against the same session.
+        let max_attempts = if retryable_probe(tool, &raw_arguments) {
+            step.retry.as_ref().map_or(1, |retry| retry.max_attempts)
+        } else {
+            1
+        };
         let delay_ms = step.retry.as_ref().map_or(0, |retry| retry.delay_ms);
         let mut last_outcome = json!({});
         let mut step_ok = false;
