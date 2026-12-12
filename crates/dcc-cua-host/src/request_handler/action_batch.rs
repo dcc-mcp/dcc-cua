@@ -541,6 +541,19 @@ pub(super) async fn handle_execute_batch(
         )));
     }
     let post_cfg = params.post_snapshot.unwrap_or_default();
+    if post_cfg.mode == BatchPostSnapshotMode::Full
+        && (post_cfg
+            .scope
+            .as_deref()
+            .is_some_and(|scope| scope != "all")
+            || post_cfg.diff
+            || post_cfg.disable_diff)
+    {
+        return Err(HostError::ComputerUse(ComputerUseError::new(
+            ComputerUseErrorCode::InvalidAction,
+            "execute_batch post_snapshot.mode=full does not support document/chrome scope or incremental diff options",
+        )));
+    }
     let snapshot_scope = match post_cfg.scope.as_deref() {
         None | Some("all") => dcc_cua_core::AccessibilitySnapshotScope::All,
         Some("document") => dcc_cua_core::AccessibilitySnapshotScope::Document,
@@ -571,14 +584,15 @@ pub(super) async fn handle_execute_batch(
     host.require_latest_observation(&params.observation_id)?;
 
     // Fail-closed pre-flight validation and authorization for every step before any input.
+    let total_steps = params.actions.len();
     let mut requires_raw_input = false;
-    let mut prepared_actions = Vec::with_capacity(params.actions.len());
+    let mut prepared_actions = Vec::with_capacity(total_steps);
     for (index, mut step) in params.actions.into_iter().enumerate() {
         require_raw_input_grant(&step, host.allow_raw_input)?;
         require_keyboard_raw_input_grant(&step, host.allow_raw_input)?;
         step.validate_secret_source()?;
         if host.observation_mode == TaskObservationMode::PixelsOnly {
-            host.require_pixels_input_grant(&params.session_id, &step)?;
+            host.require_pixels_input_grant_for_method(&params.session_id, "execute_batch", &step)?;
         }
         let resolved_state_id =
             resolve_semantic_accessibility_state_id(host, &step, &params.accessibility_state_id)?;
@@ -644,7 +658,10 @@ pub(super) async fn handle_execute_batch(
             step.secret_handle = None;
         }
         requires_raw_input |= step.input_kind == "raw_input" || step.uses_physical_keyboard();
-        prepared_actions.push(step.into_computer_use(params.observation_id.clone())?);
+        let cua_action = step.into_computer_use(params.observation_id.clone())?;
+        host.session
+            .validate_batch_step_preflight(&cua_action, total_steps)?;
+        prepared_actions.push(cua_action);
     }
 
     let input_turn =
@@ -656,12 +673,38 @@ pub(super) async fn handle_execute_batch(
     let mut last_result: Option<ComputerUseToolResult> = None;
 
     for (index, mut action) in prepared_actions.into_iter().enumerate() {
+        let batch_step_error =
+            |completed_steps: usize, step_results: &[Value], error: &HostError| {
+                let failure = host_error_response(error);
+                let mut response = json!({
+                    "type": "action_batch_completed",
+                    "success": false,
+                    "completed_steps": completed_steps,
+                    "failed_index": index,
+                    "results": step_results,
+                    "code": failure["code"].clone(),
+                    "error": failure["code"].clone(),
+                    "message": failure["message"].clone(),
+                    "settle_ms": params.settle_ms,
+                    "observation_required": true,
+                });
+                if let Some(details) = failure.get("details") {
+                    response["details"] = details.clone();
+                }
+                response
+            };
         if let Err(error) = revalidate_queued_action(host, &mut action).await {
             action.text.zeroize();
             drop(input_turn);
             host.session.finish_batch_observations();
             host.invalidate_observations();
-            return Err(error);
+            if completed_steps == 0 {
+                return Err(error);
+            }
+            return Ok((
+                batch_step_error(completed_steps, &step_results, &error),
+                None,
+            ));
         }
         let deadline = match step_deadline(host, &params.session_id, "execute_batch", &action) {
             Ok(deadline) => deadline,
@@ -670,7 +713,13 @@ pub(super) async fn handle_execute_batch(
                 drop(input_turn);
                 host.session.finish_batch_observations();
                 host.invalidate_observations();
-                return Err(error);
+                if completed_steps == 0 {
+                    return Err(error);
+                }
+                return Ok((
+                    batch_step_error(completed_steps, &step_results, &error),
+                    None,
+                ));
             }
         };
         let feedback_target = if buddy::feedback_connected(buddy_client) {
@@ -704,19 +753,24 @@ pub(super) async fn handle_execute_batch(
         drop(yield_guard);
         action.text.zeroize();
         let step_result = host.finish_observation_sensitive_attempt(step_result);
+        let step_succeeded = step_result
+            .as_ref()
+            .is_ok_and(|result| result.status == dcc_cua_core::ComputerUseToolStatus::Succeeded);
         if let Some(guard) = interaction {
-            guard.finish(step_result.is_ok());
+            guard.finish(step_succeeded);
         }
         match step_result {
             Ok(result) => {
-                completed_steps += 1;
+                let succeeded = result.status == dcc_cua_core::ComputerUseToolStatus::Succeeded;
+                let restore_failed = result.value["windows_uia"]["foreground_restore"]["success"]
+                    == Value::Bool(false);
                 step_results.push(json!({
                     "step_index": index,
-                    "success": result.status == dcc_cua_core::ComputerUseToolStatus::Succeeded,
+                    "success": succeeded,
                     "value": result.value,
                     "text": result.text,
                 }));
-                if result.status != dcc_cua_core::ComputerUseToolStatus::Succeeded {
+                if !succeeded {
                     drop(input_turn);
                     host.session.finish_batch_observations();
                     host.invalidate_observations();
@@ -733,17 +787,40 @@ pub(super) async fn handle_execute_batch(
                         None,
                     ));
                 }
+                completed_steps += 1;
+                if restore_failed {
+                    drop(input_turn);
+                    host.session.finish_batch_observations();
+                    host.invalidate_observations();
+                    return Ok((
+                        json!({
+                            "type": "action_batch_completed",
+                            "success": false,
+                            "completed_steps": completed_steps,
+                            "failed_index": index,
+                            "results": step_results,
+                            "error": "foreground_restore_failed",
+                            "message": "background UIA step completed but foreground restoration failed; stopping batch before subsequent steps",
+                            "settle_ms": params.settle_ms,
+                            "observation_required": true,
+                        }),
+                        None,
+                    ));
+                }
                 last_result = Some(result);
             }
-            Err(mut error) => {
+            Err(error) => {
                 drop(input_turn);
                 host.session.finish_batch_observations();
                 host.invalidate_observations();
-                error.message = format!(
-                    "batch step {index} failed after {completed_steps} completed step(s): {}",
-                    error.message
-                );
-                return Err(HostError::ComputerUse(error));
+                let host_error = HostError::ComputerUse(error);
+                if completed_steps == 0 {
+                    return Err(host_error);
+                }
+                return Ok((
+                    batch_step_error(completed_steps, &step_results, &host_error),
+                    None,
+                ));
             }
         }
     }
@@ -754,12 +831,11 @@ pub(super) async fn handle_execute_batch(
     })?;
     let batch_id = format!("cua-batch-{}", Uuid::new_v4());
 
-    if params.settle_ms > 0
-        && let Err(error) = timed(
-            Phase::PostActionWait,
-            wait_for_window_post_snapshot_delay(host, Duration::from_millis(params.settle_ms)),
-        )
-        .await
+    if let Err(error) = timed(
+        Phase::PostActionWait,
+        wait_for_window_post_snapshot_delay(host, Duration::from_millis(params.settle_ms)),
+    )
+    .await
     {
         drop(input_turn);
         let after_windows = host.session.capture_window_list_snapshot();

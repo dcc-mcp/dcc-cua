@@ -231,4 +231,74 @@ async fn execute_batch_validates_bounds_and_policy_fail_closed() {
     assert_eq!(denied_resp["success"], false);
     assert_eq!(denied_resp["completed_steps"], 0);
     assert_eq!(denied_resp["failed_index"], 0);
+
+    // Invalid action shape on step 1 (x without y) fails in preflight before any step runs.
+    let shape_err = handle_request(
+        &driver,
+        &mut sessions,
+        &mut snapshot_transport,
+        &mut desktop_shared_image,
+        &cancellation_registry,
+        serde_json::from_value(json!({
+            "method": "execute_batch",
+            "params": {
+                "session_id": "session-1",
+                "task_grant_id": "grant-1",
+                "window_capability": "capability-1",
+                "observation_id": "obs-1",
+                "actions": [
+                    {
+                        "action": "move",
+                        "input_kind": "raw_input",
+                        "intent": "ordinary_edit",
+                        "x": 10.0,
+                        "y": 20.0
+                    },
+                    {
+                        "action": "move",
+                        "input_kind": "raw_input",
+                        "intent": "ordinary_edit",
+                        "x": 15.0
+                    }
+                ]
+            }
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        shape_err.to_string().contains("x and y"),
+        "unexpected shape_err: {shape_err:?}"
+    );
+
+    // post_snapshot mode=full rejects document/chrome scope and diff options.
+    let full_err = handle_request(
+        &driver,
+        &mut sessions,
+        &mut snapshot_transport,
+        &mut desktop_shared_image,
+        &cancellation_registry,
+        serde_json::from_value(json!({
+            "method": "execute_batch",
+            "params": {
+                "session_id": "session-1",
+                "task_grant_id": "grant-1",
+                "window_capability": "capability-1",
+                "observation_id": "obs-1",
+                "post_snapshot": {"mode": "full", "scope": "document", "diff": true},
+                "actions": [{
+                    "action": "click",
+                    "input_kind": "raw_input",
+                    "intent": "ordinary_edit",
+                    "x": 10.0,
+                    "y": 20.0
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap_err();
+    assert!(full_err.to_string().contains("mode=full"));
 }

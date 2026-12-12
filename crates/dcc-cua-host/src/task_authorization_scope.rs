@@ -330,7 +330,7 @@ pub(crate) fn enforce_task_authorized_method(
         && let Request::ExecuteBatch(params) = request
     {
         for action in &params.actions {
-            host.require_pixels_input_grant(session_id, action)?;
+            host.require_pixels_input_grant_for_method(session_id, "execute_batch", action)?;
         }
         host.require_latest_observation(&params.observation_id)?;
     }

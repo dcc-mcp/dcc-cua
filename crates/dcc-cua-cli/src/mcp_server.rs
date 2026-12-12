@@ -1819,7 +1819,10 @@ fn validate_execute_action_params(params: &Value) -> Result<(), String> {
             "execute_action requires params.action with action, input_kind, and intent".to_owned()
         })?;
     validate_action_object(action, "execute_action.action")?;
-    validate_optional_accessibility_state_id(object, "execute_action")
+    if action.get("input_kind").and_then(Value::as_str) == Some("semantic") {
+        validate_optional_accessibility_state_id(object, "execute_action")?;
+    }
+    Ok(())
 }
 
 fn validate_execute_batch_params(params: &Value) -> Result<(), String> {
@@ -1833,7 +1836,6 @@ fn validate_execute_batch_params(params: &Value) -> Result<(), String> {
     {
         return Err("execute_batch requires the latest observation_id".into());
     }
-    validate_optional_accessibility_state_id(object, "execute_batch")?;
     let actions = object
         .get("actions")
         .and_then(Value::as_array)
@@ -1842,11 +1844,18 @@ fn validate_execute_batch_params(params: &Value) -> Result<(), String> {
     if actions.is_empty() || actions.len() > max_steps {
         return Err(format!("execute_batch requires 1..={max_steps} actions"));
     }
+    let mut has_semantic = false;
     for (index, item) in actions.iter().enumerate() {
         let action = item
             .as_object()
             .ok_or_else(|| format!("execute_batch.actions[{index}] must be an action object"))?;
         validate_action_object(action, &format!("execute_batch.actions[{index}]"))?;
+        if action.get("input_kind").and_then(Value::as_str) == Some("semantic") {
+            has_semantic = true;
+        }
+    }
+    if has_semantic {
+        validate_optional_accessibility_state_id(object, "execute_batch")?;
     }
     if let Some(settle_ms) = object.get("settle_ms")
         && settle_ms.as_u64().is_none_or(|ms| ms > 2_000)
@@ -1868,17 +1877,15 @@ fn validate_execute_batch_params(params: &Value) -> Result<(), String> {
         if !ps.keys().all(|key| allowed.contains(&key.as_str())) {
             return Err("execute_batch.post_snapshot contains unsupported fields".into());
         }
-        if let Some(mode) = ps.get("mode")
-            && !mode
-                .as_str()
-                .is_some_and(|value| matches!(value, "auto" | "semantic" | "full"))
+        let mode = ps.get("mode").and_then(Value::as_str);
+        if ps.get("mode").is_some()
+            && !mode.is_some_and(|value| matches!(value, "auto" | "semantic" | "full"))
         {
             return Err("execute_batch.post_snapshot.mode must be auto, semantic, or full".into());
         }
-        if let Some(scope) = ps.get("scope")
-            && !scope
-                .as_str()
-                .is_some_and(|value| matches!(value, "all" | "document" | "chrome"))
+        let scope = ps.get("scope").and_then(Value::as_str);
+        if ps.get("scope").is_some()
+            && !scope.is_some_and(|value| matches!(value, "all" | "document" | "chrome"))
         {
             return Err(
                 "execute_batch.post_snapshot.scope must be all, document, or chrome".into(),
@@ -1888,6 +1895,16 @@ fn validate_execute_batch_params(params: &Value) -> Result<(), String> {
             if ps.get(key).is_some_and(|value| !value.is_boolean()) {
                 return Err(format!("execute_batch.post_snapshot.{key} must be boolean"));
             }
+        }
+        if mode == Some("full")
+            && (scope.is_some_and(|value| value != "all")
+                || ps.get("diff").and_then(Value::as_bool) == Some(true)
+                || ps.get("disable_diff").and_then(Value::as_bool) == Some(true))
+        {
+            return Err(
+                "execute_batch.post_snapshot.mode=full does not support document/chrome scope or incremental diff options"
+                    .into(),
+            );
         }
     }
     Ok(())
