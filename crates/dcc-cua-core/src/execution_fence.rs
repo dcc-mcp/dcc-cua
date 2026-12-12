@@ -339,6 +339,16 @@ impl CaptureExclusionSource {
     }
 
     #[cfg(windows)]
+    pub(crate) fn begin_until(
+        &self,
+        deadline: std::time::Instant,
+    ) -> Result<CaptureExclusionGuard, FenceError> {
+        Ok(CaptureExclusionGuard {
+            _platform: self.platform.begin_until(Some(deadline))?,
+        })
+    }
+
+    #[cfg(windows)]
     #[allow(dead_code)]
     pub(crate) fn begin_input_cursor(&self) -> Result<InputCursorGuard, FenceError> {
         Ok(InputCursorGuard {

@@ -331,6 +331,81 @@ fn actual_size(size: SizeInt32) -> Result<[u32; 2], WgcCaptureError> {
     Ok([size.Width as u32, size.Height as u32])
 }
 
+/// The live owner also services first-frame validation while waiting for WGC.
+/// Source wait and GPU retries share the same absolute frame deadline.
+struct FrameWait<'a> {
+    deadline: Instant,
+    service: Option<&'a mut dyn FnMut(Instant)>,
+}
+
+impl FrameWait<'_> {
+    fn service_pending(&mut self) {
+        if Instant::now() < self.deadline
+            && let Some(service) = self.service.as_mut()
+        {
+            service(self.deadline);
+        }
+    }
+
+    fn poll<T>(&mut self, mut try_now: impl FnMut() -> Option<T>) -> Option<T> {
+        while Instant::now() < self.deadline {
+            if let Some(value) = try_now() {
+                return Some(value);
+            }
+            self.service_pending();
+            let remaining = self.deadline.saturating_duration_since(Instant::now());
+            std::thread::sleep(remaining.min(Duration::from_millis(2)));
+        }
+        None
+    }
+
+    fn latest_frame<T>(&mut self, mut next: impl FnMut() -> Option<T>) -> Option<T> {
+        let mut latest = self.poll(&mut next)?;
+        // A free-threaded pool may refill as older frames are released.
+        // Drain to empty, including arrivals during validation. Never use
+        // a partially drained frame when the original budget runs out.
+        loop {
+            self.service_pending();
+            if Instant::now() >= self.deadline {
+                return None;
+            }
+            let Some(newer) = next() else {
+                return (Instant::now() < self.deadline).then_some(latest);
+            };
+            latest = newer;
+        }
+    }
+
+    fn map_staging(
+        &mut self,
+        mut map: impl FnMut(u32) -> windows::core::Result<()>,
+        flush: impl FnOnce(),
+    ) -> Result<(), WgcCaptureError> {
+        use windows::Win32::Graphics::Direct3D11::D3D11_MAP_FLAG_DO_NOT_WAIT;
+        use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
+
+        let failed = |error| capture_error("map WGC staging texture", error);
+        if self.service.is_none() {
+            // One-shot captures have no control inbox.
+            return map(0).map_err(failed);
+        }
+        let mut flush = Some(flush);
+        self.poll(|| match map(D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32) {
+            Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
+                // Submit the existing copy once. No texture is mapped while
+                // the owner services control work, and no second copy is issued.
+                if let Some(submit) = flush.take() {
+                    submit();
+                }
+                None
+            }
+            outcome => Some(outcome),
+        })
+        .ok_or_else(|| invalid_target("WGC staging readback exceeded its frame deadline"))?
+        .map_err(failed)
+    }
+}
+
 /// One long-lived exact-window WGC session.
 ///
 /// The object is constructed, consumed, and dropped on one blocking worker
@@ -444,6 +519,17 @@ impl PersistentWgcCapture {
         &mut self,
         timeout: Duration,
     ) -> Result<PersistentWgcFrame, WgcCaptureError> {
+        self.next_measured_frame_with_service(timeout, None)
+    }
+
+    /// Run owner-local control work between pending frame or GPU polls.
+    /// The callback receives the absolute frame deadline. It must bound its
+    /// waits by that deadline and must not re-enter this session.
+    pub fn next_measured_frame_with_service(
+        &mut self,
+        timeout: Duration,
+        service: Option<&mut dyn FnMut(Instant)>,
+    ) -> Result<PersistentWgcFrame, WgcCaptureError> {
         self.validate_owner()?;
         if unsafe { IsIconic(self.hwnd) }.as_bool() {
             return Err(invalid_target(
@@ -451,23 +537,32 @@ impl PersistentWgcCapture {
             ));
         }
         let item_size_before = self.resize_pool_if_needed()?;
-        let deadline = Instant::now() + timeout;
+        let mut wait = FrameWait {
+            deadline: Instant::now() + timeout,
+            service,
+        };
         let source_wait_started = Instant::now();
-        loop {
-            if let Some(frame) = self.take_latest_available_frame() {
-                let frame =
-                    self.read_frame(&frame, source_wait_started.elapsed(), item_size_before)?;
-                self.validate_owner()?;
-                return Ok(frame);
-            }
-            if Instant::now() >= deadline {
-                return Err(invalid_target(format!(
+        let frame = wait
+            .latest_frame(|| self.pool.TryGetNextFrame().ok())
+            .ok_or_else(|| {
+                invalid_target(format!(
                     "no WGC frame arrived within {} ms",
                     timeout.as_millis()
-                )));
-            }
-            std::thread::sleep(Duration::from_millis(2));
+                ))
+            })?;
+        let frame = self.read_frame(
+            &frame,
+            source_wait_started.elapsed(),
+            item_size_before,
+            &mut wait,
+        )?;
+        self.validate_owner()?;
+        // Even a nonblocking Map can return late. Check after Unmap and
+        // owner validation so a late success never escapes as a live frame.
+        if wait.service.is_some() && Instant::now() >= wait.deadline {
+            return Err(invalid_target("WGC readback exceeded its frame deadline"));
         }
+        Ok(frame)
     }
 
     fn validate_owner(&self) -> Result<(), WgcCaptureError> {
@@ -495,19 +590,12 @@ impl PersistentWgcCapture {
         actual_size(size)
     }
 
-    fn take_latest_available_frame(&self) -> Option<Direct3D11CaptureFrame> {
-        let mut latest = None;
-        while let Ok(frame) = self.pool.TryGetNextFrame() {
-            latest = Some(frame);
-        }
-        latest
-    }
-
     fn read_frame(
         &mut self,
         frame: &Direct3D11CaptureFrame,
         source_wait: Duration,
         item_size_before: [u32; 2],
+        wait: &mut FrameWait<'_>,
     ) -> Result<PersistentWgcFrame, WgcCaptureError> {
         let readback_started = Instant::now();
         let compositor_system_relative_time_100ns = frame
@@ -578,11 +666,13 @@ impl PersistentWgcCapture {
         let gpu_copy_map_started = Instant::now();
         unsafe { self.d3d_context.CopyResource(staging, &texture) };
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        unsafe {
-            self.d3d_context
-                .Map(staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-        }
-        .map_err(|error| capture_error("map WGC staging texture", error))?;
+        wait.map_staging(
+            |flags| unsafe {
+                self.d3d_context
+                    .Map(staging, 0, D3D11_MAP_READ, flags, Some(&mut mapped))
+            },
+            || unsafe { self.d3d_context.Flush() },
+        )?;
         let gpu_copy_map = gpu_copy_map_started.elapsed();
         let cpu_copy_started = Instant::now();
         let stride = mapped.RowPitch as usize;

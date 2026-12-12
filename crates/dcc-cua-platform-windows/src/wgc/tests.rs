@@ -165,3 +165,155 @@ fn actual_item_size_is_bounded_before_pool_allocation_or_recreation() {
         );
     }
 }
+
+#[rstest]
+fn quiet_source_services_control_before_the_next_frame() {
+    use std::cell::Cell;
+
+    let frame_waiting = Cell::new(false);
+    let serviced = Cell::new(false);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut service = |limit| {
+        assert_eq!(limit, deadline);
+        assert!(frame_waiting.get());
+        serviced.set(true);
+    };
+    let mut wait = FrameWait {
+        deadline,
+        service: Some(&mut service),
+    };
+    let frame = wait.poll(|| {
+        if !frame_waiting.replace(true) {
+            return None;
+        }
+        assert!(serviced.get(), "control was starved behind the next frame");
+        Some(42)
+    });
+    assert_eq!(frame, Some(42));
+}
+
+#[rstest]
+fn frames_arriving_during_owner_validation_replace_the_buffered_frame() {
+    use std::cell::Cell;
+
+    let arrivals = Cell::new(Some(41));
+    let serviced = Cell::new(0);
+    let mut service = |_| {
+        let count = serviced.get() + 1;
+        serviced.set(count);
+        if count <= 2 {
+            assert_eq!(arrivals.replace(Some(41 + count)), None);
+        }
+    };
+    let mut wait = FrameWait {
+        deadline: Instant::now() + Duration::from_secs(3),
+        service: Some(&mut service),
+    };
+    assert_eq!(wait.latest_frame(|| arrivals.take()), Some(43));
+    assert_eq!(serviced.get(), 3);
+}
+
+#[rstest]
+fn validation_consuming_the_remaining_budget_discards_the_buffered_frame() {
+    let deadline = Instant::now() + Duration::from_millis(30);
+    let mut service = |limit| {
+        assert_eq!(limit, deadline);
+        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+    };
+    let mut wait = FrameWait {
+        deadline,
+        service: Some(&mut service),
+    };
+    let mut frames = [41, 42].into_iter();
+    assert_eq!(wait.latest_frame(|| frames.next()), None);
+    assert_eq!(frames.next(), Some(42));
+    wait.map_staging(
+        |_| panic!("expired source wait cannot start GPU work"),
+        || panic!("no copy to submit"),
+    )
+    .unwrap_err();
+}
+
+#[rstest]
+fn busy_gpu_services_control_without_mapping_or_flushing_twice() {
+    use std::cell::Cell;
+    use windows::Win32::Graphics::Direct3D11::D3D11_MAP_FLAG_DO_NOT_WAIT;
+    use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
+
+    let owner = std::thread::current().id();
+    let flushes = Cell::new(0);
+    let serviced = Cell::new(0);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    let mut service = |limit| {
+        assert_eq!(limit, deadline);
+        assert_eq!(std::thread::current().id(), owner);
+        assert_eq!(flushes.get(), 1);
+        serviced.set(serviced.get() + 1);
+    };
+    let mut wait = FrameWait {
+        deadline,
+        service: Some(&mut service),
+    };
+    let mut attempts = 0;
+    wait.map_staging(
+        |flags| {
+            assert_eq!(flags, D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32);
+            assert_eq!(serviced.get(), attempts);
+            attempts += 1;
+            if attempts <= 2 {
+                Err(windows::core::Error::from_hresult(
+                    DXGI_ERROR_WAS_STILL_DRAWING,
+                ))
+            } else {
+                Ok(())
+            }
+        },
+        || flushes.set(flushes.get() + 1),
+    )
+    .unwrap();
+    assert_eq!((attempts, serviced.get(), flushes.get()), (3, 2, 1));
+}
+
+#[rstest]
+fn expired_wait_never_renews_its_budget_or_admits_another_frame() {
+    let mut service = |_| panic!("expired wait cannot start more work");
+    let mut wait = FrameWait {
+        deadline: Instant::now(),
+        service: Some(&mut service),
+    };
+    assert_eq!(wait.poll(|| Some(42)), None);
+}
+
+#[rstest]
+fn permanent_gpu_errors_are_not_retried_as_busy() {
+    let mut service = |_| panic!("no control pump on device failure");
+    let mut wait = FrameWait {
+        deadline: Instant::now() + Duration::from_secs(3),
+        service: Some(&mut service),
+    };
+    let error = wait.map_staging(
+        |_| {
+            Err(windows::core::Error::from_hresult(
+                windows::Win32::Foundation::E_FAIL,
+            ))
+        },
+        || panic!("no flush on device failure"),
+    );
+    assert!(error.is_err());
+}
+
+#[rstest]
+fn one_shot_readback_retains_its_original_map_flags() {
+    let mut wait = FrameWait {
+        deadline: Instant::now() + Duration::from_secs(3),
+        service: None,
+    };
+    wait.map_staging(
+        |flags| {
+            assert_eq!(flags, 0);
+            Ok(())
+        },
+        || panic!("one-shot readback needs no explicit flush"),
+    )
+    .unwrap();
+}
