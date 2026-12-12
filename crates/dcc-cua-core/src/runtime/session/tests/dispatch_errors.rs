@@ -246,3 +246,37 @@ async fn sdk_batch_dispatch_runs_two_steps_against_one_observation() {
     session.finish_batch_observations();
     assert!(session.observation.is_none());
 }
+
+#[rstest]
+fn native_tool_result_conversion_failure_preserves_post_dispatch_details() {
+    let raw_err = ComputerUseError::new(
+        ComputerUseErrorCode::CaptureFailed,
+        "CUA native tool returned an empty image",
+    );
+    let enriched =
+        super::super::action_dispatch::attach_post_dispatch_result_conversion_details(raw_err);
+    assert_eq!(enriched.code, ComputerUseErrorCode::CaptureFailed);
+    let details = enriched
+        .details
+        .as_ref()
+        .expect("post-dispatch result conversion failure must keep dispatch metadata");
+    assert_eq!(details.phase, Some(ComputerUseErrorPhase::ActionDispatch));
+    assert_eq!(details.action_attempted, Some(true));
+    assert_eq!(details.input_sent, Some(ComputerUseInputState::Sent));
+    assert_eq!(details.completion, Some(ComputerUseCompletionState::Known));
+    assert_eq!(details.blind_retry, Some(false));
+    assert_eq!(details.fresh_observation_required, Some(true));
+}
+
+#[rstest]
+fn batch_move_foreground_loss_between_checks_also_refuses_activation() {
+    // Simulates losing foreground focus between target lookup (line 294) and the move
+    // preflight activation gate (line 363) when preserve_batch_observation is true.
+    let err = super::super::action_dispatch::ensure_batch_step_keeps_foreground(
+        true,
+        Some("foreground"),
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ComputerUseErrorCode::ForegroundActivationRefused);
+}

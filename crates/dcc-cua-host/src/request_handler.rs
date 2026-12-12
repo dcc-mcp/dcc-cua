@@ -1,4 +1,4 @@
-mod action_batch;
+pub(crate) mod action_batch;
 mod action_sequence;
 mod browser_activation;
 pub(crate) mod buddy;
