@@ -170,7 +170,12 @@ impl ComputerUseSession {
             // UIA Invoke/Toggle/Value patterns are semantic automation, not
             // physical pointer or keyboard injection. Keep the truthful
             // generic activity while the platform adapter performs them.
-            let result = fallback.perform(action).await.map_err(|error| {
+            let result = if preserve_batch_observation {
+                fallback.perform_batch_step(action).await
+            } else {
+                fallback.perform(action).await
+            }
+            .map_err(|error| {
                 self.enrich_unsupported_element_click_error(action, &observation, error)
             });
             let result = self.finish_local_mutation_attempt(result);

@@ -74,6 +74,21 @@ impl WindowsUiaFallback {
         &self,
         action: &ComputerUseAction,
     ) -> ComputerUseResult<ComputerUseToolResult> {
+        self.perform_inner(action, false).await
+    }
+
+    pub(crate) async fn perform_batch_step(
+        &self,
+        action: &ComputerUseAction,
+    ) -> ComputerUseResult<ComputerUseToolResult> {
+        self.perform_inner(action, true).await
+    }
+
+    async fn perform_inner(
+        &self,
+        action: &ComputerUseAction,
+        preserve_snapshot: bool,
+    ) -> ComputerUseResult<ComputerUseToolResult> {
         let session = Arc::clone(&self.session);
         let action = UiaAction {
             action: action.action.clone(),
@@ -86,11 +101,15 @@ impl WindowsUiaFallback {
             delivery_mode: action.delivery_mode.clone(),
         };
         let value = tokio::task::spawn_blocking(move || {
-            session
+            let mut session = session
                 .lock()
-                .map_err(|_| backend_error("Windows UIA session lock was poisoned"))?
-                .perform(&action)
-                .map_err(map_error)
+                .map_err(|_| backend_error("Windows UIA session lock was poisoned"))?;
+            if preserve_snapshot {
+                session.perform_batch_step(&action)
+            } else {
+                session.perform(&action)
+            }
+            .map_err(map_error)
         })
         .await
         .map_err(|error| backend_error(format!("Windows UIA task failed: {error}")))??;
