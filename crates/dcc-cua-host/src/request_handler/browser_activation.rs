@@ -31,6 +31,8 @@ pub(super) async fn activate_tab(
             ));
         }
     }
+    let _input_turn = acquire_raw_input_turn(true).await?;
+    revalidate_queued_window_mutation(host).await?;
     let result = host.browser.activate_tab(&mut host.session, request).await;
     let result = host.finish_observation_sensitive_attempt(result)?;
     browser_response(

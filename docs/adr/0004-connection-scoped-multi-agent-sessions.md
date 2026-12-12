@@ -67,3 +67,21 @@ single endpoint contract, and cannot safely coordinate process-global input.
 Desktop keyboard and pointer state are process-global on current platforms.
 Interleaving mutations would make target verification nondeterministic, so the
 Host retains one FIFO arbiter.
+
+
+## Windows foreground input across Host processes
+
+The per-process FIFO also acquires an exclusive named event in the Windows
+interactive session before dispatching a physical input turn, a foreground
+action or an activating snapshot. Hosts in the same session cooperate even with different temporary directories.
+The handle covers post-action capture and the OS releases it on process exit.
+A queued request waits up to 15 seconds for the peer handle. With
+`reject_in_flight`, contention immediately returns `request_in_progress`.
+Refresh the target observation before deciding whether the action is still
+needed. Never automatically replay input whose completion is unknown.
+
+This is per-turn exclusion. A whole recording does not reserve the desktop.
+Prefer exact-window capture and background browser or semantic actions. Keep
+sequences that need continuous focus together. An older Host, the user, or
+an unrelated application can still change focus. The existing native focus,
+authorization and cursor exclusion checks remain in force.

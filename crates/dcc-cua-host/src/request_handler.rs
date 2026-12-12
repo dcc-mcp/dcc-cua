@@ -10,6 +10,7 @@ mod capture_preparation;
 mod confirmation_evidence;
 mod desktop_session;
 mod evidence_epoch;
+mod input_turn;
 pub(crate) mod native_menu;
 pub(crate) mod request_timing;
 mod session_helpers;
@@ -600,6 +601,14 @@ async fn handle_request_inner(
                 indicator_motion,
             };
             let buddy_owns_cursor = buddy_client.is_connected();
+            let activation_turn = acquire_raw_input_turn(activate_before).await?;
+            if activate_before {
+                crate::task_authorization::validate_active_task_authorization(
+                    security_services.task_authorization_host.as_deref(),
+                    preauthorized.as_ref(),
+                )
+                .await?;
+            }
             let (mut session, started) = timed(
                 Phase::SessionPreparation,
                 start_granted_window_session(
@@ -619,6 +628,7 @@ async fn handle_request_inner(
                 ),
             )
             .await?;
+            drop(activation_turn);
             #[cfg(any(target_os = "linux", target_os = "macos"))]
             enable_granted_pixel_input(
                 &grant,
@@ -832,7 +842,8 @@ async fn handle_request_inner(
                 .await;
             }
             native_menu::validate_other_operation(host, &operation, window_state_id.as_deref())?;
-            let _input_turn = RAW_INPUT_QUEUE.lock().await;
+            let _input_turn = acquire_raw_input_turn(true).await?;
+            revalidate_queued_window_mutation(host).await?;
             let (operation, result) = match operation {
                 WindowOperation::Activate => {
                     let result = host.session.activate().await;
@@ -904,7 +915,7 @@ async fn handle_request_inner(
                     .await?;
             host.require_latest_observation(&observation_id)?;
             host.require_minimize_grant(&session_id)?;
-            let _input_turn = RAW_INPUT_QUEUE.lock().await;
+            let _input_turn = acquire_raw_input_turn(true).await?;
             revalidate_queued_window_mutation(host).await?;
             let result = host.session.minimize_window(&observation_id).await;
             let result = host.finish_observation_sensitive_attempt(result);
@@ -939,7 +950,7 @@ async fn handle_request_inner(
                             ComputerUseErrorCode::StaleObservation,
                             "set_window_frame requires a fresh native window_state_id",
                         )))?;
-                    let _input_turn = RAW_INPUT_QUEUE.lock().await;
+                    let _input_turn = acquire_raw_input_turn(true).await?;
                     revalidate_queued_window_mutation(host).await?;
                     ensure_session_not_interrupted(host).await?;
                     if interrupt_generation() != mutation_generation {
@@ -974,7 +985,8 @@ async fn handle_request_inner(
                 )));
             }
             frame.validate()?;
-            let _input_turn = RAW_INPUT_QUEUE.lock().await;
+            let _input_turn = acquire_raw_input_turn(true).await?;
+            revalidate_queued_window_mutation(host).await?;
             let result = host.session.set_window_frame(&frame).await;
             let result = host.finish_observation_sensitive_attempt(result);
             let result = finish_window_mutation_attempt(result, || host.invalidate_observations())?;
@@ -1003,7 +1015,8 @@ async fn handle_request_inner(
                     "native menu invocation",
                 ));
             }
-            let _input_turn = RAW_INPUT_QUEUE.lock().await;
+            let _input_turn = acquire_raw_input_turn(true).await?;
+            revalidate_queued_window_mutation(host).await?;
             let result = host.session.invoke_menu(&request).await;
             let result = host.finish_observation_sensitive_attempt(result);
             let result = finish_window_mutation_attempt(result, || host.invalidate_observations())?;
@@ -1035,7 +1048,9 @@ async fn handle_request_inner(
                     "pixels_only snapshot cannot activate the target; use an explicitly authorized change_window_state method".into(),
                 ));
             }
+            let _activation_turn = acquire_raw_input_turn(activate_before).await?;
             let activation = if activate_before {
+                revalidate_queued_window_mutation(host).await?;
                 let activation = host.session.activate().await;
                 Some(host.finish_observation_sensitive_attempt(activation)?)
             } else {

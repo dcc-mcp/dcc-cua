@@ -118,12 +118,17 @@ pub(super) async fn handle_execute_action_sequence(
             step.text = Some(secret.expose().to_owned());
             step.secret_handle = None;
         }
-        requires_raw_input |= step.input_kind == "raw_input" || step.uses_physical_keyboard();
+        requires_raw_input |= step.needs_input_turn();
         prepared_actions.push(step.into_computer_use(params.observation_id.clone())?);
     }
 
-    let input_turn =
-        acquire_raw_input_turn_with_policy(requires_raw_input, params.conflict_policy).await?;
+    let input_turn = acquire_raw_input_turn_with_policy(requires_raw_input, params.conflict_policy)
+        .await
+        .inspect_err(|_| {
+            for action in &mut prepared_actions {
+                action.text.zeroize();
+            }
+        })?;
     let before_frame_digest = host.session.latest_target_frame_digest();
     let before_windows = host.session.capture_window_list_snapshot();
     let mut completed_steps = 0_usize;

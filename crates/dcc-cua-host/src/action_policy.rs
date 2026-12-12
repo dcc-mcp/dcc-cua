@@ -81,6 +81,12 @@ impl HostAction {
         }
     }
 
+    pub(super) fn needs_input_turn(&self) -> bool {
+        self.input_kind == "raw_input"
+            || self.uses_physical_keyboard()
+            || self.delivery_mode.as_deref() == Some("foreground")
+    }
+
     pub(super) fn uses_physical_keyboard(&self) -> bool {
         matches!(
             self.action.as_str(),

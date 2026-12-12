@@ -63,7 +63,7 @@ pub(super) async fn dismiss_menu(
                     "dismiss_menu requires a fresh purpose-bound menu window_state_id",
                 ))
             })?;
-        let _input_turn = RAW_INPUT_QUEUE.lock().await;
+        let _input_turn = acquire_raw_input_turn(true).await?;
         revalidate_queued_window_mutation(host).await?;
         ensure_session_not_interrupted(host).await?;
         if interrupt_generation() != mutation_generation {
