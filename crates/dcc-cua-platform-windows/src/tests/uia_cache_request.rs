@@ -436,3 +436,45 @@ fn powershell_credential_policy_is_role_aware_for_non_secret_selection_controls(
         );
     }
 }
+
+#[cfg(windows)]
+#[rstest]
+fn batch_target_identity_blocks_positional_reuse_after_mutation() {
+    use crate::contracts::UiaError;
+    use crate::windows::{
+        ensure_batch_target_identity_reusable, map_batch_worker_error,
+        retry_read_only_after_backend_failure,
+    };
+
+    assert!(ensure_batch_target_identity_reusable(true, false, "uia:path:0/1").is_ok());
+    assert!(ensure_batch_target_identity_reusable(true, true, "uia:42.7").is_ok());
+    assert!(ensure_batch_target_identity_reusable(false, true, "uia:path:0/1").is_ok());
+    assert!(matches!(
+        ensure_batch_target_identity_reusable(true, true, "uia:path:0/1"),
+        Err(UiaError::StaleSnapshot(_))
+    ));
+
+    let retries = std::cell::Cell::new(0);
+    let recovered = retry_read_only_after_backend_failure(
+        Err::<u32, _>(UiaError::WorkerReplyLost("timed out".into())),
+        || {
+            retries.set(retries.get() + 1);
+            Ok(99)
+        },
+    );
+    assert_eq!(recovered.unwrap(), 99);
+    assert_eq!(retries.get(), 1);
+
+    assert!(matches!(
+        map_batch_worker_error(UiaError::WorkerReplyLost("lost reply".into())),
+        UiaError::CompletionUnknown(_)
+    ));
+    assert!(matches!(
+        map_batch_worker_error(UiaError::BackendUnavailable("startup failed".into())),
+        UiaError::BackendUnavailable(_)
+    ));
+    assert!(matches!(
+        map_batch_worker_error(UiaError::OperationFailed("provider refused".into())),
+        UiaError::OperationFailed(_)
+    ));
+}

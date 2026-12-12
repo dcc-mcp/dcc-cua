@@ -124,3 +124,38 @@ fn windows_uia_redacted_set_value_noop_sanitizes_wrapped_action_text() {
     assert_eq!(result.value["action"]["text"], "[REDACTED]");
     assert!(!result.value.to_string().contains("top-secret-password"));
 }
+
+#[cfg(windows)]
+#[rstest]
+fn windows_uia_completion_unknown_maps_with_action_attempted_details() {
+    let error = super::map_error(dcc_cua_platform_windows::UiaError::CompletionUnknown(
+        "UIA request timed out after 15 seconds".into(),
+    ));
+    assert_eq!(error.code, crate::ComputerUseErrorCode::CompletionUnknown);
+    let details = error
+        .details
+        .expect("completion_unknown should include dispatch details");
+    assert_eq!(
+        details.phase,
+        Some(crate::ComputerUseErrorPhase::ActionDispatch)
+    );
+    assert_eq!(details.action_attempted, Some(true));
+    assert_eq!(details.input_sent, Some(crate::ComputerUseInputState::Sent));
+    assert_eq!(
+        details.completion,
+        Some(crate::ComputerUseCompletionState::Unknown)
+    );
+    assert_eq!(details.session_remains_active, Some(true));
+    assert_eq!(details.automatic_input, Some(false));
+    assert_eq!(details.blind_retry, Some(false));
+    assert_eq!(details.fresh_observation_required, Some(true));
+
+    let unavailable = super::map_error(dcc_cua_platform_windows::UiaError::BackendUnavailable(
+        "startup failed".into(),
+    ));
+    assert_eq!(
+        unavailable.code,
+        crate::ComputerUseErrorCode::BackendUnavailable
+    );
+    assert!(unavailable.details.is_none());
+}

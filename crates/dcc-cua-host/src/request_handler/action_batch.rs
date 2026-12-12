@@ -579,6 +579,85 @@ pub(crate) fn classify_batch_step_error_response(
     response
 }
 
+pub(crate) fn classify_unsuccessful_batch_step_result(
+    result: &ComputerUseToolResult,
+) -> (&'static str, Value, bool) {
+    let delivery = result.value.get("delivery");
+    let input_sent = delivery
+        .and_then(|value| value.get("input_sent"))
+        .and_then(Value::as_bool);
+    let path_sent = delivery
+        .and_then(|value| value.get("path_sent"))
+        .and_then(Value::as_bool);
+    let delivered = delivery
+        .and_then(|value| value.get("delivered"))
+        .and_then(Value::as_bool);
+    let completion_known = delivery
+        .and_then(|value| value.get("completion_known"))
+        .and_then(Value::as_bool);
+    let action_executed = result
+        .value
+        .get("action_executed")
+        .and_then(Value::as_bool)
+        .or_else(|| {
+            result
+                .value
+                .get("windows_uia")
+                .and_then(|value| value.get("action_executed"))
+                .and_then(Value::as_bool)
+        });
+
+    if input_sent == Some(true)
+        || path_sent == Some(true)
+        || delivered == Some(true)
+        || action_executed == Some(true)
+    {
+        if completion_known == Some(false) {
+            return ("completion_unknown", json!(true), true);
+        }
+        return ("execution_failed", json!(true), false);
+    }
+
+    if delivery.is_some() && input_sent.is_none() {
+        return ("completion_unknown", Value::Null, true);
+    }
+
+    ("rejected", json!(false), false)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn batch_post_snapshot_packaging_failed_response(
+    host: &mut HostSession,
+    session_id: &str,
+    batch_id: String,
+    fallback_result: ComputerUseToolResult,
+    completed_steps: usize,
+    step_results: Value,
+    settle_ms: Value,
+    mode: SnapshotTransport,
+    error: &HostError,
+) -> Result<(Value, Option<Vec<u8>>), HostError> {
+    host.invalidate_observations();
+    let (mut response, attachment) = action_completed_response(
+        session_id,
+        batch_id,
+        "CUA action batch completed, but post-batch snapshot packaging failed",
+        fallback_result,
+        mode,
+        &mut host.latest_shared_image,
+    )?;
+    response["type"] = Value::String("action_batch_completed".into());
+    response["completed_steps"] = json!(completed_steps);
+    response["results"] = step_results;
+    response["settle_ms"] = settle_ms;
+    response["post_snapshot"] = json!({
+        "success": false,
+        "error": error.to_string(),
+    });
+    response["observation_required"] = Value::Bool(true);
+    Ok((response, attachment))
+}
+
 pub(super) async fn handle_execute_batch(
     security_services: &HostSecurityServices,
     sessions: &mut HashMap<String, HostSession>,
@@ -599,19 +678,6 @@ pub(super) async fn handle_execute_batch(
         )));
     }
     let post_cfg = params.post_snapshot.unwrap_or_default();
-    if post_cfg.mode == BatchPostSnapshotMode::Full
-        && (post_cfg
-            .scope
-            .as_deref()
-            .is_some_and(|scope| scope != "all")
-            || post_cfg.diff
-            || post_cfg.disable_diff)
-    {
-        return Err(HostError::ComputerUse(ComputerUseError::new(
-            ComputerUseErrorCode::InvalidAction,
-            "execute_batch post_snapshot.mode=full does not support document/chrome scope or incremental diff options",
-        )));
-    }
     let snapshot_scope = match post_cfg.scope.as_deref() {
         None | Some("all") => dcc_cua_core::AccessibilitySnapshotScope::All,
         Some("document") => dcc_cua_core::AccessibilitySnapshotScope::Document,
@@ -637,6 +703,22 @@ pub(super) async fn handle_execute_batch(
         return Err(HostError::ComputerUse(ComputerUseError::new(
             ComputerUseErrorCode::InvalidAction,
             "pixels_only batch cannot request a semantic post-batch observation",
+        )));
+    }
+    let effective_semantic_post = matches!(post_cfg.mode, BatchPostSnapshotMode::Semantic)
+        || (matches!(post_cfg.mode, BatchPostSnapshotMode::Auto)
+            && host.observation_mode != TaskObservationMode::PixelsOnly);
+    if !effective_semantic_post
+        && (post_cfg
+            .scope
+            .as_deref()
+            .is_some_and(|scope| scope != "all")
+            || post_cfg.diff
+            || post_cfg.disable_diff)
+    {
+        return Err(HostError::ComputerUse(ComputerUseError::new(
+            ComputerUseErrorCode::InvalidAction,
+            "execute_batch post_snapshot.mode=full (or auto resolving to full pixel capture) does not support document/chrome scope or incremental diff options",
         )));
     }
     host.require_latest_observation(&params.observation_id)?;
@@ -823,6 +905,8 @@ pub(super) async fn handle_execute_batch(
                     "text": result.text,
                 }));
                 if !succeeded {
+                    let (step_outcome, action_attempted, completion_unknown) =
+                        classify_unsuccessful_batch_step_result(&result);
                     drop(input_turn);
                     host.session.finish_batch_observations();
                     host.invalidate_observations();
@@ -834,9 +918,9 @@ pub(super) async fn handle_execute_batch(
                             "failed_index": index,
                             "results": step_results,
                             "step_dispatched": true,
-                            "step_outcome": "rejected",
-                            "action_attempted": false,
-                            "completion_unknown": false,
+                            "step_outcome": step_outcome,
+                            "action_attempted": action_attempted,
+                            "completion_unknown": completion_unknown,
                             "settle_ms": params.settle_ms,
                             "observation_required": true,
                         }),
@@ -968,27 +1052,43 @@ pub(super) async fn handle_execute_batch(
                     )
                 })?;
                 let observation_id = observation.observation_id.clone();
-                host.latest_observation_id = Some(observation_id.clone());
-                host.latest_accessibility_state_id = Some(observation_id);
-                host.latest_accessibility_root = host
-                    .session
-                    .latest_full_accessibility_root()
-                    .cloned()
-                    .or_else(|| Some(accessibility.clone()));
-                let (mut response, attachment) = action_completed_with_accessibility_response(
+                let mut fallback_result = last_result.clone();
+                fallback_result.images.clear();
+                match action_completed_with_accessibility_response(
                     &params.session_id,
-                    batch_id,
+                    batch_id.clone(),
                     last_result,
                     observation,
-                    accessibility,
+                    accessibility.clone(),
                     mode,
                     &mut host.latest_shared_image,
-                )?;
-                response["type"] = Value::String("action_batch_completed".into());
-                response["completed_steps"] = json!(completed_steps);
-                response["results"] = json!(step_results);
-                response["settle_ms"] = json!(params.settle_ms);
-                Ok((response, attachment))
+                ) {
+                    Ok((mut response, attachment)) => {
+                        host.latest_observation_id = Some(observation_id.clone());
+                        host.latest_accessibility_state_id = Some(observation_id);
+                        host.latest_accessibility_root = host
+                            .session
+                            .latest_full_accessibility_root()
+                            .cloned()
+                            .or(Some(accessibility));
+                        response["type"] = Value::String("action_batch_completed".into());
+                        response["completed_steps"] = json!(completed_steps);
+                        response["results"] = json!(step_results);
+                        response["settle_ms"] = json!(params.settle_ms);
+                        Ok((response, attachment))
+                    }
+                    Err(error) => batch_post_snapshot_packaging_failed_response(
+                        host,
+                        &params.session_id,
+                        batch_id,
+                        fallback_result,
+                        completed_steps,
+                        json!(step_results),
+                        json!(params.settle_ms),
+                        mode,
+                        &error,
+                    ),
+                }
             }
             Err(error) => {
                 host.invalidate_observations();
@@ -1059,23 +1159,40 @@ pub(super) async fn handle_execute_batch(
     match screenshot {
         Ok(screenshot) => {
             let observation_id = screenshot.observation.observation_id.clone();
-            host.record_snapshot_observation(observation_id, &screenshot.accessibility);
-            let (mut response, attachment) = action_completed_with_snapshot_response(
+            let accessibility = screenshot.accessibility.clone();
+            let mut fallback_result = last_result.clone();
+            fallback_result.images.clear();
+            match action_completed_with_snapshot_response(
                 &params.session_id,
-                batch_id,
+                batch_id.clone(),
                 last_result,
                 screenshot,
                 mode,
                 &mut host.latest_shared_image,
-            )?;
-            response["type"] = Value::String("action_batch_completed".into());
-            response["completed_steps"] = json!(completed_steps);
-            response["results"] = json!(step_results);
-            response["settle_ms"] = json!(params.settle_ms);
-            response["post_snapshot"]["accessibility_state_id"] =
-                json!(host.latest_accessibility_state_id);
-            response["post_snapshot"]["observation_mode"] = json!(host.observation_mode);
-            Ok((response, attachment))
+            ) {
+                Ok((mut response, attachment)) => {
+                    host.record_snapshot_observation(observation_id, &accessibility);
+                    response["type"] = Value::String("action_batch_completed".into());
+                    response["completed_steps"] = json!(completed_steps);
+                    response["results"] = json!(step_results);
+                    response["settle_ms"] = json!(params.settle_ms);
+                    response["post_snapshot"]["accessibility_state_id"] =
+                        json!(host.latest_accessibility_state_id);
+                    response["post_snapshot"]["observation_mode"] = json!(host.observation_mode);
+                    Ok((response, attachment))
+                }
+                Err(error) => batch_post_snapshot_packaging_failed_response(
+                    host,
+                    &params.session_id,
+                    batch_id,
+                    fallback_result,
+                    completed_steps,
+                    json!(step_results),
+                    json!(params.settle_ms),
+                    mode,
+                    &error,
+                ),
+            }
         }
         Err(error) => {
             host.invalidate_observations();

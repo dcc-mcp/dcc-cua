@@ -982,6 +982,13 @@ pub(crate) fn validate_action_observation(
             "coordinate and unscoped keyboard actions require a fresh pixel screenshot",
         ));
     }
+    #[cfg(any(windows, test))]
+    if is_windows_uia_semantic_action(action, observation) && action.element_token.is_none() {
+        return Err(ComputerUseError::new(
+            ComputerUseErrorCode::InvalidAction,
+            "Windows UIA semantic actions require element_token from the current snapshot",
+        ));
+    }
     Ok(())
 }
 

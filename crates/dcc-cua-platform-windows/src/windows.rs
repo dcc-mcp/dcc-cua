@@ -33,7 +33,9 @@ use crate::{
     WindowsForegroundRelation, WindowsPointerButton, WindowsRawInputSnapshot,
     WindowsWindowIdentity,
     activation_probe::probe_activation_input_queue,
-    snapshot::{ElementFence, SnapshotState, normalize, resolve_index_with_history},
+    snapshot::{
+        ElementFence, SnapshotState, is_stable_control_id, normalize, resolve_index_with_history,
+    },
     visible_capture::ThreadDpiAwarenessGuard,
 };
 
@@ -283,6 +285,10 @@ impl UiaSession {
         let raw = retry_read_only_after_backend_failure(first, || {
             self.worker = None;
             self.request(&payload)
+        })
+        .map_err(|error| match error {
+            UiaError::WorkerReplyLost(message) => UiaError::BackendUnavailable(message),
+            other => other,
         })?;
         ensure_ok(&raw)?;
         let (value, state) = normalize(&raw)?;
@@ -325,6 +331,11 @@ impl UiaSession {
             action.element_token.as_deref(),
         )?;
         let fence = state.fences[index].clone();
+        ensure_batch_target_identity_reusable(
+            preserve_snapshot,
+            state.batch_mutated,
+            &fence.control_id,
+        )?;
         reject_app_shell_text_target(action, &fence)?;
         let action_name = normalized_action(&action.action)?;
         let delivery_mode = action.delivery_mode.as_deref().unwrap_or("background");
@@ -365,7 +376,7 @@ impl UiaSession {
         let foreground_restore_failed = foreground
             .as_ref()
             .is_some_and(|(_, _, result)| result.is_err());
-        let raw = match raw {
+        let raw = match raw.map_err(map_batch_worker_error) {
             Ok(raw) => raw,
             Err(error) => {
                 self.snapshot = None;
@@ -394,6 +405,8 @@ impl UiaSession {
             self.snapshot = None;
             self.previous_snapshot = None;
             self.root_activation_snapshot = None;
+        } else if preserve_snapshot && let Some(snapshot) = self.snapshot.as_mut() {
+            snapshot.batch_mutated = true;
         }
         if fence_requires_value_redaction(&fence) {
             redact_set_value_noop_result(&mut result);
@@ -474,7 +487,11 @@ impl UiaSession {
                 .worker
                 .as_mut()
                 .expect("worker checked above")
-                .request(&payload)?;
+                .request(&payload)
+                .map_err(|error| match error {
+                    UiaError::WorkerReplyLost(message) => UiaError::BackendUnavailable(message),
+                    other => other,
+                })?;
             focus.focus_attempted = Some(
                 raw.get("focus_attempted")
                     .and_then(Value::as_bool)
@@ -604,12 +621,32 @@ pub(crate) fn reject_app_shell_text_target(
     Ok(())
 }
 
+pub(crate) fn ensure_batch_target_identity_reusable(
+    preserve_snapshot: bool,
+    batch_mutated: bool,
+    control_id: &str,
+) -> Result<(), UiaError> {
+    if preserve_snapshot && batch_mutated && !is_stable_control_id(control_id) {
+        return Err(UiaError::StaleSnapshot(
+            "Windows UIA batch step cannot reuse a positional element token after a prior batch step without a fresh snapshot".into(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn map_batch_worker_error(error: UiaError) -> UiaError {
+    match error {
+        UiaError::WorkerReplyLost(message) => UiaError::CompletionUnknown(message),
+        other => other,
+    }
+}
+
 pub(crate) fn retry_read_only_after_backend_failure<T>(
     first: Result<T, UiaError>,
     retry: impl FnOnce() -> Result<T, UiaError>,
 ) -> Result<T, UiaError> {
     match first {
-        Err(UiaError::BackendUnavailable(_)) => retry(),
+        Err(UiaError::BackendUnavailable(_) | UiaError::WorkerReplyLost(_)) => retry(),
         result => result,
     }
 }
@@ -717,6 +754,8 @@ fn error_detail(error: &UiaError) -> &str {
         | UiaError::UnsupportedAction(message)
         | UiaError::NoAccessibilityProvider(message)
         | UiaError::BackendUnavailable(message)
+        | UiaError::WorkerReplyLost(message)
+        | UiaError::CompletionUnknown(message)
         | UiaError::OperationFailed(message) => message,
         UiaError::ActivationProbeFailed(_) => {
             "a window input queue did not answer the bounded activation responsiveness probe"
@@ -1632,10 +1671,10 @@ impl UiaWorker {
         let response = match self.responses.recv_timeout(REQUEST_TIMEOUT) {
             Ok(response) => response,
             Err(RecvTimeoutError::Timeout) => {
-                return Err(self.fail("UIA request timed out after 15 seconds"));
+                return Err(self.fail_reply_lost("UIA request timed out after 15 seconds"));
             }
             Err(RecvTimeoutError::Disconnected) => {
-                return Err(self.fail("UIA worker closed without a response"));
+                return Err(self.fail_reply_lost("UIA worker closed without a response"));
             }
         };
         let response: Value = serde_json::from_slice(&response)
@@ -1644,7 +1683,7 @@ impl UiaWorker {
         Ok(response)
     }
 
-    fn fail(&mut self, message: impl Into<String>) -> UiaError {
+    fn shutdown_with_detail(&mut self, message: impl Into<String>) -> String {
         self.shutdown();
         let mut message = message.into();
         let stderr = String::from_utf8_lossy(&self.stderr);
@@ -1652,7 +1691,15 @@ impl UiaWorker {
             message.push_str(": ");
             message.push_str(stderr.trim());
         }
-        UiaError::BackendUnavailable(message)
+        message
+    }
+
+    fn fail(&mut self, message: impl Into<String>) -> UiaError {
+        UiaError::BackendUnavailable(self.shutdown_with_detail(message))
+    }
+
+    fn fail_reply_lost(&mut self, message: impl Into<String>) -> UiaError {
+        UiaError::WorkerReplyLost(self.shutdown_with_detail(message))
     }
 
     fn shutdown(&mut self) {

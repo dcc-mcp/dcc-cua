@@ -130,12 +130,17 @@ async fn validation_errors_include_expected_example_for_start_find_action_and_ba
     assert_eq!(start_err["isError"], true);
     assert!(start_err["structuredContent"]["expected_example"]["allowed_methods"].is_array());
 
-    for (method, params) in [
-        ("find", json!({})),
-        ("execute_action", json!({"observation_id": "obs-1"})),
+    for (method, params, expected_msg) in [
+        ("find", json!({}), "find requires params.query object"),
+        (
+            "execute_action",
+            json!({"observation_id": "obs-1"}),
+            "execute_action requires params.action",
+        ),
         (
             "execute_batch",
             json!({"observation_id": "obs-1", "actions": []}),
+            "execute_batch requires 1..=",
         ),
     ] {
         let err = server
@@ -150,6 +155,15 @@ async fn validation_errors_include_expected_example_for_start_find_action_and_ba
             .await
             .unwrap();
         assert_eq!(err["isError"], true);
+        let msg = err["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(
+            msg.contains(expected_msg),
+            "expected '{expected_msg}' in error text for {method}, got: {msg}"
+        );
+        assert!(
+            !msg.contains("missing-task"),
+            "validation should fail before missing-task lookup for {method}: {msg}"
+        );
         assert_eq!(
             err["structuredContent"]["expected_example"]["method"],
             method

@@ -1,7 +1,7 @@
 use super::*;
 
 #[cfg(any(windows, test))]
-pub(super) fn ensure_batch_step_keeps_foreground(
+pub(in crate::runtime) fn ensure_batch_step_keeps_foreground(
     preserve_batch_observation: bool,
     delivery_mode: Option<&str>,
     target_is_foreground: bool,
@@ -354,6 +354,7 @@ impl ComputerUseSession {
                 &self.session_id,
                 &target,
                 self.suppress_upstream_cursor_marker,
+                preserve_batch_observation,
             )
             .await;
             let fast_result = self.finish_local_mutation_attempt(fast_result);
