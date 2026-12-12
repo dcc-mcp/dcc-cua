@@ -937,17 +937,120 @@ function Control-Cache-Key([string]$controlId) {
   return "{0}:{1}:{2}" -f ([string]$payload.process_id), ([string]$payload.window_handle), $controlId
 }
 
-function Invoke-LegacyDefaultAction($element) {
+function Get-PatternTimeoutMs($rawTimeout) {
+  $timeout = 2500
+  if ($null -ne $rawTimeout) {
+    try { $timeout = [int]$rawTimeout } catch { $timeout = 2500 }
+  }
+  if ($timeout -lt 50) { return 50 }
+  if ($timeout -gt 10000) { return 10000 }
+  return $timeout
+}
+
+function Invoke-UiaPatternWithTimeout([string]$scriptBody, $targetArg, [int]$timeoutMs) {
+  $rs = $null
+  $ps = $null
+  $rs = [runspacefactory]::CreateRunspace()
+  $rs.ApartmentState = [System.Threading.ApartmentState]::MTA
+  $rs.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::UseNewThread
+  $rs.Open()
+  $ps = [powershell]::Create()
+  $ps.Runspace = $rs
+  $null = $ps.AddScript($scriptBody).AddArgument($targetArg)
+  $async = $ps.BeginInvoke()
+  if (-not $async.AsyncWaitHandle.WaitOne($timeoutMs)) {
+    # Dispose on a background thread once the COM call eventually returns so this
+    # caller returns immediately without blocking on an open modal dialog.
+    $pendingPs = $ps
+    $pendingRs = $rs
+    $pendingAsync = $async
+    $null = [System.Threading.ThreadPool]::QueueUserWorkItem({
+      param($state)
+      try { $null = $state.Async.AsyncWaitHandle.WaitOne(60000) } catch {}
+      try { if ($null -ne $state.Ps) { $state.Ps.Dispose() } } catch {}
+      try { if ($null -ne $state.Rs) { $state.Rs.Dispose() } } catch {}
+    }, @{ Ps = $pendingPs; Rs = $pendingRs; Async = $pendingAsync })
+    return @{
+      completed = $false
+      status = "pending"
+      modal_may_have_opened = $true
+      via = "ui-automation"
+      timeout_ms = $timeoutMs
+    }
+  }
+  try {
+    $output = $ps.EndInvoke($async)
+    if ($ps.HadErrors -and $ps.Streams.Error.Count -gt 0) {
+      throw $ps.Streams.Error[0].Exception
+    }
+    return @{ completed = $true; value = $output }
+  } finally {
+    try { $ps.Dispose() } catch {}
+    try { $rs.Dispose() } catch {}
+  }
+}
+
+function Check-ElementEnabled($element) {
+  $isEnabled = $true
+  try {
+    $isEnabled = [bool]$element.Current.IsEnabled
+  } catch {
+    $isEnabled = $true
+  }
+  if (-not $isEnabled) {
+    return @{
+      ok = $false
+      error = "control_disabled"
+      no_raw_fallback = $true
+      message = "Target UIA control is disabled and cannot be invoked."
+    }
+  }
+  return @{ ok = $true }
+}
+
+function Evaluate-PatternTimeoutAndDisabledFixture($facts) {
+  if ($null -ne $facts -and ($facts.PSObject.Properties.Name -contains "enabled") -and (-not [bool]$facts.enabled)) {
+    return @{
+      ok = $false
+      error = "control_disabled"
+      no_raw_fallback = $true
+      message = "Target UIA control is disabled and cannot be invoked."
+    }
+  }
+  $sleepMs = 0
+  if ($null -ne $facts -and $null -ne $facts.sleep_ms) { $sleepMs = [int]$facts.sleep_ms }
+  $timeoutMs = Get-PatternTimeoutMs ($facts.timeout_ms)
+  $outcome = Invoke-UiaPatternWithTimeout 'param($ms) if ($ms -gt 0) { [System.Threading.Thread]::Sleep($ms) }; return "ok"' $sleepMs $timeoutMs
+  if (-not [bool]$outcome.completed) {
+    return @{
+      ok = $true
+      status = "pending"
+      modal_may_have_opened = $true
+      via = "ui-automation"
+      timeout_ms = [int]$outcome.timeout_ms
+    }
+  }
+  return @{ ok = $true; status = "completed"; modal_may_have_opened = $false }
+}
+
+function Invoke-LegacyDefaultAction($element, [int]$timeoutMs = 2500) {
   try {
     $pattern = $null
     if (-not $element.TryGetCurrentPattern(
       [System.Windows.Automation.LegacyIAccessiblePattern]::Pattern,
       [ref]$pattern
-    )) { return $false }
-    $pattern.DoDefaultAction()
-    return $true
+    )) { return @{ matched = $false } }
+    $outcome = Invoke-UiaPatternWithTimeout 'param($pattern) $pattern.DoDefaultAction()' $pattern $timeoutMs
+    if (-not [bool]$outcome.completed) {
+      return @{
+        matched = $true
+        pending = $true
+        timeout_ms = [int]$outcome.timeout_ms
+      }
+    }
+    return @{ matched = $true; pending = $false }
   } catch {
-    return $false
+    return @{ matched = $false }
   }
 }
 
@@ -1355,6 +1458,9 @@ function Invoke-Action($element) {
     $element.SetFocus()
     return @{ok = $true; message = "focused control"}
   }
+  $enabledCheck = Check-ElementEnabled $element
+  if (-not [bool]$enabledCheck.ok) { return $enabledCheck }
+  $patternTimeoutMs = Get-PatternTimeoutMs $payload.action.pattern_timeout_ms
   if ($action -eq "set_text") {
     $textValue = [string]$payload.action.text
     $pattern = $null
@@ -1380,18 +1486,41 @@ function Invoke-Action($element) {
       return @{ok = $false; error = "unsupported_action"; message = "$action requires TogglePattern"}
     }
     if ($action -eq "toggle") {
-      $pattern.Toggle()
+      $outcome = Invoke-UiaPatternWithTimeout 'param($pattern) $pattern.Toggle()' $pattern $patternTimeoutMs
+      if (-not [bool]$outcome.completed) {
+        return @{
+          ok = $true; status = "pending"; modal_may_have_opened = $true; via = "ui-automation"
+          timeout_ms = [int]$outcome.timeout_ms
+          message = "UIA TogglePattern timed out; a modal dialog may have opened. Take a fresh snapshot."
+        }
+      }
       return @{ok = $true; message = "toggled control"}
     }
     $desired = [bool]$payload.action.checked
     $current = ([string]$pattern.Current.ToggleState) -eq "On"
-    if ($current -ne $desired) { $pattern.Toggle() }
+    if ($current -ne $desired) {
+      $outcome = Invoke-UiaPatternWithTimeout 'param($pattern) $pattern.Toggle()' $pattern $patternTimeoutMs
+      if (-not [bool]$outcome.completed) {
+        return @{
+          ok = $true; status = "pending"; modal_may_have_opened = $true; via = "ui-automation"
+          timeout_ms = [int]$outcome.timeout_ms
+          message = "UIA TogglePattern timed out; a modal dialog may have opened. Take a fresh snapshot."
+        }
+      }
+    }
     return @{ok = $true; message = "set checked state"}
   }
   if ($action -eq "select_option") {
     $pattern = $null
     if ($element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
-      $pattern.Select()
+      $outcome = Invoke-UiaPatternWithTimeout 'param($pattern) $pattern.Select()' $pattern $patternTimeoutMs
+      if (-not [bool]$outcome.completed) {
+        return @{
+          ok = $true; status = "pending"; modal_may_have_opened = $true; via = "ui-automation"
+          timeout_ms = [int]$outcome.timeout_ms
+          message = "UIA SelectionItemPattern timed out; a modal dialog may have opened. Take a fresh snapshot."
+        }
+      }
       return @{ok = $true; message = "selected option"}
     }
     return @{ok = $false; error = "unsupported_action"; message = "select_option requires SelectionItemPattern"}
@@ -1402,7 +1531,14 @@ function Invoke-Action($element) {
     $pattern = $null
     if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
       try {
-        $pattern.Invoke()
+        $outcome = Invoke-UiaPatternWithTimeout 'param($pattern) $pattern.Invoke()' $pattern $patternTimeoutMs
+        if (-not [bool]$outcome.completed) {
+          return @{
+            ok = $true; status = "pending"; modal_may_have_opened = $true; via = "ui-automation"
+            timeout_ms = [int]$outcome.timeout_ms
+            message = "UIA InvokePattern timed out; a modal dialog may have opened. Take a fresh snapshot."
+          }
+        }
         return @{ok = $true; message = "invoked control"}
       } catch {
         if (Invoke-NativeButtonClick $element) {
@@ -1411,16 +1547,38 @@ function Invoke-Action($element) {
       }
     }
     if ($element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
-      $pattern.Toggle()
+      $outcome = Invoke-UiaPatternWithTimeout 'param($pattern) $pattern.Toggle()' $pattern $patternTimeoutMs
+      if (-not [bool]$outcome.completed) {
+        return @{
+          ok = $true; status = "pending"; modal_may_have_opened = $true; via = "ui-automation"
+          timeout_ms = [int]$outcome.timeout_ms
+          message = "UIA TogglePattern timed out; a modal dialog may have opened. Take a fresh snapshot."
+        }
+      }
       return @{ok = $true; message = "toggled control"}
     }
     if ($element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
-      $pattern.Select()
+      $outcome = Invoke-UiaPatternWithTimeout 'param($pattern) $pattern.Select()' $pattern $patternTimeoutMs
+      if (-not [bool]$outcome.completed) {
+        return @{
+          ok = $true; status = "pending"; modal_may_have_opened = $true; via = "ui-automation"
+          timeout_ms = [int]$outcome.timeout_ms
+          message = "UIA SelectionItemPattern timed out; a modal dialog may have opened. Take a fresh snapshot."
+        }
+      }
       return @{ok = $true; message = "selected item"}
     }
     $expandCollapseResult = Invoke-ExpandCollapseClick $element
     if ($null -ne $expandCollapseResult -and $expandCollapseResult.ok) { return $expandCollapseResult }
-    if (Invoke-LegacyDefaultAction $element) {
+    $legacyResult = Invoke-LegacyDefaultAction $element $patternTimeoutMs
+    if ([bool]$legacyResult.matched) {
+      if ([bool]$legacyResult.pending) {
+        return @{
+          ok = $true; status = "pending"; modal_may_have_opened = $true; via = "ui-automation"
+          timeout_ms = [int]$legacyResult.timeout_ms
+          message = "UIA LegacyIAccessiblePattern timed out; a modal dialog may have opened. Take a fresh snapshot."
+        }
+      }
       return @{ok = $true; message = "invoked legacy accessible default action"}
     }
     if (Invoke-NativeButtonClick $element) {
@@ -1504,6 +1662,9 @@ function Invoke-UiaRequest($requestPayload) {
         }
         "file_dialog_filter_matches" {
           return @{ok = $true; result = File-Dialog-Filter-Matches $requestPayload.live $requestPayload.expected}
+        }
+        "uia_pattern_timeout_and_disabled" {
+          return @{ok = $true; result = Evaluate-PatternTimeoutAndDisabledFixture $requestPayload.facts}
         }
         default {
           return @{ok = $false; error = "unsupported_action"; message = "Unknown policy fixture operation."}
