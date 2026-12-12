@@ -190,10 +190,17 @@ application establishes a settled result.
 
 ## Visual Companion (`dcc-buddy`)
 
-When the operator is watching a live interactive workflow or requests a visual
-companion showcase, visual rendering is handled out-of-process by
-**`dcc-buddy-daemon`** (installed via `dccmcp components ensure dcc-buddy` or
-hosted/adopted by **DCC Buddy**, `dcc-mcp-desktop`):
+For DCC Buddy, keep the human portrait in conversation. Display a pet
+only while an explicit MCP or CUA dispatch is active. A running daemon,
+status update or ordinary chat does not qualify. Keep overlays off clean
+captures, respect reduced motion and clear them when dispatch ends. Require
+matching readback before showing success.
+
+Render a dispatched companion through the existing `dcc-buddy-daemon`
+or the DCC Buddy desktop owner (`dcc-mcp-desktop`). Keep the installed
+transport names and explicit skin options. Use StageCut for real demo
+footage after reporting the scoped dcc-cua runtime, PID and HWND.
+A skin is presentation only and grants no UI authority.
 
 ```powershell
 dcc-buddy status --json

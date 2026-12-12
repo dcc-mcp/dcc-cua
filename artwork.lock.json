@@ -1,0 +1,21 @@
+{
+  "source": "dcc-mcp/artwork",
+  "version": "0.2.0-rc.1",
+  "revision": "93d5f7b55ddb6877c1e3857d3e64252e6b17d667",
+  "sha256": {
+    "README.md": "c079de414619a7f8e9ffbd20cc9236503c660f162c4cbece99966cc6fcf6819b",
+    "studio/system.json": "2e05acf368d4796cd5634239f8fa2eb8bd52fec2d365671cc9982bfc02c20766",
+    "studio/ui/README.md": "23f6f7720f06b2ea2917b0a02b50f8a4fce06662273d322746c35c5a9c7893b2",
+    "studio/ui/tokens.css": "e7608365c29d3410247bbb59c4cf671ce18bda3542c6b9a8ecee434884bc0649",
+    "studio/ui/hosts/profiles.json": "81d6c9b9827cd7f1555f905634cba81936ce7d347f32ccc5e488b86bfea2584a",
+    "studio/ui/hosts/HostTheme.ts": "dc393eeba9f29ebb4ce0959986d1df0f93e6991933e3ddda096d08edc01af01d",
+    "studio/ui/hosts/host.css": "c133fcaa08b5ec95fa3129985642e8aa30163c44257a9d67c580575ab34d1843",
+    "studio/brand/README.md": "8a04db19a3d92adbe4cfe5d6483110d2ba9fab3a2e081490bf52005d25ca5081",
+    "studio/adapters/manifest.json": "29e3a18cd433cdf2c53e8a2fc39cbd134d61b2cbda1989c59490e35a804f4e74",
+    "studio/portraits/README.md": "d9c257e6ebfcc4d67520243dfaa9eb3cc4e4381637e9aae4769b90738a5f2e4f",
+    "studio/portraits/motion/manifest.json": "e7b1d888911e2a71b3f4beecbae87b4271a2697a65ddf29b40502e2c1406a21f",
+    "studio/pets/README.md": "f5ae0620b7f8a84cb298b5954137c6f10c598a2753230ee4ec9b26fe77308d67",
+    "studio/production/ORBIT.md": "5a61ff3c4dc331b624a870402c299d29ba4687a55620c1f97ed49984bec3cbdf",
+    "studio/specialists/README.md": "dec9c119d43b00f0cad971823c0978900e31ebc73f5b7950c8589b29626e32db"
+  }
+}

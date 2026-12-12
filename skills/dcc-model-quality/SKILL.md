@@ -11,6 +11,8 @@ metadata:
 
 # Audit an editable model before refinement
 
+Before refinement, complete the [baseline movie and per-angle review](#full-orbit-review-for-every-3d-model-and-scene). For a new asset establish a first complete version, then review it before corrections.
+
 Start with the failure visible at delivery size. Match front, side and three-quarter proportions to an identified reference. Mark the largest silhouette error, a contact or construction error and a surface defect, if present. Fix the highest-impact one first. Capture the current cage, shaded model and camera before editing a working copy.
 
 1. **Freeze the acceptance contract.** Record application and renderer versions, the expected open or closed topology, UV set and UDIM scope, material set, tangent-space normal-map convention, intentional UV mirrors or stacks, texture color spaces, lighting rig, camera and output size. A check outside the exporter's proven scope is `unavailable`, not passed.
@@ -25,7 +27,7 @@ Start with the failure visible at delivery size. Match front, side and three-qua
 ## Full orbit review for every 3D model and scene
 
 1. **Render a baseline movie first.** Reopen the actual deliverable. Freeze the evaluation pose, lighting, lens, camera height, framing, exposure and scale. Use a full 360-degree turntable per asset and an unobstructed camera orbit around the complete assembled scene. Keep real scenery, floor, occluders and back faces enabled. Include a separate object pass for anything hidden in the assembled view. Never substitute a screen-space rotation. Start at the documented front, distribute frames uniformly, and record the last-to-first seam.
-2. **Decode that finished video.** Check duration, frame count, source asset hashes and video digest. Extract at least twelve evenly spaced views, including both profiles and the rear. For example, a 72-frame movie gives frames 0, 6, …, 66 at 30-degree intervals. Keep labeled sheets and the video. Add close-ups at ambiguous angles.
+2. **Decode that finished video.** Use FFprobe to check duration, frame count, source asset hashes and video digest. Use FFmpeg on the encoded movie to extract at least twelve views from 0° through 330° at 30° intervals. Omit a duplicate 360° endpoint. Inspect 90° and 270° at full resolution and compare each angle to the reference and previous version. For example, a 72-frame movie gives frames 0, 6, …, 66 at 30-degree intervals. Keep labeled sheets and the video. Add close-ups at ambiguous angles.
 3. **Review each angle against its reference.** Align the foot or base, scale and camera before comparing contours. Check crown and hair volume, face projection, limb separation, grip and attachment contacts, edge thickness, surface penetration, missing geometry, normals and negative space. For scenes check wall thickness, scenery seams, ground contact, backing, lighting continuity and foreground occlusion. Record each angle, defect, change and residual risk. If the reference lacks a reverse view, mark the judgment as inferred.
 4. **Repair and replay.** Change the relevant geometry, rig or layout, then save and reopen. Re-render the same full orbit, extract the same frames from the new encoded movie and compare before and after. Recheck the original hero shot, animation extremes and target export. Keep prior evidence separate. A stale digest, missing turn, unchecked angle or inaccessible receiver leaves that check pending.
 
@@ -33,4 +35,12 @@ Use the [portable audit and host evidence](references/host-tools.md) for the exa
 
 For a showcase, retain the reference and its provenance, the original cage and result, a shaded A/B, edited wireframe, checker and UV layout. Label each stage by how it was produced (native controls, scripted geometry, or read-only inspection). Record application, scene and task identities, active edit time and verification time separately. Show actual input and visible acknowledgments when demonstrating CUA.
 
-With DCC-CUA, bind the exact authorized instance and document before input. Use bounded sequences for known native operations and checkpoints at selection, mode or document changes. Plan independent parts concurrently and coordinate shared focus, selection and modifiers. Preserve the user's chosen authoring method. Maya, Blender, 3ds Max and Houdini receipts can establish different checks, so record the host and tool used rather than treating one application's result as universal.
+For application UI use scoped project dcc-cua through the DCC-MCP
+`ui-control` route. Report `provider=dcc-cua runtime=<version> pid=<PID> hwnd=<HWND>`
+for the authorized target before the first observation or input. If the route
+or any binding is missing, stop UI work and report the gap. Never switch to a
+generic browser or desktop controller. Record real demonstrations with
+StageCut on the same target. Keep raw footage, timestamps and matching
+readback separate from illustrative overlays or replay.
+
+Bind the exact authorized document before input. Use bounded sequences for known native operations and checkpoints at selection, mode or document changes. Plan independent parts concurrently and coordinate shared focus, selection and modifiers. Preserve the user's chosen authoring method. Maya, Blender, 3ds Max and Houdini receipts can establish different checks, so record the host and tool used rather than treating one application's result as universal.

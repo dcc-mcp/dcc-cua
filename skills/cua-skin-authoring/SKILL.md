@@ -29,7 +29,63 @@ covering **appearance (parametric SDF shapes OR your own transparent PNG mascot)
 Chrome Shadow DOM (`swarm-overlay.ts`), and **DCC Buddy** (`dcc-mcp-desktop`) with
 zero Rust recompilation.
 
-## Four Open Customization Levels
+## Studio skin and portrait boundary
+
+Before designing or changing a DCC-MCP interface or visual, read `README.md`,
+`studio/system.json`, `studio/ui/README.md`, `studio/ui/tokens.css` and
+`studio/brand/README.md` in **dcc-mcp/artwork**. Reuse shared components and
+semantic tokens across desktop, mobile, web and embedded DCC panels. Adapt the
+layout to actual space, DPI and input method. Pin the source version and file
+SHA-256 values downstream.
+
+For an embedded panel, use the native controls and live theme first.
+Resolve `studio/ui/hosts/profiles.json` by `hosts[].id`, `aliasIds` or a
+verified `aliases` match. Use that host's `defaultTheme` and explicit
+light or dark defaults only for missing values. Match native color, hover,
+focus, selection, density and DPI. Respect `reserve` and `submitMode` in
+their keyboard scope. Restore `focus` on exit. Require a documented profile
+and native comparison before claiming support for another host.
+
+Use **DCC Buddy** for product names in UI, docs, service labels and package
+captions. Use `dcc-buddy`, `DCC_BUDDY` or `DccBuddy` for new product identifiers.
+Preserve existing CLI, IPC, package, repository, schema and environment names.
+Keep DCC-MCP for the protocol and organization. Pair the Studio companion mark
+with original workflow art and a plain host name. Omit vendor marks by default.
+Use Buddy Ink Display for covered short titles, system fonts for controls and
+body text, and semantic theme colors with visible labels.
+
+Keep conversation portraits human. Select `classic` (小L), `fold` (小X) or
+`chick` (小C) with `neutral` (base or `idle`), `thinking`, `searching`, `executing`,
+`waiting`, `success`, `failed`, `speaking` and `blink`. Restore the underlying
+state after a blink. Fall back to the same person and a label.
+
+Display pets only for a real, explicitly dispatched, active MCP or CUA task.
+A daemon, tool mention, ordinary chat or busy flag alone never qualifies.
+Keep `lead` and seven actual specialists, `model`, `rig`, `skin`, `anim`, `param`,
+`lookdev` and `code`. Never send a profile key as a role. Use the Studio skin
+and `statusArt` mapping, preserve handedness and show a static label under
+reduced motion. Suppress overlays for clean capture and human takeover.
+Require matched readback for success. Clear the pet on completion, cancellation
+or loss of the task binding.
+
+For specialist design review, check `studio/specialists/review.json` for each role's parent, candidate, five poses, sample sizes and approval state. Keep active skin selection on `studio/system.json` → `profiles[key].skin` until a reviewed change is adopted. Preserve the existing `agent-buddy.skin.v1` contract and IDs. Verify receiver support separately.
+
+Resolve human portraits from `studio/portraits/<profile>.json`. Copy each
+Studio skin as a directory with its descriptor and idle, look, work,
+happy and warn PNGs. Set `sprites.flip_with_gaze: false` to keep the
+crown, left tab and right headset fixed. Verify skins on both themes at
+their smallest intended size. The older cursor impression examples describe a separate signal schema. Never forward those cursor labels as DCC Buddy protocol roles. The optional presets below keep their
+existing IDs and capabilities. They do not change the dispatch rule.
+
+For application UI use scoped project dcc-cua through the DCC-MCP
+`ui-control` route. Report `provider=dcc-cua runtime=<version> pid=<PID> hwnd=<HWND>`
+for the authorized target before the first observation or input. If the route
+or any binding is missing, stop UI work and report the gap. Never switch to a
+generic browser or desktop controller. Record real demonstrations with
+StageCut on the same target. Keep raw footage, timestamps and matching
+readback separate from illustrative overlays or replay.
+
+## Five open customization levels
 
 1. **Level 1 — Instant Presets & Palette Swap**
    Pick from built-in aliases (`voxy`, `mint`, `ember`, `violet`, `blueprint`,
@@ -42,7 +98,7 @@ zero Rust recompilation.
    `aura_style`, `show_label_pill`, `pill_bg`, `pill_text`, `impression_overrides`).
 3. **Level 3 — Bring-Your-Own-Agent PNG Sprite (`body_shape: "custom_sprite"`)**
    Replace the entire agent silhouette with your own transparent PNG mascot or
-   studio logo (`sprites.idle` plus optional mood PNGs `work`, `look`, `happy`,
+   original artwork (`sprites.idle` plus optional mood PNGs `work`, `look`, `happy`,
    `warn`) while automatically inheriting spring physics, idle/celebration hops,
    velocity squash-and-stretch, horizontal gaze flip (`flip_with_gaze`), multi-agent
    `parent_id` split sizing, click bursts, and done badges!
@@ -112,7 +168,7 @@ python skills/cua-skin-authoring/scripts/init_skin.py `
 python skills/cua-skin-authoring/scripts/validate_skin.py path/to/my-skin.skin.json
 ```
 
-2. Activate via any supported override (industry-standard 5-tier precedence, highest first):
+2. Only for an authorized dispatch, activate via a supported override (industry-standard 5-tier precedence, highest first):
    - **CLI flag**: `dcc-buddy daemon --skin my-skin` (and `dcc-buddy-daemon --skin path/to/my-skin.skin.json`)
    - **Environment variables**: `DCC_CUA_HOME` (default `~/.dcc-cua`), `DCC_CUA_CONFIG`, `DCC_CUA_SKIN_JSON`, `DCC_CUA_SKIN_PATH`, `DCC_CUA_SKIN`, `DCC_CUA_SKIN_PATHS`, `DCC_CUA_CODEX_PETS_DIR`, `DCC_CUA_CURSOR_SCALE`, `DCC_CUA_FONT_SCALE`, `DCC_CUA_ADAPTIVE_RESOLUTION`, `DCC_CUA_REFERENCE_HEIGHT`, `DCC_CUA_DOCK`
    - **Workspace config**: `.dcc-mcp/cua-config.json` (schema [`docs/schemas/cua-config-v1.schema.json`](../../docs/schemas/cua-config-v1.schema.json)) or drop-in `.dcc-mcp/cua-skin.json`
