@@ -104,3 +104,145 @@ async fn not_started_action_transport_failure_preserves_the_exact_session() {
     );
     assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
 }
+
+#[rstest]
+#[tokio::test]
+async fn two_sdk_batch_steps_preserve_single_observation_until_finish() {
+    let (mut session, calls) = counting_session();
+    session.last_upstream_session_refresh = Some(Instant::now());
+    if let Some(observation) = session.observation.as_mut() {
+        observation.capture_provenance =
+            json!({"accessibility_backend": "sdk", "pixels_captured": true});
+    }
+
+    let step = ComputerUseAction {
+        action: "click".into(),
+        observation_id: Some("observation-before-refresh".into()),
+        x: Some(10.0),
+        y: Some(20.0),
+        ..Default::default()
+    };
+    session
+        .validate_batch_step_preflight(&step, 2)
+        .expect("step 0 passes preflight");
+    session
+        .finish_typed_dispatch_result_for_batch("execute CUA click", Ok(Ok(())))
+        .await
+        .expect("step 0 sdk batch dispatch");
+    assert_eq!(
+        session
+            .observation
+            .as_ref()
+            .map(|o| o.observation_id.as_str()),
+        Some("observation-before-refresh")
+    );
+
+    session
+        .validate_batch_step_preflight(&step, 2)
+        .expect("step 1 still validates against preserved observation");
+    session
+        .finish_typed_dispatch_result_for_batch("execute CUA click", Ok(Ok(())))
+        .await
+        .expect("step 1 sdk batch dispatch");
+    assert_eq!(
+        session
+            .observation
+            .as_ref()
+            .map(|o| o.observation_id.as_str()),
+        Some("observation-before-refresh")
+    );
+
+    session.finish_batch_observations();
+    assert!(session.observation.is_none());
+    assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
+}
+
+#[rstest]
+fn batch_foreground_loss_rejects_implicit_activation_while_preserving_single_action() {
+    let err = super::super::action_dispatch::ensure_batch_step_keeps_foreground(
+        true,
+        Some("foreground"),
+        false,
+    )
+    .unwrap_err();
+    assert_eq!(err.code, ComputerUseErrorCode::ForegroundActivationRefused);
+    assert!(
+        super::super::action_dispatch::ensure_batch_step_keeps_foreground(
+            true,
+            Some("foreground"),
+            true,
+        )
+        .is_ok()
+    );
+    assert!(
+        super::super::action_dispatch::ensure_batch_step_keeps_foreground(
+            false,
+            Some("foreground"),
+            false,
+        )
+        .is_ok()
+    );
+}
+
+#[cfg(any(not(windows), feature = "test-support"))]
+#[rstest]
+#[tokio::test]
+async fn sdk_batch_dispatch_runs_two_steps_against_one_observation() {
+    let (mut session, _, names) = counting_session_with_names();
+    session.last_upstream_session_refresh = Some(Instant::now());
+    #[cfg(feature = "test-support")]
+    {
+        session.synthetic_test_session = true;
+    }
+    if let Some(observation) = session.observation.as_mut() {
+        observation.capture_provenance =
+            json!({"accessibility_backend": "sdk", "pixels_captured": true});
+    }
+
+    let step0 = ComputerUseAction {
+        action: "click".into(),
+        observation_id: Some("observation-before-refresh".into()),
+        x: Some(10.0),
+        y: Some(20.0),
+        ..Default::default()
+    };
+    let step1 = ComputerUseAction {
+        action: "click".into(),
+        observation_id: Some("observation-before-refresh".into()),
+        x: Some(15.0),
+        y: Some(25.0),
+        ..Default::default()
+    };
+
+    let res0 = session
+        .perform_batch_step_with_deadline(&step0, None)
+        .await
+        .expect("first sdk batch step succeeds");
+    assert_eq!(res0.status, ComputerUseToolStatus::Succeeded);
+    assert_eq!(
+        session
+            .observation
+            .as_ref()
+            .map(|o| o.observation_id.as_str()),
+        Some("observation-before-refresh")
+    );
+
+    let res1 = session
+        .perform_batch_step_with_deadline(&step1, None)
+        .await
+        .expect("second sdk batch step succeeds against same observation");
+    assert_eq!(res1.status, ComputerUseToolStatus::Succeeded);
+
+    let called = names.lock().expect("read recorded tool names").clone();
+    assert!(
+        called
+            .iter()
+            .filter(|name| name.as_str() == "click")
+            .count()
+            >= 2,
+        "expected two SDK click calls, got {called:?}"
+    );
+
+    session.finish_batch_observations();
+    assert!(session.observation.is_none());
+}

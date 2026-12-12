@@ -302,3 +302,61 @@ async fn execute_batch_validates_bounds_and_policy_fail_closed() {
     .unwrap_err();
     assert!(full_err.to_string().contains("mode=full"));
 }
+
+#[rstest]
+#[tokio::test]
+async fn execute_batch_returns_structured_receipt_on_first_dispatched_error_and_distinguishes_outcomes()
+ {
+    let driver = ComputerUseDriver::create().unwrap();
+    let mut sessions = ConnectionSessions::default();
+    let mut host = cached_host_session(&driver);
+    host.latest_observation_id = Some("obs-1".into());
+    host.latest_accessibility_state_id = Some("obs-1".into());
+    sessions.windows.insert("session-1".into(), host);
+
+    let mut snapshot_transport = Some(SnapshotTransport::BinaryFrame);
+    let mut desktop_shared_image = None;
+    let cancellation_registry = Arc::new(Mutex::new(HashMap::new()));
+
+    // First dispatched step returns Err (e.g. BackendUnavailable because cached_host_session's
+    // underlying ComputerUseSession is inactive); execute_batch returns a structured receipt
+    // preserving failed_index: 0, results: [], typed code/error, and refused outcome distinction.
+    let (resp, _) = handle_request(
+        &driver,
+        &mut sessions,
+        &mut snapshot_transport,
+        &mut desktop_shared_image,
+        &cancellation_registry,
+        serde_json::from_value(json!({
+            "method": "execute_batch",
+            "params": {
+                "session_id": "session-1",
+                "task_grant_id": "grant-1",
+                "window_capability": "capability-1",
+                "observation_id": "obs-1",
+                "actions": [{
+                    "action": "move",
+                    "input_kind": "raw_input",
+                    "intent": "ordinary_edit",
+                    "x": 10.0,
+                    "y": 20.0
+                }]
+            }
+        }))
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(resp["type"], "action_batch_completed");
+    assert_eq!(resp["success"], false);
+    assert_eq!(resp["completed_steps"], 0);
+    assert_eq!(resp["failed_index"], 0);
+    assert_eq!(resp["results"], json!([]));
+    assert_eq!(resp["code"], "backend_unavailable");
+    assert_eq!(resp["error"], "backend_unavailable");
+    assert_eq!(resp["step_dispatched"], true);
+    assert_eq!(resp["step_outcome"], "refused");
+    assert_eq!(resp["action_attempted"], false);
+    assert_eq!(resp["completion_unknown"], false);
+    assert_eq!(resp["observation_required"], true);
+}
