@@ -45,7 +45,6 @@ mod owned_input_suppression;
 pub(super) use owned_input_suppression::Guard as PlatformInputSuppressionGuard;
 mod presentation;
 
-use capture_exclusion::CaptureExclusionState;
 pub(super) use capture_exclusion::InputCursorGuard as PlatformInputCursorGuard;
 pub(super) use cooperative_capture::CaptureGuard as PlatformCaptureExclusionGuard;
 pub(super) use escape_hub_lifecycle::{
@@ -241,7 +240,7 @@ impl PlatformFence {
             .name("dcc-cua-execution-fence".into())
             .spawn(move || {
                 let _escape_hub = thread_escape_hub;
-                let _capture_registration = capture_registration;
+                let mut capture_registration = capture_registration;
                 let result = run_fence(
                     target,
                     &thread_stop,
@@ -250,7 +249,7 @@ impl PlatformFence {
                     &runtime,
                     &ready_tx,
                     &thread_backend_failure,
-                    capture_exclusion,
+                    &mut capture_registration,
                     &thread_input_suppression,
                 );
                 thread_active.store(false, Ordering::Release);
@@ -856,7 +855,7 @@ fn run_fence(
     runtime: &FenceRuntime,
     ready: &std::sync::mpsc::SyncSender<Result<(), FenceError>>,
     rendering_failure: &Mutex<Option<FenceFailure>>,
-    capture_exclusion: &CaptureExclusionState,
+    capture_registration: &mut capture_exclusion::Registration<'_>,
     input_suppression: &owned_input_suppression::RendererSuppression,
 ) -> Result<(), FenceError> {
     let dpi_awareness = ThreadDpiAwareness::enter()?;
@@ -886,7 +885,6 @@ fn run_fence(
         FenceError::Backend(format!("signal execution fence readiness: {error}"))
     })?;
 
-    let mut acknowledged_capture_request = 0_u64;
     let mut cursor_exclusion = capture_exclusion::CursorSuppression::default();
     while !stop.load(Ordering::Acquire) {
         if !runtime.hub_active.load(Ordering::Acquire) {
@@ -918,11 +916,8 @@ fn run_fence(
             .map_err(|_| FenceError::Backend("execution frame state is unavailable".into()))? =
             exposure;
         let owned_input_hidden = input_suppression.hide_if_requested(|| true)?;
-        let capture_hidden = capture_exclusion::hide_and_acknowledge(
-            capture_exclusion,
-            &mut acknowledged_capture_request,
-            &mut cursor_exclusion,
-        );
+        let capture_hidden =
+            capture_exclusion::hide_and_acknowledge(capture_registration, &mut cursor_exclusion);
         if owned_input_hidden || capture_hidden {
             frame_wait::wait_for_frame(stop, interrupted, runtime)?;
             continue;

@@ -2,6 +2,151 @@ use super::*;
 use rstest::rstest;
 use std::sync::mpsc::{self, RecvTimeoutError};
 
+fn begin_request(state: &CaptureExclusionState) -> Option<u64> {
+    let mut counts = state.acknowledgements();
+    counts.begin().unwrap();
+    counts.current()
+}
+
+fn counts(state: &CaptureExclusionState) -> (usize, usize) {
+    let counts = state.acknowledgements();
+    (counts.acknowledged, counts.registered)
+}
+
+#[rstest]
+fn peer_wakeup_before_local_request_cannot_supply_an_ack() {
+    let state = CaptureExclusionState::new();
+    let mut renderer = Registration::begin(&state);
+    let peer_only = state.acknowledgements().current();
+    let current = begin_request(&state);
+    renderer.acknowledge(peer_only, true);
+    assert_eq!(counts(&state), (0, 1));
+    renderer.acknowledge(current, true);
+    assert_eq!(counts(&state), (1, 1));
+}
+
+#[rstest]
+fn early_ack_after_generation_publication_survives_the_reset() {
+    let state = CaptureExclusionState::new();
+    let mut renderer = Registration::begin(&state);
+    renderer.acknowledge(begin_request(&state), true);
+    thread::scope(|scope| {
+        let mut request = state.acknowledgements();
+        request.begin().unwrap();
+        let worker = scope.spawn(|| {
+            let current = state.acknowledgements().current();
+            renderer.acknowledge(current, true);
+        });
+        assert_eq!(request.acknowledged, 0);
+        drop(request);
+        worker.join().unwrap();
+    });
+    assert_eq!(counts(&state), (1, 1));
+}
+
+#[rstest]
+fn late_acknowledgement_cannot_count_for_the_next_capture() {
+    let state = CaptureExclusionState::new();
+    let mut renderer = Registration::begin(&state);
+    let previous = begin_request(&state);
+    let current = begin_request(&state);
+    renderer.acknowledge(previous, true);
+    assert_eq!(counts(&state), (0, 1));
+    renderer.acknowledge(current, true);
+    renderer.acknowledge(previous, true);
+    assert_eq!(renderer.acknowledged_request, current);
+    assert_eq!(counts(&state), (1, 1));
+}
+
+#[rstest]
+fn repeated_ack_cannot_satisfy_a_different_registration() {
+    let state = CaptureExclusionState::new();
+    let mut first = Registration::begin(&state);
+    let mut second = Registration::begin(&state);
+    let request = begin_request(&state);
+    first.acknowledge(request, true);
+    first.acknowledge(request, true);
+    assert_eq!(counts(&state), (1, 2));
+    second.acknowledge(request, true);
+    assert_eq!(counts(&state), (2, 2));
+}
+
+#[rstest]
+fn failed_hide_is_retryable_but_never_acks_an_ended_request() {
+    let state = CaptureExclusionState::new();
+    let mut renderer = Registration::begin(&state);
+    let request = begin_request(&state);
+    renderer.acknowledge(request, false);
+    assert_eq!(counts(&state), (0, 1));
+    renderer.acknowledge(request, true);
+    assert_eq!(counts(&state), (1, 1));
+    let next = begin_request(&state);
+    state.acknowledgements().active = false;
+    renderer.acknowledge(next, true);
+    assert_eq!(counts(&state), (0, 1));
+}
+
+#[rstest]
+fn dropping_an_acked_renderer_does_not_release_the_other_renderer() {
+    let state = CaptureExclusionState::new();
+    let mut first = Registration::begin(&state);
+    let mut second = Registration::begin(&state);
+    let request = begin_request(&state);
+    first.acknowledge(request, true);
+    drop(first);
+    assert_eq!(counts(&state), (0, 1));
+    second.acknowledge(request, true);
+    assert_eq!(counts(&state), (1, 1));
+}
+
+#[rstest]
+fn retiring_a_previous_generation_cannot_remove_a_fresh_ack() {
+    let state = CaptureExclusionState::new();
+    let mut first = Registration::begin(&state);
+    let mut second = Registration::begin(&state);
+    first.acknowledge(begin_request(&state), true);
+    second.acknowledge(begin_request(&state), true);
+    drop(first);
+    assert_eq!(counts(&state), (1, 1));
+    drop(second);
+    assert_eq!(counts(&state), (0, 0));
+}
+
+#[rstest]
+fn capture_generation_cannot_wrap_back_to_an_earlier_request() {
+    let mut counts = CaptureAcknowledgements {
+        request: u64::MAX,
+        ..Default::default()
+    };
+    assert!(counts.begin().is_err());
+    assert_eq!(counts.current(), None);
+}
+
+#[rstest]
+fn hidden_and_vanished_windows_do_not_mask_visible_lookup_failures() {
+    assert_eq!(
+        visible_overlay_kind(|| false, |_| panic!("hidden HWND")),
+        Ok(None)
+    );
+    let mut visible = [true, false].into_iter();
+    assert_eq!(
+        visible_overlay_kind(|| visible.next().unwrap(), |_| 0),
+        Ok(None)
+    );
+    assert!(visible_overlay_kind(|| true, |_| 0).is_err());
+    assert_eq!(
+        visible_overlay_kind(
+            || true,
+            |class| {
+                let name: Vec<_> = CURSOR_CLASS_NAME.encode_utf16().collect();
+                class[..name.len()].copy_from_slice(&name);
+                name.len() as i32
+            }
+        ),
+        Ok(Some(DccCuaOverlayKind::AgentCursor))
+    );
+}
+
 #[rstest]
 fn publication_limit_is_not_restarted_after_cross_process_acquisition() {
     let limit = Instant::now();
