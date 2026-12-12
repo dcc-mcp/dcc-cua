@@ -255,7 +255,9 @@ pub(super) async fn handle_execute_desktop_action(
         action.secret_handle = None;
     }
     let mut action = action.into_computer_use(observation_id)?;
-    let input_turn = acquire_raw_input_turn(true).await;
+    let input_turn = acquire_raw_input_turn(true)
+        .await
+        .inspect_err(|_| action.text.zeroize())?;
     let interaction =
         InteractionGuard::begin_action(buddy_client, &session_id, TargetRef::default(), &action);
     let result = timed(Phase::NativeAction, host.session.perform_action(&action)).await;

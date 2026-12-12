@@ -48,7 +48,7 @@ pub(super) async fn begin(
     let prior_epoch = host.session.action_evidence_epoch();
     let result = async {
         host.require_capture_preparation_grant(&session_id, "capture_preparation_begin")?;
-        let _input_turn = RAW_INPUT_QUEUE.lock().await;
+        let _input_turn = acquire_raw_input_turn(true).await?;
         revalidate_queued_window_mutation(host).await?;
         if interrupt_generation() != generation {
             return Err(HostError::ComputerUse(ComputerUseError::new(
@@ -119,7 +119,7 @@ pub(super) async fn stop(
     let host =
         authorized_session(sessions, &session_id, &task_grant_id, &window_capability).await?;
     host.require_capture_preparation_grant(&session_id, "capture_preparation_stop")?;
-    let _input_turn = RAW_INPUT_QUEUE.lock().await;
+    let _input_turn = acquire_raw_input_turn(true).await?;
     revalidate_queued_window_mutation(host).await?;
     if interrupt_generation() != generation {
         return Err(HostError::ComputerUse(ComputerUseError::new(

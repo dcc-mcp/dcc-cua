@@ -220,7 +220,8 @@ pub(crate) async fn handle_cursor_tool(
     let host =
         authorized_session(sessions, &session_id, &task_grant_id, &window_capability).await?;
     let result = {
-        let _input_turn = RAW_INPUT_QUEUE.lock().await;
+        let _input_turn = acquire_raw_input_turn(true).await?;
+        revalidate_queued_window_mutation(host).await?;
         let result = host.session.cursor_tool(&tool, arguments).await;
         host.finish_observation_sensitive_attempt(result)?
     };
@@ -281,30 +282,20 @@ pub(crate) fn require_raw_input_grant(
 
 pub(crate) async fn acquire_raw_input_turn(
     enabled: bool,
-) -> Option<tokio::sync::MutexGuard<'static, ()>> {
-    if enabled {
-        Some(timed(Phase::RawInputQueue, RAW_INPUT_QUEUE.lock()).await)
-    } else {
-        None
-    }
+) -> Result<Option<input_turn::InputTurn>, HostError> {
+    acquire_raw_input_turn_with_policy(enabled, ConflictPolicy::Queue).await
 }
 
 pub(crate) async fn acquire_raw_input_turn_with_policy(
     enabled: bool,
     policy: ConflictPolicy,
-) -> Result<Option<tokio::sync::MutexGuard<'static, ()>>, HostError> {
+) -> Result<Option<input_turn::InputTurn>, HostError> {
     if !enabled {
         return Ok(None);
     }
-    match policy {
-        ConflictPolicy::Queue => Ok(acquire_raw_input_turn(true).await),
-        ConflictPolicy::RejectInFlight => RAW_INPUT_QUEUE.try_lock().map(Some).map_err(|_| {
-            HostError::coded_protocol(
-                HostProtocolErrorCode::RequestInProgress,
-                "raw input queue is busy; reject_in_flight refused queuing a stale action",
-            )
-        }),
-    }
+    timed(Phase::RawInputQueue, input_turn::acquire(policy))
+        .await
+        .map(Some)
 }
 
 pub(crate) async fn revalidate_queued_window_mutation(
