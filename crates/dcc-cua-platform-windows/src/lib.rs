@@ -43,6 +43,7 @@ pub mod probe_client;
 pub mod process_audio;
 #[cfg(windows)]
 mod queued_activation;
+mod related_popups;
 #[cfg(any(windows, test))]
 mod snapshot;
 
@@ -137,6 +138,12 @@ pub fn desktop_state() -> WindowsDesktopState {
         has_foreground_window,
     }
 }
+pub use related_popups::{
+    RelatedPopupCandidate, RelatedPopupSnapshotRegion, compute_clamped_union_bounds,
+    is_excluded_shell_class, is_related_popup,
+};
+#[cfg(windows)]
+pub use related_popups::{capture_visible_window_with_related_popups, enumerate_related_popups};
 #[cfg(windows)]
 pub use visible_capture::{
     ExactWindowPixelEvidence, ExactWindowPixelInstanceEvidence, RootBoundsClass,

@@ -727,6 +727,49 @@ function Match-Scope($element, $processIds) {
   return $true
 }
 
+function Should-Include-Related-Popup-From-Facts($facts) {
+  if ($null -eq $facts) { return $false }
+  if (-not [bool]$facts.visible -or [bool]$facts.minimized -or [bool]$facts.cloaked) { return $false }
+  if ([bool]$facts.is_child) { return $false }
+  if ([long]$facts.target_hwnd -eq 0 -or [long]$facts.window_handle -eq 0 -or [long]$facts.window_handle -eq [long]$facts.target_hwnd) { return $false }
+  if ([long]$facts.target_pid -le 0 -or [long]$facts.resolved_pid -ne [long]$facts.target_pid) { return $false }
+  $shellClasses = @(
+    "shell_traywnd", "shell_secondarytraywnd", "progman", "workerw",
+    "dv2controlhost", "notifyiconoverflowwindow",
+    "toplevelwindowforoverflowxamlisland", "tasklistthumbnailwnd",
+    "taskmanagerwindow", "multitaskingviewframe"
+  )
+  $className = ([string]$facts.class_name).Trim().ToLowerInvariant()
+  if ($shellClasses -contains $className) { return $false }
+  if ([long]$facts.owner_hwnd -eq [long]$facts.target_hwnd) { return $true }
+  return ([bool]$facts.is_popup -or $className -eq "#32768") -and [bool]$facts.overlaps_target
+}
+
+function Find-Related-Popup-Roots([System.Windows.Automation.AutomationElement]$root) {
+  $popups = @()
+  if ($null -eq $root) { return $popups }
+  try {
+    $rootHandle = [IntPtr]::new([long]$root.Current.NativeWindowHandle)
+    if ($rootHandle -eq [IntPtr]::Zero) { return $popups }
+    $expectedPid = [DccMcpNativeUi]::ResolveRealWindowProcessId($rootHandle)
+    if ($expectedPid -eq 0) { $expectedPid = [uint32]$root.Current.ProcessId }
+    if ($expectedPid -eq 0) { return $popups }
+    $handles = [DccMcpNativeUi]::EnumRelatedPopupHandles($rootHandle, $expectedPid)
+    foreach ($popupHandle in $handles) {
+      if ($popupHandle -eq [IntPtr]::Zero -or $popupHandle -eq $rootHandle) { continue }
+      try {
+        $popupEl = [System.Windows.Automation.AutomationElement]::FromHandle($popupHandle)
+        if ($null -eq $popupEl) { continue }
+        $popupRealPid = [DccMcpNativeUi]::ResolveRealWindowProcessId($popupHandle)
+        if ($popupRealPid -ne $expectedPid) { continue }
+        if ($null -ne (Denied-Target-Reason $popupEl)) { continue }
+        $popups += $popupEl
+      } catch {}
+    }
+  } catch {}
+  return $popups
+}
+
 function Find-Scoped-Root() {
   $processIds = Scope-Process-Ids
   $requestedHandles = As-Array $payload.scope.window_handles
@@ -1505,6 +1548,9 @@ function Invoke-UiaRequest($requestPayload) {
         "file_dialog_filter_matches" {
           return @{ok = $true; result = File-Dialog-Filter-Matches $requestPayload.live $requestPayload.expected}
         }
+        "related_popup_allowed" {
+          return @{ok = $true; result = Should-Include-Related-Popup-From-Facts $requestPayload.facts}
+        }
         default {
           return @{ok = $false; error = "unsupported_action"; message = "Unknown policy fixture operation."}
         }
@@ -1536,6 +1582,7 @@ function Invoke-UiaRequest($requestPayload) {
       $controlId = [string]$payload.action.control_id
       $cacheKey = Control-Cache-Key $controlId
       $cachedPath = $script:controlPathCache[$cacheKey]
+      $actionRoot = $root
       $target = if ($null -ne $cachedPath) { Find-By-Path $root $cachedPath } else { $null }
       if ($null -ne $target) {
         $runtimeId = Runtime-Id $target
@@ -1558,6 +1605,18 @@ function Invoke-UiaRequest($requestPayload) {
         }
       }
       if ($null -eq $target) {
+        $relatedPopupRoots = @(Find-Related-Popup-Roots $root)
+        for ($pIdx = 0; $pIdx -lt $relatedPopupRoots.Count; $pIdx++) {
+          $popupRoot = $relatedPopupRoots[$pIdx]
+          $popupTarget = Find-By-Id $popupRoot $controlId 0 ("popup-$pIdx")
+          if ($null -ne $popupTarget) {
+            $target = $popupTarget
+            $actionRoot = $popupRoot
+            break
+          }
+        }
+      }
+      if ($null -eq $target) {
         $script:controlPathCache.Remove($cacheKey)
         return @{ok = $false; error = "not_found"; message = "Control not found in scoped Windows UIA window."}
       }
@@ -1566,7 +1625,7 @@ function Invoke-UiaRequest($requestPayload) {
         $script:controlPathCache.Remove($cacheKey)
         return @{ok = $false; error = "stale_observation"; message = "The action-time UI Automation target changed after confirmation."}
       }
-      $deniedActionTargetReason = Denied-Action-Target-Reason $root $target
+      $deniedActionTargetReason = Denied-Action-Target-Reason $actionRoot $target
       if ($null -ne $deniedActionTargetReason) {
         return @{ok = $false; error = "permission_denied"; message = $deniedActionTargetReason}
       }
@@ -1626,6 +1685,11 @@ function Invoke-UiaRequest($requestPayload) {
     $activeDocument = Active-Document $root $documents
     $summary = Document-Metadata $root $activeDocument
     $scopeRoots = Snapshot-Scope-Roots $root $activeDocument
+    $relatedPopupRoots = if ($script:snapshotScope -ne "document") {
+      @(Find-Related-Popup-Roots $root)
+    } else {
+      @()
+    }
     $rawRoots = @()
     $snapshotCache = $SnapshotCacheRequest.Activate()
     try {
@@ -1634,6 +1698,10 @@ function Invoke-UiaRequest($requestPayload) {
         $cachedRoot = $scopeRoot.GetUpdatedCache($SnapshotCacheRequest)
         $rawRoots += Element-Raw $cachedRoot 0 "0"
       }
+      for ($pIdx = 0; $pIdx -lt $relatedPopupRoots.Count; $pIdx++) {
+        $cachedPopup = $relatedPopupRoots[$pIdx].GetUpdatedCache($SnapshotCacheRequest)
+        $rawRoots += Element-Raw $cachedPopup 0 ("popup-$pIdx")
+      }
     } finally {
       $script:snapshotCached = $false
       if ($null -ne $snapshotCache -and $snapshotCache -is [System.IDisposable]) {
@@ -1641,7 +1709,7 @@ function Invoke-UiaRequest($requestPayload) {
       }
     }
     $rawRoot = if ($rawRoots.Count -eq 1) { $rawRoots[0] } else {
-      # Multiple document roots: expose them as children of a synthetic root so
+      # Multiple document/popup roots: expose them as children of a synthetic root so
       # the existing flat normalization keeps one stable element array.
       [ordered]@{
         runtime_id = "dcc:scope-root"
@@ -1656,6 +1724,7 @@ function Invoke-UiaRequest($requestPayload) {
       root = $rawRoot
       focus_runtime_id = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
       node_count = $script:nodeCount
+      related_popup_count = $relatedPopupRoots.Count
     }
     foreach ($key in @("document_title", "document_url", "focused_element", "selected_elements")) {
       if ($null -ne $summary[$key]) { $response[$key] = $summary[$key] }

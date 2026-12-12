@@ -176,11 +176,11 @@ pub struct ExactWindowPixelEvidence {
     pub instance: ExactWindowPixelInstanceEvidence,
 }
 
-fn capture_error(message: impl Into<String>) -> VisibleWindowCaptureError {
+pub(super) fn capture_error(message: impl Into<String>) -> VisibleWindowCaptureError {
     proof_error(VisibleWindowCaptureReason::NativeReadFailed, message)
 }
 
-fn proof_error(
+pub(super) fn proof_error(
     reason: VisibleWindowCaptureReason,
     message: impl Into<String>,
 ) -> VisibleWindowCaptureError {
@@ -483,6 +483,22 @@ pub(crate) fn root_occlusion_regions(
     target_bounds: [i32; 4],
     roots: &[(u64, [i32; 4], bool)],
 ) -> Result<Vec<[i32; 4]>, VisibleWindowCaptureError> {
+    occlusion_regions_excluding(
+        target_window_handle,
+        target_bounds,
+        target_bounds,
+        roots,
+        &[],
+    )
+}
+
+pub(crate) fn occlusion_regions_excluding(
+    target_window_handle: u64,
+    target_bounds: [i32; 4],
+    capture_bounds: [i32; 4],
+    roots: &[(u64, [i32; 4], bool)],
+    excluded_handles: &[u64],
+) -> Result<Vec<[i32; 4]>, VisibleWindowCaptureError> {
     let mut regions = Vec::new();
     for &(window_handle, bounds, visible) in roots {
         if window_handle == target_window_handle {
@@ -501,9 +517,12 @@ pub(crate) fn root_occlusion_regions(
                 ))
             };
         }
-        if visible && rectangles_intersect(bounds, target_bounds) {
+        if excluded_handles.contains(&window_handle) {
+            continue;
+        }
+        if visible && rectangles_intersect(bounds, capture_bounds) {
             regions.push(
-                crate::occlusion::intersection(bounds, target_bounds).ok_or_else(|| {
+                crate::occlusion::intersection(bounds, capture_bounds).ok_or_else(|| {
                     proof_error(
                         VisibleWindowCaptureReason::RootBoundsInvalid,
                         "invalid occluder rectangle",
@@ -895,7 +914,7 @@ where
 
 type CompositedRoots = Vec<(u64, [i32; 4], bool)>;
 
-unsafe fn enumerate_target_roots(
+pub(super) unsafe fn enumerate_target_roots(
     target: HWND,
     rect: RECT,
     trace: bool,
@@ -1260,13 +1279,51 @@ fn capture_desktop_window(
         Vec::new()
     };
 
-    // DWM extended-frame bounds are physical desktop pixels and are not
-    // virtualized for the caller's or target's DPI-awareness context. The
-    // target and every z-order root above use this same coordinate source, so
-    // applying a target-relative conversion would double-scale the crop.
     let physical_rect = physical_capture_rect(rect)?;
+    let mut capture = bitblt_desktop_region(
+        process_id,
+        window_handle,
+        physical_rect,
+        redacted_regions.clone(),
+    )?;
+    if allow_partial {
+        if unsafe { target_redactions(hwnd, rect) }? != redacted_regions {
+            return Err(proof_error(
+                VisibleWindowCaptureReason::RootOverlap,
+                "root occlusion changed during capture; pixels were discarded",
+            ));
+        }
+        let visible = crate::occlusion::redact_bgra(&mut capture.bgra, bounds, &redacted_regions)
+            .map_err(capture_error)?;
+        if !visible {
+            return Err(unsafe { prove_target_unobscured(hwnd, rect) }
+                .err()
+                .unwrap_or_else(|| {
+                    proof_error(
+                        VisibleWindowCaptureReason::RootOverlap,
+                        "the target has no independently visible desktop pixels",
+                    )
+                }));
+        }
+    }
+    Ok(capture)
+}
+
+pub(super) fn bitblt_desktop_region(
+    process_id: u32,
+    window_handle: u64,
+    physical_rect: RECT,
+    redacted_regions: Vec<[i32; 4]>,
+) -> Result<VisibleWindowCapture, VisibleWindowCaptureError> {
+    let physical_rect = physical_capture_rect(physical_rect)?;
     let physical_width = physical_rect.right - physical_rect.left;
     let physical_height = physical_rect.bottom - physical_rect.top;
+    let capture_bounds = [
+        physical_rect.left,
+        physical_rect.top,
+        physical_width,
+        physical_height,
+    ];
 
     unsafe {
         DwmFlush()
@@ -1346,36 +1403,22 @@ fn capture_desktop_window(
         readback?;
         validate_exact_window_owner(process_id, window_handle)
             .map_err(|error| capture_error(error.to_string()))?;
-        if allow_partial {
-            if target_redactions(hwnd, rect)? != redacted_regions {
+        if !redacted_regions.is_empty() {
+            let visible =
+                crate::occlusion::redact_bgra(&mut bgra, capture_bounds, &redacted_regions)
+                    .map_err(capture_error)?;
+            if !visible {
                 return Err(proof_error(
                     VisibleWindowCaptureReason::RootOverlap,
-                    "root occlusion changed during capture; pixels were discarded",
+                    "the target has no independently visible desktop pixels",
                 ));
-            }
-            let visible = crate::occlusion::redact_bgra(&mut bgra, bounds, &redacted_regions)
-                .map_err(capture_error)?;
-            if !visible {
-                return Err(prove_target_unobscured(hwnd, rect)
-                    .err()
-                    .unwrap_or_else(|| {
-                        proof_error(
-                            VisibleWindowCaptureReason::RootOverlap,
-                            "the target has no independently visible desktop pixels",
-                        )
-                    }));
             }
         }
         Ok(VisibleWindowCapture {
             bgra,
             width: physical_width as u32,
             height: physical_height as u32,
-            bounds: [
-                physical_rect.left,
-                physical_rect.top,
-                physical_width,
-                physical_height,
-            ],
+            bounds: capture_bounds,
             redacted_regions,
         })
     }

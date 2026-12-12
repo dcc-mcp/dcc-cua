@@ -802,6 +802,73 @@ fn capture_exact_print_window_content(
             ExactWindowCapture::require_recapture_foreground(&before)?;
         }
         let strict = strict_visible_after.is_some();
+        if !strict {
+            let related =
+                dcc_cua_platform_windows::enumerate_related_popups(process_id, window_id).map_err(
+                    |error| {
+                        map_visible_capture_error(
+                            ComputerUseErrorCode::CaptureFailed,
+                            ComputerUseCaptureStage::VisibleDesktopProof,
+                            process_id,
+                            window_id,
+                            error,
+                        )
+                    },
+                )?;
+            if !related.related_popups.is_empty() {
+                let (visible, region) = crate::with_current_task_trusted_buddy_overlay_pid(|| {
+                    dcc_cua_platform_windows::capture_visible_window_with_related_popups(
+                        process_id,
+                        window_id,
+                    )
+                })
+                .map_err(|error| {
+                    map_visible_capture_error(
+                        ComputerUseErrorCode::CaptureFailed,
+                        ComputerUseCaptureStage::VisibleDesktopProof,
+                        process_id,
+                        window_id,
+                        error,
+                    )
+                })?;
+                let after = live_native_evidence(process_id, window_id)?;
+                let mode = if visible.redacted_regions.is_empty()
+                    && before.unobscured
+                    && after.unobscured
+                {
+                    ExactWindowPixelCaptureMode::VisibleDesktopCrop
+                } else {
+                    ExactWindowPixelCaptureMode::RedactedDesktopCrop
+                };
+                validate_native_exact_window_pixel_evidence(&before, &after, mode)?;
+                let capture_to_raw_elapsed = capture_started.elapsed();
+                let encoded = crate::capture_diagnostics::prepare_exact_frame(
+                    &visible.bgra,
+                    visible.width,
+                    visible.height,
+                    diagnostics_enabled,
+                    capture_to_raw_elapsed,
+                    purpose,
+                )?;
+                return Ok(ExactWindowCapture {
+                    data: encoded.data,
+                    frame_digest: encoded.frame_digest,
+                    diagnostics: encoded.diagnostics,
+                    wgc_geometry: None,
+                    backend: "dcc-cua-visible-exact-window",
+                    source: dcc_cua_showcase::NativeFrameSource::VerifiedVisible,
+                    fallback: "related_popups_union_visible_capture",
+                    mode,
+                    generation: next_exact_capture_generation(),
+                    dpi: after.dpi,
+                    bounds: after.bounds,
+                    source_rect: region.union_bounds,
+                    native_evidence: after,
+                    clear_before_capture: before.unobscured,
+                    redacted_regions: visible.redacted_regions,
+                });
+            }
+        }
         if strict || route == dcc_cua_platform_windows::ExactWindowCaptureRoute::VerifiedVisible {
             let visible = match capture_verified_visible_bgra(process_id, window_id, before, !strict) {
                 Ok(visible) => visible,
