@@ -253,12 +253,11 @@ fn validate_exact_window_pixel_source(
 }
 
 #[cfg(any(windows, test))]
-pub(super) fn validate_final_exact_window_pixel_publication(
+pub(super) fn validate_exact_window_pixel_continuity(
     captured_target: &WindowTarget,
     final_inventory: &WindowTarget,
     captured: ExactWindowPixelPublicationFence,
     final_fence: ExactWindowPixelPublicationFence,
-    final_unobscured: bool,
 ) -> ComputerUseResult<()> {
     validate_final_exact_window_pixel_instance(captured.instance, final_fence.instance)?;
     validate_exact_window_pixel_source(captured)?;
@@ -271,10 +270,10 @@ pub(super) fn validate_final_exact_window_pixel_publication(
             "the final native bounds do not match the captured or inventoried exact window",
         ));
     }
-    if final_fence.generation <= captured.generation || final_fence.mode != captured.mode {
+    if final_fence.generation <= captured.generation {
         return Err(ComputerUseError::new(
             ComputerUseErrorCode::StaleObservation,
-            "the final exact-window capture generation or mode is stale",
+            "the final exact-window capture generation did not advance",
         ));
     }
     if captured.source_rect != final_fence.source_rect
@@ -293,6 +292,32 @@ pub(super) fn validate_final_exact_window_pixel_publication(
         return Err(ComputerUseError::new(
             ComputerUseErrorCode::StaleObservation,
             "the exact PID/HWND, bounds, or DPI changed before final publication",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn validate_final_exact_window_pixel_publication(
+    captured_target: &WindowTarget,
+    final_inventory: &WindowTarget,
+    captured: ExactWindowPixelPublicationFence,
+    final_fence: ExactWindowPixelPublicationFence,
+    final_unobscured: bool,
+) -> ComputerUseResult<()> {
+    validate_exact_window_pixel_continuity(
+        captured_target,
+        final_inventory,
+        captured,
+        final_fence,
+    )?;
+    if final_fence.mode != captured.mode {
+        return Err(ComputerUseError::new(
+            ComputerUseErrorCode::StaleObservation,
+            format!(
+                "the exact-window capture mode changed before publication ({:?} to {:?})",
+                captured.mode, final_fence.mode
+            ),
         ));
     }
     validate_exact_window_pixel_target_state(

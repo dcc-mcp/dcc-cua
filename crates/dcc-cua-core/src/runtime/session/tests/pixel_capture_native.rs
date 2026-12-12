@@ -13,6 +13,8 @@ enum Backend {
     Wgc,
     Visible,
     WgcFailure,
+    ContentThenVisible,
+    VisibleThenContent,
     WgcGeometryFailure,
     WgcReadbackGeometryFailure,
     WgcActualShapeDrift,
@@ -27,6 +29,8 @@ thread_local! { static OS: RefCell<Native> = RefCell::new(Native { backend: Back
 thread_local! {
     static LAST_NATIVE_EVIDENCE: RefCell<Option<dcc_cua_platform_windows::ExactWindowPixelEvidence>> = const { RefCell::new(None) };
     static FINAL_NATIVE_OVERRIDE: RefCell<Option<dcc_cua_platform_windows::ExactWindowNativeState>> = const { RefCell::new(None) };
+    static FOREGROUND: std::cell::Cell<bool> = const { std::cell::Cell::new(true) };
+    static LOCK_AFTER_CROP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 static EXACT_WINDOW_CAPTURE_GENERATION: AtomicU64 = AtomicU64::new(1);
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +82,7 @@ struct WindowTarget {
     bounds: [i32; 4],
     is_minimized: bool,
     is_on_screen: bool,
+    is_foreground: bool,
 }
 struct SessionExecutionFence;
 impl SessionExecutionFence {
@@ -90,6 +95,14 @@ fn map_indicator_error(_: &str, _: String) -> ComputerUseError {
 }
 mod interactive_desktop {
     pub fn require_exact_window_observation_available() -> super::ComputerUseResult<()> {
+        if super::LOCK_AFTER_CROP.get()
+            && super::OS.with_borrow(|os| os.trace.contains(&"strict visible"))
+        {
+            return Err(super::ComputerUseError::new(
+                super::ComputerUseErrorCode::InteractiveDesktopUnavailable,
+                "synthetic desktop lock",
+            ));
+        }
         Ok(())
     }
 }
@@ -187,6 +200,7 @@ fn session() -> (ComputerUseSession, WindowTarget) {
         bounds: [0, 0, 800, 600],
         is_minimized: false,
         is_on_screen: true,
+        is_foreground: true,
     };
     (
         ComputerUseSession {
@@ -197,6 +211,201 @@ fn session() -> (ComputerUseSession, WindowTarget) {
         },
         target,
     )
+}
+
+#[rstest]
+fn owned_pixel_mode_switch_discards_the_pair_and_recaptures_two_strict_frames() {
+    for backend in [Backend::ContentThenVisible, Backend::VisibleThenContent] {
+        let mut a = evidence();
+        a.instance.owner_window_handle = 1234;
+        OS.set(Native {
+            backend,
+            evidence: [a; 8].into(),
+            trace: vec![],
+        });
+        let (mut session, target) = session();
+        let result = block_on(session.capture_window_pixels_with_diagnostics(
+            &target,
+            PixelObservationRoute::ExplicitPixelsOnly,
+            true,
+        ));
+        let capture = result.expect("the original mixed-mode pair must be discarded");
+        assert_eq!(session.publications, 1);
+        assert_eq!(
+            capture.mode,
+            ExactWindowPixelCaptureMode::VisibleDesktopCrop
+        );
+        assert!(capture.diagnostics.is_some());
+        OS.with_borrow(|os| {
+            assert!(os.evidence.is_empty());
+            assert_eq!(
+                os.trace
+                    .iter()
+                    .filter(|step| **step == "strict visible")
+                    .count(),
+                2
+            );
+            assert_eq!(os.trace.iter().filter(|step| **step == "encode").count(), 2);
+        });
+    }
+}
+
+#[rstest]
+fn mode_recapture_requires_explicit_clear_foreground_owned_pixels() {
+    use dcc_cua_platform_windows::VisibleWindowCaptureReason::RootOverlap;
+    for case in 0..7 {
+        let mut a = evidence();
+        a.instance.owner_window_handle = 1234;
+        let (mut session, mut target) = session();
+        let mut path = Some(PixelObservationRoute::ExplicitPixelsOnly);
+        let mut samples = [a; 4];
+        match case {
+            0 => samples = [evidence(); 4],
+            1 => target.is_foreground = false,
+            2 => path = Some(PixelObservationRoute::AccessibilityTimeoutDegraded),
+            3 => path = Some(PixelObservationRoute::AccessibilityUnavailableDegraded),
+            4 => path = None,
+            5 | 6 => {
+                let mut blocked = retained_visibility_failure(RootOverlap);
+                blocked.instance = a.instance;
+                samples[case - 5] = blocked;
+            }
+            _ => unreachable!(),
+        }
+        OS.set(Native {
+            backend: Backend::ContentThenVisible,
+            evidence: samples.into(),
+            trace: vec![],
+        });
+        let result = publish(&mut session, &target, path);
+        assert_eq!(
+            result.err().unwrap().code,
+            ComputerUseErrorCode::StaleObservation
+        );
+        assert_eq!(session.publications, 0);
+        assert!(!OS.with_borrow(|os| os.trace.contains(&"strict visible")));
+    }
+}
+
+#[rstest]
+fn recapture_never_crosses_native_identity_geometry_or_visibility_changes() {
+    use dcc_cua_platform_windows::VisibleWindowCaptureReason::RootOverlap;
+    let mut a = evidence();
+    a.instance.owner_window_handle = 1234;
+    for sample in 4..8 {
+        for component in 0..12 {
+            let mut b = a;
+            match component {
+                0 => b.process_id += 1,
+                1 => b.window_handle += 1,
+                2 => b.instance.process_creation_time_100ns += 1,
+                3 => b.instance.window_thread_id += 1,
+                4 => b.instance.window_class_hash += 1,
+                5 => b.instance.owner_window_handle += 1,
+                6 => b.bounds[0] += 1,
+                7 => b.visible_bounds[2] += 1,
+                8 => b.dpi += 1,
+                9 => b.minimized = true,
+                10 => b.visible = false,
+                11 => {
+                    b = retained_visibility_failure(RootOverlap);
+                    b.instance = a.instance;
+                }
+                _ => unreachable!(),
+            }
+            let mut samples = [a; 8];
+            samples[sample..].fill(b);
+            OS.set(Native {
+                backend: Backend::ContentThenVisible,
+                evidence: samples.into(),
+                trace: vec![],
+            });
+            let (mut session, target) = session();
+            let error = publish(
+                &mut session,
+                &target,
+                Some(PixelObservationRoute::ExplicitPixelsOnly),
+            )
+            .err()
+            .expect("a different instance must never supply fresh pixels");
+            if component == 11 {
+                assert_eq!(error.code, ComputerUseErrorCode::CaptureFailed);
+                assert_eq!(
+                    error.details.unwrap().capture.unwrap().reason,
+                    ComputerUseCaptureReason::RootOverlap
+                );
+            }
+            assert_eq!(
+                session.publications, 0,
+                "sample={sample}, component={component}"
+            );
+        }
+    }
+}
+
+#[rstest]
+fn mode_recapture_stops_on_lost_native_foreground_or_locked_desktop() {
+    for locked in [false, true] {
+        let mut a = evidence();
+        a.instance.owner_window_handle = 1234;
+        OS.set(Native {
+            backend: Backend::VisibleThenContent,
+            evidence: [a; 8].into(),
+            trace: vec![],
+        });
+        FOREGROUND.set(locked);
+        LOCK_AFTER_CROP.set(locked);
+        let (mut session, target) = session();
+        let result = publish(
+            &mut session,
+            &target,
+            Some(PixelObservationRoute::ExplicitPixelsOnly),
+        );
+        FOREGROUND.set(true);
+        LOCK_AFTER_CROP.set(false);
+        let expected = if locked {
+            ComputerUseErrorCode::InteractiveDesktopUnavailable
+        } else {
+            ComputerUseErrorCode::StaleObservation
+        };
+        assert_eq!(result.err().unwrap().code, expected);
+        assert_eq!(session.publications, 0);
+        assert_eq!(
+            OS.with_borrow(|os| os
+                .trace
+                .iter()
+                .filter(|step| **step == "strict visible")
+                .count()),
+            usize::from(locked),
+        );
+    }
+}
+
+#[rstest]
+fn mode_recapture_cannot_reuse_or_go_behind_a_discarded_generation() {
+    let mut a = evidence();
+    a.instance.owner_window_handle = 1234;
+    for extra in [0, 1] {
+        OS.set(Native {
+            backend: Backend::Visible,
+            evidence: [a; 2].into(),
+            trace: vec![],
+        });
+        // The outer attempt and its verified crop allocate consecutive values.
+        let anchor = EXACT_WINDOW_CAPTURE_GENERATION.load(Ordering::Relaxed) + 1 + extra;
+        let result = block_on(capture_exact_window_with_diagnostics(
+            42,
+            77,
+            false,
+            FramePurpose::Publication,
+            Some((a, anchor)),
+        ));
+        assert_eq!(
+            result.err().unwrap().code,
+            ComputerUseErrorCode::StaleObservation
+        );
+        assert!(!OS.with_borrow(|os| os.trace.contains(&"encode")));
+    }
 }
 
 #[rstest]
@@ -625,7 +834,7 @@ fn native_state(
         visible: evidence.visible,
         minimized: evidence.minimized,
         maximized: false,
-        foreground: false,
+        foreground: FOREGROUND.get(),
         instance: evidence.instance,
     }
 }

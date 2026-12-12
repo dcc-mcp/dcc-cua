@@ -63,6 +63,7 @@ pub fn capture_visible_window(
     pid: u32,
     hwnd: u64,
 ) -> Result<VisibleWindowCapture, VisibleWindowCaptureError> {
+    OS.with_borrow_mut(|os| os.trace.push("strict visible"));
     capture_redacted_visible_window(pid, hwnd)
 }
 pub fn capture_redacted_visible_window(
@@ -114,6 +115,16 @@ impl PersistentWgcCapture {
         assert_eq!((pid, hwnd), (42, 77));
         match OS.with_borrow(|os| os.backend) {
             Backend::WgcFailure => Err(WgcCaptureError(None)),
+            Backend::ContentThenVisible
+                if OS.with_borrow(|os| os.trace.contains(&"WGC pixels")) =>
+            {
+                Err(WgcCaptureError(None))
+            }
+            Backend::VisibleThenContent
+                if OS.with_borrow(|os| !os.trace.contains(&"visible pixels")) =>
+            {
+                Err(WgcCaptureError(None))
+            }
             Backend::WgcGeometryFailure => Err(WgcCaptureError(Some(
                 WgcGeometryError::FrameMetadataUnavailable,
             ))),

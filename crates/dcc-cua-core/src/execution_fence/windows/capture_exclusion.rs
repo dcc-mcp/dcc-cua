@@ -1,7 +1,7 @@
 use std::fs::{File, OpenOptions};
 use std::os::windows::fs::OpenOptionsExt;
-use std::sync::OnceLock;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -218,18 +218,39 @@ pub(crate) fn ensure_cursor_watcher() {
     });
 }
 
+fn visible_overlay_kind(
+    mut visible: impl FnMut() -> bool,
+    read_class: impl FnOnce(&mut [u16]) -> i32,
+) -> Result<Option<DccCuaOverlayKind>, ()> {
+    if !visible() {
+        return Ok(None);
+    }
+    let mut class_name = [0_u16; 128];
+    let length = read_class(&mut class_name);
+    // EnumWindows can hand us a window that vanishes during GetClassNameW.
+    // A still-visible window with an unreadable class must block capture.
+    if !visible() {
+        return Ok(None);
+    }
+    if length <= 0 {
+        return Err(());
+    }
+    Ok(dcc_cua_overlay_kind(&String::from_utf16_lossy(
+        &class_name[..length as usize],
+    )))
+}
+
 unsafe extern "system" fn find_visible_overlay(window: HWND, context: LPARAM) -> BOOL {
     let enumeration = unsafe { &mut *(context.0 as *mut VisibleOverlayEnumeration) };
-    let mut class_name = [0_u16; 128];
-    let length = unsafe { GetClassNameW(window, &mut class_name) };
-    if length == 0 {
+    let kind = visible_overlay_kind(
+        || unsafe { IsWindowVisible(window) }.as_bool(),
+        |class| unsafe { GetClassNameW(window, class) },
+    );
+    let Ok(kind) = kind else {
         enumeration.failed = true;
         return BOOL(0);
-    }
-    let class_name = String::from_utf16_lossy(&class_name[..length as usize]);
-    if unsafe { IsWindowVisible(window) }.as_bool()
-        && dcc_cua_overlay_kind(&class_name) == Some(DccCuaOverlayKind::AgentCursor)
-    {
+    };
+    if kind == Some(DccCuaOverlayKind::AgentCursor) {
         let Some(owned) = registered_window(window) else {
             enumeration.visible_overlay_found = true;
             return BOOL(1);
@@ -248,13 +269,13 @@ unsafe extern "system" fn find_visible_overlay(window: HWND, context: LPARAM) ->
 
 fn hide_cursor_overlays_and_confirm_all_hidden(
     hidden_cursor_windows: &mut Vec<OwnedCursorWindow>,
-) -> bool {
+) -> Result<(), &'static str> {
     let mut pending_restores = state()
         .cursor_gate
         .lock()
         .unwrap_or_else(|error| error.into_inner());
     if !cursor_restores_acknowledged(&mut pending_restores.pending) {
-        return false;
+        return Err("an owned cursor restore is pending");
     }
     let mut enumeration = VisibleOverlayEnumeration {
         visible_overlay_found: false,
@@ -267,7 +288,16 @@ fn hide_cursor_overlays_and_confirm_all_hidden(
             LPARAM(&mut enumeration as *mut VisibleOverlayEnumeration as isize),
         )
     };
-    !enumeration.failed && !enumeration.visible_overlay_found && result.is_ok()
+    if enumeration.failed {
+        return Err("a visible window's class is unavailable");
+    }
+    if result.is_err() {
+        return Err("top-level window enumeration failed");
+    }
+    if enumeration.visible_overlay_found {
+        return Err("a cursor overlay is still visible");
+    }
+    Ok(())
 }
 
 struct CursorRestores {
@@ -275,32 +305,57 @@ struct CursorRestores {
     deferred: Vec<OwnedCursorWindow>,
 }
 
+// The request, its acknowledgements and the set size must change together.
+// No native inspection or cursor lock is taken while holding this mutex.
+#[derive(Default)]
+struct CaptureAcknowledgements {
+    request: u64,
+    active: bool,
+    registered: usize,
+    acknowledged: usize,
+}
+
+impl CaptureAcknowledgements {
+    fn begin(&mut self) -> Result<(), FenceError> {
+        self.request = self.request.checked_add(1).ok_or_else(|| {
+            FenceError::CaptureExclusion("capture request sequence exhausted".into())
+        })?;
+        self.acknowledged = 0;
+        self.active = true;
+        Ok(())
+    }
+
+    fn current(&self) -> Option<u64> {
+        self.active.then_some(self.request)
+    }
+}
+
 pub(super) struct CaptureExclusionState {
     registration_gate: AtomicBool,
-    registered: AtomicUsize,
-    suppressed: AtomicBool,
     input_cursor_requested: AtomicBool,
-    watcher_cursors: std::sync::Mutex<CursorSuppression>,
-    cursor_gate: std::sync::Mutex<CursorRestores>,
-    requested: AtomicU64,
-    acknowledged: AtomicUsize,
+    watcher_cursors: Mutex<CursorSuppression>,
+    cursor_gate: Mutex<CursorRestores>,
+    acknowledgements: Mutex<CaptureAcknowledgements>,
 }
 
 impl CaptureExclusionState {
-    const fn new() -> Self {
+    fn new() -> Self {
         Self {
             registration_gate: AtomicBool::new(false),
-            registered: AtomicUsize::new(0),
-            suppressed: AtomicBool::new(false),
             input_cursor_requested: AtomicBool::new(false),
-            watcher_cursors: std::sync::Mutex::new(CursorSuppression(Vec::new())),
-            cursor_gate: std::sync::Mutex::new(CursorRestores {
+            watcher_cursors: Mutex::new(CursorSuppression(Vec::new())),
+            cursor_gate: Mutex::new(CursorRestores {
                 pending: Vec::new(),
                 deferred: Vec::new(),
             }),
-            requested: AtomicU64::new(0),
-            acknowledged: AtomicUsize::new(0),
+            acknowledgements: Mutex::default(),
         }
+    }
+
+    fn acknowledgements(&self) -> MutexGuard<'_, CaptureAcknowledgements> {
+        self.acknowledgements
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 }
 
@@ -309,18 +364,40 @@ pub(super) fn state() -> &'static CaptureExclusionState {
     STATE.get_or_init(CaptureExclusionState::new)
 }
 
-pub(super) struct Registration(&'static CaptureExclusionState);
+pub(super) struct Registration<'a> {
+    state: &'a CaptureExclusionState,
+    acknowledged_request: Option<u64>,
+}
 
-impl Registration {
-    pub(super) fn begin(state: &'static CaptureExclusionState) -> Self {
-        state.registered.fetch_add(1, Ordering::AcqRel);
-        Self(state)
+impl<'a> Registration<'a> {
+    pub(super) fn begin(state: &'a CaptureExclusionState) -> Self {
+        state.acknowledgements().registered += 1;
+        Self {
+            state,
+            acknowledged_request: None,
+        }
+    }
+
+    fn acknowledge(&mut self, observed: Option<u64>, hidden: bool) {
+        if !hidden || observed.is_none() || observed == self.acknowledged_request {
+            return;
+        }
+        let mut counts = self.state.acknowledgements();
+        if counts.current() == observed {
+            counts.acknowledged += 1;
+            self.acknowledged_request = observed;
+        }
     }
 }
 
-impl Drop for Registration {
+impl Drop for Registration<'_> {
     fn drop(&mut self) {
-        self.0.registered.fetch_sub(1, Ordering::AcqRel);
+        let mut counts = self.state.acknowledgements();
+        // A retiring renderer cannot donate its ACK to a still-running one.
+        if self.acknowledged_request == Some(counts.request) {
+            counts.acknowledged -= 1;
+        }
+        counts.registered -= 1;
     }
 }
 
@@ -362,7 +439,7 @@ pub(crate) struct Guard {
 
 impl Drop for Guard {
     fn drop(&mut self) {
-        self.state.suppressed.store(false, Ordering::Release);
+        self.state.acknowledgements().active = false;
         restore_cursors(&mut self.hidden_cursor_windows);
     }
 }
@@ -374,6 +451,9 @@ pub(super) fn begin_with_gate(
     let state = state();
     let registration_gate = RegistrationGate::acquire()?;
     let cross_process_request = CrossProcessCaptureRequest::begin()?;
+    // A peer event alone may hide cursors, but cannot acknowledge a local
+    // request before its new generation and zero count are published.
+    state.acknowledgements().begin()?;
     let mut guard = Guard {
         state,
         hidden_cursor_windows: Vec::new(),
@@ -381,23 +461,25 @@ pub(super) fn begin_with_gate(
         _cross_process_request: cross_process_request,
         _cross_process_gate: cross_process_gate,
     };
-    state.requested.fetch_add(1, Ordering::AcqRel);
-    state.acknowledged.store(0, Ordering::Release);
-    state.suppressed.store(true, Ordering::Release);
     let deadline = Instant::now() + CAPTURE_EXCLUSION_TIMEOUT;
     loop {
-        let registered = state.registered.load(Ordering::Acquire);
-        let acknowledged = state.acknowledged.load(Ordering::Acquire);
-        if acknowledged >= registered
-            && hide_cursor_overlays_and_confirm_all_hidden(&mut guard.hidden_cursor_windows)
-        {
-            break;
-        }
+        let (acknowledged, registered) = {
+            let counts = state.acknowledgements();
+            (counts.acknowledged, counts.registered)
+        };
+        let inspection = if acknowledged == registered {
+            hide_cursor_overlays_and_confirm_all_hidden(&mut guard.hidden_cursor_windows)
+        } else {
+            Err("waiting for capture acknowledgements")
+        };
         if !active.load(Ordering::Acquire) {
             return Err(FenceError::CaptureExclusion(
                 "execution fence stopped before DCC-CUA cursor capture exclusion".into(),
             ));
         }
+        let Err(inspection) = inspection else {
+            break;
+        };
         if Instant::now() >= deadline {
             let mut visible: Vec<(DccCuaOverlayKind, u32, usize)> = Vec::new();
             let _ = unsafe {
@@ -407,7 +489,7 @@ pub(super) fn begin_with_gate(
                 )
             };
             return Err(FenceError::CaptureExclusion(format!(
-                "timed out while excluding DCC-CUA cursors from exact-window capture (fences {acknowledged}/{registered}, visible cursors {visible:?})",
+                "timed out while excluding DCC-CUA cursors from exact-window capture (fences {acknowledged}/{registered}, visible cursors {visible:?}, inspection: {inspection})",
             )));
         }
         thread::sleep(Duration::from_millis(1));
@@ -520,20 +602,16 @@ pub(super) fn begin_input_cursor(active: &AtomicBool) -> Result<InputCursorGuard
 }
 
 pub(super) fn hide_and_acknowledge(
-    state: &CaptureExclusionState,
-    acknowledged_request: &mut u64,
+    registration: &mut Registration<'_>,
     cursors: &mut CursorSuppression,
 ) -> bool {
-    if !state.suppressed.load(Ordering::Acquire) && !cross_process_capture_requested() {
+    let requested = registration.state.acknowledgements().current();
+    if requested.is_none() && !cross_process_capture_requested() {
         synchronize_registered_cursors(false, cursors);
         return false;
     }
-    let requested = state.requested.load(Ordering::Acquire);
-    let cursors_hidden = hide_cursor_overlays_and_confirm_all_hidden(&mut cursors.0);
-    if cursors_hidden && *acknowledged_request != requested {
-        state.acknowledged.fetch_add(1, Ordering::AcqRel);
-        *acknowledged_request = requested;
-    }
+    let hidden = hide_cursor_overlays_and_confirm_all_hidden(&mut cursors.0).is_ok();
+    registration.acknowledge(requested, hidden);
     true
 }
 
