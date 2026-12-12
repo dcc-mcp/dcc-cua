@@ -271,7 +271,9 @@ fn parses_and_merges_cua_config_with_bounds_and_precedence() {
             "skin_search_paths": ["studio/skins", "shared/skins"],
             "cursor_scale": 9.0,
             "font_scale": 0.2,
-            "reference_height": 9999
+            "reference_height": 9999,
+            "performance_tier": "balanced",
+            "max_fps": 240
         }"##,
     )
     .expect("env config parses");
@@ -283,8 +285,23 @@ fn parses_and_merges_cua_config_with_bounds_and_precedence() {
         vec!["studio/skins", "shared/skins", "~/my-skins"]
     );
     assert_eq!(merged.dock, Some(SwarmDockMode::Frame));
+    assert_eq!(
+        merged.performance_tier,
+        Some(SwarmPerformanceTier::Balanced)
+    );
+    assert_eq!(merged.max_fps, Some(MAX_MAX_FPS));
     assert!((merged.cursor_scale.unwrap() - MAX_CURSOR_SCALE).abs() < 1e-5);
     assert!((merged.font_scale.unwrap() - MIN_FONT_SCALE).abs() < 1e-5);
     assert_eq!(merged.reference_height, Some(MAX_REFERENCE_HEIGHT));
     assert_eq!(merged.adaptive_resolution, Some(true));
+
+    let min_fps_cfg = SwarmCuaConfig::from_json_str(
+        r##"{ "schema": "dcc-cua.config.v1", "performance_tier": "lite", "max_fps": 1 }"##,
+    )
+    .expect("min fps config parses");
+    assert_eq!(
+        min_fps_cfg.performance_tier,
+        Some(SwarmPerformanceTier::Lite)
+    );
+    assert_eq!(min_fps_cfg.max_fps, Some(MIN_MAX_FPS));
 }

@@ -59,6 +59,7 @@ pub enum ResolvedIndicatorMotion {
 #[serde(rename_all = "snake_case")]
 pub enum IndicatorMotionSource {
     SystemPreference,
+    RemoteSession,
     SessionOverride,
     SafeFallback,
     PlatformUnavailable,
@@ -103,6 +104,20 @@ impl IndicatorMotionStatus {
             },
             IndicatorMotionPolicy::Reduce => Self::resolve(requested, false),
             IndicatorMotionPolicy::Animate => Self::resolve(requested, true),
+        }
+    }
+
+    #[must_use]
+    pub const fn resolve_from_environment(
+        requested: IndicatorMotionPolicy,
+        system_animations: Option<bool>,
+        remote_session: bool,
+    ) -> Self {
+        match requested {
+            IndicatorMotionPolicy::Auto if remote_session => {
+                Self::from_enabled(requested, false, IndicatorMotionSource::RemoteSession)
+            }
+            _ => Self::resolve_from_system(requested, system_animations),
         }
     }
 

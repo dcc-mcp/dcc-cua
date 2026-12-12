@@ -19,6 +19,27 @@ fn auto_motion_policy_follows_system_preference_and_fails_safe_to_reduced() {
     assert_eq!(fallback.resolved, ResolvedIndicatorMotion::Reduce);
     assert!(!fallback.motion_enabled);
     assert_eq!(fallback.source, IndicatorMotionSource::SafeFallback);
+
+    let remote_auto = IndicatorMotionStatus::resolve_from_environment(
+        IndicatorMotionPolicy::Auto,
+        Some(true),
+        true,
+    );
+    assert_eq!(remote_auto.resolved, ResolvedIndicatorMotion::Reduce);
+    assert!(!remote_auto.motion_enabled);
+    assert_eq!(remote_auto.source, IndicatorMotionSource::RemoteSession);
+
+    let remote_override = IndicatorMotionStatus::resolve_from_environment(
+        IndicatorMotionPolicy::Animate,
+        Some(false),
+        true,
+    );
+    assert_eq!(remote_override.resolved, ResolvedIndicatorMotion::Animate);
+    assert!(remote_override.motion_enabled);
+    assert_eq!(
+        remote_override.source,
+        IndicatorMotionSource::SessionOverride
+    );
 }
 
 #[rstest]
