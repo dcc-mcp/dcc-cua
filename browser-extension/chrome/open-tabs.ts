@@ -56,11 +56,16 @@ export type OpenTabsController = {
     target_tab_id: number;
     title: string;
     url: string;
+    pairing_nonce?: string;
+    assertAuthorized?: () => Promise<void>;
   }): Promise<ClaimedTabSnapshot & { claimed: true; active: boolean; group_id: number | null }>;
   activateTab(input: {
     window_id: number;
     paired_tab_id: number;
     target_tab_id?: number;
+    pairing_nonce?: string;
+    assertAuthorized?: () => Promise<void>;
+    isHumanPaused?: () => boolean;
   }): Promise<{
     activated: true;
     tab_id: number;
@@ -85,22 +90,28 @@ function normalizeGroupId(groupId: unknown): number | null {
   return Number.isSafeInteger(groupId) && (groupId as number) >= 0 ? (groupId as number) : null;
 }
 
-function titlesMatchSnapshot(liveTitle: string, expectedTitle: string): boolean {
-  if (liveTitle === expectedTitle) return true;
-  return (
-    [...expectedTitle].length === MAX_TAB_TITLE_CHARS &&
-    truncateCodePoints(liveTitle, MAX_TAB_TITLE_CHARS) === expectedTitle
-  );
-}
-
-function urlsMatchSnapshot(liveUrl: string, expectedUrl: string): boolean {
-  if (liveUrl === expectedUrl) return true;
+function tryNormalizeUrl(raw: string): string | null {
   try {
-    return truncateCodePoints(new URL(liveUrl).href, MAX_TAB_URL_CHARS) === expectedUrl;
+    return new URL(raw).href;
   } catch {
-    return false;
+    return null;
   }
 }
+
+type ListedTabIdentity = {
+  window_id: number;
+  full_title: string;
+  truncated_title: string;
+  full_url: string;
+  truncated_url: string;
+};
+
+type ClaimRecord = {
+  snapshot: ClaimedTabSnapshot;
+  full_title: string;
+  full_url: string;
+  pairing_nonce: string;
+};
 
 async function requireTabsPermission(api: OpenTabsBrowserApi): Promise<void> {
   if (typeof api.permissions?.contains !== "function") {
@@ -155,7 +166,44 @@ function toSummary(tab: OpenTabsBrowserTabLike, windowId: number): OpenTabSummar
 }
 
 export function createOpenTabsController(api: OpenTabsBrowserApi): OpenTabsController {
-  const claimedTabs = new Map<number, ClaimedTabSnapshot>();
+  const claimedTabs = new Map<number, ClaimRecord>();
+  const listedTabIdentities = new Map<number, ListedTabIdentity>();
+
+  function matchesObservedTitle(
+    tabId: number,
+    windowId: number,
+    liveTitle: string,
+    expectedTitle: string,
+  ): boolean {
+    if ([...liveTitle].length <= MAX_TAB_TITLE_CHARS) {
+      return liveTitle === expectedTitle;
+    }
+    const listed = listedTabIdentities.get(tabId);
+    return Boolean(
+      listed &&
+        listed.window_id === windowId &&
+        listed.truncated_title === expectedTitle &&
+        listed.full_title === liveTitle,
+    );
+  }
+
+  function matchesObservedUrl(
+    tabId: number,
+    windowId: number,
+    liveUrl: string,
+    expectedUrl: string,
+  ): boolean {
+    if ([...liveUrl].length <= MAX_TAB_URL_CHARS) {
+      return liveUrl === expectedUrl || tryNormalizeUrl(liveUrl) === expectedUrl;
+    }
+    const listed = listedTabIdentities.get(tabId);
+    return Boolean(
+      listed &&
+        listed.window_id === windowId &&
+        listed.truncated_url === expectedUrl &&
+        listed.full_url === liveUrl,
+    );
+  }
 
   return {
     async listOpenTabs(windowId) {
@@ -188,9 +236,23 @@ export function createOpenTabsController(api: OpenTabsBrowserApi): OpenTabsContr
           return (left.id as number) - (right.id as number);
         });
       const truncated = filtered.length > MAX_OPEN_TABS;
+      const bounded = filtered.slice(0, MAX_OPEN_TABS);
+      const summaries = bounded.map((tab) => {
+        const fullTitle = typeof tab.title === "string" ? tab.title : "";
+        const fullUrl = typeof tab.url === "string" ? tab.url : "";
+        const summary = toSummary(tab, windowId);
+        listedTabIdentities.set(summary.tab_id, {
+          window_id: windowId,
+          full_title: fullTitle,
+          truncated_title: summary.title,
+          full_url: fullUrl,
+          truncated_url: summary.url,
+        });
+        return summary;
+      });
       return {
         window_id: windowId,
-        tabs: filtered.slice(0, MAX_OPEN_TABS).map((tab) => toSummary(tab, windowId)),
+        tabs: summaries,
         truncated,
       };
     },
@@ -206,20 +268,29 @@ export function createOpenTabsController(api: OpenTabsBrowserApi): OpenTabsContr
       }
       const liveTitle = typeof tab.title === "string" ? tab.title : "";
       const liveUrl = typeof tab.url === "string" ? tab.url : "";
-      if (!titlesMatchSnapshot(liveTitle, input.title) || !urlsMatchSnapshot(liveUrl, input.url)) {
+      if (
+        !matchesObservedTitle(input.target_tab_id, input.window_id, liveTitle, input.title) ||
+        !matchesObservedUrl(input.target_tab_id, input.window_id, liveUrl, input.url)
+      ) {
         claimedTabs.delete(input.target_tab_id);
         throw Object.assign(
           new Error("target tab title or url no longer matches observed snapshot"),
           { code: "stale_observation" },
         );
       }
+      await input.assertAuthorized?.();
       const snapshot: ClaimedTabSnapshot = {
         tab_id: input.target_tab_id,
         window_id: input.window_id,
         title: input.title,
         url: input.url,
       };
-      claimedTabs.set(input.target_tab_id, snapshot);
+      claimedTabs.set(input.target_tab_id, {
+        snapshot,
+        full_title: liveTitle,
+        full_url: liveUrl,
+        pairing_nonce: input.pairing_nonce ?? "",
+      });
       return {
         claimed: true,
         ...snapshot,
@@ -233,12 +304,18 @@ export function createOpenTabsController(api: OpenTabsBrowserApi): OpenTabsContr
       const targetTabId = input.target_tab_id ?? input.paired_tab_id;
       const isPaired = targetTabId === input.paired_tab_id;
       const claim = isPaired ? undefined : claimedTabs.get(targetTabId);
-      if (!isPaired && !claim) {
+      const callerNonce = input.pairing_nonce ?? "";
+      if (!isPaired && (!claim || claim.pairing_nonce !== callerNonce)) {
         throw Object.assign(new Error("target tab must be claimed via claim_tab before activation"), {
           code: "tab_not_claimed",
         });
       }
       const live = await getTabOrThrow(api, targetTabId);
+      if (claim && claimedTabs.get(targetTabId) !== claim) {
+        throw Object.assign(new Error("claimed tab changed before activation"), {
+          code: "stale_observation",
+        });
+      }
       if (live.windowId !== input.window_id) {
         claimedTabs.delete(targetTabId);
         throw Object.assign(new Error("target tab belongs to a different browser window"), {
@@ -248,13 +325,29 @@ export function createOpenTabsController(api: OpenTabsBrowserApi): OpenTabsContr
       if (claim) {
         const liveTitle = typeof live.title === "string" ? live.title : "";
         const liveUrl = typeof live.url === "string" ? live.url : "";
-        if (!titlesMatchSnapshot(liveTitle, claim.title) || !urlsMatchSnapshot(liveUrl, claim.url)) {
+        if (liveTitle !== claim.full_title || liveUrl !== claim.full_url) {
           claimedTabs.delete(targetTabId);
           throw Object.assign(
             new Error("claimed tab title or url changed before activation"),
             { code: "stale_observation" },
           );
         }
+      }
+      if (input.isHumanPaused?.()) {
+        throw Object.assign(new Error("automation is paused by human"), {
+          code: "paused_by_human",
+        });
+      }
+      await input.assertAuthorized?.();
+      if (input.isHumanPaused?.()) {
+        throw Object.assign(new Error("automation is paused by human"), {
+          code: "paused_by_human",
+        });
+      }
+      if (claim && claimedTabs.get(targetTabId) !== claim) {
+        throw Object.assign(new Error("claimed tab changed before activation"), {
+          code: "stale_observation",
+        });
       }
       if (typeof api.tabs?.update !== "function") {
         throw Object.assign(new Error("browser tabs update API is unavailable"), {
@@ -267,6 +360,20 @@ export function createOpenTabsController(api: OpenTabsBrowserApi): OpenTabsContr
         throw Object.assign(new Error("browser did not confirm tab activation"), {
           code: "tab_activation_unverified",
         });
+      }
+      if (claim) {
+        const postTitle = typeof updated.title === "string" ? updated.title : (typeof live.title === "string" ? live.title : "");
+        const postUrl = typeof updated.url === "string" ? updated.url : (typeof live.url === "string" ? live.url : "");
+        if (
+          claimedTabs.get(targetTabId) !== claim ||
+          postTitle !== claim.full_title ||
+          postUrl !== claim.full_url
+        ) {
+          claimedTabs.delete(targetTabId);
+          throw Object.assign(new Error("claimed tab changed during activation"), {
+            code: "stale_observation",
+          });
+        }
       }
       return {
         activated: true,
@@ -287,15 +394,18 @@ export function createOpenTabsController(api: OpenTabsBrowserApi): OpenTabsContr
 
     clearClaims() {
       claimedTabs.clear();
+      listedTabIdentities.clear();
     },
 
     invalidateTab(tabId) {
       claimedTabs.delete(tabId);
+      listedTabIdentities.delete(tabId);
     },
 
     onTabUpdated(tabId, changeInfo) {
       if (changeInfo.url !== undefined || changeInfo.title !== undefined || changeInfo.status === "loading") {
         claimedTabs.delete(tabId);
+        listedTabIdentities.delete(tabId);
       }
     },
   };

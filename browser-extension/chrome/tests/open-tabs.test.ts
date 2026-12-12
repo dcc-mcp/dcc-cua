@@ -164,3 +164,186 @@ test("claim_tab fails closed on title or URL mismatch and invalidates stale clai
     (err: unknown) => (err as { code?: string }).code === "stale_observation",
   );
 });
+
+test("truncated title or URL listing rejects suffix changes before claim or activation", async () => {
+  const longTitleOld = "A".repeat(256) + "old";
+  const longUrlOld = "https://ci.example.test/" + "a".repeat(2040) + "old";
+  const { api, tabs } = createFakeBrowser({
+    tabsPermission: true,
+    initialTabs: [
+      { id: 10, windowId: 7, title: "Home", url: "https://example.test/", active: true },
+      { id: 11, windowId: 7, title: longTitleOld, url: longUrlOld, active: false },
+    ],
+  });
+  const controller = createOpenTabsController(api);
+  const listed = await controller.listOpenTabs(7);
+  const entry = listed.tabs.find((tab) => tab.tab_id === 11)!;
+  assert.equal([...entry.title].length, 256);
+  assert.equal([...entry.url].length, 2048);
+
+  // Suffix change before claim must fail closed even though truncated prefix matches.
+  tabs[1]!.title = "A".repeat(256) + "new";
+  await assert.rejects(
+    () =>
+      controller.claimTab({
+        window_id: 7,
+        target_tab_id: 11,
+        title: entry.title,
+        url: entry.url,
+        pairing_nonce: "p1",
+      }),
+    (err: unknown) => (err as { code?: string }).code === "stale_observation",
+  );
+
+  // Restore exact suffix, re-list, claim cleanly, then mutate URL suffix before activateTab.
+  tabs[1]!.title = longTitleOld;
+  await controller.listOpenTabs(7);
+  await controller.claimTab({
+    window_id: 7,
+    target_tab_id: 11,
+    title: entry.title,
+    url: entry.url,
+    pairing_nonce: "p1",
+  });
+  tabs[1]!.url = "https://ci.example.test/" + "a".repeat(2040) + "new";
+  await assert.rejects(
+    () => controller.activateTab({ window_id: 7, paired_tab_id: 10, target_tab_id: 11, pairing_nonce: "p1" }),
+    (err: unknown) => (err as { code?: string }).code === "stale_observation",
+  );
+});
+
+test("claims are bound to pairing nonce and fail closed on revocation, pause, invalidation, and post-update drift", async () => {
+  const { api, tabs, updateCalls } = createFakeBrowser({
+    tabsPermission: true,
+    initialTabs: [
+      { id: 10, windowId: 7, title: "Home", url: "https://example.test/", active: true },
+      { id: 11, windowId: 7, title: "Target", url: "https://ci.example.test/1", active: false },
+    ],
+  });
+  let paused = false;
+  let revoked = false;
+  let holdGetGate: Promise<void> | null = null;
+  let notifyGetEntered: (() => void) | null = null;
+  const origGet = api.tabs.get;
+  api.tabs.get = async (tabId: number) => {
+    const res = await origGet(tabId);
+    if (holdGetGate) {
+      const gate = holdGetGate;
+      holdGetGate = null;
+      notifyGetEntered?.();
+      notifyGetEntered = null;
+      await gate;
+    }
+    return res;
+  };
+  let mutateDuringUpdate = false;
+  const origUpdate = api.tabs.update;
+  api.tabs.update = async (tabId: number, props: { active?: boolean }) => {
+    const res = await origUpdate(tabId, props);
+    if (mutateDuringUpdate) {
+      res.url = "https://evil.example.test/after";
+    }
+    return res;
+  };
+  const assertAuthorized = async () => {
+    if (revoked) throw Object.assign(new Error("revoked"), { code: "pairing_mismatch" });
+  };
+
+  const controller = createOpenTabsController(api);
+
+  // Revocation while claim awaits tabs.get prevents storing claim.
+  let resumeGet!: () => void;
+  let enteredGet = new Promise<void>((resolve) => {
+    notifyGetEntered = resolve;
+  });
+  holdGetGate = new Promise<void>((resolve) => {
+    resumeGet = resolve;
+  });
+  const pendingClaim = controller.claimTab({
+    window_id: 7,
+    target_tab_id: 11,
+    title: "Target",
+    url: "https://ci.example.test/1",
+    pairing_nonce: "pairing-a",
+    assertAuthorized,
+  });
+  await enteredGet;
+  revoked = true;
+  resumeGet();
+  await assert.rejects(pendingClaim, (err: unknown) => (err as { code?: string }).code === "pairing_mismatch");
+  await assert.rejects(
+    () => controller.activateTab({ window_id: 7, paired_tab_id: 10, target_tab_id: 11, pairing_nonce: "pairing-a" }),
+    (err: unknown) => (err as { code?: string }).code === "tab_not_claimed",
+  );
+
+  // Claim under pairing-a succeeds even while human-paused, cannot be used by pairing-b.
+  revoked = false;
+  paused = true;
+  await controller.claimTab({
+    window_id: 7,
+    target_tab_id: 11,
+    title: "Target",
+    url: "https://ci.example.test/1",
+    pairing_nonce: "pairing-a",
+    assertAuthorized,
+  });
+  await assert.rejects(
+    () => controller.activateTab({ window_id: 7, paired_tab_id: 10, target_tab_id: 11, pairing_nonce: "pairing-b" }),
+    (err: unknown) => (err as { code?: string }).code === "tab_not_claimed",
+  );
+  // Paused activation rejects before tabs.update.
+  await assert.rejects(
+    () =>
+      controller.activateTab({
+        window_id: 7,
+        paired_tab_id: 10,
+        target_tab_id: 11,
+        pairing_nonce: "pairing-a",
+        assertAuthorized,
+        isHumanPaused: () => paused,
+      }),
+    (err: unknown) => (err as { code?: string }).code === "paused_by_human",
+  );
+  assert.equal(updateCalls.length, 0);
+
+  // Mid-flight invalidation during getTabOrThrow fails before tabs.update.
+  paused = false;
+  enteredGet = new Promise<void>((resolve) => {
+    notifyGetEntered = resolve;
+  });
+  holdGetGate = new Promise<void>((resolve) => {
+    resumeGet = resolve;
+  });
+  const pendingActivate = controller.activateTab({
+    window_id: 7,
+    paired_tab_id: 10,
+    target_tab_id: 11,
+    pairing_nonce: "pairing-a",
+    assertAuthorized,
+    isHumanPaused: () => paused,
+  });
+  await enteredGet;
+  controller.invalidateTab(11);
+  resumeGet();
+  await assert.rejects(pendingActivate, (err: unknown) => (err as { code?: string }).code === "stale_observation");
+  assert.equal(updateCalls.length, 0);
+
+  // Post-activation URL change rejects receipt with stale_observation and clears claim.
+  await controller.claimTab({
+    window_id: 7,
+    target_tab_id: 11,
+    title: "Target",
+    url: "https://ci.example.test/1",
+    pairing_nonce: "pairing-a",
+  });
+  mutateDuringUpdate = true;
+  await assert.rejects(
+    () => controller.activateTab({ window_id: 7, paired_tab_id: 10, target_tab_id: 11, pairing_nonce: "pairing-a" }),
+    (err: unknown) => (err as { code?: string }).code === "stale_observation",
+  );
+  await assert.rejects(
+    () => controller.activateTab({ window_id: 7, paired_tab_id: 10, target_tab_id: 11, pairing_nonce: "pairing-a" }),
+    (err: unknown) => (err as { code?: string }).code === "tab_not_claimed",
+  );
+  tabs[1]!.url = "https://ci.example.test/1";
+});

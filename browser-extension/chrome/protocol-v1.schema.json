@@ -326,7 +326,7 @@
         "session_nonce": { "$ref": "#/$defs/session_nonce" },
         "tab_id": { "$ref": "#/$defs/tab_id" },
         "target_tab_id": { "$ref": "#/$defs/tab_id" },
-        "title": { "type": "string", "minLength": 0, "maxLength": 512 },
+        "title": { "type": "string", "minLength": 0, "maxLength": 256, "pattern": "^[^\\u0000-\\u001f\\u007f]*$" },
         "url": { "type": "string", "minLength": 1, "maxLength": 2048, "pattern": "^https?://" }
       },
       "required": ["schema", "request_id", "method", "session_nonce", "tab_id", "target_tab_id", "title", "url"]

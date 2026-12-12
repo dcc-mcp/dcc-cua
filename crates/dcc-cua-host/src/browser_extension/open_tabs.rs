@@ -21,6 +21,67 @@ pub fn validate_browser_open_tab_command(method: &str, params: &Value) -> Result
     TaskOpenTabCommand::parse(method, params).map(|_| ())
 }
 
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn authorize_tab_activation_scope(
+    authorization_host: Option<&dyn crate::TrustedTaskAuthorizationHost>,
+    lease: Option<&crate::task_authorization::TrustedTaskAuthorizationLease>,
+    session_id: &str,
+    task_grant_id: &str,
+    window_capability: &str,
+    target_process_id: u32,
+    target_window_handle: u64,
+    expected_origin: &str,
+) -> Result<(), HostError> {
+    let Some(lease) = lease else {
+        return Ok(());
+    };
+    if !lease
+        .allowed_actions
+        .iter()
+        .any(|scope| scope.allows_browser_tab_activation(Some(expected_origin)))
+    {
+        return Err(HostError::coded_protocol(
+            HostProtocolErrorCode::TaskAuthorizationDenied,
+            "browser tab activation requires its exact-origin task action scope",
+        ));
+    }
+    let Some(authorization_host) = authorization_host else {
+        return Ok(());
+    };
+    let confirmation =
+        crate::action_confirmation::TrustedActionConfirmationRequest::for_bound_window_action_value(
+            crate::action_confirmation::ConfirmationBinding::window(
+                session_id,
+                task_grant_id,
+                window_capability,
+                crate::action_confirmation::ConfirmationWindowIdentity {
+                    process_id: target_process_id,
+                    window_handle: target_window_handle,
+                },
+                "browser-extension-activate-tab",
+                None,
+            ),
+            "browser_extension_input",
+            json!({
+                "action": "browser_activate_tab",
+                "browser_origin": expected_origin,
+            }),
+        )?;
+    let outcome = crate::task_authorization::authorize_task_scoped_action(
+        Some(authorization_host),
+        Some(lease),
+        &confirmation,
+    )
+    .await;
+    if outcome != crate::task_authorization::TaskAuthorizationOutcome::Allowed {
+        return Err(HostError::coded_protocol(
+            HostProtocolErrorCode::TaskAuthorizationDenied,
+            "browser tab activation is outside or revoked from the trusted task authorization",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) enum TaskOpenTabCommand {
     List,
     Claim {

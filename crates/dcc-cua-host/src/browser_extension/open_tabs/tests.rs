@@ -133,3 +133,146 @@ fn claim_tab_and_activate_tab_reject_bad_origins_and_parameters() {
     let activate = TaskOpenTabCommand::parse("activate_tab", &json!({"tab_id": 15})).unwrap();
     assert!(activate.requires_browser_input());
 }
+
+#[rstest]
+#[tokio::test]
+async fn activate_tab_requires_exact_origin_browser_activate_tab_scope() {
+    use crate::action_confirmation::ConfirmationWindowIdentity;
+    use crate::task_authorization::{TaskAuthorizationBinding, issue_task_authorization};
+    use crate::{
+        TrustedTaskActionScope, TrustedTaskAuthorizationRegistration,
+        TrustedTaskAuthorizationTarget, trusted_task_authorization_broker,
+    };
+
+    let (issuer, authority) = trusted_task_authorization_broker();
+    let expires = crate::session_events::observed_at_millis() + 60_000;
+
+    // Empty allowed_actions (even if allow_browser_input is true) must deny activate_tab.
+    let empty_receipt = issuer
+        .register(TrustedTaskAuthorizationRegistration {
+            connection_id: None,
+            task_id: None,
+            task_grant_id: "grant-empty".into(),
+            application_label: "Browser".into(),
+            target: TrustedTaskAuthorizationTarget::ExactWindow {
+                process_id: 42,
+                window_handle: 77,
+            },
+            allowed_host_methods: vec!["browser_extension_call".into()],
+            allowed_actions: vec![],
+            allowed_browser_origins: vec!["https://example.com".into()],
+            browser_scope: None,
+            recording_output_dir: None,
+            recording_audio_grant: None,
+            capture_preparation: None,
+            expires_at_unix_ms: expires,
+        })
+        .unwrap();
+    let empty_lease = issue_task_authorization(
+        Some(authority.as_ref()),
+        TaskAuthorizationBinding::window(
+            "conn-1",
+            &empty_receipt.authorization_id,
+            "sess-1",
+            "grant-empty",
+            "Browser",
+            &empty_receipt.window_capability,
+            ConfirmationWindowIdentity {
+                process_id: 42,
+                window_handle: 77,
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    let denied = authorize_tab_activation_scope(
+        Some(authority.as_ref()),
+        Some(&empty_lease),
+        "sess-1",
+        "grant-empty",
+        &empty_receipt.window_capability,
+        42,
+        77,
+        "https://example.com",
+    )
+    .await
+    .unwrap_err();
+    assert!(matches!(
+        denied,
+        HostError::CodedProtocol {
+            code: HostProtocolErrorCode::TaskAuthorizationDenied,
+            ..
+        }
+    ));
+
+    // Exact-origin browser_activate_tab scope succeeds for that origin and denies others.
+    let granted_receipt = issuer
+        .register(TrustedTaskAuthorizationRegistration {
+            connection_id: None,
+            task_id: None,
+            task_grant_id: "grant-ok".into(),
+            application_label: "Browser".into(),
+            target: TrustedTaskAuthorizationTarget::ExactWindow {
+                process_id: 42,
+                window_handle: 77,
+            },
+            allowed_host_methods: vec!["browser_extension_call".into()],
+            allowed_actions: vec![TrustedTaskActionScope {
+                action: "browser_activate_tab".into(),
+                input_kind: "browser".into(),
+                secret_input: false,
+                authorization_category: "external_effect".into(),
+                browser_origin: Some("https://example.com".into()),
+            }],
+            allowed_browser_origins: vec!["https://example.com".into()],
+            browser_scope: None,
+            recording_output_dir: None,
+            recording_audio_grant: None,
+            capture_preparation: None,
+            expires_at_unix_ms: expires,
+        })
+        .unwrap();
+    let granted_lease = issue_task_authorization(
+        Some(authority.as_ref()),
+        TaskAuthorizationBinding::window(
+            "conn-2",
+            &granted_receipt.authorization_id,
+            "sess-2",
+            "grant-ok",
+            "Browser",
+            &granted_receipt.window_capability,
+            ConfirmationWindowIdentity {
+                process_id: 42,
+                window_handle: 77,
+            },
+        ),
+    )
+    .await
+    .unwrap();
+    authorize_tab_activation_scope(
+        Some(authority.as_ref()),
+        Some(&granted_lease),
+        "sess-2",
+        "grant-ok",
+        &granted_receipt.window_capability,
+        42,
+        77,
+        "https://example.com",
+    )
+    .await
+    .unwrap();
+    assert!(
+        authorize_tab_activation_scope(
+            Some(authority.as_ref()),
+            Some(&granted_lease),
+            "sess-2",
+            "grant-ok",
+            &granted_receipt.window_capability,
+            42,
+            77,
+            "https://other.test",
+        )
+        .await
+        .is_err()
+    );
+}

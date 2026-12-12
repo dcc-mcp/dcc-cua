@@ -14,6 +14,8 @@ import {
   MAX_UPLOAD_CHUNK_BASE64_CHARS,
   MAX_UPLOAD_FILES,
   MAX_UPLOAD_FILE_BYTES,
+  PROTOCOL_SCHEMA,
+  validateNativeRequest,
 } from "../protocol.ts";
 
 function jsonFile(path: string): unknown {
@@ -57,6 +59,7 @@ test("runtime bounds stay synchronized with the published schema", () => {
         };
       };
       set_input_files: { properties: { files: { maxItems: number } } };
+      claim_tab: { properties: { title: { maxLength: number; pattern: string } } };
     };
   };
 
@@ -70,4 +73,26 @@ test("runtime bounds stay synchronized with the published schema", () => {
   assert.equal(schema.$defs.upload_chunk.properties.total_chunks.maximum, MAX_UPLOAD_CHUNKS_PER_FILE);
   assert.equal(schema.$defs.upload_chunk.properties.data_base64.maxLength, MAX_UPLOAD_CHUNK_BASE64_CHARS);
   assert.equal(schema.$defs.set_input_files.properties.files.maxItems, MAX_UPLOAD_FILES);
+  assert.equal(schema.$defs.claim_tab.properties.title.maxLength, 256);
+
+  const rawSchema = jsonFile("../protocol-v1.schema.json") as Record<string, unknown>;
+  const validate = new Ajv2020({ allErrors: true, strict: true }).compile(rawSchema);
+  const claimBase = {
+    schema: PROTOCOL_SCHEMA,
+    request_id: "req-claim-sync",
+    method: "claim_tab",
+    session_nonce: "nonce-1",
+    tab_id: 7,
+    target_tab_id: 12,
+    url: "https://ci.example.test/jobs",
+  };
+  const valid256 = { ...claimBase, title: "A".repeat(256) };
+  assert.equal(validate(valid256), true);
+  assert.equal(validateNativeRequest(valid256).method, "claim_tab");
+
+  for (const invalidTitle of ["A".repeat(257), "Line1\nLine2", "Bell\u0007Title"]) {
+    const candidate = { ...claimBase, title: invalidTitle };
+    assert.equal(validate(candidate), false, `schema accepted ${JSON.stringify(invalidTitle)}`);
+    assert.throws(() => validateNativeRequest(candidate));
+  }
 });

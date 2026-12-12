@@ -287,6 +287,7 @@ export default defineBackground(() => {
 
   function connectNative(pairing: Pairing): void {
     const previous = nativePort;
+    openTabs.clearClaims();
     const port = browser.runtime.connectNative(NATIVE_HOST);
     nativePort = port;
     nativePortReleased = false;
@@ -457,8 +458,9 @@ export default defineBackground(() => {
           target_tab_id: request.target_tab_id,
           title: request.title,
           url: request.url,
+          pairing_nonce: pairing.session_nonce,
+          assertAuthorized: assertTabGroupAuthorized,
         });
-        await assertTabGroupAuthorized();
         recordAction("claim_tab", pairing.origin, `tab#${result.tab_id}`, "ok");
         port.postMessage(successResponse(request.request_id, result));
         return;
@@ -468,8 +470,10 @@ export default defineBackground(() => {
           window_id: pairing.window_id,
           paired_tab_id: pairing.tab_id,
           target_tab_id: request.target_tab_id,
+          pairing_nonce: pairing.session_nonce,
+          assertAuthorized: assertTabGroupAuthorized,
+          isHumanPaused: () => humanPaused,
         });
-        await assertTabGroupAuthorized();
         recordAction("activate_tab", pairing.origin, `tab#${result.tab_id}`, "ok");
         port.postMessage(successResponse(request.request_id, result));
         return;

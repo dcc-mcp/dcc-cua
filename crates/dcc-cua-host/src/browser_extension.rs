@@ -300,6 +300,17 @@ impl ResidentBrowserExtensionState {
                 ));
             }
             if command.requires_browser_input() {
+                open_tabs::authorize_tab_activation_scope(
+                    Some(authorization_host),
+                    Some(&self.lease),
+                    &self.session_id,
+                    &self.task_grant_id,
+                    &self.window_capability,
+                    self.target_process_id,
+                    self.target_window_handle,
+                    expected_origin,
+                )
+                .await?;
                 self.observation = None;
             }
             return Ok(());
@@ -839,6 +850,19 @@ pub(super) async fn route_host_request(
                             HostProtocolErrorCode::BrowserInputNotGranted,
                             "browser input is not granted for the logical task session",
                         ));
+                    }
+                    if command.requires_browser_input() {
+                        open_tabs::authorize_tab_activation_scope(
+                            services.task_authorization_host.as_deref(),
+                            host.task_authorization.as_ref(),
+                            &session_id,
+                            &task_grant_id,
+                            &window_capability,
+                            host.target_process_id,
+                            host.target_window_handle,
+                            &expected_origin,
+                        )
+                        .await?;
                     }
                     let remaining = host
                         .task_authorization

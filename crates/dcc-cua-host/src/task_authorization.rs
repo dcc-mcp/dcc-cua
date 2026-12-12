@@ -261,6 +261,7 @@ impl TrustedTaskActionScope {
             "browser_extension_navigate"
                 | "browser_extension_set_input_files"
                 | "browser_extension_pair"
+                | "browser_activate_tab"
         ) {
             return Some(Self {
                 action: action.into(),
