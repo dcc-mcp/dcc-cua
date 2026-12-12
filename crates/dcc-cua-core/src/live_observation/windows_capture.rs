@@ -381,7 +381,11 @@ impl WindowsLiveCapture {
         matches!(self, Self::Prepared(_) | Self::VerifiedVisible)
     }
 
-    fn next_frame(&mut self, target: WindowsLiveTarget) -> ComputerUseResult<WindowsCapturedFrame> {
+    fn next_frame(
+        &mut self,
+        target: WindowsLiveTarget,
+        service: &mut dyn FnMut(),
+    ) -> ComputerUseResult<WindowsCapturedFrame> {
         let validation_started = Instant::now();
         crate::interactive_desktop::require_exact_window_observation_available()?;
         if let Self::Prepared(guard) = self {
@@ -438,13 +442,15 @@ impl WindowsLiveCapture {
         validate_live_native_evidence(&before, &before, false)?;
         let source_started = Instant::now();
         let result = match self {
-            Self::Persistent(capture) => match capture.next_measured_frame(FIRST_FRAME_TIMEOUT) {
-                Ok(frame) => Ok((frame, "persistent_wgc")),
-                Err(error) if error.geometry_failure().is_some() => {
-                    return Err(map_live_wgc_error(error));
+            Self::Persistent(capture) => {
+                match capture.next_measured_frame_with_service(FIRST_FRAME_TIMEOUT, Some(service)) {
+                    Ok(frame) => Ok((frame, "persistent_wgc")),
+                    Err(error) if error.geometry_failure().is_some() => {
+                        return Err(map_live_wgc_error(error));
+                    }
+                    Err(_) => self.reinitialize(target, "reinitialized_wgc_recovery", service),
                 }
-                Err(_) => self.reinitialize(target, "reinitialized_wgc_recovery"),
-            },
+            }
             Self::Uninitialized => self.reinitialize(
                 target,
                 if target.route == ExactWindowCaptureRoute::VerifiedVisible {
@@ -452,6 +458,7 @@ impl WindowsLiveCapture {
                 } else {
                     "persistent_wgc"
                 },
+                service,
             ),
             Self::VerifiedVisible => unreachable!("visible producer returned above"),
             Self::Prepared(_) => unreachable!("prepared producer returned above"),
@@ -500,6 +507,7 @@ impl WindowsLiveCapture {
         &mut self,
         target: WindowsLiveTarget,
         capture_mode: &'static str,
+        service: &mut dyn FnMut(),
     ) -> ComputerUseResult<(dcc_cua_platform_windows::PersistentWgcFrame, &'static str)> {
         let mut capture = dcc_cua_platform_windows::PersistentWgcCapture::new(
             target.process_id,
@@ -507,7 +515,7 @@ impl WindowsLiveCapture {
         )
         .map_err(map_live_wgc_error)?;
         let frame = capture
-            .next_measured_frame(FIRST_FRAME_TIMEOUT)
+            .next_measured_frame_with_service(FIRST_FRAME_TIMEOUT, Some(service))
             .map_err(map_live_wgc_error)?;
         *self = Self::Persistent(capture);
         Ok((frame, capture_mode))
@@ -528,6 +536,24 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
     } = context;
     let interval = Duration::from_secs_f64(1.0 / f64::from(fps));
     let mut sequence = 0_u64;
+    // The owner is the only thread allowed to validate the original proof.
+    // Reuse this path at frame boundaries and during interruptible WGC waits.
+    let service_pending =
+        |held_exclusion: Option<&crate::execution_fence::CaptureExclusionGuard>| {
+            let Some(work) = publications.take() else {
+                return false;
+            };
+            service_native_publication(
+                work,
+                target,
+                preparation.as_ref(),
+                capture_exclusion.as_ref(),
+                held_exclusion,
+                &sender,
+                &shutdown,
+            );
+            true
+        };
     let mut capture = preparation.as_ref().map_or_else(
         || WindowsLiveCapture::new(target),
         |guard| WindowsLiveCapture::Prepared(guard.clone()),
@@ -546,16 +572,7 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
         let recording_precheck = Duration::ZERO;
         // The producer services its single outstanding control request before
         // starting another frame, so it never races itself for exclusion.
-        if let Some(work) = publications.take() {
-            service_native_publication(
-                work,
-                target,
-                preparation.as_ref(),
-                capture_exclusion.as_ref(),
-                None,
-                &sender,
-                &shutdown,
-            );
+        if service_pending(None) {
             continue;
         }
         let capture_started = Instant::now();
@@ -575,7 +592,9 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
                 None
             };
             let exclusion_acquire = capture_started.elapsed();
-            let frame = capture.next_frame(target)?;
+            let frame = capture.next_frame(target, &mut || {
+                service_pending(exclusion.as_ref());
+            })?;
             Ok((frame, exclusion, exclusion_acquire))
         })();
         match captured {
@@ -721,17 +740,7 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
                 drop(admission);
                 // A request queued during readback borrows this already owned
                 // guard. It never performs a nested exclusion acquisition.
-                if let Some(work) = publications.take() {
-                    service_native_publication(
-                        work,
-                        target,
-                        preparation.as_ref(),
-                        capture_exclusion.as_ref(),
-                        exclusion.as_ref(),
-                        &sender,
-                        &shutdown,
-                    );
-                }
+                service_pending(exclusion.as_ref());
             }
             Err(error) => {
                 let error = target.require_instance().err().unwrap_or(error);
