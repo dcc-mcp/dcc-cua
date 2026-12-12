@@ -1,14 +1,14 @@
 # Browser artwork provenance
 
 These store assets derive from the repository's native vector **Voxy × DCC-CUA**
-brand mark (`assets/brand/dcc-mcp-voxy-mark.svg`), rendered deterministically via
-`resvg` on 2026-12-03. They are original brand artwork, not product screenshots
+brand mark (`assets/brand/dcc-mcp-voxy-mark.svg`), and promo-source.svg, rendered via
+`resvg` on 2026-12-12. They are original brand artwork, not product screenshots
 or evidence of store approval.
 
 | Source | SHA-256 |
 | --- | --- |
-| `browser-icon-source.png` | `a1e4159e0d0016b042ecaf95303e85afad86671c17b8becaafd8b48ea42a8505` |
-| `promo-source.png` | `ea87f047b834d5398fda76da5ea8ff572680474f2c097fd33a29da7cf00c8d74` |
+| `browser-icon-source.png` | `aad29b150e2656027870d222cd00bd20a4bc443d2dd949af584965b5f6860c42` |
+| `promo-source.png` | `f946134968a6e12bae76d6a227f49e68f2c961d264206613432df8de6bf4a51f` |
 
 The icon source uses the rounded deep-navy Voxy × CUA squircle on a transparent
 canvas. The 128px packaged variant adds 16px of real transparent padding; it does
