@@ -16,6 +16,7 @@ use crate::{
 
 pub(crate) const WS_POPUP_BIT: u32 = 0x8000_0000;
 pub(crate) const WS_CHILD_BIT: u32 = 0x4000_0000;
+#[cfg(windows)]
 pub(crate) const MAX_RELATED_POPUPS: usize = 16;
 
 const EXCLUDED_SHELL_CLASSES: &[&str] = &[
