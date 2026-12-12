@@ -108,6 +108,7 @@ impl ComputerUseSession {
         observation: ComputerUseObservation,
         deadline: Option<Instant>,
         generation: u64,
+        preserve_batch_observation: bool,
     ) -> ComputerUseResult<ComputerUseToolResult> {
         use std::sync::atomic::AtomicBool;
         struct Cancel(Arc<AtomicBool>);
@@ -136,11 +137,16 @@ impl ComputerUseSession {
         let cancel = Cancel(Arc::new(AtomicBool::new(false)));
         let cancelled = Arc::clone(&cancel.0);
         let action = action.clone();
-        self.invalidate_action_observations();
+        if !preserve_batch_observation {
+            self.invalidate_action_observations();
+        }
         let result = unix_pixels::operate(handle, move |bound| {
             bound.guarded_action(action, observation, deadline, generation, cancelled)
         })
         .await;
+        if result.is_err() {
+            self.invalidate_action_observations();
+        }
         let result = self.finish_observation_sensitive_attempt(result)?;
         Ok(self.complete_action(result))
     }

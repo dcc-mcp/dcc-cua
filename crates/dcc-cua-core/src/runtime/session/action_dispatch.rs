@@ -93,6 +93,7 @@ impl ComputerUseSession {
                     observation,
                     authorization_deadline,
                     pixel_started_generation,
+                    preserve_batch_observation,
                 )
                 .await;
         }
