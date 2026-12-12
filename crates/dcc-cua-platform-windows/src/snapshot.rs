@@ -37,6 +37,7 @@ pub(crate) struct ElementFence {
 pub(crate) struct SnapshotState {
     pub id: String,
     pub fences: Vec<ElementFence>,
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub batch_mutated: bool,
 }
 
