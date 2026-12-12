@@ -21,3 +21,10 @@ threads-required = "num-cpus"
 [[profile.default.overrides]]
 filter = 'package(dcc-cua-e2e) & test(windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_input)'
 threads-required = "num-cpus"
+
+# Host tests that take the foreground input turn contend for one cross-process
+# desktop event. RejectInFlight turns fail fast when another test holds it, so
+# these tests must run alone to keep the queue-state assertions deterministic.
+[[profile.default.overrides]]
+filter = 'package(dcc-cua-host) & test(/(raw_input_reject_in_flight_fails_fast_when_busy|raw_input_turn_remains_exclusive_through_post_action_capture|non_input_work_does_not_queue_behind_a_foreground_action|semantic_session_raw_input_revalidates_revocation_after_waiting_for_its_turn|routine_click_requires_its_explicit_task_scope_before_core_dispatch)/)'
+threads-required = "num-cpus"
