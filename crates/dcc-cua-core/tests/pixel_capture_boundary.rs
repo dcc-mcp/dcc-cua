@@ -66,6 +66,7 @@ fn exact_source_first_capture_instance_boundary() {
         "pub(super) fn validate_redaction_fence",
         "fn validate_final_exact_window_pixel_instance",
         "fn validate_exact_window_pixel_source",
+        "pub(super) fn validate_exact_window_pixel_continuity",
         "pub(super) fn validate_final_exact_window_pixel_publication",
         "pub(super) fn validate_native_exact_window_pixel_evidence",
     ] {
@@ -73,6 +74,7 @@ fn exact_source_first_capture_instance_boundary() {
         selected.push('\n');
     }
     selected.push_str(&item(runtime, "struct ExactWindowCapture").replace("pub(super) ", ""));
+    selected.push_str(item(runtime, "impl ExactWindowCapture {"));
     for marker in [
         "fn exact_capture_diagnostic(",
         "fn map_visible_capture_error(",
@@ -180,6 +182,7 @@ fn exact_source_first_capture_instance_boundary() {
     // Retain each real method through every native capture/final fence. Only
     // the successful serialization tail becomes a counted publication sink.
     methods.push_str(item(observation, "async fn capture_window_pixels("));
+    methods.push_str(item(observation, "async fn acquire_exact_pixel_pair("));
     for (marker, tail) in [
         (
             "async fn capture_window_pixels_with_diagnostics(",

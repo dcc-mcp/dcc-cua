@@ -28,11 +28,69 @@ pub(super) struct ExactWindowCapture {
     #[cfg(windows)]
     pub(super) native_evidence: dcc_cua_platform_windows::ExactWindowPixelEvidence,
     #[cfg(windows)]
+    clear_before_capture: bool,
+    #[cfg(windows)]
     pub(super) redacted_regions: Vec<[i32; 4]>,
 }
 
 #[cfg(windows)]
 static EXACT_WINDOW_CAPTURE_GENERATION: AtomicU64 = AtomicU64::new(1);
+
+#[cfg(windows)]
+impl ExactWindowCapture {
+    pub(super) fn publication_fence(&self) -> ExactWindowPixelPublicationFence {
+        ExactWindowPixelPublicationFence {
+            geometry: ExactWindowPixelGeometry {
+                bounds: self.bounds,
+                dpi: self.dpi,
+            },
+            source_rect: self.source_rect,
+            generation: self.generation,
+            mode: self.mode,
+            instance: self.native_evidence.instance.into(),
+            native_visible_bounds: self.native_evidence.visible_bounds,
+            wgc_geometry: self.wgc_geometry,
+        }
+    }
+
+    pub(super) fn is_clear_owned_frame(&self, target: &WindowTarget) -> bool {
+        let evidence = &self.native_evidence;
+        self.clear_before_capture
+            && target.is_foreground
+            && evidence.process_id == target.pid
+            && evidence.window_handle == target.window_id
+            && evidence.instance.owner_window_handle != 0
+            && evidence.instance.owner_window_handle != target.window_id
+            && evidence.unobscured
+            && evidence.visibility_failure.is_none()
+            && self.redacted_regions.is_empty()
+            && matches!(
+                self.mode,
+                ExactWindowPixelCaptureMode::WindowContent
+                    | ExactWindowPixelCaptureMode::VisibleDesktopCrop
+            )
+    }
+
+    fn require_recapture_foreground(
+        evidence: &dcc_cua_platform_windows::ExactWindowPixelEvidence,
+    ) -> ComputerUseResult<()> {
+        let state = dcc_cua_platform_windows::exact_window_native_state(
+            evidence.process_id,
+            evidence.window_handle,
+        )
+        .map_err(|error| {
+            ComputerUseError::new(ComputerUseErrorCode::InvalidTarget, error.to_string())
+        })?;
+        validate_live_final_native_state(evidence, &state)?;
+        if !state.foreground {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::StaleObservation,
+                "the exact owned window lost foreground during mode recapture",
+            ));
+        }
+        Ok(())
+    }
+}
 
 #[cfg(windows)]
 pub(super) fn attach_capture_visibility(
@@ -511,7 +569,7 @@ pub(super) async fn capture_exact_window(
     window_id: u64,
     purpose: FramePurpose,
 ) -> ComputerUseResult<ExactWindowCapture> {
-    capture_exact_window_with_diagnostics(process_id, window_id, false, purpose).await
+    capture_exact_window_with_diagnostics(process_id, window_id, false, purpose, None).await
 }
 
 #[cfg(windows)]
@@ -520,6 +578,7 @@ pub(super) async fn capture_exact_window_with_diagnostics(
     window_id: u64,
     diagnostics_enabled: bool,
     purpose: crate::capture_diagnostics::FramePurpose,
+    strict_visible_after: Option<(dcc_cua_platform_windows::ExactWindowPixelEvidence, u64)>,
 ) -> ComputerUseResult<ExactWindowCapture> {
     crate::spawn_blocking_with_trusted_buddy_pid(move || {
 struct ExactWgcCaptureRequest {
@@ -638,6 +697,7 @@ fn capture_exact_wgc_content(
         bounds: after.bounds,
         source_rect: geometry.source_rect,
         native_evidence: after,
+        clear_before_capture: before.unobscured,
         redacted_regions: Vec::new(),
     })
 }
@@ -707,6 +767,7 @@ fn capture_exact_print_window_content(
         bounds: after.bounds,
         source_rect: capture.bounds,
         native_evidence: after,
+        clear_before_capture: before.unobscured,
         redacted_regions: Vec::new(),
     })
 }
@@ -730,9 +791,21 @@ fn capture_exact_print_window_content(
         )?;
         let route = dcc_cua_platform_windows::exact_window_capture_route(process_id, window_id)
             .map_err(|error| map_capture_identity_error(process_id, window_id, error))?;
-        if route == dcc_cua_platform_windows::ExactWindowCaptureRoute::VerifiedVisible {
-            let visible = match capture_verified_visible_bgra(process_id, window_id, before, true) {
+        if let Some((previous, _)) = strict_visible_after {
+            // Reject a replaced HWND, a resize or a blocker before reading any
+            // more pixels. The owner is identity evidence, never a new target.
+            validate_native_exact_window_pixel_evidence(
+                &previous,
+                &before,
+                ExactWindowPixelCaptureMode::VisibleDesktopCrop,
+            )?;
+            ExactWindowCapture::require_recapture_foreground(&before)?;
+        }
+        let strict = strict_visible_after.is_some();
+        if strict || route == dcc_cua_platform_windows::ExactWindowCaptureRoute::VerifiedVisible {
+            let visible = match capture_verified_visible_bgra(process_id, window_id, before, !strict) {
                 Ok(visible) => visible,
+                Err(error) if strict => return Err(error),
                 Err(mut visible_error) => {
                     let can_try_wgc = visible_error.code == ComputerUseErrorCode::CaptureFailed
                         && visible_error
@@ -793,6 +866,15 @@ fn capture_exact_print_window_content(
                     return Err(visible_error);
                 }
             };
+            if let Some((_, previous_generation)) = strict_visible_after {
+                ExactWindowCapture::require_recapture_foreground(&visible.evidence)?;
+                if visible.generation <= previous_generation || !visible.capture.redacted_regions.is_empty() {
+                    return Err(ComputerUseError::new(
+                        ComputerUseErrorCode::StaleObservation,
+                        "the owned window recapture did not produce a fresh, fully visible frame",
+                    ));
+                }
+            }
             let capture_to_raw_elapsed = capture_started.elapsed();
             let encoded = crate::capture_diagnostics::prepare_exact_frame(
                 &visible.capture.bgra,
@@ -809,7 +891,11 @@ fn capture_exact_print_window_content(
                 wgc_geometry: None,
                 backend: "dcc-cua-visible-exact-window",
                 source: dcc_cua_showcase::NativeFrameSource::VerifiedVisible,
-                fallback: "same_executable_multi_window_exact_visible_proof",
+                fallback: if strict {
+                    "owned_window_mode_change_verified_visible_recapture"
+                } else {
+                    "same_executable_multi_window_exact_visible_proof"
+                },
                 mode: if visible.capture.redacted_regions.is_empty() {
                     ExactWindowPixelCaptureMode::VisibleDesktopCrop
                 } else {
@@ -820,6 +906,7 @@ fn capture_exact_print_window_content(
                 bounds: visible.evidence.bounds,
                 source_rect: visible.capture.bounds,
                 native_evidence: visible.evidence,
+                clear_before_capture: before.unobscured,
                 redacted_regions: visible.capture.redacted_regions,
             });
         }
@@ -885,6 +972,7 @@ fn capture_exact_print_window_content(
             bounds: visible.evidence.bounds,
             source_rect: visible.capture.bounds,
             native_evidence: visible.evidence,
+            clear_before_capture: before.unobscured,
             redacted_regions: visible.capture.redacted_regions,
         })
     })

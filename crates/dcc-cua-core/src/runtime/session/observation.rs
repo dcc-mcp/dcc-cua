@@ -855,30 +855,8 @@ impl ComputerUseSession {
             validate_final_exact_window_pixel_publication(
                 target,
                 &final_target,
-                ExactWindowPixelPublicationFence {
-                    geometry: ExactWindowPixelGeometry {
-                        bounds: captured.bounds,
-                        dpi: captured.dpi,
-                    },
-                    source_rect: captured.source_rect,
-                    generation: captured.generation,
-                    mode: captured.mode,
-                    instance: captured.native_evidence.instance.into(),
-                    native_visible_bounds: captured.native_evidence.visible_bounds,
-                    wgc_geometry: captured.wgc_geometry,
-                },
-                ExactWindowPixelPublicationFence {
-                    geometry: ExactWindowPixelGeometry {
-                        bounds: final_capture.bounds,
-                        dpi: final_capture.dpi,
-                    },
-                    source_rect: final_capture.source_rect,
-                    generation: final_capture.generation,
-                    mode: final_capture.mode,
-                    instance: final_capture.native_evidence.instance.into(),
-                    native_visible_bounds: final_capture.native_evidence.visible_bounds,
-                    wgc_geometry: final_capture.wgc_geometry,
-                },
+                captured.publication_fence(),
+                final_capture.publication_fence(),
                 final_capture.native_evidence.unobscured,
             )?;
         }
@@ -990,6 +968,71 @@ impl ComputerUseSession {
     }
 
     #[cfg(windows)]
+    async fn acquire_exact_pixel_pair(
+        &mut self,
+        target: &WindowTarget,
+        capture_diagnostics: bool,
+        strict_visible_after: Option<(dcc_cua_platform_windows::ExactWindowPixelEvidence, u64)>,
+    ) -> ComputerUseResult<(ExactWindowCapture, WindowTarget, ExactWindowCapture)> {
+        let capture = gated_exact_window_observation(
+            interactive_desktop::require_exact_window_observation_available,
+            || {
+                capture_exact_window_with_diagnostics(
+                    target.pid,
+                    target.window_id,
+                    capture_diagnostics,
+                    crate::capture_diagnostics::FramePurpose::Validation,
+                    strict_visible_after,
+                )
+            },
+        )
+        .await;
+        let capture = self.finish_observation_sensitive_attempt(capture)?;
+        let after = self.require_observed_target_available().await?;
+        if target.pid != after.pid
+            || target.window_id != after.window_id
+            || (strict_visible_after.is_some() && !after.is_foreground)
+            || target.bounds != capture.bounds
+            || after.bounds != capture.bounds
+        {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::StaleObservation,
+                "native inventory bounds and exact pixel capture bounds do not match",
+            ));
+        }
+        let after = self
+            .revalidate_observed_exact_publication_target(target)
+            .await?;
+        if strict_visible_after.is_some() && !after.is_foreground {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::StaleObservation,
+                "the owned window lost foreground before the final recapture",
+            ));
+        }
+        let final_capture = gated_exact_window_observation(
+            interactive_desktop::require_exact_window_observation_available,
+            || {
+                capture_exact_window_with_diagnostics(
+                    after.pid,
+                    after.window_id,
+                    capture_diagnostics,
+                    crate::capture_diagnostics::FramePurpose::Publication,
+                    strict_visible_after.map(|_| (capture.native_evidence, capture.generation)),
+                )
+            },
+        )
+        .await;
+        let final_capture = self.finish_observation_sensitive_attempt(final_capture)?;
+        validate_redaction_fence(&capture.redacted_regions, &final_capture.redacted_regions)?;
+        validate_native_exact_window_pixel_evidence(
+            &capture.native_evidence,
+            &final_capture.native_evidence,
+            capture.mode,
+        )?;
+        Ok((capture, after, final_capture))
+    }
+
+    #[cfg(windows)]
     async fn capture_window_pixels_with_diagnostics(
         &mut self,
         target: &WindowTarget,
@@ -1016,75 +1059,48 @@ impl ComputerUseSession {
                 )
             })?;
         let exclusion_acknowledged = std::time::Instant::now();
-        let capture = gated_exact_window_observation(
-            interactive_desktop::require_exact_window_observation_available,
-            || {
-                capture_exact_window_with_diagnostics(
-                    target.pid,
-                    target.window_id,
-                    capture_diagnostics,
-                    crate::capture_diagnostics::FramePurpose::Validation,
-                )
-            },
-        )
-        .await;
-        let capture = self.finish_observation_sensitive_attempt(capture)?;
-        let after = self.require_observed_target_available().await?;
-        if target.bounds != capture.bounds || after.bounds != capture.bounds {
-            return Err(ComputerUseError::new(
-                ComputerUseErrorCode::StaleObservation,
-                "native inventory bounds and exact pixel capture bounds do not match",
-            ));
-        }
-        let after = self
-            .revalidate_observed_exact_publication_target(target)
+        let (mut capture, mut after, mut final_capture) = self
+            .acquire_exact_pixel_pair(target, capture_diagnostics, None)
             .await?;
-        let final_capture = gated_exact_window_observation(
-            interactive_desktop::require_exact_window_observation_available,
-            || {
-                capture_exact_window_with_diagnostics(
-                    after.pid,
-                    after.window_id,
-                    capture_diagnostics,
-                    crate::capture_diagnostics::FramePurpose::Publication,
-                )
-            },
-        )
-        .await;
-        let final_capture = self.finish_observation_sensitive_attempt(final_capture)?;
-        validate_redaction_fence(&capture.redacted_regions, &final_capture.redacted_regions)?;
-        validate_native_exact_window_pixel_evidence(
-            &capture.native_evidence,
-            &final_capture.native_evidence,
-            capture.mode,
-        )?;
+        // Independent WGC attempts may yield window content on one pass and
+        // a verified crop on the other. Never publish a mixed pair. Only an
+        // unchanged, fully visible owned target may retry once, under the
+        // same exclusion lease, with two fresh strict visible proofs.
+        let recapture = route == PixelObservationRoute::ExplicitPixelsOnly
+            && capture.mode != final_capture.mode
+            && capture.is_clear_owned_frame(target)
+            && final_capture.is_clear_owned_frame(&after);
+        if recapture {
+            validate_exact_window_pixel_continuity(
+                target,
+                &after,
+                capture.publication_fence(),
+                final_capture.publication_fence(),
+            )?;
+            validate_exact_window_pixel_target_state(
+                &after,
+                final_capture.native_evidence.unobscured,
+            )?;
+            let anchor = (final_capture.native_evidence, final_capture.generation);
+            drop((capture, final_capture));
+            let current = self
+                .revalidate_observed_exact_publication_target(target)
+                .await?;
+            if !current.is_foreground || current.bounds != target.bounds {
+                return Err(ComputerUseError::new(
+                    ComputerUseErrorCode::StaleObservation,
+                    "the owned window moved or lost foreground before mode recapture",
+                ));
+            }
+            (capture, after, final_capture) = self
+                .acquire_exact_pixel_pair(target, capture_diagnostics, Some(anchor))
+                .await?;
+        }
         validate_final_exact_window_pixel_publication(
             target,
             &after,
-            ExactWindowPixelPublicationFence {
-                geometry: ExactWindowPixelGeometry {
-                    bounds: capture.bounds,
-                    dpi: capture.dpi,
-                },
-                source_rect: capture.source_rect,
-                generation: capture.generation,
-                mode: capture.mode,
-                instance: capture.native_evidence.instance.into(),
-                native_visible_bounds: capture.native_evidence.visible_bounds,
-                wgc_geometry: capture.wgc_geometry,
-            },
-            ExactWindowPixelPublicationFence {
-                geometry: ExactWindowPixelGeometry {
-                    bounds: final_capture.bounds,
-                    dpi: final_capture.dpi,
-                },
-                source_rect: final_capture.source_rect,
-                generation: final_capture.generation,
-                mode: final_capture.mode,
-                instance: final_capture.native_evidence.instance.into(),
-                native_visible_bounds: final_capture.native_evidence.visible_bounds,
-                wgc_geometry: final_capture.wgc_geometry,
-            },
+            capture.publication_fence(),
+            final_capture.publication_fence(),
             final_capture.native_evidence.unobscured,
         )?;
         let (width, height) = png_dimensions(&final_capture.data).ok_or_else(|| {
@@ -1131,7 +1147,7 @@ impl ComputerUseSession {
                 "diagnostic_only": true,
                 "channel_order": ["blue", "green", "red", "raw_high_byte"],
                 "canonical_rgba_mapping": "R=BGRA[2],G=BGRA[1],B=BGRA[0],A=BGRA[3]; no normalization",
-                "capture_count": 2,
+                "capture_count": if recapture { 4 } else { 2 },
                 "capture_operation_elapsed_micros": capture_operation_started.elapsed().as_micros().min(u128::from(u64::MAX)) as u64,
                 "banner_exclusion_guard_present": _capture_exclusion.is_some(),
                 "banner_exclusion_held_elapsed_micros": _capture_exclusion.as_ref().map(|_| exclusion_acknowledged.elapsed().as_micros().min(u128::from(u64::MAX)) as u64),
