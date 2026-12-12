@@ -19,6 +19,7 @@ mod start_contract;
 mod stdin_reader;
 mod stdout_writer;
 mod transport;
+mod validation_hints;
 pub(crate) use connection_runner::{ScriptServerSession, run};
 #[allow(unused_imports)]
 use connection_runner::{run_connection, runtime_build};
@@ -533,11 +534,12 @@ impl TaskAuthorizationServer {
             metric_name = "skill_capability_degraded";
             tool_result(degradation)
         } else if name == "dcc_cua_task_call" {
-            match self.task_call(arguments).await {
+            match self.task_call(arguments.clone()).await {
                 Ok(result) => result,
-                Err(message) => tool_error(message),
+                Err(message) => tool_error_with_hint(name, &arguments, message),
             }
         } else {
+            let call_arguments = arguments.clone();
             let result = match name {
                 "start_task" => {
                     let context =
@@ -574,7 +576,7 @@ impl TaskAuthorizationServer {
             };
             match result {
                 Ok(payload) => payload,
-                Err(message) => tool_error(message),
+                Err(message) => tool_error_with_hint(name, &call_arguments, message),
             }
         };
         let elapsed = started.elapsed();
@@ -1435,6 +1437,7 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
             | "find"
             | "wait_for"
             | "execute_action"
+            | "execute_batch"
             | "get_session_state"
             | "get_input_state"
             | "session_health"
@@ -1501,8 +1504,14 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
             }
         }
     }
+    if method == "find" {
+        validate_find_params(params)?;
+    }
     if method == "execute_action" {
         validate_execute_action_params(params)?;
+    }
+    if method == "execute_batch" {
+        validate_execute_batch_params(params)?;
     }
     if method == "browser_extension_call"
         && let Some(lookup) = params["method"]
@@ -1725,6 +1734,73 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
     Ok(())
 }
 
+fn validate_find_params(params: &Value) -> Result<(), String> {
+    let object = params
+        .as_object()
+        .ok_or_else(|| "find params must be an object".to_owned())?;
+    let query = object
+        .get("query")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            "find requires params.query object with text, role, or element_index".to_owned()
+        })?;
+    let has_text = query
+        .get("text")
+        .and_then(Value::as_str)
+        .is_some_and(|text| !text.is_empty());
+    let has_role = query
+        .get("role")
+        .and_then(Value::as_str)
+        .is_some_and(|role| !role.is_empty());
+    let has_index = query.get("element_index").and_then(Value::as_u64).is_some();
+    if !(has_text || has_role || has_index) {
+        return Err("find.query requires non-empty text, role, or element_index".into());
+    }
+    Ok(())
+}
+
+fn validate_action_object(
+    action: &serde_json::Map<String, Value>,
+    prefix: &str,
+) -> Result<(), String> {
+    if action
+        .get("action")
+        .and_then(Value::as_str)
+        .is_none_or(|value| !TrustedTaskActionScope::NATIVE_ACTIONS.contains(&value))
+    {
+        return Err(format!("{prefix}.action must be a supported native action"));
+    }
+    if !matches!(
+        action.get("input_kind").and_then(Value::as_str),
+        Some("semantic" | "raw_input")
+    ) {
+        return Err(format!("{prefix}.input_kind must be semantic or raw_input"));
+    }
+    if action
+        .get("intent")
+        .and_then(Value::as_str)
+        .is_none_or(str::is_empty)
+    {
+        return Err(format!("{prefix}.intent is required"));
+    }
+    Ok(())
+}
+
+fn validate_optional_accessibility_state_id(
+    object: &serde_json::Map<String, Value>,
+    method: &str,
+) -> Result<(), String> {
+    if let Some(value) = object.get("accessibility_state_id")
+        && !value.is_null()
+        && value.as_str().is_none_or(str::is_empty)
+    {
+        return Err(format!(
+            "{method}.accessibility_state_id must be a non-empty string when provided"
+        ));
+    }
+    Ok(())
+}
+
 fn validate_execute_action_params(params: &Value) -> Result<(), String> {
     let object = params
         .as_object()
@@ -1742,33 +1818,94 @@ fn validate_execute_action_params(params: &Value) -> Result<(), String> {
         .ok_or_else(|| {
             "execute_action requires params.action with action, input_kind, and intent".to_owned()
         })?;
-    if action
-        .get("action")
-        .and_then(Value::as_str)
-        .is_none_or(|value| !TrustedTaskActionScope::NATIVE_ACTIONS.contains(&value))
-    {
-        return Err("execute_action.action.action must be a supported native action".into());
+    validate_action_object(action, "execute_action.action")?;
+    if action.get("input_kind").and_then(Value::as_str) == Some("semantic") {
+        validate_optional_accessibility_state_id(object, "execute_action")?;
     }
-    if !matches!(
-        action.get("input_kind").and_then(Value::as_str),
-        Some("semantic" | "raw_input")
-    ) {
-        return Err("execute_action.action.input_kind must be semantic or raw_input".into());
-    }
-    if action
-        .get("intent")
+    Ok(())
+}
+
+fn validate_execute_batch_params(params: &Value) -> Result<(), String> {
+    let object = params
+        .as_object()
+        .ok_or_else(|| "execute_batch params must be an object".to_owned())?;
+    if object
+        .get("observation_id")
         .and_then(Value::as_str)
         .is_none_or(str::is_empty)
     {
-        return Err("execute_action.action.intent is required".into());
+        return Err("execute_batch requires the latest observation_id".into());
     }
-    if action.get("input_kind").and_then(Value::as_str) == Some("semantic")
-        && object
-            .get("accessibility_state_id")
-            .and_then(Value::as_str)
-            .is_none_or(str::is_empty)
+    let actions = object
+        .get("actions")
+        .and_then(Value::as_array)
+        .ok_or_else(|| "execute_batch requires params.actions array".to_owned())?;
+    let max_steps = dcc_cua_protocol::action_chunk::MAX_ACTION_SEQUENCE_STEPS;
+    if actions.is_empty() || actions.len() > max_steps {
+        return Err(format!("execute_batch requires 1..={max_steps} actions"));
+    }
+    let mut has_semantic = false;
+    for (index, item) in actions.iter().enumerate() {
+        let action = item
+            .as_object()
+            .ok_or_else(|| format!("execute_batch.actions[{index}] must be an action object"))?;
+        validate_action_object(action, &format!("execute_batch.actions[{index}]"))?;
+        if action.get("input_kind").and_then(Value::as_str) == Some("semantic") {
+            has_semantic = true;
+        }
+    }
+    if has_semantic {
+        validate_optional_accessibility_state_id(object, "execute_batch")?;
+    }
+    if let Some(settle_ms) = object.get("settle_ms")
+        && settle_ms.as_u64().is_none_or(|ms| ms > 2_000)
     {
-        return Err("semantic execute_action requires accessibility_state_id".into());
+        return Err("execute_batch.settle_ms must be an integer between 0 and 2000".into());
+    }
+    if let Some(post_snapshot) = object.get("post_snapshot") {
+        let ps = post_snapshot
+            .as_object()
+            .ok_or_else(|| "execute_batch.post_snapshot must be an object".to_owned())?;
+        let allowed = [
+            "mode",
+            "scope",
+            "diff",
+            "disable_diff",
+            "max_nodes",
+            "max_depth",
+        ];
+        if !ps.keys().all(|key| allowed.contains(&key.as_str())) {
+            return Err("execute_batch.post_snapshot contains unsupported fields".into());
+        }
+        let mode = ps.get("mode").and_then(Value::as_str);
+        if ps.get("mode").is_some()
+            && !mode.is_some_and(|value| matches!(value, "auto" | "semantic" | "full"))
+        {
+            return Err("execute_batch.post_snapshot.mode must be auto, semantic, or full".into());
+        }
+        let scope = ps.get("scope").and_then(Value::as_str);
+        if ps.get("scope").is_some()
+            && !scope.is_some_and(|value| matches!(value, "all" | "document" | "chrome"))
+        {
+            return Err(
+                "execute_batch.post_snapshot.scope must be all, document, or chrome".into(),
+            );
+        }
+        for key in ["diff", "disable_diff"] {
+            if ps.get(key).is_some_and(|value| !value.is_boolean()) {
+                return Err(format!("execute_batch.post_snapshot.{key} must be boolean"));
+            }
+        }
+        if mode == Some("full")
+            && (scope.is_some_and(|value| value != "all")
+                || ps.get("diff").and_then(Value::as_bool) == Some(true)
+                || ps.get("disable_diff").and_then(Value::as_bool) == Some(true))
+        {
+            return Err(
+                "execute_batch.post_snapshot.mode=full does not support document/chrome scope or incremental diff options"
+                    .into(),
+            );
+        }
     }
     Ok(())
 }
@@ -1942,6 +2079,17 @@ fn tool_result(payload: Value) -> Value {
 fn tool_error(message: String) -> Value {
     let payload = crate::lifetime_diagnostics::task_failure(&message)
         .unwrap_or_else(|| json!({"ok": false, "error": message}));
+    json!({
+        "content": [{"type": "text", "text": payload.to_string()}],
+        "structuredContent": payload,
+        "isError": true,
+    })
+}
+
+fn tool_error_with_hint(tool_name: &str, arguments: &Value, message: String) -> Value {
+    let mut payload = crate::lifetime_diagnostics::task_failure(&message)
+        .unwrap_or_else(|| json!({"ok": false, "error": message}));
+    validation_hints::attach_validation_hint(&mut payload, tool_name, arguments);
     json!({
         "content": [{"type": "text", "text": payload.to_string()}],
         "structuredContent": payload,

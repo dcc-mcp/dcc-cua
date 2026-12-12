@@ -14,6 +14,7 @@ pub(crate) fn is_feedback_request(request: &Request) -> bool {
             | Request::AccessibilitySnapshot { .. }
             | Request::DesktopSessionSnapshot { .. }
             | Request::ExecuteAction { .. }
+            | Request::ExecuteBatch(_)
             | Request::ExecuteActionSequence(_)
             | Request::ExecuteDesktopAction { .. }
     )
@@ -28,6 +29,7 @@ pub(crate) fn window_actor_activity(request: &Request) -> bool {
             | Request::WaitFor { .. }
             | Request::AccessibilitySnapshot { .. }
             | Request::ExecuteAction { .. }
+            | Request::ExecuteBatch(_)
             | Request::ExecuteActionSequence(_)
             | Request::CapturePreparationSnapshot(_)
             | Request::BrowserSnapshot { .. }
@@ -70,6 +72,7 @@ pub(crate) async fn handle_request_with_security_services(
         | Request::AccessibilitySnapshot { .. }
         | Request::DesktopSessionSnapshot { .. } => Kind::Snapshot,
         Request::ExecuteAction { .. }
+        | Request::ExecuteBatch(_)
         | Request::ExecuteActionSequence(_)
         | Request::ExecuteDesktopAction { .. } => Kind::ExecuteAction,
         Request::WaitFor { .. } | Request::WaitForWindow(_) => Kind::Wait,

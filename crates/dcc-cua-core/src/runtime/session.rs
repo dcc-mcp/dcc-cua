@@ -1,4 +1,5 @@
 use super::*;
+mod action_dispatch;
 mod application_name;
 pub(crate) use application_name::resolved_application_name;
 mod gates;
@@ -786,367 +787,6 @@ impl ComputerUseSession {
         ))
     }
 
-    /// Execute one scoped action through CUA after a fresh target fence.
-    pub async fn perform_action(
-        &mut self,
-        action: &ComputerUseAction,
-    ) -> ComputerUseResult<ComputerUseToolResult> {
-        self.perform_action_with_deadline(action, None).await
-    }
-
-    /// Apply a trusted task deadline to native timeline dispatch. The deadline
-    /// comes from the Host lease, never from the requested action payload.
-    pub async fn perform_action_with_deadline(
-        &mut self,
-        action: &ComputerUseAction,
-        authorization_deadline: Option<Instant>,
-    ) -> ComputerUseResult<ComputerUseToolResult> {
-        if action.action == "key_sequence" && authorization_deadline.is_none() {
-            return Err(ComputerUseError::new(
-                ComputerUseErrorCode::InvalidAction,
-                "key_sequence requires a trusted task deadline",
-            ));
-        }
-        #[cfg(windows)]
-        let capture_popup_metadata = self.capture_popup_metadata.take();
-        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
-        let pixel_started_generation = dcc_cua_interrupt::interrupt_generation();
-        self.ensure_active()?;
-        #[cfg(windows)]
-        let exact_windows_pixels =
-            self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly);
-        #[cfg(not(windows))]
-        let exact_windows_pixels = false;
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let unix_input = matches!(
-            self.upstream_session_state,
-            UpstreamSessionState::UnixPixelsOnly {
-                input_available: true
-            }
-        ) && matches!(
-            action.action.as_str(),
-            "move" | "click" | "drag" | "key_sequence"
-        );
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        let unix_input = false;
-        validate_action_route(action, exact_windows_pixels || unix_input)?;
-        validate_window_action_coordinates(action)?;
-        let observation = self.observation.clone().ok_or_else(|| {
-            ComputerUseError::new(
-                ComputerUseErrorCode::StaleObservation,
-                "take a screenshot before performing Computer Use actions",
-            )
-        })?;
-        if action.observation_id.as_deref() != Some(observation.observation_id.as_str()) {
-            return Err(ComputerUseError::new(
-                ComputerUseErrorCode::StaleObservation,
-                "action observation_id does not match the latest screenshot",
-            ));
-        }
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
-        if unix_input {
-            return self
-                .guarded_unix_action(
-                    action,
-                    observation,
-                    authorization_deadline,
-                    pixel_started_generation,
-                )
-                .await;
-        }
-        if self.action_requires_current_upstream_evidence(action, &observation) {
-            self.require_current_upstream_session_for_evidence()?;
-        }
-        let target = self.require_observed_target_available().await?;
-        if target.window_id != observation.window_handle || target.pid != observation.process_id {
-            return Err(ComputerUseError::new(
-                ComputerUseErrorCode::StaleObservation,
-                "the exact target window changed after the screenshot",
-            ));
-        }
-        reject_ambiguous_embedded_browser_navigation(action, &target)?;
-        self.reject_owned_modal_takeover(&target)?;
-        if action_requires_physical_input_desktop(action, &observation) {
-            self.require_observed_input_available()?;
-        }
-        validate_action_observation(action, &observation)?;
-        #[cfg(windows)]
-        if self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly) {
-            #[cfg(feature = "test-support")]
-            if self.synthetic_test_session {
-                return Err(ComputerUseError::new(
-                    ComputerUseErrorCode::BackendUnavailable,
-                    "synthetic sessions cannot dispatch native pixel input",
-                ));
-            }
-            let capture_popup = capture_popup::keyboard_context(
-                capture_popup_metadata,
-                action,
-                &observation,
-                &self.scope,
-                &self.session_id,
-            )?;
-            let outcome =
-                super::windows_pixel_input::perform_exact_pixel_action_with_capture_popup(
-                    action,
-                    &observation,
-                    &self.scope,
-                    &self.session_id,
-                    &target,
-                    self.pixel_input_owner(pixel_started_generation, authorization_deadline)?,
-                    capture_popup,
-                )
-                .await;
-            // A native dispatch or uncertain partial result must never reuse its token.
-            self.invalidate_action_observations();
-            let result = self.finish_observation_sensitive_attempt(outcome)?;
-            return Ok(self.complete_action(result));
-        }
-        if let Some(reason) = explicit_input_backend_rejection(action) {
-            let backend_id = action.input_backend_id.as_deref().unwrap_or_default();
-            let mut result = input_backend_rejection_result(backend_id, &reason, &target);
-            result.value = json!({
-                "success": false,
-                "action": action,
-                "target": target,
-                "marker": self.marker,
-                "capture_provenance": observation.capture_provenance,
-                "cua": result.value,
-            });
-            return Ok(self.complete_action(result));
-        }
-        #[cfg(windows)]
-        if is_windows_uia_semantic_action(action, &observation) {
-            let fallback = self.windows_uia.as_ref().ok_or_else(|| {
-                ComputerUseError::new(
-                    ComputerUseErrorCode::StaleObservation,
-                    "take a fresh Windows UIA snapshot before performing this semantic action",
-                )
-            })?;
-            // UIA Invoke/Toggle/Value patterns are semantic automation, not
-            // physical pointer or keyboard injection. Keep the truthful
-            // generic activity while the platform adapter performs them.
-            let result = fallback.perform(action).await.map_err(|error| {
-                self.enrich_unsupported_element_click_error(action, &observation, error)
-            });
-            let result = self.finish_local_mutation_attempt(result);
-            let mut result = self.finish_observation_sensitive_attempt(result)?;
-            crate::windows_uia_fallback::wrap_windows_uia_action_result(
-                &mut result,
-                action,
-                &target,
-                &self.marker,
-                &observation.capture_provenance,
-            );
-            return Ok(self.complete_mutating_action(result));
-        }
-        self.require_observed_input_available()?;
-        let fallback = observation.capture_provenance["accessibility_available"] == false;
-        let resolved_action = if fallback {
-            None
-        } else {
-            self.resolve_sdk_element_action(action, &observation)?
-        };
-        let sdk_action = resolved_action.as_ref().unwrap_or(action);
-        let local_coordinates = fallback || Self::action_uses_local_window_coordinates(sdk_action);
-        let visual_action;
-        let effective_action = if local_coordinates {
-            visual_action = action_for_window_visual_fallback(sdk_action, &observation)?;
-            &visual_action
-        } else {
-            sdk_action
-        };
-        let held_click = held_coordinate_click_as_drag(effective_action);
-        let effective_action = held_click.as_ref().unwrap_or(effective_action);
-        #[cfg(windows)]
-        let uses_local_windows_fast_path = fallback
-            || effective_action.input_backend_id.is_some()
-            || uses_windows_local_foreground_path(effective_action);
-        #[cfg(windows)]
-        if uses_local_windows_fast_path
-            && let Some(mut result) = windows_fast_preflight_rejection(effective_action, &target)
-        {
-            result.value = json!({
-                "success": false,
-                "action": action,
-                "target": target,
-                "marker": self.marker,
-                "capture_provenance": observation.capture_provenance,
-                "cua": result.value,
-            });
-            return Ok(self.complete_action(result));
-        }
-        #[cfg(windows)]
-        let target = if effective_action.delivery_mode.as_deref() == Some("foreground")
-            && !target.is_foreground
-        {
-            let activation_preflight = self.require_observed_input_available();
-            self.run_gated_implicit_activation_attempt(activation_preflight, || {
-                activate_windows_with_interrupt_gate(
-                    dcc_cua_platform_windows::UiaTarget {
-                        process_id: target.pid,
-                        window_handle: target.window_id,
-                    },
-                    || windows_platform_input_gate("foreground_action_activation"),
-                )
-                .map_err(|error| {
-                    map_windows_window_mutation_error(
-                        "activate the exact Windows target before pointer input",
-                        error,
-                    )
-                })
-            })?;
-            let target = self.require_observed_target_available().await?;
-            self.require_observed_input_available()?;
-            if !target.is_foreground {
-                return Err(ComputerUseError::new(
-                    ComputerUseErrorCode::InputFailed,
-                    "the exact Windows target is not foreground before pointer input",
-                ));
-            }
-            target
-        } else {
-            target
-        };
-        #[cfg(windows)]
-        if uses_local_windows_fast_path {
-            let fast_result = perform_windows_foreground_fast_action(
-                effective_action,
-                &self.session_id,
-                &target,
-                self.suppress_upstream_cursor_marker,
-            )
-            .await;
-            let fast_result = self.finish_local_mutation_attempt(fast_result);
-            if let Some(mut result) = self.finish_observation_sensitive_attempt(fast_result)? {
-                let success = result.status == ComputerUseToolStatus::Succeeded;
-                result.value = json!({
-                    "success": success,
-                    "action": action,
-                    "target": target,
-                    "marker": self.marker,
-                    "capture_provenance": observation.capture_provenance,
-                    "cua": result.value,
-                });
-                return Ok(self.complete_attempted_fast_action(result));
-            }
-        }
-        #[cfg(windows)]
-        let target = {
-            let target = self.require_observed_target_available().await?;
-            if target.window_id != observation.window_handle || target.pid != observation.process_id
-            {
-                return Err(ComputerUseError::new(
-                    ComputerUseErrorCode::StaleObservation,
-                    "the exact target window changed before Windows input dispatch",
-                ));
-            }
-            self.require_observed_input_available()?;
-            target
-        };
-        #[cfg(windows)]
-        if effective_action.action == "move"
-            && effective_action.delivery_mode.as_deref() == Some("foreground")
-        {
-            let mut point = json!({"x": effective_action.x, "y": effective_action.y});
-            map_window_cursor_move(
-                point.as_object_mut().expect("cursor point is an object"),
-                &target,
-            )?;
-            let x = point["x"].as_f64().expect("validated cursor x") as i32;
-            let y = point["y"].as_f64().expect("validated cursor y") as i32;
-            let activation_preflight = self.require_observed_input_available();
-            self.run_gated_implicit_activation_attempt(activation_preflight, || {
-                activate_windows_with_interrupt_gate(
-                    dcc_cua_platform_windows::UiaTarget {
-                        process_id: target.pid,
-                        window_handle: target.window_id,
-                    },
-                    || windows_platform_input_gate("foreground_cursor_move"),
-                )
-                .map_err(|error| {
-                    map_windows_window_mutation_error(
-                        "validate the exact Windows target before moving the pointer",
-                        error,
-                    )
-                })
-            })?;
-            {
-                let result = dcc_cua_platform_windows::move_cursor_desktop(x, y).map_err(|error| {
-                    ComputerUseError::new(
-                        ComputerUseErrorCode::BackendUnavailable,
-                        format!("move foreground cursor: {error}"),
-                    )
-                });
-                self.finish_local_mutation_attempt(result)?;
-            }
-            return Ok(self.complete_mutating_action(ComputerUseToolResult {
-                status: ComputerUseToolStatus::Succeeded,
-                value: json!({
-                    "success": true,
-                    "action": action,
-                    "target": target,
-                    "marker": self.marker,
-                    "capture_provenance": observation.capture_provenance,
-                    "cua": {"scope": "window", "path": "SetCursorPos", "x": x, "y": y},
-                }),
-                text: format!("Moved the OS pointer inside the target window to ({x}, {y})."),
-                images: Vec::new(),
-                degraded: false,
-            }));
-        }
-        #[cfg(windows)]
-        if should_use_windows_foreground_unicode_type(effective_action) {
-            let preflight = self.require_observed_input_available();
-            self.run_gated_implicit_activation_attempt(preflight, || {
-                activate_target_for_foreground_unicode_type(&target)
-            })?;
-            let result = perform_windows_foreground_unicode_type(
-                action,
-                effective_action,
-                &target,
-                &self.marker,
-                &observation.capture_provenance,
-            )
-            .await;
-            let result = self.finish_local_mutation_attempt(result)?;
-            return Ok(self.complete_mutating_action(result));
-        }
-        self.require_current_upstream_session_for_evidence()?;
-        let command = Self::sdk_action_command(
-            effective_action,
-            &self.session_id,
-            &target,
-            local_coordinates,
-        )?;
-        let name = command.tool;
-        let result = await_input_call(
-            self.driver
-                .driver
-                .call_tool(name.to_owned(), command.arguments.to_string()),
-            INPUT_CALL_TIMEOUT,
-            "action",
-        )
-        .await;
-        let result = self
-            .finish_typed_dispatch_result(&format!("execute CUA {name}"), result)
-            .await;
-        let result = self.finish_observation_sensitive_attempt(result)?;
-        let validation = ensure_tool_ok(&format!("execute CUA {name}"), &result);
-        self.finish_observation_sensitive_attempt(validation)?;
-        let result = native_tool_result(result);
-        let mut result = self.finish_observation_sensitive_attempt(result)?;
-        result.value = json!({
-            "success": true,
-            "action": action,
-            "target": target,
-            "marker": self.marker,
-            "capture_provenance": observation.capture_provenance,
-            "cua": result.value,
-        });
-        Ok(self.complete_action(result))
-    }
-
     fn complete_action(&mut self, mut result: ComputerUseToolResult) -> ComputerUseToolResult {
         self.post_action_live_sequence_fence = self
             .live_observation
@@ -1258,9 +898,30 @@ impl ComputerUseSession {
         context: &str,
         result: ComputerUseResult<Result<T, cua_driver_sdk::DriverError>>,
     ) -> ComputerUseResult<T> {
+        self.finish_typed_dispatch_result_inner(context, result, false)
+            .await
+    }
+
+    pub(super) async fn finish_typed_dispatch_result_for_batch<T>(
+        &mut self,
+        context: &str,
+        result: ComputerUseResult<Result<T, cua_driver_sdk::DriverError>>,
+    ) -> ComputerUseResult<T> {
+        self.finish_typed_dispatch_result_inner(context, result, true)
+            .await
+    }
+
+    async fn finish_typed_dispatch_result_inner<T>(
+        &mut self,
+        context: &str,
+        result: ComputerUseResult<Result<T, cua_driver_sdk::DriverError>>,
+        preserve_batch_observation: bool,
+    ) -> ComputerUseResult<T> {
         match result {
             Ok(Ok(value)) => {
-                self.invalidate_action_observations();
+                if !preserve_batch_observation {
+                    self.invalidate_action_observations();
+                }
                 Ok(value)
             }
             Ok(Err(cua_driver_sdk::DriverError::ActionInterrupted {

@@ -146,7 +146,7 @@ pub(crate) fn validate_grant_against_task_authorization(
             || (lease
                 .allowed_host_methods
                 .iter()
-                .any(|method| method == "execute_action")
+                .any(|method| matches!(method.as_str(), "execute_action" | "execute_batch"))
                 && !trusted_raw_input)
         {
             return Err(browser_scope_denied(
@@ -327,6 +327,14 @@ pub(crate) fn enforce_task_authorized_method(
         host.require_latest_observation(observation_id)?;
     }
     if host.observation_mode == crate::TaskObservationMode::PixelsOnly
+        && let Request::ExecuteBatch(params) = request
+    {
+        for action in &params.actions {
+            host.require_pixels_input_grant_for_method(session_id, "execute_batch", action)?;
+        }
+        host.require_latest_observation(&params.observation_id)?;
+    }
+    if host.observation_mode == crate::TaskObservationMode::PixelsOnly
         && let Request::RecordingStart { request, .. } = request
     {
         let directory = host
@@ -478,6 +486,7 @@ fn enforce_task_authorized_browser_scope(
         | Request::Find { .. }
         | Request::WaitFor { .. }
         | Request::ExecuteAction { .. }
+        | Request::ExecuteBatch(_)
         | Request::ExecuteActionSequence(_)
         | Request::ResumeSession { .. }
         | Request::GetSessionState { .. }
@@ -839,6 +848,12 @@ impl Request {
                 task_grant_id,
                 window_capability,
                 "execute_action",
+            ),
+            Self::ExecuteBatch(params) => (
+                &params.session_id,
+                &params.task_grant_id,
+                &params.window_capability,
+                "execute_batch",
             ),
             Self::ExecuteActionSequence(params) => (
                 &params.session_id,

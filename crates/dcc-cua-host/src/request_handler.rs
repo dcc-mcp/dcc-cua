@@ -1,3 +1,4 @@
+pub(crate) mod action_batch;
 mod action_sequence;
 mod browser_activation;
 pub(crate) mod buddy;
@@ -14,6 +15,7 @@ pub(crate) mod request_timing;
 mod session_helpers;
 mod verification;
 use crate::timing::{HostTimingPhase as Phase, measure_phase as timed};
+pub(crate) use action_batch::ActionBatchParams;
 pub(crate) use action_sequence::ActionSequenceParams;
 pub(super) use capture_preparation::passive_preparation_snapshot_response;
 pub(super) use capture_preparation::validate_snapshot_capture_diagnostics;
@@ -1607,9 +1609,9 @@ async fn handle_request_inner(
             session_id,
             task_grant_id,
             window_capability,
-            mut observation_id,
+            observation_id,
             accessibility_state_id,
-            mut action,
+            action,
             capture_after,
             post_snapshot_delay_ms,
             post_snapshot_max_depth,
@@ -1617,414 +1619,35 @@ async fn handle_request_inner(
             post_snapshot_mode,
             conflict_policy,
         } => {
-            let post_snapshot_delay = post_snapshot_delay(capture_after, post_snapshot_delay_ms)?;
-            validate_post_snapshot_mode(capture_after, post_snapshot_mode)?;
-            let host =
-                authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
-                    .await?;
-            require_raw_input_grant(&action, host.allow_raw_input)?;
-            action.validate_secret_source()?;
-            if host.observation_mode == TaskObservationMode::PixelsOnly {
-                host.require_pixels_input_grant(&session_id, &action)?;
-                if capture_after && post_snapshot_mode == PostSnapshotMode::Semantic {
-                    return Err(HostError::ComputerUse(ComputerUseError::new(
-                        ComputerUseErrorCode::InvalidAction,
-                        "pixels_only input cannot request a semantic post-action observation",
-                    )));
-                }
-            }
-            host.require_latest_observation(&observation_id)?;
-            if (action.element_index.is_some() || action.element_token.is_some())
-                && host.latest_accessibility_state_id.as_deref()
-                    != Some(accessibility_state_id.as_str())
-            {
-                return Err(HostError::ComputerUse(ComputerUseError::new(
-                    ComputerUseErrorCode::StaleObservation,
-                    "semantic action requires the latest accessibility_state_id",
-                )));
-            }
-            let safety_tier = action.safety_tier(host.latest_accessibility_root.as_ref());
-            let authorization_category =
-                action.authorization_category(host.latest_accessibility_root.as_ref());
-            if let Some((policy_tier, code, message)) = safety_tier.rejection() {
-                let mut response = json!({
-                    "type":"action_completed",
-                    "success":false,
-                    "policy_tier":policy_tier,
-                    "message":message,
-                    "error":code,
-                });
-                if let Some(guidance) =
-                    action.semantic_denial_guidance(host.latest_accessibility_root.as_ref())
-                {
-                    response["guidance"] = guidance;
-                }
-                return Ok((response, None));
-            }
-            if safety_tier.requires_confirmation() || host.task_authorization.is_some() {
-                let confirmation_observation =
-                    host.session.latest_observation().cloned().ok_or_else(|| {
-                        HostError::ComputerUse(ComputerUseError::new(
-                            ComputerUseErrorCode::StaleObservation,
-                            "take a fresh exact-target observation before requesting confirmation",
-                        ))
-                    })?;
-                let mut action_value = serde_json::to_value(&action).map_err(|error| {
-                    HostError::Protocol(format!("could not bind task authorization: {error}"))
-                })?;
-                action_value["authorization_category"] = Value::String(authorization_category);
-                let confirmed_action_value = action_value.clone();
-                let request = TrustedActionConfirmationRequest::for_bound_window_action_value(
-                    ConfirmationBinding::window(
-                        &session_id,
-                        &task_grant_id,
-                        &window_capability,
-                        ConfirmationWindowIdentity {
-                            process_id: host.target_process_id,
-                            window_handle: host.target_window_handle,
-                        },
-                        &observation_id,
-                        (host.observation_mode == TaskObservationMode::Semantic)
-                            .then_some(accessibility_state_id.as_str()),
-                    ),
-                    &action.intent,
-                    action_value,
-                )?;
-                let outcome = authorize_window_confirmation(security_services, host, request).await;
-                if outcome != ActionConfirmationOutcome::Allowed {
-                    return Ok(action_confirmation_refusal(outcome));
-                }
-                if safety_tier.requires_confirmation()
-                    && host.observation_mode == TaskObservationMode::Semantic
-                    && confirmed_action_evidence_refresh(
-                        &action,
-                        host.session.confirmed_action_evidence_refresh_due(),
-                    ) == ConfirmedActionEvidenceRefresh::AccessibilityObservation
-                {
-                    let refreshed_root = host
-                        .session
-                        .accessibility_snapshot(post_snapshot_max_nodes, post_snapshot_max_depth)
-                        .await;
-                    let refreshed_root =
-                        host.finish_observation_sensitive_attempt(refreshed_root)?;
-                    let refreshed_observation =
-                        host.session.latest_observation().cloned().ok_or_else(|| {
-                            HostError::Protocol(
-                                "confirmed action evidence refresh returned no observation".into(),
-                            )
-                        })?;
-                    let rebound = rebind_confirmed_action_evidence(
-                        &action,
-                        &confirmed_action_value,
-                        ConfirmationWindowIdentity {
-                            process_id: host.target_process_id,
-                            window_handle: host.target_window_handle,
-                        },
-                        &confirmation_observation,
-                        &refreshed_observation,
-                        &refreshed_root,
-                    );
-                    let rebound = match rebound {
-                        Ok(observation_id) => observation_id,
-                        Err(error) => {
-                            host.invalidate_observations();
-                            return Err(HostError::ComputerUse(error));
-                        }
-                    };
-                    observation_id = rebound.clone();
-                    host.latest_observation_id = Some(rebound.clone());
-                    host.latest_accessibility_state_id = Some(rebound);
-                    host.latest_accessibility_root = Some(refreshed_root);
-                }
-            }
-            require_keyboard_raw_input_grant(&action, host.allow_raw_input)?;
-            if let Some(handle) = action.secret_handle.clone() {
-                let secret = require_secret_vault(security_services)?
-                    .resolve(&handle)
-                    .await
-                    .map_err(secret_vault_error)?;
-                action.text = Some(secret.expose().to_owned());
-                action.secret_handle = None;
-            }
-            let raw_input = action.input_kind == "raw_input" || action.uses_physical_keyboard();
-            let mut action = action.into_computer_use(observation_id)?;
-            let input_turn = acquire_raw_input_turn_with_policy(raw_input, conflict_policy).await?;
-            revalidate_queued_action(host, &mut action).await?;
-            let deadline = if action.action == "key_sequence"
-                || (cfg!(any(target_os = "linux", target_os = "macos"))
-                    && host.observation_mode == TaskObservationMode::PixelsOnly
-                    && matches!(action.action.as_str(), "move" | "click" | "drag"))
-            {
-                let lease = host
-                    .bound_task_authorization(&session_id, "execute_action")
-                    .ok_or_else(|| {
-                        denied(
-                            HostProtocolErrorCode::TaskAuthorizationDenied,
-                            "key sequence lease",
-                        )
-                    })?;
-                let monotonic_base = Instant::now();
-                let remaining = lease
-                    .expires_at_unix_ms
-                    .saturating_sub(crate::task_authorization::unix_time_millis());
-                Some(monotonic_base + Duration::from_millis(remaining))
-            } else {
-                None
-            };
-            let before_frame_digest = host.session.latest_target_frame_digest();
-            let before_windows = host.session.capture_window_list_snapshot();
-            let feedback_target = if buddy::feedback_connected(buddy_client) {
-                buddy::observed_action_target(
-                    host.target_process_id,
-                    host.target_window_handle,
-                    &action,
-                    host.latest_accessibility_root.as_ref(),
-                    host.session.latest_observation(),
-                )
-            } else {
-                buddy::host_target_ref(host)
-            };
-            let interaction = buddy::InteractionGuard::begin_action(
-                buddy_client,
-                &session_id,
-                feedback_target,
-                &action,
-            );
-            let yield_guard = buddy::OverlayYieldGuard::yield_if_pixels_only(
-                buddy_client,
-                host.observation_mode,
-                host.target_window_handle,
-            );
-            let result = timed(
-                Phase::NativeAction,
-                host.session.perform_action_with_deadline(&action, deadline),
-            )
-            .await;
-            drop(yield_guard);
-            action.text.zeroize();
-            let result = host.finish_observation_sensitive_attempt(result);
-            let result = if host.observation_mode == TaskObservationMode::PixelsOnly {
-                finish_window_mutation_attempt(result, || host.invalidate_observations())
-            } else {
-                result
-            };
-            if let Some(guard) = interaction {
-                guard.finish(result.is_ok());
-            }
-            let mut result = result?;
-            let action_id = format!("cua-action-{}", Uuid::new_v4());
-            if capture_after {
-                if let Err(error) = timed(
-                    Phase::PostActionWait,
-                    wait_for_window_post_snapshot_delay(host, post_snapshot_delay),
-                )
-                .await
-                {
-                    drop(input_turn);
-                    let after_windows = host.session.capture_window_list_snapshot();
-                    attach_action_effect(
-                        &mut result,
-                        host.target_window_handle,
-                        before_frame_digest,
-                        None,
-                        before_windows.as_deref(),
-                        after_windows.as_deref(),
-                    );
-                    host.latest_observation_id = None;
-                    host.latest_accessibility_state_id = None;
-                    host.latest_accessibility_root = None;
-                    let failure = host_error_response(&error);
-                    let (mut response, attachment) = action_completed_response(
-                        &session_id,
-                        action_id,
-                        "CUA action completed, but the post-action snapshot was interrupted",
-                        result,
-                        mode,
-                        &mut host.latest_shared_image,
-                    )?;
-                    response["post_snapshot"] = json!({
-                        "success": false,
-                        "action_was_executed": true,
-                        "code": failure["code"].clone(),
-                        "message": failure["message"].clone(),
-                    });
-                    response["observation_required"] = Value::Bool(true);
-                    return Ok((response, attachment));
-                }
-                if post_snapshot_mode == PostSnapshotMode::Semantic {
-                    let accessibility = timed(
-                        Phase::PostObservation,
-                        host.session.accessibility_snapshot(
-                            post_snapshot_max_nodes,
-                            post_snapshot_max_depth,
-                        ),
-                    )
-                    .await;
-                    let accessibility = host.finish_observation_sensitive_attempt(accessibility);
-                    drop(input_turn);
-                    let after_windows = host.session.capture_window_list_snapshot();
-                    attach_action_effect(
-                        &mut result,
-                        host.target_window_handle,
-                        before_frame_digest,
-                        None,
-                        before_windows.as_deref(),
-                        after_windows.as_deref(),
-                    );
-                    return match accessibility {
-                        Ok(accessibility) => {
-                            let observation =
-                                host.session.latest_observation().cloned().ok_or_else(|| {
-                                    HostError::Protocol(
-                                        "semantic post-action snapshot returned no observation"
-                                            .into(),
-                                    )
-                                })?;
-                            let observation_id = observation.observation_id.clone();
-                            host.latest_observation_id = Some(observation_id.clone());
-                            host.latest_accessibility_state_id = Some(observation_id);
-                            host.latest_accessibility_root = Some(accessibility.clone());
-                            action_completed_with_accessibility_response(
-                                &session_id,
-                                action_id,
-                                result,
-                                observation,
-                                accessibility,
-                                mode,
-                                &mut host.latest_shared_image,
-                            )
-                        }
-                        Err(error) => {
-                            host.latest_observation_id = None;
-                            host.latest_accessibility_state_id = None;
-                            host.latest_accessibility_root = None;
-                            let code = error_code(&HostError::ComputerUse(error.clone()));
-                            let (mut response, attachment) = action_completed_response(
-                                &session_id,
-                                action_id,
-                                "CUA action completed, but the semantic post-action snapshot failed",
-                                result,
-                                mode,
-                                &mut host.latest_shared_image,
-                            )?;
-                            response["post_snapshot"] = json!({
-                                "success": false,
-                                "action_was_executed": true,
-                                "code": code,
-                                "message": error.message,
-                            });
-                            response["observation_required"] = Value::Bool(true);
-                            Ok((response, attachment))
-                        }
-                    };
-                }
-                let observe = buddy::ObserveGuard::begin(
-                    buddy_client,
-                    &session_id,
-                    Some(buddy::host_target_ref(host)),
-                );
-                let _yield_guard = buddy::OverlayYieldGuard::yield_if_pixels_only(
-                    buddy_client,
-                    host.observation_mode,
-                    host.target_window_handle,
-                );
-                let screenshot = timed(Phase::PostObservation, async {
-                    if host.observation_mode == TaskObservationMode::PixelsOnly {
-                        host.session.screenshot_pixels_only().await
-                    } else {
-                        host.session
-                            .screenshot_with_bounds(
-                                post_snapshot_max_nodes,
-                                post_snapshot_max_depth,
-                            )
-                            .await
-                    }
-                })
-                .await;
-                let screenshot = host.finish_observation_sensitive_attempt(screenshot);
-                drop(_yield_guard);
-                if let Some(guard) = observe {
-                    guard.finish(screenshot.is_ok());
-                }
-                drop(input_turn);
-                let after_windows = host.session.capture_window_list_snapshot();
-                let after_frame_digest = screenshot
-                    .is_ok()
-                    .then(|| host.session.latest_target_frame_digest())
-                    .flatten();
-                attach_action_effect(
-                    &mut result,
-                    host.target_window_handle,
-                    before_frame_digest,
-                    after_frame_digest,
-                    before_windows.as_deref(),
-                    after_windows.as_deref(),
-                );
-                return match screenshot {
-                    Ok(screenshot) => {
-                        let observation_id = screenshot.observation.observation_id.clone();
-                        host.record_snapshot_observation(observation_id, &screenshot.accessibility);
-                        let (mut response, attachment) = action_completed_with_snapshot_response(
-                            &session_id,
-                            action_id,
-                            result,
-                            screenshot,
-                            mode,
-                            &mut host.latest_shared_image,
-                        )?;
-                        response["post_snapshot"]["accessibility_state_id"] =
-                            json!(host.latest_accessibility_state_id);
-                        response["post_snapshot"]["observation_mode"] =
-                            json!(host.observation_mode);
-                        Ok((response, attachment))
-                    }
-                    Err(error) => {
-                        host.latest_observation_id = None;
-                        host.latest_accessibility_state_id = None;
-                        host.latest_accessibility_root = None;
-                        let code = error_code(&HostError::ComputerUse(error.clone()));
-                        let (mut response, attachment) = action_completed_response(
-                            &session_id,
-                            action_id,
-                            "CUA action completed, but the post-action snapshot failed",
-                            result,
-                            mode,
-                            &mut host.latest_shared_image,
-                        )?;
-                        response["post_snapshot"] = json!({
-                            "success": false,
-                            "action_was_executed": true,
-                            "code": code,
-                            "message": error.message,
-                        });
-                        response["observation_required"] = Value::Bool(true);
-                        Ok((response, attachment))
-                    }
-                };
-            }
-            drop(input_turn);
-            let after_windows = host.session.capture_window_list_snapshot();
-            attach_action_effect(
-                &mut result,
-                host.target_window_handle,
-                before_frame_digest,
-                None,
-                before_windows.as_deref(),
-                after_windows.as_deref(),
-            );
-            host.latest_observation_id = None;
-            host.latest_accessibility_state_id = None;
-            host.latest_accessibility_root = None;
-            let (mut response, attachment) = action_completed_response(
-                &session_id,
-                action_id,
-                "CUA action completed",
-                result,
+            action_batch::handle_execute_action(
+                security_services,
+                sessions,
                 mode,
-                &mut host.latest_shared_image,
-            )?;
-            response["observation_required"] = Value::Bool(true);
-            Ok((response, attachment))
+                buddy_client,
+                session_id,
+                task_grant_id,
+                window_capability,
+                observation_id,
+                accessibility_state_id,
+                action,
+                capture_after,
+                post_snapshot_delay_ms,
+                post_snapshot_max_depth,
+                post_snapshot_max_nodes,
+                post_snapshot_mode,
+                conflict_policy,
+            )
+            .await
+        }
+        Request::ExecuteBatch(params) => {
+            action_batch::handle_execute_batch(
+                security_services,
+                sessions,
+                mode,
+                *params,
+                buddy_client,
+            )
+            .await
         }
         Request::ResumeSession {
             session_id,

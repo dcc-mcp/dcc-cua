@@ -1,5 +1,6 @@
 use rstest::rstest;
 
+use crate::action_confirmation::ConfirmationBinding;
 use crate::secret_vault::extract_clipboard_secret;
 
 use super::*;

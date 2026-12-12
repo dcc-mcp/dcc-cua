@@ -207,6 +207,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
         "find",
         "wait_for",
         "execute_action",
+        "execute_batch",
         "get_session_state",
         "get_input_state",
         "session_health",
@@ -267,7 +268,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                             "allowed_browser_origins": {"maxItems": 0},
                             "allowed_methods": {"items": {"enum": [
                                 "get_window_state", "change_window_state", "minimize_window", "set_window_frame", "snapshot",
-                                "execute_action", "get_session_state", "get_input_state", "session_health", "poll_session_events",
+                                "execute_action", "execute_batch", "get_session_state", "get_input_state", "session_health", "poll_session_events",
                                 "live_observation_start", "live_observation_state", "live_observation_stop",
                                 "recording_start", "recording_state", "recording_stop"
                                 ,"capture_preparation_begin", "capture_preparation_state", "capture_preparation_stop", "capture_preparation_snapshot"
@@ -436,6 +437,9 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "if":{"properties":{"method":{"const":"execute_action"}}},
                     "then":{"properties":{"params": action_params_schema()}}
                 }, {
+                    "if":{"properties":{"method":{"const":"execute_batch"}}},
+                    "then":{"properties":{"params": batch_params_schema()}}
+                }, {
                     "if":{"properties":{"method":{"const":"change_window_state"}}},
                     "then":{"properties":{"params":{"oneOf":[
                         {"type":"object","additionalProperties":false,"required":["operation"],"properties":{"operation":{"enum":["activate","restore_activate"]}}},
@@ -546,47 +550,78 @@ fn accessibility_snapshot_params_schema() -> Value {
     })
 }
 
+fn action_object_schema() -> Value {
+    json!({
+        "type":"object", "required":["action","input_kind","intent"],
+        "properties":{
+            "action":{"type":"string","enum":TrustedTaskActionScope::NATIVE_ACTIONS},
+            "input_kind":{"type":"string","enum":["semantic","raw_input"]},
+            "intent":{"type":"string","description":"Required audit context. For bounded raw navigation use navigate or ordinary_edit. Semantic authorization uses the observed policy_tier, not this label."},
+            "delivery_mode":{"type":"string","enum":["foreground","background"]},
+            "element_index":{"type":"integer","minimum":0},
+            "element_token":{"type":"string","minLength":1,"description":"Opaque reference from the latest same-task UIA observation; do not convert its virtual-desktop bounds to guessed coordinates."},
+            "x":{"type":"number","minimum":0,"description":"X in snapshot.coordinate_space image pixels, not UIA/desktop bounds or a resized preview. source_rect already contains native window units; do not multiply DPI again."},
+            "y":{"type":"number","minimum":0,"description":"Y in the latest delivered image, with the same coordinate contract as x."},
+            "button":{"type":"string","enum":["left","middle","right"]},
+            "path":{"type":"array","minItems":2,"maxItems":201,"items":{"type":"object","additionalProperties":false,"required":["x","y"],"properties":{"x":{"type":"number","minimum":0},"y":{"type":"number","minimum":0}}},"description":"A bounded pixel trajectory in the latest screenshot. Use multiple points for one continuous pen or brush stroke. A two-point path may use steps for linear interpolation."},
+            "duration_ms":{"type":"integer","minimum":1,"maximum":10000,"description":"Total duration for a drag or held keypress. Omit it to use the route default."},
+            "steps":{"type":"integer","minimum":1,"maximum":200,"description":"Interpolation segments for a two-point drag. For a sampled multi-point brush path, send the points directly and omit steps."},
+            "keys":{"type":"array","items":{"type":"string"},"description":"Keyboard input uses keys, not key. keypress holds one chord. Foreground key_sequence in supported Windows, macOS and local X11 pixels_only tasks taps and releases each entry in order (e.g. [F2, CTRL+A, A, A, ENTER]). Grant key_sequence explicitly. Use one initial observation and optional final capture."},
+            "delay_ms":{"type":"integer","minimum":0,"maximum":200,"description":"For key_sequence, pause between taps in milliseconds (default 40)."},
+            "modifiers":{"type":"array","items":{"type":"string"},"description":"Keyboard modifiers for supported raw-input actions."},
+            "text":{"type":"string","description":"Non-secret text only. Credentials must use a trusted secret_handle."}
+        },
+        "allOf":[{
+            "if":{"properties":{"action":{"const":"key_sequence"}}},
+            "then":{"required":["keys"],"properties":{
+                "input_kind":{"const":"raw_input"},"delivery_mode":{"const":"foreground"},
+                "keys":{"minItems":1,"maxItems":64,"items":{"minLength":1,"maxLength":64}}
+            }}
+        }]
+    })
+}
+
 fn action_params_schema() -> Value {
     json!({
         "type":"object", "required":["observation_id","action"],
         "properties":{
             "observation_id":{"type":"string","minLength":1,"description":"Copy the latest same-task observation_id; never reuse it after an action attempt."},
-            "accessibility_state_id":{"type":"string","description":"Required for semantic input: copy the latest same-task accessibility_state_id."},
+            "accessibility_state_id":{"type":"string","description":"Optional for semantic input (resolved from observation_id when omitted); copy the latest same-task accessibility_state_id when supplying it explicitly."},
             "capture_after":{"type":"boolean","default":false,"description":"When true, the response contains the fresh post_snapshot for the next action. Reuse that observation_id directly and do not call snapshot again unless observation_required is true."},
             "post_snapshot_delay_ms":{"type":"integer","minimum":0},
             "post_snapshot_mode":{"type":"string","enum":["full","semantic"]},
-            "action":{
-                "type":"object", "required":["action","input_kind","intent"],
+            "action": action_object_schema()
+        }
+    })
+}
+
+fn batch_params_schema() -> Value {
+    json!({
+        "type":"object", "required":["observation_id","actions"],
+        "properties":{
+            "observation_id":{"type":"string","minLength":1,"description":"Copy the latest same-task observation_id; never reuse it after a batch attempt."},
+            "accessibility_state_id":{"type":"string","description":"Optional for semantic steps (resolved from observation_id when omitted)."},
+            "actions":{
+                "type":"array",
+                "minItems":1,
+                "maxItems":dcc_cua_protocol::action_chunk::MAX_ACTION_SEQUENCE_STEPS,
+                "items": action_object_schema(),
+                "description":"Bounded list of typed actions executed sequentially with fail-fast on error."
+            },
+            "settle_ms":{"type":"integer","minimum":0,"maximum":2000,"default":150,"description":"Bounded automatic settle wait (ms) after the batch completes before capturing the post-batch observation."},
+            "post_snapshot":{
+                "type":"object",
+                "additionalProperties":false,
+                "description":"Post-batch observation settings. scope and diff/disable_diff apply to semantic snapshots only and are rejected when mode is full.",
                 "properties":{
-                    "action":{"type":"string","enum":TrustedTaskActionScope::NATIVE_ACTIONS},
-                    "input_kind":{"type":"string","enum":["semantic","raw_input"]},
-                    "intent":{"type":"string","description":"Required audit context. For bounded raw navigation use navigate or ordinary_edit. Semantic authorization uses the observed policy_tier, not this label."},
-                    "delivery_mode":{"type":"string","enum":["foreground","background"]},
-                    "element_index":{"type":"integer","minimum":0},
-                    "element_token":{"type":"string","minLength":1,"description":"Opaque reference from the latest same-task UIA observation; do not convert its virtual-desktop bounds to guessed coordinates."},
-                    "x":{"type":"number","minimum":0,"description":"X in snapshot.coordinate_space image pixels, not UIA/desktop bounds or a resized preview. source_rect already contains native window units; do not multiply DPI again."},
-                    "y":{"type":"number","minimum":0,"description":"Y in the latest delivered image, with the same coordinate contract as x."},
-                    "button":{"type":"string","enum":["left","middle","right"]},
-                    "path":{"type":"array","minItems":2,"maxItems":201,"items":{"type":"object","additionalProperties":false,"required":["x","y"],"properties":{"x":{"type":"number","minimum":0},"y":{"type":"number","minimum":0}}},"description":"A bounded pixel trajectory in the latest screenshot. Use multiple points for one continuous pen or brush stroke. A two-point path may use steps for linear interpolation."},
-                    "duration_ms":{"type":"integer","minimum":1,"maximum":10000,"description":"Total duration for a drag or held keypress. Omit it to use the route default."},
-                    "steps":{"type":"integer","minimum":1,"maximum":200,"description":"Interpolation segments for a two-point drag. For a sampled multi-point brush path, send the points directly and omit steps."},
-                    "keys":{"type":"array","items":{"type":"string"},"description":"Keyboard input uses keys, not key. keypress holds one chord. Foreground key_sequence in supported Windows, macOS and local X11 pixels_only tasks taps and releases each entry in order (e.g. [F2, CTRL+A, A, A, ENTER]). Grant key_sequence explicitly. Use one initial observation and optional final capture."},
-                    "delay_ms":{"type":"integer","minimum":0,"maximum":200,"description":"For key_sequence, pause between taps in milliseconds (default 40)."},
-                    "modifiers":{"type":"array","items":{"type":"string"},"description":"Keyboard modifiers for supported raw-input actions."},
-                    "text":{"type":"string","description":"Non-secret text only. Credentials must use a trusted secret_handle."}
-                },
-                "allOf":[{
-                    "if":{"properties":{"action":{"const":"key_sequence"}}},
-                    "then":{"required":["keys"],"properties":{
-                        "input_kind":{"const":"raw_input"},"delivery_mode":{"const":"foreground"},
-                        "keys":{"minItems":1,"maxItems":64,"items":{"minLength":1,"maxLength":64}}
-                    }}
-                }]
+                    "mode":{"type":"string","enum":["auto","semantic","full"],"default":"auto"},
+                    "scope":{"type":"string","enum":["all","document","chrome"],"default":"all"},
+                    "diff":{"type":"boolean","default":false},
+                    "disable_diff":{"type":"boolean","default":false},
+                    "max_nodes":{"type":"integer","minimum":1,"maximum":5000},
+                    "max_depth":{"type":"integer","minimum":1,"maximum":32}
+                }
             }
-        },
-        "allOf":[{
-            "if":{"properties":{"action":{"properties":{"input_kind":{"const":"semantic"}}}}},
-            "then":{"required":["accessibility_state_id"]}
-        }]
+        }
     })
 }

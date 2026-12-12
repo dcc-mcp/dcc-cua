@@ -198,6 +198,13 @@ impl UiaSession {
     pub fn perform(&mut self, _action: &UiaAction) -> Result<serde_json::Value, UiaError> {
         Err(UiaError::Unsupported)
     }
+
+    pub fn perform_batch_step(
+        &mut self,
+        _action: &UiaAction,
+    ) -> Result<serde_json::Value, UiaError> {
+        Err(UiaError::Unsupported)
+    }
 }
 
 #[cfg(test)]

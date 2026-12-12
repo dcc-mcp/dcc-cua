@@ -302,6 +302,18 @@ impl UiaSession {
     }
 
     pub fn perform(&mut self, action: &UiaAction) -> Result<Value, UiaError> {
+        self.perform_inner(action, false)
+    }
+
+    pub fn perform_batch_step(&mut self, action: &UiaAction) -> Result<Value, UiaError> {
+        self.perform_inner(action, true)
+    }
+
+    fn perform_inner(
+        &mut self,
+        action: &UiaAction,
+        preserve_snapshot: bool,
+    ) -> Result<Value, UiaError> {
         let history = self.previous_snapshot.clone();
         let state = self.snapshot.as_ref().ok_or_else(|| {
             UiaError::StaleSnapshot("take a fresh Windows UIA snapshot before acting".into())
@@ -338,9 +350,11 @@ impl UiaSession {
             },
         });
         let raw = self.request(&payload);
-        self.snapshot = None;
-        self.previous_snapshot = None;
-        self.root_activation_snapshot = None;
+        if !preserve_snapshot {
+            self.snapshot = None;
+            self.previous_snapshot = None;
+            self.root_activation_snapshot = None;
+        }
         let foreground = if delivery_mode == "background" {
             let (restore_attempted, restore_result) =
                 restore_foreground(foreground_before, self.target.process_id);
@@ -348,13 +362,39 @@ impl UiaSession {
         } else {
             None
         };
-        let raw = raw?;
-        let mut result = completed_action_result_with_evidence(
+        let foreground_restore_failed = foreground
+            .as_ref()
+            .is_some_and(|(_, _, result)| result.is_err());
+        let raw = match raw {
+            Ok(raw) => raw,
+            Err(error) => {
+                self.snapshot = None;
+                self.previous_snapshot = None;
+                self.root_activation_snapshot = None;
+                return Err(error);
+            }
+        };
+        let mut result = match completed_action_result_with_evidence(
             &raw,
             delivery_mode,
             foreground_before,
             foreground,
-        )?;
+        ) {
+            Ok(result) => result,
+            Err(error) => {
+                self.snapshot = None;
+                self.previous_snapshot = None;
+                self.root_activation_snapshot = None;
+                return Err(error);
+            }
+        };
+        if foreground_restore_failed
+            || result.get("success").and_then(Value::as_bool) == Some(false)
+        {
+            self.snapshot = None;
+            self.previous_snapshot = None;
+            self.root_activation_snapshot = None;
+        }
         if fence_requires_value_redaction(&fence) {
             redact_set_value_noop_result(&mut result);
         }
