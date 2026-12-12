@@ -1,5 +1,38 @@
 # Changelog
 
+## [1.27.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.26.0...v1.27.0) (2026-12-11)
+
+
+### Features
+
+* bind companion feedback to dispatched agents ([698c26b](https://github.com/dcc-mcp/dcc-cua/commit/698c26bf7612ad32d7ac8853a0f6e7a6f2bbc35e))
+* dismiss recognized welcome screens on scoped window tasks ([3075a87](https://github.com/dcc-mcp/dcc-cua/commit/3075a87d04a22025bf8c7a43e84cc1cc6e895737))
+* improve runtime updates and Agent Buddy reuse ([#550](https://github.com/dcc-mcp/dcc-cua/issues/550)) ([08cb8c1](https://github.com/dcc-mcp/dcc-cua/commit/08cb8c1e5a77382a0185168792fbf6bec6357ff3))
+* integrate shared companion feedback with current host routes ([73f84a6](https://github.com/dcc-mcp/dcc-cua/commit/73f84a664769a22ee29fdf5961d03c8d1f6040ca))
+* manage runtime and agent skill updates ([85f2635](https://github.com/dcc-mcp/dcc-cua/commit/85f2635341818a5a6e65e2abfb8a6979df3c9ade))
+* prepare scoped DCC workspaces on interactive startup ([dc673ad](https://github.com/dcc-mcp/dcc-cua/commit/dc673ad3dc1f145f83cbd6e24d9a536e4f8f3749))
+* report condition waits to companion ([08023af](https://github.com/dcc-mcp/dcc-cua/commit/08023af53178d2205399be84c8faf799ea4d9a18))
+* wire browser tab group lookup into task routes ([ebc3fcb](https://github.com/dcc-mcp/dcc-cua/commit/ebc3fcb04213dedfd797279bd76d9b6d4a1c81d8))
+
+
+### Bug Fixes
+
+* add actionable guidance for hard-denied semantic actions ([c846a94](https://github.com/dcc-mcp/dcc-cua/commit/c846a9442bf916d8f461330f2eabe543013f912a))
+* add actionable guidance for hard-denied semantic actions ([01f0656](https://github.com/dcc-mcp/dcc-cua/commit/01f065632b7ec23952667c86c1aced7bccb256c0))
+* attach CUA to the verified companion owner ([95c9494](https://github.com/dcc-mcp/dcc-cua/commit/95c9494928f994f8704d5250ad1f73bc15c84991))
+* authorize and recover scoped companion feedback ([9dab086](https://github.com/dcc-mcp/dcc-cua/commit/9dab086b6f2db74c330dadb29e1959ff33df66cb))
+* bind companion actions to observed controls ([f6cc881](https://github.com/dcc-mcp/dcc-cua/commit/f6cc881d6fc15e98906ac96085b49885401cd091))
+* **ci:** harden windows extraction and macos worker diagnostic ([4683209](https://github.com/dcc-mcp/dcc-cua/commit/468320946af7ffb15ab55a16175fbfb5e801c72b))
+* comply with rust source layout policy ([7024c5d](https://github.com/dcc-mcp/dcc-cua/commit/7024c5d0dbef39e2269e00a0eca4267a8e0fa8b8))
+* **core,cli:** return typed degradation for standalone skill loads ([9be220e](https://github.com/dcc-mcp/dcc-cua/commit/9be220e4aff8d8f5660074a4a699d5da0e6cb423))
+* **core,cli:** return typed degradation for standalone skill loads ([e088d35](https://github.com/dcc-mcp/dcc-cua/commit/e088d357fd5de8ce354d1b32af5996d88f56fd24))
+* **core:** fail fast on permanent capture gate open errors ([e1825b9](https://github.com/dcc-mcp/dcc-cua/commit/e1825b993cf7a1030938f346a3959f0209be4756))
+* **core:** size capture gate timeout for fence startup ([2b59588](https://github.com/dcc-mcp/dcc-cua/commit/2b5958874fad1fb83b511a2dc663d52a2515f310))
+* **core:** size cross-process capture gate timeout for fence startup ([71881cc](https://github.com/dcc-mcp/dcc-cua/commit/71881ccae1c5a343bfa2575d169b0379a476cd2a))
+* **cua:** harden scoped snapshot token identity and diff baseline ([bb84f0e](https://github.com/dcc-mcp/dcc-cua/commit/bb84f0e79d10dc1e40497b0e1376cd60032eff2c))
+* recover companion leases only on authorized activity ([b58006c](https://github.com/dcc-mcp/dcc-cua/commit/b58006cbec81c9d7909f61679e1e2a90dae936b0))
+* reuse installed agent buddy across environments ([2e9e927](https://github.com/dcc-mcp/dcc-cua/commit/2e9e927b6c037c8c5d850b69ddf0c03e29efc7a2))
+
 ## [1.26.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.25.0...v1.26.0) (2026-12-10)
 
 
