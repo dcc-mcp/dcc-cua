@@ -13,6 +13,11 @@ import {
   type PolicySiteDraft,
   type SessionActionEntry,
 } from "../../ux-preferences";
+import {
+  normalizeEnhancedLease,
+  normalizeHttpOrigin,
+  type EnhancedOriginLease,
+} from "../../cdp-enhanced";
 
 const ACTION_LABELS: Record<PolicyRuleAction, string> = {
   browser_extension_pair: "自动配对",
@@ -28,11 +33,13 @@ interface PanelStateResponse {
   paused?: boolean;
   pairing?: { origin?: string; tab_id?: number } | null;
   prefs?: unknown;
+  enhancedLease?: unknown;
   actionLog?: SessionActionEntry[];
 }
 
 let prefs: ExtensionUxPreferences = { ...DEFAULT_UX_PREFERENCES };
 let drafts: PolicySiteDraft[] = [];
+let enhancedLease: EnhancedOriginLease = normalizeEnhancedLease(null);
 let pairedOrigin: string | null = null;
 let paused = false;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -293,9 +300,53 @@ async function refreshState(): Promise<void> {
   })) as PanelStateResponse;
   if (state?.ok) {
     if (state.prefs) prefs = normalizeUxPreferences(state.prefs);
+    enhancedLease = normalizeEnhancedLease(state.enhancedLease);
     renderPreferences();
     renderSession(state);
+    await syncEnhancedCdpState();
   }
+}
+
+async function syncEnhancedCdpState(): Promise<void> {
+  const checkbox = byId<HTMLInputElement>("chk-enhanced-cdp");
+  const statusEl = byId<HTMLSpanElement>("enhanced-cdp-status");
+  const revokeBtn = byId<HTMLButtonElement>("btn-revoke-enhanced");
+  const permsApi = browser.permissions as {
+    contains?: (query: { permissions?: string[]; origins?: string[] }) => Promise<boolean>;
+  } | undefined;
+  const hasDebuggerApi = Boolean((browser as unknown as { debugger?: unknown }).debugger);
+  let hasDebuggerPerm = false;
+  if (hasDebuggerApi && typeof permsApi?.contains === "function") {
+    try {
+      hasDebuggerPerm = await permsApi.contains({ permissions: ["debugger"] });
+    } catch {
+      hasDebuggerPerm = false;
+    }
+  }
+  checkbox.disabled = typeof permsApi?.contains !== "function";
+  const leaseActive = enhancedLease.enabled && enhancedLease.origins.length > 0;
+  checkbox.checked = leaseActive;
+  revokeBtn.hidden = !leaseActive;
+  if (leaseActive && hasDebuggerPerm) {
+    statusEl.textContent = `增强 CDP 与同源持久会话已激活 (${enhancedLease.origins.join(", ")})`;
+  } else if (leaseActive) {
+    statusEl.textContent = `同源持久会话已激活 (${enhancedLease.origins.join(", ")}) · 当前为默认最小权限构建，CDP 需安装 CDP 增强版`;
+  } else if (hasDebuggerPerm) {
+    statusEl.textContent = "CDP 增强版已就绪（未启用同源持久授权） · 跨页跳转会断开配对";
+  } else {
+    statusEl.textContent = "默认最小权限模式 · 跨页跳转会断开配对（可选同源持久授权；CDP 需 CDP 增强版）";
+  }
+}
+
+function parseEnhancedLeaseAck(resp: unknown): EnhancedOriginLease | null {
+  if (!resp || typeof resp !== "object" || (resp as { ok?: unknown }).ok !== true) {
+    return null;
+  }
+  const lease = (resp as { lease?: unknown }).lease;
+  if (!lease || typeof lease !== "object") {
+    return null;
+  }
+  return normalizeEnhancedLease(lease);
 }
 
 async function copyText(text: string, label: string): Promise<void> {
@@ -413,6 +464,86 @@ async function init(): Promise<void> {
       showToast("未能更新标签页查找权限");
     }
     await syncTabLookupPermissionState();
+  });
+
+  async function revokeEnhancedMode(): Promise<void> {
+    try {
+      const resp = await browser.runtime.sendMessage({
+        type: "dcc_cua_revoke_enhanced_mode",
+      });
+      const lease = parseEnhancedLeaseAck(resp);
+      if (!lease) {
+        showToast("撤回增强模式失败，正在重新同步状态");
+        await refreshState();
+        return;
+      }
+      enhancedLease = lease;
+      await syncEnhancedCdpState();
+      showToast("已一键撤回增强同源授权并清理活跃 CDP 会话");
+    } catch {
+      showToast("撤回增强模式失败，正在重新同步状态");
+      await refreshState();
+    }
+  }
+
+  byId<HTMLButtonElement>("btn-revoke-enhanced").addEventListener("click", () => {
+    void revokeEnhancedMode();
+  });
+
+  byId<HTMLInputElement>("chk-enhanced-cdp").addEventListener("change", async (event) => {
+    const checkbox = event.target as HTMLInputElement;
+    if (!checkbox.checked) {
+      await revokeEnhancedMode();
+      return;
+    }
+    const candidateOrigin =
+      pairedOrigin ??
+      normalizeHttpOrigin(byId<HTMLInputElement>("input-origin").value) ??
+      drafts[0]?.origin ??
+      null;
+    if (!candidateOrigin) {
+      checkbox.checked = false;
+      showToast("请先配对标签页或在下方填写站点域名后再启用增强模式");
+      return;
+    }
+    const permsApi = browser.permissions as {
+      request?: (query: { permissions?: string[]; origins?: string[] }) => Promise<boolean>;
+    } | undefined;
+    try {
+      const granted =
+        typeof permsApi?.request === "function"
+          ? await permsApi.request({
+              permissions: ["tabs"],
+              origins: [`${candidateOrigin}/*`],
+            })
+          : false;
+      if (!granted) {
+        checkbox.checked = false;
+        showToast("未授予标签页/站点授权，继续使用默认最小权限");
+        await syncEnhancedCdpState();
+        return;
+      }
+      const origins = Array.from(new Set([...enhancedLease.origins, candidateOrigin]));
+      const resp = await browser.runtime.sendMessage({
+        type: "dcc_cua_update_enhanced_mode",
+        enabled: true,
+        origins,
+      });
+      const lease = parseEnhancedLeaseAck(resp);
+      if (!lease) {
+        checkbox.checked = false;
+        showToast("保存增强同源授权失败，正在重新同步状态");
+        await refreshState();
+        return;
+      }
+      enhancedLease = lease;
+      await syncEnhancedCdpState();
+      showToast(`已开启增强同源持久会话：${candidateOrigin}`);
+    } catch {
+      checkbox.checked = false;
+      showToast("申请增强站点权限失败");
+      await refreshState();
+    }
   });
 
   byId<HTMLButtonElement>("btn-pause").addEventListener("click", async () => {

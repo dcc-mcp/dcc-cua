@@ -9,7 +9,12 @@ import * as content from "../content-protocol.ts";
 import { PairingLifecycle } from "../pairing.ts";
 import { navigatePairedTab } from "../navigation.ts";
 import { createTabGroupsController } from "../tab-groups.ts";
-import { createOpenTabsController } from "../open-tabs.ts";
+import { createOpenTabsController, type OpenTabsBrowserApi } from "../open-tabs.ts";
+import {
+  createCdpEnhancedController,
+  normalizeHttpOrigin,
+  shouldPreservePairingOnNavigation,
+} from "../cdp-enhanced.ts";
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 function event() {
@@ -40,10 +45,13 @@ function fixture() {
     else nextSet = gate;
     return resume;
   }
+  const onMessage = event();
   const browser = {
     action: { onClicked: clicked, setBadgeText: async ({ text }: { text: string }) => { badge = text; }, setBadgeBackgroundColor: async () => {}, setTitle: async (value: { title: string }) => { title = value.title; } },
     runtime: {
       id: "published-extension", lastError: null, getManifest: () => ({ version: "0.3.1" }),
+      getURL: (path: string) => `chrome-extension://published-extension/${path}`,
+      onMessage,
       onUpdateAvailable, reload: () => { reloads += 1; },
       connectNative: () => {
         const port = {
@@ -66,10 +74,19 @@ function fixture() {
   };
   const source = readFileSync(new URL("../entrypoints/background.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?;\r?\n/gm, "").replace(/export default /g, "").replace(/export /g, "");
-  runInNewContext(stripTypeScriptTypes(source), { ...protocol, ...content, PairingLifecycle, navigatePairedTab, createTabGroupsController, createOpenTabsController, browser, defineBackground: (run: () => void) => run(), crypto: { randomUUID }, URL,
+  runInNewContext(stripTypeScriptTypes(source), { ...protocol, ...content, PairingLifecycle, navigatePairedTab, createTabGroupsController, createOpenTabsController, createCdpEnhancedController, normalizeHttpOrigin, shouldPreservePairingOnNavigation, browser, defineBackground: (run: () => void) => run(), crypto: { randomUUID }, URL,
     setTimeout: (callback: () => void) => timers.push(callback),
   });
   return {
+    sendOptionsMessage(message: unknown) {
+      return new Promise<any>((resolve) => {
+        onMessage.fire(
+          message,
+          { id: "published-extension", url: "chrome-extension://published-extension/options.html" },
+          resolve,
+        );
+      });
+    },
     onUpdateAvailable, reloads: () => reloads,
     runTimers() { const due = timers.splice(0); for (const callback of due) callback(); return due.length; },
     ports, responses, navigations, tabs: browser.tabs, emitLoadingOnUpdate() { fireLoadingOnUpdate = true; }, pauseNavigation() { let resume!: () => void; navigationGate = new Promise<void>(resolve => { resume = resolve; }); return resume; }, badge: () => badge, title: () => title, disconnectError(message: string, source: "runtime" | "port") { if (source === "port") { ports.at(-1).error = { message }; (browser.runtime as any).lastError = { message: "different runtime error" }; } else { (browser.runtime as any).lastError = { message }; } }, pauseClear: () => pauseStorage("remove"), pauseSave: () => pauseStorage("set"), loseFocus: () => { focused = false; }, commands: () => commands, stored: () => stored, async pair() { clicked.fire({ id: 1, windowId: 2, url: "https://example.com" }); await flush(); } };
@@ -364,3 +381,72 @@ for (const [message, code] of [
     });
   }
 }
+
+test("same-origin reload rebinds content session before dispatching next snapshot", async () => {
+  const f = fixture();
+  await flush();
+  await f.pair();
+  const port = f.ports[0];
+  port.onMessage.fire({ schema: protocol.PROTOCOL_SCHEMA, type: "hello_ack", protocol: 1, capabilities: ["task_owned_pairing_v1"] });
+  await flush();
+  const pairing = f.stored() as any;
+
+  // Enable same-origin lease on example.com without debugger API.
+  const ack = await f.sendOptionsMessage({
+    type: "dcc_cua_update_enhanced_mode",
+    enabled: true,
+    origins: ["https://example.com"],
+  });
+  assert.equal(ack.ok, true);
+  assert.equal(ack.lease.enabled, true);
+  assert.equal(f.badge(), "LINK", "badge remains LINK when debugger capability is absent");
+  assert.match(f.title(), /Same-origin lease active/);
+
+  const sentCommands: Array<{ method: string; session_nonce?: string }> = [];
+  const origSend = f.tabs.sendMessage;
+  f.tabs.sendMessage = async (tab: number, value: any) => {
+    sentCommands.push(value.command);
+    if (value.command.method === "pair") {
+      return { ok: true, result: { document: { origin: "https://example.com", id: "doc-reloaded" } } };
+    }
+    return await origSend(tab, value);
+  };
+
+  // Trigger loading navigation on same origin, then dispatch snapshot before complete arrives.
+  f.tabs.onUpdated.fire(1, { status: "loading", url: "https://example.com/step-2" }, { url: "https://example.com/step-2" });
+  await flush();
+  assert.ok(f.stored(), "same-origin lease keeps pairing across loading transition");
+
+  port.onMessage.fire({
+    schema: protocol.PROTOCOL_SCHEMA,
+    request_id: "snap-after-reload",
+    method: "snapshot",
+    session_nonce: pairing.session_nonce,
+    tab_id: 1,
+    max_nodes: 64,
+  });
+  await flush();
+  assert.equal(sentCommands[0]?.method, "pair");
+  assert.equal(sentCommands[0]?.session_nonce, pairing.session_nonce);
+  assert.equal(sentCommands[1]?.method, "snapshot");
+  assert.equal((f.stored() as any).document_id, "doc-reloaded");
+  assert.equal(f.responses.at(-1).request_id, "snap-after-reload");
+  assert.equal(f.responses.at(-1).ok, true);
+
+  // Also verify human pause rejects cdp_set_file_input_files with paused_by_human.
+  const pauseAck = await f.sendOptionsMessage({ type: "dcc_cua_set_paused", paused: true });
+  assert.equal(pauseAck.paused, true);
+  port.onMessage.fire({
+    schema: protocol.PROTOCOL_SCHEMA,
+    request_id: "cdp-files-paused",
+    method: "cdp_set_file_input_files",
+    session_nonce: pairing.session_nonce,
+    tab_id: 1,
+    files: ["/tmp/a.png"],
+    backend_node_id: 42,
+  });
+  await flush();
+  assert.equal(f.responses.at(-1).request_id, "cdp-files-paused");
+  assert.equal(f.responses.at(-1).ok, false);
+  assert.equal(f.responses.at(-1).error.code, "paused_by_human");
+});
