@@ -12,8 +12,11 @@ use crate::{
     Request, authorized_session,
 };
 
+mod open_tabs;
 mod tab_group_lookup;
 
+use open_tabs::TaskOpenTabCommand;
+pub use open_tabs::{is_browser_open_tab_command, validate_browser_open_tab_command};
 use tab_group_lookup::TaskTabGroupLookup;
 pub use tab_group_lookup::{
     is_browser_task_group_lookup, valid_extension_tab_id, validate_browser_task_group_lookup,
@@ -282,6 +285,24 @@ impl ResidentBrowserExtensionState {
                     .iter()
                     .any(|allowed| allowed == origin)
             });
+        }
+        if is_browser_open_tab_command(method) {
+            let command = TaskOpenTabCommand::parse(method, params)?;
+            command.require_origin(|origin| {
+                self.allowed_browser_origins
+                    .iter()
+                    .any(|allowed| allowed == origin)
+            })?;
+            if command.requires_browser_input() && !self.allow_browser_input {
+                return Err(HostError::coded_protocol(
+                    HostProtocolErrorCode::BrowserInputNotGranted,
+                    "browser input is not granted for the logical task session",
+                ));
+            }
+            if command.requires_browser_input() {
+                self.observation = None;
+            }
+            return Ok(());
         }
         if !matches!(
             method,
@@ -801,6 +822,51 @@ pub(super) async fn route_host_request(
                 }
                 .await;
                 return RoutedBrowserExtensionRequest::Handled(lookup.map(|value| (value, None)));
+            }
+            if is_browser_open_tab_command(&method) {
+                let outcome = async {
+                    let command = TaskOpenTabCommand::parse(&method, &params)?;
+                    command.require_origin(|origin| {
+                        host.require_allowed_browser_origin(origin).is_ok()
+                            && (host.task_authorization.is_some()
+                                || host
+                                    .allowed_browser_origins
+                                    .iter()
+                                    .any(|item| item == origin))
+                    })?;
+                    if command.requires_browser_input() && !host.allow_browser_input {
+                        return Err(HostError::coded_protocol(
+                            HostProtocolErrorCode::BrowserInputNotGranted,
+                            "browser input is not granted for the logical task session",
+                        ));
+                    }
+                    let remaining = host
+                        .task_authorization
+                        .as_ref()
+                        .map_or(timeout_ms, |lease| {
+                            lease
+                                .expires_at_unix_ms
+                                .saturating_sub(crate::session_events::observed_at_millis())
+                        });
+                    let result = browser_extension_registry()
+                        .execute_task_open_tab_command(
+                            &provider_id,
+                            host.target_process_id,
+                            host.target_window_handle,
+                            &expected_origin,
+                            &host.capability,
+                            &method,
+                            &command,
+                            timeout_ms.min(remaining),
+                        )
+                        .await;
+                    if command.requires_browser_input() {
+                        host.invalidate_observations();
+                    }
+                    result
+                }
+                .await;
+                return RoutedBrowserExtensionRequest::Handled(outcome.map(|value| (value, None)));
             }
             if !matches!(
                 method.as_str(),

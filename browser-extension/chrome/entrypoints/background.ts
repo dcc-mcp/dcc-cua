@@ -16,6 +16,7 @@ import {
 import { PairingLifecycle } from "../pairing.ts";
 import { navigatePairedTab } from "../navigation.ts";
 import { createTabGroupsController, type TabGroupsBrowserApi } from "../tab-groups.ts";
+import { createOpenTabsController, type OpenTabsBrowserApi } from "../open-tabs.ts";
 import { browser, type Browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import type { ExtensionUxPreferences, SessionActionEntry } from "../ux-preferences.ts";
@@ -180,6 +181,7 @@ export default defineBackground(() => {
     });
   });
   const tabGroups = createTabGroupsController(browser as unknown as TabGroupsBrowserApi);
+  const openTabs = createOpenTabsController(browser as unknown as OpenTabsBrowserApi);
 
   async function setStatus(status: NativeStatus): Promise<void> {
     currentStatus = status;
@@ -268,6 +270,7 @@ export default defineBackground(() => {
 
   function failCurrentPort(port: Browser.runtime.Port, reason: NativeStatus): void {
     if (nativePort !== port) return;
+    openTabs.clearClaims();
     const generation = nativePortGeneration;
     nativePort = null;
     nativePortTabId = null;
@@ -441,7 +444,38 @@ export default defineBackground(() => {
         port.postMessage(successResponse(request.request_id, result));
         return;
       }
+      if (request.method === "list_open_tabs") {
+        const result = await openTabs.listOpenTabs(pairing.window_id);
+        await assertTabGroupAuthorized();
+        recordAction("list_open_tabs", pairing.origin, `tabs:${result.tabs.length}`, "ok");
+        port.postMessage(successResponse(request.request_id, result));
+        return;
+      }
+      if (request.method === "claim_tab") {
+        const result = await openTabs.claimTab({
+          window_id: pairing.window_id,
+          target_tab_id: request.target_tab_id,
+          title: request.title,
+          url: request.url,
+        });
+        await assertTabGroupAuthorized();
+        recordAction("claim_tab", pairing.origin, `tab#${result.tab_id}`, "ok");
+        port.postMessage(successResponse(request.request_id, result));
+        return;
+      }
+      if (request.method === "activate_tab") {
+        const result = await openTabs.activateTab({
+          window_id: pairing.window_id,
+          paired_tab_id: pairing.tab_id,
+          target_tab_id: request.target_tab_id,
+        });
+        await assertTabGroupAuthorized();
+        recordAction("activate_tab", pairing.origin, `tab#${result.tab_id}`, "ok");
+        port.postMessage(successResponse(request.request_id, result));
+        return;
+      }
       if (request.method === "unpair") {
+        openTabs.clearClaims();
         const pairedTabId = pairing.tab_id;
         await pairings.clear();
         humanPaused = false;
@@ -538,6 +572,7 @@ export default defineBackground(() => {
 
   function invalidateNativePortForTab(tabId: number): void {
     if (nativePortTabId === tabId) {
+      openTabs.clearClaims();
       const port = nativePort;
       nativePort = null;
       nativePortTabId = null;
@@ -563,12 +598,14 @@ export default defineBackground(() => {
   }
 
   browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
+    openTabs.onTabUpdated(tabId, changeInfo);
     if (changeInfo.status !== "loading") return;
     contentScripts.invalidate(tabId);
     clearTabPairing(tabId);
   });
 
   browser.tabs.onRemoved.addListener((tabId) => {
+    openTabs.invalidateTab(tabId);
     contentScripts.remove(tabId);
     clearTabPairing(tabId);
     void tabGroups.removeTabFromVirtualGroups(tabId).catch(() => {});
