@@ -68,7 +68,10 @@ type ForwardedNativeRequest = Exclude<
       | "resolve_existing_task_tab"
       | "ensure_tab_group"
       | "assign_tab_to_group"
-      | "resolve_tab_in_group";
+      | "resolve_tab_in_group"
+      | "cdp_set_focus_emulation"
+      | "cdp_set_file_input_files"
+      | "cdp_ax_snapshot";
   }
 >;
 type ContentMethod = ContentCommand["method"];

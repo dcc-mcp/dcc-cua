@@ -96,6 +96,17 @@
                 </div>
                 <input id="chk-tab-lookup" type="checkbox" />
               </label>
+
+              <label class="toggle-row">
+                <div>
+                  <strong>启用增强 CDP 同源持久模式（可选权限 debugger + 站点授权）</strong>
+                  <span id="enhanced-cdp-status">默认最小权限模式 · 跨页跳转会断开配对</span>
+                </div>
+                <div class="inline-actions">
+                  <button id="btn-revoke-enhanced" class="btn btn-ghost btn-sm" type="button" hidden>一键撤回</button>
+                  <input id="chk-enhanced-cdp" type="checkbox" />
+                </div>
+              </label>
             </div>
           </article>
 

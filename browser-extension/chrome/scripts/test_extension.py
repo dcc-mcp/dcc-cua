@@ -80,17 +80,29 @@ class ExtensionContractTests(unittest.TestCase):
 
     def test_wxt_builds_minimal_mv3_for_all_targets(self) -> None:
         expected_permissions = {"activeTab", "nativeMessaging", "scripting", "storage"}
-        expected_optional_permissions = {"tabGroups", "tabs"}
         for browser in PACKAGE_EXTENSION.SUPPORTED_BROWSERS:
             manifest = json_file(ROOT / ".output" / f"{browser}-mv3" / "manifest.json")
             self.assertEqual(3, manifest["manifest_version"], browser)
             self.assertEqual(expected_permissions, set(manifest["permissions"]), browser)
+            expected_optional = (
+                {"tabGroups", "tabs"}
+                if browser == "firefox"
+                else {"tabGroups", "tabs", "debugger"}
+            )
             self.assertEqual(
-                expected_optional_permissions,
+                expected_optional,
                 set(manifest.get("optional_permissions", [])),
                 browser,
             )
             self.assertNotIn("host_permissions", manifest, browser)
+            if browser == "firefox":
+                self.assertNotIn("optional_host_permissions", manifest, browser)
+            else:
+                self.assertEqual(
+                    {"https://*/*", "http://*/*"},
+                    set(manifest.get("optional_host_permissions", [])),
+                    browser,
+                )
             self.assertIn("background", manifest, browser)
         firefox = json_file(ROOT / ".output" / "firefox-mv3" / "manifest.json")
         settings = firefox["browser_specific_settings"]
@@ -132,7 +144,7 @@ class ExtensionContractTests(unittest.TestCase):
         self.assertNotIn("*", json.dumps([chromium, firefox]))
 
     def test_source_does_not_request_remote_code_or_blanket_hosts(self) -> None:
-        sources = [ROOT / "protocol.ts", ROOT / "tab-groups.ts", *sorted((ROOT / "entrypoints").glob("*.ts"))]
+        sources = [ROOT / "protocol.ts", ROOT / "tab-groups.ts", ROOT / "cdp-enhanced.ts", *sorted((ROOT / "entrypoints").glob("*.ts"))]
         source = "\n".join(path.read_text(encoding="utf-8") for path in sources)
         for forbidden in ("<all_urls>", "eval(", "new Function(", "executeScript({code"):
             self.assertNotIn(forbidden, source)

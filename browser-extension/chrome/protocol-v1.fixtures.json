@@ -136,6 +136,31 @@
     },
     {
       "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "cdp-focus-1",
+      "method": "cdp_set_focus_emulation",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "enabled": true
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "cdp-files-1",
+      "method": "cdp_set_file_input_files",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "files": ["/tmp/asset.png"],
+      "intercept_chooser": true
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "cdp-ax-1",
+      "method": "cdp_ax_snapshot",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "max_nodes": 128
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
       "request_id": "unpair-1",
       "method": "unpair",
       "session_nonce": "nonce-1",
@@ -292,6 +317,14 @@
       "tab_id": 42,
       "group": "Orange CI",
       "url_hint": "file:///etc/passwd"
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "cdp-ax-oversized",
+      "method": "cdp_ax_snapshot",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "max_nodes": 1024
     },
     {
       "schema": "dcc-cua.browser-extension.v1",

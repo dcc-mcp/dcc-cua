@@ -16,6 +16,11 @@ import {
 import { PairingLifecycle } from "../pairing.ts";
 import { navigatePairedTab } from "../navigation.ts";
 import { createTabGroupsController, type TabGroupsBrowserApi } from "../tab-groups.ts";
+import {
+  createCdpEnhancedController,
+  shouldPreservePairingOnNavigation,
+  type CdpBrowserApi,
+} from "../cdp-enhanced.ts";
 import { browser, type Browser } from "wxt/browser";
 import { defineBackground } from "wxt/utils/define-background";
 import type { ExtensionUxPreferences, SessionActionEntry } from "../ux-preferences.ts";
@@ -180,6 +185,8 @@ export default defineBackground(() => {
     });
   });
   const tabGroups = createTabGroupsController(browser as unknown as TabGroupsBrowserApi);
+  const cdpEnhanced = createCdpEnhancedController(browser as unknown as CdpBrowserApi);
+  void cdpEnhanced.loadLease().catch(() => {});
 
   async function setStatus(status: NativeStatus): Promise<void> {
     currentStatus = status;
@@ -187,11 +194,25 @@ export default defineBackground(() => {
       humanPaused = false;
     }
     const [text, description] = NATIVE_STATUS[status];
+    const enhanced = cdpEnhanced.getLease();
+    const enhancedBadge = enhanced.enabled && status === "native_compatible";
     // Never reflect page content, browser error text or protocol payloads here.
-    await browser.action.setTitle({ title: `DCC-CUA: ${status} — ${description}` });
-    await browser.action.setBadgeText({ text: humanPaused && status === "native_compatible" ? "PAUSE" : text });
+    await browser.action.setTitle({
+      title: enhancedBadge
+        ? `DCC-CUA: ${status} (Enhanced CDP active) — ${description}`
+        : `DCC-CUA: ${status} — ${description}`,
+    });
+    await browser.action.setBadgeText({
+      text: humanPaused && status === "native_compatible"
+        ? "PAUSE"
+        : enhancedBadge
+          ? "CDP"
+          : text,
+    });
     if (humanPaused && status === "native_compatible") {
       await browser.action.setBadgeBackgroundColor({ color: "#d97706" });
+    } else if (enhancedBadge) {
+      await browser.action.setBadgeBackgroundColor({ color: "#0d9488" });
     } else if (text) {
       await browser.action.setBadgeBackgroundColor({ color: text === "!" ? "#cf222e" : "#0969da" });
     }
@@ -441,7 +462,43 @@ export default defineBackground(() => {
         port.postMessage(successResponse(request.request_id, result));
         return;
       }
+      if (request.method === "cdp_set_focus_emulation") {
+        const result = await cdpEnhanced.setFocusEmulation({
+          tabId: pairing.tab_id,
+          origin: pairing.origin,
+          enabled: request.enabled,
+        });
+        await assertTabGroupAuthorized();
+        recordAction("cdp_set_focus_emulation", pairing.origin, `focus:${request.enabled}`, "ok");
+        port.postMessage(successResponse(request.request_id, result));
+        return;
+      }
+      if (request.method === "cdp_set_file_input_files") {
+        const result = await cdpEnhanced.setFileInputFiles({
+          tabId: pairing.tab_id,
+          origin: pairing.origin,
+          files: request.files,
+          backendNodeId: request.backend_node_id,
+          interceptChooser: request.intercept_chooser,
+        });
+        await assertTabGroupAuthorized();
+        recordAction("cdp_set_file_input_files", pairing.origin, `${result.file_count} file(s)`, "ok");
+        port.postMessage(successResponse(request.request_id, result));
+        return;
+      }
+      if (request.method === "cdp_ax_snapshot") {
+        const result = await cdpEnhanced.captureAxSnapshot({
+          tabId: pairing.tab_id,
+          origin: pairing.origin,
+          maxNodes: request.max_nodes,
+        });
+        await assertTabGroupAuthorized();
+        recordAction("cdp_ax_snapshot", pairing.origin, `${result.nodes.length} nodes`, "ok");
+        port.postMessage(successResponse(request.request_id, result));
+        return;
+      }
       if (request.method === "unpair") {
+        void cdpEnhanced.detachTab(pairing.tab_id).catch(() => {});
         const pairedTabId = pairing.tab_id;
         await pairings.clear();
         humanPaused = false;
@@ -552,6 +609,7 @@ export default defineBackground(() => {
   }
 
   function clearTabPairing(tabId: number): void {
+    void cdpEnhanced.detachTab(tabId).catch(() => {});
     invalidateNativePortForTab(tabId);
     void updatePairing(async () => {
       if (await pairings.clearIfTab(tabId)) {
@@ -562,9 +620,32 @@ export default defineBackground(() => {
     }).catch(() => {}).finally(flushPendingReload);
   }
 
-  browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
+  browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     if (changeInfo.status !== "loading") return;
     contentScripts.invalidate(tabId);
+    const lease = cdpEnhanced.getLease();
+    const candidateUrl = changeInfo.url ?? tab?.url;
+    if (lease.enabled && candidateUrl && tabId === nativePortTabId) {
+      void pairings
+        .load()
+        .then((activePairing) => {
+          if (
+            activePairing &&
+            activePairing.tab_id === tabId &&
+            shouldPreservePairingOnNavigation({
+              pairing: activePairing,
+              nextUrl: candidateUrl,
+              lease: cdpEnhanced.getLease(),
+            })
+          ) {
+            recordAction("enhanced_nav_preserved", activePairing.origin, candidateUrl, "ok");
+            return;
+          }
+          clearTabPairing(tabId);
+        })
+        .catch(() => clearTabPairing(tabId));
+      return;
+    }
     clearTabPairing(tabId);
   });
 
@@ -702,8 +783,40 @@ export default defineBackground(() => {
                 ? { origin: pairing.origin, tab_id: pairing.tab_id }
                 : null,
               prefs: (stored as Record<string, unknown>)[UX_PREFS_STORAGE_KEY] ?? null,
+              enhancedLease: cdpEnhanced.getLease(),
               actionLog,
             });
+          })
+          .catch(() => sendResponse({ ok: false }));
+        return true;
+      }
+      if (message.type === "dcc_cua_update_enhanced_mode") {
+        if (!isTrustedOptionsSender(sender)) {
+          sendResponse({ ok: false });
+          return false;
+        }
+        void cdpEnhanced
+          .setLease({
+            enabled: Boolean(message.enabled),
+            origins: Array.isArray(message.origins) ? (message.origins as string[]) : undefined,
+          })
+          .then(async (lease) => {
+            await setStatus(currentStatus);
+            sendResponse({ ok: true, lease });
+          })
+          .catch(() => sendResponse({ ok: false }));
+        return true;
+      }
+      if (message.type === "dcc_cua_revoke_enhanced_mode") {
+        if (!isTrustedOptionsSender(sender)) {
+          sendResponse({ ok: false });
+          return false;
+        }
+        void cdpEnhanced
+          .revokeAll()
+          .then(async (lease) => {
+            await setStatus(currentStatus);
+            sendResponse({ ok: true, lease });
           })
           .catch(() => sendResponse({ ok: false }));
         return true;

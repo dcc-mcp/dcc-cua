@@ -18,6 +18,9 @@
     { "$ref": "#/$defs/ensure_tab_group" },
     { "$ref": "#/$defs/assign_tab_to_group" },
     { "$ref": "#/$defs/resolve_tab_in_group" },
+    { "$ref": "#/$defs/cdp_set_focus_emulation" },
+    { "$ref": "#/$defs/cdp_set_file_input_files" },
+    { "$ref": "#/$defs/cdp_ax_snapshot" },
     { "$ref": "#/$defs/unpair" },
     { "$ref": "#/$defs/reload_extension" },
     { "$ref": "#/$defs/success_response" },
@@ -300,6 +303,47 @@
         "color": { "$ref": "#/$defs/tab_group_color" }
       },
       "required": ["schema", "request_id", "method", "session_nonce", "tab_id", "group"]
+    },
+    "cdp_set_focus_emulation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "$ref": "#/$defs/schema" },
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "method": { "const": "cdp_set_focus_emulation" },
+        "session_nonce": { "$ref": "#/$defs/session_nonce" },
+        "tab_id": { "$ref": "#/$defs/tab_id" },
+        "enabled": { "type": "boolean" }
+      },
+      "required": ["schema", "request_id", "method", "session_nonce", "tab_id", "enabled"]
+    },
+    "cdp_set_file_input_files": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "$ref": "#/$defs/schema" },
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "method": { "const": "cdp_set_file_input_files" },
+        "session_nonce": { "$ref": "#/$defs/session_nonce" },
+        "tab_id": { "$ref": "#/$defs/tab_id" },
+        "files": { "type": "array", "minItems": 1, "maxItems": 32, "items": { "type": "string", "minLength": 1, "maxLength": 4096 } },
+        "backend_node_id": { "type": "integer", "minimum": 1 },
+        "intercept_chooser": { "type": "boolean" }
+      },
+      "required": ["schema", "request_id", "method", "session_nonce", "tab_id", "files"]
+    },
+    "cdp_ax_snapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "schema": { "$ref": "#/$defs/schema" },
+        "request_id": { "$ref": "#/$defs/request_id" },
+        "method": { "const": "cdp_ax_snapshot" },
+        "session_nonce": { "$ref": "#/$defs/session_nonce" },
+        "tab_id": { "$ref": "#/$defs/tab_id" },
+        "max_nodes": { "type": "integer", "minimum": 1, "maximum": 512 }
+      },
+      "required": ["schema", "request_id", "method", "session_nonce", "tab_id"]
     },
     "unpair": {
       "type": "object",

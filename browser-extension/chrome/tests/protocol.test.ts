@@ -101,6 +101,18 @@ test("unknown methods and fields cannot widen the protocol", () => {
     { id: "ext-id", version: "0.4.2" },
   );
   assert.ok(hello.capabilities.includes("extension_reload_v1"));
+  assert.ok(hello.capabilities.includes("cdp_enhanced_opt_in_v1"));
+  const focus = validateNativeRequest({ ...base("cdp_set_focus_emulation"), enabled: true });
+  assert.equal(focus.method, "cdp_set_focus_emulation");
+  const files = validateNativeRequest({
+    ...base("cdp_set_file_input_files"),
+    files: ["/tmp/demo.png"],
+    intercept_chooser: true,
+  });
+  assert.equal(files.method, "cdp_set_file_input_files");
+  const ax = validateNativeRequest({ ...base("cdp_ax_snapshot"), max_nodes: 64 });
+  assert.equal(ax.method, "cdp_ax_snapshot");
+  assert.throws(() => validateNativeRequest({ ...base("cdp_ax_snapshot"), max_nodes: 1024 }));
 });
 
 test("response envelopes preserve correlation and bounded errors", () => {
