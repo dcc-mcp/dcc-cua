@@ -689,6 +689,23 @@ fn physical_input_fence_keyhold_failure_cleans_up_without_new_input(#[case] inte
     assert!(backend.mutations[1].0);
 }
 
+fn text_events(text: &str) -> Result<Vec<Event>, Reason> {
+    if text.is_empty() || text.encode_utf16().count() > 4096 {
+        return Err(Reason::InvalidRequest);
+    }
+    let mut result = Vec::new();
+    let mut previous_cr = false;
+    for character in text.chars() {
+        if character == '\n' && previous_cr {
+            previous_cr = false;
+            continue;
+        }
+        previous_cr = character == '\r';
+        push_text_char_events(character, &mut result);
+    }
+    Ok(result)
+}
+
 #[rstest]
 fn physical_input_fence_keyhold_and_unicode_text_use_local_balanced_events() {
     let mut backend = FakeBackend::new();
@@ -1144,4 +1161,39 @@ fn paced_text_rejects_total_pause_exceeding_input_timeout_budget() {
     let outcome = run_text_with_delay(&mut backend, fence(), &within_budget, 200).unwrap();
     assert!(outcome.delivery_completed);
     assert_eq!(backend.clock, 12_000);
+}
+
+#[rstest]
+fn physical_input_fence_text_events_map_tab_and_newline_to_virtual_keys() {
+    let mut backend = FakeBackend::new();
+    let outcome = run_text_with_delay(&mut backend, fence(), "a\tb\r\nc", 0).unwrap();
+    assert!(outcome.delivery_completed);
+    assert_eq!(
+        backend.mutations[0].1,
+        vec![
+            Event::Unicode('a' as u16, false),
+            Event::Unicode('a' as u16, true),
+            Event::Key(VK_TAB, false),
+            Event::Key(VK_TAB, true),
+            Event::Unicode('b' as u16, false),
+            Event::Unicode('b' as u16, true),
+            Event::Key(VK_RETURN, false),
+            Event::Key(VK_RETURN, true),
+            Event::Unicode('c' as u16, false),
+            Event::Unicode('c' as u16, true),
+        ]
+    );
+}
+
+#[rstest]
+fn physical_input_fence_unpaced_text_aborts_remaining_chunks_on_foreground_loss() {
+    let mut backend = FakeBackend::new();
+    // 40 characters -> 32-char chunk #1 + 8-char chunk #2.
+    // Foreground drops at check #2 (before chunk #2).
+    backend.foreground_loss_at_check = Some(2);
+    let text = "abcdefghijklmnopqrstuvwxyz0123456789ABCD";
+    let err = run_text_with_delay(&mut backend, fence(), text, 0).unwrap_err();
+    assert_eq!(err.reason, Reason::TargetNotForeground);
+    assert_eq!(backend.mutations.len(), 1);
+    assert_eq!(err.outcome.inserted_events, 64);
 }

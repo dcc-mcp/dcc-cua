@@ -1811,3 +1811,143 @@ pub(crate) async fn perform_windows_foreground_fast_action(
         degraded,
     }))
 }
+
+#[cfg(windows)]
+pub(crate) fn should_use_windows_foreground_unicode_type(action: &ComputerUseAction) -> bool {
+    matches!(action.action.as_str(), "type" | "type_chars")
+        && action.delivery_mode.as_deref() == Some("foreground")
+        && action.element_index.is_none()
+        && action.element_token.is_none()
+        && action.delay_ms.unwrap_or(0) == 0
+}
+
+#[cfg(windows)]
+pub(crate) fn activate_target_for_foreground_unicode_type(
+    target: &WindowTarget,
+) -> ComputerUseResult<()> {
+    activate_windows_with_interrupt_gate(
+        dcc_cua_platform_windows::UiaTarget {
+            process_id: target.pid,
+            window_handle: target.window_id,
+        },
+        || windows_platform_input_gate("foreground_unicode_type"),
+    )
+    .map_err(|error| {
+        map_windows_window_mutation_error(
+            "activate the exact Windows target before Unicode text input",
+            error,
+        )
+    })
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn map_windows_unicode_typing_error(
+    error: dcc_cua_platform_windows::UnicodeTypingError,
+) -> ComputerUseError {
+    match error {
+        dcc_cua_platform_windows::UnicodeTypingError::InvalidRequest(message) => {
+            ComputerUseError::new(ComputerUseErrorCode::InvalidAction, message)
+        }
+        dcc_cua_platform_windows::UnicodeTypingError::FocusLost {
+            sent_chars,
+            remaining_chars,
+            expected_window_handle,
+            current_foreground_window_handle,
+        } => {
+            let input_sent = if sent_chars > 0 {
+                ComputerUseInputState::Sent
+            } else {
+                ComputerUseInputState::NotSent
+            };
+            let completion = if sent_chars > 0 {
+                ComputerUseCompletionState::Unknown
+            } else {
+                ComputerUseCompletionState::Known
+            };
+            ComputerUseError::new(
+                ComputerUseErrorCode::StaleObservation,
+                format!(
+                    "target window 0x{expected_window_handle:x} lost foreground focus mid-typing \
+                     to HWND 0x{current_foreground_window_handle:x} after {sent_chars} char(s) \
+                     ({remaining_chars} aborted)"
+                ),
+            )
+            .with_details(ComputerUseErrorDetails {
+                phase: Some(ComputerUseErrorPhase::LocalMutationDispatch),
+                action_attempted: Some(true),
+                input_sent: Some(input_sent),
+                completion: Some(completion),
+                effect_unknown: Some(sent_chars > 0),
+                local_session_invalidated: Some(false),
+                session_remains_active: Some(true),
+                automatic_input: Some(false),
+                blind_retry: Some(false),
+                fresh_observation_required: Some(true),
+                ..Default::default()
+            })
+        }
+        dcc_cua_platform_windows::UnicodeTypingError::SendInputFailed(message) => {
+            ComputerUseError::new(ComputerUseErrorCode::InputFailed, message)
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) async fn perform_windows_foreground_unicode_type(
+    raw_action: &ComputerUseAction,
+    effective_action: &ComputerUseAction,
+    target: &WindowTarget,
+    marker: &ComputerUseMarker,
+    capture_provenance: &Value,
+) -> ComputerUseResult<ComputerUseToolResult> {
+    let text = effective_action.text.clone().ok_or_else(|| {
+        ComputerUseError::new(
+            ComputerUseErrorCode::InvalidAction,
+            "type action requires a non-empty text field",
+        )
+    })?;
+    let typing_target = dcc_cua_platform_windows::UiaTarget {
+        process_id: target.pid,
+        window_handle: target.window_id,
+    };
+    let outcome = crate::spawn_blocking_with_trusted_buddy_pid(move || {
+        dcc_cua_platform_windows::send_windows_unicode_text(
+            typing_target,
+            &text,
+            dcc_cua_platform_windows::DEFAULT_UNICODE_TYPING_CHUNK_CHARS,
+        )
+    })
+    .await
+    .map_err(|error| {
+        ComputerUseError::new(
+            ComputerUseErrorCode::InputFailed,
+            format!("join Windows foreground Unicode typing: {error}"),
+        )
+    })?
+    .map_err(map_windows_unicode_typing_error)?;
+
+    Ok(ComputerUseToolResult {
+        status: ComputerUseToolStatus::Succeeded,
+        value: json!({
+            "success": true,
+            "action": raw_action,
+            "target": target,
+            "marker": marker,
+            "capture_provenance": capture_provenance,
+            "cua": {
+                "scope": "window",
+                "path": "unicode_keyboard_events",
+                "chars_requested": outcome.chars_requested,
+                "chars_sent": outcome.chars_sent,
+                "chunks_sent": outcome.chunks_sent,
+                "events_inserted": outcome.events_inserted,
+            },
+        }),
+        text: format!(
+            "Typed {} character(s) into the exact Windows target without clipboard access.",
+            outcome.chars_sent
+        ),
+        images: Vec::new(),
+        degraded: false,
+    })
+}
