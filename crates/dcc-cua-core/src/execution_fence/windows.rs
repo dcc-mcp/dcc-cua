@@ -29,10 +29,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SWP_NOOWNERZORDER, SWP_NOSIZE, SWP_NOZORDER, SWP_SHOWWINDOW,
     SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SetLayeredWindowAttributes, SetPropW, SetTimer,
     SetWindowPos, SetWindowsHookExW, ShowWindow, SystemParametersInfoW, TranslateMessage,
-    UnhookWindowsHookEx, WH_KEYBOARD_LL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_KEYDOWN, WM_KEYUP,
-    WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
-    WNDCLASSW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
-    WS_POPUP,
+    UnhookWindowsHookEx, WH_KEYBOARD_LL, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_KEYDOWN,
+    WM_KEYUP, WM_MOUSEACTIVATE, WM_NCHITTEST, WM_PAINT, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_TIMER, WNDCLASSW, WNDPROC, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    WS_EX_TRANSPARENT, WS_POPUP,
 };
 use windows::core::{BOOL, HRESULT, PCWSTR, w};
 
@@ -67,6 +67,7 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(33);
 const FRAME_INTERVAL_STATIONARY: Duration = Duration::from_millis(66);
 const FRAME_INTERVAL_REMOTE_STATIONARY: Duration = Duration::from_millis(100);
 const STATIONARY_BACKOFF_THRESHOLD: u8 = 3;
+pub(super) const WM_SUPPRESSION_WAKE: u32 = WM_APP + 1;
 const ESCAPE_HOOK_WATCHDOG_INTERVAL_MS: u32 = 1_000;
 pub(super) const FENCE_START_TIMEOUT: Duration = Duration::from_secs(8);
 const TARGET_FRAME_ALPHA_MAX: u8 = theme_tokens::FRAME_ALPHA_MAX;
@@ -963,10 +964,6 @@ fn run_fence(
             stationary_frames = stationary_frames.saturating_add(1);
         }
         let interval = adaptive_frame_interval(changed, stationary_frames, reduced_cadence);
-        if owned_input_hidden || capture_hidden {
-            frame_wait::wait_for_frame(stop, interrupted, runtime, interval)?;
-            continue;
-        }
         frame_wait::wait_for_frame(stop, interrupted, runtime, interval)?;
     }
     Ok(())

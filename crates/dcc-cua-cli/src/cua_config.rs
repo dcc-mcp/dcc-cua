@@ -9,7 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use dcc_cua_protocol::swarm_cursors::{
-    DEFAULT_REFERENCE_HEIGHT, SWARM_CONFIG_SCHEMA, SwarmCuaConfig,
+    DEFAULT_REFERENCE_HEIGHT, SWARM_CONFIG_SCHEMA, SwarmCuaConfig, SwarmPerformanceTier,
 };
 use serde_json::json;
 
@@ -44,6 +44,21 @@ struct CliConfigOverrides {
     font_scale: Option<f32>,
     adaptive_resolution: Option<bool>,
     reference_height: Option<u32>,
+    performance_tier: Option<SwarmPerformanceTier>,
+    max_fps: Option<u16>,
+}
+
+fn parse_performance_tier(raw: &str) -> Result<SwarmPerformanceTier, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "auto" => Ok(SwarmPerformanceTier::Auto),
+        "full" => Ok(SwarmPerformanceTier::Full),
+        "balanced" => Ok(SwarmPerformanceTier::Balanced),
+        "lite" => Ok(SwarmPerformanceTier::Lite),
+        "reduced" => Ok(SwarmPerformanceTier::Reduced),
+        _ => Err(format!(
+            "invalid --performance-tier value: {raw} (expected auto|full|balanced|lite|reduced)"
+        )),
+    }
 }
 
 fn parse_cli_config_overrides(
@@ -81,6 +96,18 @@ fn parse_cli_config_overrides(
                 .map_err(|_| format!("invalid --reference-height value: {raw}"))?,
         ),
     };
+    let performance_tier = match flag_value(flags, "--performance-tier") {
+        None => None,
+        Some(raw) => Some(parse_performance_tier(&raw)?),
+    };
+    let max_fps = match flag_value(flags, "--max-fps") {
+        None => None,
+        Some(raw) => Some(
+            raw.trim()
+                .parse::<u16>()
+                .map_err(|_| format!("invalid --max-fps value: {raw}"))?,
+        ),
+    };
 
     Ok(CliConfigOverrides {
         config_path,
@@ -88,6 +115,8 @@ fn parse_cli_config_overrides(
         font_scale,
         adaptive_resolution,
         reference_height,
+        performance_tier,
+        max_fps,
     })
 }
 
@@ -149,6 +178,12 @@ fn show(flags: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(rh) = overrides.reference_height {
         effective.reference_height = Some(rh);
+    }
+    if let Some(tier) = overrides.performance_tier {
+        effective.performance_tier = Some(tier);
+    }
+    if let Some(fps) = overrides.max_fps {
+        effective.max_fps = Some(fps);
     }
     effective = effective.normalized();
     let report = json!({
@@ -222,6 +257,12 @@ fn set(flags: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     }
     if let Some(rh) = overrides.reference_height {
         current.reference_height = Some(rh);
+    }
+    if let Some(tier) = overrides.performance_tier {
+        current.performance_tier = Some(tier);
+    }
+    if let Some(fps) = overrides.max_fps {
+        current.max_fps = Some(fps);
     }
 
     current = current.normalized();

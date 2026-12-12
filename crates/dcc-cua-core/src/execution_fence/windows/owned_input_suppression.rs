@@ -5,9 +5,9 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{LPARAM, WPARAM};
-use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_NULL};
+use windows::Win32::UI::WindowsAndMessaging::PostThreadMessageW;
 
-use super::FenceError;
+use super::{FenceError, WM_SUPPRESSION_WAKE};
 
 const ACK_TIMEOUT: Duration = Duration::from_secs(1);
 
@@ -34,7 +34,7 @@ impl RendererSuppression {
     pub(super) fn wake_fence_thread(&self) {
         let tid = self.fence_thread_id.load(Ordering::Acquire);
         if tid != 0 {
-            let _ = unsafe { PostThreadMessageW(tid, WM_NULL, WPARAM(0), LPARAM(0)) };
+            let _ = unsafe { PostThreadMessageW(tid, WM_SUPPRESSION_WAKE, WPARAM(0), LPARAM(0)) };
         }
     }
 

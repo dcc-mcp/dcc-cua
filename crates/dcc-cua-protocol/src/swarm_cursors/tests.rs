@@ -304,4 +304,24 @@ fn parses_and_merges_cua_config_with_bounds_and_precedence() {
         Some(SwarmPerformanceTier::Lite)
     );
     assert_eq!(min_fps_cfg.max_fps, Some(MIN_MAX_FPS));
+
+    let lite_cfg = SwarmCuaConfig::from_json_str(
+        r##"{ "schema": "dcc-cua.config.v1", "performance_tier": "lite", "max_fps": 12 }"##,
+    )
+    .expect("lite config parses");
+    let configure_cmd = SwarmCursorCommand::Configure {
+        configure: Box::new(lite_cfg.to_overlay_settings()),
+    };
+    let wire: serde_json::Value =
+        serde_json::to_value(&configure_cmd).expect("configure command serializes");
+    assert_eq!(wire["configure"]["performance_tier"], "lite");
+    assert_eq!(wire["configure"]["max_fps"], 12);
+
+    let default_cmd = SwarmCursorCommand::Configure {
+        configure: Box::new(SwarmCuaConfig::default().to_overlay_settings()),
+    };
+    let default_wire: serde_json::Value =
+        serde_json::to_value(&default_cmd).expect("default configure serializes");
+    assert!(default_wire["configure"].get("performance_tier").is_none());
+    assert!(default_wire["configure"].get("max_fps").is_none());
 }
