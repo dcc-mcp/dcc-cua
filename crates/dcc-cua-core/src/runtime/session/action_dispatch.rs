@@ -1,5 +1,20 @@
 use super::*;
 
+#[cfg(any(windows, test))]
+pub(super) fn ensure_batch_step_keeps_foreground(
+    preserve_batch_observation: bool,
+    delivery_mode: Option<&str>,
+    target_is_foreground: bool,
+) -> ComputerUseResult<()> {
+    if preserve_batch_observation && delivery_mode == Some("foreground") && !target_is_foreground {
+        return Err(ComputerUseError::new(
+            ComputerUseErrorCode::ForegroundActivationRefused,
+            "batch step lost target foreground focus after observation; take a fresh snapshot before retrying",
+        ));
+    }
+    Ok(())
+}
+
 impl ComputerUseSession {
     /// Run deterministic action-shape and observation-binding validation for one
     /// batch step before acquiring the raw input queue or dispatching any input.
@@ -279,6 +294,11 @@ impl ComputerUseSession {
         let target = if effective_action.delivery_mode.as_deref() == Some("foreground")
             && !target.is_foreground
         {
+            super::action_dispatch::ensure_batch_step_keeps_foreground(
+                preserve_batch_observation,
+                effective_action.delivery_mode.as_deref(),
+                target.is_foreground,
+            )?;
             let activation_preflight = self.require_observed_input_available();
             self.run_gated_implicit_activation_attempt(activation_preflight, || {
                 activate_windows_with_interrupt_gate(

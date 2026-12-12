@@ -672,29 +672,58 @@ pub(super) async fn handle_execute_batch(
     let mut step_results = Vec::with_capacity(prepared_actions.len());
     let mut last_result: Option<ComputerUseToolResult> = None;
 
-    for (index, mut action) in prepared_actions.into_iter().enumerate() {
-        let batch_step_error =
-            |completed_steps: usize, step_results: &[Value], error: &HostError| {
-                let failure = host_error_response(error);
-                let mut response = json!({
-                    "type": "action_batch_completed",
-                    "success": false,
-                    "completed_steps": completed_steps,
-                    "failed_index": index,
-                    "results": step_results,
-                    "code": failure["code"].clone(),
-                    "error": failure["code"].clone(),
-                    "message": failure["message"].clone(),
-                    "settle_ms": params.settle_ms,
-                    "observation_required": true,
-                });
-                if let Some(details) = failure.get("details") {
-                    response["details"] = details.clone();
-                }
-                response
+    for (index, mut step_action) in prepared_actions.into_iter().enumerate() {
+        let batch_step_error = |completed_steps: usize,
+                                step_results: &[Value],
+                                error: &HostError,
+                                step_dispatched: bool| {
+            let failure = host_error_response(error);
+            let (is_completion_unknown, action_attempted) = if !step_dispatched {
+                (false, false)
+            } else if let HostError::ComputerUse(cu) = error {
+                let unknown = cu.code == ComputerUseErrorCode::CompletionUnknown
+                    || cu.details.as_ref().and_then(|d| d.completion)
+                        == Some(dcc_cua_core::ComputerUseCompletionState::Unknown);
+                let attempted = unknown
+                    || cu
+                        .details
+                        .as_ref()
+                        .and_then(|d| d.action_attempted)
+                        .unwrap_or(false);
+                (unknown, attempted)
+            } else {
+                (false, false)
             };
-        if let Err(error) = revalidate_queued_action(host, &mut action).await {
-            action.text.zeroize();
+            let step_outcome = if is_completion_unknown {
+                "completion_unknown"
+            } else if action_attempted {
+                "execution_failed"
+            } else {
+                "refused"
+            };
+            let mut response = json!({
+                "type": "action_batch_completed",
+                "success": false,
+                "completed_steps": completed_steps,
+                "failed_index": index,
+                "results": step_results,
+                "code": failure["code"].clone(),
+                "error": failure["code"].clone(),
+                "message": failure["message"].clone(),
+                "step_dispatched": step_dispatched,
+                "step_outcome": step_outcome,
+                "action_attempted": action_attempted,
+                "completion_unknown": is_completion_unknown,
+                "settle_ms": params.settle_ms,
+                "observation_required": true,
+            });
+            if let Some(details) = failure.get("details") {
+                response["details"] = details.clone();
+            }
+            response
+        };
+        if let Err(error) = revalidate_queued_action(host, &mut step_action).await {
+            step_action.text.zeroize();
             drop(input_turn);
             host.session.finish_batch_observations();
             host.invalidate_observations();
@@ -702,14 +731,15 @@ pub(super) async fn handle_execute_batch(
                 return Err(error);
             }
             return Ok((
-                batch_step_error(completed_steps, &step_results, &error),
+                batch_step_error(completed_steps, &step_results, &error, false),
                 None,
             ));
         }
-        let deadline = match step_deadline(host, &params.session_id, "execute_batch", &action) {
+        let deadline = match step_deadline(host, &params.session_id, "execute_batch", &step_action)
+        {
             Ok(deadline) => deadline,
             Err(error) => {
-                action.text.zeroize();
+                step_action.text.zeroize();
                 drop(input_turn);
                 host.session.finish_batch_observations();
                 host.invalidate_observations();
@@ -717,7 +747,7 @@ pub(super) async fn handle_execute_batch(
                     return Err(error);
                 }
                 return Ok((
-                    batch_step_error(completed_steps, &step_results, &error),
+                    batch_step_error(completed_steps, &step_results, &error, false),
                     None,
                 ));
             }
@@ -726,7 +756,7 @@ pub(super) async fn handle_execute_batch(
             buddy::observed_action_target(
                 host.target_process_id,
                 host.target_window_handle,
-                &action,
+                &step_action,
                 host.latest_accessibility_root.as_ref(),
                 host.session.latest_observation(),
             )
@@ -737,7 +767,7 @@ pub(super) async fn handle_execute_batch(
             buddy_client,
             &params.session_id,
             feedback_target,
-            &action,
+            &step_action,
         );
         let yield_guard = OverlayYieldGuard::yield_if_pixels_only(
             buddy_client,
@@ -747,11 +777,11 @@ pub(super) async fn handle_execute_batch(
         let step_result = timed(
             Phase::NativeAction,
             host.session
-                .perform_batch_step_with_deadline(&action, deadline),
+                .perform_batch_step_with_deadline(&step_action, deadline),
         )
         .await;
         drop(yield_guard);
-        action.text.zeroize();
+        step_action.text.zeroize();
         let step_result = host.finish_observation_sensitive_attempt(step_result);
         let step_succeeded = step_result
             .as_ref()
@@ -781,6 +811,10 @@ pub(super) async fn handle_execute_batch(
                             "completed_steps": completed_steps,
                             "failed_index": index,
                             "results": step_results,
+                            "step_dispatched": true,
+                            "step_outcome": "rejected",
+                            "action_attempted": false,
+                            "completion_unknown": false,
                             "settle_ms": params.settle_ms,
                             "observation_required": true,
                         }),
@@ -801,6 +835,10 @@ pub(super) async fn handle_execute_batch(
                             "results": step_results,
                             "error": "foreground_restore_failed",
                             "message": "background UIA step completed but foreground restoration failed; stopping batch before subsequent steps",
+                            "step_dispatched": true,
+                            "step_outcome": "foreground_restore_failed",
+                            "action_attempted": true,
+                            "completion_unknown": false,
                             "settle_ms": params.settle_ms,
                             "observation_required": true,
                         }),
@@ -814,11 +852,8 @@ pub(super) async fn handle_execute_batch(
                 host.session.finish_batch_observations();
                 host.invalidate_observations();
                 let host_error = HostError::ComputerUse(error);
-                if completed_steps == 0 {
-                    return Err(host_error);
-                }
                 return Ok((
-                    batch_step_error(completed_steps, &step_results, &host_error),
+                    batch_step_error(completed_steps, &step_results, &host_error, true),
                     None,
                 ));
             }
