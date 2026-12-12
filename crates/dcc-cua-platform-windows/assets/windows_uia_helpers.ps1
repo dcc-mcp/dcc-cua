@@ -14,7 +14,6 @@ public static class DccMcpNativeUi {
   private const uint WmGetText = 0x000D;
   private const uint WmGetTextLength = 0x000E;
   private const int MaxNativeEditReadbackChars = 65536;
-  private const int WsPopup = unchecked((int)0x80000000);
   private const int WsChild = 0x40000000;
   private const uint DwmwaCloaked = 14;
   private const int MaxRelatedPopups = 16;
@@ -202,8 +201,8 @@ public static class DccMcpNativeUi {
       }
       IntPtr owner = GetWindow(hwnd, GetWindowOwner);
       bool isOwned = owner == targetHwnd;
-      bool isPopupOrMenu = (style & WsPopup) != 0 || String.Equals(className, "#32768", StringComparison.Ordinal);
-      if (isOwned || (isPopupOrMenu && RectsIntersect(targetRect, rect))) {
+      bool isStandardMenu = String.Equals(className, "#32768", StringComparison.Ordinal);
+      if (isOwned || (isStandardMenu && RectsIntersect(targetRect, rect))) {
         results.Add(hwnd);
       }
       return true;
