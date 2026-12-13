@@ -7,7 +7,9 @@ use std::sync::{Arc, mpsc};
 use std::thread::JoinHandle;
 
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::Graphics::Gdi::{BLACK_BRUSH, FillRect, GetStockObject, WHITE_BRUSH};
+use windows_sys::Win32::Graphics::Gdi::{
+    BLACK_BRUSH, FillRect, GetStockObject, UpdateWindow, WHITE_BRUSH,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{SetActiveWindow, SetFocus};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
@@ -28,11 +30,23 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, w: WPARAM, l: LPAR
     let probe = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const Probe;
     if !probe.is_null() {
         let probe = unsafe { &*probe };
-        if message == WM_ERASEBKGND && probe.blocker.load(Ordering::Relaxed) == hwnd as usize {
+        if message == WM_ERASEBKGND {
             let mut rect = RECT::default();
             unsafe {
                 GetClientRect(hwnd, &mut rect);
-                FillRect(w as _, &rect, GetStockObject(BLACK_BRUSH) as _);
+                if probe.blocker.load(Ordering::Relaxed) == hwnd as usize {
+                    FillRect(w as _, &rect, GetStockObject(BLACK_BRUSH) as _);
+                } else {
+                    FillRect(w as _, &rect, GetStockObject(WHITE_BRUSH) as _);
+                    // Paint a non-white accent away from top-left redaction checks and white center.
+                    let accent = RECT {
+                        left: (rect.right - 60).max(rect.left),
+                        top: (rect.bottom - 50).max(rect.top),
+                        right: (rect.right - 20).max(rect.left),
+                        bottom: (rect.bottom - 20).max(rect.top),
+                    };
+                    FillRect(w as _, &accent, GetStockObject(BLACK_BRUSH) as _);
+                }
             }
             return 1;
         }
@@ -181,6 +195,7 @@ impl Fixture {
                         ),
                         0
                     );
+                    UpdateWindow(hwnd);
                 }
                 hwnd
             };
