@@ -24,6 +24,7 @@ pub mod action_chunk;
 pub mod activation_probe;
 pub mod capture_preparation;
 pub mod continuity;
+pub mod external_app_handoff;
 pub mod frame_quality;
 pub mod in_process_qt;
 pub mod native_input_diagnostic;
