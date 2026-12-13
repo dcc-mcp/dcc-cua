@@ -1091,7 +1091,9 @@ function Invoke-UiaPatternWithTimeout([string]$scriptBody, $targetArg, [int]$tim
 function Check-ElementEnabled($element) {
   $isEnabled = $true
   try {
-    $isEnabled = [bool]$element.Current.IsEnabled
+    if ($null -ne $element -and $null -ne $element.Current -and $null -ne $element.Current.IsEnabled) {
+      $isEnabled = [bool]$element.Current.IsEnabled
+    }
   } catch {
     $isEnabled = $true
   }
@@ -1619,8 +1621,9 @@ function Resolve-Live-FileDialog-Filter($value, [string]$name, [bool]$isComboBox
   # Native #32770 pickers may expose the selected filter only through the
   # ComboBox Name. A conflicting, readable Value must win over a stale Name.
   if ($value -is [string] -and -not [string]::IsNullOrWhiteSpace($value)) {
-    if ((Get-FilterLabelScalarCount $value) -gt 512) { return $null }
-    return $value.Trim()
+    $trimmed = $value.Trim()
+    if ((Get-FilterLabelScalarCount $trimmed) -gt 512) { return $null }
+    return $trimmed
   }
   if (-not $isComboBox -or [string]::IsNullOrWhiteSpace($name)) { return $null }
   $label = $name.Trim()
@@ -1633,16 +1636,16 @@ function Resolve-Live-FileDialog-Filter($value, [string]$name, [bool]$isComboBox
 
 function Read-Live-Filter-Descendant($combo, $root) {
   # Core's snapshot_filter_label also accepts the filter from a descendant
-  # Edit/Text node when the 1136 ComboBox name is only "File name". Mirror
-  # that representation here so the dispatch-time read agrees with the
-  # snapshot instead of falsely reporting a changed filter.
+  # Edit/Text node in pre-order DFS when the 1136 ComboBox name is only
+  # "File name". Mirror that traversal and fallback readback here so
+  # dispatch-time validation agrees with the snapshot.
   if ($null -eq $combo -or $null -eq $root) { return $null }
   $expectedPid = [int]$root.Current.ProcessId
-  $queue = [System.Collections.Generic.Queue[object]]::new()
-  $queue.Enqueue(@($combo, 0))
+  $stack = [System.Collections.Generic.Stack[object]]::new()
+  $stack.Push(@($combo, 0))
   $visited = 0
-  while ($queue.Count -gt 0 -and $visited -lt 5000) {
-    $item = $queue.Dequeue()
+  while ($stack.Count -gt 0 -and $visited -lt 5000) {
+    $item = $stack.Pop()
     $node = $item[0]
     $depth = [int]$item[1]
     $visited++
@@ -1655,13 +1658,18 @@ function Read-Live-Filter-Descendant($combo, $root) {
       if ($node.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
         try { $value = $pattern.Current.Value } catch {}
       }
+      if ($null -eq $value -and (Get-Command Try-Get-NativeEditText -ErrorAction SilentlyContinue)) {
+        $value = Try-Get-NativeEditText -element $node
+      }
       $label = Resolve-Live-FileDialog-Filter -value $value -name $info.Name -isComboBox $true
       if (-not [string]::IsNullOrEmpty($label)) { return $label }
     } catch {}
     if ($depth -ge 16) { continue }
     try {
       $children = $node.FindAll($ChildScope, $TrueCondition)
-      for ($i = 0; $i -lt $children.Count; $i++) { $queue.Enqueue(@($children.Item($i), ($depth + 1))) }
+      for ($i = $children.Count - 1; $i -ge 0; $i--) {
+        $stack.Push(@($children.Item($i), ($depth + 1)))
+      }
     } catch {}
   }
   return $null
