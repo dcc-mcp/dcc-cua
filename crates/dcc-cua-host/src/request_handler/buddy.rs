@@ -1104,6 +1104,16 @@ pub struct CliBuddySession {
     start_emitted: bool,
     overlay_pid_confirmed: bool,
     finished: bool,
+    endpoint: Option<String>,
+    cleanup_connector: fn(&str) -> BuddyClient,
+}
+
+fn default_cleanup_connect(endpoint: &str) -> BuddyClient {
+    if endpoint.starts_with("mock://") {
+        BuddyClient::noop()
+    } else {
+        BuddyClient::try_connect_to(agent_buddy_protocol::expand_tilde(endpoint))
+    }
 }
 
 /// Derive a per-invocation Buddy session ID from a logical CLI session name.
@@ -1170,6 +1180,7 @@ impl CliBuddySession {
     }
 
     pub(crate) fn with_client(client: BuddyClient, session_id: impl Into<String>) -> Self {
+        let endpoint = client.endpoint().map(str::to_owned);
         Self {
             client,
             context: None,
@@ -1178,7 +1189,15 @@ impl CliBuddySession {
             start_emitted: false,
             overlay_pid_confirmed: false,
             finished: false,
+            endpoint,
+            cleanup_connector: default_cleanup_connect,
         }
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn with_cleanup_connector(mut self, connector: fn(&str) -> BuddyClient) -> Self {
+        self.cleanup_connector = connector;
+        self
     }
 
     #[inline(always)]
@@ -1329,19 +1348,27 @@ impl CliBuddySession {
             return;
         }
         self.finished = true;
-        // Gate on whether a SessionStart frame was emitted and the client is
-        // still connected: if barrier confirmation succeeded and the subsequent
-        // overlay-PID probe failed, the sync channel stays live so we flush a
-        // best-effort SessionEnd; if the barrier itself timed out,
-        // `agent-buddy-client` already retired and closed the sync transport.
-        if self.start_emitted && self.client.is_connected() {
-            emit_event(
-                &self.client,
-                BuddyEvent::SessionEnd {
-                    session: self.session_id.clone(),
-                },
-                self.delivery(),
-            );
+        // Gate on whether a SessionStart frame was emitted. If the sync channel
+        // is still connected (for example, overlay-PID probe failure after
+        // barrier confirmation), flush SessionEnd directly. If the barrier
+        // itself timed out, `agent-buddy-client` retired and dropped the
+        // wedged sync transport; for an ordinary unowned CLI session
+        // (`context.is_none()`), open one bounded fresh client to release any
+        // session created before the timeout.
+        if self.start_emitted {
+            let end_event = BuddyEvent::SessionEnd {
+                session: self.session_id.clone(),
+            };
+            if self.client.is_connected() {
+                emit_event(&self.client, end_event, self.delivery());
+            } else if self.context.is_none()
+                && let Some(endpoint) = self.endpoint.as_deref()
+            {
+                let cleanup = (self.cleanup_connector)(endpoint);
+                if cleanup.is_connected() {
+                    let _ = cleanup.emit_sync(end_event, Duration::from_millis(250));
+                }
+            }
         }
         clear_trusted_overlay_pid(&self.connection_id);
     }

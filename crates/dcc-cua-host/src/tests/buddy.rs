@@ -1942,10 +1942,22 @@ impl BuddyTransport for TimeoutBarrierSyncTransport {
 
 /// Finding 13: a SessionStart barrier timeout must not strand the possibly
 /// created daemon session or reuse a wedged stream. `agent-buddy-client`
-/// retires and drops the timed-out sync transport cleanly, and `finish()` exits
-/// without attempting additional writes on the retired channel.
+/// retires and drops the timed-out sync transport cleanly, and `finish()` opens
+/// a bounded cleanup connection for an ordinary unowned CLI session so
+/// `SessionEnd` still releases any registered desktop session.
 #[rstest]
-fn session_start_barrier_timeout_retires_sync_transport_and_disconnects() {
+fn session_start_barrier_timeout_retires_sync_transport_and_cleans_up_session() {
+    static CLEANUP_COMMANDS: std::sync::OnceLock<Mutex<Option<RecordedCommands>>> =
+        std::sync::OnceLock::new();
+    fn cleanup_connect(_endpoint: &str) -> BuddyClient {
+        let (client, _, synced) = mock_buddy_pair();
+        *CLEANUP_COMMANDS
+            .get_or_init(|| Mutex::new(None))
+            .lock()
+            .unwrap() = Some(synced);
+        client
+    }
+
     let commands = Arc::new(Mutex::new(Vec::new()));
     let sync_dropped = Arc::new(AtomicBool::new(false));
     let client = BuddyClient::from_transports(
@@ -1959,8 +1971,9 @@ fn session_start_barrier_timeout_retires_sync_transport_and_disconnects() {
         }),
     );
 
-    let mut buddy = CliBuddySession::with_client(client, "timeout-sess");
-    // The barrier pong times out, so the client retires & disconnects immediately.
+    let mut buddy = CliBuddySession::with_client(client, "timeout-sess")
+        .with_cleanup_connector(cleanup_connect);
+    // The barrier pong times out, so the primary client retires & disconnects immediately.
     assert!(!buddy.start_desktop());
     assert!(
         sync_dropped.load(Ordering::Acquire),
@@ -1977,7 +1990,7 @@ fn session_start_barrier_timeout_retires_sync_transport_and_disconnects() {
                 if session == "timeout-sess"
         )
     });
-    let end_idx = cmds.iter().position(|cmd| {
+    let primary_end = cmds.iter().position(|cmd| {
         matches!(
             cmd,
             BuddyCommand::Emit { event: BuddyEvent::SessionEnd { session }, .. }
@@ -1986,8 +1999,21 @@ fn session_start_barrier_timeout_retires_sync_transport_and_disconnects() {
     });
     assert!(start_idx.is_some(), "SessionStart frame must be written");
     assert!(
-        end_idx.is_none(),
-        "retired client must not emit SessionEnd onto a closed transport"
+        primary_end.is_none(),
+        "retired primary transport must not receive SessionEnd directly"
+    );
+
+    let cleanup_cmds = CLEANUP_COMMANDS
+        .get()
+        .and_then(|slot| slot.lock().unwrap().clone())
+        .expect("cleanup connector must run on retired unowned session finish");
+    assert!(
+        cleanup_cmds.lock().unwrap().iter().any(|cmd| matches!(
+            cmd,
+            BuddyCommand::Emit { event: BuddyEvent::SessionEnd { session }, .. }
+                if session == "timeout-sess"
+        )),
+        "bounded cleanup connection must flush SessionEnd for the retired unowned session"
     );
 }
 
