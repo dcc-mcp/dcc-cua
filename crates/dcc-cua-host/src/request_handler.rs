@@ -73,6 +73,7 @@ async fn handle_request_inner(
         buddy: buddy_client,
         allow_buddy_reconnect,
         last_buddy_connect_attempt: _,
+        in_process_qt_hooks,
     } = connection;
     buddy::clear_trusted_overlay_pid_if_disconnected(buddy_client, connection_id);
     let request = match browser_extension::route_host_request(
@@ -91,6 +92,20 @@ async fn handle_request_inner(
         Request::Hello(_) => unreachable!(),
         Request::Ping {} => Ok((ping_response(), None)),
         Request::Doctor {} => Ok((driver.diagnostics().await, None)),
+        Request::RegisterInProcessQtHook(params) => {
+            crate::in_process_qt::handle_register(connection_id, in_process_qt_hooks, params)
+        }
+        Request::UpdateInProcessQtState(params) => {
+            crate::in_process_qt::handle_update_state(params)
+        }
+        Request::InProcessQtNext(params) => crate::in_process_qt::handle_poll_next(params).await,
+        Request::CompleteInProcessQt(params) => crate::in_process_qt::handle_complete(params),
+        Request::UnregisterInProcessQtHook(params) => {
+            crate::in_process_qt::handle_unregister(in_process_qt_hooks, params)
+        }
+        Request::InProcessQtCapabilities(params) => {
+            crate::in_process_qt::handle_capabilities(params)
+        }
         Request::BrowserExtensionTransportBinding {}
         | Request::BrowserExtensionResidentBinding { .. }
         | Request::RegisterBrowserExtension { .. }
@@ -776,6 +791,10 @@ async fn handle_request_inner(
                 "target_state": initial_target_state,
                 "latest_sequence": initial_sequence,
                 "idle_timeout_ms": idle_timeout_ms,
+                "in_process_qt": crate::in_process_qt::discovery_value(
+                    target_process_id,
+                    target_window_handle,
+                ),
             });
             if let Some(owned_browser) = started.get("owned_browser") {
                 response["owned_browser"] = owned_browser.clone();
@@ -1025,10 +1044,46 @@ async fn handle_request_inner(
             activate_before,
             capture_diagnostics,
             native_capture_popup_window_handles,
+            capture_mode,
+            widget,
+            capture_timeout_ms,
         } => {
             let host =
                 authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
                     .await?;
+            if capture_mode == Some(crate::in_process_qt::SnapshotCaptureMode::InProcessQt) {
+                if !native_capture_popup_window_handles.is_empty() {
+                    return Err(HostError::Protocol(
+                        "in_process_qt snapshot cannot be combined with native_capture_popup_window_handles"
+                            .into(),
+                    ));
+                }
+                return crate::in_process_qt::handle_snapshot(
+                    host,
+                    &session_id,
+                    activate_before,
+                    capture_diagnostics,
+                    widget,
+                    capture_timeout_ms,
+                    mode,
+                    buddy_client,
+                )
+                .await;
+            }
+            if widget.is_some() || capture_timeout_ms.is_some() {
+                return Err(HostError::Protocol(
+                    "params.widget and params.capture_timeout_ms require capture_mode=\"in_process_qt\""
+                        .into(),
+                ));
+            }
+            if capture_mode == Some(crate::in_process_qt::SnapshotCaptureMode::PixelsOnly)
+                && host.observation_mode != TaskObservationMode::PixelsOnly
+            {
+                return Err(HostError::Protocol(
+                    "capture_mode=pixels_only requires a session started with observation_mode=pixels_only"
+                        .into(),
+                ));
+            }
             validate_snapshot_capture_diagnostics(host.observation_mode, capture_diagnostics)?;
             if host.observation_mode == TaskObservationMode::PixelsOnly && activate_before {
                 return Err(HostError::Protocol(

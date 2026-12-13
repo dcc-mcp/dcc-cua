@@ -169,3 +169,66 @@ fn snapshot_encoding_latency() {
         );
     }
 }
+
+#[rstest]
+#[case(CaptureMode::WindowContent, [0, 0, 0, 255])]
+#[case(CaptureMode::VisibleDesktopCrop, [255, 255, 255, 255])]
+#[case(CaptureMode::RedactedDesktopCrop, [12, 34, 56, 255])]
+#[case(CaptureMode::InProcessQt, [240, 240, 240, 255])]
+fn uniform_bgra_frames_fail_with_blank_capture_and_preserve_stats(
+    #[case] mode: CaptureMode,
+    #[case] pixel: [u8; 4],
+) {
+    let mut bgra = pixel.repeat(12);
+    // Varying only the BI_RGB high/alpha byte must still count as blank RGB.
+    bgra[3] = 0;
+    bgra[7] = 128;
+    let error = match prepare_exact_frame_with_mode(
+        mode,
+        &bgra,
+        4,
+        3,
+        false,
+        Duration::ZERO,
+        FramePurpose::Publication,
+    ) {
+        Ok(_) => panic!("uniform BGRA frame must fail with BlankCapture"),
+        Err(error) => error,
+    };
+    assert_eq!(error.code, ComputerUseErrorCode::BlankCapture);
+    let details = error
+        .details
+        .expect("blank capture details must be attached");
+    assert_eq!(details.action_attempted, Some(false));
+    assert_eq!(details.input_sent, Some(ComputerUseInputState::NotSent));
+    let Some(FrameAssessment::BlankCapture {
+        attempted_mode,
+        statistics,
+    }) = details.frame_quality
+    else {
+        panic!("expected FrameAssessment::BlankCapture in details");
+    };
+    assert_eq!(attempted_mode, mode);
+    assert!(statistics.uniform_rgb);
+    assert_eq!(statistics.width, 4);
+    assert_eq!(statistics.height, 3);
+    assert_eq!(statistics.pixel_count, 12);
+    assert_eq!(statistics.stddev_rgb_milli, [0, 0, 0]);
+}
+
+#[rstest]
+fn sparse_non_uniform_bgra_frame_passes_quality_gate() {
+    let mut bgra = [255_u8; 32 * 32 * 4];
+    bgra[0] = 250;
+    let encoded = prepare_exact_frame_with_mode(
+        CaptureMode::InProcessQt,
+        &bgra,
+        32,
+        32,
+        false,
+        Duration::ZERO,
+        FramePurpose::Publication,
+    )
+    .expect("sparse non-uniform frame should pass frame quality gate");
+    assert!(!encoded.data.is_empty());
+}

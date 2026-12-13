@@ -701,6 +701,7 @@ pub enum ComputerUseErrorCode {
     SessionRefreshRequired,
     CompletionUnknown,
     CaptureFailed,
+    BlankCapture,
     ForegroundActivationRefused,
 }
 
@@ -736,6 +737,10 @@ pub struct ComputerUseErrorDetails {
     pub capture: Option<ComputerUseCaptureDiagnostic>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capture_preparation: Option<dcc_cua_protocol::capture_preparation::PreparationError>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame_quality: Option<dcc_cua_protocol::frame_quality::FrameAssessment>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_process_qt: Option<dcc_cua_protocol::in_process_qt::InProcessQtCaptureReceipt>,
     /// Numeric observations of existing foreground activation calls only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub foreground_activation: Option<ComputerUseForegroundActivationDiagnostic>,

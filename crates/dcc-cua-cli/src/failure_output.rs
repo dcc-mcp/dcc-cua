@@ -248,6 +248,23 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
         if error.code == ComputerUseErrorCode::UnsupportedAction {
             return unsupported_action_failure(error.details.as_deref());
         }
+        if error.code == ComputerUseErrorCode::BlankCapture {
+            let mut err = json!({
+                "code": error.code,
+                "message": "Captured frame was uniform/blank and refused to publish.",
+            });
+            if let Some(frame_quality) = error
+                .details
+                .as_ref()
+                .and_then(|details| details.frame_quality.as_ref())
+            {
+                err["details"] = json!({ "frame_quality": frame_quality });
+            }
+            return json!({
+                "success": false,
+                "error": err,
+            });
+        }
         return json!({
             "success": false,
             "error": {

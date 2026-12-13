@@ -6,10 +6,13 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::time::{Duration, Instant};
 
+use dcc_cua_protocol::frame_quality::{CaptureMode, FrameAssessment, assess_bgra};
+
 use crate::contracts::*;
 use crate::policy::encode_bgra_to_png;
 
 #[derive(Debug, Serialize)]
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct PixelBufferDiagnostics {
     pub width: u32,
     pub height: u32,
@@ -26,6 +29,7 @@ pub(crate) struct PixelBufferDiagnostics {
 
 pub(crate) use crate::contracts::FramePurpose;
 
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) struct EncodedPixelFrame {
     pub data: Vec<u8>,
     #[cfg_attr(not(windows), allow(dead_code))]
@@ -66,7 +70,90 @@ fn summarize_bgra(
     })
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn assess_frame_quality(
+    mode: CaptureMode,
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+) -> ComputerUseResult<FrameAssessment> {
+    let assessment = assess_bgra(mode, bgra, width, height).map_err(|error| {
+        ComputerUseError::new(
+            ComputerUseErrorCode::CaptureFailed,
+            format!("exact capture requires a valid complete BGRA frame: {error}"),
+        )
+    })?;
+    if let FrameAssessment::BlankCapture { attempted_mode, .. } = &assessment {
+        let mode_label = serde_json::to_value(attempted_mode)
+            .ok()
+            .and_then(|v| v.as_str().map(str::to_owned))
+            .unwrap_or_else(|| "unknown".into());
+        return Err(ComputerUseError::new(
+            ComputerUseErrorCode::BlankCapture,
+            format!(
+                "captured frame is uniform/blank under capture mode {mode_label}; refusing to publish an uninformative image or mint tokens"
+            ),
+        )
+        .with_details(ComputerUseErrorDetails {
+            phase: Some(ComputerUseErrorPhase::EvidenceDispatch),
+            action_attempted: Some(false),
+            input_sent: Some(ComputerUseInputState::NotSent),
+            fresh_observation_required: Some(true),
+            frame_quality: Some(assessment),
+            ..Default::default()
+        }));
+    }
+    Ok(assessment)
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn prepare_exact_frame(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    diagnostics_enabled: bool,
+    capture_to_raw_elapsed: Duration,
+    purpose: FramePurpose,
+) -> ComputerUseResult<EncodedPixelFrame> {
+    prepare_exact_frame_with_mode(
+        CaptureMode::WindowContent,
+        bgra,
+        width,
+        height,
+        diagnostics_enabled,
+        capture_to_raw_elapsed,
+        purpose,
+    )
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn prepare_exact_visible_frame(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    redacted: bool,
+    diagnostics_enabled: bool,
+    capture_to_raw_elapsed: Duration,
+    purpose: FramePurpose,
+) -> ComputerUseResult<EncodedPixelFrame> {
+    prepare_exact_frame_with_mode(
+        if redacted {
+            CaptureMode::RedactedDesktopCrop
+        } else {
+            CaptureMode::VisibleDesktopCrop
+        },
+        bgra,
+        width,
+        height,
+        diagnostics_enabled,
+        capture_to_raw_elapsed,
+        purpose,
+    )
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn prepare_exact_frame_with_mode(
+    attempted_mode: CaptureMode,
     bgra: &[u8],
     width: u32,
     height: u32,
@@ -84,6 +171,7 @@ pub(crate) fn prepare_exact_frame(
             "exact capture requires a complete, nonempty BGRA frame",
         ));
     }
+    assess_frame_quality(attempted_mode, bgra, width, height)?;
     let frame_digest = dcc_cua_protocol::visual_servo::bgra_rgb_digest(bgra);
     let mut diagnostics = diagnostics_enabled
         .then(|| summarize_bgra(bgra, width, height, capture_to_raw_elapsed))

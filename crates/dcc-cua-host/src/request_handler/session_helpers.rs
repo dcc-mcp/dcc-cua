@@ -403,8 +403,10 @@ pub(crate) fn observed_window_state_response(
     session_id: &str,
     state: Value,
 ) -> Value {
+    let qt_discovery =
+        crate::in_process_qt::discovery_value(host.target_process_id, host.target_window_handle);
     host.observe_target_state(&state);
-    json!({"type":"window_state", "session_id":session_id, "state":state})
+    json!({"type":"window_state", "session_id":session_id, "state":state, "in_process_qt": qt_discovery})
 }
 
 pub(crate) fn finish_target_sensitive_cached_read(

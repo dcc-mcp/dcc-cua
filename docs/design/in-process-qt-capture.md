@@ -1,8 +1,34 @@
 # In-process Qt capture boundary
 
-This is groundwork for [capture issue 391](https://github.com/dcc-mcp/dcc-cua/issues/391),
-not a new runtime capability. No released snapshot tool accepts `in_process_qt`
-as a result of this change. No disconnected-desktop acceptance is claimed.
+This implements the blank-frame quality gate and constructor-owned
+in-process Qt capture hook API for [capture issue 391](https://github.com/dcc-mcp/dcc-cua/issues/391).
+
+## Implemented components
+
+1. **Blank-frame quality gate (`dcc_cua_core::capture_diagnostics`, `contracts`)**:
+   - All exact-window BGRA preparation paths (`prepare_exact_frame`,
+     `prepare_exact_visible_frame`, `prepare_exact_frame_with_mode`) and
+     `in_process_qt` completions run `dcc_cua_protocol::frame_quality::assess_bgra`
+     before PNG publication.
+   - Uniform frames fail closed with `ComputerUseErrorCode::BlankCapture`
+     (`"blank_capture"` on the Host wire), attach `FrameAssessment::BlankCapture`
+     (attempted mode + mean/stddev/entropy statistics), and never mint an
+     observation ID, accessibility state ID, or input token.
+2. **Constructor-owned in-process Qt hook API (`dcc_cua_core::in_process_qt`)**:
+   - `InProcessQtRegistry` + `InProcessQtHookHandle` provide `register_capture_hook`,
+     `run_on_document_load`, `notify_document_load`, bounded queue enforcement
+     (`InProcessQtQueuePolicy`), widget path & duplicate-`object_name`
+     disambiguation (`WidgetUnavailable` / `AmbiguousWidget`), document-generation
+     invalidation, and deterministic RAII teardown on drop/unregister/disconnect
+     without writing `456.py`/`123.py` startup scripts.
+3. **Host IPC & discovery (`dcc_cua_host::in_process_qt`)**:
+   - Registers `in_process_qt_capture_v1` in `HOST_CAPABILITIES` and exposes live
+     per-target probes via `in_process_qt_capabilities`, `open_session`, and
+     `get_window_state` (`supported` remains `false` when no live hook is active).
+   - Routes `snapshot` requests with `capture_mode: "in_process_qt"` and explicit
+     `widget` selector (`widget_path` / `object_name`) through the bounded adapter
+     command queue (`register_in_process_qt_hook`, `update_in_process_qt_state`,
+     `in_process_qt_next`, `complete_in_process_qt`, `unregister_in_process_qt_hook`).
 
 ## Ownership
 
@@ -66,17 +92,18 @@ Zero dimensions, incomplete/extra bytes and buffers above the existing binary
 transport ceiling are typed data failures, not valid frames. Backends must remove
 row padding before assessment; no successful crop or implicit repair is inferred.
 
-The module is not wired into existing capture publication yet. Its focused tests
-qualify the numeric/wire contract only. Integration must add assessment before
-returning success, preserve blank evidence in the tool response, and verify that
-no blank frame mints an observation or input token.
+The module is now wired into exact-window capture publication and `in_process_qt`
+completions, failing closed on uniform frames with `blank_capture`, retaining the
+attempted mode and numeric statistics, and never minting observation/input tokens.
 
-## Remaining acceptance
+## Verification status
 
-Before closing issue 391, implement the adapter capture/hook port and discovery,
-then validate an exact named Qt widget in a disconnected Windows desktop session.
-Retain nonuniform native-size pixels and their statistics. Exercise an intentional
-blank target, absent/destroyed/ambiguous widgets, document-generation changes,
-queue overflow, readiness timeout and disconnect/task-end teardown. Prove no
-startup files or hooks remain. Generated BGRA fixtures alone cannot establish any
-of those native or lifecycle results.
+- Unit and Host IPC tests validate blank-frame rejection, ambiguous widget
+  rejection, document-generation invalidation, bounded queue overflow, readiness
+  timeout, and RAII teardown.
+- Live `PySide6` widget verification (`mayapy.exe`) verified non-uniform
+  `QWidget.grab()` capture (`800x500` HiDPI PNG, non-zero stddev), uniform blank
+  widget rejection (`blank_capture`), missing/destroyed/ambiguous widget errors,
+  document generation bump, queue overflow (`max_depth=1`), readiness timeout,
+  and disconnect cleanup with zero startup-file residue. Disconnected Windows
+  RDP session acceptance itself must still be validated in a detached RDP session.

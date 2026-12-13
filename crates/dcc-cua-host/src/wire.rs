@@ -31,6 +31,7 @@ pub(super) fn error_code(error: &HostError) -> &'static str {
             ComputerUseErrorCode::ClipboardRefused => "clipboard_refused",
             ComputerUseErrorCode::RecordingRefused => "recording_refused",
             ComputerUseErrorCode::CaptureFailed => "capture_failed",
+            ComputerUseErrorCode::BlankCapture => "blank_capture",
             ComputerUseErrorCode::InteractiveDesktopUnavailable => {
                 "interactive_desktop_unavailable"
             }

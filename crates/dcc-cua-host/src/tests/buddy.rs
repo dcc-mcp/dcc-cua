@@ -217,6 +217,9 @@ fn desktop_session_snapshots_use_feedback_recovery() {
         activate_before: false,
         capture_diagnostics: false,
         native_capture_popup_window_handles: Vec::new(),
+        capture_mode: None,
+        widget: None,
+        capture_timeout_ms: None,
     }));
 }
 
@@ -307,6 +310,9 @@ async fn dispatched_window_feedback_uses_the_actors_own_acknowledged_connection(
             activate_before: false,
             capture_diagnostics: false,
             native_capture_popup_window_handles: vec![],
+            capture_mode: None,
+            widget: None,
+            capture_timeout_ms: None,
         };
         let mut transport = Some(SnapshotTransport::BinaryFrame);
         let registry = CancellationRegistry::default();
@@ -1032,7 +1038,7 @@ async fn two_connections_yield_distinct_overlay_decisions_for_same_window_pid() 
 }
 
 #[derive(Clone, Default)]
-struct MockDesktopEnvelopeChannel;
+pub(crate) struct MockDesktopEnvelopeChannel;
 
 impl DriverEnvelopeChannel for MockDesktopEnvelopeChannel {
     fn negotiate<'life0, 'async_trait>(

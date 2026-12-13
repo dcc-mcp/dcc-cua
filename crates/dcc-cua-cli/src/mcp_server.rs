@@ -1731,6 +1731,23 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
             "capture_diagnostics must be a boolean on an explicit pixels_only snapshot".into(),
         );
     }
+    if method == "snapshot"
+        && let Some(capture_mode) = params.get("capture_mode")
+        && !capture_mode
+            .as_str()
+            .is_some_and(|mode| matches!(mode, "default" | "pixels_only" | "in_process_qt"))
+    {
+        return Err("snapshot capture_mode must be default, pixels_only, or in_process_qt".into());
+    }
+    if (params.get("widget").is_some() || params.get("capture_timeout_ms").is_some())
+        && (method != "snapshot"
+            || params.get("capture_mode").and_then(Value::as_str) != Some("in_process_qt"))
+    {
+        return Err(
+            "params.widget and params.capture_timeout_ms require snapshot with capture_mode=\"in_process_qt\""
+                .into(),
+        );
+    }
     if method == "minimize_window"
         && params
             .get("observation_id")
