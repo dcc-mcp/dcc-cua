@@ -43,8 +43,6 @@ struct CachedCheck {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     same_major: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    auto_eligible: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     update_command: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     policy_command: Option<String>,
@@ -52,9 +50,13 @@ struct CachedCheck {
     refreshes_skills: Option<bool>,
 }
 
-fn resolve_version_status(current: &str, latest: Option<&str>) -> (bool, bool, bool) {
+fn resolve_version_status(
+    policy: UpdatePolicy,
+    current: &str,
+    latest: Option<&str>,
+) -> (bool, bool, bool) {
     match latest {
-        Some(version) => version_status(current, version).unwrap_or_else(|| {
+        Some(version) => version_status(policy, current, version).unwrap_or_else(|| {
             let available =
                 self_update::version::bump_is_greater(current, version).unwrap_or(false);
             (available, false, false)
@@ -69,8 +71,8 @@ impl CachedCheck {
     }
 
     fn from_latest_for(current: &str, checked_at: u64, latest: Option<String>) -> Self {
-        let (update_available, same_major, auto_eligible) =
-            resolve_version_status(current, latest.as_deref());
+        let (update_available, same_major, _) =
+            resolve_version_status(UpdatePolicy::Ask, current, latest.as_deref());
         Self {
             checked_at,
             latest_version: latest.clone(),
@@ -78,7 +80,6 @@ impl CachedCheck {
             current_version: Some(current.to_owned()),
             update_available: Some(update_available),
             same_major: Some(same_major),
-            auto_eligible: Some(auto_eligible),
             update_command: Some(UPDATE_COMMAND.to_owned()),
             policy_command: Some(POLICY_COMMAND.to_owned()),
             refreshes_skills: Some(true),
@@ -103,7 +104,7 @@ impl CachedCheck {
 
     fn metadata_for(&self, current: &str, policy: UpdatePolicy) -> UpdateMetadata {
         let (update_available, same_major, auto_eligible) =
-            resolve_version_status(current, self.latest.as_deref());
+            resolve_version_status(policy, current, self.latest.as_deref());
         UpdateMetadata {
             current_version: current.to_owned(),
             latest_version: self.latest.clone(),
@@ -122,7 +123,8 @@ impl CachedCheck {
             return None;
         }
         let latest = self.latest.as_deref()?;
-        let (update_available, _, auto_eligible) = resolve_version_status(current, Some(latest));
+        let (update_available, _, auto_eligible) =
+            resolve_version_status(policy, current, Some(latest));
         if !update_available {
             return None;
         }
@@ -437,6 +439,16 @@ mod tests {
             .unwrap();
         assert!(auto_major.contains("policy: ask for major/prerelease upgrade"));
 
+        let meta_ask = check.metadata_for("1.28.0", UpdatePolicy::Ask);
+        assert!(meta_ask.update_available);
+        assert_eq!(meta_ask.policy, UpdatePolicy::Ask);
+        assert!(meta_ask.same_major);
+        assert!(!meta_ask.auto_eligible);
+
+        let meta_off = check.metadata_for("1.28.0", UpdatePolicy::Off);
+        assert_eq!(meta_off.policy, UpdatePolicy::Off);
+        assert!(!meta_off.auto_eligible);
+
         let meta = check.metadata_for("1.28.0", UpdatePolicy::Auto);
         assert_eq!(meta.current_version, "1.28.0");
         assert_eq!(meta.latest_version.as_deref(), Some("1.999.0"));
@@ -455,7 +467,7 @@ mod tests {
 
         let mcp_text = cached_mcp_notice(home.path()).unwrap();
         assert!(mcp_text.contains("update_metadata:"));
-        assert!(mcp_text.contains("\"auto_eligible\":true"));
+        assert!(mcp_text.contains("\"auto_eligible\":false"));
         assert!(mcp_text.contains("\"refreshes_skills\":true"));
         assert!(mcp_text.contains("\"policy\":\"ask\""));
     }
@@ -473,7 +485,7 @@ mod tests {
         assert_eq!(parsed["latest_version"], "1.29.0");
         assert_eq!(parsed["update_available"], true);
         assert_eq!(parsed["same_major"], true);
-        assert_eq!(parsed["auto_eligible"], true);
+        assert!(parsed.get("auto_eligible").is_none());
         assert_eq!(parsed["update_command"], UPDATE_COMMAND);
         assert_eq!(parsed["policy_command"], POLICY_COMMAND);
         assert_eq!(parsed["refreshes_skills"], true);

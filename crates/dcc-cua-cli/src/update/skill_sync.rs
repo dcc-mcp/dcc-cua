@@ -145,7 +145,12 @@ fn skill_roots(home: Option<&Path>, cwd: Option<&Path>) -> Vec<PathBuf> {
             .find(|directory| directory.join(".git").exists())
             .unwrap_or(cwd);
         for directory in cwd.ancestors() {
-            add(directory);
+            roots.extend(
+                AGENT_CONFIG_DIRS
+                    .iter()
+                    .map(|agent| directory.join(agent).join("skills"))
+                    .filter(|skills_dir| !skills_dir.join(SKILL_NAME).join(".git").exists()),
+            );
             if directory == project {
                 break;
             }
@@ -182,7 +187,11 @@ fn refresh(extracted: &Path, files: &[sku::SkillFile], roots: Vec<PathBuf>) -> R
         match fs::symlink_metadata(&directory) {
             // Agent aliases stay linked. The shared install is found separately
             // under its own user, project, or configured Skill root.
-            Ok(metadata) if metadata.is_dir() && !sku::linked(&metadata) => {
+            Ok(metadata)
+                if metadata.is_dir()
+                    && !sku::linked(&metadata)
+                    && !directory.join(".git").exists() =>
+            {
                 match directory.canonicalize() {
                     Ok(directory) => {
                         physical_dirs.insert(directory);
@@ -222,18 +231,62 @@ fn official_version(directory: &Path) -> io::Result<Option<String>> {
         return Ok(None);
     }
     let frontmatter: Vec<_> = lines.by_ref().take_while(|line| *line != "---").collect();
-    let value = |key: &str| {
-        frontmatter.iter().find_map(|line| {
-            line.trim_start()
-                .strip_prefix(key)
-                .map(|value| value.trim().trim_matches(['\'', '"']))
-        })
-    };
-    if value("name:") != Some(SKILL_NAME) || value("homepage:") != Some(OFFICIAL_HOMEPAGE) {
+
+    let mut top_name = None;
+    let mut top_homepage = None;
+    let mut openclaw_homepage = None;
+    let mut dcc_mcp_version = None;
+    let mut section_stack: Vec<(usize, &str)> = Vec::new();
+    let mut block_scalar_indent: Option<usize> = None;
+
+    for line in &frontmatter {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - line.trim_start_matches(' ').len();
+        if let Some(scalar_indent) = block_scalar_indent {
+            if indent > scalar_indent {
+                continue;
+            }
+            block_scalar_indent = None;
+        }
+        while section_stack
+            .last()
+            .is_some_and(|&(section_indent, _)| indent <= section_indent)
+        {
+            section_stack.pop();
+        }
+        let Some((key, rest)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let key = key.trim();
+        let value = rest.trim();
+        if value.is_empty() || value.starts_with('#') {
+            section_stack.push((indent, key));
+            continue;
+        }
+        if value.starts_with('|') || value.starts_with('>') {
+            block_scalar_indent = Some(indent);
+            continue;
+        }
+        let unquoted = value.trim_matches(['\'', '"']);
+        let path: Vec<&str> = section_stack.iter().map(|&(_, name)| name).collect();
+        match (path.as_slice(), key) {
+            ([], "name") => top_name = Some(unquoted),
+            ([], "homepage") => top_homepage = Some(unquoted),
+            (["metadata", "openclaw"], "homepage") => openclaw_homepage = Some(unquoted),
+            (["metadata", "dcc-mcp"], "version") => dcc_mcp_version = Some(unquoted),
+            _ => {}
+        }
+    }
+
+    if top_name != Some(SKILL_NAME) || openclaw_homepage.or(top_homepage) != Some(OFFICIAL_HOMEPAGE)
+    {
         return Ok(None);
     }
     let version =
-        value("version:").ok_or_else(|| io::Error::other("official Skill has no version"))?;
+        dcc_mcp_version.ok_or_else(|| io::Error::other("official Skill has no version"))?;
     self_update::version::bump_is_greater(version, version).map_err(io::Error::other)?;
     Ok(Some(version.to_owned()))
 }
@@ -254,7 +307,7 @@ fn refresh_one(
     let Some(installed_version) = official_version(directory)? else {
         return Ok(None);
     };
-    if self_update::version::bump_is_greater(version, &installed_version)
+    if !self_update::version::bump_is_greater(&installed_version, version)
         .map_err(io::Error::other)?
     {
         return Ok(Some(false));

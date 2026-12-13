@@ -284,11 +284,30 @@ fn check_output_json_preserves_legacy_fields_and_adds_policy_metadata() {
     assert_eq!(major_bump["update_available"], true);
     assert_eq!(major_bump["same_major"], false);
     assert_eq!(major_bump["auto_eligible"], false);
+
+    let ask_policy = super::check_output_json(
+        "1.28.0",
+        "1.29.0",
+        "dcc-cua-1.29.0-x86_64-pc-windows-msvc.zip",
+        super::policy::UpdatePolicy::Ask,
+    );
+    assert_eq!(ask_policy["update_available"], true);
+    assert_eq!(ask_policy["same_major"], true);
+    assert_eq!(ask_policy["auto_eligible"], false);
+
+    let off_policy = super::check_output_json(
+        "1.28.0",
+        "1.29.0",
+        "dcc-cua-1.29.0-x86_64-pc-windows-msvc.zip",
+        super::policy::UpdatePolicy::Off,
+    );
+    assert_eq!(off_policy["auto_eligible"], false);
 }
 
 #[rstest]
 fn apply_report_json_carries_skills_refreshed_and_reload_required() {
-    let report = super::apply_report_json(
+    let refreshed = super::apply_report_json(
+        true,
         "1.28.0",
         "1.29.0",
         2,
@@ -296,13 +315,72 @@ fn apply_report_json_carries_skills_refreshed_and_reload_required() {
         Some("0.19.146"),
         &["synced chrome extension".to_owned()],
     );
-    assert_eq!(report["ok"], true);
-    assert_eq!(report["previous_version"], "1.28.0");
-    assert_eq!(report["installed_version"], "1.29.0");
-    assert_eq!(report["skills_refreshed"], 2);
-    assert_eq!(report["skills_unchanged"], 1);
-    assert_eq!(report["skill_version"], "0.19.146");
-    assert_eq!(report["reload_required"], true);
+    assert_eq!(refreshed["ok"], true);
+    assert_eq!(refreshed["updated"], true);
+    assert_eq!(refreshed["previous_version"], "1.28.0");
+    assert_eq!(refreshed["installed_version"], "1.29.0");
+    assert_eq!(refreshed["skills_refreshed"], 2);
+    assert_eq!(refreshed["skills_unchanged"], 1);
+    assert_eq!(refreshed["skill_version"], "0.19.146");
+    assert_eq!(refreshed["reload_required"], true);
+
+    let unchanged_skills =
+        super::apply_report_json(true, "1.28.0", "1.29.0", 0, 1, Some("0.19.146"), &[]);
+    assert_eq!(unchanged_skills["updated"], true);
+    assert_eq!(unchanged_skills["skills_refreshed"], 0);
+    assert_eq!(unchanged_skills["reload_required"], false);
+
+    let up_to_date = super::apply_report_json(false, "1.28.0", "1.28.0", 0, 0, None, &[]);
+    assert_eq!(up_to_date["ok"], true);
+    assert_eq!(up_to_date["updated"], false);
+    assert_eq!(up_to_date["skills_refreshed"], 0);
+    assert_eq!(up_to_date["reload_required"], false);
+}
+
+#[rstest]
+fn latest_release_assets_skips_prerelease_versions() {
+    let target = "x86_64-pc-windows-msvc";
+    let pre_archive = release_archive_name("1.4.0-rc.1", target);
+    let stable_archive = release_archive_name("1.3.0", target);
+    let releases = [
+        Release {
+            version: "1.4.0-rc.1".into(),
+            assets: vec![
+                ReleaseAsset {
+                    name: pre_archive.clone(),
+                    download_url: super::official_asset_url("1.4.0-rc.1", &pre_archive),
+                },
+                ReleaseAsset {
+                    name: format!("{pre_archive}.sha256"),
+                    download_url: super::official_asset_url(
+                        "1.4.0-rc.1",
+                        &format!("{pre_archive}.sha256"),
+                    ),
+                },
+            ],
+            ..Default::default()
+        },
+        Release {
+            version: "1.3.0".into(),
+            assets: vec![
+                ReleaseAsset {
+                    name: stable_archive.clone(),
+                    download_url: super::official_asset_url("1.3.0", &stable_archive),
+                },
+                ReleaseAsset {
+                    name: format!("{stable_archive}.sha256"),
+                    download_url: super::official_asset_url(
+                        "1.3.0",
+                        &format!("{stable_archive}.sha256"),
+                    ),
+                },
+            ],
+            ..Default::default()
+        },
+    ];
+
+    let (selected_release, _, _) = latest_release_assets(&releases, target).unwrap();
+    assert_eq!(selected_release.version, "1.3.0");
 }
 
 #[rstest]

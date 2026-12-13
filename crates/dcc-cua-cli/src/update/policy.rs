@@ -148,12 +148,16 @@ pub(crate) fn is_auto_eligible(current: &semver::Version, latest: &semver::Versi
     latest > current && latest.major == current.major && latest.pre.is_empty()
 }
 
-pub(crate) fn version_status(current: &str, latest: &str) -> Option<(bool, bool, bool)> {
+pub(crate) fn version_status(
+    policy: UpdatePolicy,
+    current: &str,
+    latest: &str,
+) -> Option<(bool, bool, bool)> {
     let current = parse_version(current)?;
     let latest = parse_version(latest)?;
     let update_available = latest > current;
     let same_major = latest.major == current.major;
-    let auto_eligible = is_auto_eligible(&current, &latest);
+    let auto_eligible = policy == UpdatePolicy::Auto && is_auto_eligible(&current, &latest);
     Some((update_available, same_major, auto_eligible))
 }
 
@@ -342,5 +346,12 @@ mod tests {
         let current_v = parse_version(current).unwrap();
         let latest_v = parse_version(latest).unwrap();
         assert_eq!(is_auto_eligible(&current_v, &latest_v), expected_auto);
+
+        let (_, _, auto_for_auto) = version_status(UpdatePolicy::Auto, current, latest).unwrap();
+        let (_, _, auto_for_ask) = version_status(UpdatePolicy::Ask, current, latest).unwrap();
+        let (_, _, auto_for_off) = version_status(UpdatePolicy::Off, current, latest).unwrap();
+        assert_eq!(auto_for_auto, expected_auto);
+        assert!(!auto_for_ask);
+        assert!(!auto_for_off);
     }
 }
