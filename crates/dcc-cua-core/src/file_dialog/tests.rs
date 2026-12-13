@@ -56,6 +56,14 @@ fn filter_label_reads_name_label_or_value() {
         dialog_filter_label(Some(&json!({"value": "*.zip"}))).as_deref(),
         Some("*.zip")
     );
+    assert_eq!(
+        dialog_filter_label(Some(&json!({
+            "name": "Text (*.txt)",
+            "value": "Images (*.png)"
+        })))
+        .as_deref(),
+        Some("Images (*.png)")
+    );
     assert_eq!(dialog_filter_label(Some(&json!({"name": "  "}))), None);
     assert_eq!(dialog_filter_label(None), None);
 }

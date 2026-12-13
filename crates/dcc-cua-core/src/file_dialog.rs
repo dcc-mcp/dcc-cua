@@ -47,7 +47,7 @@ pub fn dialog_belongs_to_owner(
 /// `1136`; its name/value carry the visible filter string.
 pub fn dialog_filter_label(filter_element: Option<&Value>) -> Option<String> {
     let element = filter_element?;
-    for key in ["name", "label", "value"] {
+    for key in ["value", "name", "label"] {
         if let Some(text) = element.get(key).and_then(Value::as_str) {
             let trimmed = text.trim();
             if trimmed.is_empty() || trimmed.chars().count() > MAX_FILTER_LABEL_CHARS {

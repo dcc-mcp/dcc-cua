@@ -337,6 +337,32 @@ $combo.Kids[0].Current.ProcessId = 42
 # Changing the descendant value changes the readback.
 $combo.Kids[0] = ValueNode 'Changed (*.exe)'
 if ((Read-Live-FileDialog-Text -root $dialog -automationId '1136') -cne 'Changed (*.exe)') { throw 'changed descendant not read' }
+# Pre-order DFS matches snapshot traversal: Pane(Edit('Text (*.txt)')) wins over later Edit('All files (*.*)').
+$pane = [pscustomobject]@{Kids=[System.Collections.ArrayList]::new(); Current=[pscustomobject]@{
+  AutomationId=''; ClassName='Pane'; ProcessId=42; IsPassword=$false; Name=''
+  ControlType=[System.Windows.Automation.ControlType]::Pane
+}}
+$pane | Add-Member ScriptMethod FindAll { return ,$this.Kids }
+$pane | Add-Member ScriptMethod TryGetCurrentPattern { param($a, $b) return $false }
+[void]$pane.Kids.Add((ValueNode 'Text (*.txt)'))
+$combo.Kids.Clear()
+[void]$combo.Kids.Add($pane)
+[void]$combo.Kids.Add((ValueNode 'All files (*.*)'))
+if ((Read-Live-FileDialog-Text -root $dialog -automationId '1136') -cne 'Text (*.txt)') { throw 'descendant traversal did not match pre-order DFS' }
+# Descendant Edit without ValuePattern uses Try-Get-NativeEditText when eligible.
+$nativeEdit = [pscustomobject]@{Kids=[System.Collections.ArrayList]::new(); Current=[pscustomobject]@{
+  AutomationId=''; ClassName='Edit'; ProcessId=42; IsPassword=$false; Name=''
+  ControlType=[System.Windows.Automation.ControlType]::Edit
+}}
+$nativeEdit | Add-Member ScriptMethod FindAll { return ,$this.Kids }
+$nativeEdit | Add-Member ScriptMethod TryGetCurrentPattern { param($a, $b) return $false }
+function Try-Get-NativeEditText($element) {
+  if ($element.Current.IsPassword -or $element.Current.ProcessId -ne 42) { return $null }
+  return 'Native (*.csv)'
+}
+$combo.Kids.Clear()
+[void]$combo.Kids.Add($nativeEdit)
+if ((Read-Live-FileDialog-Text -root $dialog -automationId '1136') -cne 'Native (*.csv)') { throw 'descendant Edit native fallback not read' }
 "#;
     let output = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
