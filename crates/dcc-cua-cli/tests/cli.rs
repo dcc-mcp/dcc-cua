@@ -1107,3 +1107,69 @@ fn cached_update_notice_preserves_cli_json_and_explicit_opt_out() {
     assert!(run("tools", true).stderr.is_empty());
     assert!(run("manifest", false).stderr.is_empty());
 }
+
+#[rstest]
+fn update_policy_cli_and_env_disable_control_proactive_notices() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let home = tempfile::tempdir().unwrap();
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    std::fs::write(
+        home.path().join("update-check.json"),
+        serde_json::json!({"checked_at": now, "latest": "1.999.0"}).to_string(),
+    )
+    .unwrap();
+
+    let run_cli = |args: &[&str], mcp_disable: Option<&str>| {
+        let mut cmd = std::process::Command::new(env!("CARGO_BIN_EXE_dcc-cua"));
+        cmd.args(args)
+            .env("DCC_CUA_HOME", home.path())
+            .env_remove("CI")
+            .env_remove("DCC_CUA_NO_UPDATE_CHECK");
+        match mcp_disable {
+            Some(value) => {
+                cmd.env("DCC_MCP_DISABLE_UPDATE_CHECK", value);
+            }
+            None => {
+                cmd.env_remove("DCC_MCP_DISABLE_UPDATE_CHECK");
+            }
+        }
+        cmd.output().unwrap()
+    };
+
+    // Default policy is ask.
+    let show_default = run_cli(&["update", "policy", "show"], None);
+    assert!(show_default.status.success());
+    let shown: serde_json::Value = serde_json::from_slice(&show_default.stdout).unwrap();
+    assert_eq!(shown["policy"], "ask");
+    assert_eq!(shown["schema_version"], 1);
+    assert_eq!(shown["persisted"], false);
+
+    // DCC_MCP_DISABLE_UPDATE_CHECK=1 suppresses proactive notices.
+    let disabled_notice = run_cli(&["tools"], Some("1"));
+    assert!(disabled_notice.status.success());
+    assert!(disabled_notice.stderr.is_empty());
+
+    // Changing to auto without --yes fails.
+    let auto_without_yes = run_cli(&["update", "policy", "set", "auto"], None);
+    assert!(!auto_without_yes.status.success());
+
+    // Changing to auto with --yes persists and updates proactive notice text.
+    let auto_with_yes = run_cli(&["update", "policy", "set", "auto", "--yes"], None);
+    assert!(auto_with_yes.status.success());
+    let auto_out = run_cli(&["tools"], None);
+    assert!(auto_out.status.success());
+    let auto_stderr = String::from_utf8(auto_out.stderr).unwrap();
+    assert!(auto_stderr.contains("same-major auto-update authorized"));
+    assert!(auto_stderr.contains("dcc-cua update --apply"));
+
+    // Setting off suppresses proactive notices.
+    let set_off = run_cli(&["update", "policy", "set", "off"], None);
+    assert!(set_off.status.success());
+    let off_out = run_cli(&["tools"], None);
+    assert!(off_out.status.success());
+    assert!(off_out.stderr.is_empty());
+}

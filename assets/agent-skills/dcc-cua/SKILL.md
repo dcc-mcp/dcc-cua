@@ -89,6 +89,38 @@ Run `host-ensure` only when installation or repair is authorized. Read-only
 manifest and ping calls inspect the independently released `dcc-cua` runtime.
 The forwarding command preserves the CUA runtime's own versioning and lifecycle.
 
+### Runtime updates & update policy (`dcc-mcp-update-policy/v1`)
+
+`dcc-cua` follows the `dcc-mcp-update-policy/v1` contract persisted in
+`$DCC_CUA_HOME/update-policy.json` (`schema_version: 1`, `policy`: `ask` |
+`auto` | `off`, `updated_at`):
+
+- **Default `ask` policy**: `ask` is the mandatory default. When an update
+  notice or `dcc-cua update --check` reports an available update, ask the user
+  for confirmation before running `dcc-cua update --apply` (unless the user has
+  explicitly opted into `auto`).
+- **Opt-in `auto` policy**: Enable automatic same-major updates only when the
+  user explicitly confirms with `--yes`:
+
+  ```bash
+  dcc-cua update policy show
+  dcc-cua update policy set auto --yes
+  ```
+
+- **Same-major guard**: Even when `policy` is `auto`, automatic updates are
+  authorized only for non-prerelease upgrades within the same major version
+  (`latest > current && latest.major == current.major && latest.pre.is_empty()`).
+  Major-version upgrades and prereleases drop back to `ask`.
+- **Opt-out (`off`) & environment disable**: Set `dcc-cua update policy set off`
+  (or set `DCC_MCP_DISABLE_UPDATE_CHECK=1`, `DCC_CUA_NO_UPDATE_CHECK=1`, or
+  `CI=1`) to skip background update checks and proactive notices while keeping
+  explicit `dcc-cua update --check` and `dcc-cua update --apply` working.
+- **Paired Skill refresh & session reload**: Applying an update with
+  `dcc-cua update --apply` atomically updates both the `dcc-cua` runtime
+  binaries and installed `dcc-cua` Skill copies (`refreshes_skills: true`).
+  After any applied update, reconnect MCP clients and reload the Agent session
+  so the updated runtime and Skill instructions take effect.
+
 For semantic application profiles:
 
 ```bash

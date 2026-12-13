@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::cli_args::has_flag;
 
 mod backup;
+pub(crate) mod policy;
 mod skill_sync;
 mod sku;
 
@@ -28,10 +29,14 @@ pub(crate) enum UpdateMode {
     Prompt,
     Check,
     Apply,
+    Policy,
 }
 
 pub fn run(flags: &[String]) -> UpdateResult<()> {
     let mode = update_mode(flags)?;
+    if mode == UpdateMode::Policy {
+        return policy::run(&flags[1..]);
+    }
     let current = env!("CARGO_PKG_VERSION");
     let target = self_update::get_target();
     let releases = fetch_releases()?;
@@ -39,13 +44,10 @@ pub fn run(flags: &[String]) -> UpdateResult<()> {
         .ok_or_else(|| format!("no complete {target} release bundle found"))?;
 
     if mode == UpdateMode::Check {
+        let configured_policy = policy::effective_policy();
         stdoutln!(
             "{}",
-            serde_json::json!({
-                "current": current,
-                "latest": release.version,
-                "asset": asset.name,
-            })
+            check_output_json(current, &release.version, &asset.name, configured_policy)
         );
         return Ok(());
     }
@@ -72,7 +74,49 @@ pub fn run(flags: &[String]) -> UpdateResult<()> {
     skills.report()
 }
 
+pub(crate) fn check_output_json(
+    current: &str,
+    latest: &str,
+    asset_name: &str,
+    configured_policy: policy::UpdatePolicy,
+) -> serde_json::Value {
+    let (update_available, same_major, auto_eligible) = policy::version_status(current, latest)
+        .unwrap_or_else(|| {
+            let available = self_update::version::bump_is_greater(current, latest).unwrap_or(false);
+            (available, false, false)
+        });
+    serde_json::json!({
+        "current": current,
+        "latest": latest,
+        "asset": asset_name,
+        "current_version": current,
+        "latest_version": latest,
+        "update_available": update_available,
+        "policy": configured_policy.as_str(),
+        "same_major": same_major,
+        "auto_eligible": auto_eligible,
+        "update_command": policy::UPDATE_COMMAND,
+        "policy_command": policy::POLICY_COMMAND,
+        "refreshes_skills": true,
+    })
+}
+
 pub(crate) fn update_mode(flags: &[String]) -> UpdateResult<UpdateMode> {
+    if flags.first().map(String::as_str) == Some("policy") {
+        if has_flag(flags, "--check") || has_flag(flags, "--apply") {
+            return Err("policy cannot be combined with --check or --apply".into());
+        }
+        return Ok(UpdateMode::Policy);
+    }
+    if has_flag(flags, "--yes") {
+        return Err("--yes is only supported with `dcc-cua update policy set ...`".into());
+    }
+    if let Some(positional) = flags.iter().find(|argument| !argument.starts_with('-')) {
+        return Err(format!(
+            "unexpected argument '{positional}'; use `dcc-cua update [--check|--apply]` or `dcc-cua update policy [show|set ...]`"
+        )
+        .into());
+    }
     match (has_flag(flags, "--check"), has_flag(flags, "--apply")) {
         (true, true) => Err("--check and --apply cannot be combined".into()),
         (true, false) => Ok(UpdateMode::Check),
