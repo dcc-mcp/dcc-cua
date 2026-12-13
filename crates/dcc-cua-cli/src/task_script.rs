@@ -48,6 +48,7 @@ impl DeliveryModeDefault {
                     | "double_click"
                     | "right_click"
                     | "toggle"
+                    | "move"
                     | "drag"
             )
         );

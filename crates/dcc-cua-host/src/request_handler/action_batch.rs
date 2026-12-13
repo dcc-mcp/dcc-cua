@@ -283,9 +283,14 @@ pub(super) async fn handle_execute_action(
     // actions, so use needs_input_turn rather than only raw-input detection.
     let needs_turn = action.needs_input_turn();
     let mut action = action.into_computer_use(observation_id)?;
-    let input_turn = acquire_raw_input_turn_with_policy(needs_turn, conflict_policy).await?;
-    revalidate_queued_action(host, &mut action).await?;
-    let deadline = step_deadline(host, &session_id, "execute_action", &action)?;
+    let input_turn = acquire_raw_input_turn_with_policy(needs_turn, conflict_policy)
+        .await
+        .inspect_err(|_| action.text.zeroize())?;
+    revalidate_queued_action(host, &mut action)
+        .await
+        .inspect_err(|_| action.text.zeroize())?;
+    let deadline = step_deadline(host, &session_id, "execute_action", &action)
+        .inspect_err(|_| action.text.zeroize())?;
     let before_frame_digest = host.session.latest_target_frame_digest();
     let before_windows = host.session.capture_window_list_snapshot();
     let feedback_target = if buddy::feedback_connected(buddy_client) {

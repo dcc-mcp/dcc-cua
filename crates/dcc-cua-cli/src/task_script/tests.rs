@@ -273,6 +273,7 @@ fn retry_requires_a_passive_probe() {
 #[case("raw_input", "double_click", "foreground")]
 #[case("raw_input", "right_click", "foreground")]
 #[case("raw_input", "toggle", "foreground")]
+#[case("raw_input", "move", "foreground")]
 #[case("raw_input", "drag", "foreground")]
 fn auto_selects_background_unless_the_requested_action_needs_focus(
     #[case] kind: &str,
