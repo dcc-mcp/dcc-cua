@@ -156,7 +156,10 @@ fn windows_uia_completion_unknown_maps_with_action_attempted_details() {
     let unavailable = super::map_error(dcc_cua_platform_windows::UiaError::BackendUnavailable(
         "startup failed".into(),
     ));
-    assert_eq!(unavailable.code, crate::ComputerUseErrorCode::BackendUnavailable);
+    assert_eq!(
+        unavailable.code,
+        crate::ComputerUseErrorCode::BackendUnavailable
+    );
     assert!(unavailable.details.is_none());
 }
 
