@@ -269,6 +269,11 @@ fn retry_requires_a_passive_probe() {
 #[case("raw_input", "scroll", "background")]
 #[case("raw_input", "keypress", "foreground")]
 #[case("raw_input", "keyboard_shortcut", "foreground")]
+#[case("raw_input", "click", "foreground")]
+#[case("raw_input", "double_click", "foreground")]
+#[case("raw_input", "right_click", "foreground")]
+#[case("raw_input", "toggle", "foreground")]
+#[case("raw_input", "drag", "foreground")]
 fn auto_selects_background_unless_the_requested_action_needs_focus(
     #[case] kind: &str,
     #[case] action: &str,
@@ -285,6 +290,22 @@ fn auto_selects_background_unless_the_requested_action_needs_focus(
         DeliveryModeDefault::default(),
     );
     assert_eq!(prepared["params"]["action"]["delivery_mode"], expected);
+}
+
+#[rstest]
+fn explicit_background_mode_overrides_the_physical_pointer_route() {
+    let args = json!({"method":"execute_action","params":{"action":{
+        "action":"click","input_kind":"raw_input","delivery_mode":"background"
+    }}});
+    let prepared = prepare_step_arguments(
+        "dcc_cua_task_call",
+        args,
+        None,
+        None,
+        None,
+        DeliveryModeDefault::default(),
+    );
+    assert_eq!(prepared["params"]["action"]["delivery_mode"], "background");
 }
 
 #[rstest]

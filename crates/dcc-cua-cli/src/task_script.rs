@@ -29,8 +29,10 @@ impl DeliveryModeDefault {
     fn resolve(self, action: &serde_json::Map<String, Value>) -> &'static str {
         let raw = action.get("input_kind").and_then(Value::as_str) == Some("raw_input");
         let kind = action.get("action").and_then(Value::as_str);
-        // Select a physical route only for a request that requires it. An
-        // explicit mode always wins, including a background-only request.
+        // Select a physical route only for a request that requires it. Pointer
+        // input needs foreground delivery on every platform: the pixels_only
+        // route rejects background clicks on Linux and macOS as well as Windows.
+        // An explicit mode always wins, including a background-only request.
         let physical = matches!(
             kind,
             Some(
@@ -42,12 +44,13 @@ impl DeliveryModeDefault {
                     | "keyboard_shortcut"
                     | "hotkey"
                     | "key_sequence"
+                    | "click"
+                    | "double_click"
+                    | "right_click"
+                    | "toggle"
+                    | "drag"
             )
-        ) || (cfg!(windows)
-            && matches!(
-                kind,
-                Some("click" | "double_click" | "right_click" | "toggle" | "drag")
-            ));
+        );
         match self {
             Self::Auto if raw && physical => "foreground",
             Self::Auto | Self::Background => "background",
