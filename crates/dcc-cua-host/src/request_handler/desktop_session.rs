@@ -258,6 +258,12 @@ pub(super) async fn handle_execute_desktop_action(
     let input_turn = acquire_raw_input_turn(true)
         .await
         .inspect_err(|_| action.text.zeroize())?;
+    // The trusted input queue can be held by another turn for a bounded time.
+    // A stop broadcast during that wait must not dispatch a click afterwards.
+    if let Err(error) = ensure_desktop_session_not_interrupted(host).await {
+        action.text.zeroize();
+        return Err(error);
+    }
     let interaction =
         InteractionGuard::begin_action(buddy_client, &session_id, TargetRef::default(), &action);
     let result = timed(Phase::NativeAction, host.session.perform_action(&action)).await;

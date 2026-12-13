@@ -601,7 +601,18 @@ async fn handle_request_inner(
                 indicator_motion,
             };
             let buddy_owns_cursor = buddy_client.is_connected();
+            // Waiting for the foreground input turn can yield to a stop broadcast.
+            // Capture the generation before the wait so a session started after a
+            // stop never activates the window.
+            let open_generation = interrupt_generation();
             let activation_turn = acquire_raw_input_turn(activate_before).await?;
+            if interrupt_generation() != open_generation {
+                drop(activation_turn);
+                return Err(HostError::ComputerUse(ComputerUseError::new(
+                    ComputerUseErrorCode::UserInterrupted,
+                    "session open was interrupted while awaiting foreground input",
+                )));
+            }
             if activate_before {
                 crate::task_authorization::validate_active_task_authorization(
                     security_services.task_authorization_host.as_deref(),
