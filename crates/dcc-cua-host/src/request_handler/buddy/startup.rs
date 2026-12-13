@@ -20,6 +20,82 @@ pub(super) fn disabled() -> bool {
     flag("AGENT_BUDDY_DISABLE") || flag("DCC_BUDDY_DISABLE")
 }
 
+struct LegacySuppressionEnv<'a, E: sidecarkit::EnvSource>(&'a E);
+
+impl<E: sidecarkit::EnvSource> sidecarkit::EnvSource for LegacySuppressionEnv<'_, E> {
+    fn get(&self, key: &str) -> Option<String> {
+        self.0.get(key).or_else(|| {
+            let suffix = key.strip_prefix("AGENT_BUDDY_")?;
+            matches!(suffix, "MODE" | "FORCE_SHOW" | "DISABLE" | "HEADLESS")
+                .then(|| self.0.get(&format!("DCC_BUDDY_{suffix}")))
+                .flatten()
+        })
+    }
+
+    fn current_exe_str(&self) -> Option<String> {
+        self.0.current_exe_str()
+    }
+
+    fn is_headless_os_session(&self) -> Option<String> {
+        self.0.is_headless_os_session()
+    }
+}
+
+fn suppressed_for_task_ui() -> bool {
+    let report = sidecarkit::evaluate_suppression_with(
+        Some("AGENT_BUDDY"),
+        &LegacySuppressionEnv(&sidecarkit::ProcessEnv),
+    );
+    !report.allow_ui
+}
+
+fn parse_cli_version(stdout: &str) -> Option<(u64, u64, u64)> {
+    let token = stdout.split_whitespace().last()?.trim_start_matches('v');
+    let core = token.split(['-', '+']).next()?;
+    let mut parts = core.split('.');
+    let major = parts.next()?.parse::<u64>().ok()?;
+    let minor = parts.next()?.parse::<u64>().ok()?;
+    let patch = parts.next()?.parse::<u64>().ok()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+fn should_upgrade_running_daemon(installed: Option<&str>, running: &str, takeover: bool) -> bool {
+    if takeover {
+        return true;
+    }
+    match (
+        installed.and_then(parse_cli_version),
+        parse_cli_version(running),
+    ) {
+        (Some(cand), Some(live)) => cand > live,
+        _ => false,
+    }
+}
+
+fn takeover_requested() -> bool {
+    flag("AGENT_BUDDY_TAKEOVER") || flag("AGENT_BUDDY_DEV_TAKEOVER")
+}
+
+async fn query_installed_cli_version(cli: &std::path::Path) -> Option<String> {
+    let mut cmd = Command::new(cli);
+    cmd.arg("--version")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let out = cmd.output().await.ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let (maj, min, pat) = parse_cli_version(&stdout)?;
+    Some(format!("{maj}.{min}.{pat}"))
+}
+
 fn installed_cli(dirs: impl IntoIterator<Item = PathBuf>) -> Option<PathBuf> {
     // Resolve an absolute executable ourselves; Windows' bare-name lookup
     // would also search the current project directory.
@@ -82,7 +158,11 @@ fn reported_owner(json: &[u8], pinned: Option<&str>) -> Option<(String, u32)> {
 }
 
 async fn connect_for_task() -> BuddyClient {
-    if disabled() || flag("AGENT_BUDDY_HEADLESS") || flag("DCC_BUDDY_HEADLESS") {
+    if disabled()
+        || flag("AGENT_BUDDY_HEADLESS")
+        || flag("DCC_BUDDY_HEADLESS")
+        || suppressed_for_task_ui()
+    {
         return BuddyClient::noop();
     }
     #[cfg(target_os = "linux")]
@@ -95,11 +175,27 @@ async fn connect_for_task() -> BuddyClient {
     timeout(START_BUDGET, async {
         let _guard = STARTING.lock().await;
         let existing = connect();
+        let cli_opt = installed_companion_cli();
         if existing.is_connected() {
-            return existing;
+            let takeover = takeover_requested();
+            let needs_upgrade = if let Some(ref cli) = cli_opt
+                && let Some(pong) = existing.ping(Duration::from_millis(120))
+            {
+                let installed = query_installed_cli_version(cli).await;
+                should_upgrade_running_daemon(installed.as_deref(), &pong.version, takeover)
+            } else {
+                false
+            };
+            if !needs_upgrade {
+                return existing;
+            }
         }
-        let Some(cli) = installed_companion_cli() else {
-            return BuddyClient::noop();
+        let Some(cli) = cli_opt else {
+            return if existing.is_connected() {
+                existing
+            } else {
+                BuddyClient::noop()
+            };
         };
         let mut cmd = Command::new(&cli);
         cmd.args(["ensure", "--json"]);
