@@ -77,6 +77,10 @@ pub struct HostSecurityServices {
     pub(crate) extension_transport_only: bool,
     pub(crate) extension_owner: Option<String>,
     pub(crate) extension_window: Option<(u32, u64)>,
+    pub(crate) in_process_qt_transport_only: bool,
+    pub(crate) in_process_qt_owner: Option<String>,
+    pub(crate) in_process_qt_target: Option<(u32, u64)>,
+    pub(crate) peer_process_id: Option<u32>,
     pub(crate) confirmation_host: Option<Arc<dyn TrustedActionConfirmationHost>>,
     pub(crate) task_authorization_host: Option<Arc<dyn crate::TrustedTaskAuthorizationHost>>,
     pub(crate) secret_vault: Option<Arc<dyn HostSecretVault>>,
@@ -111,6 +115,23 @@ impl HostSecurityServices {
                 "provider transport does not accept session, UI, or authorization requests".into(),
             ));
         }
+        if self.in_process_qt_transport_only
+            && !matches!(
+                request,
+                crate::Request::Hello(_)
+                    | crate::Request::Ping {}
+                    | crate::Request::RegisterInProcessQtHook(_)
+                    | crate::Request::UpdateInProcessQtState(_)
+                    | crate::Request::InProcessQtNext(_)
+                    | crate::Request::CompleteInProcessQt(_)
+                    | crate::Request::UnregisterInProcessQtHook(_)
+            )
+        {
+            return Err(HostError::Protocol(
+                "in-process Qt adapter transport does not accept session, UI, discovery, or authorization requests"
+                    .into(),
+            ));
+        }
         Ok(())
     }
 
@@ -130,6 +151,32 @@ impl HostSecurityServices {
             extension_window: Some((pid, window)),
             ..Self::browser_extension_transport()
         }
+    }
+
+    /// Dedicated in-process Qt adapter transport bound to a single constructor-owned target.
+    #[must_use]
+    pub fn in_process_qt_transport_for_target(pid: u32, window: u64, owner: &str) -> Self {
+        Self {
+            in_process_qt_transport_only: true,
+            in_process_qt_owner: Some(owner.to_owned()),
+            in_process_qt_target: Some((pid, window)),
+            ..Self::default()
+        }
+    }
+
+    /// Bind an ordinary constructor-owned security policy to an exact in-process Qt target.
+    #[must_use]
+    pub fn with_in_process_qt_target(mut self, pid: u32, window: u64, owner: &str) -> Self {
+        self.in_process_qt_owner = Some(owner.to_owned());
+        self.in_process_qt_target = Some((pid, window));
+        self
+    }
+
+    pub(crate) fn with_verified_peer_process_id(mut self, pid: u32) -> Self {
+        if pid != 0 {
+            self.peer_process_id = Some(pid);
+        }
+        self
     }
 
     #[must_use]
