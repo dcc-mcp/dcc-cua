@@ -1,5 +1,63 @@
 # Changelog
 
+## [1.29.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.28.0...v1.29.0) (2026-12-13)
+
+
+### Features
+
+* **browser,host:** add optional tabs-permission list_open_tabs, claim_tab, and activate_tab ([ed4bf37](https://github.com/dcc-mcp/dcc-cua/commit/ed4bf37126dba4d8b6b4608d3813a85de8d3c1ec))
+* **capture:** blank-frame quality gate and in-process Qt hook API ([257a38a](https://github.com/dcc-mcp/dcc-cua/commit/257a38ac7c76ce24ff0b070e66130729f7aa3781))
+* **cli,host:** add execute_batch, optional semantic accessibility_state_id, and validation hints ([473d7e3](https://github.com/dcc-mcp/dcc-cua/commit/473d7e33451886539aabd9d36c05f1fa6c846eba))
+* **host,win:** add mid-typing focus guard, clipboard-free Unicode SendInput, and Alt-tap fallback ([f12657c](https://github.com/dcc-mcp/dcc-cua/commit/f12657c47d6e3562fc6962236baa3948c218c72a))
+* **host,win:** aggregate same-process owned popups and menus into window snapshots ([27d1f32](https://github.com/dcc-mcp/dcc-cua/commit/27d1f32ffa4459cd061f558e97460ddf9165a145))
+* **host,win:** bounded timeout for blocking UIA pattern calls with pending state ([fdd24fa](https://github.com/dcc-mcp/dcc-cua/commit/fdd24fa04152643240485498b257af4121ce0ae1))
+* **host,win:** mid-typing focus guard, clipboard-free Unicode SendInput, and Alt-tap fallback ([598fc30](https://github.com/dcc-mcp/dcc-cua/commit/598fc302dc0dc437a93aa2d88b9e273f4de2c317))
+* prefer background actions and gate physical input by capability ([42f3f41](https://github.com/dcc-mcp/dcc-cua/commit/42f3f414be547a498d49c53f3da07c1606b886c2))
+* **protocol,scripts:** separate stage cadence clocks and OBS frame change telemetry ([30483cc](https://github.com/dcc-mcp/dcc-cua/commit/30483cc4d8202c53dde0084ed0ed95502e15e6f2))
+* **protocol:** exact-bound Chromium external-app handoff and redacted receipt ([1ea80e2](https://github.com/dcc-mcp/dcc-cua/commit/1ea80e254b796b2bf2840056f84b6b0eb976f9c5))
+* **update:** add dcc-mcp-update-policy/v1 persistence and structured update notices ([eade573](https://github.com/dcc-mcp/dcc-cua/commit/eade5736f871bd52493c3052c12e4bac2f28e0f3))
+* **update:** harmonize update check/apply CLI grammar and report fields ([7e13fe1](https://github.com/dcc-mcp/dcc-cua/commit/7e13fe18239c55baad728d85ea2bb7e8389b28bb))
+
+
+### Bug Fixes
+
+* **batch:** address CodeRabbit review feedback on preflight, post-snapshot, and buddy yield ([6aab210](https://github.com/dcc-mcp/dcc-cua/commit/6aab210c55adef5e93a6cadfc184f4a43686b5bb))
+* **batch:** address CodeRabbit review findings on PR [#564](https://github.com/dcc-mcp/dcc-cua/issues/564) ([327d74f](https://github.com/dcc-mcp/dcc-cua/commit/327d74fc953b3330162bcbb4e897505ae3abb904))
+* **batch:** address follow-up CodeRabbit findings on PR [#564](https://github.com/dcc-mcp/dcc-cua/issues/564) ([68f0b8f](https://github.com/dcc-mcp/dcc-cua/commit/68f0b8fcc010a4eeea6310d6a87c34207232a7ec))
+* **batch:** guard second move activation path and preserve post-dispatch conversion details ([5ad0bda](https://github.com/dcc-mcp/dcc-cua/commit/5ad0bda5be53319c8962afc9152679a20ee7bd7f))
+* **batch:** preserve first-dispatch receipt, reject mid-batch activation, and add SDK batch tests ([47c2aa4](https://github.com/dcc-mcp/dcc-cua/commit/47c2aa446c3d8c51c978f614045a0723325b6d79))
+* bind capture acknowledgements to requests and retry owned window mode drift ([dfdcc05](https://github.com/dcc-mcp/dcc-cua/commit/dfdcc05b3da7158e6fe7a7f42eb7142610a76cfb))
+* bound cooperative capture by the publication deadline ([e8ca5fe](https://github.com/dcc-mcp/dcc-cua/commit/e8ca5feb54f5a64db2d9720e16100ec0841d4ed2))
+* **browser,host:** address CodeRabbit review feedback for open-tab control ([73cfb6a](https://github.com/dcc-mcp/dcc-cua/commit/73cfb6a486aa260d30d52a6c976118308e831b78))
+* **buddy:** align agent-buddy dependency and higher-version eviction ([f1558bf](https://github.com/dcc-mcp/dcc-cua/commit/f1558bf351f35ef3443cf0a9e5f2804f98845417))
+* **capture,host:** address CodeRabbit review findings on in-process Qt capture ([40a6077](https://github.com/dcc-mcp/dcc-cua/commit/40a6077c95d2b238d6b966da3cd823b51b7c4f36))
+* **capture:** address CodeRabbit review feedback for related popup snapshots ([10da10d](https://github.com/dcc-mcp/dcc-cua/commit/10da10d47c6541de8114d8f7487168caf9777e08))
+* **capture:** exclude unowned non-menu WS_POPUP siblings from related popup aggregation ([d69b554](https://github.com/dcc-mcp/dcc-cua/commit/d69b5549295654f29103039d1c892d2eee5c3c5d))
+* **cli,host:** select foreground delivery for raw move and zeroize secret on batch queue error ([e855f96](https://github.com/dcc-mcp/dcc-cua/commit/e855f96de385d04fc0ab636cf6db6e81f3a06988))
+* combine window acknowledgements with capture deadlines ([270e7a5](https://github.com/dcc-mcp/dcc-cua/commit/270e7a51b2cc37425d80ebd90865f218b3bd8e64))
+* **core:** preserve Windows foreground Unicode typing path in action_dispatch ([6dee2b0](https://github.com/dcc-mcp/dcc-cua/commit/6dee2b01160d4d6cb8f98f946730c90143b44bf8))
+* **core:** thread preserve_batch_observation through guarded_unix_action ([9977c03](https://github.com/dcc-mcp/dcc-cua/commit/9977c037118c5b217f7d1481b6268651d7ca6885))
+* **file-dialog:** align core precedence, pre-order DFS traversal, native Edit fallback, and trim-before-scalar cap ([f1177e6](https://github.com/dcc-mcp/dcc-cua/commit/f1177e6da0cfab71697ff7546e405faf0f17e8b6))
+* **file-dialog:** align live filter read with snapshot filter label ([5f3815b](https://github.com/dcc-mcp/dcc-cua/commit/5f3815bf7b2f382b9bb9a010d000384ded3b7bfe))
+* **host,cli:** close interruption races around foreground input ([993768f](https://github.com/dcc-mcp/dcc-cua/commit/993768fc4a6fb1b5e59f3d2c57b25c9afc4f0720))
+* **host:** preserve foreground input turn for batched actions ([339e8eb](https://github.com/dcc-mcp/dcc-cua/commit/339e8eb6848303fab6d54efdecb776a56146f61a))
+* keep window recording responsive during frame waits ([5038cb9](https://github.com/dcc-mcp/dcc-cua/commit/5038cb96953ca0a80022123148e965c1e13df596))
+* keep window recording responsive during frame waits ([12511d4](https://github.com/dcc-mcp/dcc-cua/commit/12511d445867a3fb16ec335bb8fbe3e81af59c66))
+* **overlay,fence,config:** address CodeRabbit review findings ([e70dcbf](https://github.com/dcc-mcp/dcc-cua/commit/e70dcbf86c4fa752ecbe157622db3ed04e07d462))
+* serialize foreground input across Windows agent hosts ([80c32e4](https://github.com/dcc-mcp/dcc-cua/commit/80c32e441064527e4c23d096df3841ba0fbe14fe))
+* **uia:** preserve $pattern variable name in timeout invocation scripts ([aafdf63](https://github.com/dcc-mcp/dcc-cua/commit/aafdf63b3ecc7a5429de010d78e254b46d220586))
+* **uia:** use compiled cleanup callback and preserve pending fields in act mode ([5e52641](https://github.com/dcc-mcp/dcc-cua/commit/5e526416f856492807f1a36927c280a679927f5d))
+* **update:** gate auto_eligible on active policy, fix skill_sync and prerelease filtering ([23bdc65](https://github.com/dcc-mcp/dcc-cua/commit/23bdc65f69ed0621f7377c76b8740e43ca374464))
+* verify native file picker fields by role and class ([1f1686f](https://github.com/dcc-mcp/dcc-cua/commit/1f1686f610bde6d089f832516889701f2f54685a))
+* **windows-uia:** allow dead_code on batch_mutated for non-windows targets ([7822435](https://github.com/dcc-mcp/dcc-cua/commit/7822435555dd4bbeb141646ef2b267613cd44579))
+* **windows-uia:** preserve batch UIA snapshot across intermediate batch steps ([015970a](https://github.com/dcc-mcp/dcc-cua/commit/015970a9be18d010a65ace9d0ec1e99d18e4a570))
+* **win:** gate MAX_RELATED_POPUPS const under cfg(windows) for Linux clippy ([7c8da8a](https://github.com/dcc-mcp/dcc-cua/commit/7c8da8ae900c551320a3acd93e71c9eb0814c36b))
+
+
+### Performance Improvements
+
+* **overlay,fence:** add adaptive FPS tiering, time-true spring motion, and RDP cadence backoff ([47b3e11](https://github.com/dcc-mcp/dcc-cua/commit/47b3e11118c3cdaf67044f3fbbc4d45b19f5199c))
+
 ## [1.28.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.27.0...v1.28.0) (2026-12-12)
 
 
