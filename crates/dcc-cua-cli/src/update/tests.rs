@@ -248,6 +248,60 @@ fn later_companion_failure_rolls_back_cli_and_earlier_companions() {
     assert!(!root.path().join(second_name).exists());
 }
 
+#[rstest]
+fn check_output_json_preserves_legacy_fields_and_adds_policy_metadata() {
+    let same_major = super::check_output_json(
+        "1.28.0",
+        "1.29.0",
+        "dcc-cua-1.29.0-x86_64-pc-windows-msvc.zip",
+        super::policy::UpdatePolicy::Auto,
+    );
+    assert_eq!(same_major["current"], "1.28.0");
+    assert_eq!(same_major["latest"], "1.29.0");
+    assert_eq!(
+        same_major["asset"],
+        "dcc-cua-1.29.0-x86_64-pc-windows-msvc.zip"
+    );
+    assert_eq!(same_major["current_version"], "1.28.0");
+    assert_eq!(same_major["latest_version"], "1.29.0");
+    assert_eq!(same_major["update_available"], true);
+    assert_eq!(same_major["policy"], "auto");
+    assert_eq!(same_major["same_major"], true);
+    assert_eq!(same_major["auto_eligible"], true);
+    assert_eq!(same_major["update_command"], "dcc-cua update --apply");
+    assert_eq!(
+        same_major["policy_command"],
+        "dcc-cua update policy set auto --yes"
+    );
+    assert_eq!(same_major["refreshes_skills"], true);
+
+    let major_bump = super::check_output_json(
+        "1.28.0",
+        "2.0.0",
+        "dcc-cua-2.0.0-x86_64-pc-windows-msvc.zip",
+        super::policy::UpdatePolicy::Auto,
+    );
+    assert_eq!(major_bump["update_available"], true);
+    assert_eq!(major_bump["same_major"], false);
+    assert_eq!(major_bump["auto_eligible"], false);
+}
+
+#[rstest]
+fn update_mode_routes_policy_and_rejects_invalid_combinations() {
+    assert_eq!(
+        super::update_mode(&["policy".into()]).unwrap(),
+        super::UpdateMode::Policy
+    );
+    assert_eq!(
+        super::update_mode(&["policy".into(), "set".into(), "auto".into(), "--yes".into()])
+            .unwrap(),
+        super::UpdateMode::Policy
+    );
+    assert!(super::update_mode(&["policy".into(), "--check".into()]).is_err());
+    assert!(super::update_mode(&["--yes".into()]).is_err());
+    assert!(super::update_mode(&["--check".into(), "policy".into()]).is_err());
+}
+
 /// Replace the canonical executable and any extracted platform companion
 /// binaries (such as `dcc-cua-uia.exe` on Windows), preserving the
 /// installation lock and recovery bytes. Historical unowned sibling binaries

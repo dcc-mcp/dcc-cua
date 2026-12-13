@@ -194,6 +194,7 @@ const KNOWN_FLAG_NAMES: &[&str] = &[
     "--y",
     "--y1",
     "--y2",
+    "--yes",
     "-h",
 ];
 
@@ -735,6 +736,7 @@ pub(super) fn global_help_text() -> String {
   profile --id ue|maya|3dsmax|blender|houdini|nuke|fab|outlook|... [--profile-file PATH] [--app APP] [--surface ID] [--query TARGET] [--action ACTION] [--activate] [--max-elements N] [--max-depth N]
   profile-state --id PROFILE|--profile-file PATH [--source ID] [--etag ETAG] [--watch] [--poll-ms N] [--max-updates N]
   update [--check|--apply]
+  update policy [show|set <ask|auto|off> [--yes]]
   desktop-snapshot [--output FILE]
   screen-size
   cursor-position
