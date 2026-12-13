@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.8.0](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.7.0...dcc-cua-browser-extension-v0.8.0) (2026-12-13)
+
+
+### Features
+
+* **browser,host:** add optional tabs-permission list_open_tabs, claim_tab, and activate_tab ([ed4bf37](https://github.com/dcc-mcp/dcc-cua/commit/ed4bf37126dba4d8b6b4608d3813a85de8d3c1ec))
+* **extension:** add opt-in CDP enhanced mode and same-origin lease while keeping minimal MV3 defaults ([fff2c80](https://github.com/dcc-mcp/dcc-cua/commit/fff2c80114cc87209936a131bb364e4eec59df56))
+
+
+### Bug Fixes
+
+* **browser,host:** address CodeRabbit review feedback for open-tab control ([73cfb6a](https://github.com/dcc-mcp/dcc-cua/commit/73cfb6a486aa260d30d52a6c976118308e831b78))
+* **overlay,fence,config:** address CodeRabbit review findings ([e70dcbf](https://github.com/dcc-mcp/dcc-cua/commit/e70dcbf86c4fa752ecbe157622db3ed04e07d462))
+
+
+### Performance Improvements
+
+* **overlay,fence:** add adaptive FPS tiering, time-true spring motion, and RDP cadence backoff ([47b3e11](https://github.com/dcc-mcp/dcc-cua/commit/47b3e11118c3cdaf67044f3fbbc4d45b19f5199c))
+
 ## [0.7.0](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.6.0...dcc-cua-browser-extension-v0.7.0) (2026-12-12)
 
 
