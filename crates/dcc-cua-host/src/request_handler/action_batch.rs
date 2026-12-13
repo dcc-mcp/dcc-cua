@@ -279,9 +279,11 @@ pub(super) async fn handle_execute_action(
         action.text = Some(secret.expose().to_owned());
         action.secret_handle = None;
     }
-    let raw_input = action.input_kind == "raw_input" || action.uses_physical_keyboard();
+    // Foreground delivery joins the physical input queue even for semantic
+    // actions, so use needs_input_turn rather than only raw-input detection.
+    let needs_turn = action.needs_input_turn();
     let mut action = action.into_computer_use(observation_id)?;
-    let input_turn = acquire_raw_input_turn_with_policy(raw_input, conflict_policy).await?;
+    let input_turn = acquire_raw_input_turn_with_policy(needs_turn, conflict_policy).await?;
     revalidate_queued_action(host, &mut action).await?;
     let deadline = step_deadline(host, &session_id, "execute_action", &action)?;
     let before_frame_digest = host.session.latest_target_frame_digest();
@@ -802,7 +804,7 @@ pub(super) async fn handle_execute_batch(
             step.text = Some(secret.expose().to_owned());
             step.secret_handle = None;
         }
-        requires_raw_input |= step.input_kind == "raw_input" || step.uses_physical_keyboard();
+        requires_raw_input |= step.needs_input_turn();
         let cua_action = step.into_computer_use(params.observation_id.clone())?;
         host.session
             .validate_batch_step_preflight(&cua_action, total_steps)?;
