@@ -1949,9 +1949,6 @@ function Invoke-UiaRequest($requestPayload) {
           $filter = Resolve-Live-FileDialog-Filter $requestPayload.value $requestPayload.name $requestPayload.combo
           return @{ok = $true; result = File-Dialog-Filter-Matches $filter $requestPayload.expected}
         }
-        "file_dialog_filter_scalar_count" {
-          return @{ok = $true; result = (Get-FilterLabelScalarCount $requestPayload.text)}
-        }
         "file_dialog_live_role" {
           return @{ok = $true; result = Test-Live-Dialog-Control $requestPayload.automation_id $requestPayload.role $requestPayload.class_name}
         }

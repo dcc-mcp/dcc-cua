@@ -468,28 +468,40 @@ fn file_dialog_dispatch_assertions_fail_closed_on_changed_path_or_filter() {
 
 #[rstest]
 fn file_dialog_filter_length_limit_counts_unicode_scalars_not_utf16_units() {
-    let _guard = policy_fixture_test_guard();
-    let mut worker = UiaWorker::start().expect("start scalar-count fixture worker");
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
 
-    let mut count = |text: &str| -> i64 {
-        evaluate_policy_fixture(
-            &mut worker,
-            json!({"operation":"file_dialog_filter_scalar_count", "text": text}),
-        )
-        .expect("scalar count fixture response")["result"]
-            .as_i64()
-            .expect("integer scalar count")
-    };
-
-    // A BMP character is one scalar; an emoji is one scalar but two UTF-16
-    // code units. Core uses Rust chars().count(), so the live assertion must
-    // use the same count or a valid 512-scalar label is rejected at dispatch.
-    assert_eq!(count("A"), 1);
-    assert_eq!(count("\u{1F600}"), 1);
-    assert_eq!(count("A\u{1F600}B"), 3);
-    assert_eq!(count(&"A".repeat(512)), 512);
-    assert_eq!(count(&"\u{1F600}".repeat(512)), 512);
-    assert_eq!(count(&"A".repeat(513)), 513);
+    // Build supplementary characters in-process with ConvertFromUtf32. Passing
+    // them through the JSON/stdin worker would decode them with the Windows
+    // console codepage, turning one scalar into several mojibake BMP chars.
+    // Call the real helper directly so the assertion is codepage-independent.
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$backend = Get-Content -Raw -LiteralPath windows_uia_backend.ps1
+. ([scriptblock]::Create($backend.Substring(0, $backend.IndexOf('[Console]::Out.WriteLine'))))
+function Check([string]$text, [int]$expected) {
+  $actual = Get-FilterLabelScalarCount $text
+  if ($actual -ne $expected) { throw "scalar count $actual != $expected for [$text]" }
+}
+$emoji = [char]::ConvertFromUtf32(0x1F600)
+Check 'A' 1
+Check $emoji 1
+Check ("A" + $emoji + "B") 3
+Check ('A' * 512) 512
+Check ($emoji * 512) 512
+Check ('A' * 513) 513
+"#;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"))
+        .creation_flags(0x0800_0000)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
 
 #[rstest]
