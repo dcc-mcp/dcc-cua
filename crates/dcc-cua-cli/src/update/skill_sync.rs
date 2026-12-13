@@ -65,6 +65,18 @@ pub(super) struct Report {
 }
 
 impl Report {
+    pub(super) fn version(&self) -> Option<&str> {
+        self.version.as_deref()
+    }
+
+    pub(super) fn refreshed(&self) -> usize {
+        self.refreshed
+    }
+
+    pub(super) fn unchanged(&self) -> usize {
+        self.unchanged
+    }
+
     pub(super) fn report(self) -> UpdateResult<()> {
         if let Some(version) = self.version
             && self.refreshed + self.unchanged > 0

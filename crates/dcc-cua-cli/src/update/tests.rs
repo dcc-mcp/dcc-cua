@@ -268,7 +268,7 @@ fn check_output_json_preserves_legacy_fields_and_adds_policy_metadata() {
     assert_eq!(same_major["policy"], "auto");
     assert_eq!(same_major["same_major"], true);
     assert_eq!(same_major["auto_eligible"], true);
-    assert_eq!(same_major["update_command"], "dcc-cua update --apply");
+    assert_eq!(same_major["update_command"], "dcc-cua update apply");
     assert_eq!(
         same_major["policy_command"],
         "dcc-cua update policy set auto --yes"
@@ -287,7 +287,42 @@ fn check_output_json_preserves_legacy_fields_and_adds_policy_metadata() {
 }
 
 #[rstest]
-fn update_mode_routes_policy_and_rejects_invalid_combinations() {
+fn apply_report_json_carries_skills_refreshed_and_reload_required() {
+    let report = super::apply_report_json(
+        "1.28.0",
+        "1.29.0",
+        2,
+        1,
+        Some("0.19.146"),
+        &["synced chrome extension".to_owned()],
+    );
+    assert_eq!(report["ok"], true);
+    assert_eq!(report["previous_version"], "1.28.0");
+    assert_eq!(report["installed_version"], "1.29.0");
+    assert_eq!(report["skills_refreshed"], 2);
+    assert_eq!(report["skills_unchanged"], 1);
+    assert_eq!(report["skill_version"], "0.19.146");
+    assert_eq!(report["reload_required"], true);
+}
+
+#[rstest]
+fn update_mode_routes_canonical_subcommands_aliases_and_rejects_invalid_combinations() {
+    assert_eq!(
+        super::update_mode(&["check".into()]).unwrap(),
+        super::UpdateMode::Check
+    );
+    assert_eq!(
+        super::update_mode(&["apply".into()]).unwrap(),
+        super::UpdateMode::Apply
+    );
+    assert_eq!(
+        super::update_mode(&["--check".into()]).unwrap(),
+        super::UpdateMode::Check
+    );
+    assert_eq!(
+        super::update_mode(&["--apply".into()]).unwrap(),
+        super::UpdateMode::Apply
+    );
     assert_eq!(
         super::update_mode(&["policy".into()]).unwrap(),
         super::UpdateMode::Policy
@@ -297,9 +332,19 @@ fn update_mode_routes_policy_and_rejects_invalid_combinations() {
             .unwrap(),
         super::UpdateMode::Policy
     );
+    assert!(super::update_mode(&["--check".into(), "--apply".into()]).is_err());
+    assert!(super::update_mode(&["check".into(), "--check".into()]).is_err());
+    assert!(super::update_mode(&["check".into(), "--apply".into()]).is_err());
+    assert!(super::update_mode(&["apply".into(), "--check".into()]).is_err());
+    assert!(super::update_mode(&["apply".into(), "--apply".into()]).is_err());
     assert!(super::update_mode(&["policy".into(), "--check".into()]).is_err());
-    assert!(super::update_mode(&["--yes".into()]).is_err());
+    assert!(super::update_mode(&["policy".into(), "--apply".into()]).is_err());
+    assert!(super::update_mode(&["--check".into(), "check".into()]).is_err());
+    assert!(super::update_mode(&["--apply".into(), "apply".into()]).is_err());
     assert!(super::update_mode(&["--check".into(), "policy".into()]).is_err());
+    assert!(super::update_mode(&["check".into(), "extra".into()]).is_err());
+    assert!(super::update_mode(&["apply".into(), "--yes".into()]).is_err());
+    assert!(super::update_mode(&["--yes".into()]).is_err());
 }
 
 /// Replace the canonical executable and any extracted platform companion

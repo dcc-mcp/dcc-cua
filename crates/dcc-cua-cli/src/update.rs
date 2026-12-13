@@ -64,14 +64,28 @@ pub fn run(flags: &[String]) -> UpdateResult<()> {
         target: &release.version,
     };
     let skills = install_release(&std::env::current_exe()?, &asset, &checksum, versions)?;
+    let skill_version = skills.version().map(str::to_owned);
+    let skills_refreshed = skills.refreshed();
+    let skills_unchanged = skills.unchanged();
     stdoutln!(
-        "dcc-cua v{} installed. Reconnect MCP clients to load the updated runtime.",
+        "dcc-cua v{} installed. Reconnect MCP clients and reload the agent session to load the updated runtime and Skills.",
         release.version
     );
-    for note in crate::browser_extension::sync_existing_managed_extensions() {
+    let extension_notes = crate::browser_extension::sync_existing_managed_extensions();
+    for note in &extension_notes {
         stdoutln!("{note}");
     }
-    skills.report()
+    skills.report()?;
+    let report = apply_report_json(
+        current,
+        &release.version,
+        skills_refreshed,
+        skills_unchanged,
+        skill_version.as_deref(),
+        &extension_notes,
+    );
+    stdoutln!("update_report: {}", serde_json::to_string(&report)?);
+    Ok(())
 }
 
 pub(crate) fn check_output_json(
@@ -101,27 +115,65 @@ pub(crate) fn check_output_json(
     })
 }
 
+pub(crate) fn apply_report_json(
+    previous_version: &str,
+    installed_version: &str,
+    skills_refreshed: usize,
+    skills_unchanged: usize,
+    skill_version: Option<&str>,
+    extension_notes: &[String],
+) -> serde_json::Value {
+    serde_json::json!({
+        "ok": true,
+        "previous_version": previous_version,
+        "installed_version": installed_version,
+        "skills_refreshed": skills_refreshed,
+        "skills_unchanged": skills_unchanged,
+        "skill_version": skill_version,
+        "reload_required": true,
+        "extension_notes": extension_notes,
+    })
+}
+
 pub(crate) fn update_mode(flags: &[String]) -> UpdateResult<UpdateMode> {
-    if flags.first().map(String::as_str) == Some("policy") {
-        if has_flag(flags, "--check") || has_flag(flags, "--apply") {
-            return Err("policy cannot be combined with --check or --apply".into());
+    let has_check = has_flag(flags, "--check");
+    let has_apply = has_flag(flags, "--apply");
+    if has_check && has_apply {
+        return Err("--check and --apply cannot be combined".into());
+    }
+    if let Some(sub @ ("check" | "apply" | "policy")) = flags.first().map(String::as_str) {
+        if has_check || has_apply {
+            return Err(format!("{sub} cannot be combined with --check or --apply").into());
         }
-        return Ok(UpdateMode::Policy);
+        if sub == "policy" {
+            return Ok(UpdateMode::Policy);
+        }
+        if has_flag(&flags[1..], "--yes") {
+            return Err("--yes is only supported with `dcc-cua update policy set ...`".into());
+        }
+        if let Some(extra) = flags.get(1) {
+            return Err(format!("unexpected argument '{extra}' for `dcc-cua update {sub}`").into());
+        }
+        return Ok(if sub == "check" {
+            UpdateMode::Check
+        } else {
+            UpdateMode::Apply
+        });
     }
     if has_flag(flags, "--yes") {
         return Err("--yes is only supported with `dcc-cua update policy set ...`".into());
     }
     if let Some(positional) = flags.iter().find(|argument| !argument.starts_with('-')) {
         return Err(format!(
-            "unexpected argument '{positional}'; use `dcc-cua update [--check|--apply]` or `dcc-cua update policy [show|set ...]`"
+            "unexpected argument '{positional}'; use `dcc-cua update [check|apply|--check|--apply]` or `dcc-cua update policy [show|set ...]`"
         )
         .into());
     }
-    match (has_flag(flags, "--check"), has_flag(flags, "--apply")) {
-        (true, true) => Err("--check and --apply cannot be combined".into()),
+    match (has_check, has_apply) {
         (true, false) => Ok(UpdateMode::Check),
         (false, true) => Ok(UpdateMode::Apply),
         (false, false) => Ok(UpdateMode::Prompt),
+        (true, true) => unreachable!("checked above"),
     }
 }
 

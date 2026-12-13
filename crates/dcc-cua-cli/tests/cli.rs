@@ -1102,7 +1102,7 @@ fn cached_update_notice_preserves_cli_json_and_explicit_opt_out() {
     serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap();
     let notice = String::from_utf8(output.stderr).unwrap();
     assert!(notice.contains("-> v999.0.0"));
-    assert!(notice.contains("dcc-cua update --apply"));
+    assert!(notice.contains("dcc-cua update apply"));
 
     assert!(run("tools", true).stderr.is_empty());
     assert!(run("manifest", false).stderr.is_empty());
@@ -1164,7 +1164,7 @@ fn update_policy_cli_and_env_disable_control_proactive_notices() {
     assert!(auto_out.status.success());
     let auto_stderr = String::from_utf8(auto_out.stderr).unwrap();
     assert!(auto_stderr.contains("same-major auto-update authorized"));
-    assert!(auto_stderr.contains("dcc-cua update --apply"));
+    assert!(auto_stderr.contains("dcc-cua update apply"));
 
     // Setting off suppresses proactive notices.
     let set_off = run_cli(&["update", "policy", "set", "off"], None);
@@ -1172,4 +1172,16 @@ fn update_policy_cli_and_env_disable_control_proactive_notices() {
     let off_out = run_cli(&["tools"], None);
     assert!(off_out.status.success());
     assert!(off_out.stderr.is_empty());
+
+    // Conflicting update subcommand/flag combinations fail cleanly.
+    assert!(
+        !run_cli(&["update", "check", "--apply"], None)
+            .status
+            .success()
+    );
+    assert!(
+        !run_cli(&["update", "--check", "--apply"], None)
+            .status
+            .success()
+    );
 }
