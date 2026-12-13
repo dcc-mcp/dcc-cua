@@ -709,6 +709,7 @@ pub(super) struct ConnectionSessions {
     pub(super) buddy: agent_buddy_client::BuddyClient,
     pub(super) allow_buddy_reconnect: bool,
     pub(super) last_buddy_connect_attempt: Option<Instant>,
+    pub(super) in_process_qt_hooks: Vec<dcc_cua_core::InProcessQtHookHandle>,
 }
 
 impl ConnectionSessions {
@@ -722,6 +723,7 @@ impl ConnectionSessions {
             buddy,
             allow_buddy_reconnect: false,
             last_buddy_connect_attempt: None,
+            in_process_qt_hooks: Vec::new(),
         }
     }
 

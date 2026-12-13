@@ -497,7 +497,13 @@ fn enforce_task_authorized_browser_scope(
         | Request::EscalateSession { .. }
         | Request::StopSession { .. }
         | Request::Cancel { .. }
-        | Request::CancelWindowWait { .. } => Ok(()),
+        | Request::CancelWindowWait { .. }
+        | Request::RegisterInProcessQtHook(_)
+        | Request::UpdateInProcessQtState(_)
+        | Request::InProcessQtNext(_)
+        | Request::CompleteInProcessQt(_)
+        | Request::UnregisterInProcessQtHook(_)
+        | Request::InProcessQtCapabilities(_) => Ok(()),
     }
 }
 
@@ -959,7 +965,13 @@ impl Request {
             | Self::CallGlobalTool { .. }
             | Self::StopSession { .. }
             | Self::Cancel { .. }
-            | Self::CancelWindowWait { .. } => return None,
+            | Self::CancelWindowWait { .. }
+            | Self::RegisterInProcessQtHook(_)
+            | Self::UpdateInProcessQtState(_)
+            | Self::InProcessQtNext(_)
+            | Self::CompleteInProcessQt(_)
+            | Self::UnregisterInProcessQtHook(_)
+            | Self::InProcessQtCapabilities(_) => return None,
         };
         Some((scope.0, scope.1, scope.2, scope.3))
     }

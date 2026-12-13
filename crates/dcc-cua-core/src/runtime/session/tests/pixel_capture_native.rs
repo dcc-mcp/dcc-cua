@@ -41,6 +41,7 @@ enum ComputerUseErrorCode {
     TargetMinimized,
     TargetUnavailable,
     CaptureFailed,
+    BlankCapture,
     BackendUnavailable,
     MissingWindow,
     InteractiveDesktopUnavailable,
@@ -128,6 +129,17 @@ pub(crate) mod capture_diagnostics {
         pub diagnostics: Option<PixelBufferDiagnostics>,
     }
     pub(crate) use super::FramePurpose;
+    pub fn prepare_exact_visible_frame(
+        bgra: &[u8],
+        width: u32,
+        height: u32,
+        _redacted: bool,
+        enabled: bool,
+        elapsed: Duration,
+        purpose: FramePurpose,
+    ) -> ComputerUseResult<EncodedPixelFrame> {
+        prepare_exact_frame(bgra, width, height, enabled, elapsed, purpose)
+    }
     pub fn prepare_exact_frame(
         bgra: &[u8],
         width: u32,

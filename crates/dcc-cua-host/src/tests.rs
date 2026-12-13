@@ -16,13 +16,13 @@ use dcc_cua_browser::BrowserSession;
 use dcc_cua_shm::SharedImageReader;
 use rstest::rstest;
 mod action_batch;
-mod buddy;
+pub(crate) mod buddy;
 mod extension_input;
 mod policy_confirmation;
 mod request_timing;
 use serde_json::Value;
 
-async fn handle_request(
+pub(crate) async fn handle_request(
     driver: &ComputerUseDriver,
     sessions: &mut ConnectionSessions,
     snapshot_transport: &mut Option<SnapshotTransport>,
@@ -205,7 +205,7 @@ fn target_availability(
     }
 }
 
-fn cached_host_session(driver: &ComputerUseDriver) -> HostSession {
+pub(crate) fn cached_host_session(driver: &ComputerUseDriver) -> HostSession {
     let session = driver
         .session(
             ComputerUseTargetScope {
@@ -926,6 +926,9 @@ fn successful_native_snapshot_mint_survives_outer_epoch_reconciliation() {
         activate_before: false,
         capture_diagnostics: false,
         native_capture_popup_window_handles: Vec::new(),
+        capture_mode: None,
+        widget: None,
+        capture_timeout_ms: None,
     });
 
     request_handler::finish_window_evidence_request(

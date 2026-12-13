@@ -839,10 +839,11 @@ fn capture_exact_print_window_content(
                         };
                         validate_native_exact_window_pixel_evidence(&before, &after, mode)?;
                         let capture_to_raw_elapsed = capture_started.elapsed();
-                        let encoded = crate::capture_diagnostics::prepare_exact_frame(
+                        let encoded = crate::capture_diagnostics::prepare_exact_visible_frame(
                             &visible.bgra,
                             visible.width,
                             visible.height,
+                            mode != ExactWindowPixelCaptureMode::VisibleDesktopCrop,
                             diagnostics_enabled,
                             capture_to_raw_elapsed,
                             purpose,
@@ -962,10 +963,11 @@ fn capture_exact_print_window_content(
                 }
             }
             let capture_to_raw_elapsed = capture_started.elapsed();
-            let encoded = crate::capture_diagnostics::prepare_exact_frame(
+            let encoded = crate::capture_diagnostics::prepare_exact_visible_frame(
                 &visible.capture.bgra,
                 visible.capture.width,
                 visible.capture.height,
+                !visible.capture.redacted_regions.is_empty(),
                 diagnostics_enabled,
                 capture_to_raw_elapsed,
                 purpose,
@@ -997,7 +999,7 @@ fn capture_exact_print_window_content(
                 popup_union_bounds: None,
             });
         }
-        let wgc_error = match capture_exact_wgc_content(ExactWgcCaptureRequest {
+        let (wgc_error, mut wgc_blank_error) = match capture_exact_wgc_content(ExactWgcCaptureRequest {
             process_id,
             window_id,
             before,
@@ -1009,10 +1011,13 @@ fn capture_exact_print_window_content(
             fallback: "exact_window_wgc",
         }) {
             Ok(capture) => return Ok(capture),
-            Err(error) if error.code == ComputerUseErrorCode::CaptureFailed => error.message,
+            Err(error) if error.code == ComputerUseErrorCode::BlankCapture => {
+                (error.message.clone(), Some(error))
+            }
+            Err(error) if error.code == ComputerUseErrorCode::CaptureFailed => (error.message, None),
             Err(error) => return Err(error),
         };
-        match capture_exact_print_window_content(
+        let print_blank_error = match capture_exact_print_window_content(
             process_id,
             window_id,
             before,
@@ -1023,20 +1028,27 @@ fn capture_exact_print_window_content(
         ) {
             Ok(capture) => return Ok(capture),
             Err(error) if error.code == ComputerUseErrorCode::InvalidTarget => return Err(error),
-            Err(_) => {}
-        }
+            Err(error) if error.code == ComputerUseErrorCode::BlankCapture => Some(error),
+            Err(_) => None,
+        };
         let visible = capture_verified_visible_bgra(process_id, window_id, before, true).map_err(
             |mut error| {
+                if let Some(blank_error) = print_blank_error.or_else(|| wgc_blank_error.take())
+                    && error.code == ComputerUseErrorCode::CaptureFailed
+                {
+                    return blank_error;
+                }
                 error.message =
                     format!("exact WGC capture failed ({wgc_error}); {}", error.message);
                 error
             },
         )?;
         let capture_to_raw_elapsed = capture_started.elapsed();
-        let encoded = crate::capture_diagnostics::prepare_exact_frame(
+        let encoded = crate::capture_diagnostics::prepare_exact_visible_frame(
             &visible.capture.bgra,
             visible.capture.width,
             visible.capture.height,
+            !visible.capture.redacted_regions.is_empty(),
             diagnostics_enabled,
             capture_to_raw_elapsed,
             purpose,

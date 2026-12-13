@@ -69,6 +69,7 @@ impl ComputerUseSession {
                     | ComputerUseErrorCode::InvalidTarget
                     | ComputerUseErrorCode::TargetMinimized
                     | ComputerUseErrorCode::TargetUnavailable
+                    | ComputerUseErrorCode::BlankCapture
                     | ComputerUseErrorCode::InteractiveDesktopUnavailable
             )
         }) {

@@ -6,7 +6,6 @@
 
 mod accessibility_snapshot;
 mod action_effect;
-#[cfg(any(windows, test))]
 mod capture_diagnostics;
 mod context_only;
 mod contracts;
@@ -16,6 +15,7 @@ mod diagnostics_only;
 mod driver_factory;
 mod execution_fence;
 pub mod file_dialog;
+pub mod in_process_qt;
 mod input_state;
 mod interactive_desktop;
 mod live_observation;
@@ -99,6 +99,7 @@ pub use execution_fence::{
 };
 #[cfg(windows)]
 pub use execution_fence::{register_cursor_renderer_id, wait_for_cursor_restorations};
+pub use in_process_qt::*;
 pub use input_state::*;
 pub use native_task_authorization::NativeTaskAuthorization;
 pub use observation_bounds::{

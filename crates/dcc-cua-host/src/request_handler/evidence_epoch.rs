@@ -90,7 +90,13 @@ pub(crate) fn window_evidence_epoch_route(request: &Request) -> Option<WindowEvi
         | Request::CallGlobalTool { .. }
         | Request::StopSession { .. }
         | Request::Cancel { .. }
-        | Request::CancelWindowWait { .. } => None,
+        | Request::CancelWindowWait { .. }
+        | Request::RegisterInProcessQtHook(_)
+        | Request::UpdateInProcessQtState(_)
+        | Request::InProcessQtNext(_)
+        | Request::CompleteInProcessQt(_)
+        | Request::UnregisterInProcessQtHook(_)
+        | Request::InProcessQtCapabilities(_) => None,
     }
 }
 

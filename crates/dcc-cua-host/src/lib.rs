@@ -15,6 +15,7 @@ mod cross_client_task_authorization;
 mod endpoint;
 mod error_contract;
 mod extension_input;
+mod in_process_qt;
 mod policy_confirmation;
 mod recording_audio;
 mod request_contract;
@@ -150,6 +151,7 @@ static RAW_INPUT_QUEUE: AsyncMutex<()> = AsyncMutex::const_new(());
 /// Capabilities this implementation actually provides.
 pub const HOST_CAPABILITIES: &[&str] = &[
     "exact_window_capabilities",
+    "in_process_qt_capture_v1",
     "exact_window_state",
     "exact_window_capture_preparation_v1",
     "connection_scoped_sessions",
@@ -316,6 +318,12 @@ enum Request {
     Hello(HelloParams),
     Ping {},
     Doctor {},
+    RegisterInProcessQtHook(in_process_qt::RegisterParams),
+    UpdateInProcessQtState(in_process_qt::UpdateStateParams),
+    InProcessQtNext(in_process_qt::PollParams),
+    CompleteInProcessQt(in_process_qt::CompleteParams),
+    UnregisterInProcessQtHook(in_process_qt::UnregisterParams),
+    InProcessQtCapabilities(in_process_qt::CapabilitiesParams),
     RegisterBrowserExtension {
         hello: Value,
         invocation_origin: String,
@@ -539,6 +547,12 @@ enum Request {
         capture_diagnostics: bool,
         #[serde(default)]
         native_capture_popup_window_handles: Vec<u64>,
+        #[serde(default)]
+        capture_mode: Option<in_process_qt::SnapshotCaptureMode>,
+        #[serde(default)]
+        widget: Option<dcc_cua_core::InProcessQtWidgetSelector>,
+        #[serde(default)]
+        capture_timeout_ms: Option<u64>,
     },
     Zoom {
         session_id: String,
@@ -1809,6 +1823,8 @@ fn is_parallel_request(request: &Request) -> bool {
     matches!(
         request,
         Request::Ping {}
+            | Request::InProcessQtCapabilities(_)
+            | Request::InProcessQtNext(_)
             | Request::ListApps {}
             | Request::ListTools {}
             | Request::ListWindows { .. }
@@ -1834,6 +1850,8 @@ async fn handle_parallel_request(
 ) -> Result<(Value, Option<Vec<u8>>), HostError> {
     match request {
         Request::Ping {} => Ok((ping_response(), None)),
+        Request::InProcessQtCapabilities(params) => in_process_qt::handle_capabilities(params),
+        Request::InProcessQtNext(params) => in_process_qt::handle_poll_next(params).await,
         Request::ListApps {} => {
             let apps = driver.list_apps().await?;
             Ok((json!({"type":"apps", "apps":apps}), None))
