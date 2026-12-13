@@ -19,6 +19,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 from ctypes import wintypes
+import hashlib
 import json
 import os
 import pathlib
@@ -271,6 +272,7 @@ def run_stage_mirror(
     stop_file: str | None,
     snapshot_bmp: str | None,
     topmost: bool,
+    cadence_log_path: str | None = None,
 ) -> int:
     try:
         ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -361,6 +363,12 @@ def run_stage_mirror(
     last_bg_mtime = 0.0
     last_bmp_mtime = 0.0
     cached_bmp_raw: bytes | None = None
+    last_frame_digest: str | None = None
+    cadence_file = None
+    if cadence_log_path:
+        cadence_p = pathlib.Path(cadence_log_path)
+        cadence_p.parent.mkdir(parents=True, exist_ok=True)
+        cadence_file = open(cadence_p, "a", encoding="utf-8")
 
     try:
         while running[0]:
@@ -462,6 +470,23 @@ def run_stage_mirror(
             user32.InvalidateRect(stage_hwnd, None, False)
             frame_idx += 1
 
+            if cadence_file is not None:
+                raw_len = width * height * 4
+                raw_buf = ctypes.string_at(stage_surf.bits, raw_len)
+                digest = hashlib.sha256(raw_buf).hexdigest()
+                if digest != last_frame_digest:
+                    last_frame_digest = digest
+                    cadence_file.write(
+                        json.dumps({
+                            "event": "obs_frame_change",
+                            "frame_index": frame_idx,
+                            "monotonic_ms": int(time.monotonic() * 1000),
+                            "unix_ms": int(time.time() * 1000),
+                            "frame_sha256": digest,
+                        }) + "\n"
+                    )
+                    cadence_file.flush()
+
             if snapshot_bmp and not saved_snap and bg_drawn and frame_idx >= 8:
                 try:
                     out_p = pathlib.Path(snapshot_bmp)
@@ -479,6 +504,8 @@ def run_stage_mirror(
             if rem > 0.002:
                 time.sleep(rem)
     finally:
+        if cadence_file is not None:
+            cadence_file.close()
         stage_ref[0] = None
         if ov_surf:
             ov_surf.close()
@@ -506,6 +533,7 @@ def main() -> int:
     parser.add_argument("--stop-file", default=None)
     parser.add_argument("--snapshot-bmp", default=None)
     parser.add_argument("--no-topmost", action="store_true")
+    parser.add_argument("--cadence-log", default=None, help="Optional JSONL path for OBS frame change clock telemetry")
     args = parser.parse_args()
     return run_stage_mirror(
         target_hwnd=args.target_hwnd,
@@ -521,6 +549,7 @@ def main() -> int:
         stop_file=args.stop_file,
         snapshot_bmp=args.snapshot_bmp,
         topmost=not args.no_topmost,
+        cadence_log_path=args.cadence_log,
     )
 
 
