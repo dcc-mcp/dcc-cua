@@ -35,3 +35,23 @@ fn adoption_requires_a_live_local_owner_and_respects_an_explicit_endpoint() {
         assert!(reported_owner(bad.as_bytes(), None).is_none());
     }
 }
+
+#[rstest]
+fn upgrade_policy_compares_installed_cli_against_running_daemon() {
+    assert_eq!(parse_cli_version("agent-buddy 0.4.0\n"), Some((0, 4, 0)));
+    assert_eq!(parse_cli_version("invalid"), None);
+
+    assert!(should_upgrade_running_daemon(Some("0.4.0"), "0.3.0", false));
+    assert!(!should_upgrade_running_daemon(
+        Some("0.3.0"),
+        "0.3.0",
+        false
+    ));
+    assert!(!should_upgrade_running_daemon(
+        Some("0.2.0"),
+        "0.3.0",
+        false
+    ));
+    assert!(!should_upgrade_running_daemon(None, "0.3.0", false));
+    assert!(should_upgrade_running_daemon(Some("0.3.0"), "0.3.0", true));
+}

@@ -1095,6 +1095,7 @@ fn resolve_focused_typing_rect(_target_hwnd: Option<u64>, _text_len: usize) -> O
 /// running or `DCC_BUDDY_DISABLE=1` is set.
 pub struct CliBuddySession {
     client: BuddyClient,
+    endpoint: Option<String>,
     context: Option<AgentContext>,
     connection_id: String,
     session_id: String,
@@ -1154,6 +1155,11 @@ impl CliBuddySession {
             .endpoint()
             .map(BuddyClient::try_connect_to)
             .unwrap_or_else(BuddyClient::noop);
+        self.endpoint = self
+            .client
+            .endpoint()
+            .filter(|ep| !ep.contains("://"))
+            .map(str::to_owned);
         self.finished = false;
         self.start_emitted = false;
         self.overlay_pid_confirmed = false;
@@ -1170,8 +1176,13 @@ impl CliBuddySession {
     }
 
     pub(crate) fn with_client(client: BuddyClient, session_id: impl Into<String>) -> Self {
+        let endpoint = client
+            .endpoint()
+            .filter(|ep| !ep.contains("://"))
+            .map(str::to_owned);
         Self {
             client,
+            endpoint,
             context: None,
             connection_id: format!("cli-buddy-{}", uuid::Uuid::new_v4()),
             session_id: session_id.into(),
@@ -1325,25 +1336,34 @@ impl CliBuddySession {
     }
 
     pub(super) fn finish_inner(&mut self) {
+        self.finish_inner_with(|endpoint| BuddyClient::try_connect_to(endpoint));
+    }
+
+    pub(crate) fn finish_inner_with(&mut self, reconnect: impl FnOnce(&str) -> BuddyClient) {
         if self.finished {
             return;
         }
         self.finished = true;
         // Gate on whether a SessionStart frame was emitted, not on the barrier
         // pong or the additional overlay-PID probe: `emit_sync` writes the
-        // start frame before waiting for its pong, so an `Ok(None)` timeout can
-        // still leave a live daemon session with no PID to reclaim it. Always
-        // make a best-effort end for a possibly-created session. CLI
-        // observe/interaction frames all use `emit_sync`, so the ordered sync
-        // transport already drained them; no sleep/race is possible.
-        if self.start_emitted && self.client.is_connected() {
-            emit_event(
-                &self.client,
-                BuddyEvent::SessionEnd {
-                    session: self.session_id.clone(),
-                },
-                self.delivery(),
-            );
+        // start frame before waiting for its pong, and `agent-buddy-client`
+        // retires the desynchronized sync stream on barrier timeout. Detached
+        // sessions therefore reconnect once to flush `SessionEnd`, while
+        // connection-owned sessions rely on daemon EOF cleanup.
+        if self.start_emitted {
+            let end_event = BuddyEvent::SessionEnd {
+                session: self.session_id.clone(),
+            };
+            if self.client.is_connected() {
+                emit_event(&self.client, end_event, self.delivery());
+            } else if self.context.is_none()
+                && let Some(endpoint) = self.endpoint.as_deref()
+            {
+                let replacement = reconnect(endpoint);
+                if replacement.is_connected() {
+                    emit_event(&replacement, end_event, Delivery::Sync);
+                }
+            }
         }
         clear_trusted_overlay_pid(&self.connection_id);
     }

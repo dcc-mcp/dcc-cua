@@ -1912,9 +1912,9 @@ fn stale_buddy_link_is_probed_and_its_pid_scope_cleared() {
     );
 }
 
-/// Barrier pong times out but never errors: every frame is still written and
-/// the sync channel stays usable, while `emit_sync` maps `Ok(None)` to false
-/// without flipping `is_connected` -- exactly the stranded-session scenario.
+/// Barrier pong times out: `emit_sync` writes the frame, retires the
+/// desynchronized connection (`!is_connected()`), and `finish_inner_with`
+/// reconnects once on native endpoints to emit `SessionEnd`.
 struct TimeoutBarrierSyncTransport {
     commands: RecordedCommands,
 }
@@ -1928,18 +1928,19 @@ impl BuddyTransport for TimeoutBarrierSyncTransport {
     }
 
     fn read_line_timeout(&mut self, _timeout: Duration) -> std::io::Result<Option<String>> {
-        Ok(None) // every barrier pong times out; the channel itself stays usable
+        Ok(None) // barrier pong times out -> stream retired by write_and_confirm
     }
 }
 
 /// Finding 13: a SessionStart barrier timeout must not strand the possibly
-/// created daemon session. The best-effort SessionEnd is sent on the same
-/// ordered sync channel even though the start was never confirmed.
+/// created daemon session. After `agent-buddy-client` retires the
+/// desynchronized stream, `finish_inner_with` reconnects on the native endpoint
+/// to flush the best-effort `SessionEnd`.
 #[rstest]
 fn session_start_barrier_timeout_still_emits_session_end() {
     let commands = Arc::new(Mutex::new(Vec::new()));
     let client = BuddyClient::from_transports(
-        "mock://timeout-barrier",
+        "fixture-timeout-barrier",
         Box::new(MockEmitTransport {
             commands: Arc::clone(&commands),
         }),
@@ -1949,9 +1950,25 @@ fn session_start_barrier_timeout_still_emits_session_end() {
     );
 
     let mut buddy = CliBuddySession::with_client(client, "timeout-sess");
-    // The barrier pong times out, so the overlay PID probe is not confirmed.
+    // The barrier pong times out, retiring the stream before the PID probe.
     assert!(!buddy.start_desktop());
-    buddy.finish();
+    assert!(!buddy.is_connected());
+
+    let replacement = BuddyClient::from_transports(
+        "fixture-timeout-barrier",
+        Box::new(MockEmitTransport {
+            commands: Arc::clone(&commands),
+        }),
+        Box::new(MockSyncTransport {
+            owned_start: false,
+            commands: Arc::clone(&commands),
+            responses: VecDeque::new(),
+        }),
+    );
+    buddy.finish_inner_with(|endpoint| {
+        assert_eq!(endpoint, "fixture-timeout-barrier");
+        replacement
+    });
 
     let cmds = commands.lock().unwrap();
     let start_idx = cmds.iter().position(|cmd| {
