@@ -1329,13 +1329,11 @@ impl CliBuddySession {
             return;
         }
         self.finished = true;
-        // Gate on whether a SessionStart frame was emitted, not on the barrier
-        // pong or the additional overlay-PID probe: `emit_sync` writes the
-        // start frame before waiting for its pong, so an `Ok(None)` timeout can
-        // still leave a live daemon session with no PID to reclaim it. Always
-        // make a best-effort end for a possibly-created session. CLI
-        // observe/interaction frames all use `emit_sync`, so the ordered sync
-        // transport already drained them; no sleep/race is possible.
+        // Gate on whether a SessionStart frame was emitted and the client is
+        // still connected: if barrier confirmation succeeded and the subsequent
+        // overlay-PID probe failed, the sync channel stays live so we flush a
+        // best-effort SessionEnd; if the barrier itself timed out,
+        // `agent-buddy-client` already retired and closed the sync transport.
         if self.start_emitted && self.client.is_connected() {
             emit_event(
                 &self.client,

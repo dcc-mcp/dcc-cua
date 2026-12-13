@@ -32,7 +32,7 @@ dependencies = [
 [[package]]
 name = "agent-buddy-client"
 version = "0.3.0"
-source = "git+https://github.com/dcc-mcp/agent-buddy.git?rev=9f9d81f486b9a072f6255964060557590ed5a4dc#9f9d81f486b9a072f6255964060557590ed5a4dc"
+source = "git+https://github.com/dcc-mcp/agent-buddy.git?rev=0faf4df2b6f7a9703ef44327dfd762c67610354f#0faf4df2b6f7a9703ef44327dfd762c67610354f"
 dependencies = [
  "agent-buddy-protocol",
  "ipckit",
@@ -43,7 +43,7 @@ dependencies = [
 [[package]]
 name = "agent-buddy-protocol"
 version = "0.3.0"
-source = "git+https://github.com/dcc-mcp/agent-buddy.git?rev=9f9d81f486b9a072f6255964060557590ed5a4dc#9f9d81f486b9a072f6255964060557590ed5a4dc"
+source = "git+https://github.com/dcc-mcp/agent-buddy.git?rev=0faf4df2b6f7a9703ef44327dfd762c67610354f#0faf4df2b6f7a9703ef44327dfd762c67610354f"
 dependencies = [
  "serde",
  "serde_json",

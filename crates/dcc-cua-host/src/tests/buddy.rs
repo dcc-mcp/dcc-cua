@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -1912,11 +1913,18 @@ fn stale_buddy_link_is_probed_and_its_pid_scope_cleared() {
     );
 }
 
-/// Barrier pong times out but never errors: every frame is still written and
-/// the sync channel stays usable, while `emit_sync` maps `Ok(None)` to false
-/// without flipping `is_connected` -- exactly the stranded-session scenario.
+/// Barrier pong times out: `agent-buddy-client::write_and_confirm` turns the
+/// timeout into an error and calls `retire()`, physically dropping the sync
+/// transport so EOF discharges daemon-side state cleanly.
 struct TimeoutBarrierSyncTransport {
     commands: RecordedCommands,
+    dropped: Arc<AtomicBool>,
+}
+
+impl Drop for TimeoutBarrierSyncTransport {
+    fn drop(&mut self) {
+        self.dropped.store(true, Ordering::Release);
+    }
 }
 
 impl BuddyTransport for TimeoutBarrierSyncTransport {
@@ -1928,16 +1936,18 @@ impl BuddyTransport for TimeoutBarrierSyncTransport {
     }
 
     fn read_line_timeout(&mut self, _timeout: Duration) -> std::io::Result<Option<String>> {
-        Ok(None) // every barrier pong times out; the channel itself stays usable
+        Ok(None) // every barrier pong times out; retire() closes the transport
     }
 }
 
 /// Finding 13: a SessionStart barrier timeout must not strand the possibly
-/// created daemon session. The best-effort SessionEnd is sent on the same
-/// ordered sync channel even though the start was never confirmed.
+/// created daemon session or reuse a wedged stream. `agent-buddy-client`
+/// retires and drops the timed-out sync transport cleanly, and `finish()` exits
+/// without attempting additional writes on the retired channel.
 #[rstest]
-fn session_start_barrier_timeout_still_emits_session_end() {
+fn session_start_barrier_timeout_retires_sync_transport_and_disconnects() {
     let commands = Arc::new(Mutex::new(Vec::new()));
+    let sync_dropped = Arc::new(AtomicBool::new(false));
     let client = BuddyClient::from_transports(
         "mock://timeout-barrier",
         Box::new(MockEmitTransport {
@@ -1945,12 +1955,18 @@ fn session_start_barrier_timeout_still_emits_session_end() {
         }),
         Box::new(TimeoutBarrierSyncTransport {
             commands: Arc::clone(&commands),
+            dropped: Arc::clone(&sync_dropped),
         }),
     );
 
     let mut buddy = CliBuddySession::with_client(client, "timeout-sess");
-    // The barrier pong times out, so the overlay PID probe is not confirmed.
+    // The barrier pong times out, so the client retires & disconnects immediately.
     assert!(!buddy.start_desktop());
+    assert!(
+        sync_dropped.load(Ordering::Acquire),
+        "timed-out sync transport must be dropped by retire() for EOF cleanup"
+    );
+    assert_eq!(buddy.trusted_overlay_pid(), None);
     buddy.finish();
 
     let cmds = commands.lock().unwrap();
@@ -1970,12 +1986,8 @@ fn session_start_barrier_timeout_still_emits_session_end() {
     });
     assert!(start_idx.is_some(), "SessionStart frame must be written");
     assert!(
-        end_idx.is_some(),
-        "SessionEnd must be flushed even when the start barrier timed out"
-    );
-    assert!(
-        start_idx.unwrap() < end_idx.unwrap(),
-        "SessionEnd must follow SessionStart on the ordered channel"
+        end_idx.is_none(),
+        "retired client must not emit SessionEnd onto a closed transport"
     );
 }
 
