@@ -473,6 +473,14 @@ fn update_apply_is_a_known_non_interactive_mode() {
         update::UpdateMode::Apply
     );
     assert_eq!(
+        update::update_mode(&strings(["apply"])).unwrap(),
+        update::UpdateMode::Apply
+    );
+    assert_eq!(
+        update::update_mode(&strings(["check"])).unwrap(),
+        update::UpdateMode::Check
+    );
+    assert_eq!(
         update::update_mode(&[]).unwrap(),
         update::UpdateMode::Prompt
     );

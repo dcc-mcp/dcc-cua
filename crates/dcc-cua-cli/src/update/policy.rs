@@ -16,7 +16,7 @@ use crate::cua_config;
 pub(crate) const POLICY_SCHEMA: &str = "dcc-mcp-update-policy/v1";
 pub(crate) const POLICY_SCHEMA_VERSION: u32 = 1;
 pub(crate) const POLICY_FILE_NAME: &str = "update-policy.json";
-pub(crate) const UPDATE_COMMAND: &str = "dcc-cua update --apply";
+pub(crate) const UPDATE_COMMAND: &str = "dcc-cua update apply";
 pub(crate) const POLICY_COMMAND: &str = "dcc-cua update policy set auto --yes";
 const POLICY_MAX_BYTES: u64 = 16 * 1024;
 

@@ -96,8 +96,8 @@ The forwarding command preserves the CUA runtime's own versioning and lifecycle.
 `auto` | `off`, `updated_at`):
 
 - **Default `ask` policy**: `ask` is the mandatory default. When an update
-  notice or `dcc-cua update --check` reports an available update, ask the user
-  for confirmation before running `dcc-cua update --apply` (unless the user has
+  notice or `dcc-cua update check` reports an available update, ask the user
+  for confirmation before running `dcc-cua update apply` (unless the user has
   explicitly opted into `auto`).
 - **Opt-in `auto` policy**: Enable automatic same-major updates only when the
   user explicitly confirms with `--yes`:
@@ -114,12 +114,14 @@ The forwarding command preserves the CUA runtime's own versioning and lifecycle.
 - **Opt-out (`off`) & environment disable**: Set `dcc-cua update policy set off`
   (or set `DCC_MCP_DISABLE_UPDATE_CHECK=1`, `DCC_CUA_NO_UPDATE_CHECK=1`, or
   `CI=1`) to skip background update checks and proactive notices while keeping
-  explicit `dcc-cua update --check` and `dcc-cua update --apply` working.
+  explicit `dcc-cua update check` and `dcc-cua update apply` (`--check` /
+  `--apply` aliases remain supported) working.
 - **Paired Skill refresh & session reload**: Applying an update with
-  `dcc-cua update --apply` atomically updates both the `dcc-cua` runtime
-  binaries and installed `dcc-cua` Skill copies (`refreshes_skills: true`).
-  After any applied update, reconnect MCP clients and reload the Agent session
-  so the updated runtime and Skill instructions take effect.
+  `dcc-cua update apply` atomically updates both the `dcc-cua` runtime
+  binaries and installed `dcc-cua` Skill copies (`refreshes_skills: true`,
+  reporting `skills_refreshed` and `reload_required`). After any applied update,
+  reconnect MCP clients and reload the Agent session so the updated runtime and
+  Skill instructions take effect.
 
 For semantic application profiles:
 
