@@ -225,6 +225,35 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
                 }
             });
         }
+        if error.code == ComputerUseErrorCode::BlankCapture {
+            let mut details = serde_json::Map::new();
+            if let Some(frame_quality) = error
+                .details
+                .as_ref()
+                .and_then(|details| details.frame_quality.as_ref())
+            {
+                details.insert("frame_quality".into(), json!(frame_quality));
+            }
+            if let Some(capture) = error
+                .details
+                .as_ref()
+                .and_then(|details| details.capture.as_ref())
+            {
+                details.insert("capture".into(), json!(capture));
+                details.insert("whole_desktop_fallback".into(), json!(false));
+            }
+            let mut err = json!({
+                "code": error.code,
+                "message": "Captured frame was uniform/blank and refused to publish.",
+            });
+            if !details.is_empty() {
+                err["details"] = serde_json::Value::Object(details);
+            }
+            return json!({
+                "success": false,
+                "error": err,
+            });
+        }
         if let Some(capture) = error
             .details
             .as_ref()
@@ -247,23 +276,6 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
         }
         if error.code == ComputerUseErrorCode::UnsupportedAction {
             return unsupported_action_failure(error.details.as_deref());
-        }
-        if error.code == ComputerUseErrorCode::BlankCapture {
-            let mut err = json!({
-                "code": error.code,
-                "message": "Captured frame was uniform/blank and refused to publish.",
-            });
-            if let Some(frame_quality) = error
-                .details
-                .as_ref()
-                .and_then(|details| details.frame_quality.as_ref())
-            {
-                err["details"] = json!({ "frame_quality": frame_quality });
-            }
-            return json!({
-                "success": false,
-                "error": err,
-            });
         }
         return json!({
             "success": false,

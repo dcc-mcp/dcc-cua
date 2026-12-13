@@ -15,9 +15,18 @@ impl ComputerUseObservation {
             "width": self.width,
             "height": self.height,
             "dimensions_source": "encoded_png_ihdr",
-            "source_rect": self.source_rect,
-            "source_rect_coordinate_space": crate::observation_bounds::PHYSICAL_DESKTOP_COORDINATE_SPACE,
         });
+        let verified_desktop_source_rect = self.capture_backend != "in_process_qt"
+            || self
+                .capture_provenance
+                .get("source_rect_verified_desktop")
+                .and_then(Value::as_bool)
+                == Some(true);
+        if verified_desktop_source_rect {
+            value["source_rect"] = json!(self.source_rect);
+            value["source_rect_coordinate_space"] =
+                json!(crate::observation_bounds::PHYSICAL_DESKTOP_COORDINATE_SPACE);
+        }
         if let Some(dpi) = self
             .capture_provenance
             .get("window_dpi")

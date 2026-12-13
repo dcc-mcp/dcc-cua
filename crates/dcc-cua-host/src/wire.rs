@@ -8,7 +8,10 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::Mutex as AsyncMutex;
 
-use super::{HostError, MAX_BINARY_FRAME_BYTES, MAX_JSON_FRAME_BYTES, Request};
+use super::{
+    HostError, HostSecurityServices, MAX_BINARY_FRAME_BYTES, MAX_JSON_FRAME_BYTES, Request,
+    SnapshotTransport,
+};
 
 pub(super) fn target_wire(target: &Value) -> Value {
     json!({
@@ -220,6 +223,56 @@ pub(super) async fn write_frame_unflushed<W: AsyncWrite + Unpin>(
     dcc_cua_protocol::write_frame_unflushed(writer, body, max)
         .await
         .map_err(frame_error)
+}
+
+pub(super) enum InboundRequestGate {
+    Ready,
+    Reject(Value),
+}
+
+pub(super) async fn prepare_inbound_request<R: AsyncRead + Unpin>(
+    reader: &mut R,
+    security_services: &HostSecurityServices,
+    snapshot_transport: Option<SnapshotTransport>,
+    request: &mut Request,
+) -> Result<InboundRequestGate, HostError> {
+    let expects_binary = matches!(
+        request,
+        Request::CompleteInProcessQt(params) if params.has_binary_attachment
+    );
+    if snapshot_transport.is_none() && !matches!(request, Request::Hello(_)) {
+        if expects_binary {
+            return Err(HostError::Protocol(
+                "hello is required before Host requests".into(),
+            ));
+        }
+        return Ok(InboundRequestGate::Reject(error_response(
+            "protocol_error",
+            "hello is required before Host requests",
+        )));
+    }
+    if let Err(error) = security_services.require_provider_transport_request(request) {
+        return if expects_binary {
+            Err(error)
+        } else {
+            Ok(InboundRequestGate::Reject(super::host_error_response(
+                &error,
+            )))
+        };
+    }
+    if let Request::CompleteInProcessQt(params) = request
+        && params.has_binary_attachment
+    {
+        let bytes = read_frame(reader, MAX_BINARY_FRAME_BYTES)
+            .await?
+            .ok_or_else(|| {
+                HostError::Protocol(
+                    "missing binary attachment frame for complete_in_process_qt".into(),
+                )
+            })?;
+        params.binary_bgra = Some(bytes);
+    }
+    Ok(InboundRequestGate::Ready)
 }
 
 fn frame_error(error: FrameError) -> HostError {

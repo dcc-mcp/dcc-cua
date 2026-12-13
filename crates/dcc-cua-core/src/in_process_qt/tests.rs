@@ -108,7 +108,7 @@ fn document_load_callbacks_and_generation_change_invalidate_stale_commands() {
         })
         .unwrap();
 
-    let (_cmd_id, _desc, mut rx) = registry
+    let (_cmd_id, _desc, _deadline, mut rx) = registry
         .enqueue_capture(
             4242,
             9001,
@@ -221,7 +221,7 @@ fn queue_depth_is_bounded_and_disconnect_cancels_pending() {
         expected_widget_generation: None,
     };
 
-    let (_id1, _d1, mut rx1) = registry
+    let (_id1, _d1, _deadline1, mut rx1) = registry
         .enqueue_capture(4242, 9001, &selector, None)
         .unwrap();
     let overflow = registry
@@ -383,5 +383,131 @@ async fn readiness_timeout_when_waiting_for_document_returns_timed_out_error() {
         .await
         .unwrap_err();
     assert_eq!(err.code, ComputerUseErrorCode::BackendUnavailable);
+    assert_eq!(err.details.and_then(|d| d.timed_out), Some(true));
+}
+
+#[rstest]
+fn unregister_drops_document_load_callback_after_releasing_lock() {
+    let registry = InProcessQtRegistry::new();
+    let handle_a = registry
+        .register_capture_hook(sample_registration(
+            InProcessQtReadiness::Ready,
+            4,
+            vec![sample_widget("MainWindow/A", Some("a"), 1)],
+        ))
+        .unwrap();
+    let handle_b = registry
+        .register_capture_hook(InProcessQtRegistration {
+            connection_id: "conn-b".into(),
+            task_id: "task-b".into(),
+            process_id: 4243,
+            window_handle: 9002,
+            document_generation: 1,
+            readiness: InProcessQtReadiness::Ready,
+            queue: InProcessQtQueuePolicy {
+                max_depth: 4,
+                max_command_lifetime_ms: 5_000,
+            },
+            widgets: vec![sample_widget("MainWindow/B", Some("b"), 1)],
+        })
+        .unwrap();
+
+    // Callback owned by hook A holds the sole handle to hook B; dropping callbacks
+    // while holding the registry lock would deadlock inside InProcessQtHookHandle::drop.
+    registry
+        .run_on_document_load(handle_a.hook_id(), handle_a.hook_secret(), move |_| {
+            let _keep_alive = &handle_b;
+        })
+        .unwrap();
+
+    assert_eq!(handle_a.unregister().unwrap(), 0);
+    assert!(!registry.discovery_for_target(4243, 9002).supported);
+}
+
+#[rstest]
+#[tokio::test]
+async fn adapter_blank_claim_without_pixels_is_rejected_for_both_callers() {
+    let registry = InProcessQtRegistry::new();
+    let handle = registry
+        .register_capture_hook(sample_registration(
+            InProcessQtReadiness::Ready,
+            4,
+            vec![sample_widget("MainWindow/Canvas", Some("canvas"), 1)],
+        ))
+        .unwrap();
+    let selector = InProcessQtWidgetSelector {
+        widget_path: Some("MainWindow/Canvas".into()),
+        object_name: None,
+        expected_widget_generation: None,
+    };
+
+    let reg_clone = registry.clone();
+    let hook_id = handle.hook_id().to_owned();
+    let hook_secret = handle.hook_secret().to_owned();
+    let adapter_task = tokio::spawn(async move {
+        let cmd = reg_clone
+            .poll_next_command(&hook_id, &hook_secret, std::time::Duration::from_secs(2))
+            .await
+            .unwrap()
+            .unwrap();
+        reg_clone
+            .complete_command(
+                &hook_id,
+                &hook_secret,
+                InProcessQtAdapterResult {
+                    command_id: cmd.command_id,
+                    target: cmd.request.target,
+                    widget: cmd.request.widget,
+                    bgra: None,
+                    width: 4,
+                    height: 4,
+                    failure: Some(InProcessQtFailure::BlankCapture),
+                    failure_message: Some("claimed blank".into()),
+                },
+            )
+            .unwrap_err()
+    });
+
+    let snap_err = registry
+        .capture_widget(4242, 9001, &selector, Some(2_000))
+        .await
+        .unwrap_err();
+    let adapter_err = adapter_task.await.unwrap();
+    assert_eq!(snap_err.code, ComputerUseErrorCode::CaptureFailed);
+    assert_eq!(adapter_err.code, ComputerUseErrorCode::InvalidAction);
+}
+
+#[rstest]
+#[tokio::test]
+async fn capture_widget_honors_shorter_hook_queue_deadline() {
+    let registry = InProcessQtRegistry::new();
+    let _handle = registry
+        .register_capture_hook(InProcessQtRegistration {
+            connection_id: "conn-short".into(),
+            task_id: "task-short".into(),
+            process_id: 4242,
+            window_handle: 9001,
+            document_generation: 1,
+            readiness: InProcessQtReadiness::Ready,
+            queue: InProcessQtQueuePolicy {
+                max_depth: 4,
+                max_command_lifetime_ms: 40,
+            },
+            widgets: vec![sample_widget("MainWindow/Canvas", Some("canvas"), 1)],
+        })
+        .unwrap();
+    let selector = InProcessQtWidgetSelector {
+        widget_path: Some("MainWindow/Canvas".into()),
+        object_name: None,
+        expected_widget_generation: None,
+    };
+
+    let started = std::time::Instant::now();
+    let err = registry
+        .capture_widget(4242, 9001, &selector, Some(5_000))
+        .await
+        .unwrap_err();
+    assert!(started.elapsed() < std::time::Duration::from_millis(500));
+    assert_eq!(err.code, ComputerUseErrorCode::StaleObservation);
     assert_eq!(err.details.and_then(|d| d.timed_out), Some(true));
 }

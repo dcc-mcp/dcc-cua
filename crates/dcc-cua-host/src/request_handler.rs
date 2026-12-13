@@ -52,9 +52,19 @@ async fn handle_request_inner(
                     SnapshotTransport::SharedMemory => "shared_memory",
                     SnapshotTransport::BinaryFrame => "binary_frame",
                 },
-                "capabilities": if security_services.extension_transport_only { vec!["browser_extension_native_messaging_v1", "browser_extension_mcp_transport_v1", "host_ping"] } else { host_capabilities(cursor_render_backend(
-                    driver.upstream_cursor_renderer_enabled(),
-                ) != "unavailable") },
+                "capabilities": if security_services.extension_transport_only {
+                    vec![
+                        "browser_extension_native_messaging_v1",
+                        "browser_extension_mcp_transport_v1",
+                        "host_ping",
+                    ]
+                } else if security_services.in_process_qt_transport_only {
+                    vec!["in_process_qt_capture_v1", "host_ping"]
+                } else {
+                    host_capabilities(cursor_render_backend(
+                        driver.upstream_cursor_renderer_enabled(),
+                    ) != "unavailable")
+                },
             }),
             None,
         ));
@@ -92,9 +102,12 @@ async fn handle_request_inner(
         Request::Hello(_) => unreachable!(),
         Request::Ping {} => Ok((ping_response(), None)),
         Request::Doctor {} => Ok((driver.diagnostics().await, None)),
-        Request::RegisterInProcessQtHook(params) => {
-            crate::in_process_qt::handle_register(connection_id, in_process_qt_hooks, params)
-        }
+        Request::RegisterInProcessQtHook(params) => crate::in_process_qt::handle_register(
+            connection_id,
+            in_process_qt_hooks,
+            security_services,
+            params,
+        ),
         Request::UpdateInProcessQtState(params) => {
             crate::in_process_qt::handle_update_state(params)
         }

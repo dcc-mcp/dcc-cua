@@ -72,7 +72,9 @@ async fn serve_named_pipe(
         }
         server.connect().await?;
         let next_driver = driver.clone();
-        let next_security_services = security_services.clone();
+        let next_security_services = named_pipe_peer_pid(&server)
+            .map(|pid| security_services.clone().with_verified_peer_process_id(pid))
+            .unwrap_or_else(|| security_services.clone());
         while connections.try_join_next().is_some() {}
         connections.spawn(async move {
             let _permit = permit;
@@ -148,6 +150,16 @@ pub(crate) fn create_secure_named_pipe(
         Ok(server) => Ok(server),
         Err(error) => Err(error.into()),
     }
+}
+
+#[cfg(windows)]
+fn named_pipe_peer_pid(server: &tokio::net::windows::named_pipe::NamedPipeServer) -> Option<u32> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::System::Pipes::GetNamedPipeClientProcessId;
+
+    let mut client_pid = 0_u32;
+    let ok = unsafe { GetNamedPipeClientProcessId(server.as_raw_handle(), &mut client_pid) };
+    (ok != 0 && client_pid != 0).then_some(client_pid)
 }
 
 #[cfg(windows)]
@@ -331,7 +343,15 @@ async fn serve_unix_socket(
             .map_err(|_| HostError::Protocol("Host connection limiter closed".into()))?;
         let (stream, _) = listener.accept().await?;
         let next_driver = driver.clone();
-        let next_security_services = security_services.clone();
+        let peer_pid = stream
+            .peer_cred()
+            .ok()
+            .and_then(|cred| cred.pid())
+            .and_then(|pid| u32::try_from(pid).ok())
+            .filter(|pid| *pid != 0);
+        let next_security_services = peer_pid
+            .map(|pid| security_services.clone().with_verified_peer_process_id(pid))
+            .unwrap_or_else(|| security_services.clone());
         while connections.try_join_next().is_some() {}
         connections.spawn(async move {
             let _permit = permit;

@@ -670,7 +670,7 @@ impl InProcessQtRegistry {
     }
 
     pub fn unregister_hook(&self, hook_id: &str, hook_secret: &str) -> ComputerUseResult<usize> {
-        let mut entry = {
+        let (mut entry, callbacks) = {
             let mut guard = self.state.lock().map_err(|_| {
                 ComputerUseError::new(
                     ComputerUseErrorCode::BackendUnavailable,
@@ -699,9 +699,11 @@ impl InProcessQtRegistry {
             );
             guard.target_to_hook_id.remove(&target_key);
             entry.capability.readiness = InProcessQtReadiness::Disconnected;
-            entry.document_load_callbacks.clear();
-            entry
+            // Drop callbacks outside the registry lock so destructors can unregister other hooks.
+            let callbacks = std::mem::take(&mut entry.document_load_callbacks);
+            (entry, callbacks)
         };
+        drop(callbacks);
         let mut cancelled = 0;
         while let Some(cmd) = entry.pending.pop_front() {
             cancelled += 1;
@@ -833,6 +835,7 @@ impl InProcessQtRegistry {
     ) -> ComputerUseResult<(
         String,
         QtWidgetDescriptor,
+        Instant,
         oneshot::Receiver<ComputerUseResult<InProcessQtCaptureOutput>>,
     )> {
         selector.validate()?;
@@ -931,19 +934,20 @@ impl InProcessQtRegistry {
         }
 
         let command_id = format!("qt-cmd-{}", Uuid::new_v4());
+        let deadline_at = now + Duration::from_millis(effective_deadline);
         let (tx, rx) = oneshot::channel();
         entry.pending.push_back(PendingCommand {
             command_id: command_id.clone(),
             request,
             descriptor: descriptor.clone(),
             enqueued_at: now,
-            deadline_at: now + Duration::from_millis(effective_deadline),
+            deadline_at,
             enqueued_unix_ms: unix_time_millis(),
             dispatched: false,
             responder: Some(tx),
         });
         self.notify.notify_waiters();
-        Ok((command_id, descriptor, rx))
+        Ok((command_id, descriptor, deadline_at, rx))
     }
 
     pub fn cancel_pending_command(&self, process_id: u32, window_handle: u64, command_id: &str) {
@@ -1080,6 +1084,20 @@ impl InProcessQtRegistry {
         }
 
         if let Some(failure) = result.failure {
+            if failure == InProcessQtFailure::BlankCapture {
+                let message =
+                    "in-process Qt blank_capture failure requires assessed BGRA pixels".to_owned();
+                if let Some(responder) = cmd.responder {
+                    let _ = responder.send(Err(ComputerUseError::new(
+                        ComputerUseErrorCode::CaptureFailed,
+                        message.clone(),
+                    )));
+                }
+                return Err(ComputerUseError::new(
+                    ComputerUseErrorCode::InvalidAction,
+                    message,
+                ));
+            }
             let message = result
                 .failure_message
                 .unwrap_or_else(|| format!("in-process Qt capture refused ({failure:?})"));
@@ -1276,10 +1294,11 @@ impl InProcessQtRegistry {
             .saturating_duration_since(Instant::now())
             .as_millis()
             .clamp(1, u128::from(MAX_QT_COMMAND_LIFETIME_MS)) as u64;
-        let (command_id, _descriptor, rx) =
+        let (command_id, _descriptor, command_deadline, rx) =
             self.enqueue_capture(process_id, window_handle, selector, Some(remaining_ms))?;
+        let wait_deadline = tokio::time::Instant::from_std(command_deadline.min(overall_deadline));
 
-        match tokio::time::timeout(Duration::from_millis(remaining_ms), rx).await {
+        match tokio::time::timeout_at(wait_deadline, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => {
                 self.cancel_pending_command(process_id, window_handle, &command_id);

@@ -1356,7 +1356,7 @@ where
             .await?
         } {
         reap_completed_parallel_requests(&mut parallel_tasks);
-        let (request_id, request) = match parse_request_frame_with_hint(&frame) {
+        let (request_id, mut request) = match parse_request_frame_with_hint(&frame) {
             Ok(request) => request,
             Err(invalid) => {
                 write_json_locked(
@@ -1376,15 +1376,15 @@ where
         };
 
         let is_window_wait = matches!(&request, Request::WaitForWindow(_));
-        if snapshot_transport.is_none() && !matches!(&request, Request::Hello(_)) {
-            write_json_locked(
-                &writer,
-                with_request_id(
-                    error_response("protocol_error", "hello is required before Host requests"),
-                    request_id.as_deref(),
-                ),
-            )
-            .await?;
+        if let wire::InboundRequestGate::Reject(response) = wire::prepare_inbound_request(
+            &mut reader,
+            &security_services,
+            snapshot_transport,
+            &mut request,
+        )
+        .await?
+        {
+            write_json_locked(&writer, with_request_id(response, request_id.as_deref())).await?;
             continue;
         }
         let window_wait_guard = if is_window_wait {
@@ -1763,6 +1763,7 @@ async fn cleanup_sessions(
     driver: &ComputerUseDriver,
     mut sessions: ConnectionSessions,
 ) -> Result<(), HostError> {
+    sessions.in_process_qt_hooks.clear();
     request_handler::buddy::clear_trusted_overlay_pid(&sessions.connection_id);
     stop_sessions(
         driver,

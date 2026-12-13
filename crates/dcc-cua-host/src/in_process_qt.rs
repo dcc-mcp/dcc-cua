@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 use crate::action_response::snapshot_image_transport;
 use crate::request_handler::buddy::{ObserveGuard, host_target_ref};
-use crate::{HostError, HostSession, SnapshotTransport};
+use crate::{HostError, HostSecurityServices, HostSession, SnapshotTransport};
 
 static IN_PROCESS_QT_REGISTRY: OnceLock<InProcessQtRegistry> = OnceLock::new();
 
@@ -110,6 +110,10 @@ pub(crate) struct CompleteParams {
     #[serde(default)]
     pub(crate) bgra_base64: Option<String>,
     #[serde(default)]
+    pub(crate) has_binary_attachment: bool,
+    #[serde(skip)]
+    pub(crate) binary_bgra: Option<Vec<u8>>,
+    #[serde(default)]
     pub(crate) width: u32,
     #[serde(default)]
     pub(crate) height: u32,
@@ -138,11 +142,10 @@ pub(crate) struct CapabilitiesParams {
 pub(crate) fn handle_register(
     connection_id: &str,
     hooks: &mut Vec<InProcessQtHookHandle>,
+    security_services: &HostSecurityServices,
     params: RegisterParams,
 ) -> Result<(Value, Option<Vec<u8>>), HostError> {
-    let task_id = params
-        .task_id
-        .unwrap_or_else(|| format!("qt-adapter-{}", connection_id));
+    let task_id = authorize_qt_registration(connection_id, security_services, &params)?;
     let process_id = params.process_id;
     let window_handle = params.window_handle;
     let handle = in_process_qt_registry().register_capture_hook(InProcessQtRegistration {
@@ -168,6 +171,70 @@ pub(crate) fn handle_register(
         }),
         None,
     ))
+}
+
+fn authorize_qt_registration(
+    connection_id: &str,
+    security_services: &HostSecurityServices,
+    params: &RegisterParams,
+) -> Result<String, HostError> {
+    if let Some((expected_pid, expected_hwnd)) = security_services.in_process_qt_target {
+        if (params.process_id, params.window_handle) != (expected_pid, expected_hwnd) {
+            return Err(HostError::Protocol(
+                "in-process Qt hook target does not match constructor-owned adapter binding".into(),
+            ));
+        }
+        let owner = security_services
+            .in_process_qt_owner
+            .as_deref()
+            .filter(|value| !value.trim().is_empty())
+            .ok_or_else(|| {
+                HostError::Protocol(
+                    "constructor-owned in-process Qt adapter owner is required".into(),
+                )
+            })?;
+        if let Some(requested_task_id) = params.task_id.as_deref()
+            && requested_task_id != owner
+        {
+            return Err(HostError::Protocol(
+                "in-process Qt hook task_id does not match constructor-owned adapter owner".into(),
+            ));
+        }
+        return Ok(owner.to_owned());
+    }
+    if let Some(peer_pid) = security_services.peer_process_id {
+        if params.process_id != peer_pid {
+            return Err(HostError::Protocol(
+                "in-process Qt hook process_id must match the connected OS peer process".into(),
+            ));
+        }
+        #[cfg(windows)]
+        verify_windows_hwnd_owner(params.window_handle, peer_pid)?;
+        return Ok(format!("qt-peer-pid-{peer_pid}-{connection_id}"));
+    }
+    Err(HostError::Protocol(
+        "in-process Qt hook registration requires a constructor-owned adapter target binding or verified OS peer process"
+            .into(),
+    ))
+}
+
+#[cfg(windows)]
+fn verify_windows_hwnd_owner(window_handle: u64, peer_pid: u32) -> Result<(), HostError> {
+    use windows_sys::Win32::Foundation::HWND;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId;
+
+    let hwnd = usize::try_from(window_handle)
+        .map_err(|_| HostError::Protocol("in-process Qt window_handle does not fit HWND".into()))?
+        as HWND;
+    let mut window_pid = 0_u32;
+    let thread_id = unsafe { GetWindowThreadProcessId(hwnd, &mut window_pid) };
+    if thread_id != 0 && window_pid != 0 && window_pid != peer_pid {
+        return Err(HostError::Protocol(
+            "in-process Qt window_handle belongs to a different process than the connected adapter"
+                .into(),
+        ));
+    }
+    Ok(())
 }
 
 pub(crate) fn handle_update_state(
@@ -216,19 +283,35 @@ pub(crate) async fn handle_poll_next(
 pub(crate) fn handle_complete(
     params: CompleteParams,
 ) -> Result<(Value, Option<Vec<u8>>), HostError> {
-    let bgra = params
-        .bgra_base64
-        .map(|encoded| {
-            base64::engine::general_purpose::STANDARD
-                .decode(&encoded)
-                .map_err(|error| {
-                    HostError::ComputerUse(ComputerUseError::new(
-                        ComputerUseErrorCode::CaptureFailed,
-                        format!("invalid base64 BGRA payload: {error}"),
-                    ))
-                })
-        })
-        .transpose()?;
+    if params.has_binary_attachment && params.bgra_base64.is_some() {
+        return Err(HostError::Protocol(
+            "complete_in_process_qt cannot combine has_binary_attachment with bgra_base64".into(),
+        ));
+    }
+    if params.has_binary_attachment && params.failure.is_some() {
+        return Err(HostError::Protocol(
+            "complete_in_process_qt cannot attach binary pixels alongside failure".into(),
+        ));
+    }
+    let bgra = if params.has_binary_attachment {
+        Some(params.binary_bgra.ok_or_else(|| {
+            HostError::Protocol("complete_in_process_qt expected binary attachment pixels".into())
+        })?)
+    } else {
+        params
+            .bgra_base64
+            .map(|encoded| {
+                base64::engine::general_purpose::STANDARD
+                    .decode(&encoded)
+                    .map_err(|error| {
+                        HostError::ComputerUse(ComputerUseError::new(
+                            ComputerUseErrorCode::CaptureFailed,
+                            format!("invalid base64 BGRA payload: {error}"),
+                        ))
+                    })
+            })
+            .transpose()?
+    };
     let receipt = in_process_qt_registry().complete_command(
         &params.hook_id,
         &params.hook_secret,
@@ -342,18 +425,37 @@ pub(crate) async fn handle_snapshot(
     host.session.invalidate_action_observations();
     host.synchronize_action_evidence_epoch();
 
-    let result = in_process_qt_registry()
+    let outcome = capture_and_prepare_qt_snapshot(
+        host,
+        session_id,
+        capture_diagnostics,
+        &selector,
+        capture_timeout_ms,
+        mode,
+    )
+    .await;
+    if let Some(guard) = observe {
+        guard.finish(outcome.is_ok());
+    }
+    outcome
+}
+
+async fn capture_and_prepare_qt_snapshot(
+    host: &mut HostSession,
+    session_id: &str,
+    capture_diagnostics: bool,
+    selector: &InProcessQtWidgetSelector,
+    capture_timeout_ms: Option<u64>,
+    mode: SnapshotTransport,
+) -> Result<(Value, Option<Vec<u8>>), HostError> {
+    let output = in_process_qt_registry()
         .capture_widget(
             host.target_process_id,
             host.target_window_handle,
-            &selector,
+            selector,
             capture_timeout_ms,
         )
-        .await;
-    if let Some(guard) = observe {
-        guard.finish(result.is_ok());
-    }
-    let output = result?;
+        .await?;
     let observation_id = format!("{session_id}-qt-{}", Uuid::new_v4());
     let accessibility = json!({
         "accessibility_available": false,
@@ -374,6 +476,8 @@ pub(crate) async fn handle_snapshot(
         "window_handle": host.target_window_handle,
         "document_generation": output.document_generation,
         "widget": output.widget,
+        "widget_geometry_coordinate_space": "qt_widget_local",
+        "source_rect_verified_desktop": false,
         "frame_quality": output.assessment,
         "receipt": output.receipt,
     });
@@ -391,7 +495,8 @@ pub(crate) async fn handle_snapshot(
         window_title: String::new(),
         width: output.width,
         height: output.height,
-        source_rect: output.widget.geometry,
+        // Keep widget-local coordinates in `widget` metadata rather than claiming desktop space.
+        source_rect: [0, 0, 0, 0],
         capture_backend: "in_process_qt".into(),
         capture_provenance: provenance,
         session_id: session_id.to_owned(),

@@ -283,6 +283,60 @@ fn native_capture_failure_preserves_only_typed_content_free_proof() {
 }
 
 #[rstest]
+fn blank_capture_with_capture_proof_preserves_frame_quality_and_redacts_message() {
+    use dcc_cua_core::{
+        ComputerUseCaptureDiagnostic, ComputerUseCaptureReason, ComputerUseCaptureStage,
+        ComputerUseError, ComputerUseErrorCode, ComputerUseErrorDetails,
+    };
+    use dcc_cua_protocol::frame_quality::{CaptureMode, FrameAssessment, FrameStatistics};
+
+    let error = ComputerUseError::new(
+        ComputerUseErrorCode::BlankCapture,
+        "PRIVATE_WINDOW_TITLE_secret",
+    )
+    .with_details(ComputerUseErrorDetails {
+        capture: Some(ComputerUseCaptureDiagnostic {
+            stage: ComputerUseCaptureStage::VisibleDesktopProof,
+            reason: ComputerUseCaptureReason::RootOverlap,
+            target_process_id: 42,
+            target_window_handle: 77,
+            target_bounds: Some([0, 0, 100, 100]),
+            blocker_process_id: None,
+            blocker_window_handle: None,
+            blocker_bounds: None,
+            cloaked: Some(0),
+            os_error: None,
+            root_bounds_failure: None,
+        }),
+        frame_quality: Some(FrameAssessment::BlankCapture {
+            attempted_mode: CaptureMode::VisibleDesktopCrop,
+            statistics: FrameStatistics {
+                width: 100,
+                height: 100,
+                pixel_count: 10_000,
+                mean_rgb_milli: [0, 0, 0],
+                stddev_rgb_milli: [0, 0, 0],
+                entropy_rgb_millibits: [0, 0, 0],
+                uniform_rgb: true,
+            },
+        }),
+        ..Default::default()
+    });
+    let value = fatal_error_value(&error);
+    assert_eq!(value["error"]["code"], "blank_capture");
+    assert_eq!(
+        value["error"]["details"]["frame_quality"]["attempted_mode"],
+        "visible_desktop_crop"
+    );
+    assert_eq!(
+        value["error"]["details"]["capture"]["stage"],
+        "visible_desktop_proof"
+    );
+    assert_eq!(value["error"]["details"]["whole_desktop_fallback"], false);
+    assert!(!value.to_string().contains("PRIVATE_WINDOW_TITLE"));
+}
+
+#[rstest]
 fn broken_stdout_is_reported_without_panicking_or_retrying_the_envelope() {
     struct BrokenStdout;
 
