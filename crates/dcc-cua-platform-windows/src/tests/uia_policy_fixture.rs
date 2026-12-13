@@ -285,6 +285,73 @@ Check $true
 }
 
 #[rstest]
+fn file_dialog_live_filter_reads_descendant_edit_when_combo_name_is_a_label() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    // Core's snapshot_filter_label reads the filter from a descendant Edit
+    // when the 1136 ComboBox name is only "File name:". The dispatch-time
+    // read must see the same value or confirmation fails as a false positive.
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$backend = Get-Content -Raw -LiteralPath windows_uia_backend.ps1
+. ([scriptblock]::Create($backend.Substring(0, $backend.IndexOf('[Console]::Out.WriteLine'))))
+function ValueNode([string]$value) {
+  $node = [pscustomobject]@{Kids=[System.Collections.ArrayList]::new(); Current=[pscustomobject]@{
+    AutomationId=''; ClassName='Edit'; ProcessId=42; IsPassword=$false; Name=''
+    Value=$value; ControlType=[System.Windows.Automation.ControlType]::Edit
+  }}
+  $node | Add-Member ScriptMethod FindAll { return ,$this.Kids }
+  $node | Add-Member ScriptMethod TryGetCurrentPattern {
+    param($patternType, $reference)
+    if ($patternType -ne [System.Windows.Automation.ValuePattern]::Pattern) { return $false }
+    $reference.Value = [pscustomobject]@{Current=[pscustomobject]@{Value=$this.Current.Value}}
+    return $true
+  }
+  return $node
+}
+function ComboNode($child) {
+  $kids = [System.Collections.ArrayList]::new()
+  if ($null -ne $child) { [void]$kids.Add($child) }
+  $node = [pscustomobject]@{Kids=$kids; Current=[pscustomobject]@{
+    AutomationId='1136'; ClassName='ComboBox'; ProcessId=42; IsPassword=$false
+    Name='File name:'; ControlType=[System.Windows.Automation.ControlType]::ComboBox
+  }}
+  $node | Add-Member ScriptMethod FindAll { return ,$this.Kids }
+  $node | Add-Member ScriptMethod TryGetCurrentPattern { param($a, $b) return $false }
+  return $node
+}
+$combo = ComboNode (ValueNode 'Image Files (*.png;*.jpg)')
+$dialog = [pscustomobject]@{Kids=[System.Collections.ArrayList]::new(); Current=[pscustomobject]@{ProcessId=42}}
+[void]$dialog.Kids.Add($combo)
+$dialog | Add-Member ScriptMethod FindAll { return ,$this.Kids }
+$actual = Read-Live-FileDialog-Text -root $dialog -automationId '1136'
+if ($actual -cne 'Image Files (*.png;*.jpg)') { throw "descendant filter not read: [$actual]" }
+# A conflicting descendant value must win over an unrelated combo Name.
+$combo.Current.Name = 'File name:'
+if ((Read-Live-FileDialog-Text -root $dialog -automationId '1136') -cne 'Image Files (*.png;*.jpg)') { throw 'combo label leaked' }
+# A foreign-process descendant must be ignored (fail closed).
+$combo.Kids[0].Current.ProcessId = 43
+if ($null -ne (Read-Live-FileDialog-Text -root $dialog -automationId '1136')) { throw 'foreign descendant accepted' }
+$combo.Kids[0].Current.ProcessId = 42
+# Changing the descendant value changes the readback.
+$combo.Kids[0] = ValueNode 'Changed (*.exe)'
+if ((Read-Live-FileDialog-Text -root $dialog -automationId '1136') -cne 'Changed (*.exe)') { throw 'changed descendant not read' }
+"#;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"))
+        .creation_flags(0x0800_0000)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[rstest]
 fn file_dialog_dispatch_assertions_fail_closed_on_changed_path_or_filter() {
     let _guard = policy_fixture_test_guard();
     let mut worker = UiaWorker::start().expect("start file-dialog assertion fixture worker");
@@ -397,6 +464,32 @@ fn file_dialog_dispatch_assertions_fail_closed_on_changed_path_or_filter() {
         json!(null),
         "png"
     ));
+}
+
+#[rstest]
+fn file_dialog_filter_length_limit_counts_unicode_scalars_not_utf16_units() {
+    let _guard = policy_fixture_test_guard();
+    let mut worker = UiaWorker::start().expect("start scalar-count fixture worker");
+
+    let mut count = |text: &str| -> i64 {
+        evaluate_policy_fixture(
+            &mut worker,
+            json!({"operation":"file_dialog_filter_scalar_count", "text": text}),
+        )
+        .expect("scalar count fixture response")["result"]
+            .as_i64()
+            .expect("integer scalar count")
+    };
+
+    // A BMP character is one scalar; an emoji is one scalar but two UTF-16
+    // code units. Core uses Rust chars().count(), so the live assertion must
+    // use the same count or a valid 512-scalar label is rejected at dispatch.
+    assert_eq!(count("A"), 1);
+    assert_eq!(count("\u{1F600}"), 1);
+    assert_eq!(count("A\u{1F600}B"), 3);
+    assert_eq!(count(&"A".repeat(512)), 512);
+    assert_eq!(count(&"\u{1F600}".repeat(512)), 512);
+    assert_eq!(count(&"A".repeat(513)), 513);
 }
 
 #[rstest]

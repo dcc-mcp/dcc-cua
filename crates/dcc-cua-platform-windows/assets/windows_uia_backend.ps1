@@ -1598,18 +1598,71 @@ function Find-Live-By-AutomationId($root, [string]$automationId) {
   return $null
 }
 
+function Get-FilterLabelScalarCount([string]$text) {
+  # Core caps filter labels by Unicode scalar count (Rust chars()), while .NET
+  # Length counts UTF-16 code units. Treat a valid surrogate pair as one
+  # scalar so supplementary characters do not make a readable filter look
+  # oversized at dispatch time.
+  $count = 0
+  for ($i = 0; $i -lt $text.Length; $i++) {
+    $code = [int][char]$text[$i]
+    if ($code -ge 0xD800 -and $code -le 0xDBFF -and ($i + 1) -lt $text.Length) {
+      $low = [int][char]$text[$i + 1]
+      if ($low -ge 0xDC00 -and $low -le 0xDFFF) { $i++ }
+    }
+    $count++
+  }
+  return $count
+}
+
 function Resolve-Live-FileDialog-Filter($value, [string]$name, [bool]$isComboBox) {
   # Native #32770 pickers may expose the selected filter only through the
   # ComboBox Name. A conflicting, readable Value must win over a stale Name.
   if ($value -is [string] -and -not [string]::IsNullOrWhiteSpace($value)) {
-    if ($value.Length -gt 512) { return $null }
+    if ((Get-FilterLabelScalarCount $value) -gt 512) { return $null }
     return $value.Trim()
   }
   if (-not $isComboBox -or [string]::IsNullOrWhiteSpace($name)) { return $null }
   $label = $name.Trim()
-  if ($label.Length -gt 512) { return $null }
+  if ((Get-FilterLabelScalarCount $label) -gt 512) { return $null }
   if ($label.Contains(".") -or $label.Contains("*") -or $label -ieq "All files") {
     return $label
+  }
+  return $null
+}
+
+function Read-Live-Filter-Descendant($combo, $root) {
+  # Core's snapshot_filter_label also accepts the filter from a descendant
+  # Edit/Text node when the 1136 ComboBox name is only "File name". Mirror
+  # that representation here so the dispatch-time read agrees with the
+  # snapshot instead of falsely reporting a changed filter.
+  if ($null -eq $combo -or $null -eq $root) { return $null }
+  $expectedPid = [int]$root.Current.ProcessId
+  $queue = [System.Collections.Generic.Queue[object]]::new()
+  $queue.Enqueue(@($combo, 0))
+  $visited = 0
+  while ($queue.Count -gt 0 -and $visited -lt 5000) {
+    $item = $queue.Dequeue()
+    $node = $item[0]
+    $depth = [int]$item[1]
+    $visited++
+    try {
+      $info = $node.Current
+      if ([bool]$info.IsPassword -or [int]$info.ProcessId -le 0 -or
+          [int]$info.ProcessId -ne $expectedPid) { continue }
+      $value = $null
+      $pattern = $null
+      if ($node.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
+        try { $value = $pattern.Current.Value } catch {}
+      }
+      $label = Resolve-Live-FileDialog-Filter -value $value -name $info.Name -isComboBox $true
+      if (-not [string]::IsNullOrEmpty($label)) { return $label }
+    } catch {}
+    if ($depth -ge 16) { continue }
+    try {
+      $children = $node.FindAll($ChildScope, $TrueCondition)
+      for ($i = 0; $i -lt $children.Count; $i++) { $queue.Enqueue(@($children.Item($i), ($depth + 1))) }
+    } catch {}
   }
   return $null
 }
@@ -1631,7 +1684,9 @@ function Read-Live-FileDialog-Text($root, [string]$automationId) {
       try { $value = $pattern.Current.Value } catch { return $null }
     }
     if ($automationId -ceq "1136") {
-      return Resolve-Live-FileDialog-Filter -value $value -name $info.Name -isComboBox $true
+      $resolved = Resolve-Live-FileDialog-Filter -value $value -name $info.Name -isComboBox $true
+      if (-not [string]::IsNullOrEmpty($resolved)) { return $resolved }
+      return Read-Live-Filter-Descendant -combo $element -root $root
     }
     if ($value -is [string]) { return $value }
     # Native dialog Edit controls often lack ValuePattern; use the guarded
@@ -1893,6 +1948,9 @@ function Invoke-UiaRequest($requestPayload) {
         "file_dialog_live_filter" {
           $filter = Resolve-Live-FileDialog-Filter $requestPayload.value $requestPayload.name $requestPayload.combo
           return @{ok = $true; result = File-Dialog-Filter-Matches $filter $requestPayload.expected}
+        }
+        "file_dialog_filter_scalar_count" {
+          return @{ok = $true; result = (Get-FilterLabelScalarCount $requestPayload.text)}
         }
         "file_dialog_live_role" {
           return @{ok = $true; result = Test-Live-Dialog-Control $requestPayload.automation_id $requestPayload.role $requestPayload.class_name}
