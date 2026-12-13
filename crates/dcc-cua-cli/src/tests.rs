@@ -1567,8 +1567,12 @@ fn updater_accepts_a_gnu_sidecar_for_the_exact_archive(#[case] separator: &str) 
     Some("1.3.0")
 )]
 #[case(
+    "https://github.com/dcc-mcp/dcc-cua/releases/tag/v1.4.0+build5",
+    Some("1.4.0+build5")
+)]
+#[case(
     "https://github.com/dcc-mcp/dcc-cua/releases/tag/v1.4.0-rc.1+build5",
-    Some("1.4.0-rc.1+build5")
+    None
 )]
 #[case("http://github.com/dcc-mcp/dcc-cua/releases/tag/v1.3.0", None)]
 #[case("https://evil.example/dcc-mcp/dcc-cua/releases/tag/v1.3.0", None)]

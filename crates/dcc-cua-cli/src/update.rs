@@ -53,6 +53,8 @@ pub fn run(flags: &[String]) -> UpdateResult<()> {
     }
     if !should_install_release(current, &release.version)? {
         stdoutln!("dcc-cua is already up to date at v{current}");
+        let report = apply_report_json(false, current, current, 0, 0, None, &[]);
+        stdoutln!("update_report: {}", serde_json::to_string(&report)?);
         return Ok(());
     }
 
@@ -77,6 +79,7 @@ pub fn run(flags: &[String]) -> UpdateResult<()> {
     }
     skills.report()?;
     let report = apply_report_json(
+        true,
         current,
         &release.version,
         skills_refreshed,
@@ -94,8 +97,8 @@ pub(crate) fn check_output_json(
     asset_name: &str,
     configured_policy: policy::UpdatePolicy,
 ) -> serde_json::Value {
-    let (update_available, same_major, auto_eligible) = policy::version_status(current, latest)
-        .unwrap_or_else(|| {
+    let (update_available, same_major, auto_eligible) =
+        policy::version_status(configured_policy, current, latest).unwrap_or_else(|| {
             let available = self_update::version::bump_is_greater(current, latest).unwrap_or(false);
             (available, false, false)
         });
@@ -116,6 +119,7 @@ pub(crate) fn check_output_json(
 }
 
 pub(crate) fn apply_report_json(
+    updated: bool,
     previous_version: &str,
     installed_version: &str,
     skills_refreshed: usize,
@@ -125,12 +129,13 @@ pub(crate) fn apply_report_json(
 ) -> serde_json::Value {
     serde_json::json!({
         "ok": true,
+        "updated": updated,
         "previous_version": previous_version,
         "installed_version": installed_version,
         "skills_refreshed": skills_refreshed,
         "skills_unchanged": skills_unchanged,
         "skill_version": skill_version,
-        "reload_required": true,
+        "reload_required": skills_refreshed > 0,
         "extension_notes": extension_notes,
     })
 }
@@ -298,7 +303,12 @@ pub(crate) fn version_from_release_location(location: &str) -> Option<String> {
     }
     let expected = format!("{OWNER}/{REPOSITORY}/releases/tag/v");
     let version = path.strip_prefix(&expected)?;
-    is_plausible_version(version).then_some(version.to_owned())
+    is_stable_release_version(version).then_some(version.to_owned())
+}
+
+fn is_stable_release_version(version: &str) -> bool {
+    is_plausible_version(version)
+        && policy::parse_version(version).is_some_and(|parsed| parsed.pre.is_empty())
 }
 
 fn is_plausible_version(version: &str) -> bool {
@@ -327,6 +337,9 @@ pub(crate) fn latest_release_assets<'a>(
     target: &str,
 ) -> Option<(&'a Release, ReleaseAsset, ReleaseAsset)> {
     releases.iter().find_map(|release| {
+        if !is_stable_release_version(&release.version) {
+            return None;
+        }
         let expected = release_archive_name(&release.version, target);
         release.assets.iter().find(|asset| {
             asset.name == expected && is_official_asset_reference(asset, &release.version)
