@@ -317,3 +317,56 @@ fn one_shot_readback_retains_its_original_map_flags() {
     )
     .unwrap();
 }
+
+#[rstest]
+fn d3d11_device_creation_prefers_hardware_and_falls_back_to_warp() {
+    let mut attempts = Vec::new();
+    let (device, software) = create_d3d11_device_with_fallback(|driver| {
+        attempts.push(driver);
+        Ok::<_, &str>("hw-device")
+    })
+    .unwrap();
+    assert_eq!(device, "hw-device");
+    assert!(!software);
+    assert_eq!(attempts, vec![D3D_DRIVER_TYPE_HARDWARE]);
+
+    attempts.clear();
+    let (device, software) = create_d3d11_device_with_fallback(|driver| {
+        attempts.push(driver);
+        if driver == D3D_DRIVER_TYPE_HARDWARE {
+            Err("no gpu")
+        } else {
+            Ok("warp-device")
+        }
+    })
+    .unwrap();
+    assert_eq!(device, "warp-device");
+    assert!(software);
+    assert_eq!(
+        attempts,
+        vec![D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP]
+    );
+
+    attempts.clear();
+    let err = create_d3d11_device_with_fallback::<&str, _>(|driver| {
+        attempts.push(driver);
+        if driver == D3D_DRIVER_TYPE_HARDWARE {
+            Err("hw-fail")
+        } else {
+            Err("warp-fail")
+        }
+    })
+    .unwrap_err();
+    assert_eq!(err, ("hw-fail", "warp-fail"));
+    assert_eq!(
+        attempts,
+        vec![D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP]
+    );
+}
+
+#[rstest]
+fn high_resolution_timer_guard_acquires_and_releases_cleanly() {
+    let guard = HighResolutionTimerGuard::acquire();
+    assert!(guard.is_active());
+    drop(guard);
+}

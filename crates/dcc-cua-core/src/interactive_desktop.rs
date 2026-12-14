@@ -26,16 +26,140 @@ pub(crate) fn diagnostic() -> Value {
     platform_managed_diagnostic()
 }
 
+#[cfg(any(not(windows), test))]
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NonWindowsPlatform {
+    MacOs,
+    Linux,
+    Other,
+}
+
 #[cfg(not(windows))]
-pub(crate) fn platform_managed_diagnostic() -> Value {
+impl NonWindowsPlatform {
+    const fn current() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self::MacOs
+        }
+        #[cfg(target_os = "linux")]
+        {
+            Self::Linux
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            Self::Other
+        }
+    }
+}
+
+#[cfg(any(not(windows), test))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NonWindowsEnvironmentProbe {
+    pub app_sandbox_container_id: bool,
+    pub ssh_session: bool,
+    pub ci: bool,
+    pub codex_sandbox: bool,
+    pub dockerenv_exists: bool,
+    pub container_env: bool,
+    pub has_display: bool,
+    pub has_wayland_display: bool,
+}
+
+#[cfg(any(not(windows), test))]
+impl NonWindowsEnvironmentProbe {
+    #[cfg(not(windows))]
+    fn read() -> Self {
+        let env_non_empty = |key: &str| std::env::var_os(key).is_some_and(|val| !val.is_empty());
+        Self {
+            app_sandbox_container_id: env_non_empty("APP_SANDBOX_CONTAINER_ID"),
+            ssh_session: env_non_empty("SSH_CONNECTION") || env_non_empty("SSH_TTY"),
+            ci: env_non_empty("CI"),
+            codex_sandbox: env_non_empty("CODEX_SANDBOX"),
+            dockerenv_exists: std::path::Path::new("/.dockerenv").exists(),
+            container_env: env_non_empty("container"),
+            has_display: env_non_empty("DISPLAY"),
+            has_wayland_display: env_non_empty("WAYLAND_DISPLAY"),
+        }
+    }
+
+    pub(crate) fn sandbox_reasons(&self, platform: NonWindowsPlatform) -> Vec<&'static str> {
+        let mut reasons = Vec::new();
+        match platform {
+            NonWindowsPlatform::MacOs => {
+                if self.app_sandbox_container_id {
+                    reasons.push("app_sandbox_container");
+                }
+                if self.ssh_session {
+                    reasons.push("ssh_session");
+                }
+                if self.ci {
+                    reasons.push("ci");
+                }
+                if self.codex_sandbox {
+                    reasons.push("codex_sandbox");
+                }
+            }
+            NonWindowsPlatform::Linux => {
+                if self.dockerenv_exists {
+                    reasons.push("docker_container");
+                }
+                if self.container_env {
+                    reasons.push("container_env");
+                }
+                if self.codex_sandbox {
+                    reasons.push("codex_sandbox");
+                }
+                if self.has_wayland_display && !self.has_display {
+                    reasons.push("wayland_without_x11_display");
+                } else if !self.has_display && !self.has_wayland_display {
+                    reasons.push("missing_display");
+                }
+            }
+            NonWindowsPlatform::Other => {
+                if self.ci {
+                    reasons.push("ci");
+                }
+                if self.codex_sandbox {
+                    reasons.push("codex_sandbox");
+                }
+            }
+        }
+        reasons
+    }
+}
+
+#[cfg(any(not(windows), test))]
+pub(crate) fn platform_managed_diagnostic_from_probe(
+    platform: NonWindowsPlatform,
+    probe: &NonWindowsEnvironmentProbe,
+) -> Value {
+    let reasons = probe.sandbox_reasons(platform);
+    let sandboxed = !reasons.is_empty();
+    let message = if sandboxed {
+        format!(
+            "Interactive desktop readiness is reported by the platform CUA runtime (sandboxed or restricted environment detected: {}; run capture outside the sandbox in a native unlocked desktop session for higher framerate and visual fidelity)",
+            reasons.join(", ")
+        )
+    } else {
+        "Interactive desktop readiness is reported by the platform CUA runtime".to_string()
+    };
     json!({
         "success": true,
         "code": "interactive_desktop_platform_managed",
-        "message": "Interactive desktop readiness is reported by the platform CUA runtime",
+        "message": message,
         "observation_ready": true,
         "input_ready": true,
         "input_surface_ready": true,
+        "sandboxed": sandboxed,
+        "sandbox_reasons": reasons,
     })
+}
+
+#[cfg(not(windows))]
+pub(crate) fn platform_managed_diagnostic() -> Value {
+    let probe = NonWindowsEnvironmentProbe::read();
+    platform_managed_diagnostic_from_probe(NonWindowsPlatform::current(), &probe)
 }
 
 pub(crate) fn require_desktop_observation_available() -> ComputerUseResult<()> {
@@ -474,3 +598,6 @@ pub(crate) fn windows_diagnostic_base(
     }
     report
 }
+
+#[cfg(test)]
+mod tests;

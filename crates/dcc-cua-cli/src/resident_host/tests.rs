@@ -38,4 +38,35 @@ fn execution_guidance_classifies_locked_or_non_interactive_session() {
         "checks": { "execution_context": { "data": { "thread_desktop": { "name": "Winlogon", "receives_input": false } } } }
     }));
     assert_eq!(guidance["mode"], "locked_or_non_interactive");
+    assert_eq!(
+        guidance["recording_and_sandbox_guidance"]["sandboxed_environment_detected"],
+        true
+    );
+}
+
+#[rstest]
+fn execution_guidance_surfaces_sandbox_reasons_and_native_desktop_recording_advice() {
+    let guidance = build_execution_guidance(&json!({
+        "ready": true,
+        "routes": { "visual": { "ready": true }, "semantic": { "ready": true } },
+        "checks": {
+            "interactive_desktop": {
+                "success": true,
+                "sandboxed": true,
+                "sandbox_reasons": ["docker_container", "missing_display"]
+            }
+        }
+    }));
+    assert_eq!(guidance["mode"], "interactive_ready");
+    let rec = &guidance["recording_and_sandbox_guidance"];
+    assert_eq!(rec["sandboxed_environment_detected"], true);
+    assert_eq!(rec["native_unlocked_desktop_recommended"], true);
+    assert_eq!(
+        rec["sandbox_reasons"],
+        json!(["docker_container", "missing_display"])
+    );
+    let summary = rec["summary"].as_str().expect("recording summary");
+    assert!(summary.contains("native unlocked desktop session"));
+    assert!(summary.contains("higher framerate"));
+    assert!(summary.contains("visual fidelity"));
 }

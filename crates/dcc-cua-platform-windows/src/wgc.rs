@@ -16,7 +16,10 @@ use windows::{
     Win32::{
         Foundation::HWND,
         Graphics::{
-            Direct3D::{D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_11_0},
+            Direct3D::{
+                D3D_DRIVER_TYPE, D3D_DRIVER_TYPE_HARDWARE, D3D_DRIVER_TYPE_WARP,
+                D3D_FEATURE_LEVEL_11_0,
+            },
             Direct3D11::{
                 D3D11_CPU_ACCESS_READ, D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_MAP_READ,
                 D3D11_MAPPED_SUBRESOURCE, D3D11_SDK_VERSION, D3D11_TEXTURE2D_DESC,
@@ -25,6 +28,7 @@ use windows::{
             },
             Dxgi::IDXGIDevice,
         },
+        Media::{TIMERR_NOERROR, timeBeginPeriod, timeEndPeriod},
         System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency},
         System::WinRT::{
             Direct3D11::{CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess},
@@ -38,6 +42,53 @@ use windows::{
 const PIXEL_FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const FRAME_POOL_SIZE: i32 = 2;
 const MAX_FUTURE_SOURCE_WAIT: Duration = Duration::from_millis(50);
+
+/// RAII guard that requests 1 ms Windows multimedia timer resolution via
+/// `timeBeginPeriod(1)` and restores it via `timeEndPeriod(1)` on drop.
+///
+/// Without this guard, `std::thread::sleep` and `Condvar::wait_timeout` on
+/// Windows quantize to the default 15.625 ms system timer tick, causing
+/// substantial frame-pacing overshoot when targeting 30+ fps.
+#[derive(Debug)]
+pub struct HighResolutionTimerGuard {
+    active: bool,
+}
+
+impl HighResolutionTimerGuard {
+    pub fn acquire() -> Self {
+        // SAFETY: `timeBeginPeriod(1)` requests 1 ms timer resolution and is
+        // always paired with `timeEndPeriod(1)` in `Drop` when it succeeds.
+        let active = unsafe { timeBeginPeriod(1) } == TIMERR_NOERROR;
+        Self { active }
+    }
+
+    pub const fn is_active(&self) -> bool {
+        self.active
+    }
+}
+
+impl Drop for HighResolutionTimerGuard {
+    fn drop(&mut self) {
+        if self.active {
+            // SAFETY: Paired with the successful `timeBeginPeriod(1)` call in `acquire`.
+            unsafe {
+                let _ = timeEndPeriod(1);
+            }
+        }
+    }
+}
+
+fn create_d3d11_device_with_fallback<D, E>(
+    mut create: impl FnMut(D3D_DRIVER_TYPE) -> Result<D, E>,
+) -> Result<(D, bool), (E, E)> {
+    match create(D3D_DRIVER_TYPE_HARDWARE) {
+        Ok(device) => Ok((device, false)),
+        Err(hw_error) => match create(D3D_DRIVER_TYPE_WARP) {
+            Ok(device) => Ok((device, true)),
+            Err(warp_error) => Err((hw_error, warp_error)),
+        },
+    }
+}
 
 #[derive(Debug, Error)]
 #[error("persistent WGC capture failed: {message}")]
@@ -423,6 +474,8 @@ pub struct PersistentWgcCapture {
     session: GraphicsCaptureSession,
     pool_size: SizeInt32,
     staging: Option<(ID3D11Texture2D, u32, u32)>,
+    software_renderer: bool,
+    _timer_guard: HighResolutionTimerGuard,
 }
 
 impl PersistentWgcCapture {
@@ -438,25 +491,36 @@ impl PersistentWgcCapture {
             ));
         }
 
-        let mut d3d_device = None;
-        let mut d3d_context = None;
-        unsafe {
-            D3D11CreateDevice(
-                None,
-                D3D_DRIVER_TYPE_HARDWARE,
-                windows::Win32::Foundation::HMODULE(std::ptr::null_mut()),
-                D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                Some(&[D3D_FEATURE_LEVEL_11_0]),
-                D3D11_SDK_VERSION,
-                Some(&mut d3d_device),
-                None,
-                Some(&mut d3d_context),
-            )
-        }
-        .map_err(|error| capture_error("create D3D11 device", error))?;
-        let d3d_device = d3d_device.ok_or_else(|| invalid_target("D3D11 returned no device"))?;
-        let d3d_context =
-            d3d_context.ok_or_else(|| invalid_target("D3D11 returned no device context"))?;
+        let ((d3d_device, d3d_context), software_renderer) =
+            create_d3d11_device_with_fallback(|driver_type| {
+                let mut d3d_device = None;
+                let mut d3d_context = None;
+                unsafe {
+                    D3D11CreateDevice(
+                        None,
+                        driver_type,
+                        windows::Win32::Foundation::HMODULE(std::ptr::null_mut()),
+                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                        Some(&[D3D_FEATURE_LEVEL_11_0]),
+                        D3D11_SDK_VERSION,
+                        Some(&mut d3d_device),
+                        None,
+                        Some(&mut d3d_context),
+                    )
+                }
+                .map_err(|error| capture_error("create D3D11 device", error))?;
+                let d3d_device =
+                    d3d_device.ok_or_else(|| invalid_target("D3D11 returned no device"))?;
+                let d3d_context = d3d_context
+                    .ok_or_else(|| invalid_target("D3D11 returned no device context"))?;
+                Ok::<_, WgcCaptureError>((d3d_device, d3d_context))
+            })
+            .map_err(|(hardware_error, warp_error)| {
+                capture_error(
+                    "create D3D11 device (hardware and WARP fallback failed)",
+                    format!("hardware: {hardware_error}; warp: {warp_error}"),
+                )
+            })?;
         let dxgi_device: IDXGIDevice = d3d_device
             .cast()
             .map_err(|error| capture_error("cast D3D11 device to DXGI", error))?;
@@ -489,6 +553,7 @@ impl PersistentWgcCapture {
         session
             .StartCapture()
             .map_err(|error| capture_error("start WGC capture session", error))?;
+        let timer_guard = HighResolutionTimerGuard::acquire();
 
         Ok(Self {
             process_id,
@@ -502,7 +567,15 @@ impl PersistentWgcCapture {
             session,
             pool_size,
             staging: None,
+            software_renderer,
+            _timer_guard: timer_guard,
         })
+    }
+
+    /// Returns `true` when WGC fell back to the D3D11 WARP software renderer
+    /// because a hardware GPU adapter was unavailable.
+    pub const fn is_software_renderer(&self) -> bool {
+        self.software_renderer
     }
 
     /// Compatibility API returning only pixels and dimensions.
