@@ -26,16 +26,139 @@ pub(crate) fn diagnostic() -> Value {
     platform_managed_diagnostic()
 }
 
+#[cfg(any(not(windows), test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum NonWindowsPlatform {
+    MacOs,
+    Linux,
+    Other,
+}
+
 #[cfg(not(windows))]
-pub(crate) fn platform_managed_diagnostic() -> Value {
+impl NonWindowsPlatform {
+    const fn current() -> Self {
+        #[cfg(target_os = "macos")]
+        {
+            Self::MacOs
+        }
+        #[cfg(target_os = "linux")]
+        {
+            Self::Linux
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        {
+            Self::Other
+        }
+    }
+}
+
+#[cfg(any(not(windows), test))]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct NonWindowsEnvironmentProbe {
+    pub app_sandbox_container_id: bool,
+    pub ssh_session: bool,
+    pub ci: bool,
+    pub codex_sandbox: bool,
+    pub dockerenv_exists: bool,
+    pub container_env: bool,
+    pub has_display: bool,
+    pub has_wayland_display: bool,
+}
+
+#[cfg(any(not(windows), test))]
+impl NonWindowsEnvironmentProbe {
+    #[cfg(not(windows))]
+    fn read() -> Self {
+        let env_non_empty = |key: &str| std::env::var_os(key).is_some_and(|val| !val.is_empty());
+        Self {
+            app_sandbox_container_id: env_non_empty("APP_SANDBOX_CONTAINER_ID"),
+            ssh_session: env_non_empty("SSH_CONNECTION") || env_non_empty("SSH_TTY"),
+            ci: env_non_empty("CI"),
+            codex_sandbox: env_non_empty("CODEX_SANDBOX"),
+            dockerenv_exists: std::path::Path::new("/.dockerenv").exists(),
+            container_env: env_non_empty("container"),
+            has_display: env_non_empty("DISPLAY"),
+            has_wayland_display: env_non_empty("WAYLAND_DISPLAY"),
+        }
+    }
+
+    pub(crate) fn sandbox_reasons(&self, platform: NonWindowsPlatform) -> Vec<&'static str> {
+        let mut reasons = Vec::new();
+        match platform {
+            NonWindowsPlatform::MacOs => {
+                if self.app_sandbox_container_id {
+                    reasons.push("app_sandbox_container");
+                }
+                if self.ssh_session {
+                    reasons.push("ssh_session");
+                }
+                if self.ci {
+                    reasons.push("ci");
+                }
+                if self.codex_sandbox {
+                    reasons.push("codex_sandbox");
+                }
+            }
+            NonWindowsPlatform::Linux => {
+                if self.dockerenv_exists {
+                    reasons.push("docker_container");
+                }
+                if self.container_env {
+                    reasons.push("container_env");
+                }
+                if self.codex_sandbox {
+                    reasons.push("codex_sandbox");
+                }
+                if self.has_wayland_display && !self.has_display {
+                    reasons.push("wayland_without_x11_display");
+                } else if !self.has_display && !self.has_wayland_display {
+                    reasons.push("missing_display");
+                }
+            }
+            NonWindowsPlatform::Other => {
+                if self.ci {
+                    reasons.push("ci");
+                }
+                if self.codex_sandbox {
+                    reasons.push("codex_sandbox");
+                }
+            }
+        }
+        reasons
+    }
+}
+
+#[cfg(any(not(windows), test))]
+pub(crate) fn platform_managed_diagnostic_from_probe(
+    platform: NonWindowsPlatform,
+    probe: &NonWindowsEnvironmentProbe,
+) -> Value {
+    let reasons = probe.sandbox_reasons(platform);
+    let sandboxed = !reasons.is_empty();
+    let message = if sandboxed {
+        format!(
+            "Interactive desktop readiness is reported by the platform CUA runtime (sandboxed or restricted environment detected: {}; run capture outside the sandbox in a native unlocked desktop session for higher framerate and visual fidelity)",
+            reasons.join(", ")
+        )
+    } else {
+        "Interactive desktop readiness is reported by the platform CUA runtime".to_string()
+    };
     json!({
         "success": true,
         "code": "interactive_desktop_platform_managed",
-        "message": "Interactive desktop readiness is reported by the platform CUA runtime",
+        "message": message,
         "observation_ready": true,
         "input_ready": true,
         "input_surface_ready": true,
+        "sandboxed": sandboxed,
+        "sandbox_reasons": reasons,
     })
+}
+
+#[cfg(not(windows))]
+pub(crate) fn platform_managed_diagnostic() -> Value {
+    let probe = NonWindowsEnvironmentProbe::read();
+    platform_managed_diagnostic_from_probe(NonWindowsPlatform::current(), &probe)
 }
 
 pub(crate) fn require_desktop_observation_available() -> ComputerUseResult<()> {
@@ -473,4 +596,117 @@ pub(crate) fn windows_diagnostic_base(
         report["retry_safe"] = Value::Bool(true);
     }
     report
+}
+
+#[cfg(test)]
+mod tests {
+    use rstest::rstest;
+
+    use super::{
+        NonWindowsEnvironmentProbe, NonWindowsPlatform, platform_managed_diagnostic_from_probe,
+        require_desktop_observation_from, require_exact_window_observation_from,
+        require_input_available_from,
+    };
+
+    #[rstest]
+    fn macos_clean_desktop_probe_is_not_sandboxed_and_preserves_schema() {
+        let probe = NonWindowsEnvironmentProbe::default();
+        let report = platform_managed_diagnostic_from_probe(NonWindowsPlatform::MacOs, &probe);
+        assert_eq!(report["success"], true);
+        assert_eq!(report["code"], "interactive_desktop_platform_managed");
+        assert_eq!(report["observation_ready"], true);
+        assert_eq!(report["input_ready"], true);
+        assert_eq!(report["input_surface_ready"], true);
+        assert_eq!(report["sandboxed"], false);
+        assert_eq!(report["sandbox_reasons"], serde_json::json!([]));
+        assert!(require_desktop_observation_from(&report).is_ok());
+        assert!(require_exact_window_observation_from(&report).is_ok());
+        assert!(require_input_available_from(&report).is_ok());
+    }
+
+    #[rstest]
+    fn macos_probe_detects_app_sandbox_ssh_ci_and_codex_sandbox() {
+        let probe = NonWindowsEnvironmentProbe {
+            app_sandbox_container_id: true,
+            ssh_session: true,
+            ci: true,
+            codex_sandbox: true,
+            ..Default::default()
+        };
+        let report = platform_managed_diagnostic_from_probe(NonWindowsPlatform::MacOs, &probe);
+        assert_eq!(report["success"], true);
+        assert_eq!(report["code"], "interactive_desktop_platform_managed");
+        assert_eq!(report["sandboxed"], true);
+        assert_eq!(
+            report["sandbox_reasons"],
+            serde_json::json!([
+                "app_sandbox_container",
+                "ssh_session",
+                "ci",
+                "codex_sandbox"
+            ])
+        );
+        assert!(
+            report["message"]
+                .as_str()
+                .unwrap()
+                .contains("native unlocked desktop session")
+        );
+    }
+
+    #[rstest]
+    fn linux_probe_detects_docker_container_codex_and_display_states() {
+        let clean_x11 = NonWindowsEnvironmentProbe {
+            has_display: true,
+            ..Default::default()
+        };
+        let report = platform_managed_diagnostic_from_probe(NonWindowsPlatform::Linux, &clean_x11);
+        assert_eq!(report["sandboxed"], false);
+        assert_eq!(report["sandbox_reasons"], serde_json::json!([]));
+
+        let wayland_only = NonWindowsEnvironmentProbe {
+            has_wayland_display: true,
+            ..Default::default()
+        };
+        let report =
+            platform_managed_diagnostic_from_probe(NonWindowsPlatform::Linux, &wayland_only);
+        assert_eq!(report["sandboxed"], true);
+        assert_eq!(
+            report["sandbox_reasons"],
+            serde_json::json!(["wayland_without_x11_display"])
+        );
+
+        let headless_docker = NonWindowsEnvironmentProbe {
+            dockerenv_exists: true,
+            container_env: true,
+            codex_sandbox: true,
+            ..Default::default()
+        };
+        let report =
+            platform_managed_diagnostic_from_probe(NonWindowsPlatform::Linux, &headless_docker);
+        assert_eq!(report["sandboxed"], true);
+        assert_eq!(
+            report["sandbox_reasons"],
+            serde_json::json!([
+                "docker_container",
+                "container_env",
+                "codex_sandbox",
+                "missing_display"
+            ])
+        );
+        // Backwards-compatible portable input contract remains intact.
+        assert!(require_input_available_from(&report).is_ok());
+
+        let other_ci = NonWindowsEnvironmentProbe {
+            ci: true,
+            codex_sandbox: true,
+            ..Default::default()
+        };
+        let report = platform_managed_diagnostic_from_probe(NonWindowsPlatform::Other, &other_ci);
+        assert_eq!(report["sandboxed"], true);
+        assert_eq!(
+            report["sandbox_reasons"],
+            serde_json::json!(["ci", "codex_sandbox"])
+        );
+    }
 }

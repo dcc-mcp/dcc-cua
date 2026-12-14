@@ -522,6 +522,38 @@ impl WindowsLiveCapture {
     }
 }
 
+struct FramePacer {
+    interval: Duration,
+    next_deadline: Instant,
+}
+
+impl FramePacer {
+    fn new(interval: Duration, now: Instant) -> Self {
+        Self {
+            interval,
+            next_deadline: now + interval,
+        }
+    }
+
+    /// Returns how long to wait until the next frame deadline and advances the
+    /// deadline by one fixed interval. If `now` has fallen behind by more than
+    /// one full interval, resets the deadline relative to `now` to avoid
+    /// burst catch-up while preventing cumulative drift under normal pacing.
+    fn next_wait(&mut self, now: Instant) -> Duration {
+        let wait = self.next_deadline.saturating_duration_since(now);
+        if now >= self.next_deadline + self.interval {
+            self.next_deadline = now + self.interval;
+        } else {
+            self.next_deadline += self.interval;
+        }
+        wait
+    }
+
+    fn reset(&mut self, now: Instant) {
+        self.next_deadline = now + self.interval;
+    }
+}
+
 pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
     let super::NativeCaptureLoop {
         target,
@@ -534,7 +566,9 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
         shutdown,
         publications,
     } = context;
+    let _timer_guard = dcc_cua_platform_windows::HighResolutionTimerGuard::acquire();
     let interval = Duration::from_secs_f64(1.0 / f64::from(fps));
+    let mut pacer = FramePacer::new(interval, Instant::now());
     let mut sequence = 0_u64;
     // The owner is the only thread allowed to validate the original proof.
     // Reuse this path at frame boundaries and during interruptible WGC waits.
@@ -713,6 +747,7 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
                             }) {
                                 return;
                             }
+                            pacer.reset(Instant::now());
                             continue;
                         }
                     }
@@ -759,12 +794,12 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
                 {
                     return;
                 }
+                pacer.reset(Instant::now());
                 continue;
             }
         }
-        if shutdown.wait_timeout_or_work(interval.saturating_sub(capture_started.elapsed()), || {
-            publications.has_pending()
-        }) {
+        let wait = pacer.next_wait(Instant::now());
+        if !wait.is_zero() && shutdown.wait_timeout_or_work(wait, || publications.has_pending()) {
             return;
         }
     }

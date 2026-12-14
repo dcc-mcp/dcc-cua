@@ -219,6 +219,21 @@ pub(crate) fn build_execution_guidance(report: &Value) -> Value {
         || report["checks"]["execution_context"]["data"]["thread_desktop"]["name"]
             .as_str()
             .is_some_and(|name| !name.eq_ignore_ascii_case("default"));
+    let interactive_desktop = &report["checks"]["interactive_desktop"];
+    let sandbox_reasons: Vec<String> = interactive_desktop["sandbox_reasons"]
+        .as_array()
+        .or_else(|| interactive_desktop["data"]["sandbox_reasons"].as_array())
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    let sandboxed = interactive_desktop["sandboxed"] == true
+        || interactive_desktop["data"]["sandboxed"] == true
+        || !sandbox_reasons.is_empty();
+    let restricted_or_sandboxed = sandboxed || non_interactive;
 
     let mode = if route_selected_host && local_ready {
         "resident_host_ready"
@@ -228,6 +243,12 @@ pub(crate) fn build_execution_guidance(report: &Value) -> Value {
         "locked_or_non_interactive"
     } else {
         "degraded"
+    };
+
+    let recording_guidance_summary = if restricted_or_sandboxed {
+        "Sandboxed or restricted desktop environment detected. Capture and recording can degrade gracefully (for example via software WARP rendering or fallback capture routes), but running outside the sandbox in a native unlocked desktop session yields higher framerate and better visual fidelity."
+    } else {
+        "Sandboxed or restricted environments can degrade gracefully, but running capture and recording outside the sandbox in a native unlocked desktop session yields higher framerate and better visual fidelity."
     };
 
     json!({
@@ -270,10 +291,17 @@ pub(crate) fn build_execution_guidance(report: &Value) -> Value {
                 "when": "Last resort only for custom GL/Vulkan viewports, drag gestures, or non-UIA widgets on an unlocked console."
             }
         ],
+        "recording_and_sandbox_guidance": {
+            "sandboxed_environment_detected": restricted_or_sandboxed,
+            "sandbox_reasons": sandbox_reasons,
+            "native_unlocked_desktop_recommended": true,
+            "summary": recording_guidance_summary,
+        },
         "headless_and_rdp_notes": [
             "Start Resident Host on an unlocked interactive console with `dcc-cua host --keep-awake` to prevent idle sleep or screen lock during unattended runs.",
             "When disconnecting RDP without locking the session, hand the session back to console (`tscon <id> /dest:console`, admin required) or run inside a Virtual Display Driver / dedicated VM with an active desktop.",
-            "Never attempt to bypass OS lock screens (`Winlogon`); when locked, route exclusively through Tier 1 (`dcc-mcp`) or Tier 2 (`browser` background DOM)."
+            "Never attempt to bypass OS lock screens (`Winlogon`); when locked, route exclusively through Tier 1 (`dcc-mcp`) or Tier 2 (`browser` background DOM).",
+            "Sandboxed or restricted environments can degrade gracefully (e.g., WARP software rendering or fallback capture routes), but running capture and recording outside the sandbox in a native unlocked desktop session yields higher framerate and better visual fidelity."
         ]
     })
 }

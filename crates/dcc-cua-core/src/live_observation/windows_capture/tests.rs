@@ -456,3 +456,50 @@ fn visible_provenance_retains_crop_and_no_wgc_timestamps() {
     assert!(timing.source_wait.is_none() && timing.gpu_copy_map.is_none());
     assert_eq!(timing.compositor.as_json()["status"], "unavailable");
 }
+
+#[rstest]
+fn frame_pacer_absorbs_minor_jitter_without_cumulative_drift() {
+    let start = Instant::now();
+    let interval = Duration::from_millis(33);
+    let mut pacer = FramePacer::new(interval, start);
+
+    // Frame 1 finishes at 10ms -> waits 23ms until 33ms; next deadline becomes 66ms.
+    assert_eq!(
+        pacer.next_wait(start + Duration::from_millis(10)),
+        Duration::from_millis(23)
+    );
+    // Frame 2 wakes 2ms late (35ms) and takes 10ms (finishes at 45ms).
+    // Fixed deadline at 66ms absorbs the 2ms wake jitter (waits 21ms instead of 23ms).
+    assert_eq!(
+        pacer.next_wait(start + Duration::from_millis(45)),
+        Duration::from_millis(21)
+    );
+    // Frame 3 finishes 5ms past its 99ms deadline (still within 1 interval of 99ms):
+    // returns ZERO wait and advances deadline to 132ms.
+    assert_eq!(
+        pacer.next_wait(start + Duration::from_millis(104)),
+        Duration::ZERO
+    );
+    // Frame 4 finishes quickly at 112ms -> waits 20ms until 132ms.
+    assert_eq!(
+        pacer.next_wait(start + Duration::from_millis(112)),
+        Duration::from_millis(20)
+    );
+}
+
+#[rstest]
+fn frame_pacer_resets_deadline_when_fallen_behind_by_more_than_one_interval() {
+    let start = Instant::now();
+    let interval = Duration::from_millis(33);
+    let mut pacer = FramePacer::new(interval, start);
+
+    // Stall for 120ms (more than 1 interval past the 33ms deadline -> >= 66ms).
+    let stalled_at = start + Duration::from_millis(120);
+    assert_eq!(pacer.next_wait(stalled_at), Duration::ZERO);
+    // Next frame 10ms later should wait 23ms (deadline reset to 120 + 33 = 153ms),
+    // not zero (which would happen if it tried to burst-catch-up missed ticks).
+    assert_eq!(
+        pacer.next_wait(stalled_at + Duration::from_millis(10)),
+        Duration::from_millis(23)
+    );
+}
