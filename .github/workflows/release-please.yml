@@ -32,7 +32,7 @@ jobs:
           $config = Get-Content release-please-config.json -Raw | ConvertFrom-Json
           $manifest = Get-Content .release-please-manifest.json -Raw | ConvertFrom-Json
           if ($config.'release-type' -ne 'simple') { throw 'release-type must use the root release anchor' }
-          if ($config.draft -ne $true -or $config.'force-tag-creation' -ne $true) { throw 'releases must start as drafts with immutable tags' }
+          if ($config.draft -eq $true -or $config.'force-tag-creation' -ne $true) { throw 'releases must publish directly (draft=false) with immutable tags' }
           if ($config.'separate-pull-requests' -ne $true) { throw 'release components must use separate pull requests' }
           if ($config.packages.'.'.component -ne 'dcc-cua') { throw 'unexpected release component' }
           if ($config.packages.'browser-extension/chrome'.component -ne 'dcc-cua-browser-extension') { throw 'unexpected browser extension component' }
