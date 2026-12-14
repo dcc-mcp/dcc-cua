@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.30.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.29.0...v1.30.0) (2026-12-14)
+
+
+### Features
+
+* **capture:** add WGC WARP fallback, 1ms timer pacing, and cross-platform sandbox guidance ([#585](https://github.com/dcc-mcp/dcc-cua/issues/585)) ([b49e66f](https://github.com/dcc-mcp/dcc-cua/commit/b49e66f852f52cbd3fc8de0f4261f10506e99f6f))
+
 ## [1.29.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.28.0...v1.29.0) (2026-12-13)
 
 
