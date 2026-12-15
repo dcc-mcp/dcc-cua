@@ -550,7 +550,7 @@ export const VOXY_DEFAULT_SKIN: SwarmSkinSpec = {
 };
 
 /**
- * Desktop-unified Fold Dango ("折角团" / Milk Seed) visual identity from
+ * Desktop-unified Fold Dango (Milk Seed) visual identity from
  * `dcc-buddy/assets/design/voxy-family.v1.json`: warm milk silhouette, dark
  * ink contour, cyan temple fold with tilted amber tack, detached white paws,
  * 4-corner studio viewfinder, and restrained top-center Dynamic Island.
@@ -2289,7 +2289,7 @@ export class BrowserSwarmOverlay {
     } else if (shape === "minimal_reticle") {
       bodyHtml = `<div class="minimal-dot" style="width:10px;height:10px;border-radius:999px;background:#FFF6E5;border:2px solid #392735;box-shadow:0 0 0 2px var(--c);"></div>`;
     } else if (shape === "fold_dango") {
-      // Desktop-unified Fold Dango ("折角团" / Milk Seed) exact paths from voxy-family.v1.json
+      // Desktop-unified Fold Dango (Milk Seed) exact paths from voxy-family.v1.json
       bodyHtml = `
         <svg class="dango-svg" width="58" height="58" viewBox="0 0 64 64" fill="none">
           <g transform="translate(32,33) scale(20)">
