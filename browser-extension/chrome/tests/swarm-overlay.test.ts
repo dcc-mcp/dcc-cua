@@ -273,3 +273,462 @@ test("SwarmOverlaySettings configure payload forwards lite tier and 12 FPS clean
   assert.equal(overlay.getPerformanceState().resolved, "lite");
   assert.equal(overlay.getPerformanceState().targetFps, 12);
 });
+
+class FakeStyle {
+  cssText = "";
+  display = "";
+  transform = "";
+  width = "";
+  height = "";
+  background = "";
+  opacity = "";
+  backgroundImage = "";
+  backgroundSize = "";
+  backgroundPosition = "";
+  private props = new Map<string, string>();
+  setProperty(name: string, value: string): void {
+    this.props.set(name, value);
+  }
+  getPropertyValue(name: string): string {
+    return this.props.get(name) ?? "";
+  }
+}
+
+class FakeNode {
+  tagName: string;
+  id = "";
+  className = "";
+  textContent = "";
+  src = "";
+  dataset: Record<string, string> = {};
+  style = new FakeStyle();
+  children: FakeNode[] = [];
+  parentNode: FakeNode | null = null;
+  shadowRoot: FakeNode | null = null;
+  clientWidth = 0;
+  clientHeight = 0;
+  private attrs = new Map<string, string>();
+  private _innerHTML = "";
+  private rect = { width: 0, height: 0, left: 0, top: 0, right: 0, bottom: 0, x: 0, y: 0 };
+
+  constructor(tagName: string) {
+    this.tagName = tagName.toUpperCase();
+  }
+
+  get isConnected(): boolean {
+    if (this.tagName === "HTML" || this.tagName === "BODY" || this.tagName === "ROOT-CONTAINER") {
+      return true;
+    }
+    return this.parentNode ? this.parentNode.isConnected : false;
+  }
+
+  get childElementCount(): number {
+    return this.children.length;
+  }
+
+  setBounds(width: number, height: number): void {
+    this.clientWidth = width;
+    this.clientHeight = height;
+    this.rect = { width, height, left: 0, top: 0, right: width, bottom: height, x: 0, y: 0 };
+  }
+
+  getBoundingClientRect() {
+    return { ...this.rect, toJSON: () => ({}) };
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attrs.set(name, value);
+    if (name === "class") this.className = value;
+    if (name === "id") this.id = value;
+  }
+
+  getAttribute(name: string): string | null {
+    if (name === "class") return this.className || this.attrs.get(name) || null;
+    if (name === "id") return this.id || this.attrs.get(name) || null;
+    return this.attrs.get(name) ?? null;
+  }
+
+  appendChild<T extends FakeNode>(child: T): T {
+    child.parentNode = this;
+    this.children.push(child);
+    return child;
+  }
+
+  append(...nodes: FakeNode[]): void {
+    for (const node of nodes) {
+      this.appendChild(node);
+    }
+  }
+
+  replaceChildren(...nodes: FakeNode[]): void {
+    for (const child of this.children) {
+      child.parentNode = null;
+    }
+    this.children = [];
+    for (const node of nodes) {
+      this.appendChild(node);
+    }
+  }
+
+  remove(): void {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) this.parentNode.children.splice(idx, 1);
+    this.parentNode = null;
+  }
+
+  attachShadow(_init: { mode: string }): FakeNode {
+    const root = new FakeNode("#shadow-root");
+    root.parentNode = this;
+    this.shadowRoot = root;
+    return root;
+  }
+
+  addEventListener(): void {}
+  removeEventListener(): void {}
+
+  get innerHTML(): string {
+    return this._innerHTML;
+  }
+
+  set innerHTML(html: string) {
+    this._innerHTML = html;
+    this.replaceChildren();
+    // Parse opening tags with their literal attributes so querySelector and getAttribute inspect real markup.
+    const tagRe = /<([a-zA-Z][\w-]*)([^>]*)>/g;
+    let match: RegExpExecArray | null;
+    while ((match = tagRe.exec(html)) !== null) {
+      const tag = match[1];
+      if (!tag) continue;
+      const attrText = match[2] ?? "";
+      const el = new FakeNode(tag);
+      const attrRe = /([a-zA-Z_:][\w:.-]*)="([^"]*)"/g;
+      let am: RegExpExecArray | null;
+      while ((am = attrRe.exec(attrText)) !== null) {
+        const attrName = am[1];
+        if (attrName) el.setAttribute(attrName, am[2] ?? "");
+      }
+      this.appendChild(el);
+    }
+  }
+
+  querySelector<T = FakeNode>(selector: string): T | null {
+    const wantedClass = selector.startsWith(".") ? selector.slice(1) : null;
+    const wantedTag = !wantedClass ? selector.toUpperCase() : null;
+    const visit = (node: FakeNode): FakeNode | null => {
+      for (const child of node.children) {
+        if (wantedClass) {
+          const classes = child.className.split(/\s+/).filter(Boolean);
+          if (classes.includes(wantedClass)) return child;
+        } else if (wantedTag && child.tagName === wantedTag) {
+          return child;
+        }
+        const nested = visit(child);
+        if (nested) return nested;
+      }
+      return null;
+    };
+    return visit(this) as T | null;
+  }
+}
+
+function withFakeDom(
+  fn: (env: {
+    docRoot: FakeNode;
+    createContainer: (width: number, height: number) => FakeNode;
+    windowListeners: Map<string, Set<(...args: unknown[]) => void>>;
+    docListeners: Map<string, Set<(...args: unknown[]) => void>>;
+    observers: Array<{ target: unknown; disconnected: boolean; trigger: () => void }>;
+    setWindowMetrics: (width: number, height: number, dpr?: number) => void;
+  }) => void,
+): void {
+  const prevDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
+  const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
+  const prevResizeObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+
+  const docRoot = new FakeNode("HTML");
+  const windowListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  const docListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+  const observers: Array<{ target: unknown; disconnected: boolean; trigger: () => void }> = [];
+
+  const fakeWindow = {
+    innerWidth: 1920,
+    innerHeight: 1080,
+    devicePixelRatio: 1,
+    addEventListener(type: string, cb: (...args: unknown[]) => void) {
+      if (!windowListeners.has(type)) windowListeners.set(type, new Set());
+      windowListeners.get(type)!.add(cb);
+    },
+    removeEventListener(type: string, cb: (...args: unknown[]) => void) {
+      windowListeners.get(type)?.delete(cb);
+    },
+    matchMedia: () => ({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+    }),
+  };
+
+  const fakeDocument = {
+    hidden: false,
+    documentElement: docRoot,
+    body: docRoot,
+    createElement: (tag: string) => new FakeNode(tag),
+    createElementNS: (_ns: string, tag: string) => new FakeNode(tag),
+    createDocumentFragment: () => new FakeNode("#fragment"),
+    addEventListener(type: string, cb: (...args: unknown[]) => void) {
+      if (!docListeners.has(type)) docListeners.set(type, new Set());
+      docListeners.get(type)!.add(cb);
+    },
+    removeEventListener(type: string, cb: (...args: unknown[]) => void) {
+      docListeners.get(type)?.delete(cb);
+    },
+  };
+
+  class FakeResizeObserver {
+    private cb: () => void;
+    private record: { target: unknown; disconnected: boolean; trigger: () => void };
+    constructor(cb: () => void) {
+      this.cb = cb;
+      this.record = {
+        target: null,
+        disconnected: false,
+        trigger: () => {
+          if (!this.record.disconnected) this.cb();
+        },
+      };
+      observers.push(this.record);
+    }
+    observe(target: unknown): void {
+      this.record.target = target;
+    }
+    disconnect(): void {
+      this.record.disconnected = true;
+    }
+  }
+
+  Object.defineProperty(globalThis, "document", { configurable: true, value: fakeDocument });
+  Object.defineProperty(globalThis, "window", { configurable: true, value: fakeWindow });
+  Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: FakeResizeObserver });
+
+  try {
+    fn({
+      docRoot,
+      createContainer(width: number, height: number) {
+        const container = new FakeNode("ROOT-CONTAINER");
+        container.setBounds(width, height);
+        return container;
+      },
+      windowListeners,
+      docListeners,
+      observers,
+      setWindowMetrics(width: number, height: number, dpr = 1) {
+        fakeWindow.innerWidth = width;
+        fakeWindow.innerHeight = height;
+        fakeWindow.devicePixelRatio = dpr;
+      },
+    });
+  } finally {
+    if (prevDocument) Object.defineProperty(globalThis, "document", prevDocument);
+    else delete (globalThis as Record<string, unknown>).document;
+    if (prevWindow) Object.defineProperty(globalThis, "window", prevWindow);
+    else delete (globalThis as Record<string, unknown>).window;
+    if (prevResizeObserver) Object.defineProperty(globalThis, "ResizeObserver", prevResizeObserver);
+    else delete (globalThis as Record<string, unknown>).ResizeObserver;
+  }
+}
+
+test("BrowserSwarmOverlayOptions container + useLightDom mounts .dcc-swarm-light-host without Shadow DOM and cleans up on destroy", () => {
+  withFakeDom(({ docRoot, createContainer, windowListeners, docListeners, observers }) => {
+    const container = createContainer(640, 360);
+    const overlay = new BrowserSwarmOverlay({
+      container: container as unknown as HTMLElement,
+      useLightDom: true,
+    });
+    overlay.configure({ performance_tier: "reduced" });
+    overlay.push({
+      agent_id: "buddy-viewport",
+      space: "window_normalized",
+      x: 0.5,
+      y: 0.5,
+      effect: "none",
+    });
+
+    // Mounted inside container (not documentElement) in light DOM without shadowRoot or inline <style>.
+    assert.equal(docRoot.children.length, 0);
+    assert.equal(container.children.length, 1);
+    const host = container.children[0]!;
+    assert.equal(host.id, "dcc-cua-viewport-swarm-overlay");
+    assert.equal(host.className, "dcc-swarm-light-host");
+    assert.equal(host.shadowRoot, null);
+    assert.equal(host.querySelector("style"), null);
+    assert.ok(host.querySelector(".stage"));
+    assert.ok(host.querySelector(".svg-layer"));
+    assert.equal(observers.length, 1);
+    assert.equal(observers[0]!.target, container);
+    assert.equal(observers[0]!.disconnected, false);
+    assert.equal(windowListeners.get("resize")?.size, 1);
+    assert.equal(docListeners.get("visibilitychange")?.size, 1);
+
+    // destroy() removes host, disconnects ResizeObserver, and unbinds lifecycle listeners.
+    overlay.destroy();
+    assert.equal(container.children.length, 0);
+    assert.equal(host.isConnected, false);
+    assert.equal(observers[0]!.disconnected, true);
+    assert.equal(windowListeners.get("resize")?.size ?? 0, 0);
+    assert.equal(docListeners.get("visibilitychange")?.size ?? 0, 0);
+
+    // Default (no options) preserves Shadow DOM mounting with injected <style> for browser extensions.
+    const defaultOverlay = new BrowserSwarmOverlay();
+    defaultOverlay.configure({ performance_tier: "reduced" });
+    defaultOverlay.push({
+      agent_id: "ext-cursor",
+      space: "window_px",
+      x: 120,
+      y: 80,
+      effect: "none",
+    });
+    assert.equal(docRoot.children.length, 1);
+    const extHost = docRoot.children[0]!;
+    assert.equal(extHost.id, "dcc-cua-swarm-overlay");
+    assert.equal(extHost.className, "");
+    assert.ok(extHost.shadowRoot);
+    assert.ok(extHost.shadowRoot.querySelector("style"));
+    defaultOverlay.destroy();
+    assert.equal(docRoot.children.length, 0);
+  });
+});
+
+test("computeAdaptiveScales produces compact scale for small tiles and bounded scale on 2x DPR", () => {
+  withFakeDom(({ createContainer, setWindowMetrics }) => {
+    // Dense 16-up / 24-up monitor wall tile (minDim < 320): smoothly shrinks down toward 0.36x.
+    setWindowMetrics(1920, 1080, 1.0);
+    const tinyTile = createContainer(240, 140);
+    const tileOverlay = new BrowserSwarmOverlay({
+      container: tinyTile as unknown as HTMLElement,
+      useLightDom: true,
+    });
+    tileOverlay.configure({ adaptive_resolution: true, reference_height: 820 });
+    const defaultTiny = tileOverlay.computeAdaptiveScales();
+    assert.ok(defaultTiny.cursorScale >= 0.36 && defaultTiny.cursorScale <= 0.45, `got ${defaultTiny.cursorScale}`);
+
+    tileOverlay.configure({ cursor_scale: 0.52, font_scale: 0.72, adaptive_resolution: true, reference_height: 820 });
+    const scaledTiny = tileOverlay.computeAdaptiveScales();
+    assert.ok(scaledTiny.cursorScale >= 0.34 && scaledTiny.cursorScale <= 0.55, `got ${scaledTiny.cursorScale}`);
+
+    // 4K high-DPI pane (dpr = 2.0): gently damped vs dpr = 1.0 and bounded cleanly.
+    const uhdStage = createContainer(1800, 1100);
+    const uhdOverlay = new BrowserSwarmOverlay({
+      container: uhdStage as unknown as HTMLElement,
+      useLightDom: true,
+    });
+    uhdOverlay.configure({ cursor_scale: 0.88, font_scale: 0.92, adaptive_resolution: true, reference_height: 820 });
+    setWindowMetrics(3840, 2160, 1.0);
+    const dpr1 = uhdOverlay.computeAdaptiveScales();
+    setWindowMetrics(3840, 2160, 2.0);
+    const dpr2 = uhdOverlay.computeAdaptiveScales();
+    assert.ok(dpr2.cursorScale < dpr1.cursorScale, `expected 2x DPR damping: ${dpr2.cursorScale} < ${dpr1.cursorScale}`);
+    assert.ok(dpr2.cursorScale > 0.7 && dpr2.cursorScale <= 1.1, `got ${dpr2.cursorScale}`);
+    assert.ok(dpr2.fontScale <= 1.1, `got ${dpr2.fontScale}`);
+
+    // Full-window Chrome extension at 4K 2x DPR stays bounded at default user scale and preserves explicit user scaling.
+    const fullWindowOverlay = new BrowserSwarmOverlay();
+    const fullDefault = fullWindowOverlay.computeAdaptiveScales();
+    assert.ok(fullDefault.cursorScale <= 1.12, `got ${fullDefault.cursorScale}`);
+    assert.ok(fullDefault.fontScale <= 1.12, `got ${fullDefault.fontScale}`);
+    fullWindowOverlay.configure({ cursor_scale: 2.0 });
+    const fullZoomed = fullWindowOverlay.computeAdaptiveScales();
+    assert.ok(fullZoomed.cursorScale > 1.5 && fullZoomed.cursorScale <= 2.5, `got ${fullZoomed.cursorScale}`);
+  });
+});
+
+test("ResizeObserver re-projects normalized coordinates on container resize", () => {
+  withFakeDom(({ createContainer, observers }) => {
+    const container = createContainer(400, 200);
+    const overlay = new BrowserSwarmOverlay({
+      container: container as unknown as HTMLElement,
+      useLightDom: true,
+    });
+    overlay.configure({ performance_tier: "reduced" });
+    overlay.push({
+      agent_id: "voxy-resize",
+      space: "window_normalized",
+      x: 0.5,
+      y: 0.25,
+      highlight_rect: [0.25, 0.5, 0.5, 0.25],
+      effect: "none",
+    });
+
+    const host = container.children[0]!;
+    const cursorEl = host.querySelector(".cursor")!;
+    const highlightEl = host.querySelector(".highlight")!;
+    assert.equal(cursorEl.style.transform, "translate3d(200.0px, 50.0px, 0) rotate(0.0deg)");
+    assert.equal(highlightEl.style.transform, "translate3d(96.0px, 96.0px, 0)");
+    assert.equal(highlightEl.style.width, "208px");
+    assert.equal(highlightEl.style.height, "58px");
+
+    // Resize container to 800x400 and notify ResizeObserver.
+    container.setBounds(800, 400);
+    assert.equal(observers.length, 1);
+    observers[0]!.trigger();
+
+    assert.equal(cursorEl.style.transform, "translate3d(400.0px, 100.0px, 0) rotate(0.0deg)");
+    assert.equal(highlightEl.style.transform, "translate3d(196.0px, 196.0px, 0)");
+    assert.equal(highlightEl.style.width, "408px");
+    assert.equal(highlightEl.style.height, "108px");
+
+    overlay.destroy();
+  });
+});
+
+test("inline mascot and FX SVGs carry explicit width and height attributes", () => {
+  withFakeDom(({ createContainer }) => {
+    const container = createContainer(800, 600);
+    const overlay = new BrowserSwarmOverlay({
+      container: container as unknown as HTMLElement,
+      useLightDom: true,
+    });
+    overlay.configure({ skin_name: "voxy", performance_tier: "reduced" });
+    overlay.push({
+      agent_id: "voxy-svg-check",
+      space: "window_normalized",
+      x: 0.5,
+      y: 0.5,
+      effect: "none",
+    });
+
+    const host = container.children[0]!;
+    const voxySvg = host.querySelector(".voxy-svg");
+    const fxBgSvg = host.querySelector(".custom-fx-bg");
+    const fxFgSvg = host.querySelector(".custom-fx-fg");
+    const svgLayer = host.querySelector(".svg-layer");
+    assert.ok(voxySvg, "expected .voxy-svg");
+    assert.equal(voxySvg.getAttribute("width"), "54");
+    assert.equal(voxySvg.getAttribute("height"), "54");
+    assert.ok(fxBgSvg, "expected .custom-fx-bg");
+    assert.equal(fxBgSvg.getAttribute("width"), "180");
+    assert.equal(fxBgSvg.getAttribute("height"), "180");
+    assert.ok(fxFgSvg, "expected .custom-fx-fg");
+    assert.equal(fxFgSvg.getAttribute("width"), "180");
+    assert.equal(fxFgSvg.getAttribute("height"), "180");
+    assert.ok(svgLayer, "expected .svg-layer");
+    assert.equal(svgLayer.getAttribute("width"), "100%");
+    assert.equal(svgLayer.getAttribute("height"), "100%");
+
+    // Verify Fold Dango mascot SVG also carries explicit intrinsic dimensions.
+    overlay.configure({ skin_name: "fold_dango", performance_tier: "reduced" });
+    overlay.push({
+      agent_id: "dango-svg-check",
+      space: "window_normalized",
+      x: 0.5,
+      y: 0.5,
+      effect: "none",
+    });
+    const dangoSvg = host.querySelector(".dango-svg");
+    assert.ok(dangoSvg, "expected .dango-svg");
+    assert.equal(dangoSvg.getAttribute("width"), "58");
+    assert.equal(dangoSvg.getAttribute("height"), "58");
+
+    overlay.destroy();
+  });
+});
