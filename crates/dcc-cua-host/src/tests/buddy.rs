@@ -1674,8 +1674,9 @@ fn connection_sessions_reconnect_flag_tracks_default_vs_injected_client() {
     assert!(!injected.buddy.is_connected());
 
     let default_sessions = ConnectionSessions::default();
-    // Unit tests are auto-suppressed by the sidecarkit test guard, so the
-    // default client is a noop that must never reconnect to a real daemon.
+    // Unit-test builds are suppressed deterministically (cfg!(test)), with the
+    // sidecarkit guard as a runtime fallback, so the default client is a noop
+    // that must never reconnect to a real daemon.
     assert!(!default_sessions.allow_buddy_reconnect);
     assert!(!default_sessions.buddy.is_connected());
 }
