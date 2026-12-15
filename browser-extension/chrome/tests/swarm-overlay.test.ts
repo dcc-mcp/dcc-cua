@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   BrowserSwarmOverlay,
+  VOXY_DEFAULT_SKIN,
   createFrameTierController,
   isSafeSpriteDataUri,
   normalizeCustomElement,
@@ -307,16 +308,20 @@ class FakeNode {
   shadowRoot: FakeNode | null = null;
   clientWidth = 0;
   clientHeight = 0;
+  clientLeft = 0;
+  clientTop = 0;
+  connectedRoot = false;
   private attrs = new Map<string, string>();
   private _innerHTML = "";
   private rect = { width: 0, height: 0, left: 0, top: 0, right: 0, bottom: 0, x: 0, y: 0 };
 
   constructor(tagName: string) {
     this.tagName = tagName.toUpperCase();
+    this.connectedRoot = this.tagName === "HTML" || this.tagName === "BODY" || this.tagName === "ROOT-CONTAINER";
   }
 
   get isConnected(): boolean {
-    if (this.tagName === "HTML" || this.tagName === "BODY" || this.tagName === "ROOT-CONTAINER") {
+    if (this.connectedRoot) {
       return true;
     }
     return this.parentNode ? this.parentNode.isConnected : false;
@@ -326,10 +331,19 @@ class FakeNode {
     return this.children.length;
   }
 
-  setBounds(width: number, height: number): void {
+  setBounds(width: number, height: number, left = 0, top = 0): void {
     this.clientWidth = width;
     this.clientHeight = height;
-    this.rect = { width, height, left: 0, top: 0, right: width, bottom: height, x: 0, y: 0 };
+    this.rect = {
+      width,
+      height,
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+      x: left,
+      y: top,
+    };
   }
 
   getBoundingClientRect() {
@@ -413,43 +427,69 @@ class FakeNode {
   }
 
   querySelector<T = FakeNode>(selector: string): T | null {
+    return (this.querySelectorAll<T>(selector)[0] ?? null);
+  }
+
+  querySelectorAll<T = FakeNode>(selector: string): T[] {
     const wantedClass = selector.startsWith(".") ? selector.slice(1) : null;
     const wantedTag = !wantedClass ? selector.toUpperCase() : null;
-    const visit = (node: FakeNode): FakeNode | null => {
+    const matches: FakeNode[] = [];
+    const visit = (node: FakeNode): void => {
       for (const child of node.children) {
         if (wantedClass) {
           const classes = child.className.split(/\s+/).filter(Boolean);
-          if (classes.includes(wantedClass)) return child;
+          if (classes.includes(wantedClass)) matches.push(child);
         } else if (wantedTag && child.tagName === wantedTag) {
-          return child;
+          matches.push(child);
         }
-        const nested = visit(child);
-        if (nested) return nested;
+        visit(child);
       }
-      return null;
     };
-    return visit(this) as T | null;
+    visit(this);
+    return matches as T[];
   }
 }
 
 function withFakeDom(
   fn: (env: {
     docRoot: FakeNode;
-    createContainer: (width: number, height: number) => FakeNode;
+    createContainer: (
+      width: number,
+      height: number,
+      opts?: { connected?: boolean; left?: number; top?: number },
+    ) => FakeNode;
     windowListeners: Map<string, Set<(...args: unknown[]) => void>>;
     docListeners: Map<string, Set<(...args: unknown[]) => void>>;
-    observers: Array<{ target: unknown; disconnected: boolean; trigger: () => void }>;
+    mqlListeners: Set<(...args: unknown[]) => void>;
+    pendingRafs: Map<number, (now: number) => void>;
+    flushRaf: (now?: number) => void;
+    observers: Array<{
+      target: unknown;
+      options: ResizeObserverOptions | undefined;
+      disconnected: boolean;
+      trigger: () => void;
+    }>;
     setWindowMetrics: (width: number, height: number, dpr?: number) => void;
   }) => void,
 ): void {
   const prevDocument = Object.getOwnPropertyDescriptor(globalThis, "document");
   const prevWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   const prevResizeObserver = Object.getOwnPropertyDescriptor(globalThis, "ResizeObserver");
+  const prevRaf = Object.getOwnPropertyDescriptor(globalThis, "requestAnimationFrame");
+  const prevCancelRaf = Object.getOwnPropertyDescriptor(globalThis, "cancelAnimationFrame");
 
   const docRoot = new FakeNode("HTML");
   const windowListeners = new Map<string, Set<(...args: unknown[]) => void>>();
   const docListeners = new Map<string, Set<(...args: unknown[]) => void>>();
-  const observers: Array<{ target: unknown; disconnected: boolean; trigger: () => void }> = [];
+  const mqlListeners = new Set<(...args: unknown[]) => void>();
+  const pendingRafs = new Map<number, (now: number) => void>();
+  let nextRafId = 1;
+  const observers: Array<{
+    target: unknown;
+    options: ResizeObserverOptions | undefined;
+    disconnected: boolean;
+    trigger: () => void;
+  }> = [];
 
   const fakeWindow = {
     innerWidth: 1920,
@@ -464,8 +504,12 @@ function withFakeDom(
     },
     matchMedia: () => ({
       matches: false,
-      addEventListener() {},
-      removeEventListener() {},
+      addEventListener(_type: string, cb: (...args: unknown[]) => void) {
+        mqlListeners.add(cb);
+      },
+      removeEventListener(_type: string, cb: (...args: unknown[]) => void) {
+        mqlListeners.delete(cb);
+      },
     }),
   };
 
@@ -487,11 +531,17 @@ function withFakeDom(
 
   class FakeResizeObserver {
     private cb: () => void;
-    private record: { target: unknown; disconnected: boolean; trigger: () => void };
+    private record: {
+      target: unknown;
+      options: ResizeObserverOptions | undefined;
+      disconnected: boolean;
+      trigger: () => void;
+    };
     constructor(cb: () => void) {
       this.cb = cb;
       this.record = {
         target: null,
+        options: undefined,
         disconnected: false,
         trigger: () => {
           if (!this.record.disconnected) this.cb();
@@ -499,8 +549,9 @@ function withFakeDom(
       };
       observers.push(this.record);
     }
-    observe(target: unknown): void {
+    observe(target: unknown, options?: ResizeObserverOptions): void {
       this.record.target = target;
+      this.record.options = options;
     }
     disconnect(): void {
       this.record.disconnected = true;
@@ -510,17 +561,40 @@ function withFakeDom(
   Object.defineProperty(globalThis, "document", { configurable: true, value: fakeDocument });
   Object.defineProperty(globalThis, "window", { configurable: true, value: fakeWindow });
   Object.defineProperty(globalThis, "ResizeObserver", { configurable: true, value: FakeResizeObserver });
+  Object.defineProperty(globalThis, "requestAnimationFrame", {
+    configurable: true,
+    value: (cb: (now: number) => void) => {
+      const id = nextRafId++;
+      pendingRafs.set(id, cb);
+      return id;
+    },
+  });
+  Object.defineProperty(globalThis, "cancelAnimationFrame", {
+    configurable: true,
+    value: (id: number) => {
+      pendingRafs.delete(id);
+    },
+  });
 
   try {
     fn({
       docRoot,
-      createContainer(width: number, height: number) {
+      createContainer(width: number, height: number, opts?: { connected?: boolean; left?: number; top?: number }) {
         const container = new FakeNode("ROOT-CONTAINER");
-        container.setBounds(width, height);
+        container.connectedRoot = opts?.connected ?? true;
+        container.setBounds(width, height, opts?.left ?? 0, opts?.top ?? 0);
         return container;
       },
       windowListeners,
       docListeners,
+      mqlListeners,
+      pendingRafs,
+      flushRaf(now?: number) {
+        const batch = [...pendingRafs.entries()];
+        pendingRafs.clear();
+        const ts = now ?? performance.now() + 16;
+        for (const [, cb] of batch) cb(ts);
+      },
       observers,
       setWindowMetrics(width: number, height: number, dpr = 1) {
         fakeWindow.innerWidth = width;
@@ -535,11 +609,15 @@ function withFakeDom(
     else delete (globalThis as Record<string, unknown>).window;
     if (prevResizeObserver) Object.defineProperty(globalThis, "ResizeObserver", prevResizeObserver);
     else delete (globalThis as Record<string, unknown>).ResizeObserver;
+    if (prevRaf) Object.defineProperty(globalThis, "requestAnimationFrame", prevRaf);
+    else delete (globalThis as Record<string, unknown>).requestAnimationFrame;
+    if (prevCancelRaf) Object.defineProperty(globalThis, "cancelAnimationFrame", prevCancelRaf);
+    else delete (globalThis as Record<string, unknown>).cancelAnimationFrame;
   }
 }
 
 test("BrowserSwarmOverlayOptions container + useLightDom mounts .dcc-swarm-light-host without Shadow DOM and cleans up on destroy", () => {
-  withFakeDom(({ docRoot, createContainer, windowListeners, docListeners, observers }) => {
+  withFakeDom(({ docRoot, createContainer, windowListeners, docListeners, mqlListeners, pendingRafs, observers }) => {
     const container = createContainer(640, 360);
     const overlay = new BrowserSwarmOverlay({
       container: container as unknown as HTMLElement,
@@ -566,17 +644,22 @@ test("BrowserSwarmOverlayOptions container + useLightDom mounts .dcc-swarm-light
     assert.ok(host.querySelector(".svg-layer"));
     assert.equal(observers.length, 1);
     assert.equal(observers[0]!.target, container);
+    assert.equal(observers[0]!.options?.box, "border-box");
     assert.equal(observers[0]!.disconnected, false);
     assert.equal(windowListeners.get("resize")?.size, 1);
     assert.equal(docListeners.get("visibilitychange")?.size, 1);
+    assert.equal(mqlListeners.size, 1);
+    assert.ok(pendingRafs.size > 0, "expected a queued animation frame before destroy()");
 
-    // destroy() removes host, disconnects ResizeObserver, and unbinds lifecycle listeners.
+    // destroy() removes host, disconnects ResizeObserver, cancels queued RAF, and unbinds all lifecycle listeners.
     overlay.destroy();
     assert.equal(container.children.length, 0);
     assert.equal(host.isConnected, false);
     assert.equal(observers[0]!.disconnected, true);
     assert.equal(windowListeners.get("resize")?.size ?? 0, 0);
     assert.equal(docListeners.get("visibilitychange")?.size ?? 0, 0);
+    assert.equal(mqlListeners.size, 0);
+    assert.equal(pendingRafs.size, 0);
 
     // Default (no options) preserves Shadow DOM mounting with injected <style> for browser extensions.
     const defaultOverlay = new BrowserSwarmOverlay();
@@ -730,5 +813,255 @@ test("inline mascot and FX SVGs carry explicit width and height attributes", () 
     assert.equal(dangoSvg.getAttribute("height"), "58");
 
     overlay.destroy();
+  });
+});
+
+test("configure preserves live cursors across HUD/scale updates and recreates stage only when mount changes", () => {
+  withFakeDom(({ createContainer }) => {
+    const containerA = createContainer(640, 360);
+    const containerB = createContainer(800, 450);
+    const overlay = new BrowserSwarmOverlay({
+      container: containerA as unknown as HTMLElement,
+      useLightDom: true,
+    });
+    overlay.configure({
+      skin: VOXY_DEFAULT_SKIN,
+      dock: "hud",
+      hud_title: "MCP · MAYA",
+      metrics_text: "20%",
+      cursor_scale: 0.88,
+      font_scale: 0.92,
+      performance_tier: "reduced",
+    });
+    overlay.push({
+      agent_id: "buddy:maya:model",
+      space: "window_normalized",
+      x: 0.4,
+      y: 0.6,
+      effect: "none",
+    });
+
+    const initialHost = containerA.children[0]!;
+    const initialCursor = initialHost.querySelector(".cursor")!;
+    assert.ok(initialCursor);
+
+    // Repeated telemetry/scale/same-mount configure calls must preserve both the host and live cursor node.
+    overlay.configure({
+      container: containerA as unknown as HTMLElement,
+      useLightDom: true,
+      skin: VOXY_DEFAULT_SKIN,
+      dock: "hud",
+      hud_title: "MCP · MAYA",
+      metrics_text: "75%",
+      cursor_scale: 0.72,
+      font_scale: 0.84,
+    });
+    assert.equal(containerA.children[0], initialHost);
+    assert.equal(initialHost.querySelector(".cursor"), initialCursor);
+    assert.equal(initialHost.querySelector(".hud-text")?.textContent, "MCP · MAYA · 75%");
+
+    // Changing container recreates the stage cleanly in the new container.
+    overlay.configure({
+      container: containerB as unknown as HTMLElement,
+      useLightDom: true,
+    });
+    assert.equal(containerA.children.length, 0);
+    overlay.push({
+      agent_id: "buddy:maya:model",
+      space: "window_normalized",
+      x: 0.5,
+      y: 0.5,
+      effect: "none",
+    });
+    assert.equal(containerB.children.length, 1);
+    const lightHostB = containerB.children[0]!;
+    assert.equal(lightHostB.className, "dcc-swarm-light-host");
+    assert.equal(lightHostB.shadowRoot, null);
+
+    // Changing useLightDom recreates the stage in Shadow DOM mode.
+    overlay.configure({ useLightDom: false });
+    assert.equal(containerB.children.length, 0);
+    overlay.push({
+      agent_id: "buddy:maya:model",
+      space: "window_normalized",
+      x: 0.5,
+      y: 0.5,
+      effect: "none",
+    });
+    assert.equal(containerB.children.length, 1);
+    assert.ok(containerB.children[0]!.shadowRoot);
+
+    overlay.destroy();
+    assert.equal(containerB.children.length, 0);
+  });
+});
+
+test("destroy resets transient burst pool and handles detached containers and humanYieldActive remounts", () => {
+  withFakeDom(({ createContainer }) => {
+    // 1. Saturate full-tier burst pool (cap 16), call destroy(), then push immediately.
+    const burstContainer = createContainer(640, 360);
+    const burstOverlay = new BrowserSwarmOverlay({
+      container: burstContainer as unknown as HTMLElement,
+      useLightDom: true,
+    });
+    burstOverlay.configure({ performance_tier: "full" });
+    for (let i = 0; i < 16; i += 1) {
+      burstOverlay.push({
+        agent_id: `burst-${i}`,
+        space: "window_px",
+        x: 50 + i * 10,
+        y: 60,
+        effect: "pulse",
+      });
+    }
+    const oldStage = burstContainer.children[0]!.querySelector(".stage")!;
+    assert.equal(oldStage.querySelectorAll(".voxel-burst").length, 16);
+
+    burstOverlay.destroy();
+    burstOverlay.push({
+      agent_id: "post-destroy-cursor",
+      space: "window_px",
+      x: 120,
+      y: 90,
+      effect: "none",
+    });
+    const newStage = burstContainer.children[0]!.querySelector(".stage")!;
+    const spawnRings = newStage
+      .querySelectorAll(".voxel-burst")
+      .filter((el) => el.dataset.kind === "rings");
+    assert.equal(spawnRings.length, 1, "expected fresh spawn ring immediately after destroy()");
+    burstOverlay.destroy();
+
+    // 2. Detached scoped container: reuse existing host on repeated pushes and remove it on destroy().
+    const detachedContainer = createContainer(500, 300, { connected: false });
+    assert.equal(detachedContainer.isConnected, false);
+    const detachedOverlay = new BrowserSwarmOverlay({
+      container: detachedContainer as unknown as HTMLElement,
+      useLightDom: true,
+    });
+    detachedOverlay.configure({ performance_tier: "reduced" });
+    detachedOverlay.push({
+      agent_id: "detached-agent",
+      space: "window_normalized",
+      x: 0.2,
+      y: 0.3,
+      effect: "none",
+    });
+    const firstDetachedHost = detachedContainer.children[0]!;
+    detachedOverlay.push({
+      agent_id: "detached-agent",
+      space: "window_normalized",
+      x: 0.6,
+      y: 0.7,
+      effect: "none",
+    });
+    assert.equal(detachedContainer.children.length, 1);
+    assert.equal(detachedContainer.children[0], firstDetachedHost);
+
+    detachedOverlay.destroy();
+    assert.equal(detachedContainer.children.length, 0);
+
+    // 3. humanYieldActive persists onto replacement stages after destroy() + remount.
+    const yieldContainer = createContainer(640, 360);
+    const yieldOverlay = new BrowserSwarmOverlay({
+      container: yieldContainer as unknown as HTMLElement,
+      useLightDom: true,
+    });
+    yieldOverlay.configure({ performance_tier: "reduced" });
+    yieldOverlay.setHumanYield(true);
+    yieldOverlay.push({
+      agent_id: "yield-agent",
+      space: "window_normalized",
+      x: 0.5,
+      y: 0.5,
+      effect: "none",
+    });
+    assert.equal(yieldContainer.children[0]!.querySelector(".stage")?.dataset.humanYield, "true");
+
+    yieldOverlay.destroy();
+    yieldOverlay.push({
+      agent_id: "yield-agent",
+      space: "window_normalized",
+      x: 0.5,
+      y: 0.5,
+      effect: "none",
+    });
+    assert.equal(yieldContainer.children[0]!.querySelector(".stage")?.dataset.humanYield, "true");
+    yieldOverlay.destroy();
+  });
+});
+
+test("scoped window_px translates by container origin and retains gazeSpace across mixed-space resizes", () => {
+  withFakeDom(({ docRoot, createContainer, observers, flushRaf }) => {
+    const container = createContainer(400, 200, { left: 100, top: 50 });
+    const overlay = new BrowserSwarmOverlay({
+      container: container as unknown as HTMLElement,
+      useLightDom: true,
+    });
+    overlay.configure({ performance_tier: "full" });
+    overlay.push({
+      agent_id: "scoped-px",
+      space: "window_px",
+      x: 260,
+      y: 130,
+      look_at: [140, 100],
+      highlight_rect: [220, 110, 80, 40],
+      effect: "none",
+    });
+
+    const host = container.children[0]!;
+    const cursorEl = host.querySelector(".cursor")!;
+    const highlightEl = host.querySelector(".highlight")!;
+    assert.equal(observers[0]!.options?.box, "border-box");
+    assert.equal(cursorEl.style.transform, "translate3d(160.0px, 80.0px, 0) rotate(0.0deg)");
+    assert.equal(highlightEl.style.transform, "translate3d(116.0px, 56.0px, 0)");
+    assert.equal(highlightEl.style.width, "88px");
+    assert.equal(highlightEl.style.height, "48px");
+
+    // Follow-up normalized position update omits look_at; retained window_px gaze must keep its space.
+    overlay.push({
+      agent_id: "scoped-px",
+      space: "window_normalized",
+      x: 0.5,
+      y: 0.5,
+      effect: "none",
+    });
+
+    // Resize & shift container to origin (40, 20) and size 800x400.
+    container.setBounds(800, 400, 40, 20);
+    observers[0]!.trigger();
+    assert.equal(cursorEl.style.transform, "translate3d(400.0px, 200.0px, 0) rotate(0.0deg)");
+
+    // Advance one animation frame so eye gaze updates from re-projected lookAt = (140 - 40, 100 - 20) = (100, 80).
+    // Since (100, 80) is left and up from cursor (400, 200), both gaze X and Y translations must be negative.
+    flushRaf(performance.now() + 32);
+    const eyesOpen = cursorEl.querySelector(".eyes-open");
+    const eyeTransform = eyesOpen?.getAttribute("transform") ?? "";
+    const eyeMatch = /^translate\((-?\d+(?:\.\d+)?),\s*(-?\d+(?:\.\d+)?)\)$/.exec(eyeTransform);
+    assert.ok(eyeMatch, `expected eyes-open translate transform, got: ${eyeTransform}`);
+    const gazeX = Number(eyeMatch[1]);
+    const gazeY = Number(eyeMatch[2]);
+    assert.ok(gazeX < 0, `expected negative gazeX looking left toward (100, 80), got ${gazeX}`);
+    assert.ok(gazeY < 0, `expected negative gazeY looking up toward (100, 80), got ${gazeY}`);
+
+    overlay.destroy();
+
+    // Full-window mount (or document.body mount) must NOT offset window_px coordinates.
+    docRoot.setBounds(1920, 1080, 100, 50);
+    const fullOverlay = new BrowserSwarmOverlay({
+      container: docRoot as unknown as HTMLElement,
+      useLightDom: true,
+    });
+    fullOverlay.configure({ performance_tier: "reduced" });
+    fullOverlay.push({
+      agent_id: "doc-px",
+      space: "window_px",
+      x: 260,
+      y: 130,
+      effect: "none",
+    });
+    const fullCursor = docRoot.children[0]!.querySelector(".cursor")!;
+    assert.equal(fullCursor.style.transform, "translate3d(260.0px, 130.0px, 0) rotate(0.0deg)");
+    fullOverlay.destroy();
   });
 });

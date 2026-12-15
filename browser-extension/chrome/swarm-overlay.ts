@@ -275,6 +275,8 @@ export interface SwarmOverlaySettings {
   island_mode?: "auto" | "always" | "off";
   performance_tier?: SwarmPerformanceTier;
   max_fps?: number;
+  container?: HTMLElement | null;
+  useLightDom?: boolean;
 }
 
 export type SwarmPerformanceTier = "auto" | "full" | "balanced" | "lite" | "reduced";
@@ -1107,6 +1109,7 @@ interface CursorState {
   rawX?: number;
   rawY?: number;
   rawLookAt?: [number, number] | null;
+  gazeSpace?: SwarmCursorSpace;
   rawHighlightRect?: [number, number, number, number] | null;
   rawRubberBandFrom?: [number, number] | null;
   progress: number | null;
@@ -1194,23 +1197,35 @@ function colorForAgent(
   return palette[Math.abs(hash) % palette.length] ?? skin.palette.primary;
 }
 
+interface StageBounds {
+  width: number;
+  height: number;
+  left: number;
+  top: number;
+}
+
 function resolveCoords(
   space: SwarmCursorSpace | undefined,
   x: number,
   y: number,
-  bounds?: { width: number; height: number },
+  bounds?: Partial<StageBounds>,
 ): [number, number] {
-  if (space === "window_px" || space === "screen_px") {
+  if (space === "window_px") {
+    const ox = typeof bounds?.left === "number" && Number.isFinite(bounds.left) ? bounds.left : 0;
+    const oy = typeof bounds?.top === "number" && Number.isFinite(bounds.top) ? bounds.top : 0;
+    return [x - ox, y - oy];
+  }
+  if (space === "screen_px") {
     return [x, y];
   }
   const w =
-    bounds && bounds.width > 0
+    bounds && typeof bounds.width === "number" && bounds.width > 0
       ? bounds.width
       : typeof window !== "undefined" && window.innerWidth > 0
         ? window.innerWidth
         : 1280;
   const h =
-    bounds && bounds.height > 0
+    bounds && typeof bounds.height === "number" && bounds.height > 0
       ? bounds.height
       : typeof window !== "undefined" && window.innerHeight > 0
         ? window.innerHeight
@@ -1257,11 +1272,18 @@ function formatSignalBadge(signal: SwarmSignalSlot | null, skin?: SwarmSkinSpec)
 }
 
 export interface BrowserSwarmOverlayOptions {
-  /** Optional parent element for container-scoped viewport overlays (instead of full-window fixed). */
+  /**
+   * Optional parent element for container-scoped viewport overlays (instead of full-window fixed).
+   * Scoped containers (elements other than `documentElement` / `body`) should establish a CSS
+   * containing block (for example `position: relative` or `absolute`). `window_px` viewport
+   * coordinates are translated relative to the container's `getBoundingClientRect()` origin.
+   */
   container?: HTMLElement | null;
   /**
    * Mount directly in a scoped light-DOM host (`.dcc-swarm-light-host`) backed by an external
    * bundled stylesheet instead of injecting a dynamic `<style>` element inside Shadow DOM.
+   * Consumers enabling this mode must provide stylesheet rules positioning `.stage`, `.svg-layer`,
+   * `.cursor`, `.highlight`, `.hud`, `.frame-border`, and `.island` under `.dcc-swarm-light-host`.
    * Required for Tauri/Electron release builds where SHA-256 CSP hashes block inline `<style>` tags.
    */
   useLightDom?: boolean;
@@ -1319,6 +1341,8 @@ export class BrowserSwarmOverlay {
   private lastRenderAt = 0;
   private needsImmediatePaint = true;
   private activeBurstCount = 0;
+  private burstTimers = new Set<ReturnType<typeof setTimeout>>();
+  private transientTimers = new Set<ReturnType<typeof setTimeout>>();
   private lastFontScaleStr = "";
   private lastSkinPrimary = "";
   private lastSkinSecondary = "";
@@ -1339,7 +1363,13 @@ export class BrowserSwarmOverlay {
     this.useLightDom = Boolean(options?.useLightDom);
   }
 
-  private getStageBounds(): { width: number; height: number } {
+  private isScopedContainer(): boolean {
+    if (!this.mountContainer) return false;
+    if (typeof document === "undefined") return true;
+    return this.mountContainer !== document.documentElement && this.mountContainer !== document.body;
+  }
+
+  private getStageBounds(): StageBounds {
     if (this.mountContainer) {
       const rect =
         typeof this.mountContainer.getBoundingClientRect === "function"
@@ -1347,12 +1377,17 @@ export class BrowserSwarmOverlay {
           : null;
       const w = this.mountContainer.clientWidth || rect?.width || 0;
       const h = this.mountContainer.clientHeight || rect?.height || 0;
-      if (w > 0 && h > 0) return { width: w, height: h };
+      const scoped = this.isScopedContainer();
+      const clientLeft = typeof this.mountContainer.clientLeft === "number" ? this.mountContainer.clientLeft : 0;
+      const clientTop = typeof this.mountContainer.clientTop === "number" ? this.mountContainer.clientTop : 0;
+      const left = scoped && rect && Number.isFinite(rect.left) ? rect.left + clientLeft : 0;
+      const top = scoped && rect && Number.isFinite(rect.top) ? rect.top + clientTop : 0;
+      if (w > 0 && h > 0) return { width: w, height: h, left, top };
     }
     if (typeof window !== "undefined" && window.innerWidth > 0 && window.innerHeight > 0) {
-      return { width: window.innerWidth, height: window.innerHeight };
+      return { width: window.innerWidth, height: window.innerHeight, left: 0, top: 0 };
     }
-    return { width: 1280, height: 720 };
+    return { width: 1280, height: 720, left: 0, top: 0 };
   }
 
   private handleStageResized(): void {
@@ -1373,7 +1408,7 @@ export class BrowserSwarmOverlay {
         }
       }
       if (c.rawLookAt) {
-        c.lookAt = resolveCoords(c.rawSpace, c.rawLookAt[0], c.rawLookAt[1], bounds);
+        c.lookAt = resolveCoords(c.gazeSpace, c.rawLookAt[0], c.rawLookAt[1], bounds);
       }
       if (c.rawHighlightRect && c.highlightEl.style.display !== "none") {
         const [rx, ry, rw, rh] = c.rawHighlightRect;
@@ -1405,8 +1440,21 @@ export class BrowserSwarmOverlay {
     }
   }
 
+  private clearTransientTimers(): void {
+    for (const timer of this.burstTimers) {
+      clearTimeout(timer);
+    }
+    this.burstTimers.clear();
+    for (const timer of this.transientTimers) {
+      clearTimeout(timer);
+    }
+    this.transientTimers.clear();
+    this.activeBurstCount = 0;
+  }
+
   public destroy(): void {
     this.stopLoopTimers();
+    this.clearTransientTimers();
     if (this.resizeObserver) {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
@@ -1438,7 +1486,7 @@ export class BrowserSwarmOverlay {
     }
     this.lifecycleHooksBound = false;
     this.clear();
-    if (this.host?.isConnected) {
+    if (typeof this.host?.remove === "function") {
       this.host.remove();
     }
     this.host = null;
@@ -1526,6 +1574,28 @@ export class BrowserSwarmOverlay {
   }
 
   public configure(settings: SwarmOverlaySettings): void {
+    const prevSkin = this.skin;
+    const prevCursorStyle = this.cursorStyle;
+    const nextContainer =
+      settings.container === undefined
+        ? this.mountContainer
+        : settings.container && typeof settings.container.appendChild === "function"
+          ? settings.container
+          : null;
+    const nextUseLightDom =
+      typeof settings.useLightDom === "boolean" ? settings.useLightDom : this.useLightDom;
+    const mountChanged =
+      nextContainer !== this.mountContainer || nextUseLightDom !== this.useLightDom;
+
+    if (mountChanged) {
+      const wasMounted = Boolean(this.host);
+      this.mountContainer = nextContainer;
+      this.useLightDom = nextUseLightDom;
+      if (wasMounted) {
+        this.destroy();
+      }
+    }
+
     if (settings.cursor_style) {
       this.cursorStyle = settings.cursor_style;
       if (!settings.skin && !settings.skin_name) {
@@ -1600,18 +1670,34 @@ export class BrowserSwarmOverlay {
         ...(settings.max_fps !== undefined ? { maxFps: settings.max_fps } : {}),
       });
     }
+    const skinChanged =
+      prevCursorStyle !== this.cursorStyle ||
+      (prevSkin !== this.skin &&
+        (prevSkin.id !== this.skin.id ||
+          prevSkin.body_shape !== this.skin.body_shape ||
+          JSON.stringify(normalizeSkinSpec(prevSkin)) !== JSON.stringify(normalizeSkinSpec(this.skin))));
+
+    if (mountChanged && this.islandState.paired && this.dockMode === "island" && this.islandMode !== "off") {
+      this.ensureMounted();
+    }
     this.syncPerfTierAttr();
     if (this.host) {
       this.host.setAttribute("data-dcc-cua-skin", this.skin.id);
     }
-    this.activeBorderColor = null;
-    if (this.cursors.size > 0) {
-      for (const id of [...this.cursors.keys()]) {
-        this.removeCursor(id);
+    if (skinChanged) {
+      this.activeBorderColor = null;
+      if (this.cursors.size > 0) {
+        for (const id of [...this.cursors.keys()]) {
+          this.removeCursor(id);
+        }
       }
     }
     this.updateIsland();
     this.updateHud();
+    if (this.cursors.size > 0) {
+      this.needsImmediatePaint = true;
+      this.ensureLoop();
+    }
   }
 
   private syncPerfTierAttr(): void {
@@ -1625,8 +1711,11 @@ export class BrowserSwarmOverlay {
   }
 
   private ensureMounted(): boolean {
+    const hostStillMounted = this.mountContainer
+      ? this.host?.parentNode === this.mountContainer
+      : Boolean(this.host?.isConnected);
     if (
-      this.host?.isConnected &&
+      hostStillMounted &&
       (this.useLightDom || this.shadow) &&
       this.stage &&
       this.svgLayer &&
@@ -1645,7 +1734,16 @@ export class BrowserSwarmOverlay {
     if (!this.useLightDom && typeof host.attachShadow !== "function") {
       return false;
     }
-    const scoped = Boolean(this.mountContainer);
+    if (this.host) {
+      this.clearTransientTimers();
+      for (const id of [...this.cursors.keys()]) {
+        this.removeCursor(id);
+      }
+      if (typeof this.host.remove === "function") {
+        this.host.remove();
+      }
+    }
+    const scoped = this.isScopedContainer();
     const posMode = scoped ? "absolute" : "fixed";
     const svgW = scoped ? "100%" : "100vw";
     const svgH = scoped ? "100%" : "100vh";
@@ -1665,6 +1763,9 @@ export class BrowserSwarmOverlay {
     svgLayer.setAttribute("height", "100%");
     const stage = document.createElement("div");
     stage.className = "stage";
+    if (this.humanYieldActive) {
+      stage.dataset.humanYield = "true";
+    }
     const frameBorder = document.createElement("div");
     frameBorder.className = "frame-border";
     const hud = document.createElement("div");
@@ -1845,7 +1946,11 @@ export class BrowserSwarmOverlay {
     }
     if (this.mountContainer && typeof ResizeObserver !== "undefined") {
       this.resizeObserver = new ResizeObserver(() => this.handleStageResized());
-      this.resizeObserver.observe(this.mountContainer);
+      try {
+        this.resizeObserver.observe(this.mountContainer, { box: "border-box" });
+      } catch {
+        this.resizeObserver.observe(this.mountContainer);
+      }
     }
 
     this.host = host;
@@ -2029,21 +2134,21 @@ export class BrowserSwarmOverlay {
       : null;
     if (event.look_at) {
       state.lookAt = resolveCoords(event.space, event.look_at[0], event.look_at[1], bounds);
-    } else if (rayTarget) {
+      state.rawLookAt = event.look_at;
+      state.gazeSpace = event.space;
+    } else if (rayTarget && event.click_ray_target) {
       state.lookAt = rayTarget;
+      state.rawLookAt = event.click_ray_target;
+      state.gazeSpace = event.space;
+    } else if (state.lookAt === null) {
+      state.rawLookAt = null;
+      state.gazeSpace = undefined;
     }
     state.tx = tx;
     state.ty = ty;
     state.rawSpace = event.space;
     state.rawX = event.x;
     state.rawY = event.y;
-    if (event.look_at) {
-      state.rawLookAt = event.look_at;
-    } else if (event.click_ray_target) {
-      state.rawLookAt = event.click_ray_target;
-    } else if (state.lookAt === null) {
-      state.rawLookAt = null;
-    }
     state.ttlMs = ttlMs;
     state.lastEventAt = now;
     if (freshlySpawned) {
@@ -2558,10 +2663,12 @@ export class BrowserSwarmOverlay {
     if (this.activeBurstCount >= this.maxActiveBurstsForTier()) return;
     this.activeBurstCount += 1;
     this.stage.appendChild(el);
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      this.burstTimers.delete(timer);
       el.remove();
       this.activeBurstCount = Math.max(0, this.activeBurstCount - 1);
     }, durationMs);
+    this.burstTimers.add(timer);
   }
 
   /** Declarative click / extract / celebration burst respecting `effects.click_burst` & `motion.celebrate_animation`. */
@@ -2651,10 +2758,12 @@ export class BrowserSwarmOverlay {
 
     this.svgLayer.append(halo, core);
     this.spawnRing(x2, y2, color);
-    setTimeout(() => {
+    const timer = setTimeout(() => {
+      this.transientTimers.delete(timer);
       halo.remove();
       core.remove();
     }, 500);
+    this.transientTimers.add(timer);
   }
 
   private spawnHoldChargeRing(x: number, y: number, progress: number, color: string): void {
@@ -2672,7 +2781,11 @@ export class BrowserSwarmOverlay {
     circle.setAttribute("stroke-dasharray", `${(circ * progress).toFixed(1)} ${circ.toFixed(1)}`);
     circle.setAttribute("transform", `rotate(-90 ${x} ${y})`);
     this.svgLayer.appendChild(circle);
-    setTimeout(() => circle.remove(), 520);
+    const timer = setTimeout(() => {
+      this.transientTimers.delete(timer);
+      circle.remove();
+    }, 520);
+    this.transientTimers.add(timer);
   }
 
   private beginExitCursor(id: string): void {
