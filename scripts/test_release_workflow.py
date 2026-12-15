@@ -1844,7 +1844,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_only_verified_public_assets_can_become_stable_latest(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         config = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
-        self.assertIs(config["draft"], True)
+        self.assertIs(config["draft"], False)
         self.assertIs(config["force-tag-creation"], True)
         for package in config["packages"].values():
             self.assertNotIn("draft", package)
