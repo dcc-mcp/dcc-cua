@@ -8,11 +8,12 @@ this contract with `scripts/test_sdk_dependency_contract.py`.
 ## Upstream synchronization status
 
 The runtime, adapters and test fixtures use the [Driver 0.76.3 source tag](https://github.com/trycua/cua/tree/c41cbc0c629bcf7eafea959a6ed4919b9717eecf/libs/cua-driver/rust).
-All nine Driver packages resolve to [loonghao/cua@bb98a7bf7dd0c7520462dfe232cfc6f9942f42a5](https://github.com/loonghao/cua/commit/bb98a7bf7dd0c7520462dfe232cfc6f9942f42a5).
-This commit replays the tab activation verification and cancellable Windows
-browser process query from the previous compatibility branch. The upstream
-source already preserves typed Windows launch arguments. The two patch IDs
-match their originals.
+All nine Driver packages resolve to [loonghao/cua@56a1fabf3a39825cd841fe0675894b50ecfbadfe](https://github.com/loonghao/cua/commit/56a1fabf3a39825cd841fe0675894b50ecfbadfe).
+The compatibility branch retains the verified tab activation and cancellable
+Windows browser process query patches. Upstream already preserves typed
+Windows launch arguments. The WPF harness entry point from
+[loonghao/cua#19](https://github.com/loonghao/cua/pull/19) displays the
+`--file` argument so CLI and host checks can verify paths containing spaces.
 
 `scripts/test_sdk_dependency_contract.py` checks the six direct declarations,
 the transitive lockfile identities and versions. Run `cargo hakari generate --diff`
