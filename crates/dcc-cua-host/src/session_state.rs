@@ -773,7 +773,13 @@ impl ConnectionSessions {
 
 impl Default for ConnectionSessions {
     fn default() -> Self {
-        if sidecarkit::is_suppressed("AGENT_BUDDY") {
+        // Unit-test builds must never connect to a real Buddy daemon. Use the
+        // compile-time `cfg!(test)` signal as the authoritative check: Cargo
+        // 1.100 moved unit-test binaries out of `<target>/<profile>/deps/` into
+        // `<target>/<profile>/build/<pkg>/<hash>/out/`, which sidecarkit 0.3.0's
+        // path heuristic no longer recognizes. Keep the runtime check as well
+        // so spawned release binaries still honor `AGENT_BUDDY_DISABLE`/CI/nextest.
+        if cfg!(test) || sidecarkit::is_suppressed("AGENT_BUDDY") {
             // Automated tests must not connect to a real Buddy daemon; a noop
             // client keeps the session inert and must never be reconnected.
             let mut sessions = Self::with_buddy_client(agent_buddy_client::BuddyClient::noop());
