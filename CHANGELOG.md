@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.30.1](https://github.com/dcc-mcp/dcc-cua/compare/v1.30.0...v1.30.1) (2026-12-16)
+
+
+### Bug Fixes
+
+* **host:** suppress buddy reconnect deterministically in unit-test builds ([#594](https://github.com/dcc-mcp/dcc-cua/issues/594)) ([7cb06ad](https://github.com/dcc-mcp/dcc-cua/commit/7cb06add7aeccab860e855d40d50af7beba2d3e8))
+
 ## [1.30.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.29.0...v1.30.0) (2026-12-14)
 
 
