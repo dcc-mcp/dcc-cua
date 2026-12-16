@@ -38,8 +38,26 @@ pub(crate) struct WindowsUiaFallback {
     session: Arc<Mutex<UiaSession>>,
 }
 
+/// A hot UIA transport with no element tokens or root-activation evidence.
+/// It can only be consumed by a new snapshot for the exact same target.
+#[cfg(windows)]
+pub(crate) struct UiaReadback(WindowsUiaFallback);
+
 #[cfg(windows)]
 impl WindowsUiaFallback {
+    fn into_readback(self) -> Option<UiaReadback> {
+        // Never race a pending action or a cancelled blocking worker.
+        let session = Arc::try_unwrap(self.session)
+            .ok()?
+            .into_inner()
+            .ok()?
+            .into_readback()?;
+        Some(UiaReadback(Self {
+            target: self.target,
+            session: Arc::new(Mutex::new(session)),
+        }))
+    }
+
     pub(crate) fn new(process_id: u32, window_handle: u64) -> Self {
         let target = UiaTarget {
             process_id,
@@ -169,8 +187,26 @@ impl ComputerUseSession {
             .as_ref()
             .is_none_or(|fallback| !fallback.matches(target.pid, target.window_id))
         {
-            self.windows_uia = Some(WindowsUiaFallback::new(target.pid, target.window_id));
+            self.windows_uia = Some(
+                self.uia_readback
+                    .take()
+                    .map(|idle| idle.0)
+                    .filter(|worker| worker.matches(target.pid, target.window_id))
+                    .unwrap_or_else(|| WindowsUiaFallback::new(target.pid, target.window_id)),
+            );
         }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn take_confirmed_readback(
+        &mut self,
+        action: &ComputerUseAction,
+        result: &ComputerUseToolResult,
+    ) -> Option<UiaReadback> {
+        if !can_retain_readback(action, result) {
+            return None;
+        }
+        self.windows_uia.take()?.into_readback()
     }
 
     pub(crate) async fn visual_fallback_accessibility(
@@ -301,6 +337,18 @@ pub(crate) fn map_error(error: UiaError) -> ComputerUseError {
         | UiaError::ForegroundActivationRefused { .. } => ComputerUseErrorCode::BackendUnavailable,
     };
     ComputerUseError::new(code, error.to_string())
+}
+
+#[cfg(windows)]
+fn can_retain_readback(action: &ComputerUseAction, result: &ComputerUseToolResult) -> bool {
+    // Never retain a process that could have handled text or file paths.
+    matches!(action.action.as_str(), "click" | "toggle")
+        && action.text.is_none()
+        && action.expected_file_path.is_none()
+        && action.expected_filter.is_none()
+        && result.status == ComputerUseToolStatus::Succeeded
+        && result.value["success"] == true
+        && result.value["status"] != "pending"
 }
 
 #[cfg(any(windows, test))]

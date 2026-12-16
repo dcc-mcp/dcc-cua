@@ -164,9 +164,9 @@ pub use visible_capture::{
 };
 #[cfg(windows)]
 pub use wgc::{
-    HighResolutionTimerGuard, PersistentWgcCapture, PersistentWgcFrame, WgcCaptureClock,
-    WgcCaptureError, WgcCompositorTiming, WgcCompositorTimingUnavailable, WgcFrameMeasurement,
-    WgcPublishedFrameMeasurement,
+    HighResolutionTimerGuard, PersistentWgcCapture, PersistentWgcFrame, SharedWgcFrame,
+    SnapshotDevice, WgcCaptureClock, WgcCaptureError, WgcCompositorTiming,
+    WgcCompositorTimingUnavailable, WgcFrameMeasurement, WgcPublishedFrameMeasurement,
 };
 #[cfg(windows)]
 pub use windows::{

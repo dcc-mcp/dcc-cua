@@ -288,7 +288,7 @@ enum WindowsLiveCapture {
 }
 
 struct WindowsCapturedFrame {
-    bgra: Vec<u8>,
+    bgra: Arc<[u8]>,
     width: u32,
     height: u32,
     capture_mode: &'static str,
@@ -384,8 +384,10 @@ impl WindowsLiveCapture {
     fn next_frame(
         &mut self,
         target: WindowsLiveTarget,
+        refresh: &FrameRefresh,
         service: &mut dyn FnMut(Instant),
-    ) -> ComputerUseResult<WindowsCapturedFrame> {
+        yield_requested: &impl Fn() -> bool,
+    ) -> ComputerUseResult<Option<WindowsCapturedFrame>> {
         let validation_started = Instant::now();
         crate::interactive_desktop::require_exact_window_observation_available()?;
         if let Self::Prepared(guard) = self {
@@ -406,14 +408,14 @@ impl WindowsLiveCapture {
                     });
             }
             guard.validate().map_err(prepared_capture_error)?;
-            return Ok(WindowsCapturedFrame {
-                bgra: frame.capture.bgra,
+            return Ok(Some(WindowsCapturedFrame {
+                bgra: frame.capture.bgra.into(),
                 width: frame.capture.width,
                 height: frame.capture.height,
                 capture_mode: "passive_prepared_visible",
                 provenance,
                 measurement: None,
-            });
+            }));
         }
         let before = target.evidence(!matches!(self, Self::VerifiedVisible))?;
         if matches!(self, Self::VerifiedVisible) {
@@ -426,8 +428,8 @@ impl WindowsLiveCapture {
             let after = target.evidence(false)?;
             validate_live_native_evidence(&before, &after, true)?;
             validate_live_native_evidence(&visible.evidence, &after, true)?;
-            return Ok(WindowsCapturedFrame {
-                bgra: visible.capture.bgra,
+            return Ok(Some(WindowsCapturedFrame {
+                bgra: visible.capture.bgra.into(),
                 width: visible.capture.width,
                 height: visible.capture.height,
                 capture_mode: "verified_visible",
@@ -437,18 +439,33 @@ impl WindowsLiveCapture {
                     WindowsFrameGeometry::VerifiedVisible,
                     visible.generation,
                 ),
-            });
+            }));
         }
         validate_live_native_evidence(&before, &before, false)?;
         let source_started = Instant::now();
         let result = match self {
             Self::Persistent(capture) => {
-                match capture.next_measured_frame_with_service(FIRST_FRAME_TIMEOUT, Some(service)) {
-                    Ok(frame) => Ok((frame, "persistent_wgc")),
+                match capture.next_shared_frame_until(FIRST_FRAME_TIMEOUT, service, || {
+                    yield_requested() || refresh.is_requested()
+                }) {
+                    Ok(None) if !yield_requested() && refresh.take() => {
+                        capture.refresh_subscription().map_err(map_live_wgc_error)?;
+                        capture
+                            .next_shared_frame_until(FIRST_FRAME_TIMEOUT, service, yield_requested)
+                            .map(|frame| frame.map(|frame| (frame, "demand_refreshed_wgc")))
+                            .map_err(map_live_wgc_error)
+                    }
+                    Ok(frame) => Ok(frame.map(|frame| (frame, "persistent_wgc"))),
                     Err(error) if error.geometry_failure().is_some() => {
                         return Err(map_live_wgc_error(error));
                     }
-                    Err(_) => self.reinitialize(target, "reinitialized_wgc_recovery", service),
+                    Err(_) if yield_requested() => return Ok(None),
+                    Err(_) => self.reinitialize(
+                        target,
+                        "reinitialized_wgc_recovery",
+                        service,
+                        yield_requested,
+                    ),
                 }
             }
             Self::Uninitialized => self.reinitialize(
@@ -459,18 +476,22 @@ impl WindowsLiveCapture {
                     "persistent_wgc"
                 },
                 service,
+                yield_requested,
             ),
             Self::VerifiedVisible => unreachable!("visible producer returned above"),
             Self::Prepared(_) => unreachable!("prepared producer returned above"),
         };
-        let (frame, capture_mode) = result.inspect_err(|error| {
+        let Some((frame, capture_mode)) = result.inspect_err(|error| {
             if target.route == ExactWindowCaptureRoute::VerifiedVisible
                 && error.code == ComputerUseErrorCode::CaptureFailed
             {
                 // Acquire exclusion on the next frame before capturing visible pixels.
                 *self = Self::VerifiedVisible;
             }
-        })?;
+        })?
+        else {
+            return Ok(None);
+        };
         let source_capture_duration = source_started.elapsed();
         let after = target.evidence(true)?;
         validate_live_native_evidence(&before, &after, false)?;
@@ -483,7 +504,7 @@ impl WindowsLiveCapture {
             frame.height,
         )?;
         crate::interactive_desktop::require_exact_window_observation_available()?;
-        Ok(WindowsCapturedFrame {
+        Ok(Some(WindowsCapturedFrame {
             bgra: frame.bgra,
             width: frame.width,
             height: frame.height,
@@ -500,7 +521,7 @@ impl WindowsLiveCapture {
                     .elapsed()
                     .saturating_sub(source_capture_duration),
             }),
-        })
+        }))
     }
 
     fn reinitialize(
@@ -508,17 +529,18 @@ impl WindowsLiveCapture {
         target: WindowsLiveTarget,
         capture_mode: &'static str,
         service: &mut dyn FnMut(Instant),
-    ) -> ComputerUseResult<(dcc_cua_platform_windows::PersistentWgcFrame, &'static str)> {
+        yield_requested: &impl Fn() -> bool,
+    ) -> ComputerUseResult<Option<(dcc_cua_platform_windows::SharedWgcFrame, &'static str)>> {
         let mut capture = dcc_cua_platform_windows::PersistentWgcCapture::new(
             target.process_id,
             target.window_handle,
         )
         .map_err(map_live_wgc_error)?;
         let frame = capture
-            .next_measured_frame_with_service(FIRST_FRAME_TIMEOUT, Some(service))
+            .next_shared_frame_until(FIRST_FRAME_TIMEOUT, service, yield_requested)
             .map_err(map_live_wgc_error)?;
         *self = Self::Persistent(capture);
-        Ok((frame, capture_mode))
+        Ok(frame.map(|frame| (frame, capture_mode)))
     }
 }
 
@@ -556,6 +578,7 @@ impl FramePacer {
 
 pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
     let super::NativeCaptureLoop {
+        refresh,
         target,
         preparation,
         capture_exclusion,
@@ -567,7 +590,7 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
         publications,
     } = context;
     let _timer_guard = dcc_cua_platform_windows::HighResolutionTimerGuard::acquire();
-    let interval = Duration::from_secs_f64(1.0 / f64::from(fps));
+    let interval = frame_interval(fps);
     let mut pacer = FramePacer::new(interval, Instant::now());
     let mut sequence = 0_u64;
     // The owner is the only thread allowed to validate the original proof.
@@ -629,13 +652,29 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
                 None
             };
             let exclusion_acquire = capture_started.elapsed();
-            let frame = capture.next_frame(target, &mut |deadline| {
-                service_pending(exclusion.as_ref(), Some(deadline));
-            })?;
+            let frame = capture.next_frame(
+                target,
+                &refresh,
+                &mut |deadline| {
+                    service_pending(exclusion.as_ref(), Some(deadline));
+                },
+                &|| {
+                    shutdown.is_requested()
+                        || sender.is_closed()
+                        || interrupt_generation_changed(
+                            started_interrupt_generation,
+                            interrupt_generation(),
+                        )
+                        || publications.has_pending()
+                },
+            )?;
             Ok((frame, exclusion, exclusion_acquire))
         })();
         match captured {
-            Ok((mut frame, exclusion, exclusion_acquire)) => {
+            // A cooperative yield does not consume a sequence, pause the
+            // stream, or enter WGC recovery. Service control at loop entry.
+            Ok((None, _, _)) => continue,
+            Ok((Some(mut frame), exclusion, exclusion_acquire)) => {
                 if shutdown.is_requested()
                     || interrupt_generation_changed(
                         started_interrupt_generation,
@@ -646,6 +685,7 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
                 }
                 let mut admission_duration = Duration::ZERO;
                 let mut publication_validation_duration = Duration::ZERO;
+                let mut discard_input_frame = false;
                 let admission = admit_frame_publication(
                     || {
                         let started = Instant::now();
@@ -663,7 +703,15 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
                         let started = Instant::now();
                         let result = (|| {
                             if let Some(source) = capture_exclusion.as_ref() {
-                                source.validate_active().map_err(|error| {
+                                // An owned input transition can temporarily make
+                                // exclusion unprovable. Discard these exact bytes.
+                                // No peer is hidden and no target check is waived.
+                                let check = if capture.requires_capture_exclusion() {
+                                    source.validate_active().map(|()| false)
+                                } else {
+                                    source.live_input_blocks_frame()
+                                };
+                                discard_input_frame = check.map_err(|error| {
                                     ComputerUseError::new(
                                         ComputerUseErrorCode::InvalidTarget,
                                         error.to_string(),
@@ -706,6 +754,27 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
                     )
                 {
                     return;
+                }
+                if discard_input_frame {
+                    // Nothing from this frame may enter the decision cache,
+                    // recorder, sequence space or publication queue. Release
+                    // the leases before sleeping, then acquire a new frame.
+                    drop(frame);
+                    drop(admission);
+                    drop(exclusion);
+                    sender.send_modify(|status| {
+                        status.input_overlay_frames_discarded =
+                            status.input_overlay_frames_discarded.saturating_add(1);
+                    });
+                    if shutdown
+                        .wait_timeout_or_work(interval.min(Duration::from_millis(15)), || {
+                            publications.has_pending()
+                        })
+                    {
+                        return;
+                    }
+                    pacer.reset(Instant::now());
+                    continue;
                 }
                 let (captured_at, measurement) = if let Some(measurement) = frame.measurement {
                     let measured = measurement.source.at_publish();
@@ -753,7 +822,9 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
                     }
                 } else {
                     (
-                        Instant::now(),
+                        // A visible capture has no compositor clock. The start
+                        // of its capture is the conservative freshness bound.
+                        capture_started,
                         FrameCaptureMeasurement::unavailable(
                             "verified_visible_has_no_compositor_or_split_timing",
                         ),

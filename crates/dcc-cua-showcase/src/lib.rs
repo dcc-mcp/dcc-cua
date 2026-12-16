@@ -5,17 +5,19 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use frame_converter::FrameConverter;
 use mp4::{AvcConfig, FourCC, Mp4Config, Mp4Sample, Mp4Writer};
 use openh264::OpenH264API;
 use openh264::encoder::{
     BitRate, Encoder, EncoderConfig, FrameRate, FrameType, IntraFramePeriod, UsageType,
 };
-use openh264::formats::{BgraSliceU8, YUVBuffer};
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 mod capture_manifest;
+mod frame_converter;
+mod master;
 use capture_manifest::CaptureManifest;
 pub mod audio_track;
 pub mod process_audio;
@@ -1065,6 +1067,12 @@ fn encode_frames_with_audio_cancelled(
         .map(RecordingAuthorization::admit)
         .transpose()
         .map_err(capture_error)?;
+    let setting = std::env::var("DCC_CUA_RECORDING_MASTER");
+    let lossless = match setting.as_ref() {
+        Ok(value) => master::requested(Some(value), authorization.is_some(), audio.is_some())?,
+        Err(std::env::VarError::NotPresent) => false,
+        Err(error) => return Err(capture_error(error)),
+    };
     let (source_width, source_height) = first.dimensions();
     let (width, height) = fit_dimensions(source_width, source_height);
     let video_format = VideoFormat { width, height, fps };
@@ -1078,13 +1086,8 @@ fn encode_frames_with_audio_cancelled(
         .skip_frames(true);
     let mut encoder =
         Encoder::with_api_config(OpenH264API::from_source(), config).map_err(capture_error)?;
-    let first_bgra = resize_bgra(first.bgra(), source_width, source_height, width, height);
-    let first_stream = encoder
-        .encode(&YUVBuffer::from_rgb_source(BgraSliceU8::new(
-            &first_bgra,
-            (width as usize, height as usize),
-        )))
-        .map_err(capture_error)?;
+    let mut converter = FrameConverter::new(width, height);
+    let first_stream = encode_frame(&mut encoder, &mut converter, &first)?;
     let nominal_duration = (1000 / fps).max(1);
     let audio_limit = audio
         .as_ref()
@@ -1108,6 +1111,9 @@ fn encode_frames_with_audio_cancelled(
         )?
     });
     let mut capture_manifest = CaptureManifest::create(path)?;
+    if lossless {
+        capture_manifest.enable_master(path)?;
+    }
     capture_manifest.frame(&first, 0, 0, 0, width, height)?;
     if let Some(acknowledged) = first_frame_acknowledgement {
         let _ = acknowledged.send(Ok(()));
@@ -1228,6 +1234,7 @@ fn encode_frames_with_audio_cancelled(
                         media_anchor_ms = media_duration_ms;
                         active_segment = Some(begin_resumed_segment(
                             &mut encoder,
+                            &mut converter,
                             &frame,
                             SegmentStart {
                                 path,
@@ -1266,8 +1273,6 @@ fn encode_frames_with_audio_cancelled(
                             "showcase received an unacknowledged frame while paused",
                         ));
                     }
-                    let (frame_width, frame_height) = frame.dimensions();
-                    let bgra = resize_bgra(frame.bgra(), frame_width, frame_height, width, height);
                     let elapsed_ms = media_anchor_ms.saturating_add(
                         u64::try_from(
                             frame
@@ -1311,7 +1316,7 @@ fn encode_frames_with_audio_cancelled(
                             None,
                         )?;
                         encoder.force_intra_frame();
-                        let stream = encode_bgra(&mut encoder, &bgra, width, height)?;
+                        let stream = encode_frame(&mut encoder, &mut converter, &frame)?;
                         active_segment = Some(begin_segment(
                             &stream,
                             path,
@@ -1335,7 +1340,7 @@ fn encode_frames_with_audio_cancelled(
                         continue;
                     }
 
-                    let stream = encode_bgra(&mut encoder, &bgra, width, height)?;
+                    let stream = encode_frame(&mut encoder, &mut converter, &frame)?;
                     let segment = active_segment
                         .as_mut()
                         .expect("active segment checked above");
@@ -1479,17 +1484,13 @@ fn receive_first_frame(
     Err(capture_error("no showcase frame available"))
 }
 
-fn encode_bgra<'encoder>(
+fn encode_frame<'encoder>(
     encoder: &'encoder mut Encoder,
-    bgra: &[u8],
-    width: u32,
-    height: u32,
+    converter: &mut FrameConverter,
+    frame: &LiveObservationFrame,
 ) -> ShowcaseResult<openh264::encoder::EncodedBitStream<'encoder>> {
     encoder
-        .encode(&YUVBuffer::from_rgb_source(BgraSliceU8::new(
-            bgra,
-            (width as usize, height as usize),
-        )))
+        .encode(&converter.convert(frame.bgra(), frame.dimensions())?)
         .map_err(capture_error)
 }
 
@@ -1558,20 +1559,13 @@ fn begin_segment_with_limit(
 
 fn begin_resumed_segment(
     encoder: &mut Encoder,
+    converter: &mut FrameConverter,
     frame: &LiveObservationFrame,
     start: SegmentStart<'_>,
     progress: &Mutex<ShowcaseProgress>,
 ) -> ShowcaseResult<ActiveSegment> {
-    let (source_width, source_height) = frame.dimensions();
-    let bgra = resize_bgra(
-        frame.bgra(),
-        source_width,
-        source_height,
-        start.format.width,
-        start.format.height,
-    );
     encoder.force_intra_frame();
-    let stream = encode_bgra(encoder, &bgra, start.format.width, start.format.height)?;
+    let stream = encode_frame(encoder, converter, frame)?;
     let mut progress = lock_unpoisoned(progress);
     begin_segment(
         &stream,

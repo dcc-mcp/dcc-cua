@@ -173,6 +173,8 @@ impl ComputerUseSession {
             #[cfg(windows)]
             capture_preparation: None,
             action_evidence_epoch: ActionEvidenceEpoch::default(),
+            #[cfg(windows)]
+            snapshot_device: Default::default(),
             live_observation: None,
             post_action_live_sequence_fence: None,
             observation_transition_live_sequence_fence: None,
@@ -188,6 +190,8 @@ impl ComputerUseSession {
             native_task_authorization: None,
             #[cfg(windows)]
             windows_uia: None,
+            #[cfg(windows)]
+            uia_readback: None,
             upstream_session_state: UpstreamSessionState::Inactive,
             last_upstream_session_refresh: None,
             active: false,
@@ -790,8 +794,8 @@ impl ComputerUseSession {
     fn complete_action(&mut self, mut result: ComputerUseToolResult) -> ComputerUseToolResult {
         self.post_action_live_sequence_fence = self
             .live_observation
-            .as_ref()
-            .and_then(LiveObservation::latest_fence);
+            .as_mut()
+            .and_then(LiveObservation::mark_decision_boundary);
         result.value = attach_banner_status(result.value, self.banner_status());
         result
     }
@@ -870,6 +874,7 @@ impl ComputerUseSession {
         #[cfg(windows)]
         {
             self.windows_uia = None;
+            self.uia_readback = None;
         }
     }
 
@@ -1055,11 +1060,18 @@ impl ComputerUseSession {
     }
 
     fn rebaseline_live_observation_transition_fence(&mut self) {
+        let Some(live) = &mut self.live_observation else {
+            return;
+        };
+        // After a completed action the producer may already have captured the
+        // response. Only a later invalidation (e.g. desktop suspension) clears
+        // that completion fence and requires a new baseline at safe resume.
         if self.observation_transition_live_sequence_fence.is_some()
-            && let Some(fence) = self
-                .live_observation
-                .as_ref()
-                .and_then(LiveObservation::latest_fence)
+            && self
+                .post_action_live_sequence_fence
+                .and_then(|fence| fence.sequence_for(live.stream_id()))
+                .is_none()
+            && let Some(fence) = live.mark_decision_boundary()
         {
             self.observation_transition_live_sequence_fence = Some(fence);
         }

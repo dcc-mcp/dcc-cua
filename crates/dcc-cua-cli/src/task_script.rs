@@ -4,11 +4,17 @@ use crate::cli_args::{
     HostRouteConfig, diagnostics_directory, flag_value, parse_host_route_config,
 };
 use crate::mcp_server::ScriptServerSession;
+mod checked_plan;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::error::Error;
 use std::fs;
+use std::io::Read;
 use std::time::Duration;
+
+#[derive(Debug, thiserror::Error)]
+#[error("task script failed after emitting its receipt")]
+pub(crate) struct ReportedFailure;
 
 const MAX_SCRIPT_BYTES: usize = 512 * 1024;
 const MAX_SCRIPT_STEPS: usize = 64;
@@ -471,22 +477,55 @@ pub(crate) fn missing_expected_substrings(result: &Value, expected: &[String]) -
 pub(crate) async fn execute(flags: &[String]) -> Result<(), Box<dyn Error>> {
     let route_config = parse_host_route_config(flags)?;
     let diagnostics_dir = diagnostics_directory(flags)?;
-    let raw = if let Some(path) = flag_value(flags, "--json-file") {
-        let metadata = fs::metadata(&path)?;
-        if metadata.len() > MAX_SCRIPT_BYTES as u64 {
-            return Err(format!("task script file exceeds {MAX_SCRIPT_BYTES} byte limit").into());
+    let input = flag_value(flags, "--json-file");
+    let inline = flag_value(flags, "--json");
+    let raw = match (input, inline) {
+        (Some(path), None) => {
+            let mut source: Box<dyn Read> = if path == "-" {
+                Box::new(std::io::stdin().lock())
+            } else {
+                let file = fs::File::open(&path)?;
+                if !file.metadata()?.is_file() {
+                    return Err("task script requires a regular file or stdin".into());
+                }
+                Box::new(file)
+            };
+            let mut text = String::new();
+            (&mut source)
+                .take(MAX_SCRIPT_BYTES as u64 + 1)
+                .read_to_string(&mut text)?;
+            text
         }
-        fs::read_to_string(&path)?
-    } else if let Some(inline) = flag_value(flags, "--json") {
-        inline
-    } else {
-        return Err("task-script requires --json JSON or --json-file PATH".into());
+        (None, Some(json)) => json,
+        _ => return Err("task-script requires exactly one --json or --json-file".into()),
     };
-    let script = parse_task_script(&raw)?;
-    let outcome = run_script(script, diagnostics_dir, route_config).await?;
+    if raw.len() > MAX_SCRIPT_BYTES {
+        return Err("task script exceeds byte limit".into());
+    }
+    #[derive(Deserialize)]
+    struct Header {
+        version: u32,
+    }
+    let header: Header = serde_json::from_str(&raw).map_err(|_| "invalid task script header")?;
+    let check_only = crate::cli_args::has_flag(flags, "--check");
+    let outcome = if header.version == 2 {
+        let plan = checked_plan::parse(&raw)?;
+        if check_only {
+            json!({"ok":true,"check_only":true,"version":2,"steps_total":plan.len()})
+        } else {
+            checked_plan::run(plan, flags, diagnostics_dir, route_config).await?
+        }
+    } else {
+        let script = parse_task_script(&raw)?;
+        if check_only {
+            json!({"ok":true,"check_only":true,"version":1,"steps_total":script.steps.len()})
+        } else {
+            run_script(script, diagnostics_dir, route_config).await?
+        }
+    };
     stdoutln!("{}", serde_json::to_string_pretty(&outcome)?);
     if outcome["ok"] != true {
-        return Err("task-script failed".into());
+        return Err(ReportedFailure.into());
     }
     Ok(())
 }

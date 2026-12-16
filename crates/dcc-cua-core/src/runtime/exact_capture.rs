@@ -376,11 +376,44 @@ pub(crate) fn validate_exact_bgra_dimensions(
 }
 
 #[cfg(windows)]
+pub(super) struct LivePublicationEvidence {
+    source: dcc_cua_showcase::NativeFrameSource,
+    evidence: dcc_cua_platform_windows::ExactWindowPixelEvidence,
+    geometry: Option<dcc_cua_platform_windows::ResolvedWgcGeometry>,
+    evidence_time: Duration,
+    identity_time: Duration,
+}
+
+#[cfg(windows)]
+impl LivePublicationEvidence {
+    /// Preserve the physical geometry contract used by the native input fence.
+    /// A verified visible live source always requires a fully visible crop.
+    pub(super) fn attach_to(&self, provenance: &mut Value) {
+        let mode = match self.source {
+            dcc_cua_showcase::NativeFrameSource::VerifiedVisible => {
+                ExactWindowPixelCaptureMode::VisibleDesktopCrop
+            }
+            _ => ExactWindowPixelCaptureMode::WindowContent,
+        };
+        attach_capture_visibility(provenance, mode, self.evidence, &[]);
+        provenance["native_source"] = json!(self.source);
+        provenance["native_visible_bounds"] = json!(self.evidence.visible_bounds);
+        provenance["live_native_timing_us"] = json!({
+            "source_evidence": self.evidence_time.as_micros(),
+            "source_identity": self.identity_time.as_micros(),
+        });
+        if let Some(geometry) = self.geometry {
+            provenance["wgc_geometry"] = json!(geometry);
+        }
+    }
+}
+
+#[cfg(windows)]
 pub(super) fn validate_live_frame_provenance(
     proof: &dcc_cua_showcase::NativeFrameProvenance,
     target: &WindowTarget,
     final_evidence: &dcc_cua_platform_windows::ExactWindowPixelEvidence,
-) -> ComputerUseResult<()> {
+) -> ComputerUseResult<LivePublicationEvidence> {
     let captured = dcc_cua_platform_windows::ExactWindowPixelEvidence {
         process_id: proof.process_id,
         window_handle: proof.window_handle,
@@ -409,12 +442,19 @@ pub(super) fn validate_live_frame_provenance(
             "the live frame proof does not match the final exact target",
         ));
     }
-    validate_live_source_geometry(proof)?;
+    let geometry = validate_live_source_geometry(proof)?;
     validate_live_native_evidence(
         &captured,
         final_evidence,
         proof.source == dcc_cua_showcase::NativeFrameSource::VerifiedVisible,
-    )
+    )?;
+    Ok(LivePublicationEvidence {
+        source: proof.source,
+        evidence: *final_evidence,
+        geometry,
+        evidence_time: Duration::ZERO,
+        identity_time: Duration::ZERO,
+    })
 }
 
 #[cfg(windows)]
@@ -436,7 +476,7 @@ pub(crate) fn native_wgc_frame_geometry(
 #[cfg(windows)]
 pub(super) fn validate_live_source_geometry(
     proof: &dcc_cua_showcase::NativeFrameProvenance,
-) -> ComputerUseResult<()> {
+) -> ComputerUseResult<Option<dcc_cua_platform_windows::ResolvedWgcGeometry>> {
     use dcc_cua_showcase::NativeFrameSource;
     let invalid = || {
         ComputerUseError::new(
@@ -479,18 +519,22 @@ pub(super) fn validate_live_source_geometry(
             if proof.source_rect != resolved.source_rect {
                 return Err(invalid());
             }
+            return Ok(Some(resolved));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 #[cfg(windows)]
 pub(super) fn validate_native_live_publication(
     proof: &dcc_cua_showcase::NativeFrameProvenance,
     target: &WindowTarget,
-) -> ComputerUseResult<()> {
+) -> ComputerUseResult<LivePublicationEvidence> {
+    let started = Instant::now();
     let final_evidence = live_native_evidence(target.pid, target.window_id)?;
-    validate_live_frame_provenance(proof, target, &final_evidence)?;
+    let mut publication = validate_live_frame_provenance(proof, target, &final_evidence)?;
+    publication.evidence_time = started.elapsed();
+    let identity_started = Instant::now();
     if proof.source == dcc_cua_showcase::NativeFrameSource::Wgc {
         // The route classifier is conservative when another root from the
         // same executable is visible. A PersistentWgcCapture created from
@@ -500,7 +544,8 @@ pub(super) fn validate_native_live_publication(
         dcc_cua_platform_windows::exact_window_capture_route(target.pid, target.window_id)
             .map_err(|error| map_capture_identity_error(target.pid, target.window_id, error))?;
     }
-    Ok(())
+    publication.identity_time = identity_started.elapsed();
+    Ok(publication)
 }
 
 /// Runs synchronously inside the existing snapshot/live capture worker. No PNG round trip.
@@ -572,7 +617,15 @@ pub(super) async fn capture_exact_window(
     window_id: u64,
     purpose: FramePurpose,
 ) -> ComputerUseResult<ExactWindowCapture> {
-    capture_exact_window_with_diagnostics(process_id, window_id, false, purpose, None).await
+    capture_exact_window_with_diagnostics(
+        process_id,
+        window_id,
+        false,
+        purpose,
+        None,
+        Default::default(),
+    )
+    .await
 }
 
 #[cfg(windows)]
@@ -582,9 +635,11 @@ pub(super) async fn capture_exact_window_with_diagnostics(
     diagnostics_enabled: bool,
     purpose: crate::capture_diagnostics::FramePurpose,
     strict_visible_after: Option<(dcc_cua_platform_windows::ExactWindowPixelEvidence, u64)>,
+    snapshot_device: dcc_cua_platform_windows::SnapshotDevice,
 ) -> ComputerUseResult<ExactWindowCapture> {
     crate::spawn_blocking_with_trusted_buddy_pid(move || {
 struct ExactWgcCaptureRequest {
+    device: dcc_cua_platform_windows::SnapshotDevice,
     process_id: u32,
     window_id: u64,
     before: dcc_cua_platform_windows::ExactWindowPixelEvidence,
@@ -600,6 +655,7 @@ fn capture_exact_wgc_content(
     request: ExactWgcCaptureRequest,
 ) -> ComputerUseResult<ExactWindowCapture> {
     let ExactWgcCaptureRequest {
+        device,
         process_id,
         window_id,
         before,
@@ -610,16 +666,8 @@ fn capture_exact_wgc_content(
         allow_same_executable_route,
         fallback,
     } = request;
-    let mut capture = dcc_cua_platform_windows::PersistentWgcCapture::new(process_id, window_id)
-        .map_err(|error| {
-            if let Some(reason) = error.geometry_failure() {
-                ComputerUseError::new(ComputerUseErrorCode::StaleObservation, reason.to_string())
-            } else {
-                ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
-            }
-        })?;
-    let frame = capture
-        .next_measured_frame(Duration::from_secs(5))
+    let frame = device
+        .capture(process_id, window_id, Duration::from_secs(5))
         .map_err(|error| {
             if let Some(reason) = error.geometry_failure() {
                 ComputerUseError::new(ComputerUseErrorCode::StaleObservation, reason.to_string())
@@ -908,6 +956,7 @@ fn capture_exact_print_window_content(
                             });
                     if can_try_wgc {
                         match capture_exact_wgc_content(ExactWgcCaptureRequest {
+                                device: snapshot_device.clone(),
                                 process_id,
                                 window_id,
                                 before,
@@ -1000,6 +1049,7 @@ fn capture_exact_print_window_content(
             });
         }
         let (wgc_error, mut wgc_blank_error) = match capture_exact_wgc_content(ExactWgcCaptureRequest {
+            device: snapshot_device.clone(),
             process_id,
             window_id,
             before,

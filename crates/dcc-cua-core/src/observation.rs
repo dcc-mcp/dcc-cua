@@ -90,7 +90,7 @@ impl ComputerUseSession {
     /// policy checks must resolve against this complete tree.
     #[must_use]
     pub fn latest_full_accessibility_root(&self) -> Option<&Value> {
-        self.last_accessibility_snapshot.as_ref()
+        self.last_accessibility_snapshot.as_deref()
     }
 
     /// Return the latest pixel or semantic observation fence.

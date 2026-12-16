@@ -57,6 +57,38 @@ task's method and action grant and serialize physical input with other callers.
 
 ## Recognize complex work
 
+For complex work, plan the whole goal before acting. Prefer a reviewed
+local script for each long, predictable stretch. Resolve a matching approved
+recipe locally first. If a decision remains, let the configured planner
+choose one complete allowed path in one turn. Never run model-supplied
+code. Keep each batch in one authorized window, document and permission
+scope. Recheck every transition. Stop before an unknown branch, approval
+boundary, sensitive action, target change, or the 64-step v2 limit.
+Return only the checkpoint result and next decision to the planner.
+Reuse an active advisory thread only for the same owner, workflow, policy
+and verified model. Never resume a closed thread as a shortcut to a grant.
+See the source checkout's `docs/design/agent-batch-handoff.md`.
+
+For known, low-risk UIA transitions, use a checked v2 script when supported.
+When the next batch depends on live state, prefer a bounded local decision
+program. If the runtime advertises `start_task.decision_mode`, supply
+`program` for such a loop, `single_step` for a direct one-off, or an accurate
+`fallback_missing_recipe`, `fallback_unsupported`, `fallback_ambiguous` or
+`fallback_review` for a fallback. Never send private text as a reason.
+
+Cooperating Windows write tasks can wait automatically across connections
+on the same exact window. Let the pending call finish without model polling
+or reissuing it. After admission re-read the target and verify the current
+document and preconditions. Use `stop_task` immediately after the final
+readback. Queue failure or loss of ownership stops the chain.
+
+When asked about past use or performance, first run the local read-only
+`dccmcp cua -- history --days 7 --recent 8` if the installed runtime supports
+it. Report classification coverage, unknown tasks, actual fallback reasons
+and completion separately. Benchmark traffic is separate. Null model usage
+means no meter was supplied. Do not infer tokens from message bytes or use
+the number of retained connections as a decision hit rate.
+
 Use a bounded decision program automatically when the next actions depend on
 repeated observations, the task spans targets or documents, or several UI and
 typed routes must be coordinated. The user does not need to request a program,
@@ -161,6 +193,14 @@ an isolated test. It is not production continuation guidance and must not be
 run to retry work in an existing scene.
 
 ## Parallelize only isolated domains
+
+When the Host supports scheduling, park dependent requests on completion
+events. Do not poll an Agent, send a model prompt or hold an input grant
+while waiting. Wake only on verified completion. Recheck current authority,
+target, document and fresh controls after waking. A failed, interrupted or
+uncertain predecessor stops dependent work. Treat a held key or multi-contact
+gesture as one foreground turn until all releases are confirmed. Never
+emulate missing touch support with concurrent clicks.
 
 Workers may plan concurrently. They may execute UI work concurrently only when
 each worker has its own exact PID or window and browser-tab binding, persistent

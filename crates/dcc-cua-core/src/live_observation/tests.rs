@@ -68,7 +68,12 @@ fn wgc_publication_requires_advancing_source_time_and_exposes_phase_costs(
         )
     };
     let mut status = LiveObservationStatus::default();
-    status.publish_frame(frame(1, 100), Duration::ZERO, "persistent_wgc");
+    let first = frame(1, 100);
+    // Half the 50 us bracket, plus one 100 ns compositor tick.
+    let earliest = first.captured_at() - Duration::from_nanos(25_100);
+    assert!(!first.captured_after(earliest));
+    assert!(first.captured_after(earliest - Duration::from_nanos(100)));
+    status.publish_frame(first, Duration::ZERO, "persistent_wgc");
     status.publish_frame(frame(2, next_qpc), Duration::ZERO, "persistent_wgc");
     assert_eq!(
         status.latest().unwrap().sequence(),
@@ -171,9 +176,18 @@ pub(crate) struct LiveObservationTestPublisher {
 
 impl LiveObservationTestPublisher {
     pub(crate) fn publish_frame(&self, sequence: u64, capture_mode: &'static str) {
+        self.publish_captured_frame(sequence, capture_mode, Instant::now());
+    }
+
+    pub(crate) fn publish_captured_frame(
+        &self,
+        sequence: u64,
+        capture_mode: &'static str,
+        captured_at: Instant,
+    ) {
         self.sender.send_modify(|status| {
             status.publish_frame(
-                LiveObservationFrame::new(sequence, vec![0; 4], 1, 1, std::time::Instant::now()),
+                LiveObservationFrame::new(sequence, vec![0; 4], 1, 1, captured_at),
                 Duration::ZERO,
                 capture_mode,
             );
@@ -258,10 +272,15 @@ impl LiveObservation {
                 stream_id,
                 fps: 1,
                 max_dimension: 1,
+                decision_boundary: None,
                 receiver,
                 shutdown,
                 task,
                 encoded_cache: Arc::new(Mutex::new(None)),
+                #[cfg(windows)]
+                pixel_snapshot_limit: None,
+                #[cfg(windows)]
+                refresh: FrameRefresh::default(),
                 #[cfg(windows)]
                 publication: native_publication::channel(Arc::new(|| {})).0,
                 #[cfg(windows)]
@@ -290,10 +309,15 @@ async fn stop_requests_shutdown_and_waits_for_worker_acknowledgement() {
         stream_id: 1,
         fps: 1,
         max_dimension: 1,
+        decision_boundary: None,
         receiver,
         shutdown,
         task,
         encoded_cache: Arc::new(Mutex::new(None)),
+        #[cfg(windows)]
+        pixel_snapshot_limit: None,
+        #[cfg(windows)]
+        refresh: FrameRefresh::default(),
         #[cfg(windows)]
         publication: native_publication::channel(Arc::new(|| {})).0,
         #[cfg(windows)]
@@ -526,8 +550,9 @@ async fn source_effective_fps_is_a_compatible_published_frame_cadence_alias() {
 #[rstest]
 fn showcase_projection_shares_the_live_frame_buffer() {
     let mut status = LiveObservationStatus::default();
+    let capture: Arc<[u8]> = Arc::from([7; 16]);
     status.publish_frame(
-        LiveObservationFrame::new(9, vec![7; 16], 2, 2, std::time::Instant::now()),
+        LiveObservationFrame::new(9, Arc::clone(&capture), 2, 2, std::time::Instant::now()),
         Duration::ZERO,
         "test_capture",
     );
@@ -536,6 +561,7 @@ fn showcase_projection_shares_the_live_frame_buffer() {
     let projected = project_showcase_status(&status);
     let projected = projected.latest().expect("projected frame").shared_bgra();
 
+    assert!(Arc::ptr_eq(&capture, &source));
     assert!(Arc::ptr_eq(&source, &projected));
 }
 

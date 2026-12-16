@@ -44,9 +44,12 @@ mod secret_vault;
 mod semantic_memory;
 mod semantic_profile;
 mod skill_capability;
+mod stdio_inheritance;
 mod task_script;
 mod update;
 mod update_notice;
+#[cfg(windows)]
+mod window_turn;
 mod workflow;
 
 pub(crate) use resident_host::{desktop_context_non_interactive, resolve_host_endpoint};
@@ -102,6 +105,7 @@ enum TerminalErrorOutput {
 
 #[derive(Debug, PartialEq, Eq)]
 enum CommandFailure {
+    AlreadyReported,
     Command(String),
     Panic(String),
 }
@@ -132,6 +136,7 @@ pub fn run() {
         Err(failure) => failure,
     };
     match failure {
+        CommandFailure::AlreadyReported => {}
         CommandFailure::Command(error_line) => {
             if terminal_error_output == TerminalErrorOutput::OneShotEnvelope
                 && write_error_line(&mut std::io::stdout().lock(), &error_line).is_err()
@@ -200,6 +205,9 @@ where
 {
     match std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)) {
         Ok(Ok(())) => Ok(()),
+        Ok(Err(error)) if error.is::<task_script::ReportedFailure>() => {
+            Err(CommandFailure::AlreadyReported)
+        }
         Ok(Err(error)) => Err(CommandFailure::Command(fatal_error_line(error.as_ref()))),
         Err(_) => Err(CommandFailure::Panic(internal_failure_line())),
     }
@@ -368,6 +376,12 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
     }
     if command == "task-script" {
         task_script::execute(&flags).await?;
+        return Ok(());
+    }
+    if command == "history" {
+        let report =
+            connection_diagnostics::history::query(&flags, diagnostics_directory(&flags)?)?;
+        stdoutln!("{}", serde_json::to_string(&report)?);
         return Ok(());
     }
     if command == "connections" {

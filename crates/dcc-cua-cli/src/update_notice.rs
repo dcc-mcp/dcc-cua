@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
+use crate::update::automatic::Outcome;
 use crate::update::policy::{
     POLICY_COMMAND, UPDATE_COMMAND, UpdatePolicy, effective_policy_in, version_status,
 };
@@ -32,6 +33,10 @@ pub(crate) struct UpdateMetadata {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 struct CachedCheck {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    automatic: Option<Outcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    checked_policy: Option<UpdatePolicy>,
     checked_at: u64,
     latest: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -75,6 +80,8 @@ impl CachedCheck {
             resolve_version_status(UpdatePolicy::Ask, current, latest.as_deref());
         Self {
             checked_at,
+            automatic: None,
+            checked_policy: None,
             latest_version: latest.clone(),
             latest,
             current_version: Some(current.to_owned()),
@@ -102,6 +109,27 @@ impl CachedCheck {
             .is_some_and(|elapsed| elapsed < interval)
     }
 
+    fn due(&self, now: u64, current: &str, policy: UpdatePolicy) -> bool {
+        if policy == UpdatePolicy::Off {
+            return false;
+        }
+        if !self.fresh(now) {
+            return true;
+        }
+        if policy != UpdatePolicy::Auto {
+            return false;
+        }
+        if self.checked_policy != Some(policy) || self.current_version.as_deref() != Some(current) {
+            return true;
+        }
+        let interval = match self.automatic {
+            Some(Outcome::Deferred) => 60,
+            Some(Outcome::Failed) => 900,
+            _ => 3600,
+        };
+        now.saturating_sub(self.checked_at) >= interval
+    }
+
     fn metadata_for(&self, current: &str, policy: UpdatePolicy) -> UpdateMetadata {
         let (update_available, same_major, auto_eligible) =
             resolve_version_status(policy, current, self.latest.as_deref());
@@ -127,6 +155,17 @@ impl CachedCheck {
             resolve_version_status(policy, current, Some(latest));
         if !update_available {
             return None;
+        }
+        if auto_eligible
+            && self.current_version.as_deref() == Some(current)
+            && matches!(
+                self.automatic,
+                Some(Outcome::Installed | Outcome::InstalledWithWarnings)
+            )
+        {
+            return Some(format!(
+                "dcc-cua v{latest} installed. Reconnect this v{current} session to use the new runtime. Check 'dcc-cua update check' for maintenance status."
+            ));
         }
         let message = match (policy, auto_eligible) {
             (UpdatePolicy::Off, _) => return None,
@@ -226,7 +265,7 @@ fn for_command(arguments: &[String]) -> Option<Notice> {
     {
         return None;
     }
-    schedule().map(Notice)
+    enabled_home().map(Notice)
 }
 
 pub(crate) fn handle_worker(arguments: &[String]) -> bool {
@@ -238,12 +277,25 @@ pub(crate) fn handle_worker(arguments: &[String]) -> bool {
     }
 }
 
-pub(crate) fn run_with_notice<E>(
+pub(crate) fn run_with_notice<E: From<String>>(
     arguments: Vec<String>,
     start: impl FnOnce(Vec<String>) -> Result<(), E>,
 ) -> Result<(), E> {
+    let protocol_host = matches!(
+        arguments.first().map(String::as_str),
+        Some("host" | "host-jsonl" | "task-jsonl" | "host-service")
+    );
     let notice = for_command(&arguments);
+    let lease = if protocol_host || notice.is_some() {
+        update::automatic::activity()?
+    } else {
+        None
+    };
     start(arguments)?;
+    drop(lease);
+    if protocol_host || notice.is_some() {
+        after_task();
+    }
     if let Some(notice) = notice {
         notice.report();
     }
@@ -287,9 +339,46 @@ fn cached_mcp_notice(home: &Path) -> Option<String> {
     Some(format!("{notice}\nupdate_metadata: {metadata_json}"))
 }
 
+pub(crate) fn maintenance_status() -> serde_json::Value {
+    let last = cua_config::default_home_dir().and_then(|home| CachedCheck::read(&home));
+    let managed = update::automatic::managed_executable().is_some();
+    serde_json::json!({
+        "managed_installation": managed,
+        "enabled": managed && !is_disabled_in_env() && update::policy::effective_policy() == UpdatePolicy::Auto,
+        "environment_disabled": is_disabled_in_env(),
+        "last_checked_at": last.as_ref().map(|check| check.checked_at),
+        "last_checked_version": last.as_ref().and_then(|check| check.latest.as_ref()),
+        "last_outcome": last.as_ref().and_then(|check| check.automatic),
+    })
+}
+
+/// Piggyback on task boundaries, including long-lived MCP connections.
+/// No timer, network access or installation work runs on the request path.
+pub(crate) fn after_task() {
+    let _ = schedule();
+}
+
+fn due(home: &Path) -> bool {
+    let policy = effective_policy_in(home);
+    if policy == UpdatePolicy::Off
+        || (policy == UpdatePolicy::Auto && update::automatic::managed_executable().is_none())
+    {
+        return false;
+    }
+    CachedCheck::read(home).is_none_or(|check| {
+        check.due(now(), CURRENT, policy)
+            || (policy == UpdatePolicy::Auto
+                && check.automatic == Some(Outcome::Deferred)
+                && update::automatic::managed_executable()
+                    .as_deref()
+                    .and_then(Path::parent)
+                    .is_some_and(|root| update::lock_installation(root).is_ok()))
+    })
+}
+
 fn schedule() -> Option<PathBuf> {
     let home = enabled_home()?;
-    if !CachedCheck::read(&home).is_some_and(|check| check.fresh(now())) {
+    if due(&home) {
         let mut worker = Command::new(std::env::current_exe().ok()?);
         worker
             .arg(WORKER_COMMAND)
@@ -322,7 +411,7 @@ fn refresh_cache() -> Option<()> {
         .open(home.join("update-check.lock"))
         .ok()?;
     lock.try_lock().ok()?;
-    if CachedCheck::read(&home).is_some_and(|check| check.fresh(now())) {
+    if !due(&home) {
         return Some(());
     }
 
@@ -336,7 +425,19 @@ fn refresh_cache() -> Option<()> {
             .ok()
             .flatten()
     });
-    CachedCheck::from_latest(now(), latest).write(&home)
+    drop(runtime);
+    let policy = effective_policy_in(&home);
+    if policy == UpdatePolicy::Off {
+        return None;
+    }
+    // Never use a cached value as the source of an installation.
+    let automatic = latest
+        .as_deref()
+        .and_then(|version| update::automatic::apply(&home, version));
+    let mut check = CachedCheck::from_latest(now(), latest);
+    check.automatic = automatic;
+    check.checked_policy = Some(policy);
+    check.write(&home)
 }
 
 async fn published_bundle_version() -> Option<String> {

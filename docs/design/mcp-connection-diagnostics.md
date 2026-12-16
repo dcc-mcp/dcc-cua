@@ -185,7 +185,7 @@ writer retains the newest 128 terminal records observed in each bounded scan;
 even a truncated scan can prune older confirmed terminal records from its
 observed subset. Unscanned history may remain until a later publication. A
 record with unknown process status is not treated as an ended process for
-deletion. Retention runs during bridge publication, not during the read-only
+deletion. Retention runs when the bridge publishes its terminal state, including on drop. Opening a connection only publishes its active record. No pruning occurs during the read-only
 query.
 `scan_truncated` indicates incomplete directory enumeration. Windows uses
 FILETIME, Linux uses boot ID plus start ticks, and macOS uses native process

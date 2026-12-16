@@ -157,6 +157,7 @@ pub(crate) mod capture_diagnostics {
     }
 }
 struct ComputerUseSession {
+    snapshot_device: dcc_cua_platform_windows::SnapshotDevice,
     execution_fence: Option<SessionExecutionFence>,
     escalated: bool,
     target: Option<WindowTarget>,
@@ -220,6 +221,7 @@ fn session() -> (ComputerUseSession, WindowTarget) {
             escalated: true,
             target: Some(target.clone()),
             publications: 0,
+            snapshot_device: Default::default(),
         },
         target,
     )
@@ -411,6 +413,7 @@ fn mode_recapture_cannot_reuse_or_go_behind_a_discarded_generation() {
             false,
             FramePurpose::Publication,
             Some((a, anchor)),
+            Default::default(),
         ));
         assert_eq!(
             result.err().unwrap().code,

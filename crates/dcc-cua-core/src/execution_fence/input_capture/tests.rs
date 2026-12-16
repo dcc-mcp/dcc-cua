@@ -94,3 +94,14 @@ fn owner_exit_and_capture_borrow_race_keeps_resources_until_last_borrow() {
     drop(capture);
     assert!(!protected.load(Ordering::Acquire));
 }
+
+impl<R> Pool<R> {
+    pub(crate) fn has_resources(&self) -> Result<bool, FenceError> {
+        Ok(self
+            .0
+            .lock()
+            .map_err(|_| unavailable())?
+            .upgrade()
+            .is_some())
+    }
+}

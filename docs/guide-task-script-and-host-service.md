@@ -44,7 +44,16 @@ Avoid chaining legacy one-shot commands (`snapshot`, `act`, `verify`) for multi-
 
 ---
 
-## 3. Concise `task-script` Macro Format
+## 3. Plan once and verify every action
+
+Use [Host-selected models and checked plans](design/agent-planned-steps.md) for a
+Windows background task that re-locates named controls, checks explicit
+preconditions and waits for application receipts. The optional Agent Host
+helper chooses a local recipe or a permitted model. Its keys stay outside
+the driver. Validate a plan without opening a task with
+`dccmcp cua -- task-script --check --json-file checked-plan.json`.
+
+### Version 1 macro format
 
 The default `default_delivery_mode` is `auto`. Begin with a passive snapshot
 and a supported background action. Browser DOM actions and semantic element

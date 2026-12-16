@@ -5,6 +5,28 @@ use std::future::Future;
 use std::task::{Context, Poll, Waker};
 
 type ComputerUseResult<T> = Result<T, &'static str>;
+enum ComputerUseErrorCode {
+    InvalidAction,
+}
+struct ComputerUseError;
+impl ComputerUseError {
+    fn new(_: ComputerUseErrorCode, message: &'static str) -> &'static str {
+        message
+    }
+}
+#[derive(Default)]
+struct LiveObservation {
+    enabled: bool,
+    boundaries: usize,
+}
+impl LiveObservation {
+    fn use_for_pixel_snapshot(&self, diagnostics: bool) -> bool {
+        self.enabled && !diagnostics
+    }
+    fn mark_decision_boundary(&mut self) {
+        self.boundaries += 1;
+    }
+}
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct WindowTarget {
     pid: u32,
@@ -26,7 +48,7 @@ struct ComputerUseSession {
     capture_preparation_settled: bool,
     escalated: bool,
     windows_uia: Option<()>,
-    live_observation: Option<()>,
+    live_observation: Option<LiveObservation>,
     pixel_observation_route: Option<PixelObservationRoute>,
     upstream_session_state: UpstreamSessionState,
     semantic_calls: usize,
@@ -69,6 +91,14 @@ impl ComputerUseSession {
     }
     async fn live_observation_screenshot(&self) -> ComputerUseResult<ComputerUseScreenshot> {
         Ok(ComputerUseScreenshot::Live)
+    }
+    async fn capture_window_pixels_with_diagnostics(
+        &self,
+        target: &WindowTarget,
+        route: PixelObservationRoute,
+        _: bool,
+    ) -> ComputerUseResult<ComputerUseScreenshot> {
+        self.capture_window_pixels(target, route).await
     }
     async fn capture_window_pixels(
         &self,
@@ -123,7 +153,7 @@ fn unsettled_capture_preparation_precedes_all_snapshot_routes() {
                 session.escalated = true;
             }
             2 => session.pixel_observation_route = Some(PixelObservationRoute::ExplicitPixelsOnly),
-            3 => session.live_observation = Some(()),
+            3 => session.live_observation = Some(LiveObservation::default()),
             _ => unreachable!(),
         }
         assert_eq!(
@@ -132,6 +162,24 @@ fn unsettled_capture_preparation_precedes_all_snapshot_routes() {
         );
         assert_eq!((session.semantic_calls, session.visual_calls), (0, 0));
     }
+}
+
+#[rstest]
+fn live_pixel_decisions_use_the_same_route_for_snapshot_and_capture_after() {
+    let mut session = ComputerUseSession::new();
+    let route = PixelObservationRoute::ExplicitPixelsOnly;
+    session.pixel_observation_route = Some(route);
+    session.live_observation = Some(LiveObservation::default());
+    let native = ComputerUseScreenshot::Pixels(session.target.unwrap(), route);
+    assert_eq!(ready(session.screenshot_pixels_only()).unwrap(), native);
+    session.live_observation.as_mut().unwrap().enabled = true;
+    assert_eq!(ready(session.screenshot_pixels_only()).unwrap(), ComputerUseScreenshot::Live);
+    assert_eq!(ready(session.screenshot_with_bounds(50, 5)).unwrap(), ComputerUseScreenshot::Live);
+    assert_eq!(ready(session.screenshot_pixels_only_with_diagnostics(true)).unwrap(), native);
+    assert_eq!(session.live_observation.as_ref().unwrap().boundaries, 2);
+    session.capture_preparation_settled = false;
+    assert!(ready(session.screenshot_pixels_only()).is_err());
+    assert_eq!((session.semantic_calls, session.visual_calls), (0, 0));
 }
 
 #[rstest]

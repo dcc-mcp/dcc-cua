@@ -49,6 +49,26 @@ const STDERR_LIMIT: u64 = 64 * 1024;
 const BACKEND: &str = include_str!("../assets/windows_uia_backend.ps1");
 const HELPERS: &str = include_str!("../assets/windows_uia_helpers.ps1");
 
+fn worker_script() -> String {
+    // These bytes belong to this binary, never a file on the runtime search
+    // path. Bootstrap completes before receiving any target or input request.
+    #[cfg(uia_precompiled)]
+    let native = {
+        let bytes = include_bytes!(concat!(env!("OUT_DIR"), "/DccCuaUia.dll"));
+        let assembly = base64::engine::general_purpose::STANDARD.encode(bytes);
+        format!(
+            "$null = [System.Reflection.Assembly]::Load([Convert]::FromBase64String('{assembly}'))"
+        )
+    };
+    #[cfg(not(uia_precompiled))]
+    let native = concat!(
+        "Add-Type -TypeDefinition @\"\n",
+        include_str!("../assets/windows_uia_native.cs"),
+        "\n\"@"
+    );
+    BACKEND.replace("# DCC_CUA_UIA_HELPERS", &format!("{native}\n{HELPERS}"))
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum ActivationRaiseMode {
     NonTopMost,
@@ -307,6 +327,17 @@ impl UiaSession {
         Ok(value)
     }
 
+    /// Keep only the process that talks to the exact-window provider. A new
+    /// snapshot is mandatory before any element or activation can be used.
+    #[must_use]
+    pub fn into_readback(self) -> Option<Self> {
+        let worker = self.worker?;
+        Some(Self {
+            worker: Some(worker),
+            ..Self::new(self.target)
+        })
+    }
+
     pub fn mark_batch_mutated(&mut self) {
         if let Some(snapshot) = self.snapshot.as_mut() {
             snapshot.batch_mutated = true;
@@ -326,7 +357,7 @@ impl UiaSession {
         action: &UiaAction,
         preserve_snapshot: bool,
     ) -> Result<Value, UiaError> {
-        let history = self.previous_snapshot.clone();
+        let history = &self.previous_snapshot;
         let state = self.snapshot.as_ref().ok_or_else(|| {
             UiaError::StaleSnapshot("take a fresh Windows UIA snapshot before acting".into())
         })?;
@@ -1574,13 +1605,20 @@ pub(crate) struct UiaWorker {
     stderr: Vec<u8>,
 }
 
+mod uia_shell;
+
 impl UiaWorker {
     pub(crate) fn start() -> Result<Self, UiaError> {
+        let command = uia_shell::command()?;
+        Self::start_with(&command)
+    }
+
+    fn start_with(command: &std::path::Path) -> Result<Self, UiaError> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        let script = BACKEND.replace("# DCC_CUA_UIA_HELPERS", HELPERS);
-        let child = Command::new("powershell.exe")
+        let script = worker_script();
+        let child = Command::new(command)
             .args([
                 "-NoLogo",
                 "-NoProfile",

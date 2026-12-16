@@ -140,8 +140,15 @@ pub fn top_level_window_snapshots_from_inventory(rows: &[Value]) -> Vec<TopLevel
 /// control over any window.
 #[must_use]
 pub fn capture_top_level_window_snapshot() -> Option<Vec<TopLevelWindowSnapshot>> {
-    let rows = crate::window_target::native_inventory(None, true)?.ok()?;
-    Some(top_level_window_snapshots_from_inventory(&rows))
+    #[cfg(windows)]
+    {
+        crate::window_target::application_effect_inventory().ok()
+    }
+    #[cfg(not(windows))]
+    {
+        let rows = crate::window_target::native_inventory(None, true)?.ok()?;
+        Some(top_level_window_snapshots_from_inventory(&rows))
+    }
 }
 
 /// Compute read-only top-level window changes between `before` and `after`.

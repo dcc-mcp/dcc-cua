@@ -21,7 +21,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::{
     ExactWindowNativeState, ExactWindowPixelEvidence, ExactWindowPixelInstanceEvidence, UiaError,
-    UiaTarget, WindowsPointerButton, exact_window_native_state, exact_window_pixel_evidence,
+    UiaTarget, WindowsPointerButton, exact_window_native_state,
     input::{click_input_batch, keyboard_input, modifier_virtual_key, virtual_key},
     visible_capture::{ThreadDpiAwarenessGuard, physical_rectangle_within_desktop},
 };
@@ -342,35 +342,19 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
             &mut self.gate,
             &mut self.interrupted,
             || {
-                let evidence = exact_window_pixel_evidence(
+                let (evidence, hit) = crate::visible_capture::exact_evidence_for_input(
                     fence.target.process_id,
                     fence.target.window_handle,
+                    point,
                 )
                 .map_err(|_| Reason::TargetUnavailable)?;
                 let mut sample = RejectedFenceDiagnostic::new(fence, point, evidence);
-                let point_unobscured = (|| {
-                    Ok(match point {
-                        Some(point)
-                            if evidence.unobscured
-                                || evidence.visibility_failure.is_some_and(|proof| {
-                                    proof.reason == crate::VisibleWindowCaptureReason::RootOverlap
-                                }) =>
-                        {
-                            let proof = crate::visible_capture::exact_window_point_evidence(
-                                fence.target.process_id,
-                                fence.target.window_handle,
-                                point,
-                            )
-                            .map_err(|_| Reason::TargetUnavailable)?;
-                            let visible = proof.visible;
-                            sample.attach_point(proof);
-                            visible
-                        }
-                        _ => false,
-                    })
-                })();
+                let visible = hit.as_ref().is_some_and(|proof| proof.visible);
+                if let Some(proof) = hit {
+                    sample.attach_point(proof);
+                }
                 diagnostic = Some(sample);
-                point_unobscured.map(|visible| (evidence, visible))
+                Ok((evidence, visible))
             },
             || unsafe {
                 [

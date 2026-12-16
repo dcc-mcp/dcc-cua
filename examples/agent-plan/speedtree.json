@@ -1,0 +1,91 @@
+{
+  "inspect_modes": {
+    "description": "On the isolated SpeedTree sample, switch from Generator to Node and back. Do not edit any assets.",
+    "steps": [
+      {
+        "control": {
+          "role": "CheckBox",
+          "name": "Node",
+          "automation_id": "MiddleRibbon",
+          "class_name": "QPushButton",
+          "checked": false
+        },
+        "before": [
+          {
+            "role": "CheckBox",
+            "name": "Generator",
+            "automation_id": "LeftRibbon",
+            "class_name": "QPushButton",
+            "checked": true
+          },
+          {
+            "role": "CheckBox",
+            "name": "Node",
+            "automation_id": "MiddleRibbon",
+            "class_name": "QPushButton",
+            "checked": false
+          }
+        ],
+        "after": [
+          {
+            "role": "CheckBox",
+            "name": "Generator",
+            "automation_id": "LeftRibbon",
+            "class_name": "QPushButton",
+            "checked": false
+          },
+          {
+            "role": "CheckBox",
+            "name": "Node",
+            "automation_id": "MiddleRibbon",
+            "class_name": "QPushButton",
+            "checked": true
+          }
+        ],
+        "wait_ms": 1000
+      },
+      {
+        "control": {
+          "role": "CheckBox",
+          "name": "Generator",
+          "automation_id": "LeftRibbon",
+          "class_name": "QPushButton",
+          "checked": false
+        },
+        "before": [
+          {
+            "role": "CheckBox",
+            "name": "Node",
+            "automation_id": "MiddleRibbon",
+            "class_name": "QPushButton",
+            "checked": true
+          },
+          {
+            "role": "CheckBox",
+            "name": "Generator",
+            "automation_id": "LeftRibbon",
+            "class_name": "QPushButton",
+            "checked": false
+          }
+        ],
+        "after": [
+          {
+            "role": "CheckBox",
+            "name": "Node",
+            "automation_id": "MiddleRibbon",
+            "class_name": "QPushButton",
+            "checked": false
+          },
+          {
+            "role": "CheckBox",
+            "name": "Generator",
+            "automation_id": "LeftRibbon",
+            "class_name": "QPushButton",
+            "checked": true
+          }
+        ],
+        "wait_ms": 1000
+      }
+    ]
+  }
+}

@@ -624,6 +624,7 @@ impl Request {
                 "live_observation_start",
             ),
             Self::LiveObservationState {
+                wait_for_change: _,
                 session_id,
                 task_grant_id,
                 window_capability,

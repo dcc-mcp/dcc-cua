@@ -236,8 +236,41 @@ pub fn native_inventory(
     }
 }
 
+/// Application effects are diagnostic only. Keep the complete inventory for
+/// target discovery, authorization, occlusion evidence and dialog matching.
 #[cfg(windows)]
-struct WindowsInventoryContext {
+pub(crate) fn application_effect_inventory() -> ComputerUseResult<Vec<crate::TopLevelWindowSnapshot>>
+{
+    let mut effects = Vec::new();
+    collect_windows(None, true, Some(&mut effects))?;
+    Ok(effects)
+}
+
+#[cfg(windows)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum InventoryPurpose {
+    Discovery,
+    ApplicationEffects,
+}
+
+#[cfg(windows)]
+impl InventoryPurpose {
+    fn omit_presenter(self, pid: u32, class_name: Option<&str>) -> bool {
+        // Querying an in-process title synchronously messages its presenter
+        // thread. A cursor or execution frame is never an application effect.
+        self == Self::ApplicationEffects
+            && pid == std::process::id()
+            && matches!(
+                class_name,
+                Some("DccCuaControlFrame" | "Cua.AgentCursorOverlay")
+            )
+    }
+}
+
+#[cfg(windows)]
+struct WindowsInventoryContext<'a> {
+    effects: Option<&'a mut Vec<crate::TopLevelWindowSnapshot>>,
+    purpose: InventoryPurpose,
     process_id: Option<u32>,
     on_screen_only: bool,
     foreground: usize,
@@ -279,6 +312,15 @@ fn windows_inventory(
     process_id: Option<u32>,
     on_screen_only: bool,
 ) -> ComputerUseResult<Vec<Value>> {
+    collect_windows(process_id, on_screen_only, None)
+}
+
+#[cfg(windows)]
+fn collect_windows(
+    process_id: Option<u32>,
+    on_screen_only: bool,
+    effects: Option<&mut Vec<crate::TopLevelWindowSnapshot>>,
+) -> ComputerUseResult<Vec<Value>> {
     use windows_sys::Win32::UI::WindowsAndMessaging::{EnumWindows, GetForegroundWindow};
 
     if let Err(error) = crate::interactive_desktop::require_desktop_observation_available() {
@@ -287,6 +329,12 @@ fn windows_inventory(
 
     let _dpi_scope = PhysicalDpiScope::enter();
     let mut context = WindowsInventoryContext {
+        purpose: if effects.is_some() {
+            InventoryPurpose::ApplicationEffects
+        } else {
+            InventoryPurpose::Discovery
+        },
+        effects,
         process_id,
         on_screen_only,
         foreground: unsafe { GetForegroundWindow() } as usize,
@@ -354,6 +402,21 @@ fn window_title(hwnd: windows_sys::Win32::Foundation::HWND) -> Result<String, St
     }
     buffer.truncate(copied.min(buffer.len()));
     Ok(String::from_utf16_lossy(&buffer))
+}
+
+#[cfg(windows)]
+fn effect_title(hwnd: windows_sys::Win32::Foundation::HWND) -> Result<String, String> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetWindowTextW;
+    let mut short = [0_u16; 512];
+    // SAFETY: GetWindowTextW writes at most the supplied buffer length,
+    // including the terminator. Fall back for long or exactly full titles.
+    let copied = unsafe { GetWindowTextW(hwnd, short.as_mut_ptr(), short.len() as i32) };
+    if copied < 0 || copied as usize >= short.len() - 1 {
+        return window_title(hwnd);
+    }
+    // The diagnostic name is optional. The previous path also used an empty
+    // string on lookup failure. No title is used for identity or authority.
+    Ok(String::from_utf16_lossy(&short[..copied as usize]))
 }
 
 #[cfg(windows)]
@@ -451,12 +514,23 @@ unsafe extern "system" fn enum_window(
         GW_OWNER, GetWindow, GetWindowRect, GetWindowThreadProcessId, IsIconic, IsWindowVisible,
     };
 
-    let context = unsafe { &mut *(context as *mut WindowsInventoryContext) };
+    let context = unsafe { &mut *(context as *mut WindowsInventoryContext<'_>) };
+    // This path is for post-action diagnostics only. Do not discard hidden
+    // windows from discovery, owner-chain checks or authorization evidence.
+    let effect = context.purpose == InventoryPurpose::ApplicationEffects;
+    if effect && unsafe { IsWindowVisible(hwnd) } == 0 {
+        return 1;
+    }
     let z_index = context.z_index;
     context.z_index = context.z_index.saturating_add(1);
     let mut pid = 0_u32;
     let thread = unsafe { GetWindowThreadProcessId(hwnd, &mut pid) };
     if thread == 0 || pid == 0 {
+        if effect {
+            // Effect snapshots require both parts of the identity. Discovery
+            // still reports the partial row and metadata error below.
+            return 1;
+        }
         let error = format!(
             "GetWindowThreadProcessId: {}",
             std::io::Error::last_os_error()
@@ -477,17 +551,22 @@ unsafe extern "system" fn enum_window(
         (!rect_ok).then(|| format!("GetWindowRect: {}", std::io::Error::last_os_error()));
     let width = rect.right.saturating_sub(rect.left);
     let height = rect.bottom.saturating_sub(rect.top);
-    let dimensions = rect_ok.then_some((width, height));
-    let class_name = window_class_name(hwnd);
-    if is_ghost_window(class_name.as_deref(), None, visible, minimized, dimensions) {
-        return 1;
-    }
     let on_screen = visible && !minimized && width > 0 && height > 0;
     if context.on_screen_only && rect_ok && !on_screen {
         return 1;
     }
-    let owner_handle = unsafe { GetWindow(hwnd, GW_OWNER) };
-    let title = window_title(hwnd);
+    let dimensions = rect_ok.then_some((width, height));
+    let class_name = window_class_name(hwnd);
+    if context.purpose.omit_presenter(pid, class_name.as_deref())
+        || is_ghost_window(class_name.as_deref(), None, visible, minimized, dimensions)
+    {
+        return 1;
+    }
+    let title = if effect {
+        effect_title(hwnd)
+    } else {
+        window_title(hwnd)
+    };
     if is_ghost_window(
         class_name.as_deref(),
         title.as_deref().ok(),
@@ -502,6 +581,20 @@ unsafe extern "system" fn enum_window(
         .entry(pid)
         .or_insert_with(|| process_name(pid))
         .clone();
+    if let Some(effects) = context.effects.as_deref_mut() {
+        if !visible || minimized {
+            return 1;
+        }
+        effects.push(crate::TopLevelWindowSnapshot {
+            pid,
+            hwnd: hwnd as usize as u64,
+            title: title.unwrap_or_default(),
+            app_name: app_name.unwrap_or_default(),
+            is_foreground: hwnd as usize == context.foreground,
+        });
+        return 1;
+    }
+    let owner_handle = unsafe { GetWindow(hwnd, GW_OWNER) };
     let errors: Vec<String> = [
         rect_error,
         title.as_ref().err().cloned(),

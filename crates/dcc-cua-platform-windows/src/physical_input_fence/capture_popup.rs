@@ -238,7 +238,7 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> CapturePopupBackend
                         {
                             return Err(Reason::TargetOccluded);
                         }
-                        let evidence = exact_window_pixel_evidence(
+                        let evidence = crate::exact_window_pixel_evidence(
                             fence.target.process_id,
                             fence.target.window_handle,
                         )

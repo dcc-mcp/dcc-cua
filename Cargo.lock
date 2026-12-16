@@ -1047,16 +1047,16 @@ dependencies = [
 
 [[package]]
 name = "cua-cursor-motion"
-version = "0.74.1"
-source = "git+https://github.com/loonghao/cua.git?rev=f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0#f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0"
+version = "0.76.3"
+source = "git+https://github.com/loonghao/cua.git?rev=56a1fabf3a39825cd841fe0675894b50ecfbadfe#56a1fabf3a39825cd841fe0675894b50ecfbadfe"
 dependencies = [
  "serde",
 ]
 
 [[package]]
 name = "cua-driver-contract"
-version = "0.74.1"
-source = "git+https://github.com/loonghao/cua.git?rev=f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0#f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0"
+version = "0.76.3"
+source = "git+https://github.com/loonghao/cua.git?rev=56a1fabf3a39825cd841fe0675894b50ecfbadfe#56a1fabf3a39825cd841fe0675894b50ecfbadfe"
 dependencies = [
  "schemars",
  "serde",
@@ -1066,8 +1066,8 @@ dependencies = [
 
 [[package]]
 name = "cua-driver-core"
-version = "0.74.1"
-source = "git+https://github.com/loonghao/cua.git?rev=f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0#f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0"
+version = "0.76.3"
+source = "git+https://github.com/loonghao/cua.git?rev=56a1fabf3a39825cd841fe0675894b50ecfbadfe#56a1fabf3a39825cd841fe0675894b50ecfbadfe"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1109,8 +1109,8 @@ dependencies = [
 
 [[package]]
 name = "cua-driver-sdk"
-version = "0.74.1"
-source = "git+https://github.com/loonghao/cua.git?rev=f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0#f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0"
+version = "0.76.3"
+source = "git+https://github.com/loonghao/cua.git?rev=56a1fabf3a39825cd841fe0675894b50ecfbadfe#56a1fabf3a39825cd841fe0675894b50ecfbadfe"
 dependencies = [
  "async-trait",
  "core-foundation",
@@ -1132,8 +1132,8 @@ dependencies = [
 
 [[package]]
 name = "cua-driver-testkit"
-version = "0.74.1"
-source = "git+https://github.com/loonghao/cua.git?rev=f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0#f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0"
+version = "0.76.3"
+source = "git+https://github.com/loonghao/cua.git?rev=56a1fabf3a39825cd841fe0675894b50ecfbadfe#56a1fabf3a39825cd841fe0675894b50ecfbadfe"
 dependencies = [
  "arbitrary",
  "async-trait",
@@ -1154,8 +1154,8 @@ dependencies = [
 
 [[package]]
 name = "cursor-overlay"
-version = "0.74.1"
-source = "git+https://github.com/loonghao/cua.git?rev=f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0#f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0"
+version = "0.76.3"
+source = "git+https://github.com/loonghao/cua.git?rev=56a1fabf3a39825cd841fe0675894b50ecfbadfe#56a1fabf3a39825cd841fe0675894b50ecfbadfe"
 dependencies = [
  "anyhow",
  "cua-cursor-motion",
@@ -1244,6 +1244,7 @@ dependencies = [
  "libc",
  "platform-macos",
  "platform-windows",
+ "png 0.17.16",
  "reqwest",
  "rstest",
  "self_update",
@@ -1474,6 +1475,7 @@ dependencies = [
  "thiserror 2.0.19",
  "tokio",
  "uuid",
+ "zstd",
 ]
 
 [[package]]
@@ -2442,7 +2444,7 @@ dependencies = [
  "js-sys",
  "log",
  "wasm-bindgen",
- "windows-core 0.62.2",
+ "windows-core 0.58.0",
 ]
 
 [[package]]
@@ -3641,8 +3643,8 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 
 [[package]]
 name = "platform-linux"
-version = "0.74.1"
-source = "git+https://github.com/loonghao/cua.git?rev=f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0#f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0"
+version = "0.76.3"
+source = "git+https://github.com/loonghao/cua.git?rev=56a1fabf3a39825cd841fe0675894b50ecfbadfe#56a1fabf3a39825cd841fe0675894b50ecfbadfe"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3687,8 +3689,8 @@ dependencies = [
 
 [[package]]
 name = "platform-macos"
-version = "0.74.1"
-source = "git+https://github.com/loonghao/cua.git?rev=f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0#f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0"
+version = "0.76.3"
+source = "git+https://github.com/loonghao/cua.git?rev=56a1fabf3a39825cd841fe0675894b50ecfbadfe#56a1fabf3a39825cd841fe0675894b50ecfbadfe"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3713,6 +3715,7 @@ dependencies = [
  "security-framework",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror 1.0.69",
  "time",
  "tiny-skia",
@@ -3725,8 +3728,8 @@ dependencies = [
 
 [[package]]
 name = "platform-windows"
-version = "0.74.1"
-source = "git+https://github.com/loonghao/cua.git?rev=f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0#f96e94ec80c30e7b7a4dc3988fe4b9e1c1e776e0"
+version = "0.76.3"
+source = "git+https://github.com/loonghao/cua.git?rev=56a1fabf3a39825cd841fe0675894b50ecfbadfe#56a1fabf3a39825cd841fe0675894b50ecfbadfe"
 dependencies = [
  "anyhow",
  "async-trait",

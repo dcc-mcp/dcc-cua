@@ -534,6 +534,7 @@ pub(crate) fn native_frame_pre_dispatch_failure(error: HostError) -> HostError {
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_accessibility_snapshot(
     sessions: &mut HashMap<String, HostSession>,
+    buddy_client: &agent_buddy_client::BuddyClient,
     session_id: String,
     task_grant_id: String,
     window_capability: String,
@@ -561,6 +562,13 @@ pub(crate) async fn handle_accessibility_snapshot(
         diff,
         disable_diff,
     };
+    // A semantic observation is visible work, even when no pixels are requested.
+    // Only the existing session target goes to the companion, never the tree.
+    let observe = buddy::ObserveGuard::begin_semantic(
+        buddy_client,
+        &session_id,
+        Some(buddy::host_target_ref(host)),
+    );
     let root = timed(
         Phase::Snapshot,
         host.session
@@ -589,22 +597,23 @@ pub(crate) async fn handle_accessibility_snapshot(
         .session
         .target()
         .ok_or_else(|| HostError::Protocol("CUA did not return a target".into()))?;
-    Ok((
-        json!({
-            "type":"accessibility_snapshot",
-            "observation_id":observation_id,
-            "accessibility_state_id":state_id,
-            "target":target_wire(&target),
-            "document_title":root["document_title"].clone(),
-            "document_url":root["document_url"].clone(),
-            "focused_element":root["focused_element"].clone(),
-            "selected_elements":root["selected_elements"].clone(),
-            "snapshot_scope":root["snapshot_scope"].clone(),
-            "root":root,
-            "node_count":root["elements"].as_array().map_or(0, Vec::len),
-        }),
-        None,
-    ))
+    if let Some(guard) = observe {
+        guard.finish(true);
+    }
+    let mut response = json!({
+        "type":"accessibility_snapshot",
+        "observation_id":observation_id,
+        "accessibility_state_id":state_id,
+        "target":target_wire(&target),
+        "document_title":root["document_title"].clone(),
+        "document_url":root["document_url"].clone(),
+        "focused_element":root["focused_element"].clone(),
+        "selected_elements":root["selected_elements"].clone(),
+        "snapshot_scope":root["snapshot_scope"].clone(),
+        "node_count":root["elements"].as_array().map_or(0, Vec::len),
+    });
+    response["root"] = root;
+    Ok((response, None))
 }
 
 pub(super) async fn probe_session_health(

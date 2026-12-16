@@ -276,7 +276,10 @@ impl ComputerUseSession {
             return Ok(if preserve_batch_observation {
                 self.complete_action(result)
             } else {
-                self.complete_mutating_action(result)
+                let idle = self.take_confirmed_readback(action, &result);
+                let completed = self.complete_mutating_action(result);
+                self.uia_readback = idle;
+                completed
             });
         }
         self.require_observed_input_available()?;

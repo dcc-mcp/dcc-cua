@@ -19,14 +19,29 @@ impl<R> Default for Pool<R> {
 }
 
 impl<R> Pool<R> {
-    pub(crate) fn has_resources(&self) -> Result<bool, FenceError> {
-        Ok(self
-            .0
-            .lock()
-            .map_err(|_| unavailable())?
-            .upgrade()
-            .is_some())
+    /// Keep the resources alive until the last visibility check returns.
+    /// Serialize these probes so they cannot chain, and never expose a new
+    /// capture borrow after the input owner has closed admission.
+    #[cfg(windows)]
+    pub(crate) fn validate_while_present(
+        &self,
+        validate: impl FnOnce() -> Result<(), FenceError>,
+    ) -> Result<(), FenceError> {
+        self.inspect_while_present(|_| validate()).map(|_| ())
     }
+
+    /// Identify the actual lease and test visibility in the same critical
+    /// section. Checking the owner in a second pass races cursor restoration.
+    #[cfg(windows)]
+    pub(crate) fn inspect_while_present<T>(
+        &self,
+        inspect: impl FnOnce(&R) -> Result<T, FenceError>,
+    ) -> Result<Option<T>, FenceError> {
+        let slot = self.0.lock().map_err(|_| unavailable())?;
+        let epoch = slot.upgrade();
+        epoch.as_ref().map(|e| inspect(&e.resources)).transpose()
+    }
+
     pub(crate) fn publish(&self, resources: R) -> Result<Owner<R>, FenceError> {
         let mut slot = self.0.lock().map_err(|_| unavailable())?;
         if slot.upgrade().is_some() {

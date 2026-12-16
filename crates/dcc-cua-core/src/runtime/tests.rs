@@ -569,7 +569,17 @@ fn live_frame_final_publication_rejects_post_encoding_native_drift() {
             owner_window_handle: 0,
         },
     };
-    assert!(validate_live_frame_provenance(&proof, &target, &evidence).is_ok());
+    let publication = validate_live_frame_provenance(&proof, &target, &evidence).unwrap();
+    let mut projected = json!({});
+    publication.attach_to(&mut projected);
+    assert_eq!(
+        projected["native_visible_bounds"],
+        json!(proof.native_visible_bounds)
+    );
+    assert_eq!(projected["capture_mode"], "visible_desktop_crop");
+    assert_eq!(projected["visibility"]["desktop_unobscured"], true);
+    assert_eq!(projected["visibility"]["redacted_rectangles"], json!([]));
+    assert!(projected["wgc_geometry"].is_null());
     let mut wrong_crop = proof.clone();
     wrong_crop.source_rect[0] += 1;
     assert!(validate_live_frame_provenance(&wrong_crop, &target, &evidence).is_err());
@@ -636,7 +646,63 @@ fn live_wgc_final_geometry_revalidates_actual_measurement_with_the_shared_resolv
         wgc_timing: None,
         capture_preparation: None,
     };
-    assert!(validate_live_source_geometry(&proof).is_ok());
+    let geometry = validate_live_source_geometry(&proof).unwrap();
+    assert_eq!(geometry, Some(resolved));
+    let mut provenance = json!({
+        "native_window_bounds": proof.native_window_bounds,
+        "window_dpi": proof.window_dpi,
+    });
+    let target = WindowTarget {
+        pid: proof.process_id,
+        window_id: proof.window_handle,
+        title: String::new(),
+        app_name: String::new(),
+        bounds: proof.native_window_bounds,
+        is_on_screen: true,
+        is_minimized: false,
+        z_index: None,
+        is_foreground: true,
+    };
+    let evidence = dcc_cua_platform_windows::ExactWindowPixelEvidence {
+        process_id: proof.process_id,
+        window_handle: proof.window_handle,
+        bounds: proof.native_window_bounds,
+        visible_bounds: proof.native_visible_bounds,
+        dpi: proof.window_dpi,
+        visible: true,
+        minimized: false,
+        unobscured: false,
+        visibility_failure: None,
+        instance: dcc_cua_platform_windows::ExactWindowPixelInstanceEvidence {
+            process_creation_time_100ns: 1000,
+            window_thread_id: 8,
+            window_class_hash: 90,
+            owner_window_handle: 0,
+        },
+    };
+    validate_live_frame_provenance(&proof, &target, &evidence)
+        .unwrap()
+        .attach_to(&mut provenance);
+    assert_eq!(provenance["capture_mode"], "window_content");
+    assert_eq!(provenance["visibility"]["desktop_unobscured"], false);
+    let mut observation = ComputerUseObservation {
+        observation_id: "exact-live".into(),
+        session_id: "session".into(),
+        window_handle: proof.window_handle,
+        process_id: proof.process_id,
+        window_title: String::new(),
+        width: 646,
+        height: 495,
+        source_rect: proof.source_rect,
+        capture_backend: proof.source.backend().into(),
+        capture_provenance: provenance,
+    };
+    assert_eq!(
+        window_commands::exact_native_observation_geometry(&observation).unwrap(),
+        native
+    );
+    observation.height = 494;
+    assert!(window_commands::exact_native_observation_geometry(&observation).is_err());
     for mutation in 0..8 {
         let mut changed = proof.clone();
         match mutation {

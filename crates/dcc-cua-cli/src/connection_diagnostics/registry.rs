@@ -57,7 +57,7 @@ fn is_link(metadata: &fs::Metadata) -> bool {
     false
 }
 
-fn validate_directory(path: &Path) -> io::Result<()> {
+pub(super) fn validate_directory(path: &Path) -> io::Result<()> {
     reject_links(path)?;
     let metadata = fs::symlink_metadata(path)?;
     if !metadata.is_dir() {
@@ -88,13 +88,24 @@ fn prepare_directory(path: &Path) -> io::Result<()> {
 }
 
 pub(super) fn publish(directory: &Path, record: &ConnectionRecord) -> io::Result<()> {
+    publish_private(directory, &record.connection_id, record)
+}
+
+pub(super) fn publish_private(
+    directory: &Path,
+    id: &str,
+    record: &impl serde::Serialize,
+) -> io::Result<()> {
+    if valid_record_name(std::ffi::OsStr::new(&format!("{id}.json"))).as_deref() != Some(id) {
+        return Err(io::ErrorKind::InvalidInput.into());
+    }
     prepare_directory(directory)?;
     let bytes = serde_json::to_vec(record).map_err(|_| io::ErrorKind::InvalidData)?;
     if bytes.len() as u64 > MAX_RECORD_BYTES {
         return Err(io::ErrorKind::InvalidData.into());
     }
     let temporary = directory.join(format!(".{}.tmp", Uuid::new_v4()));
-    let destination = directory.join(format!("{}.json", record.connection_id));
+    let destination = directory.join(format!("{id}.json"));
     // An existing destination must be an ordinary private record; never follow
     // a substituted symlink or replace an unrelated object.
     if let Ok(metadata) = fs::symlink_metadata(&destination) {
@@ -148,7 +159,7 @@ fn replace_record(temporary: &Path, destination: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn validate_record_metadata(metadata: &fs::Metadata) -> io::Result<()> {
+pub(super) fn validate_record_metadata(metadata: &fs::Metadata) -> io::Result<()> {
     if is_link(metadata) || !metadata.is_file() || metadata.len() > MAX_RECORD_BYTES {
         return Err(io::ErrorKind::InvalidData.into());
     }
@@ -163,7 +174,7 @@ fn validate_record_metadata(metadata: &fs::Metadata) -> io::Result<()> {
     Ok(())
 }
 
-fn valid_record_name(name: &std::ffi::OsStr) -> Option<String> {
+pub(super) fn valid_record_name(name: &std::ffi::OsStr) -> Option<String> {
     let name = name.to_str()?;
     let identity = name
         .strip_prefix("mcp-connection-")?
@@ -173,7 +184,7 @@ fn valid_record_name(name: &std::ffi::OsStr) -> Option<String> {
         .then(|| format!("mcp-connection-{identity}"))
 }
 
-fn read_record(path: &Path, expected_id: &str) -> io::Result<ConnectionRecord> {
+pub(super) fn read_private(path: &Path) -> io::Result<Vec<u8>> {
     validate_record_metadata(&fs::symlink_metadata(path)?)?;
     let mut options = OpenOptions::new();
     options.read(true);
@@ -195,6 +206,11 @@ fn read_record(path: &Path, expected_id: &str) -> io::Result<ConnectionRecord> {
     if bytes.len() as u64 > MAX_RECORD_BYTES {
         return Err(io::ErrorKind::InvalidData.into());
     }
+    Ok(bytes)
+}
+
+fn read_record(path: &Path, expected_id: &str) -> io::Result<ConnectionRecord> {
+    let bytes = read_private(path)?;
     let record: ConnectionRecord =
         serde_json::from_slice(&bytes).map_err(|_| io::ErrorKind::InvalidData)?;
     if record.schema != CONNECTION_SCHEMA

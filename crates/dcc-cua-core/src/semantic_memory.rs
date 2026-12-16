@@ -8,7 +8,7 @@
 //! Security invariant: memory entries are **hints only** and never grant target authorization.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -1554,8 +1554,16 @@ fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<(), std::io::Error> {
         Uuid::new_v4()
     ));
 
-    let write_result = (|| -> std::io::Result<()> {
-        let mut file = File::create(&tmp_path)?;
+    let mut options = fs::OpenOptions::new();
+    options.create_new(true).write(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(&tmp_path)?;
+    let write_result = (move || -> std::io::Result<()> {
+        let mut file = file;
         file.write_all(bytes)?;
         file.write_all(b"\n")?;
         file.sync_all()?;

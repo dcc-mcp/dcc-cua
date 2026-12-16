@@ -6,7 +6,9 @@ impl TaskAuthorizationServer {
         &mut self,
         arguments: Value,
     ) -> Result<Value, String> {
-        self.prepare_scoped_task(arguments, None, None)
+        let input: PrepareTaskInput = serde_json::from_value(arguments)
+            .map_err(|error| format!("invalid task request: {error}"))?;
+        self.register_scoped_task(input, None, None, Default::default())
     }
 }
 
@@ -27,7 +29,7 @@ async fn record_open(
         } else {
             grant = request["params"]["grant"].clone();
             json!({"type":"session_opened","session_id":request["params"]["session_id"],
-                "window_capability":"fixture-cap","target":{"process_id":42,"window_handle":7}})
+                "window_capability":"fixture-cap","target":{"process_id":grant["process_id"],"window_handle":grant["window_handle"]}})
         };
         reply["request_id"] = request["request_id"].clone();
         write_frame(
@@ -110,6 +112,11 @@ fn start_task_projects_dispatch_metadata_and_environment_to_both_host_routes() {
                 };
                 server.host_route.endpoint = Some(endpoint);
                 let mut params = json!({"name":"start_task", "arguments": pixels_task()});
+                // Exercise real OS synchronization against this fixture's live
+                // process. The fake Host never accesses a native window.
+                let fixture_hwnd = if meta.is_some() { 8 } else { 7 };
+                params["arguments"]["target_process_id"] = json!(std::process::id());
+                params["arguments"]["target_window_handle"] = json!(fixture_hwnd);
                 if let Some(context) = meta {
                     params["_meta"] = json!({"agent_context": context});
                 }
@@ -131,8 +138,8 @@ fn start_task_projects_dispatch_metadata_and_environment_to_both_host_routes() {
                     assert_eq!(grant["agent_context"]["session_id"], "worker");
                     assert_eq!(grant["agent_context"]["parent_session_id"], "lead");
                     assert_eq!(grant["agent_context"]["role"], expected_role);
-                    assert_eq!(grant["process_id"], 42);
-                    assert_eq!(grant["window_handle"], 7);
+                    assert_eq!(grant["process_id"], std::process::id());
+                    assert_eq!(grant["window_handle"], fixture_hwnd);
                     assert_ne!(grant["task_grant_id"], "worker");
                     assert!(grant["agent_context"].get("target_window_handle").is_none());
                 }

@@ -58,6 +58,9 @@ pub(crate) struct McpPerformance {
     tool_method_latency: BTreeMap<String, MethodLatency>,
     task_methods: BTreeMap<String, MethodLatency>,
     standalone_snapshots_total: u64,
+    accessibility_reads_total: u64,
+    browser_semantic_reads_total: u64,
+    browser_pixel_requests_total: u64,
     post_action_snapshots_total: u64,
     observation_required_total: u64,
     post_snapshot_reuses_total: u64,
@@ -103,6 +106,9 @@ impl McpPerformance {
             tool_method_latency: BTreeMap::new(),
             task_methods: BTreeMap::new(),
             standalone_snapshots_total: 0,
+            accessibility_reads_total: 0,
+            browser_semantic_reads_total: 0,
+            browser_pixel_requests_total: 0,
             post_action_snapshots_total: 0,
             observation_required_total: 0,
             post_snapshot_reuses_total: 0,
@@ -190,8 +196,22 @@ impl McpPerformance {
     }
 
     pub(crate) fn record_task_call(&mut self, method: &str, params: &Value, response: &Value) {
-        if method == "snapshot" {
-            self.standalone_snapshots_total = self.standalone_snapshots_total.saturating_add(1);
+        // Count completed task methods by request intent. Pixel requests can
+        // fail or suppress the attachment. Emitted images are counted at transport.
+        let counter = match method {
+            "snapshot" => Some(&mut self.standalone_snapshots_total),
+            "accessibility_snapshot" => Some(&mut self.accessibility_reads_total),
+            "browser_snapshot" if params["include_screenshot"] == true => {
+                Some(&mut self.browser_pixel_requests_total)
+            }
+            "browser_snapshot" => Some(&mut self.browser_semantic_reads_total),
+            "browser_extension_call" if params["method"] == "snapshot" => {
+                Some(&mut self.browser_semantic_reads_total)
+            }
+            _ => None,
+        };
+        if let Some(counter) = counter {
+            *counter = counter.saturating_add(1);
         }
         if method == "execute_action"
             && params
@@ -315,6 +335,9 @@ impl McpPerformance {
             "task_method_latency_bucket_upper_bounds_ms": METHOD_LATENCY_BUCKETS_MS,
             "observations": {
                 "standalone_snapshots_total": self.standalone_snapshots_total,
+                "accessibility_reads_total": self.accessibility_reads_total,
+                "browser_semantic_reads_total": self.browser_semantic_reads_total,
+                "browser_pixel_requests_total": self.browser_pixel_requests_total,
                 "post_action_snapshots_total": self.post_action_snapshots_total,
                 "post_snapshot_reuses_total": self.post_snapshot_reuses_total,
                 "observation_required_total": self.observation_required_total,

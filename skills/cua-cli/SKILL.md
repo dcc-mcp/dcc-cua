@@ -109,6 +109,38 @@ Keep quick read-only probes (`list`, `apps`, `doctor`) silent.
 
 ## Default complex-task routing
 
+For complex work, plan the whole goal before acting. Prefer a reviewed
+local script for each long, predictable stretch. Resolve a matching approved
+recipe locally first. If a decision remains, let the configured planner
+choose one complete allowed path in one turn. Never run model-supplied
+code. Keep each batch in one authorized window, document and permission
+scope. Recheck every transition. Stop before an unknown branch, approval
+boundary, sensitive action, target change, or the 64-step v2 limit.
+Return only the checkpoint result and next decision to the planner.
+Reuse an active advisory thread only for the same owner, workflow, policy
+and verified model. Never resume a closed thread as a shortcut to a grant.
+See the source checkout's `docs/design/agent-batch-handoff.md`.
+
+For known, low-risk UIA transitions, use a checked v2 script when supported.
+When the next batch depends on live state, prefer a bounded local decision
+program. If the runtime advertises `start_task.decision_mode`, supply
+`program` for such a loop, `single_step` for a direct one-off, or an accurate
+`fallback_missing_recipe`, `fallback_unsupported`, `fallback_ambiguous` or
+`fallback_review` for a fallback. Never send private text as a reason.
+
+Cooperating Windows write tasks can wait automatically across connections
+on the same exact window. Let the pending call finish without model polling
+or reissuing it. After admission re-read the target and verify the current
+document and preconditions. Use `stop_task` immediately after the final
+readback. Queue failure or loss of ownership stops the chain.
+
+When asked about past use or performance, first run the local read-only
+`dccmcp cua -- history --days 7 --recent 8` if the installed runtime supports
+it. Report classification coverage, unknown tasks, actual fallback reasons
+and completion separately. Benchmark traffic is separate. Null model usage
+means no meter was supplied. Do not infer tokens from message bytes or use
+the number of retained connections as a decision hit rate.
+
 Treat a workflow as complex when its next actions depend on repeated
 observations, it spans multiple targets or documents, or it coordinates several
 application routes. Select this skill as the general dcc-cua route for DCC UI,
@@ -322,6 +354,50 @@ tokens or infer permission from the recovery hint.
 themselves. Treat `invalid_request` as a schema/validation error and
 `session_not_found` as absence on the current connection; neither is fixed by
 starting another Host or borrowing a different connection's capability.
+
+## Decide locally before observing again
+
+Keep one authorized connection. Tick a stateless selector on fresh evidence.
+Stop on interruption, stale identity, uncertain input or ambiguous targets.
+Partial speech permits no input. Check existing post-action evidence first.
+
+For a paired browser, resolve the group and **exact URL before search or
+creation** using `browser_extension_call`, method `resolve_tab_in_group`,
+params `{group, url_hint}`. Verify the window, provider and actual URL.
+A different tab requires explicit pairing. Lookup never creates a tab.
+On other routes inspect existing tabs first. Recheck every created URL.
+
+Check required controls in one `accessibility_snapshot`. Use advertised
+`control_names` without diff and `compact_text` when consuming structuredContent.
+Send the planner only the verdict. For live pixels, use a supported
+`live_observation_state` wait_for_change. A wake-up is a hint. Get fresh
+evidence before action. Never treat a timeout as success.
+
+For a stable panel, scope a live wait to a verified source rectangle for at
+most 500 ms. Check the stream, sequence, region and dimensions. Use the
+same-window semantic grant for a control readback after a change. For exact
+color checks, advertised `pixel_probes` can project a verified live PNG under
+`structured_only`. Stop on ambiguous samples, missing evidence or focus loss.
+Never replay an uncertain action.
+
+When a known sequence is authorized, prefer one reviewed, version-2
+`task-script` over a new connection for each click. The Agent Host can
+select a recipe locally or ask an explicitly configured model for an ID.
+Keep the current PID, HWND, grant, anchor and selector catalog local. Check
+the expected pre-state, post-state, and current target at every step. Use
+`--check` first to validate JSON structure without observing a window.
+Never retry an uncertain plan. Version 2 currently supports Windows UIA
+background navigation only. In the source checkout see
+`docs/design/agent-planned-steps.md` and `examples/agent-plan/`.
+
+When several Agents share a Host, park dependent recipes in one
+`scripts/cua_plan_queue.py` queue with `after=(receipt_future,)`. Do not poll a
+model while waiting. Use the same project key for shared scene writes.
+On wake check fresh authority and target identity. Stop on interruption,
+changed workspace, unverified delivery or failed cleanup. An opt-in memory
+preference can select a current allowed recipe only. Never restore PID,
+HWND, coordinates or authority from memory. See
+`docs/design/agent-plan-queue.md`.
 
 ## Control loop
 

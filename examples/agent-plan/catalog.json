@@ -1,0 +1,126 @@
+{
+  "warmup": {
+    "description": "Advance the disposable receipt counter from zero until it shows two.",
+    "steps": [
+      {
+        "control": {
+          "role": "Button",
+          "name": "Advance"
+        },
+        "before": [
+          {
+            "role": "Text",
+            "name": "Receipt 0"
+          }
+        ],
+        "after": [
+          {
+            "role": "Text",
+            "name": "Receipt 1"
+          }
+        ],
+        "wait_ms": 750
+      },
+      {
+        "control": {
+          "role": "Button",
+          "name": "Advance"
+        },
+        "before": [
+          {
+            "role": "Text",
+            "name": "Receipt 1"
+          }
+        ],
+        "after": [
+          {
+            "role": "Text",
+            "name": "Receipt 2"
+          }
+        ],
+        "wait_ms": 750
+      }
+    ]
+  },
+  "review": {
+    "description": "Advance the disposable receipt counter from zero until it shows four.",
+    "steps": [
+      {
+        "control": {
+          "role": "Button",
+          "name": "Advance"
+        },
+        "before": [
+          {
+            "role": "Text",
+            "name": "Receipt 0"
+          }
+        ],
+        "after": [
+          {
+            "role": "Text",
+            "name": "Receipt 1"
+          }
+        ],
+        "wait_ms": 750
+      },
+      {
+        "control": {
+          "role": "Button",
+          "name": "Advance"
+        },
+        "before": [
+          {
+            "role": "Text",
+            "name": "Receipt 1"
+          }
+        ],
+        "after": [
+          {
+            "role": "Text",
+            "name": "Receipt 2"
+          }
+        ],
+        "wait_ms": 750
+      },
+      {
+        "control": {
+          "role": "Button",
+          "name": "Advance"
+        },
+        "before": [
+          {
+            "role": "Text",
+            "name": "Receipt 2"
+          }
+        ],
+        "after": [
+          {
+            "role": "Text",
+            "name": "Receipt 3"
+          }
+        ],
+        "wait_ms": 750
+      },
+      {
+        "control": {
+          "role": "Button",
+          "name": "Advance"
+        },
+        "before": [
+          {
+            "role": "Text",
+            "name": "Receipt 3"
+          }
+        ],
+        "after": [
+          {
+            "role": "Text",
+            "name": "Receipt 4"
+          }
+        ],
+        "wait_ms": 750
+      }
+    ]
+  }
+}

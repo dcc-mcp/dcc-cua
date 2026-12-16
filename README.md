@@ -11,6 +11,8 @@
 Cross-platform Computer Use Automation runtime and CLI, backed by the
 open-source [CUA SDK](https://github.com/trycua/cua).
 
+[Cross-session queue and local history](docs/design/cross-session-history.md) · [Agent planning and verified steps](docs/design/agent-planned-steps.md) · [Checked batches](docs/design/agent-batch-handoff.md) · [Global runtime updates](docs/design/global-runtime-updates.md)
+
 ## Install and enable the official CLI
 
 The standard entry point for DCC-MCP tooling is the `dccmcp` CLI (with
@@ -79,6 +81,13 @@ and `dcc-cua update --apply`. No separate driver executable is installed.
 `dcc-cua` is a Rust runtime and does not bind a DCC host's Python version; as
 a consumer of Python 3.7 embedded DCC hosts, compatibility is retained through
 2026-12-31.
+
+## Low-latency control
+
+[Local decisions and live visual waits](docs/design/low-latency-decisions.md)
+shows how to verify several controls in one fresh observation, check a
+paired browser group by exact URL and wait for a visual change without
+sending unchanged frames.
 
 ## Real modeling demos
 

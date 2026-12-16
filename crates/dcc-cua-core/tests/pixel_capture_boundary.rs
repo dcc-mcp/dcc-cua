@@ -224,8 +224,13 @@ fn exact_source_semantic_snapshot_routing() {
     let model = include_str!("../src/runtime/session/tests/semantic_snapshot_routing.rs")
         .replace("use rstest::rstest;", "")
         .replace("#[rstest]", "#[test]");
+    let pixels = item(observation, "pub async fn screenshot_pixels_only(");
+    let diagnostic_pixels = item(
+        observation,
+        "pub async fn screenshot_pixels_only_with_diagnostics(",
+    );
     let source = format!(
-        "#![allow(dead_code, unused_variables)]\nmod actual {{ {model}\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n{route}\nimpl ComputerUseSession {{ {prefix} self.semantic_snapshot(&target, max_elements, max_depth) }} }} }}"
+        "#![allow(dead_code, unused_variables)]\nmod actual {{ {model}\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n{route}\nimpl ComputerUseSession {{ {pixels} {diagnostic_pixels} {prefix} self.semantic_snapshot(&target, max_elements, max_depth) }} }} }}"
     )
     // This model exercises Windows UIA routing on every test host. Keep
     // the independent Unix route excluded just as it is on Windows.

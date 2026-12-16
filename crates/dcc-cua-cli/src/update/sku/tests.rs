@@ -16,7 +16,7 @@ fn stages_only_runtime_files_and_router_skill() {
             ("README.md", b"unrelated"),
         ],
     );
-    let staged = stage(&archive, &extracted, "dcc-cua").unwrap();
+    let staged = stage(&archive, &extracted, "dcc-cua", false).unwrap();
     assert_eq!(fs::read(extracted.join("dcc-cua")).unwrap(), b"native");
     assert_eq!(fs::read(extracted.join(router)).unwrap(), b"router");
     assert_eq!(staged.len(), 1);

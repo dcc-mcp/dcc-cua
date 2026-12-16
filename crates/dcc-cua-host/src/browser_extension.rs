@@ -1065,7 +1065,7 @@ pub(super) async fn route_host_request(
             }
             let begin = || {
                 let observe = if method == "snapshot" {
-                    buddy::ObserveGuard::begin(
+                    buddy::ObserveGuard::begin_semantic(
                         buddy_client,
                         &session_id,
                         Some(buddy::host_target_ref(host)),

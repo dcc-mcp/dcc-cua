@@ -17,10 +17,16 @@ pub(super) struct SkillFile {
     pub(super) sha256: String,
 }
 
-pub(super) fn stage(archive: &Path, root: &Path, executable: &str) -> UpdateResult<Vec<SkillFile>> {
+pub(super) fn stage(
+    archive: &Path,
+    root: &Path,
+    executable: &str,
+    managed: bool,
+) -> UpdateResult<Vec<SkillFile>> {
     let mut stage = Stage {
         root,
         executable,
+        managed,
         seen: HashSet::new(),
         bytes: 0,
         skill_files: Vec::new(),
@@ -32,6 +38,7 @@ pub(super) fn stage(archive: &Path, root: &Path, executable: &str) -> UpdateResu
 struct Stage<'a> {
     root: &'a Path,
     executable: &'a str,
+    managed: bool,
     seen: HashSet<String>,
     bytes: u64,
     skill_files: Vec<SkillFile>,
@@ -53,7 +60,10 @@ impl Stage<'_> {
             .strip_prefix(SKILL_PREFIX)
             .and_then(|path| path.strip_prefix('/'));
         let runtime_file = name == self.executable || companion_binary_names().contains(&name);
-        if skill_path.is_none() && !runtime_file {
+        if skill_path.is_none()
+            && !runtime_file
+            && !(self.managed && super::receipt::package_file(name))
+        {
             return Ok(None);
         }
         let key = if cfg!(windows) {

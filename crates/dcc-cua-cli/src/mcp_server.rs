@@ -1,3 +1,5 @@
+mod action_profile;
+mod action_validation;
 mod schema;
 use schema::tool_definitions;
 mod recording_audio;
@@ -7,12 +9,15 @@ use task_payload::proposal_payload;
 mod browser_extension_bridge;
 mod capture_popup;
 mod connection_runner;
+mod control_names;
+mod coordination;
 mod error_projection;
 mod form_edit;
 mod frame_recovery;
 mod framing;
 pub(crate) mod http_server;
 mod interaction_recovery;
+mod journal;
 mod owned_host;
 mod performance;
 mod start_contract;
@@ -232,6 +237,8 @@ fn driver_with_browser_prepare_authorization(
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PrepareTaskInput {
+    #[serde(default)]
+    decision_mode: Option<journal::Hint>,
     application_label: String,
     #[serde(default)]
     target_process_id: Option<u32>,
@@ -275,6 +282,9 @@ impl TaskSurface {
 }
 
 struct TaskProposal {
+    admission: coordination::Admission,
+    trace: journal::Trace,
+    runtime_lease: Option<std::fs::File>,
     #[cfg(windows)]
     welcome_pending: Option<welcome::Screen>,
     agent_context: Option<dcc_cua_host::AgentContext>,
@@ -316,6 +326,10 @@ struct TaskAuthorizationAuthority {
 }
 
 struct TaskAuthorizationServer {
+    source: coordination::Source,
+    #[cfg(windows)]
+    owner_exit: Option<sidecarkit::ShutdownSignal>,
+    journal: journal::Book,
     client_display_name: Option<String>,
     host_route: crate::cli_args::HostRouteConfig,
     workflows: crate::workflow::WorkflowManager,
@@ -326,12 +340,17 @@ struct TaskAuthorizationServer {
     capture_preparation_journal_root: Option<std::path::PathBuf>,
     diagnostics: Option<ConnectionDiagnostics>,
     performance: McpPerformance,
+    action_profile: Option<std::sync::Arc<action_profile::ActionProfile>>,
 }
 
 impl TaskAuthorizationServer {
     fn automatic() -> Self {
         let (issuer, authorization_host) = dcc_cua_host::trusted_task_authorization_broker();
         Self {
+            source: Default::default(),
+            #[cfg(windows)]
+            owner_exit: None,
+            journal: Default::default(),
             client_display_name: None,
             host_route: crate::cli_args::HostRouteConfig::default(),
             workflows: crate::workflow::WorkflowManager::disabled(),
@@ -349,6 +368,8 @@ impl TaskAuthorizationServer {
             .map(Into::into),
             diagnostics: None,
             performance: McpPerformance::new(),
+            action_profile: (std::env::var("DCC_CUA_ACTION_PROFILE").as_deref() == Ok("1"))
+                .then(std::sync::Arc::default),
         }
     }
 
@@ -530,6 +551,11 @@ impl TaskAuthorizationServer {
         // classifiers may mislabel as an idempotent "already loaded" outcome.
         let skill_degradation =
             crate::skill_capability::degraded_payload_for_tool(name, &arguments);
+        let audit_observation = journal::browser_observation(&arguments);
+        let audit_target = arguments
+            .get("task_id")
+            .and_then(Value::as_str)
+            .map(str::to_owned);
         let mut result = if let Some(degradation) = skill_degradation {
             metric_name = "skill_capability_degraded";
             tool_result(degradation)
@@ -560,7 +586,13 @@ impl TaskAuthorizationServer {
                     .map(tool_result),
                 "stop_task" => self.revoke_task(arguments).await.map(tool_result),
                 "task_status" => self.task_status(arguments).map(tool_result),
-                "dcc_cua_metrics" => Ok(tool_result(self.performance.report())),
+                "dcc_cua_metrics" => {
+                    let mut report = self.performance.report();
+                    if let Some(profile) = &self.action_profile {
+                        report["action_profile"] = profile.report();
+                    }
+                    Ok(tool_result(report))
+                }
                 "dcc_cua_record_model_usage" => self.record_model_usage(arguments).map(tool_result),
                 "dcc_cua_record_task_outcome" => {
                     if self.performance.record_task_outcome(&arguments) {
@@ -583,6 +615,23 @@ impl TaskAuthorizationServer {
         self.performance.record_tool_call(metric_name, elapsed);
         if let Some(method) = task_method {
             self.performance.record_task_method(&method, elapsed);
+            if let Some(id) = audit_target {
+                self.mark_outcome(
+                    &id,
+                    if audit_observation {
+                        "browser_snapshot"
+                    } else {
+                        &method
+                    },
+                    &result,
+                );
+            }
+        }
+        if matches!(
+            name,
+            "stop_task" | "dcc_cua_record_task_outcome" | "dcc_cua_record_model_usage"
+        ) {
+            self.flush_history();
         }
         if include_metrics {
             self.performance
@@ -601,14 +650,14 @@ impl TaskAuthorizationServer {
         Ok(self.performance.report())
     }
 
-    fn prepare_scoped_task(
+    fn register_scoped_task(
         &mut self,
-        arguments: Value,
+        input: PrepareTaskInput,
         owned_workflow: Option<&str>,
         agent_context: Option<dcc_cua_host::AgentContext>,
+        admission: coordination::Admission,
     ) -> Result<Value, String> {
-        let input: PrepareTaskInput = serde_json::from_value(arguments)
-            .map_err(|error| format!("invalid task request: {error}"))?;
+        let trace = journal::Trace::new(self.source, &input, agent_context.as_ref(), &admission);
         if let Some(pid) = input.target_process_id {
             if let Some(workflow) = owned_workflow {
                 self.workflows.authorizes_process(workflow, pid)?;
@@ -699,6 +748,7 @@ impl TaskAuthorizationServer {
             &mut allowed_actions,
             input.allow_native_capture_popup_keyboard,
         );
+        let runtime_lease = crate::update::automatic::activity()?;
         let mut registration = TrustedTaskAuthorizationRegistration {
             connection_id: None,
             task_id: None,
@@ -756,6 +806,9 @@ impl TaskAuthorizationServer {
             },
         )?;
         let proposal = TaskProposal {
+            admission,
+            trace,
+            runtime_lease,
             #[cfg(windows)]
             welcome_pending: None,
             agent_context,
@@ -788,7 +841,7 @@ impl TaskAuthorizationServer {
         if arguments.get("workflow_recipe_id").is_some() {
             return self.start_workflow_task(arguments, context).await;
         }
-        let prepared = self.prepare_scoped_task(arguments, None, context)?;
+        let prepared = self.prepare_queued_task(arguments, None, context).await?;
         let proposal_id = prepared["task_id"]
             .as_str()
             .expect("a prepared task always has an id")
@@ -852,6 +905,15 @@ impl TaskAuthorizationServer {
             }),
         });
         finish_owned_host_task(proposal).await;
+        let clean = stopped_task_status(proposal.cleanup.as_ref()) == "stopped";
+        let allow_next =
+            clean && proposal.user_action_required.is_none() && proposal.trace.can_handoff();
+        proposal.admission.release(allow_next).await;
+        self.journal.finish(&proposal.trace, clean);
+        if clean {
+            drop(proposal.runtime_lease.take());
+            crate::update_notice::after_task();
+        }
         let mut payload = proposal_payload(
             proposal_id,
             proposal,
@@ -867,6 +929,14 @@ impl TaskAuthorizationServer {
         let ids = self.proposals.keys().cloned().collect::<Vec<_>>();
         let mut failures = Vec::new();
         for id in ids {
+            if let Some(proposal) = self.proposals.get_mut(&id).filter(|p| !p.revoked)
+                && matches!(
+                    self.source,
+                    coordination::Source::Mcp | coordination::Source::Jsonl
+                )
+            {
+                proposal.trace.disconnected();
+            }
             match self.revoke_task(json!({"task_id":id})).await {
                 Ok(result) if result["status"] == "stopped" => {}
                 Ok(result) => failures.push(result),
@@ -891,6 +961,7 @@ impl TaskAuthorizationServer {
                 }
             }
         }
+        self.flush_history();
         failures
     }
 
@@ -929,7 +1000,10 @@ impl TaskAuthorizationServer {
                     &proposal_id,
                     proposal,
                     &host_route,
-                    authority.authorization_host.clone(),
+                    SessionServices {
+                        authorization_host: authority.authorization_host.clone(),
+                        action_profile: self.action_profile.clone(),
+                    },
                     connection_id.as_deref(),
                     extension_transport,
                     agent_name,
@@ -943,12 +1017,14 @@ impl TaskAuthorizationServer {
             .expect("task session was initialized")
             .target()
             .clone();
+        proposal.trace.started();
         Ok(json!({
             "ok": true,
             "provider": "dcc-cua",
             "runtime_version": env!("CARGO_PKG_VERSION"),
             "task_id": proposal_id,
             "status": "started",
+            "window_queue":proposal.admission.report(),
             "target": target,
             "report_before_first_observation_or_input": true,
             "allow_native_capture_popup_keyboard": proposal.registration.allowed_actions.iter().any(TrustedTaskActionScope::is_native_capture_popup_keyboard),
@@ -989,6 +1065,8 @@ impl TaskAuthorizationServer {
 
     async fn task_call(&mut self, arguments: Value) -> Result<Value, String> {
         let projection = super::mcp_output::ResponseProjection::parse(&arguments)?;
+        let controls = control_names::ControlNames::parse(&arguments)?;
+        let probes = crate::mcp_output::pixel_probes::PixelProbes::parse(&arguments)?;
         let summary = match arguments.get("compact_text") {
             None | Some(Value::Bool(false)) => None,
             Some(Value::Bool(true)) if arguments["method"] == "accessibility_snapshot" => Some(
@@ -1152,6 +1230,19 @@ impl TaskAuthorizationServer {
         });
         self.performance
             .record_task_call(&method, &performance_params, &host);
+        if let Some(controls) = controls {
+            controls.project(&mut host)?;
+        }
+        if let Some(probes) = probes {
+            let start = self
+                .action_profile
+                .as_ref()
+                .map(|_| std::time::Instant::now());
+            probes.project(&mut host, response.binary_attachment.as_deref())?;
+            if let (Some(profile), Some(start)) = (&self.action_profile, start) {
+                profile.record_projection(start.elapsed());
+            }
+        }
         super::mcp_output::project_tool_result(
             host,
             response.binary_attachment.as_deref(),
@@ -1161,15 +1252,24 @@ impl TaskAuthorizationServer {
     }
 }
 
+struct SessionServices {
+    authorization_host: std::sync::Arc<dyn TrustedTaskAuthorizationHost>,
+    action_profile: Option<std::sync::Arc<action_profile::ActionProfile>>,
+}
+
 async fn open_task_session(
     proposal_id: &str,
     proposal: &mut TaskProposal,
     host_route: &crate::cli_args::HostRouteConfig,
-    authorization_host: std::sync::Arc<dyn TrustedTaskAuthorizationHost>,
+    services: SessionServices,
     connection_id: Option<&str>,
     extension_transport: &mut Option<crate::extension_transport::ProviderListener>,
     agent_name: &str,
 ) -> Result<LogicalTaskSession, String> {
+    let SessionServices {
+        authorization_host,
+        action_profile,
+    } = services;
     let receipt = proposal
         .receipt
         .as_ref()
@@ -1282,6 +1382,11 @@ async fn open_task_session(
         .with_confirmation_host(std::sync::Arc::new(
             dcc_cua_host::PolicyBackedConfirmationHost::from_default_location(None),
         ));
+    let security_services = if let Some(observer) = action_profile {
+        security_services.with_timing_observer(observer)
+    } else {
+        security_services
+    };
     tokio::time::timeout(
         Duration::from_millis(TASK_STARTUP_TIMEOUT_MS),
         crate::extension_transport::ensure(
@@ -1508,10 +1613,10 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
         validate_find_params(params)?;
     }
     if method == "execute_action" {
-        validate_execute_action_params(params)?;
+        action_validation::validate_execute_action_params(params)?;
     }
     if method == "execute_batch" {
-        validate_execute_batch_params(params)?;
+        action_validation::validate_execute_batch_params(params)?;
     }
     if method == "browser_extension_call"
         && let Some(lookup) = params["method"]
@@ -1671,9 +1776,24 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
     if method == "set_window_frame" {
         validate_native_frame_params(params)?;
     }
+    if method == "live_observation_state" {
+        let object = params
+            .as_object()
+            .ok_or("live_observation_state requires an object")?;
+        if !object.is_empty() {
+            if object.len() != 1 || !object.contains_key("wait_for_change") {
+                return Err("live_observation_state accepts only wait_for_change".into());
+            }
+            let wait: dcc_cua_core::LiveChangeWait = serde_json::from_value(
+                params["wait_for_change"].clone(),
+            )
+            .map_err(|_| "wait_for_change requires stream_id, after_sequence and timeout_ms")?;
+            wait.validate().map_err(|e| e.message)?;
+        }
+    }
     if matches!(
         method,
-        "recording_state" | "recording_stop" | "live_observation_state" | "live_observation_stop"
+        "recording_state" | "recording_stop" | "live_observation_stop"
     ) && params.as_object().is_none_or(|params| !params.is_empty())
     {
         return Err("recording/live state and stop accept no caller parameters".into());
@@ -1783,157 +1903,6 @@ fn validate_find_params(params: &Value) -> Result<(), String> {
     let has_index = query.get("element_index").and_then(Value::as_u64).is_some();
     if !(has_text || has_role || has_index) {
         return Err("find.query requires non-empty text, role, or element_index".into());
-    }
-    Ok(())
-}
-
-fn validate_action_object(
-    action: &serde_json::Map<String, Value>,
-    prefix: &str,
-) -> Result<(), String> {
-    if action
-        .get("action")
-        .and_then(Value::as_str)
-        .is_none_or(|value| !TrustedTaskActionScope::NATIVE_ACTIONS.contains(&value))
-    {
-        return Err(format!("{prefix}.action must be a supported native action"));
-    }
-    if !matches!(
-        action.get("input_kind").and_then(Value::as_str),
-        Some("semantic" | "raw_input")
-    ) {
-        return Err(format!("{prefix}.input_kind must be semantic or raw_input"));
-    }
-    if action
-        .get("intent")
-        .and_then(Value::as_str)
-        .is_none_or(str::is_empty)
-    {
-        return Err(format!("{prefix}.intent is required"));
-    }
-    Ok(())
-}
-
-fn validate_optional_accessibility_state_id(
-    object: &serde_json::Map<String, Value>,
-    method: &str,
-) -> Result<(), String> {
-    if let Some(value) = object.get("accessibility_state_id")
-        && !value.is_null()
-        && value.as_str().is_none_or(str::is_empty)
-    {
-        return Err(format!(
-            "{method}.accessibility_state_id must be a non-empty string when provided"
-        ));
-    }
-    Ok(())
-}
-
-fn validate_execute_action_params(params: &Value) -> Result<(), String> {
-    let object = params
-        .as_object()
-        .ok_or_else(|| "execute_action params must be an object".to_owned())?;
-    if object
-        .get("observation_id")
-        .and_then(Value::as_str)
-        .is_none_or(str::is_empty)
-    {
-        return Err("execute_action requires the latest observation_id".into());
-    }
-    let action = object
-        .get("action")
-        .and_then(Value::as_object)
-        .ok_or_else(|| {
-            "execute_action requires params.action with action, input_kind, and intent".to_owned()
-        })?;
-    validate_action_object(action, "execute_action.action")?;
-    if action.get("input_kind").and_then(Value::as_str) == Some("semantic") {
-        validate_optional_accessibility_state_id(object, "execute_action")?;
-    }
-    Ok(())
-}
-
-fn validate_execute_batch_params(params: &Value) -> Result<(), String> {
-    let object = params
-        .as_object()
-        .ok_or_else(|| "execute_batch params must be an object".to_owned())?;
-    if object
-        .get("observation_id")
-        .and_then(Value::as_str)
-        .is_none_or(str::is_empty)
-    {
-        return Err("execute_batch requires the latest observation_id".into());
-    }
-    let actions = object
-        .get("actions")
-        .and_then(Value::as_array)
-        .ok_or_else(|| "execute_batch requires params.actions array".to_owned())?;
-    let max_steps = dcc_cua_protocol::action_chunk::MAX_ACTION_SEQUENCE_STEPS;
-    if actions.is_empty() || actions.len() > max_steps {
-        return Err(format!("execute_batch requires 1..={max_steps} actions"));
-    }
-    let mut has_semantic = false;
-    for (index, item) in actions.iter().enumerate() {
-        let action = item
-            .as_object()
-            .ok_or_else(|| format!("execute_batch.actions[{index}] must be an action object"))?;
-        validate_action_object(action, &format!("execute_batch.actions[{index}]"))?;
-        if action.get("input_kind").and_then(Value::as_str) == Some("semantic") {
-            has_semantic = true;
-        }
-    }
-    if has_semantic {
-        validate_optional_accessibility_state_id(object, "execute_batch")?;
-    }
-    if let Some(settle_ms) = object.get("settle_ms")
-        && settle_ms.as_u64().is_none_or(|ms| ms > 2_000)
-    {
-        return Err("execute_batch.settle_ms must be an integer between 0 and 2000".into());
-    }
-    if let Some(post_snapshot) = object.get("post_snapshot") {
-        let ps = post_snapshot
-            .as_object()
-            .ok_or_else(|| "execute_batch.post_snapshot must be an object".to_owned())?;
-        let allowed = [
-            "mode",
-            "scope",
-            "diff",
-            "disable_diff",
-            "max_nodes",
-            "max_depth",
-        ];
-        if !ps.keys().all(|key| allowed.contains(&key.as_str())) {
-            return Err("execute_batch.post_snapshot contains unsupported fields".into());
-        }
-        let mode = ps.get("mode").and_then(Value::as_str);
-        if ps.get("mode").is_some()
-            && !mode.is_some_and(|value| matches!(value, "auto" | "semantic" | "full"))
-        {
-            return Err("execute_batch.post_snapshot.mode must be auto, semantic, or full".into());
-        }
-        let scope = ps.get("scope").and_then(Value::as_str);
-        if ps.get("scope").is_some()
-            && !scope.is_some_and(|value| matches!(value, "all" | "document" | "chrome"))
-        {
-            return Err(
-                "execute_batch.post_snapshot.scope must be all, document, or chrome".into(),
-            );
-        }
-        for key in ["diff", "disable_diff"] {
-            if ps.get(key).is_some_and(|value| !value.is_boolean()) {
-                return Err(format!("execute_batch.post_snapshot.{key} must be boolean"));
-            }
-        }
-        if mode == Some("full")
-            && (scope.is_some_and(|value| value != "all")
-                || ps.get("diff").and_then(Value::as_bool) == Some(true)
-                || ps.get("disable_diff").and_then(Value::as_bool) == Some(true))
-        {
-            return Err(
-                "execute_batch.post_snapshot.mode=full does not support document/chrome scope or incremental diff options"
-                    .into(),
-            );
-        }
     }
     Ok(())
 }
@@ -2115,6 +2084,11 @@ fn tool_error(message: String) -> Value {
 }
 
 fn tool_error_with_hint(tool_name: &str, arguments: &Value, message: String) -> Value {
+    if tool_name == "start_task"
+        && let Some(refusal) = coordination::refusal(&message)
+    {
+        return tool_result(refusal);
+    }
     let mut payload = crate::lifetime_diagnostics::task_failure(&message)
         .unwrap_or_else(|| json!({"ok": false, "error": message}));
     validation_hints::attach_validation_hint(&mut payload, tool_name, arguments);
@@ -2135,6 +2109,7 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 
 fn mcp_instructions() -> String {
     let mut instructions = "Call start_task once with the exact target and bounded task scope. The connected Agent Host owns user authorization; DCC-CUA does not show a second confirmation card. Reuse the user's existing task authorization when it covers the target, origins and actions; a bounded runtime lease is not a request for another user approval. Browser preparation and a fresh task lease may be obtained automatically within that authorization. Ask for missing factual information rather than repeating permission questions. Honor Escape and revoked grants, and never blindly replay an action with unknown completion. Report provider/runtime/PID/HWND before the first observation or input, then use dcc_cua_task_call and verify every mutation.".to_owned();
+    instructions.push_str(" For repeated read-decide-act work, prefer one bounded local program and set start_task.decision_mode=program. If unsuitable, declare the actual fallback reason. This hint never grants access. On Windows an exact-window writer may wait for another connection. Do not poll or resubmit. After admission use fresh evidence. Release with stop_task promptly. Use history for local aggregates.");
     instructions.push_str(" After publicly reporting a new interactive DCC task binding on launch or reconnect, call prepare_workspace on that task before the first edit. Inspection-only tasks proceed directly to their authorized readback.");
     if let Some(notice) = crate::update_notice::mcp_notice() {
         instructions.push_str("\n\n");

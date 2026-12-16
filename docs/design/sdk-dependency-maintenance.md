@@ -7,20 +7,19 @@ this contract with `scripts/test_sdk_dependency_contract.py`.
 
 ## Upstream synchronization status
 
-The workspace tracks the upstream Try CUA Driver source tag `cua-driver-rs-v0.69.2`.
-DCC CUA pins the immutable compatibility commit
-`loonghao/cua@c443332b28eff907d73d5fd3a7cd33547b5cf394` across the runtime,
-platform adapters, cursor renderer, testkit and generated workspace-hack
-manifest. The compatibility commit preserves typed Windows launch argument
-boundaries; upstream `v0.69.0`, `v0.69.1`, `v0.69.2` and the inspected `main` snapshot
-still joined `additional_arguments` without quoting.
+The runtime, adapters and test fixtures use the [Driver 0.76.3 source tag](https://github.com/trycua/cua/tree/c41cbc0c629bcf7eafea959a6ed4919b9717eecf/libs/cua-driver/rust).
+All nine Driver packages resolve to [loonghao/cua@56a1fabf3a39825cd841fe0675894b50ecfbadfe](https://github.com/loonghao/cua/commit/56a1fabf3a39825cd841fe0675894b50ecfbadfe).
+The compatibility branch retains the verified tab activation and cancellable
+Windows browser process query patches. Upstream already preserves typed
+Windows launch arguments. The WPF harness entry point from
+[loonghao/cua#19](https://github.com/loonghao/cua/pull/19) displays the
+`--file` argument so CLI and host checks can verify paths containing spaces.
 
-Upstream marks 0.69.0 as a prerelease. It routes Linux pointer and overlay
-operations through LinuxRoutes, targets the exact Windows control for
-background element keys, drains Windows daemon connections on shutdown and
-keeps browser attachment state with its grant. Downstream native workflows
-exercise the existing DCC-CUA target, input and observation contracts.
-[Upstream release notes](https://github.com/trycua/cua/releases/tag/cua-driver-rs-v0.69.0)
+`scripts/test_sdk_dependency_contract.py` checks the six direct declarations,
+the transitive lockfile identities and versions. Run `cargo hakari generate --diff`
+after a targeted lock update. This pin controls source builds. The installed
+CLI updates only from a complete published DCC-CUA bundle. A newer SDK tag
+alone never authorizes an installation.
 
 The opt-in `exact_macos_text_click_focuses_each_field` GUI regression uses the
 packaged DCC private worker and an exact PID/window-bound runtime session. It
@@ -28,12 +27,6 @@ clicks two AppKit text roles, requires confirmed focus receipts, types without
 an element selector, and reads both field values back through Accessibility.
 The native GUI CI runs it with exclusive desktop ownership on both macOS
 architectures.
-
-## Current source candidate
-
-The current source candidate is the `loonghao/cua` Driver 0.69.2 compatibility
-commit above. The prior Driver 0.60.0 validation record and the older
-compatibility history remain below for migration traceability.
 
 ## Previous Driver 0.60.0 source and validation
 

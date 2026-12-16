@@ -26,10 +26,15 @@ pub enum VisualServoError {
 /// and skip redundant PNG/JPEG encoding and VLM transmission. Ignores the 4th
 /// byte (high/alpha byte) to stay consistent with `frame_quality::assess_bgra`.
 pub fn bgra_rgb_digest(bgra: &[u8]) -> u64 {
+    bgra_rgb_digest_pixels(bgra.as_chunks::<4>().0)
+}
+
+/// Digest sampled pixels in display order without allocating an intermediate image.
+pub fn bgra_rgb_digest_pixels<'a>(pixels: impl IntoIterator<Item = &'a [u8; 4]>) -> u64 {
     const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
     const FNV_PRIME: u64 = 0x0100_0000_01b3;
     let mut hash = FNV_OFFSET_BASIS;
-    for pixel in bgra.as_chunks::<4>().0 {
+    for pixel in pixels {
         // Feed R, G, B in order, skipping pixel[3].
         hash ^= u64::from(pixel[2]);
         hash = hash.wrapping_mul(FNV_PRIME);

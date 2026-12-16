@@ -10,8 +10,10 @@ use sha2::{Digest, Sha256};
 
 use crate::cli_args::has_flag;
 
+pub(crate) mod automatic;
 mod backup;
 pub(crate) mod policy;
+mod receipt;
 mod skill_sync;
 mod sku;
 
@@ -45,10 +47,10 @@ pub fn run(flags: &[String]) -> UpdateResult<()> {
 
     if mode == UpdateMode::Check {
         let configured_policy = policy::effective_policy();
-        stdoutln!(
-            "{}",
-            check_output_json(current, &release.version, &asset.name, configured_policy)
-        );
+        let mut report =
+            check_output_json(current, &release.version, &asset.name, configured_policy);
+        report["automatic_maintenance"] = crate::update_notice::maintenance_status();
+        stdoutln!("{}", report);
         return Ok(());
     }
     if !should_install_release(current, &release.version)? {
@@ -65,7 +67,7 @@ pub fn run(flags: &[String]) -> UpdateResult<()> {
         running: current,
         target: &release.version,
     };
-    let skills = install_release(&std::env::current_exe()?, &asset, &checksum, versions)?;
+    let skills = install_release(&std::env::current_exe()?, &asset, &checksum, versions, None)?;
     let skill_version = skills.version().map(str::to_owned);
     let skills_refreshed = skills.refreshed();
     let skills_unchanged = skills.unchanged();
@@ -136,6 +138,7 @@ pub(crate) fn apply_report_json(
         "skills_unchanged": skills_unchanged,
         "skill_version": skill_version,
         "reload_required": skills_refreshed > 0,
+        "reconnect_required": updated,
         "extension_notes": extension_notes,
     })
 }
@@ -382,6 +385,7 @@ fn install_release(
     asset: &ReleaseAsset,
     checksum_asset: &ReleaseAsset,
     versions: backup::ReleaseVersions<'_>,
+    authorization: Option<&automatic::Authorization<'_>>,
 ) -> UpdateResult<skill_sync::Report> {
     let install_root = executable
         .parent()
@@ -390,7 +394,7 @@ fn install_release(
     let transaction = self_update::TempDir::new_in(install_root)?;
     let checksum_path = transaction.path().join(&checksum_asset.name);
     let mut checksum_file = File::create(&checksum_path)?;
-    download_asset(checksum_asset, &mut checksum_file).map_err(|error| {
+    download_asset(checksum_asset, &mut checksum_file, 4096).map_err(|error| {
         format!(
             "{} release checksum download failed: {error}",
             checksum_asset.name
@@ -399,16 +403,7 @@ fn install_release(
     checksum_file.sync_all()?;
     let archive_path = transaction.path().join(&asset.name);
     let mut archive = File::create(&archive_path)?;
-    let mut download = self_update::Download::from_url(&asset.download_url);
-    download
-        .show_progress(true)
-        .set_header(
-            "accept".parse().expect("valid static header name"),
-            "application/octet-stream"
-                .parse()
-                .expect("valid static header value"),
-        )
-        .download_to(&mut archive)
+    download_asset(asset, &mut archive, MAX_ARCHIVE_BYTES)
         .map_err(|error| format!("{} release archive download failed: {error}", asset.name))?;
     archive.sync_all()?;
     if archive.metadata()?.len() > MAX_ARCHIVE_BYTES {
@@ -422,13 +417,15 @@ fn install_release(
 
     let extracted = transaction.path().join("extracted");
     fs::create_dir(&extracted)?;
-    let skills = sku::stage(&archive_path, &extracted, &current_name)?;
+    let managed = sku::existing_file(&install_root.join(receipt::NAME))?;
+    let skills = sku::stage(&archive_path, &extracted, &current_name, managed)?;
     install_runtime(
         executable,
         &extracted,
         |replacement| self_update::self_replace::self_replace(replacement),
         replace_companion_binary,
         Some(versions),
+        authorization,
     )?;
     Ok(skill_sync::refresh_installed(&extracted, &skills))
 }
@@ -439,6 +436,14 @@ pub(crate) fn should_install_release(current: &str, latest: &str) -> UpdateResul
 }
 
 pub(crate) fn lock_installation(install_root: &Path) -> io::Result<File> {
+    let lock = open_installation_lock(install_root)?;
+    lock.try_lock().map_err(|_| {
+        io::Error::other("an active session or another update owns this installation")
+    })?;
+    Ok(lock)
+}
+
+fn open_installation_lock(install_root: &Path) -> io::Result<File> {
     // Keep one inode for the lock across invocations. Removing it on unlock
     // could allow two processes to acquire locks on different files.
     let lock_path = install_root.join(".dcc-cua-update.lock");
@@ -456,8 +461,6 @@ pub(crate) fn lock_installation(install_root: &Path) -> io::Result<File> {
         .create(true)
         .truncate(false)
         .open(lock_path)?;
-    lock.try_lock()
-        .map_err(|_| io::Error::other("another update owns this installation"))?;
     Ok(lock)
 }
 
@@ -504,18 +507,24 @@ fn install_runtime(
     replace_current: impl Fn(&Path) -> io::Result<()>,
     replace_companion: impl FnMut(&Path, &Path) -> io::Result<()>,
     versions: Option<backup::ReleaseVersions<'_>>,
+    authorization: Option<&automatic::Authorization<'_>>,
 ) -> io::Result<()> {
     let name = update_entry_name(executable)?;
     let root = executable
         .parent()
         .ok_or_else(|| io::Error::other("executable has no installation directory"))?;
     let _lock = lock_installation(root)?;
+    if let Some(auth) = authorization {
+        auth.revalidate(executable)?;
+        auth.validate_stage(extracted)?;
+    }
     let replacement = extracted.join(&name);
     bounded_executable(&replacement)?;
     bounded_executable(executable)?;
     let mut changes = BundleChanges::default();
     for &name in companion_binary_names() {
         if sku::existing_file(&extracted.join(name))? {
+            bounded_executable(&extracted.join(name))?;
             changes.replacements.push(name.into());
         }
     }
@@ -523,8 +532,8 @@ fn install_runtime(
     let backup = self_update::TempDir::new_in(root)?;
     let old_current = backup.path().join("current");
     fs::copy(executable, &old_current)?;
-    for relative in &changes.replacements {
-        bounded_executable(&extracted.join(relative))?;
+    if let Some(versions) = versions {
+        receipt::plan(root, extracted, &name, versions.target, &mut changes)?;
     }
     let mut files = FileTransaction::prepare(root, backup.path(), &changes)?;
     let previous = match versions {
@@ -679,7 +688,27 @@ pub(super) fn sha256_file(path: &Path) -> io::Result<String> {
     Ok(format!("{:x}", digest.finalize()))
 }
 
-fn download_asset(asset: &ReleaseAsset, destination: &mut File) -> UpdateResult<()> {
+/// Apply the download limit while streaming, before an oversized response
+/// can fill the installation volume. Keep the same transport for manual updates.
+struct LimitedAsset<'a, W> {
+    sink: &'a mut W,
+    remaining: u64,
+}
+impl<W: Write> Write for LimitedAsset<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if buf.len() as u64 > self.remaining {
+            return Err(io::Error::other("release asset exceeds its download limit"));
+        }
+        let written = self.sink.write(buf)?;
+        self.remaining -= written as u64;
+        Ok(written)
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        self.sink.flush()
+    }
+}
+
+fn download_asset(asset: &ReleaseAsset, destination: &mut File, limit: u64) -> UpdateResult<()> {
     let mut download = self_update::Download::from_url(&asset.download_url);
     download
         .show_progress(true)
@@ -689,7 +718,10 @@ fn download_asset(asset: &ReleaseAsset, destination: &mut File) -> UpdateResult<
                 .parse()
                 .expect("valid static header value"),
         )
-        .download_to(destination)?;
+        .download_to(LimitedAsset {
+            sink: destination,
+            remaining: limit,
+        })?;
     Ok(())
 }
 

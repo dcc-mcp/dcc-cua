@@ -275,10 +275,13 @@ fn live_observation_png_converts_bgra_to_rgba() {
 fn portable_live_frame_preserves_the_validated_source_png() {
     let png = encode_bgra_to_png(&[3, 2, 1, 4], 1, 1).unwrap();
 
-    let frame = LiveObservationFrame::from_png(1, png.clone(), Instant::now()).unwrap();
+    let source = png.clone();
+    let driver_allocation = source.as_ptr();
+    let frame = LiveObservationFrame::from_png(1, source, Instant::now()).unwrap();
 
     assert_eq!(frame.dimensions(), (1, 1));
     assert_eq!(frame.encoded_png(), Some(png.as_slice()));
+    assert_eq!(frame.encoded_png().unwrap().as_ptr(), driver_allocation);
     assert_eq!(frame.bgra(), &[3, 2, 1, 4]);
 }
 

@@ -101,13 +101,51 @@ pub(super) struct PlatformCaptureExclusionSource {
     input_capture: Arc<cooperative_capture::Pool>,
 }
 
+fn classify_visibility(
+    owned_input: bool,
+    visibility: Result<(), FenceError>,
+) -> Result<bool, FenceError> {
+    match visibility {
+        Ok(()) => Ok(false),
+        Err(FenceError::CaptureExclusion(_)) if owned_input => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
 impl PlatformCaptureExclusionSource {
+    /// Only a live WGC producer can discard a frame and wait for another.
+    /// Final publication, one-shot reads and prepared capture stay strict.
+    pub(super) fn live_input_blocks_frame(&self) -> Result<bool, FenceError> {
+        let require_active = || {
+            if self.active.load(Ordering::Acquire) {
+                Ok(())
+            } else {
+                Err(FenceError::CaptureExclusion(
+                    "the owning execution fence session is inactive".into(),
+                ))
+            }
+        };
+        require_active()?;
+        let blocked = self.input_capture.inspect_while_present(|resources| {
+            classify_visibility(
+                matches!(
+                    resources,
+                    cooperative_capture::ExclusionResources::Input { .. }
+                ),
+                capture_exclusion::confirm_overlays_hidden(),
+            )
+        })?;
+        require_active()?;
+        Ok(blocked.unwrap_or(false))
+    }
+
     pub(super) fn validate_active(&self) -> Result<(), FenceError> {
         if self.active.load(Ordering::Acquire) {
-            if self.input_capture.has_resources()? {
-                capture_exclusion::confirm_overlays_hidden()?;
+            self.input_capture
+                .validate_while_present(capture_exclusion::confirm_overlays_hidden)?;
+            if self.active.load(Ordering::Acquire) {
+                return Ok(());
             }
-            return Ok(());
         }
         Err(FenceError::CaptureExclusion(
             "the owning execution fence session is inactive".into(),

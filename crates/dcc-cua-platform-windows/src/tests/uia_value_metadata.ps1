@@ -13,7 +13,7 @@ $functions = @(
   "Cached-Pattern-Available", "Pattern-Available", "Pattern-Checked", "Cached-Pattern-Checked",
   "Is-Non-Secret-Selection-ControlType", "Has-Authentication-Secret-Marker-From-Facts",
   "Element-Raw", "Is-Common-Save-Label",
-  "Control-Policy-Category-From-Facts", "Control-Policy-Tier-From-Facts"
+  "Control-Policy-Category-From-Facts", "Control-Policy-Tier-From-Facts", "Control-Policy-Tier-From-Category"
 )
 foreach ($function in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
   if ($function.Name -in $functions) {
@@ -123,5 +123,23 @@ foreach ($cached in @($true, $false)) {
     if ($raw.value_pattern_available -ne $case.available) { throw "Availability changed" }
     if ($case.name -eq "Authentication code" -and $raw.policy_category -ne "credential") { throw "Credential policy lost" }
   }
+}
+# The cached path must never ask Win32 for the text of ordinary labels.
+$script:nativeReads = 0
+function Try-Get-NativeEditText($element) {
+  $script:nativeReads++
+  return "fixture edit"
+}
+$script:snapshotCached = $true
+foreach ($case in @(
+  @{ name = "Preview"; class_name = "Static"; available = $false; expected = 0 },
+  @{ name = "Password"; class_name = "Edit"; available = $false; expected = 0 },
+  @{ name = "Title"; class_name = "Edit"; available = $false; expected = 1 }
+)) {
+  $script:nativeReads = 0
+  $script:nodeCount = 0
+  $raw = Element-Raw (New-Metadata-Spy $case) 0 "0"
+  if ($script:nativeReads -ne $case.expected) { throw "Unexpected native read for $($case.name)" }
+  if ($case.expected -eq 1 -and $raw.value -ne "fixture edit") { throw "Edit fallback lost" }
 }
 Write-Output "Metadata-only cached and current value readers passed 16 cases."

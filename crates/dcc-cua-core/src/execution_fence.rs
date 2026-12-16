@@ -343,6 +343,11 @@ pub(crate) struct CaptureExclusionSource {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 impl CaptureExclusionSource {
+    #[cfg(windows)]
+    pub(crate) fn live_input_blocks_frame(&self) -> Result<bool, FenceError> {
+        self.platform.live_input_blocks_frame()
+    }
+
     pub(crate) fn validate_active(&self) -> Result<(), FenceError> {
         self.platform.validate_active()
     }

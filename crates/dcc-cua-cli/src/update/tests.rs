@@ -329,12 +329,14 @@ fn apply_report_json_carries_skills_refreshed_and_reload_required() {
     assert_eq!(unchanged_skills["updated"], true);
     assert_eq!(unchanged_skills["skills_refreshed"], 0);
     assert_eq!(unchanged_skills["reload_required"], false);
+    assert_eq!(unchanged_skills["reconnect_required"], true);
 
     let up_to_date = super::apply_report_json(false, "1.28.0", "1.28.0", 0, 0, None, &[]);
     assert_eq!(up_to_date["ok"], true);
     assert_eq!(up_to_date["updated"], false);
     assert_eq!(up_to_date["skills_refreshed"], 0);
     assert_eq!(up_to_date["reload_required"], false);
+    assert_eq!(up_to_date["reconnect_required"], false);
 }
 
 #[rstest]
@@ -453,6 +455,7 @@ fn install_single_with_replacer(
         extracted,
         replace_current,
         replace_companion,
+        None,
         None,
     )
 }

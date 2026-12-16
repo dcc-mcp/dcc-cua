@@ -3,6 +3,7 @@
 //! This module never owns transports, tasks, or process shutdown. Registry files
 //! supplement the in-memory resource and cannot make a working MCP fail.
 
+pub(crate) mod history;
 mod process_identity;
 mod registry;
 mod shutdown;
@@ -201,10 +202,9 @@ impl ConnectionDiagnostics {
             },
             directory: diagnostics_dir.or_else(registry::default_directory),
         };
+        // Opening publishes an active record. Only closing adds terminal
+        // history, so let close (including Drop) perform the bounded scan.
         diagnostics.publish();
-        if let Some(directory) = diagnostics.directory.as_deref() {
-            registry::retain_recent_terminal_records(directory);
-        }
         diagnostics
     }
 
