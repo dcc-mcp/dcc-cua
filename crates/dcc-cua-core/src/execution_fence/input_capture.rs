@@ -22,6 +22,7 @@ impl<R> Pool<R> {
     /// Keep the resources alive until the last visibility check returns.
     /// Serialize these probes so they cannot chain, and never expose a new
     /// capture borrow after the input owner has closed admission.
+    #[cfg(windows)]
     pub(crate) fn validate_while_present(
         &self,
         validate: impl FnOnce() -> Result<(), FenceError>,
@@ -31,6 +32,7 @@ impl<R> Pool<R> {
 
     /// Identify the actual lease and test visibility in the same critical
     /// section. Checking the owner in a second pass races cursor restoration.
+    #[cfg(windows)]
     pub(crate) fn inspect_while_present<T>(
         &self,
         inspect: impl FnOnce(&R) -> Result<T, FenceError>,

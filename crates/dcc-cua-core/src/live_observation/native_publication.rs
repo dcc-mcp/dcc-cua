@@ -340,6 +340,7 @@ impl<P, R> Drop for PublicationInbox<P, R> {
 impl<P, R> PendingPublication<P, R> {
     /// Acknowledge only after rechecking the original deadline and stop state
     /// under both locks. Dropping this future cancels the pending request.
+    #[cfg(windows)]
     pub(super) async fn result(mut self) -> Result<R, Failure> {
         let deadline = self.request.deadline;
         let ready = self.request.ready.notified();

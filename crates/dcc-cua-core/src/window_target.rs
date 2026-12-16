@@ -246,14 +246,14 @@ pub(crate) fn application_effect_inventory() -> ComputerUseResult<Vec<crate::Top
     Ok(effects)
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum InventoryPurpose {
     Discovery,
     ApplicationEffects,
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 impl InventoryPurpose {
     fn omit_presenter(self, pid: u32, class_name: Option<&str>) -> bool {
         // Querying an in-process title synchronously messages its presenter

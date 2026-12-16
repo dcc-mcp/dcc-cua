@@ -339,7 +339,7 @@ pub(crate) fn map_error(error: UiaError) -> ComputerUseError {
     ComputerUseError::new(code, error.to_string())
 }
 
-#[cfg(any(windows, test))]
+#[cfg(windows)]
 fn can_retain_readback(action: &ComputerUseAction, result: &ComputerUseToolResult) -> bool {
     // Never retain a process that could have handled text or file paths.
     matches!(action.action.as_str(), "click" | "toggle")
