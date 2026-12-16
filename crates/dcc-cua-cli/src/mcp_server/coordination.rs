@@ -113,7 +113,8 @@ impl TaskAuthorizationServer {
                 target: cfg!(windows).then_some((pid, hwnd)),
                 waited,
                 micros: elapsed_us,
-                ..Default::default()
+                #[cfg(windows)]
+                turn: None,
             });
         }
         #[cfg(not(windows))]
