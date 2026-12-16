@@ -256,7 +256,7 @@ pub(crate) async fn ensure(
         Err(failure) => failure,
     };
 
-    prepare_detached_spawn()
+    crate::stdio_inheritance::protect(crate::stdio_inheritance::Handles::All)
         .map_err(|error| HostEnsureError::io(HostEnsureIoStage::PrepareSpawn, error))?;
     let binary = std::env::current_exe()
         .map_err(|error| HostEnsureError::io(HostEnsureIoStage::ResolveExecutable, error))?;
@@ -350,32 +350,6 @@ fn host_command(binary: &std::path::Path, host_args: &[String]) -> Command {
         command.process_group(0);
     }
     command
-}
-
-#[cfg(windows)]
-fn prepare_detached_spawn() -> std::io::Result<()> {
-    use windows_sys::Win32::Foundation::{
-        HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, SetHandleInformation,
-    };
-    use windows_sys::Win32::System::Console::{
-        GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
-    };
-
-    for kind in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
-        let handle = unsafe { GetStdHandle(kind) };
-        if handle.is_null() || handle == INVALID_HANDLE_VALUE {
-            continue;
-        }
-        if unsafe { SetHandleInformation(handle, HANDLE_FLAG_INHERIT, 0) } == 0 {
-            return Err(std::io::Error::last_os_error());
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(windows))]
-fn prepare_detached_spawn() -> std::io::Result<()> {
-    Ok(())
 }
 
 async fn ping(endpoint: &str) -> Result<Value, HostProbeFailure> {

@@ -2041,7 +2041,7 @@ fn encode_bgra_to_rgb_png_strips_alpha_and_reduces_payload_size() {
         }
     }
     let rgba_png = encode_bgra_to_png(&bgra, width, height).unwrap();
-    let rgb_png = encode_bgra_to_rgb_png(&bgra, width, height).unwrap();
+    let (rgb_png, _) = encode_live_decision(&bgra, (width, height), (width, height), true).unwrap();
     assert!(
         rgb_png.len() < rgba_png.len(),
         "opaque RGB PNG ({}) should be smaller than RGBA PNG ({})",

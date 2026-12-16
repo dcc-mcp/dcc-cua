@@ -145,7 +145,7 @@ pub(crate) fn parse_version(raw: &str) -> Option<semver::Version> {
 /// Only non-prerelease upgrades within the same major version are eligible for
 /// automatic updates; major upgrades and prereleases drop back to `ask`.
 pub(crate) fn is_auto_eligible(current: &semver::Version, latest: &semver::Version) -> bool {
-    latest > current && latest.major == current.major && latest.pre.is_empty()
+    latest.cmp_precedence(current).is_gt() && latest.major == current.major && latest.pre.is_empty()
 }
 
 pub(crate) fn version_status(
@@ -155,7 +155,7 @@ pub(crate) fn version_status(
 ) -> Option<(bool, bool, bool)> {
     let current = parse_version(current)?;
     let latest = parse_version(latest)?;
-    let update_available = latest > current;
+    let update_available = latest.cmp_precedence(&current).is_gt();
     let same_major = latest.major == current.major;
     let auto_eligible = policy == UpdatePolicy::Auto && is_auto_eligible(&current, &latest);
     Some((update_available, same_major, auto_eligible))

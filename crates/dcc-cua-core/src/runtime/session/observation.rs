@@ -1,5 +1,32 @@
 use super::*;
 
+mod live_snapshot;
+use live_snapshot::EncodedLiveSnapshot;
+
+fn live_snapshot_dimensions(
+    source: (u32, u32),
+    max_dimension: u32,
+    physical: bool,
+) -> ComputerUseResult<(u32, u32)> {
+    if physical {
+        // A resize between route selection and frame arrival cannot silently
+        // turn a one-to-one native observation into a scaled input token.
+        if source.0.max(source.1) > max_dimension {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::StaleObservation,
+                "physical frame grew beyond the live snapshot limit during capture",
+            ));
+        }
+        return Ok(source);
+    }
+    Ok(fit_dimensions_with_bounds(
+        source.0,
+        source.1,
+        max_dimension,
+        max_dimension,
+    ))
+}
+
 fn require_actionable_native_frame(
     preparation: Option<&dcc_cua_showcase::PreparedCaptureFrameProvenance>,
 ) -> ComputerUseResult<()> {
@@ -146,13 +173,27 @@ impl ComputerUseSession {
                     "pixels-only capture requires start_pixels_only on the same exact-window session",
                 ));
             }
+            if self
+                .live_observation
+                .as_ref()
+                .is_some_and(|live| live.use_for_pixel_snapshot(capture_diagnostics))
+            {
+                return self.live_observation_screenshot().await;
+            }
             let target = self.require_observed_target_available().await?;
-            self.capture_window_pixels_with_diagnostics(
-                &target,
-                PixelObservationRoute::ExplicitPixelsOnly,
-                capture_diagnostics,
-            )
-            .await
+            let snapshot = self
+                .capture_window_pixels_with_diagnostics(
+                    &target,
+                    PixelObservationRoute::ExplicitPixelsOnly,
+                    capture_diagnostics,
+                )
+                .await?;
+            // A diagnostic or oversized physical snapshot supersedes any
+            // prefetched pixels from before the one-shot capture.
+            if let Some(live) = &mut self.live_observation {
+                live.mark_decision_boundary();
+            }
+            Ok(snapshot)
         }
     }
 
@@ -162,9 +203,9 @@ impl ComputerUseSession {
         max_elements: u32,
         max_depth: u32,
     ) -> ComputerUseResult<ComputerUseScreenshot> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         if self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly) {
-            return self.screenshot_unix_pixels(false).await;
+            return self.screenshot_pixels_only().await;
         }
         self.ensure_active()?;
         self.require_capture_preparation_settled()?;
@@ -335,6 +376,12 @@ impl ComputerUseSession {
     }
 
     async fn live_observation_screenshot(&mut self) -> ComputerUseResult<ComputerUseScreenshot> {
+        let started = Instant::now();
+        #[cfg(windows)]
+        let physical =
+            self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly);
+        #[cfg(not(windows))]
+        let physical = false;
         let stream_id = self
             .live_observation
             .as_ref()
@@ -371,86 +418,36 @@ impl ComputerUseSession {
             .as_ref()
             .expect("live observation was checked")
             .encoded_cache();
+        let acquiring = Instant::now();
         let publication = gated_exact_window_publication(
             interactive_desktop::require_exact_window_observation_available,
-            || {
-                self.live_observation
+            || async {
+                let source = self
+                    .live_observation
                     .as_mut()
-                    .expect("live observation was checked")
-                    .latest_after(after_sequence)
+                    .expect("live observation was checked");
+                if action_completion_sequence.is_some() {
+                    source.latest_after_input(after_sequence).await
+                } else {
+                    source.latest_after(after_sequence).await
+                }
             },
             |frame| {
-                let encoded_cache = Arc::clone(&encoded_cache);
-                async move {
-                    let (source_width, source_height) = frame.dimensions();
-                    let (width, height) = fit_dimensions_with_bounds(
-                        source_width,
-                        source_height,
-                        max_dimension,
-                        max_dimension,
-                    );
-                    let encoded_frame = Arc::clone(&frame);
-                    let (data, frame_digest) = tokio::task::spawn_blocking(move || {
-                        if (source_width, source_height) == (width, height)
-                            && let Some(encoded_png) = encoded_frame.encoded_png()
-                        {
-                            let digest = dcc_cua_protocol::visual_servo::bgra_rgb_digest(
-                                encoded_frame.bgra(),
-                            );
-                            return Ok((encoded_png.to_vec(), digest));
-                        }
-                        let bgra = resize_bgra_if_needed(
-                            encoded_frame.bgra(),
-                            source_width,
-                            source_height,
-                            width,
-                            height,
-                        );
-                        let digest = dcc_cua_protocol::visual_servo::bgra_rgb_digest(&bgra);
-                        if let Ok(cache) = encoded_cache.lock()
-                            && let Some((cached_digest, cw, ch, cached_png)) = cache.as_ref()
-                            && *cached_digest == digest
-                            && *cw == width
-                            && *ch == height
-                        {
-                            return Ok((cached_png.to_vec(), digest));
-                        }
-                        let use_rgb = std::env::var("DCC_CUA_LIVE_RGB_PNG")
-                            .ok()
-                            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
-                        let encoded = if use_rgb {
-                            encode_bgra_to_rgb_png(&bgra, width, height)?
-                        } else {
-                            encode_bgra_to_png(&bgra, width, height)?
-                        };
-                        if let Ok(mut cache) = encoded_cache.lock() {
-                            *cache = Some((digest, width, height, Arc::from(encoded.as_slice())));
-                        }
-                        Ok((encoded, digest))
-                    })
-                    .await
-                    .map_err(|error| {
-                        ComputerUseError::new(
-                            ComputerUseErrorCode::CaptureFailed,
-                            format!("live frame PNG encoding task failed: {error}"),
-                        )
-                    })??;
-                    Ok((
-                        frame,
-                        data,
-                        frame_digest,
-                        source_width,
-                        source_height,
-                        width,
-                        height,
-                    ))
-                }
+                EncodedLiveSnapshot::encode(
+                    frame,
+                    max_dimension,
+                    physical,
+                    Arc::clone(&encoded_cache),
+                )
             },
             |publication| publication,
         )
         .await;
-        let (frame, data, frame_digest, source_width, source_height, width, height) =
-            self.finish_observation_sensitive_attempt(publication)?;
+        let snapshot = self.finish_observation_sensitive_attempt(publication)?;
+        let frame = &snapshot.frame;
+        let (source_width, source_height) = frame.dimensions();
+        let (width, height) = snapshot.dimensions;
+        let revalidation_started = Instant::now();
         let target = self.require_observed_target_available().await?;
         let target = self
             .revalidate_observed_exact_publication_target(&target)
@@ -459,15 +456,38 @@ impl ComputerUseSession {
             .as_ref()
             .expect("live observation was checked")
             .validate_frame_eligibility(frame.sequence())?;
-        // The recorded BGRA is immutable. Exclusion is only needed for the fresh
-        // final native proof, never while waiting for the capture worker.
-        let _capture_exclusion = self
-            .execution_fence
-            .as_ref()
-            .map(SessionExecutionFence::begin_capture_exclusion)
-            .transpose()
-            .map_err(|error| map_indicator_error("validate final live frame source", error))?;
-        let (backend, source_rect, native_provenance) = match frame.provenance() {
+        let exclusion_started = Instant::now();
+        let publication_guard = live_snapshot::PublicationGuard::begin(
+            self.execution_fence.as_ref(),
+            frame,
+            &target,
+            stream_id,
+        )?;
+        let proof_started = Instant::now();
+        let mut capture_provenance = json!({
+            "whole_desktop_capture": false,
+            "degraded": !physical,
+            "observation_mode": self.pixel_observation_route.map(PixelObservationRoute::observation_mode).unwrap_or("live_observation"),
+            "pixels_captured": true,
+            "scope": "window",
+            "process_id": target.pid,
+            "window_handle": target.window_id,
+            "live_stream_id": stream_id,
+            "live_frame_sequence": frame.sequence(),
+            "live_png_reused": snapshot.reused_png,
+            "post_action_sequence_fence": action_completion_sequence,
+            "post_action_stream_id": action_completion_fence.map(LiveObservationFence::stream_id),
+            "transition_sequence_fence": transition_fence.and_then(|fence| fence.sequence_for(stream_id)),
+            "transition_stream_id": transition_fence.map(LiveObservationFence::stream_id),
+            "captured_at_ms": frame.captured_at_ms(),
+            "native_frame_width": source_width,
+            "native_frame_height": source_height,
+            "max_dimension": max_dimension,
+            "frames_skipped_since_previous_observation": previous_sequence
+                .map_or(0, |sequence| frame.sequence().saturating_sub(sequence).saturating_sub(1)),
+            "accessibility_available": false,
+        });
+        let (backend, source_rect) = match frame.provenance() {
             dcc_cua_showcase::FrameCaptureProvenance::NativeExactWindow(proof) => {
                 require_actionable_native_frame(proof.capture_preparation.as_ref())?;
                 if proof.stream_id != stream_id {
@@ -477,17 +497,28 @@ impl ComputerUseSession {
                     ));
                 }
                 #[cfg(windows)]
-                validate_native_live_publication(proof, &target)?;
-                (
-                    proof.source.backend(),
-                    proof.source_rect,
+                {
+                    validate_exact_bgra_dimensions(
+                        frame.bgra().len(),
+                        source_width,
+                        source_height,
+                        proof.source_rect,
+                    )?;
+                    validate_native_live_publication(proof, &target)?
+                        .attach_to(&mut capture_provenance);
+                }
+                capture_provenance["native_capture"] =
                     serde_json::to_value(proof).map_err(|error| {
                         ComputerUseError::new(
                             ComputerUseErrorCode::CaptureFailed,
                             error.to_string(),
                         )
-                    })?,
-                )
+                    })?;
+                capture_provenance["native_instance"] = json!(proof.native_instance);
+                capture_provenance["native_window_bounds"] = json!(proof.native_window_bounds);
+                capture_provenance["window_dpi"] = json!(proof.window_dpi);
+                capture_provenance["capture_generation"] = json!(proof.capture_generation);
+                (proof.source.backend(), proof.source_rect)
             }
             dcc_cua_showcase::FrameCaptureProvenance::Portable => {
                 #[cfg(all(windows, not(test)))]
@@ -496,21 +527,41 @@ impl ComputerUseSession {
                     "a native live screenshot requires actual per-frame native provenance",
                 ));
                 #[cfg(any(not(windows), test))]
-                (
-                    "cua-live-portable-latest-frame",
-                    target.bounds,
-                    json!({"kind": "portable"}),
-                )
+                {
+                    capture_provenance["native_capture"] = json!({"kind": "portable"});
+                    ("cua-live-portable-latest-frame", target.bounds)
+                }
             }
         };
+        capture_provenance["backend"] = json!(backend);
+        capture_provenance["desktop_crop_bounds"] = json!(source_rect);
+        capture_provenance["frame_age_ms"] = json!(frame.age_ms());
+        publication_guard.validate()?;
+        self.ensure_active()?;
+        if self.execution_fence_interrupted() {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::UserInterrupted,
+                "live observation interrupted before publication",
+            ));
+        }
+        if let Some(error) = self.execution_fence_failure() {
+            return Err(error);
+        }
         self.live_observation
             .as_ref()
             .expect("live observation was checked")
             .validate_frame_eligibility(frame.sequence())?;
+        capture_provenance["live_snapshot_timing_us"] = snapshot.timing(started, acquiring);
+        capture_provenance["live_publication_timing_us"] = json!({
+            "target_revalidation": exclusion_started.duration_since(revalidation_started).as_micros(),
+            "exclusion_acquire": proof_started.duration_since(exclusion_started).as_micros(),
+            "proof_and_projection": proof_started.elapsed().as_micros(),
+        });
         let accessibility = json!({
-            "degraded": true,
+            "degraded": !physical,
             "accessibility_available": false,
             "fallback": "live_observation",
+            "observation_mode": capture_provenance["observation_mode"],
             "window_id": target.window_id,
             "pid": target.pid,
         });
@@ -527,44 +578,16 @@ impl ComputerUseSession {
             height,
             source_rect,
             capture_backend: backend.into(),
-            capture_provenance: json!({
-                "backend": backend,
-                "whole_desktop_capture": false,
-                "native_capture": native_provenance,
-                "native_instance": native_provenance.get("native_instance"),
-                "native_window_bounds": native_provenance.get("native_window_bounds"),
-                "window_dpi": native_provenance.get("window_dpi"),
-                "capture_generation": native_provenance.get("capture_generation"),
-                "desktop_crop_bounds": source_rect,
-                "observation_mode": self.pixel_observation_route.map(PixelObservationRoute::observation_mode).unwrap_or("live_observation"),
-                "pixels_captured": true,
-                "scope": "window",
-                "process_id": target.pid,
-                "window_handle": target.window_id,
-                "live_stream_id": stream_id,
-                "live_frame_sequence": frame.sequence(),
-                "post_action_sequence_fence": action_completion_sequence,
-                "post_action_stream_id": action_completion_fence.map(LiveObservationFence::stream_id),
-                "transition_sequence_fence": transition_fence.and_then(|fence| fence.sequence_for(stream_id)),
-                "transition_stream_id": transition_fence.map(LiveObservationFence::stream_id),
-                "captured_at_ms": frame.captured_at_ms(),
-                "frame_age_ms": frame.age_ms(),
-                "native_frame_width": source_width,
-                "native_frame_height": source_height,
-                "max_dimension": max_dimension,
-                "frames_skipped_since_previous_observation": previous_sequence
-                    .map_or(0, |sequence| frame.sequence().saturating_sub(sequence).saturating_sub(1)),
-                "accessibility_available": false,
-            }),
+            capture_provenance,
             session_id: self.session_id.clone(),
         };
         self.post_action_live_sequence_fence = None;
         self.observation_transition_live_sequence_fence = None;
         self.target = Some(target);
         self.observation = Some(observation.clone());
-        self.latest_target_frame_digest = Some(frame_digest);
+        self.latest_target_frame_digest = Some(snapshot.frame_digest);
         Ok(ComputerUseScreenshot {
-            data,
+            data: snapshot.data,
             observation,
             accessibility,
         })
@@ -577,6 +600,13 @@ impl ComputerUseSession {
         request: &ComputerUseLiveObservationStartRequest,
     ) -> ComputerUseResult<Value> {
         let outcome = self.ensure_live_observation(request).await?;
+        #[cfg(windows)]
+        if self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly)
+            && let Some(live) = &mut self.live_observation
+        {
+            live.enable_pixel_snapshots(request.max_dimension);
+            return Ok(self.live_observation_state());
+        }
         Ok(attach_banner_status(outcome.state, self.banner_status()))
     }
 
@@ -698,6 +728,24 @@ impl ComputerUseSession {
         // its first await, so dropping this future cannot lose that obligation.
         self.stop_live_observation().await;
         self.ensure_local_cleanup_reusable()
+    }
+
+    /// Wait for a local visual hint. This is never a new observation or
+    /// evidence that the requested action succeeded.
+    pub async fn wait_for_live_change(
+        &mut self,
+        wait: crate::LiveChangeWait,
+    ) -> ComputerUseResult<Value> {
+        self.ensure_active()?;
+        let live = self.live_observation.as_ref().ok_or_else(|| {
+            ComputerUseError::new(
+                ComputerUseErrorCode::StaleObservation,
+                "no active live stream",
+            )
+        })?;
+        let result = live.wait_for_change(wait).await;
+        self.ensure_active()?;
+        self.finish_observation_sensitive_attempt(result)
     }
 
     #[must_use]
@@ -984,6 +1032,7 @@ impl ComputerUseSession {
                     capture_diagnostics,
                     crate::capture_diagnostics::FramePurpose::Validation,
                     strict_visible_after,
+                    self.snapshot_device.clone(),
                 )
             },
         )
@@ -1019,6 +1068,7 @@ impl ComputerUseSession {
                     capture_diagnostics,
                     crate::capture_diagnostics::FramePurpose::Publication,
                     strict_visible_after.map(|_| (capture.native_evidence, capture.generation)),
+                    self.snapshot_device.clone(),
                 )
             },
         )
@@ -1297,13 +1347,13 @@ impl ComputerUseSession {
             .diff_baseline
             .as_ref()
             .filter(|(pid, hwnd, _)| (*pid, *hwnd) == window)
-            .map(|(_, _, root)| root.clone());
-        let (response, cached) = crate::accessibility_snapshot::apply_options(
-            &accessibility,
-            options,
-            baseline.as_ref(),
-        );
-        self.diff_baseline = Some((window.0, window.1, cached.clone()));
+            .map(|(_, _, root)| root.as_ref());
+        let (response, cached) =
+            crate::accessibility_snapshot::apply_options(accessibility, options, baseline);
+        // The two lifetimes remain independent. Invalidating action evidence
+        // drops only its reference, never reauthorizing a token from the baseline.
+        let cached = Arc::new(cached);
+        self.diff_baseline = Some((window.0, window.1, Arc::clone(&cached)));
         self.last_accessibility_snapshot = Some(cached);
         self.observation = Some(observation);
         self.target = Some(target);

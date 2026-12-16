@@ -111,6 +111,13 @@ pub fn capture_redacted_visible_window(
         }),
     })
 }
+#[derive(Default, Clone)]
+pub struct SnapshotDevice;
+impl SnapshotDevice {
+    pub fn capture(&self, pid: u32, hwnd: u64, timeout: Duration) -> Result<PersistentWgcFrame, WgcCaptureError> {
+        PersistentWgcCapture::new(pid, hwnd)?.next_measured_frame(timeout)
+    }
+}
 pub struct PersistentWgcCapture;
 pub struct WgcCaptureError(Option<WgcGeometryError>);
 impl WgcCaptureError {

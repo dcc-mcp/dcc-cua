@@ -29,7 +29,7 @@ fn refreshes_installed_router_copies_only_and_is_idempotent() {
             (&script_path, SOURCE_SCRIPT),
         ],
     );
-    let files = sku::stage(&archive, &extracted, &binary).unwrap();
+    let files = sku::stage(&archive, &extracted, &binary, false).unwrap();
     let version = official_version(&extracted.join(SKILL_PREFIX))
         .unwrap()
         .unwrap();
@@ -131,7 +131,7 @@ fn equal_version_and_git_managed_skill_dirs_are_skipped_and_metadata_is_scoped()
     let archive = fixture.path().join("release");
     let doc_path = format!("{SKILL_PREFIX}/{SKILL_DOCUMENT}");
     crate::update::tests::write_archive(&archive, &[(&binary, b"bin"), (&doc_path, SOURCE_SKILL)]);
-    let files = sku::stage(&archive, &extracted, &binary).unwrap();
+    let files = sku::stage(&archive, &extracted, &binary, false).unwrap();
     let bundled_version = official_version(&extracted.join(SKILL_PREFIX))
         .unwrap()
         .unwrap();

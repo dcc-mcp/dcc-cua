@@ -26,6 +26,7 @@ fn rotates_one_previous_release_preserving_sdk_and_unowned_copies() {
             |path| fs::copy(path, &executable).map(|_| ()),
             crate::update::replace_companion_binary,
             Some(ReleaseVersions { running, target }),
+            None,
         )
     };
     let previous = root.join(ARCHIVE_NAME);

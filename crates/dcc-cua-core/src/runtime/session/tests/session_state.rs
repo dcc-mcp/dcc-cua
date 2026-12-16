@@ -80,6 +80,7 @@ fn ordinary_action_keeps_diff_baseline_but_clears_authorization_tree() {
         "snapshot_id": "snapshot-1",
         "elements": [{"element_index": 0, "element_token": "t:0", "role": "Edit", "name": "Email"}],
     });
+    let tree = std::sync::Arc::new(tree);
     session.last_accessibility_snapshot = Some(tree.clone());
     session.diff_baseline = Some((42, 77, tree.clone()));
 

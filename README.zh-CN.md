@@ -11,6 +11,8 @@
 `dcc-cua` 是基于开源 [CUA SDK](https://github.com/trycua/cua) 的跨平台
 Computer Use Automation 运行时和命令行工具，支持 Windows、Linux 和 macOS。
 
+[跨会话排队与决策历史](docs/design/cross-session-history.md) · [模型选择与受检脚本](docs/design/agent-planned-steps.md) · [脚本批处理](docs/design/agent-batch-handoff.md) · [全局版本检查与更新策略](docs/design/global-runtime-updates.md)
+
 ## 安装并启用官方 CLI
 
 DCC-MCP 工具链的标准入口是 `dccmcp` CLI（`dcc-mcp-cli` 作为兼容别名保留）。
@@ -62,6 +64,10 @@ dcc-cua --version
 无需单独安装驱动可执行文件。`dcc-cua` 是 Rust 运行时，不绑定 DCC 宿主的 Python
 版本；作为使用方，它保留对 Python 3.7 嵌入式 DCC 宿主的兼容支持（组织红线维持至
 2026-12-31）。
+
+## 低延迟操作
+
+[本地判断与画面变化等待](docs/design/low-latency-decisions.md)说明如何在同一条授权连接上一次核对多个控件，按完整网址查找分组里的标签，并在画面变化后再请求新图像。
 
 ## 真实建模演示
 

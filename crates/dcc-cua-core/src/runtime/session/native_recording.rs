@@ -95,7 +95,9 @@ impl ComputerUseSession {
                     self.post_action_live_sequence_fence,
                     self.observation_transition_live_sequence_fence,
                 );
-                let frame = observation.latest_after(fence).await?;
+                let frame = observation
+                    .latest_after_request(fence, Some(requested_at))
+                    .await?;
                 let proof =
                     validate_native_recording_frame(&frame, &target, stream_id, requested_at)?;
                 observation.validate_frame_eligibility(frame.sequence())?;
@@ -352,7 +354,7 @@ impl ComputerUseSession {
                 target.clone(),
                 sequence,
                 started_generation,
-                validate_native_live_publication,
+                |proof, target| validate_native_live_publication(proof, target).map(drop),
                 |error| map_indicator_error("validate native recording source", error),
             ))
             .await?;

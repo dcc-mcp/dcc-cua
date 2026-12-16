@@ -12,77 +12,103 @@ pub(crate) fn encode_bgra_to_png(
     width: u32,
     height: u32,
 ) -> ComputerUseResult<Vec<u8>> {
-    let expected = u64::from(width)
-        .checked_mul(u64::from(height))
-        .and_then(|pixels| pixels.checked_mul(4))
-        .and_then(|bytes| usize::try_from(bytes).ok())
-        .ok_or_else(|| {
-            ComputerUseError::new(
-                ComputerUseErrorCode::CaptureFailed,
-                "live observation frame dimensions overflow",
-            )
-        })?;
-    if bgra.len() != expected {
-        return Err(ComputerUseError::new(
-            ComputerUseErrorCode::CaptureFailed,
-            "live observation returned an invalid BGRA frame",
-        ));
-    }
-    let mut output = Vec::new();
-    let mut encoder = png::Encoder::new(&mut output, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    encoder.set_depth(png::BitDepth::Eight);
-    encoder.set_compression(png::Compression::Fast);
-    let mut writer = encoder.write_header().map_err(|error| {
-        ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
-    })?;
-    let row_bytes = usize::try_from(width)
-        .ok()
-        .and_then(|width| width.checked_mul(4))
-        .filter(|row_bytes| *row_bytes != 0 && height != 0)
-        .ok_or_else(|| {
-            ComputerUseError::new(
-                ComputerUseErrorCode::CaptureFailed,
-                "live observation row dimensions are empty or overflowed",
-            )
-        })?;
-    let mut rgba_row = vec![0_u8; row_bytes];
-    {
-        let mut stream = writer.stream_writer().map_err(|error| {
-            ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
-        })?;
-        for source_row in bgra.chunks_exact(row_bytes) {
-            for (source, target) in source_row
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(rgba_row.as_chunks_mut::<4>().0.iter_mut())
-            {
-                target.copy_from_slice(&[source[2], source[1], source[0], source[3]]);
-            }
-            stream.write_all(&rgba_row).map_err(|error| {
-                ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
-            })?;
-        }
-        stream.finish().map_err(|error| {
-            ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
-        })?;
-    }
-    writer.finish().map_err(|error| {
-        ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
-    })?;
-    Ok(output)
+    encode_bgra_to_png_at_size(bgra, (width, height), (width, height))
 }
 
-/// Encode an opaque BGRA window frame as a 3-channel RGB PNG (25% smaller raw
-/// pixel stream than RGBA with zero visual loss for opaque DCC/browser surfaces).
-pub(crate) fn encode_bgra_to_rgb_png(
+/// Nearest-neighbor sampling uses the same integer pixel origins as showcase.
+/// Fuse it with channel conversion so the producer never needs a second image.
+pub(crate) fn encode_bgra_to_png_at_size(
     bgra: &[u8],
-    width: u32,
-    height: u32,
+    source: (u32, u32),
+    output_size: (u32, u32),
 ) -> ComputerUseResult<Vec<u8>> {
-    let expected = u64::from(width)
-        .checked_mul(u64::from(height))
+    encode_sampled_png(bgra, source, output_size, false).map(|(bytes, _)| bytes)
+}
+
+pub(crate) fn encode_live_decision(
+    bgra: &[u8],
+    source: (u32, u32),
+    output_size: (u32, u32),
+    rgb: bool,
+) -> ComputerUseResult<(Vec<u8>, u64)> {
+    let (bytes, columns) = encode_sampled_png(bgra, source, output_size, rgb)?;
+    let (width, height) = output_size;
+    let digest = if source == output_size {
+        dcc_cua_protocol::visual_servo::bgra_rgb_digest(bgra)
+    } else {
+        let pixels = bgra.as_chunks::<4>().0;
+        let sampled = (0..height).flat_map(|y| {
+            let start = (u64::from(y) * u64::from(source.1) / u64::from(height)) as usize
+                * source.0 as usize;
+            let columns = columns.as_ref();
+            (0..width as usize).map(move |x| &pixels[start + columns.map_or(x, |c| c[x])])
+        });
+        dcc_cua_protocol::visual_servo::bgra_rgb_digest_pixels(sampled)
+    };
+    Ok((bytes, digest))
+}
+
+type SampledPng = (Vec<u8>, Option<Vec<usize>>);
+
+fn convert_row<const N: usize>(
+    source: &[[u8; 4]],
+    columns: Option<&[usize]>,
+    output: &mut [[u8; N]],
+    convert: impl Fn([u8; 4]) -> [u8; N],
+) {
+    if let Some(columns) = columns {
+        for (pixel, &x) in output.iter_mut().zip(columns) {
+            *pixel = convert(source[x]);
+        }
+    } else {
+        for (pixel, &bgra) in output.iter_mut().zip(source) {
+            *pixel = convert(bgra);
+        }
+    }
+}
+
+// Compare at most 32 adjacent row pairs in a length-checked BGRA slice.
+// The filter affects transport size only. No source pixel is substituted.
+fn repeated_scanlines(bgra: &[u8], width: u32, height: u32) -> bool {
+    if height < 64 || width < 64 {
+        return false;
+    }
+    let stride = width as usize * 4;
+    let mut hits = 0;
+    for i in 0..32_u64 {
+        let y = (i * u64::from(height - 1) / 32) as usize;
+        let row = y * stride;
+        if bgra[row..row + stride] == bgra[row + stride..row + stride * 2] {
+            hits += 1;
+            if hits >= 8 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn encode_sampled_png(
+    bgra: &[u8],
+    source: (u32, u32),
+    output_size: (u32, u32),
+    rgb: bool,
+) -> ComputerUseResult<SampledPng> {
+    let (source_width, source_height) = source;
+    let (width, height) = output_size;
+    if source_width == 0
+        || source_height == 0
+        || width == 0
+        || height == 0
+        || (source != output_size && width.max(height) > MAX_LIVE_OBSERVATION_MAX_DIMENSION)
+    {
+        return Err(ComputerUseError::new(
+            ComputerUseErrorCode::CaptureFailed,
+            "invalid source or output size for a live PNG frame",
+        ));
+    }
+    let expected = u64::from(source_width)
+        .checked_mul(u64::from(source_height))
         .and_then(|pixels| pixels.checked_mul(4))
         .and_then(|bytes| usize::try_from(bytes).ok())
         .ok_or_else(|| {
@@ -97,48 +123,46 @@ pub(crate) fn encode_bgra_to_rgb_png(
             "live observation returned an invalid BGRA frame",
         ));
     }
-    let src_row_bytes = usize::try_from(width)
-        .ok()
-        .and_then(|w| w.checked_mul(4))
-        .filter(|row| *row != 0 && height != 0)
-        .ok_or_else(|| {
-            ComputerUseError::new(
-                ComputerUseErrorCode::CaptureFailed,
-                "live observation row dimensions are empty or overflowed",
-            )
-        })?;
-    let rgb_row_bytes = usize::try_from(width)
-        .ok()
-        .and_then(|w| w.checked_mul(3))
-        .ok_or_else(|| {
-            ComputerUseError::new(
-                ComputerUseErrorCode::CaptureFailed,
-                "live observation RGB row dimensions overflowed",
-            )
-        })?;
     let mut output = Vec::new();
     let mut encoder = png::Encoder::new(&mut output, width, height);
-    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_color(if rgb {
+        png::ColorType::Rgb
+    } else {
+        png::ColorType::Rgba
+    });
     encoder.set_depth(png::BitDepth::Eight);
     encoder.set_compression(png::Compression::Fast);
+    if source == output_size && repeated_scanlines(bgra, width, height) {
+        encoder.set_filter(png::FilterType::Up);
+    }
     let mut writer = encoder.write_header().map_err(|error| {
         ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
     })?;
-    let mut rgb_row = vec![0_u8; rgb_row_bytes];
+    let columns = (width != source_width).then(|| {
+        (0..width)
+            .map(|x| (u64::from(x) * u64::from(source_width) / u64::from(width)) as usize)
+            .collect::<Vec<_>>()
+    });
+    let mut rgba_row = (!rgb).then(|| vec![[0_u8; 4]; width as usize]);
+    let mut rgb_row = rgb.then(|| vec![[0_u8; 3]; width as usize]);
+    let pixels = bgra.as_chunks::<4>().0;
     {
         let mut stream = writer.stream_writer().map_err(|error| {
             ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
         })?;
-        for source_row in bgra.chunks_exact(src_row_bytes) {
-            for (source, target) in source_row
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .zip(rgb_row.as_chunks_mut::<3>().0.iter_mut())
-            {
-                target.copy_from_slice(&[source[2], source[1], source[0]]);
-            }
-            stream.write_all(&rgb_row).map_err(|error| {
+        for y in 0..height {
+            let source_y = u64::from(y) * u64::from(source_height) / u64::from(height);
+            let start = source_y as usize * source_width as usize;
+            let row = &pixels[start..start + source_width as usize];
+            let data = if let Some(rgb) = &mut rgb_row {
+                convert_row(row, columns.as_deref(), rgb, |[b, g, r, _]| [r, g, b]);
+                rgb.as_flattened()
+            } else {
+                let rgba = rgba_row.as_mut().expect("RGBA output has a row buffer");
+                convert_row(row, columns.as_deref(), rgba, |[b, g, r, a]| [r, g, b, a]);
+                rgba.as_flattened()
+            };
+            stream.write_all(data).map_err(|error| {
                 ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
             })?;
         }
@@ -149,7 +173,7 @@ pub(crate) fn encode_bgra_to_rgb_png(
     writer.finish().map_err(|error| {
         ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
     })?;
-    Ok(output)
+    Ok((output, columns))
 }
 
 pub(crate) fn bounded_snapshot_elements(value: u32) -> u32 {

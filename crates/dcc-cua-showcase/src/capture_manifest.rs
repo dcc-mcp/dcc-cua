@@ -9,6 +9,7 @@ use super::{LiveObservationFrame, ShowcaseResult, capture_error, publish_without
 
 /// Disk-streamed sample mapping keeps recording memory independent of its length.
 pub(super) struct CaptureManifest {
+    master: Option<super::master::Master>,
     writer: BufWriter<File>,
     partial_path: PathBuf,
     path: PathBuf,
@@ -31,6 +32,7 @@ impl CaptureManifest {
             .open(&partial_path)
             .map_err(capture_error)?;
         Ok(Self {
+            master: None,
             writer: BufWriter::new(file),
             partial_path,
             path,
@@ -38,6 +40,11 @@ impl CaptureManifest {
             records: 0,
             frames: 0,
         })
+    }
+
+    pub(super) fn enable_master(&mut self, video: &Path) -> ShowcaseResult<()> {
+        self.master = Some(super::master::Master::create(video)?);
+        Ok(())
     }
 
     fn append(&mut self, record: Value) -> ShowcaseResult<()> {
@@ -64,6 +71,9 @@ impl CaptureManifest {
             ));
         }
         let (source_width, source_height) = frame.dimensions();
+        if let Some(master) = self.master.as_mut() {
+            master.submit(frame, sample_index, media_start_ms)?;
+        }
         self.append(json!({
             "schema": "dcc-cua-recorded-frame-v1", "kind": "frame", "media_sample_index": sample_index,
             "segment_index": segment_index, "media_start_ms": media_start_ms,
@@ -100,11 +110,13 @@ impl CaptureManifest {
         self.writer.get_ref().sync_all().map_err(capture_error)?;
         drop(self.writer);
         publish_without_overwrite(&self.partial_path, &self.path)?;
-        Ok(
-            json!({"schema": "dcc-cua-recorded-frame-v1", "path": self.path.to_string_lossy(),
+        let mut proof = json!({"schema": "dcc-cua-recorded-frame-v1", "path": self.path.to_string_lossy(),
             "sha256": format!("{:x}", self.digest.finalize()), "records": self.records,
             "frames": self.frames, "finalized": true,
-            "mapping": "one_record_per_admitted_media_sample_with_explicit_pause_boundaries"}),
-        )
+            "mapping": "one_record_per_admitted_media_sample_with_explicit_pause_boundaries"});
+        if let Some(master) = self.master {
+            proof["master"] = master.finish(self.frames)?;
+        }
+        Ok(proof)
     }
 }

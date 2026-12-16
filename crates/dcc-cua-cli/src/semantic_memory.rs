@@ -7,6 +7,7 @@
 //!
 //! Security invariant: memory entries are hints only and never grant authorization.
 
+pub(crate) mod plans;
 use std::path::PathBuf;
 
 use dcc_cua_core::{CheapVerifyVerdict, SemanticMemoryStore, WorkspaceCandidate};
@@ -30,9 +31,11 @@ pub(crate) fn run(flags: &[String]) -> Result<(), Box<dyn std::error::Error>> {
         "list" => list_report(rest)?,
         "query" => query_report(rest)?,
         "clear" => clear_report(rest)?,
+        "plan-list" | "plan-query" | "plan-forget" => plans::manage(sub, rest)?,
+
         other => {
             return Err(format!(
-                "unknown `dcc-cua memory` subcommand '{other}'; expected one of: list, query, clear"
+                "unknown `dcc-cua memory` subcommand '{other}'; expected list, query, clear, plan-list, plan-query or plan-forget"
             )
             .into());
         }

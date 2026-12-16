@@ -56,6 +56,7 @@ struct RequestState<P, R> {
 struct Request<P, R> {
     metadata: Metadata,
     deadline: Instant,
+    ready: tokio::sync::Notify,
     state: Mutex<RequestState<P, R>>,
 }
 
@@ -190,6 +191,11 @@ fn close_failed<P, R>(
 
 fn finish_cleanup<P, R>(shared: &Shared<P, R>, cleanup: Cleanup<P, R>) {
     let notify = cleanup.notify;
+    // The slot has been released. Each request has one waiter and its own
+    // stored permit, even if another request has already occupied the slot.
+    if let Some(owner) = &cleanup.owner {
+        owner.ready.notify_one();
+    }
     // Read the fields explicitly so each owned generic is dropped here, never
     // inside a caller's critical section.
     drop(cleanup.payload);
@@ -236,6 +242,7 @@ impl<P, R> PublicationController<P, R> {
         let request = Arc::new(Request {
             metadata,
             deadline,
+            ready: tokio::sync::Notify::new(),
             state: Mutex::new(RequestState {
                 payload: Some(payload),
                 result: None,
@@ -331,6 +338,18 @@ impl<P, R> Drop for PublicationInbox<P, R> {
 }
 
 impl<P, R> PendingPublication<P, R> {
+    /// Acknowledge only after rechecking the original deadline and stop state
+    /// under both locks. Dropping this future cancels the pending request.
+    pub(super) async fn result(mut self) -> Result<R, Failure> {
+        let deadline = self.request.deadline;
+        let ready = self.request.ready.notified();
+        let now = match tokio::time::timeout_at(deadline.into(), ready).await {
+            Ok(()) => Instant::now(),
+            Err(_) => deadline,
+        };
+        self.try_result(now)?.ok_or(Failure::ReplyUnavailable)
+    }
+
     /// Poll once without waiting. A reply is rejected at or after the original
     /// deadline, even when the owner completed before that deadline.
     pub(super) fn try_result(&mut self, now: Instant) -> Result<Option<R>, Failure> {

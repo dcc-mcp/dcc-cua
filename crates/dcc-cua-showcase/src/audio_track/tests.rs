@@ -57,7 +57,19 @@ fn generated_mp4_contains_decodable_aac_and_existing_h264_tracks(#[case] has_aud
         crate::EncoderConfig::new(),
     )
     .unwrap();
-    let stream = crate::encode_bgra(&mut encoder, &vec![80; 16 * 16 * 4], 16, 16).unwrap();
+    let frame = crate::LiveObservationFrame::new(
+        1,
+        vec![80; 16 * 16 * 4],
+        16,
+        16,
+        std::time::Instant::now(),
+    );
+    let stream = crate::encode_frame(
+        &mut encoder,
+        &mut crate::FrameConverter::new(16, 16),
+        &frame,
+    )
+    .unwrap();
     let (sps, pps) = crate::parameter_sets(&stream).unwrap();
     let video = crate::avcc_sample(&stream).unwrap();
     let output =

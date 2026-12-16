@@ -1,0 +1,102 @@
+{
+  "scope": "counter-review-v1",
+  "parts": {
+    "first": {
+      "scope": "counter-review-v1",
+      "batchable": true,
+      "steps": [
+        {
+          "control": {
+            "role": "Button",
+            "name": "Advance"
+          },
+          "before": [
+            {
+              "role": "Text",
+              "name": "Receipt 0"
+            }
+          ],
+          "after": [
+            {
+              "role": "Text",
+              "name": "Receipt 1"
+            }
+          ],
+          "wait_ms": 750
+        },
+        {
+          "control": {
+            "role": "Button",
+            "name": "Advance"
+          },
+          "before": [
+            {
+              "role": "Text",
+              "name": "Receipt 1"
+            }
+          ],
+          "after": [
+            {
+              "role": "Text",
+              "name": "Receipt 2"
+            }
+          ],
+          "wait_ms": 750
+        }
+      ]
+    },
+    "second": {
+      "scope": "counter-review-v1",
+      "batchable": true,
+      "steps": [
+        {
+          "control": {
+            "role": "Button",
+            "name": "Advance"
+          },
+          "before": [
+            {
+              "role": "Text",
+              "name": "Receipt 2"
+            }
+          ],
+          "after": [
+            {
+              "role": "Text",
+              "name": "Receipt 3"
+            }
+          ],
+          "wait_ms": 750
+        },
+        {
+          "control": {
+            "role": "Button",
+            "name": "Advance"
+          },
+          "before": [
+            {
+              "role": "Text",
+              "name": "Receipt 3"
+            }
+          ],
+          "after": [
+            {
+              "role": "Text",
+              "name": "Receipt 4"
+            }
+          ],
+          "wait_ms": 750
+        }
+      ]
+    }
+  },
+  "approved": [
+    {
+      "select": [
+        "first",
+        "second"
+      ],
+      "description": "Verify all four transitions of this test counter."
+    }
+  ]
+}

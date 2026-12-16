@@ -1,3 +1,5 @@
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
 
 use crate::capture_geometry::{
@@ -5,6 +7,7 @@ use crate::capture_geometry::{
 };
 use thiserror::Error;
 use windows::{
+    Foundation::{EventRegistrationToken, TypedEventHandler},
     Graphics::{
         Capture::{
             Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureItem,
@@ -36,11 +39,17 @@ use windows::{
         },
         UI::WindowsAndMessaging::IsIconic,
     },
-    core::Interface,
+    core::{IInspectable, Interface},
 };
+
+mod readback;
+use readback::{MappedBgra, ReadbackBuffer};
 
 const PIXEL_FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const FRAME_POOL_SIZE: i32 = 2;
+// A static window need not produce any frames. Check cooperative control
+// requests on silence without repeatedly entering the WinRT frame pool.
+const IDLE_CONTROL_INTERVAL: Duration = Duration::from_millis(25);
 const MAX_FUTURE_SOURCE_WAIT: Duration = Duration::from_millis(50);
 
 /// RAII guard that requests 1 ms Windows multimedia timer resolution via
@@ -323,13 +332,15 @@ pub struct WgcPublishedFrameMeasurement {
 }
 
 #[derive(Debug)]
-pub struct PersistentWgcFrame {
-    pub bgra: Vec<u8>,
+pub struct PersistentWgcFrame<Buffer = Vec<u8>> {
+    pub bgra: Buffer,
     pub width: u32,
     pub height: u32,
     pub measurement: WgcFrameMeasurement,
     pub geometry: WgcFrameGeometry,
 }
+
+pub type SharedWgcFrame = PersistentWgcFrame<Arc<[u8]>>;
 
 fn performance_counter_time_100ns() -> Option<i64> {
     let mut counter = 0_i64;
@@ -411,7 +422,10 @@ impl FrameWait<'_> {
     }
 
     fn latest_frame<T>(&mut self, mut next: impl FnMut() -> Option<T>) -> Option<T> {
-        let mut latest = self.poll(&mut next)?;
+        let Some(mut latest) = next() else {
+            self.service_pending();
+            return None;
+        };
         // A free-threaded pool may refill as older frames are released.
         // Drain to empty, including arrivals during validation. Never use
         // a partially drained frame when the original budget runs out.
@@ -457,6 +471,96 @@ impl FrameWait<'_> {
     }
 }
 
+/// A notification is a hint, never a frame or a new timestamp. Keep all
+/// geometry, readback and target checks on the capture owner.
+fn await_arrival<T>(
+    arrivals: &Receiver<()>,
+    timeout: Duration,
+    mut service: impl FnMut(bool) -> Option<T>,
+    mut yield_requested: impl FnMut() -> bool,
+) -> Result<Option<T>, WgcCaptureError> {
+    let started = Instant::now();
+    let mut drain = true;
+    loop {
+        if yield_requested() {
+            return Ok(None);
+        }
+        if let Some(frame) = service(drain) {
+            return Ok(Some(frame));
+        }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(invalid_target(format!(
+                "no WGC frame arrived within {} ms",
+                timeout.as_millis()
+            )));
+        }
+        drain = match arrivals.recv_timeout(remaining.min(IDLE_CONTROL_INTERVAL)) {
+            Ok(()) => true,
+            Err(RecvTimeoutError::Timeout) => false,
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(invalid_target("WGC frame arrival subscription closed"));
+            }
+        };
+    }
+}
+
+mod snapshot_device;
+pub use snapshot_device::SnapshotDevice;
+
+struct WgcSubscription {
+    closed: bool,
+    pool: Direct3D11CaptureFramePool,
+    arrivals: Receiver<()>,
+    arrival_token: EventRegistrationToken,
+    session: GraphicsCaptureSession,
+}
+
+impl WgcSubscription {
+    fn start(
+        item: &GraphicsCaptureItem,
+        direct3d_device: &IDirect3DDevice,
+        pool_size: SizeInt32,
+    ) -> Result<Self, WgcCaptureError> {
+        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
+            direct3d_device,
+            PIXEL_FORMAT,
+            FRAME_POOL_SIZE,
+            pool_size,
+        )
+        .map_err(|error| capture_error("create free-threaded WGC frame pool", error))?;
+        let session = pool
+            .CreateCaptureSession(item)
+            .map_err(|error| capture_error("create WGC capture session", error))?;
+        let _ = session.SetIsBorderRequired(false);
+        let _ = session.SetIsCursorCaptureEnabled(false);
+        // Register before StartCapture, including for one-shot captures. The
+        // callback owns no pool, device or frame and cannot stall the producer.
+        let (signal, arrivals) = sync_channel(1);
+        let handler =
+            TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
+                let _ = signal.try_send(());
+                Ok(())
+            });
+        let arrival_token = pool
+            .FrameArrived(&handler)
+            .map_err(|error| capture_error("subscribe to WGC frame arrivals", error))?;
+        if let Err(error) = session.StartCapture() {
+            let _ = pool.RemoveFrameArrived(arrival_token);
+            let _ = session.Close();
+            let _ = pool.Close();
+            return Err(capture_error("start WGC capture session", error));
+        }
+        Ok(Self {
+            pool,
+            arrivals,
+            arrival_token,
+            session,
+            closed: false,
+        })
+    }
+}
+
 /// One long-lived exact-window WGC session.
 ///
 /// The object is constructed, consumed, and dropped on one blocking worker
@@ -470,8 +574,7 @@ pub struct PersistentWgcCapture {
     d3d_context: ID3D11DeviceContext,
     direct3d_device: IDirect3DDevice,
     item: GraphicsCaptureItem,
-    pool: Direct3D11CaptureFramePool,
-    session: GraphicsCaptureSession,
+    subscription: WgcSubscription,
     pool_size: SizeInt32,
     staging: Option<(ID3D11Texture2D, u32, u32)>,
     software_renderer: bool,
@@ -480,6 +583,14 @@ pub struct PersistentWgcCapture {
 
 impl PersistentWgcCapture {
     pub fn new(process_id: u32, window_handle: u64) -> Result<Self, WgcCaptureError> {
+        Self::from_device(process_id, window_handle, None)
+    }
+
+    fn from_device(
+        process_id: u32,
+        window_handle: u64,
+        reusable: Option<(ID3D11Device, bool)>,
+    ) -> Result<Self, WgcCaptureError> {
         crate::capture_identity::validate_exact_window_owner(process_id, window_handle)
             .map_err(|error| capture_error("validate exact window owner", error))?;
         let raw_handle = usize::try_from(window_handle)
@@ -491,36 +602,15 @@ impl PersistentWgcCapture {
             ));
         }
 
-        let ((d3d_device, d3d_context), software_renderer) =
-            create_d3d11_device_with_fallback(|driver_type| {
-                let mut d3d_device = None;
-                let mut d3d_context = None;
-                unsafe {
-                    D3D11CreateDevice(
-                        None,
-                        driver_type,
-                        windows::Win32::Foundation::HMODULE(std::ptr::null_mut()),
-                        D3D11_CREATE_DEVICE_BGRA_SUPPORT,
-                        Some(&[D3D_FEATURE_LEVEL_11_0]),
-                        D3D11_SDK_VERSION,
-                        Some(&mut d3d_device),
-                        None,
-                        Some(&mut d3d_context),
-                    )
-                }
-                .map_err(|error| capture_error("create D3D11 device", error))?;
-                let d3d_device =
-                    d3d_device.ok_or_else(|| invalid_target("D3D11 returned no device"))?;
-                let d3d_context = d3d_context
-                    .ok_or_else(|| invalid_target("D3D11 returned no device context"))?;
-                Ok::<_, WgcCaptureError>((d3d_device, d3d_context))
-            })
-            .map_err(|(hardware_error, warp_error)| {
-                capture_error(
-                    "create D3D11 device (hardware and WARP fallback failed)",
-                    format!("hardware: {hardware_error}; warp: {warp_error}"),
-                )
-            })?;
+        let ((d3d_device, d3d_context), software_renderer) = match reusable {
+            Some((device, software)) => {
+                // SAFETY: this call owns the device until the subscription closes.
+                let context = unsafe { device.GetImmediateContext() }
+                    .map_err(|error| capture_error("get D3D11 snapshot context", error))?;
+                ((device, context), software)
+            }
+            None => Self::create_device()?,
+        };
         let dxgi_device: IDXGIDevice = d3d_device
             .cast()
             .map_err(|error| capture_error("cast D3D11 device to DXGI", error))?;
@@ -538,21 +628,7 @@ impl PersistentWgcCapture {
             .Size()
             .map_err(|_| geometry_error(WgcGeometryError::FrameMetadataUnavailable))?;
         Self::validate_size(pool_size)?;
-        let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(
-            &direct3d_device,
-            PIXEL_FORMAT,
-            FRAME_POOL_SIZE,
-            pool_size,
-        )
-        .map_err(|error| capture_error("create free-threaded WGC frame pool", error))?;
-        let session = pool
-            .CreateCaptureSession(&item)
-            .map_err(|error| capture_error("create WGC capture session", error))?;
-        let _ = session.SetIsBorderRequired(false);
-        let _ = session.SetIsCursorCaptureEnabled(false);
-        session
-            .StartCapture()
-            .map_err(|error| capture_error("start WGC capture session", error))?;
+        let subscription = WgcSubscription::start(&item, &direct3d_device, pool_size)?;
         let timer_guard = HighResolutionTimerGuard::acquire();
 
         Ok(Self {
@@ -563,8 +639,7 @@ impl PersistentWgcCapture {
             d3d_context,
             direct3d_device,
             item,
-            pool,
-            session,
+            subscription,
             pool_size,
             staging: None,
             software_renderer,
@@ -572,10 +647,64 @@ impl PersistentWgcCapture {
         })
     }
 
+    fn create_device() -> Result<((ID3D11Device, ID3D11DeviceContext), bool), WgcCaptureError> {
+        create_d3d11_device_with_fallback(|driver_type| {
+            let mut d3d_device = None;
+            let mut d3d_context = None;
+            unsafe {
+                D3D11CreateDevice(
+                    None,
+                    driver_type,
+                    windows::Win32::Foundation::HMODULE(std::ptr::null_mut()),
+                    D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+                    Some(&[D3D_FEATURE_LEVEL_11_0]),
+                    D3D11_SDK_VERSION,
+                    Some(&mut d3d_device),
+                    None,
+                    Some(&mut d3d_context),
+                )
+            }
+            .map_err(|error| capture_error("create D3D11 device", error))?;
+            let d3d_device =
+                d3d_device.ok_or_else(|| invalid_target("D3D11 returned no device"))?;
+            let d3d_context =
+                d3d_context.ok_or_else(|| invalid_target("D3D11 returned no device context"))?;
+            Ok::<_, WgcCaptureError>((d3d_device, d3d_context))
+        })
+        .map_err(|(hardware_error, warp_error)| {
+            capture_error(
+                "create D3D11 device (hardware and WARP fallback failed)",
+                format!("hardware: {hardware_error}; warp: {warp_error}"),
+            )
+        })
+    }
+
     /// Returns `true` when WGC fell back to the D3D11 WARP software renderer
     /// because a hardware GPU adapter was unavailable.
     pub const fn is_software_renderer(&self) -> bool {
         self.software_renderer
+    }
+
+    /// Ask the compositor for a new first delivery after a silent interval.
+    /// An outstanding request can rotate the subscription once. Keep the same
+    /// exact item, device and staging texture. No previous pixels are republished.
+    pub fn refresh_subscription(&mut self) -> Result<(), WgcCaptureError> {
+        self.validate_owner()?;
+        if unsafe { IsIconic(self.hwnd) }.as_bool() {
+            return Err(invalid_target("cannot refresh a minimized WGC window"));
+        }
+        let size = self
+            .item
+            .Size()
+            .map_err(|_| geometry_error(WgcGeometryError::FrameMetadataUnavailable))?;
+        Self::validate_size(size)?;
+        if size != self.pool_size {
+            return Err(geometry_error(WgcGeometryError::FrameSizeChanged));
+        }
+        let fresh = WgcSubscription::start(&self.item, &self.direct3d_device, size)?;
+        self.validate_owner()?;
+        self.subscription = fresh;
+        Ok(())
     }
 
     /// Compatibility API returning only pixels and dimensions.
@@ -603,6 +732,27 @@ impl PersistentWgcCapture {
         timeout: Duration,
         service: Option<&mut dyn FnMut(Instant)>,
     ) -> Result<PersistentWgcFrame, WgcCaptureError> {
+        self.next_measured_frame_until(timeout, service, || false)?
+            .ok_or_else(|| invalid_target("WGC capture interrupted"))
+    }
+
+    /// A control request yields the owner without tearing down the WGC
+    /// session. A timeout or a failed native proof is still a capture error.
+    pub fn next_shared_frame_until(
+        &mut self,
+        timeout: Duration,
+        service: &mut dyn FnMut(Instant),
+        yield_requested: impl Fn() -> bool,
+    ) -> Result<Option<SharedWgcFrame>, WgcCaptureError> {
+        self.next_measured_frame_until(timeout, Some(service), yield_requested)
+    }
+
+    fn next_measured_frame_until<Buffer: ReadbackBuffer>(
+        &mut self,
+        timeout: Duration,
+        service: Option<&mut dyn FnMut(Instant)>,
+        yield_requested: impl Fn() -> bool,
+    ) -> Result<Option<PersistentWgcFrame<Buffer>>, WgcCaptureError> {
         self.validate_owner()?;
         if unsafe { IsIconic(self.hwnd) }.as_bool() {
             return Err(invalid_target(
@@ -615,14 +765,22 @@ impl PersistentWgcCapture {
             service,
         };
         let source_wait_started = Instant::now();
-        let frame = wait
-            .latest_frame(|| self.pool.TryGetNextFrame().ok())
-            .ok_or_else(|| {
-                invalid_target(format!(
-                    "no WGC frame arrived within {} ms",
-                    timeout.as_millis()
-                ))
-            })?;
+        let Some(frame) = await_arrival(
+            &self.subscription.arrivals,
+            timeout,
+            |drain| {
+                if drain {
+                    wait.latest_frame(|| self.subscription.pool.TryGetNextFrame().ok())
+                } else {
+                    wait.service_pending();
+                    None
+                }
+            },
+            yield_requested,
+        )?
+        else {
+            return Ok(None);
+        };
         let frame = self.read_frame(
             &frame,
             source_wait_started.elapsed(),
@@ -635,7 +793,7 @@ impl PersistentWgcCapture {
         if wait.service.is_some() && Instant::now() >= wait.deadline {
             return Err(invalid_target("WGC readback exceeded its frame deadline"));
         }
-        Ok(frame)
+        Ok(Some(frame))
     }
 
     fn validate_owner(&self) -> Result<(), WgcCaptureError> {
@@ -654,7 +812,8 @@ impl PersistentWgcCapture {
             .map_err(|_| geometry_error(WgcGeometryError::FrameMetadataUnavailable))?;
         Self::validate_size(size)?;
         if size != self.pool_size {
-            self.pool
+            self.subscription
+                .pool
                 .Recreate(&self.direct3d_device, PIXEL_FORMAT, FRAME_POOL_SIZE, size)
                 .map_err(|_| geometry_error(WgcGeometryError::FrameMetadataUnavailable))?;
             self.pool_size = size;
@@ -663,13 +822,13 @@ impl PersistentWgcCapture {
         actual_size(size)
     }
 
-    fn read_frame(
+    fn read_frame<Buffer: ReadbackBuffer>(
         &mut self,
         frame: &Direct3D11CaptureFrame,
         source_wait: Duration,
         item_size_before: [u32; 2],
         wait: &mut FrameWait<'_>,
-    ) -> Result<PersistentWgcFrame, WgcCaptureError> {
+    ) -> Result<PersistentWgcFrame<Buffer>, WgcCaptureError> {
         let readback_started = Instant::now();
         let compositor_system_relative_time_100ns = frame
             .SystemRelativeTime()
@@ -703,10 +862,7 @@ impl PersistentWgcCapture {
         }
         let width = width as usize;
         let height = height as usize;
-        let pixel_count = width
-            .checked_mul(height)
-            .filter(|count| *count <= MAX_WGC_FRAME_PIXELS)
-            .ok_or_else(|| geometry_error(WgcGeometryError::InvalidFrameSize))?;
+        // validate_size(content_size) already bounded the full pixel count.
         let row_bytes = width
             .checked_mul(4)
             .ok_or_else(|| geometry_error(WgcGeometryError::RawShapeMismatch))?;
@@ -748,23 +904,12 @@ impl PersistentWgcCapture {
         )?;
         let gpu_copy_map = gpu_copy_map_started.elapsed();
         let cpu_copy_started = Instant::now();
-        let stride = mapped.RowPitch as usize;
-        if stride < row_bytes || mapped.pData.is_null() {
-            unsafe { self.d3d_context.Unmap(staging, 0) };
-            return Err(geometry_error(WgcGeometryError::RawShapeMismatch));
-        }
-        let mut bgra = vec![0_u8; pixel_count * 4];
-        let source = mapped.pData as *const u8;
-        for row in 0..height {
-            unsafe {
-                std::ptr::copy_nonoverlapping(
-                    source.add(row * stride),
-                    bgra.as_mut_ptr().add(row * row_bytes),
-                    row_bytes,
-                )
-            };
-        }
+        // SAFETY: the validated texture is mapped for CPU read until Unmap.
+        // No native pointer escapes this synchronous copy, even on error.
+        let bgra = unsafe { MappedBgra::new(&mapped, row_bytes, height) }
+            .map(|rows| Buffer::copy_rows(&rows));
         unsafe { self.d3d_context.Unmap(staging, 0) };
+        let bgra = bgra?;
         let cpu_copy = cpu_copy_started.elapsed();
         let item_size_after = actual_size(
             self.item
@@ -779,7 +924,7 @@ impl PersistentWgcCapture {
             texture_size: [desc.Width, desc.Height],
             row_pitch_bytes: mapped.RowPitch,
         };
-        validate_wgc_frame_geometry(geometry, bgra.len()).map_err(geometry_error)?;
+        validate_wgc_frame_geometry(geometry, bgra.as_ref().len()).map_err(geometry_error)?;
         let readback_total = readback_started.elapsed();
         Ok(PersistentWgcFrame {
             bgra,
@@ -797,10 +942,22 @@ impl PersistentWgcCapture {
     }
 }
 
-impl Drop for PersistentWgcCapture {
+impl WgcSubscription {
+    fn close(&mut self) -> bool {
+        if self.closed {
+            return false;
+        }
+        self.closed = true;
+        let removed = self.pool.RemoveFrameArrived(self.arrival_token);
+        let ended = self.session.Close();
+        let released = self.pool.Close();
+        removed.is_ok() && ended.is_ok() && released.is_ok()
+    }
+}
+
+impl Drop for WgcSubscription {
     fn drop(&mut self) {
-        let _ = self.session.Close();
-        let _ = self.pool.Close();
+        self.close();
     }
 }
 

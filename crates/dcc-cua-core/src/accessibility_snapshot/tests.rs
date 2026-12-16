@@ -38,7 +38,7 @@ fn root(elements: Vec<Value>) -> Value {
 #[rstest]
 fn header_maps_document_metadata_and_focus() {
     let (response, _) = apply_options(
-        &root(vec![element(0, "Email", "Edit", "")]),
+        root(vec![element(0, "Email", "Edit", "")]),
         AccessibilitySnapshotOptions::default(),
         None,
     );
@@ -52,7 +52,7 @@ fn header_maps_document_metadata_and_focus() {
 #[rstest]
 fn compact_lines_render_index_role_name_and_value() {
     let (response, _) = apply_options(
-        &root(vec![element(0, "Email", "Edit", "a@b.test")]),
+        root(vec![element(0, "Email", "Edit", "a@b.test")]),
         AccessibilitySnapshotOptions::default(),
         None,
     );
@@ -95,7 +95,7 @@ fn diff_returns_only_added_removed_and_changed_nodes() {
         diff: true,
         ..Default::default()
     };
-    let (response, cached) = apply_options(&after, options, Some(&before));
+    let (response, cached) = apply_options(after, options, Some(&before));
 
     assert_eq!(response["diff"]["added_count"], 1);
     assert_eq!(response["diff"]["removed_count"], 1);
@@ -125,7 +125,7 @@ fn disable_diff_forces_full_tree() {
         disable_diff: true,
         ..Default::default()
     };
-    let (response, _) = apply_options(&after, options, Some(&before));
+    let (response, _) = apply_options(after, options, Some(&before));
     assert!(response.get("diff").is_none());
 }
 
@@ -135,7 +135,7 @@ fn scope_is_propagated_to_wire() {
         scope: AccessibilitySnapshotScope::Document,
         ..Default::default()
     };
-    let (response, _) = apply_options(&root(vec![]), options, None);
+    let (response, _) = apply_options(root(vec![]), options, None);
     assert_eq!(response["snapshot_scope"], "document");
 }
 
@@ -192,7 +192,7 @@ fn empty_diff_projected_text_is_empty_and_all_tokens_can_rebind() {
         diff: true,
         ..Default::default()
     };
-    let (response, cached) = apply_options(&after, options, Some(&before));
+    let (response, cached) = apply_options(after, options, Some(&before));
 
     assert_eq!(response["elements"].as_array().unwrap().len(), 0);
     assert_eq!(response["node_count"], 0);
@@ -292,7 +292,7 @@ fn element_without_identity(token: &str) -> Value {
 #[rstest]
 fn compact_text_of_full_snapshot_lists_every_element() {
     let (response, _) = apply_options(
-        &root(vec![
+        root(vec![
             element(0, "Email", "Edit", "a@b.test"),
             element(1, "Go", "Button", ""),
         ]),

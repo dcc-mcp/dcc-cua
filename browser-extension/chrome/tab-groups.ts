@@ -983,6 +983,10 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
     const groupKey = normalizeGroupKey(groupTitle);
     const validatedUrlHint = input.url_hint !== undefined ? validateHttpUrlHint(input.url_hint) : undefined;
     const normalizedTitleHint = input.title_hint?.trim().toLowerCase() || undefined;
+    // A find-or-create request is for a destination, unlike exploratory
+    // lookup where a nearby page may still be useful. A paired tab at a
+    // different URL must not shadow an exact match or a missing destination.
+    const exactDestination = input.create_if_missing === true && validatedUrlHint !== undefined;
     const pairedTabId =
       Number.isSafeInteger(input.paired_tab_id) && (input.paired_tab_id as number) > 0
         ? (input.paired_tab_id as number)
@@ -1019,7 +1023,7 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
         (group.paired_tab_ids.includes(pairedTabId) || group.tab_ids.includes(pairedTabId))
       ) {
         const pairedTab = tabsById.get(pairedTabId) ?? (allTabs.length === 0 ? await getTabSafe(pairedTabId) : null);
-        if (pairedTab !== null) {
+        if (pairedTab !== null && (!exactDestination || urlMatchesHint(pairedTab.url, validatedUrlHint!) === 3)) {
           return {
             group,
             track,
@@ -1049,7 +1053,13 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
             metadataUnavailable = true;
             continue;
           }
+          if (exactDestination && (tab.url === "about:blank" || tab.url.startsWith("chrome://newtab"))) {
+            // A just-created tab may not have committed its navigation yet.
+            metadataUnavailable = true;
+            continue;
+          }
           const score = urlMatchesHint(tab.url, validatedUrlHint);
+          if (exactDestination && score !== 3) continue;
           if (score > bestScore || (score === bestScore && score > 0 && tab.active && !bestTab?.active)) {
             bestScore = score;
             bestTab = tab;
@@ -1071,7 +1081,7 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
       }
 
       // Priority 3: matching title hint within the group.
-      if (normalizedTitleHint !== undefined && groupTabs.length > 0) {
+      if (!exactDestination && normalizedTitleHint !== undefined && groupTabs.length > 0) {
         let sawUnreadableTitle = false;
         const matchingTabs: BrowserTabLike[] = [];
         for (const tab of groupTabs) {
@@ -1148,15 +1158,25 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
             groupedInBrowser = true;
           },
         });
+        // tabs.create may return an empty URL, a provisional URL, or the
+        // requested URL before a redirect. Read back the actual tab after
+        // assigning it. Retain a pending tab without reporting false success.
+        const live = await getTabSafe(createdTabId);
+        if (input.assertAuthorized) await input.assertAuthorized();
+        const confirmed = live !== null && live.id === createdTabId &&
+          live.windowId === createdTab.windowId && assigned.group.tab_ids.includes(createdTabId) &&
+          (assigned.group.native_group_id === null || live.groupId === assigned.group.native_group_id) &&
+          urlMatchesHint(live.url, validatedUrlHint) === 3;
         return {
           group: assigned.group,
           track: assigned.group.track,
-          matched_by: "created_tab",
+          matched_by: confirmed ? "created_tab" : "none",
           tab_id: createdTabId,
-          url: createdTab.url ?? validatedUrlHint,
-          title: createdTab.title ?? null,
+          url: confirmed ? validatedUrlHint : null,
+          title: confirmed ? live.title ?? null : null,
           requires_explicit_pairing: true,
           created: true,
+          ...(!confirmed ? { metadata_unavailable: true } : {}),
         };
       } catch (error) {
         if (!groupedInBrowser && typeof api.tabs?.remove === "function") {

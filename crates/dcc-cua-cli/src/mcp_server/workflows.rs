@@ -56,8 +56,9 @@ impl TaskAuthorizationServer {
             let (pid, hwnd) = self.derive_workflow_window(&workflow_id).await?;
             arguments["target_process_id"] = json!(pid);
             arguments["target_window_handle"] = json!(hwnd);
-            let prepared =
-                self.prepare_scoped_task(arguments, Some(&workflow_id), agent_context)?;
+            let prepared = self
+                .prepare_queued_task(arguments, Some(&workflow_id), agent_context)
+                .await?;
             let task_id = required_string(&prepared, "task_id")?.to_owned();
             let proposal = self
                 .proposals
@@ -180,6 +181,16 @@ impl TaskAuthorizationServer {
                     return Err("previous workflow window cleanup is unconfirmed".into());
                 }
                 self.workflows.authorizes_process(&workflow, pid)?;
+                let writable = self.proposals.get(&id).is_some_and(|p| {
+                    !p.registration.allowed_actions.is_empty()
+                        || p.allowed_methods.iter().any(|s| coordination::mutation(s))
+                });
+                let admission = if writable {
+                    self.admit_writer(pid, hwnd).await?
+                } else {
+                    Default::default()
+                };
+                self.workflows.authorizes_process(&workflow, pid)?;
                 let deadline = self.workflows.authorization_deadline(&workflow)?;
                 let proposal = self
                     .proposals
@@ -195,6 +206,8 @@ impl TaskAuthorizationServer {
                         .register_with_monotonic_deadline(proposal.registration.clone(), deadline)
                         .map_err(|_| "workflow target lease could not be issued")?,
                 );
+                proposal.trace.rebind(&admission);
+                proposal.admission = admission;
                 proposal.revoked = false;
                 proposal.cleanup = None;
                 proposal.session_open_attempted = false;

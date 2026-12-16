@@ -292,7 +292,7 @@ fn revalidates_included_popups_in_root_z_order() {
 
 #[rstest]
 fn helper_scripts_exclude_cloaked_popups_and_guard_popup_refresh() {
-    let helpers = include_str!("../../assets/windows_uia_helpers.ps1");
+    let helpers = include_str!("../../assets/windows_uia_native.cs");
     assert!(helpers.contains("DwmwaCloaked"));
     assert!(helpers.contains("IsWindowCloaked(hwnd)"));
 

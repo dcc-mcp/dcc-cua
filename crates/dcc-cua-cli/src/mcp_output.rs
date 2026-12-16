@@ -1,5 +1,7 @@
 //! Optional MCP `CallToolResult` projection for Host JSONL consumers.
 
+pub(crate) mod pixel_probes;
+
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
 use serde_json::{Value, json};
 
@@ -129,11 +131,13 @@ pub(super) fn project_tool_result(
             })
         }));
     }
-    Ok(json!({
-        "content": content,
-        "structuredContent": structured_content,
-        "isError": is_error,
-    }))
+    // Both values may contain large trees or encoded images. Move them
+    // into the envelope rather than serializing them through a second Value.
+    let mut result = serde_json::Map::new();
+    result.insert("content".into(), Value::Array(content));
+    result.insert("structuredContent".into(), structured_content);
+    result.insert("isError".into(), Value::Bool(is_error));
+    Ok(Value::Object(result))
 }
 
 pub(super) fn output_error_value(message: String, request_id: Option<&Value>) -> Value {

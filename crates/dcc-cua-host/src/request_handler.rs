@@ -540,6 +540,7 @@ async fn handle_request_inner(
             ))
         }
         Request::LiveObservationState {
+            wait_for_change,
             session_id,
             task_grant_id,
             window_capability,
@@ -552,7 +553,16 @@ async fn handle_request_inner(
                     "live observation is not granted".into(),
                 ));
             }
-            let result = host.session.live_observation_state();
+            let result = if let Some(wait) = wait_for_change {
+                let result = host.session.wait_for_live_change(wait).await;
+                let hint = host.finish_observation_sensitive_attempt(result)?;
+                // The authorization or interrupt state may change during the wait.
+                authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
+                    .await?;
+                hint
+            } else {
+                host.session.live_observation_state()
+            };
             Ok((
                 json!({"type":"live_observation_state", "session_id":session_id, "result":result}),
                 None,
@@ -1222,6 +1232,7 @@ async fn handle_request_inner(
         } => {
             session_helpers::handle_accessibility_snapshot(
                 sessions,
+                buddy_client,
                 session_id,
                 task_grant_id,
                 window_capability,
@@ -1307,7 +1318,12 @@ async fn handle_request_inner(
             let host =
                 authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
                     .await?;
-            let observe = buddy::ObserveGuard::begin(
+            let start = if request.include_screenshot {
+                buddy::ObserveGuard::begin
+            } else {
+                buddy::ObserveGuard::begin_semantic
+            };
+            let observe = start(
                 buddy_client,
                 &session_id,
                 Some(buddy::host_target_ref(host)),

@@ -582,6 +582,65 @@ pub struct ComputerUseRecordingStartRequest {
     pub record_video: bool,
 }
 
+/// Optional event-driven wait on an existing live observation. Only a
+/// sequence and change hint are returned, never actionable evidence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveChangeWait {
+    pub stream_id: u64,
+    pub after_sequence: u64,
+    pub timeout_ms: u64,
+    /// Optional local predicate in full-resolution source pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<LiveChangeRegion>,
+}
+
+/// Coordinates belong to a known full native source, never a scaled preview.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveChangeRegion {
+    pub source_width: u32,
+    pub source_height: u32,
+    pub x: u32,
+    pub y: u32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl LiveChangeRegion {
+    pub(crate) fn valid(self) -> bool {
+        self.width != 0
+            && self.height != 0
+            && self
+                .x
+                .checked_add(self.width)
+                .is_some_and(|x| x <= self.source_width)
+            && self
+                .y
+                .checked_add(self.height)
+                .is_some_and(|y| y <= self.source_height)
+    }
+}
+
+impl LiveChangeWait {
+    pub fn validate(&self) -> ComputerUseResult<()> {
+        if self.region.is_some_and(|r| !r.valid()) {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::InvalidAction,
+                "live region must be a nonempty rectangle inside the declared source",
+            ));
+        }
+        if self.stream_id == 0 || self.after_sequence == 0 || !(1..=500).contains(&self.timeout_ms)
+        {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::InvalidAction,
+                "wait_for_change requires a positive stream_id and after_sequence, and timeout_ms in 1..=500",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// A bounded exact-window latest-frame feed for latency-sensitive agents.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComputerUseLiveObservationStartRequest {

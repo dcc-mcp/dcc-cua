@@ -546,36 +546,44 @@ unsafe extern "system" fn visible_overlay_owner(window: HWND, context: LPARAM) -
     BOOL(1)
 }
 
+fn overlay_blocker(inspection: Result<Option<DccCuaOverlayKind>, ()>) -> Option<&'static str> {
+    match inspection {
+        Ok(None) => None,
+        Ok(Some(_)) => Some("an agent cursor overlay remains visible during owned input capture"),
+        Err(()) => Some("visible window class unavailable during owned input capture"),
+    }
+}
+
 unsafe extern "system" fn check_hidden_overlay(window: HWND, context: LPARAM) -> BOOL {
-    let confirmed = unsafe { &mut *(context.0 as *mut bool) };
-    if !unsafe { IsWindowVisible(window) }.as_bool() {
-        return BOOL(1);
-    }
-    let mut class = [0_u16; 128];
-    let length = unsafe { GetClassNameW(window, &mut class) };
-    if length == 0
-        || dcc_cua_overlay_kind(&String::from_utf16_lossy(&class[..length as usize])).is_some()
-    {
-        *confirmed = false;
-        return BOOL(0);
-    }
-    BOOL(1)
+    // SAFETY: EnumWindows is synchronous. Its caller holds the exclusive
+    // reference to this diagnostic for the entire enumeration.
+    let blocker = unsafe { &mut *(context.0 as *mut Option<&'static str>) };
+    // Use the same liveness checks as the initial capture exclusion pass.
+    // Windows that disappear during class lookup are no longer visible.
+    *blocker = overlay_blocker(visible_overlay_kind(
+        || unsafe { IsWindowVisible(window) }.as_bool(),
+        |class| unsafe { GetClassNameW(window, class) },
+    ));
+    BOOL(i32::from(blocker.is_none()))
 }
 
 pub(super) fn confirm_overlays_hidden() -> Result<(), FenceError> {
-    let mut confirmed = true;
+    let mut blocker: Option<&'static str> = None;
+    // SAFETY: blocker remains valid and is only accessed by the callback
+    // while the synchronous enumeration runs.
     let result = unsafe {
         EnumWindows(
             Some(check_hidden_overlay),
-            LPARAM(&raw mut confirmed as isize),
+            LPARAM(&raw mut blocker as isize),
         )
     };
-    if result.is_ok() && confirmed {
-        return Ok(());
+    match blocker {
+        Some(reason) => Err(FenceError::CaptureExclusion(reason.into())),
+        None if result.is_ok() => Ok(()),
+        None => Err(FenceError::CaptureExclusion(
+            "could not verify overlays during owned input capture".into(),
+        )),
     }
-    Err(FenceError::CaptureExclusion(
-        "an agent cursor overlay remains visible during owned input capture".into(),
-    ))
 }
 
 pub(crate) struct InputCursorGuard {

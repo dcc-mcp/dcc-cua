@@ -1,0 +1,6 @@
+# Optional desktop exporter. Uses a local PyAV build with libx264rgb.
+av>=16,<20
+numpy>=2,<3
+zstandard>=0.23,<1
+Pillow>=10
+psutil>=5.9

@@ -17,6 +17,7 @@ use crate::{
     ComputerUseLiveObservationStartRequest, ComputerUseResult,
 };
 
+mod change_wait;
 #[cfg(test)]
 mod tests;
 #[cfg(windows)]
@@ -34,9 +35,11 @@ const FIRST_FRAME_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(
 const PAUSE_RETRY_INTERVAL: std::time::Duration = std::time::Duration::from_secs(1);
 #[cfg(windows)]
 const NATIVE_PUBLICATION_TIMEOUT: Duration = Duration::from_secs(1);
-#[cfg(windows)]
-const NATIVE_PUBLICATION_POLL_INTERVAL: Duration = Duration::from_millis(10);
 static LIVE_OBSERVATION_STREAM_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn frame_interval(fps: u32) -> Duration {
+    Duration::from_secs_f64(1.0 / f64::from(fps))
+}
 
 #[cfg(windows)]
 type NativePublicationProofValidator = fn(
@@ -192,7 +195,7 @@ impl LiveObservationFence {
 pub(crate) struct LiveObservationFrame {
     sequence: u64,
     bgra: Arc<[u8]>,
-    encoded_png: Option<Arc<[u8]>>,
+    encoded_png: Option<Vec<u8>>,
     width: u32,
     height: u32,
     captured_at_ms: u128,
@@ -203,7 +206,7 @@ pub(crate) struct LiveObservationFrame {
 impl LiveObservationFrame {
     pub(crate) fn new(
         sequence: u64,
-        bgra: Vec<u8>,
+        bgra: impl Into<Arc<[u8]>>,
         width: u32,
         height: u32,
         captured_at: Instant,
@@ -242,7 +245,8 @@ impl LiveObservationFrame {
     ) -> ComputerUseResult<Self> {
         let (bgra, width, height) = decode_png_to_bgra(&png)?;
         let mut frame = Self::new(sequence, bgra, width, height, captured_at);
-        frame.encoded_png = Some(png.into());
+        // The whole frame is already shared. Keep the driver's allocation.
+        frame.encoded_png = Some(png);
         Ok(frame)
     }
 
@@ -272,6 +276,18 @@ impl LiveObservationFrame {
 
     pub(crate) fn captured_at(&self) -> Instant {
         self.captured_at
+    }
+
+    fn captured_after(&self, boundary: Instant) -> bool {
+        // Readback can finish after an action even though the compositor
+        // sampled the pixels earlier. Require the entire calibration bracket
+        // to follow the boundary, including the source clock's resolution.
+        let uncertainty = self
+            .wgc_timing()
+            .map_or(Duration::ZERO, |timing| timing.capture_uncertainty());
+        self.captured_at
+            .checked_sub(uncertainty)
+            .is_some_and(|earliest| earliest > boundary)
     }
 
     pub(crate) fn age_ms(&self) -> u128 {
@@ -381,6 +397,7 @@ pub(crate) struct LiveObservationStatus {
     latest: Option<Arc<LiveObservationFrame>>,
     frames_captured: u64,
     frames_replaced: u64,
+    input_overlay_frames_discarded: u64,
     capture_failures: u64,
     first_captured_at: Option<Instant>,
     previous_captured_at: Option<Instant>,
@@ -672,6 +689,7 @@ impl LiveObservationStatus {
             "latest_frame_age_ms": self.latest.as_ref().map(|frame| frame.age_ms()),
             "frames_captured": self.frames_captured,
             "frames_replaced": self.frames_replaced,
+            "input_overlay_frames_discarded": self.input_overlay_frames_discarded,
             "capture_failures": self.capture_failures,
             "last_error": self.last_error,
             "paused": self.pause_reason.is_some(),
@@ -685,22 +703,30 @@ impl LiveObservationStatus {
 pub(crate) async fn wait_for_latest_frame(
     receiver: &mut watch::Receiver<LiveObservationStatus>,
     after_sequence: Option<u64>,
-    wait: std::time::Duration,
+    wait: Duration,
+) -> ComputerUseResult<Arc<LiveObservationFrame>> {
+    wait_for_fresh_frame(receiver, after_sequence, None, wait).await
+}
+
+async fn wait_for_fresh_frame(
+    receiver: &mut watch::Receiver<LiveObservationStatus>,
+    after_sequence: Option<u64>,
+    captured_after: Option<Instant>,
+    wait: Duration,
 ) -> ComputerUseResult<Arc<LiveObservationFrame>> {
     let deadline = tokio::time::Instant::now() + wait;
     loop {
-        let status = receiver.borrow_and_update().clone();
-        if let Some(error) = status.terminal_error() {
-            return Err(error);
-        }
-        if let Some(error) = status.pause_error() {
-            return Err(error);
-        }
-        if let Some(frame) = status
-            .latest()
-            .filter(|frame| after_sequence.is_none_or(|sequence| frame.sequence() > sequence))
         {
-            return Ok(frame);
+            let status = receiver.borrow_and_update();
+            if let Some(error) = status.terminal_error().or_else(|| status.pause_error()) {
+                return Err(error);
+            }
+            if let Some(frame) = &status.latest
+                && after_sequence.is_none_or(|sequence| frame.sequence() > sequence)
+                && captured_after.is_none_or(|boundary| frame.captured_after(boundary))
+            {
+                return Ok(Arc::clone(frame));
+            }
         }
         match tokio::time::timeout_at(deadline, receiver.changed()).await {
             Ok(Ok(())) => {}
@@ -713,7 +739,7 @@ pub(crate) async fn wait_for_latest_frame(
             Err(_) => {
                 return Err(ComputerUseError::new(
                     ComputerUseErrorCode::CaptureFailed,
-                    status.last_error.unwrap_or_else(|| {
+                    receiver.borrow().last_error.clone().unwrap_or_else(|| {
                         "live observation did not produce a fresh frame before the timeout".into()
                     }),
                 ));
@@ -737,16 +763,71 @@ pub(crate) fn observation_sequence_fence(
         .max(transition.and_then(|fence| fence.sequence_for(stream_id)))
 }
 
-pub(crate) type EncodedPngCache = Arc<Mutex<Option<(u64, u32, u32, Arc<[u8]>)>>>;
+/// A cache hit requires byte-identical source pixels and the same output
+/// format. The visual-servo RGB digest alone ignores alpha and can collide.
+pub(crate) struct CachedLivePng {
+    pub(crate) frame: Arc<LiveObservationFrame>,
+    pub(crate) dimensions: (u32, u32),
+    pub(crate) rgb: bool,
+    pub(crate) digest: u64,
+    pub(crate) png: Arc<[u8]>,
+}
+pub(crate) type EncodedPngCache = Arc<Mutex<Option<CachedLivePng>>>;
+
+// The session owns one mutable decision reader. A stalled reader may request
+// one fresh WGC delivery. Cancellation and a simultaneous ordinary frame both
+// withdraw an unconsumed request.
+#[cfg(windows)]
+#[derive(Default, Clone)]
+struct FrameRefresh(Arc<AtomicBool>);
+
+#[cfg(windows)]
+impl FrameRefresh {
+    fn is_requested(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    fn take(&self) -> bool {
+        self.0.swap(false, Ordering::AcqRel)
+    }
+
+    async fn while_waiting<T>(
+        &self,
+        delay: Duration,
+        ready: impl std::future::Future<Output = T>,
+    ) -> T {
+        struct Pending<'a>(&'a AtomicBool);
+        impl Drop for Pending<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::Release);
+            }
+        }
+        tokio::pin!(ready);
+        tokio::select! {
+            biased;
+            result = &mut ready => result,
+            _ = tokio::time::sleep(delay) => {
+                self.0.store(true, Ordering::Release);
+                let _guard = Pending(&self.0);
+                ready.await
+            }
+        }
+    }
+}
 
 pub(crate) struct LiveObservation {
     stream_id: u64,
     fps: u32,
     max_dimension: u32,
+    decision_boundary: Option<Instant>,
     receiver: watch::Receiver<LiveObservationStatus>,
     shutdown: LiveObservationShutdown,
     task: JoinHandle<()>,
     encoded_cache: EncodedPngCache,
+    #[cfg(windows)]
+    pixel_snapshot_limit: Option<u32>,
+    #[cfg(windows)]
+    refresh: FrameRefresh,
     #[cfg(windows)]
     publication: PublicationController<NativePublicationCheck, ComputerUseResult<()>>,
     #[cfg(windows)]
@@ -851,6 +932,7 @@ impl LiveObservation {
                 stream_id,
                 fps,
                 max_dimension: request.max_dimension,
+                decision_boundary: None,
                 receiver,
                 shutdown,
                 task,
@@ -880,7 +962,9 @@ impl LiveObservation {
             let (publication, publications) = native_publication::channel(Arc::new(move || {
                 publication_shutdown.wake_blocking();
             }));
+            let refresh = FrameRefresh::default();
             let task = tokio::spawn(run_capture_loop(NativeCaptureLoop {
+                refresh: refresh.clone(),
                 target,
                 preparation,
                 capture_exclusion,
@@ -895,10 +979,13 @@ impl LiveObservation {
                 stream_id,
                 fps,
                 max_dimension: request.max_dimension,
+                decision_boundary: None,
                 receiver,
                 shutdown,
                 task,
                 encoded_cache: Arc::new(Mutex::new(None)),
+                pixel_snapshot_limit: None,
+                refresh,
                 publication,
                 preparation_id,
             };
@@ -916,11 +1003,101 @@ impl LiveObservation {
         Arc::clone(&self.encoded_cache)
     }
 
+    /// Only a caller's explicit live start opts native snapshots into the
+    /// producer. A recorder may own the same worker without this permission.
+    #[cfg(windows)]
+    pub(crate) fn enable_pixel_snapshots(&mut self, max_dimension: u32) {
+        self.pixel_snapshot_limit = self.preparation_id.is_none().then_some(max_dimension);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn use_for_pixel_snapshot(&self, diagnostics: bool) -> bool {
+        !diagnostics && self.pixel_snapshot_source_is_live(&self.receiver.borrow())
+    }
+
+    #[cfg(windows)]
+    fn pixel_snapshot_source_is_live(&self, status: &LiveObservationStatus) -> bool {
+        let Some(limit) = self.pixel_snapshot_limit else {
+            return false;
+        };
+        // Only a known oversized image selects the independent physical
+        // capture route. Propagate a paused, revoked or stopped live source.
+        !self.is_active()
+            || status.pause_reason.is_some()
+            || status.terminal_reason.is_some()
+            || status.latest.as_ref().is_none_or(|frame| {
+                let (width, height) = frame.dimensions();
+                width.max(height) <= limit
+            })
+    }
+
     pub(crate) async fn latest_after(
         &mut self,
         sequence: Option<u64>,
     ) -> ComputerUseResult<Arc<LiveObservationFrame>> {
-        wait_for_latest_frame(&mut self.receiver, sequence, FIRST_FRAME_TIMEOUT).await
+        // A producer may stall after publishing a sequence that the consumer
+        // has not seen. Freeze the cutoff once so slow readback can catch up.
+        let cutoff = Instant::now().checked_sub(frame_interval(self.fps));
+        self.latest_after_request(sequence, cutoff).await
+    }
+
+    /// The application can paint only once, before input suppression ends.
+    /// An input-completion fence is not itself evidence of a new frame.
+    /// Allow one real compositor delivery after a short scheduling interval.
+    pub(crate) async fn latest_after_input(
+        &mut self,
+        sequence: Option<u64>,
+    ) -> ComputerUseResult<Arc<LiveObservationFrame>> {
+        let cutoff = Instant::now().checked_sub(frame_interval(self.fps));
+        self.select_fresh(sequence, cutoff, true).await
+    }
+
+    pub(crate) async fn latest_after_request(
+        &mut self,
+        sequence: Option<u64>,
+        requested_at: Option<Instant>,
+    ) -> ComputerUseResult<Arc<LiveObservationFrame>> {
+        self.select_fresh(sequence, requested_at, false).await
+    }
+
+    async fn select_fresh(
+        &mut self,
+        sequence: Option<u64>,
+        requested_at: Option<Instant>,
+        after_input: bool,
+    ) -> ComputerUseResult<Arc<LiveObservationFrame>> {
+        #[cfg(not(windows))]
+        let _ = after_input;
+        self.require_active_source()?;
+        let wait = wait_for_fresh_frame(
+            &mut self.receiver,
+            sequence,
+            self.decision_boundary.max(requested_at),
+            FIRST_FRAME_TIMEOUT,
+        );
+        #[cfg(windows)]
+        let frame = self
+            .refresh
+            .while_waiting(
+                if after_input {
+                    Duration::from_millis(12)
+                } else {
+                    (frame_interval(self.fps) * 2).max(Duration::from_millis(75))
+                },
+                wait,
+            )
+            .await?;
+        #[cfg(not(windows))]
+        let frame = wait.await?;
+        self.require_active_source()?;
+        Ok(frame)
+    }
+
+    /// The time floor belongs to this producer only. Replacing a stream
+    /// discards both its clock boundary and its sequence space.
+    pub(crate) fn mark_decision_boundary(&mut self) -> Option<LiveObservationFence> {
+        self.decision_boundary = Some(Instant::now());
+        self.latest_fence()
     }
 
     #[cfg(windows)]
@@ -937,27 +1114,17 @@ impl LiveObservation {
         self.validate_frame_eligibility(check.metadata.sequence)?;
         let deadline = Instant::now() + NATIVE_PUBLICATION_TIMEOUT;
         let metadata = check.metadata;
-        let mut pending = self
+        let pending = self
             .publication
             .submit(check, metadata, deadline)
             .map_err(native_publication_failure)?;
-        loop {
-            if !self.is_active() || self.shutdown.is_requested() {
-                return Err(native_publication_failure(
-                    native_publication::Failure::Stopped,
-                ));
-            }
-            match pending
-                .try_result(Instant::now())
-                .map_err(native_publication_failure)?
-            {
-                Some(result) => return result,
-                None => {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    tokio::time::sleep(NATIVE_PUBLICATION_POLL_INTERVAL.min(remaining)).await;
-                }
-            }
+        let result = pending.result().await.map_err(native_publication_failure)?;
+        if !self.is_active() {
+            return Err(native_publication_failure(
+                native_publication::Failure::Stopped,
+            ));
         }
+        result
     }
 
     pub(crate) fn latest_fence(&self) -> Option<LiveObservationFence> {
@@ -968,7 +1135,22 @@ impl LiveObservation {
     }
 
     pub(crate) fn validate_frame_eligibility(&self, sequence: u64) -> ComputerUseResult<()> {
-        self.receiver.borrow().validate_frame_eligibility(sequence)
+        self.receiver
+            .borrow()
+            .validate_frame_eligibility(sequence)?;
+        self.require_active_source()
+    }
+
+    fn require_active_source(&self) -> ComputerUseResult<()> {
+        if self.is_active() {
+            return Ok(());
+        }
+        Err(self.receiver.borrow().terminal_error().unwrap_or_else(|| {
+            ComputerUseError::new(
+                ComputerUseErrorCode::CaptureFailed,
+                "the live observation source stopped before publication",
+            )
+        }))
     }
 
     pub(crate) const fn stream_id(&self) -> u64 {
@@ -976,17 +1158,26 @@ impl LiveObservation {
     }
 
     pub(crate) fn state(&self) -> Value {
-        let mut state = self
-            .receiver
-            .borrow()
-            .as_json(!self.task.is_finished(), self.fps);
+        // Do not hold the producer's watch lock while serializing diagnostics.
+        let status = self.receiver.borrow().clone();
+        let mut state = status.as_json(self.is_active(), self.fps);
         state["stream_id"] = json!(self.stream_id);
+        #[cfg(windows)]
+        if let Some(limit) = self.pixel_snapshot_limit {
+            state["pixel_snapshot_limit"] = json!(limit);
+            state["pixel_snapshot_source"] =
+                json!(if self.pixel_snapshot_source_is_live(&status) {
+                    "live_observation"
+                } else {
+                    "exact_capture"
+                });
+        }
         state
     }
 
     #[cfg_attr(not(windows), allow(dead_code))]
     pub(crate) fn is_active(&self) -> bool {
-        !self.task.is_finished()
+        !self.shutdown.is_requested() && !self.task.is_finished()
     }
 
     pub(crate) fn subscribe(&self) -> watch::Receiver<LiveObservationStatus> {
@@ -1004,6 +1195,10 @@ impl LiveObservation {
     }
 
     pub(crate) const fn max_dimension(&self) -> u32 {
+        #[cfg(windows)]
+        if let Some(limit) = self.pixel_snapshot_limit {
+            return limit;
+        }
         self.max_dimension
     }
 
@@ -1110,7 +1305,7 @@ async fn run_portable_capture_loop(
     sender: watch::Sender<LiveObservationStatus>,
     shutdown: LiveObservationShutdown,
 ) {
-    let interval = std::time::Duration::from_secs_f64(1.0 / f64::from(fps));
+    let interval = frame_interval(fps);
     let mut sequence = 0_u64;
     let authorization = target.recording_authorization.as_deref();
     loop {
@@ -1135,7 +1330,7 @@ async fn run_portable_capture_loop(
                 LiveObservationFrame::from_png(
                     sequence.saturating_add(1),
                     png,
-                    Instant::now(),
+                    capture_started,
                 )
             }),
         };
@@ -1272,6 +1467,7 @@ impl Drop for LiveObservation {
 
 #[cfg(windows)]
 struct NativeCaptureLoop {
+    refresh: FrameRefresh,
     target: WindowsLiveTarget,
     preparation: Option<dcc_cua_platform_windows::capture_preparation::PreparedEvidenceGuard>,
     capture_exclusion: Option<crate::execution_fence::CaptureExclusionSource>,

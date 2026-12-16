@@ -54,7 +54,7 @@ function Runtime-Id([System.Windows.Automation.AutomationElement]$element) {
   try {
     $ids = $element.GetRuntimeId()
     if ($null -eq $ids) { return "" }
-    return (($ids | ForEach-Object { [string]$_ }) -join ".")
+    return [string]::Join(".", [int[]]$ids)
   } catch {
     return ""
   }
@@ -84,10 +84,7 @@ function Value-Pattern-Metadata([System.Windows.Automation.AutomationElement]$el
       }
     } else {
       $result.available = $false
-      if (-not $redactValue -and (Get-Command Try-Get-NativeEditText -ErrorAction SilentlyContinue)) {
-        $nativeText = Try-Get-NativeEditText $element
-        if ($null -ne $nativeText) { $result.value = $nativeText }
-      }
+      # The native Edit fallback is applied once by Element-Raw.
     }
   } catch {}
   return $result
@@ -105,10 +102,9 @@ function Cached-Value-Pattern-Metadata([System.Windows.Automation.AutomationElem
       $value = $element.GetCurrentPropertyValue([System.Windows.Automation.ValuePattern]::ValueProperty, $true)
       if ($value -is [string]) { $result.value = $value }
     } catch {}
-  } elseif (-not $redactValue -and (Get-Command Try-Get-NativeEditText -ErrorAction SilentlyContinue)) {
-    $nativeText = Try-Get-NativeEditText $element
-    if ($null -ne $nativeText) { $result.value = $nativeText }
   }
+  # Element-Raw runs the guarded native fallback once, only for Edit.
+  # Looking up the helper here also queried live UIA metadata on every label.
   return $result
 }
 
@@ -207,10 +203,6 @@ function Element-Url([System.Windows.Automation.AutomationElement]$element) {
   return $null
 }
 
-# Bounded traversal collecting the web Document elements under a scoped root.
-# The visited cap is mandatory: a malformed provider must not make discovery
-# walk an unbounded tree. Nested documents are not re-discovered because their
-# outer Document already owns their entire subtree.
 function Find-Documents([System.Windows.Automation.AutomationElement]$root) {
   $documents = @()
   $queue = New-Object System.Collections.Queue
@@ -436,7 +428,15 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     } catch {}
   }
   $runtimeId = Runtime-Id $element
-  $children = @()
+  # Hint only for paths rooted at the granted window. Document roots and
+  # related popups use other origins, even when the path starts with zero.
+  if ($script:windowPathHints -and $runtimeId -and $script:controlPathCache.Count -lt 1024) {
+    $key = Control-Cache-Key "uia:$runtimeId"
+    if (-not $script:controlPathCache.ContainsKey($key)) {
+      $script:controlPathCache[$key] = $path
+    }
+  }
+  $children = [Collections.Generic.List[object]]::new()
   if ($depth -lt $payload.max_depth -and $script:nodeCount -lt $payload.max_nodes) {
     try {
       $items = $element.FindAll($ChildScope, $TrueCondition)
@@ -445,10 +445,11 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
         $child = $items.Item($i)
         # Chrome scope intentionally omits web Document content.
         if ($script:snapshotScope -eq "chrome" -and (Is-Document-Element $child)) { continue }
-        $children += Element-Raw $child ($depth + 1) "$path.$i"
+        $children.Add((Element-Raw $child ($depth + 1) "$path.$i"))
       }
     } catch {}
   }
+  $policyCategory = Control-Policy-Category-From-Facts $policyFacts
   return [ordered]@{
     runtime_id = $runtimeId
     fallback_path = $path
@@ -470,9 +471,9 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     range_value_pattern_available = $rangeValuePatternAvailable
     checked = $checked
     selected = $selected
-    policy_tier = Control-Policy-Tier-From-Facts $policyFacts
-    policy_category = Control-Policy-Category-From-Facts $policyFacts
-    children = $children
+    policy_tier = Control-Policy-Tier-From-Category $policyCategory
+    policy_category = $policyCategory
+    children = $children.ToArray()
   }
 }
 
@@ -541,7 +542,10 @@ function Control-Policy-Category-From-Facts($facts) {
 }
 
 function Control-Policy-Tier-From-Facts($facts) {
-  $category = Control-Policy-Category-From-Facts $facts
+  return Control-Policy-Tier-From-Category (Control-Policy-Category-From-Facts $facts)
+}
+
+function Control-Policy-Tier-From-Category([string]$category) {
   if ($category -eq "hard_deny") { return "hard_deny" }
   if ($category -in @("account_access", "content_change")) { return "pre_approval" }
   if ($category -eq "ordinary") { return "task_grant" }
@@ -965,19 +969,28 @@ if ($null -eq $script:controlPathCache) {
 function Find-By-Path($element, [string]$path) {
   if ($null -eq $element -or $path -notmatch '^0(?:\.\d+)*$') { return $null }
   $current = $element
-  foreach ($index in ($path -split '\.' | Select-Object -Skip 1)) {
+  $indices = $path.Split('.')
+  for ($i = 1; $i -lt $indices.Length; $i++) {
     try {
-      $items = $current.FindAll($ChildScope, $TrueCondition)
-      $position = [int]$index
-      if ($position -ge $items.Count) { return $null }
-      $current = $items.Item($position)
+      $position = [int]$indices[$i]
+      # FindFirst visits the same raw children in the same order. Do not
+      # materialize every sibling on a first-child path. The caller checks
+      # the runtime ID, target ancestry and action fence before dispatch.
+      if ($position -eq 0) {
+        $current = $current.FindFirst($ChildScope, $TrueCondition)
+        if ($null -eq $current) { return $null }
+      } else {
+        $items = $current.FindAll($ChildScope, $TrueCondition)
+        if ($position -ge $items.Count) { return $null }
+        $current = $items.Item($position)
+      }
     } catch { return $null }
   }
   return $current
 }
 
 function Control-Cache-Key([string]$controlId) {
-  return "{0}:{1}:{2}" -f ([string]$payload.process_id), ([string]$payload.window_handle), $controlId
+  return "{0}:{1}:{2}" -f ($payload.scope.process_ids -join ","), ($payload.scope.window_handles -join ","), $controlId
 }
 
 function Get-PatternTimeoutMs($rawTimeout) {
@@ -990,101 +1003,45 @@ function Get-PatternTimeoutMs($rawTimeout) {
   return $timeout
 }
 
-if (-not ("DccCuaUiaTimeoutCleanup" -as [type])) {
-  Add-Type -TypeDefinition @"
-using System;
-using System.Threading;
-
-public static class DccCuaUiaTimeoutCleanup {
-  private sealed class CleanupState {
-    public IAsyncResult AsyncResult;
-    public IDisposable PowerShellInstance;
-    public IDisposable RunspaceInstance;
-  }
-
-  public static void Schedule(IAsyncResult asyncResult, IDisposable ps, IDisposable rs) {
-    CleanupState state = new CleanupState {
-      AsyncResult = asyncResult,
-      PowerShellInstance = ps,
-      RunspaceInstance = rs
-    };
-    ThreadPool.QueueUserWorkItem(RunCleanup, state);
-  }
-
-  private static void RunCleanup(object obj) {
-    CleanupState state = obj as CleanupState;
-    if (state == null) {
-      return;
-    }
-    WaitHandle waitHandle = null;
-    if (state.AsyncResult != null) {
-      try {
-        waitHandle = state.AsyncResult.AsyncWaitHandle;
-        if (waitHandle != null) {
-          waitHandle.WaitOne(60000);
-        }
-      } catch {}
-    }
-    try {
-      if (state.PowerShellInstance != null) {
-        state.PowerShellInstance.Dispose();
-      }
-    } catch {}
-    try {
-      if (state.RunspaceInstance != null) {
-        state.RunspaceInstance.Dispose();
-      }
-    } catch {}
-    IDisposable waitDisposable = waitHandle as IDisposable;
-    if (waitDisposable != null) {
-      try {
-        waitDisposable.Dispose();
-      } catch {}
-    }
-    IDisposable asyncDisposable = state.AsyncResult as IDisposable;
-    if (asyncDisposable != null) {
-      try {
-        asyncDisposable.Dispose();
-      } catch {}
-    }
-  }
-}
-"@
-}
-
 function Invoke-UiaPatternWithTimeout([string]$scriptBody, $targetArg, [int]$timeoutMs) {
   $rs = $null
   $ps = $null
-  $rs = [runspacefactory]::CreateRunspace()
-  $rs.ApartmentState = [System.Threading.ApartmentState]::MTA
-  $rs.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::UseNewThread
-  $rs.Open()
-  $ps = [powershell]::Create()
-  $ps.Runspace = $rs
-  $null = $ps.AddScript($scriptBody).AddArgument($targetArg)
-  $async = $ps.BeginInvoke()
-  if (-not $async.AsyncWaitHandle.WaitOne($timeoutMs)) {
-    # Dispose on a background thread once the COM call eventually returns so this
-    # caller returns immediately without blocking on an open modal dialog. Use a
-    # compiled C# callback because CLR ThreadPool threads have no PowerShell runspace.
-    [DccCuaUiaTimeoutCleanup]::Schedule($async, $ps, $rs)
-    return @{
-      completed = $false
-      status = "pending"
-      modal_may_have_opened = $true
-      via = "ui-automation"
-      timeout_ms = $timeoutMs
-    }
-  }
+  # Each trusted pattern script calls one .NET method on the supplied
+  # object. It does not require the full set of Windows PowerShell snap-ins.
+  # Keep a private MTA per invocation so a modal call cannot stall the next.
+  $deferred = $false
   try {
+    $state = [System.Management.Automation.Runspaces.InitialSessionState]::CreateDefault2()
+    $rs = [runspacefactory]::CreateRunspace($state)
+    $rs.ApartmentState = [System.Threading.ApartmentState]::MTA
+    $rs.ThreadOptions = [System.Management.Automation.Runspaces.PSThreadOptions]::UseNewThread
+    $rs.Open()
+    $ps = [powershell]::Create()
+    $ps.Runspace = $rs
+    $null = $ps.AddScript($scriptBody).AddArgument($targetArg)
+    $async = $ps.BeginInvoke()
+    if (-not $async.AsyncWaitHandle.WaitOne($timeoutMs)) {
+      # The background callback owns disposal until the COM call returns.
+      [DccCuaUiaTimeoutCleanup]::Schedule($async, $ps, $rs)
+      $deferred = $true
+      return @{
+        completed = $false
+        status = "pending"
+        modal_may_have_opened = $true
+        via = "ui-automation"
+        timeout_ms = $timeoutMs
+      }
+    }
     $output = $ps.EndInvoke($async)
     if ($ps.HadErrors -and $ps.Streams.Error.Count -gt 0) {
       throw $ps.Streams.Error[0].Exception
     }
     return @{ completed = $true; value = $output }
   } finally {
-    try { $ps.Dispose() } catch {}
-    try { $rs.Dispose() } catch {}
+    if (-not $deferred) {
+      if ($null -ne $ps) { try { $ps.Dispose() } catch {} }
+      if ($null -ne $rs) { try { $rs.Dispose() } catch {} }
+    }
   }
 }
 
@@ -1896,6 +1853,9 @@ function Invoke-UiaRequest($requestPayload) {
     }
     if ([string]$requestPayload.mode -eq "policy_fixture") {
       switch ([string]$requestPayload.operation) {
+        "control_cache_key" {
+          return @{ok = $true; result = Control-Cache-Key $requestPayload.control_id}
+        }
         "control_policy_tier" {
           return @{ok = $true; result = Control-Policy-Tier-From-Facts $requestPayload.facts}
         }
@@ -2047,6 +2007,8 @@ function Invoke-UiaRequest($requestPayload) {
     } else {
       "all"
     }
+    # Keep discovery outside CacheRequest.Activate(). Chrome can expose a
+    # wrapper WebView there instead of the active document with its live URL.
     # Resolve the active document ONCE per request so the header and the
     # element tree cannot be taken from different documents if focus or
     # selection changes between two independent discovery passes.
@@ -2060,13 +2022,16 @@ function Invoke-UiaRequest($requestPayload) {
       @()
     }
     $rawRoots = @()
+    $script:controlPathCache.Clear()
     $snapshotCache = $SnapshotCacheRequest.Activate()
     try {
       $script:snapshotCached = $true
       foreach ($scopeRoot in $scopeRoots) {
+        $script:windowPathHints = [object]::ReferenceEquals($scopeRoot, $root)
         $cachedRoot = $scopeRoot.GetUpdatedCache($SnapshotCacheRequest)
         $rawRoots += Element-Raw $cachedRoot 0 "0"
       }
+      $script:windowPathHints = $false
       for ($pIdx = 0; $pIdx -lt $relatedPopupRoots.Count; $pIdx++) {
         try {
           $cachedPopup = $relatedPopupRoots[$pIdx].GetUpdatedCache($SnapshotCacheRequest)
@@ -2076,6 +2041,7 @@ function Invoke-UiaRequest($requestPayload) {
         }
       }
     } finally {
+      $script:windowPathHints = $false
       $script:snapshotCached = $false
       if ($null -ne $snapshotCache -and $snapshotCache -is [System.IDisposable]) {
         $snapshotCache.Dispose()

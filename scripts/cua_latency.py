@@ -5,11 +5,9 @@ No tool calls, target discovery, screenshots, or input are performed by this run
 from __future__ import annotations
 
 import argparse
-from collections import defaultdict
 import hashlib
 import json
 import math
-from pathlib import Path
 import platform
 import queue
 import re
@@ -17,7 +15,8 @@ import subprocess
 import threading
 import time
 import uuid
-
+from collections import defaultdict
+from pathlib import Path
 
 SCHEMA = "dcc-cua.latency.v1"
 STAGES = ("startup", "queue", "capture", "uia", "action", "verification", "end_to_end", "cleanup")
@@ -101,27 +100,38 @@ def summarize(report):
 class ProtocolProcess:
     """One owned child; EOF first, bounded fallback only for this exact child."""
 
-    def __init__(self, command, timeout):
+    def __init__(self, command, timeout, *, env=None, max_response_bytes=1024 * 1024):
         self.timeout = timeout
+        self.max_response_bytes = max_response_bytes
+        self.reap_timeout = None
         self.responses = queue.Queue()
+        self._reader_closed = False
+        self._reader_close_error = None
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.request_id = 0
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.DEVNULL, bufsize=0)
+                                        stderr=subprocess.DEVNULL, env=env, bufsize=64 * 1024)
 
     def start_reader(self):
         self.reader.start()
 
     def _read(self):
         try:
-            while line := self.process.stdout.readline(1024 * 1024 + 1):
-                if len(line) > 1024 * 1024:
+            while line := self.process.stdout.readline(self.max_response_bytes + 1):
+                if len(line) > self.max_response_bytes:
                     self.responses.put(ValueError("oversized protocol response"))
                     return
                 self.responses.put(json.loads(line))
         except (OSError, ValueError):
             self.responses.put(ValueError("invalid protocol response"))
         finally:
+            # A slow child or inherited pipe can outlive close()'s bounded
+            # join. The reader owns its stream and releases it on late EOF.
+            try:
+                self.process.stdout.close()
+                self._reader_closed = True
+            except OSError as error:
+                self._reader_close_error = type(error).__name__
             self.responses.put(EOFError("protocol output closed"))
 
     def request(self, method, params=None):
@@ -162,7 +172,10 @@ class ProtocolProcess:
             try:
                 # Only the exact child owned by this trial may be terminated.
                 self.process.kill()
-                self.process.wait(timeout=self.timeout)
+                # Termination is asynchronous on Windows. The EOF deadline
+                # already failed. Give this exact process its own bounded
+                # teardown budget without counting the exit as graceful.
+                self.process.wait(timeout=getattr(self, "reap_timeout", None) or self.timeout)
                 exit_confirmed = True
             except (OSError, subprocess.TimeoutExpired) as error:
                 errors.append(type(error).__name__)
@@ -170,10 +183,20 @@ class ProtocolProcess:
             errors.append(type(error).__name__)
         # Do not close a stream underneath an unresolved reader or block on its lock.
         if self.reader.ident is not None:
-            self.reader.join(timeout=self.timeout)
+            # A confirmed child exit leaves only a buffered tail to drain.
+            # A grandchild retaining the pipe must not consume an entire RPC
+            # timeout or be treated as a clean close.
+            budget = min(self.timeout, 1.0) if exit_confirmed else self.timeout
+            if not eof_exit and exit_confirmed and getattr(self, "reap_timeout", None):
+                # Forced termination can finish before the redirected pipe
+                # reports EOF on Windows. Never extend a successful shutdown.
+                budget = min(self.reap_timeout, 15.0)
+            self.reader.join(timeout=budget)
         if self.reader.is_alive():
             errors.append("ReaderUnresolved")
-        else:
+        elif getattr(self, "_reader_close_error", None):
+            errors.append(self._reader_close_error)
+        elif not getattr(self, "_reader_closed", False):
             try:
                 self.process.stdout.close()
             except OSError as error:
@@ -182,7 +205,14 @@ class ProtocolProcess:
         return clean, (time.perf_counter_ns() - started) / 1e6, errors, exit_confirmed
 
 
-def probe(command, trials, warm_samples, timeout, expected_version):
+def probe(command, trials, warm_samples, timeout, expected_version, *,
+          startup_timeout=None, cleanup_timeout=None):
+    """Separate slow interpreter initialization and EOF from warm RPC limits."""
+    startup = timeout if startup_timeout is None else startup_timeout
+    cleanup = timeout if cleanup_timeout is None else cleanup_timeout
+    if any(type(t) not in (int, float) or not 0 < t < float("inf")
+           for t in (startup, timeout, cleanup)):
+        raise ValueError("expected positive finite protocol timeouts")
     samples, children = [], []
     aborted = False
     for trial in range(trials):
@@ -190,14 +220,14 @@ def probe(command, trials, warm_samples, timeout, expected_version):
         trial_id = str(uuid.uuid4())
         child = None
 
-        def record(phase, stage, began, outcome="success", reason=None):
-            samples.append({"trial_id": trial_id, "phase": phase, "stage": stage,
+        def record(phase, stage, began, outcome="success", reason=None, *, current_trial=trial_id):
+            samples.append({"trial_id": current_trial, "phase": phase, "stage": stage,
                             "duration_ms": (time.perf_counter_ns() - began) / 1e6,
                             "outcome": outcome, "reason": reason})
 
         phase, stage = "cold", "startup"
         try:
-            child = ProtocolProcess(command, timeout)
+            child = ProtocolProcess(command, startup)
             children.append({"trial_id": trial_id, "pid": child.process.pid})
             child.start_reader()
             result = child.request("initialize", {"protocolVersion": "2024-11-05", "capabilities": {},
@@ -206,6 +236,7 @@ def probe(command, trials, warm_samples, timeout, expected_version):
             if not isinstance(info, dict) or info.get("version") != expected_version:
                 raise ValueError("runtime version mismatch")
             child.initialized()
+            child.timeout = timeout
             record(phase, stage, started)
             for _ in range(warm_samples):
                 phase, stage = "warm", "end_to_end"
@@ -221,6 +252,8 @@ def probe(command, trials, warm_samples, timeout, expected_version):
             if child is not None:
                 cleanup_started = time.perf_counter_ns()
                 try:
+                    child.timeout = cleanup
+                    child.reap_timeout = max(startup, cleanup)
                     clean, elapsed, errors, exit_confirmed = child.close()
                 except (OSError, subprocess.TimeoutExpired) as error:
                     clean, exit_confirmed = False, False
@@ -237,6 +270,8 @@ def probe(command, trials, warm_samples, timeout, expected_version):
     return {"schema": SCHEMA, "boundary": "mcp_protocol", "samples": samples, "children": children,
             "runtime_version": expected_version, "host": platform.platform(),
             "trials": trials, "run_aborted": aborted,
+            "timeout_seconds": {"startup": startup, "request": timeout, "cleanup": cleanup,
+                                "reap": max(startup, cleanup)},
             "warm_samples_per_process": warm_samples,
             "measurement": "spawn-to-initialize response; warm ping round trip; EOF-to-exit",
             "excludes": ["model", "Agent Host", "native Host startup", "queue", "capture", "uia", "action", "verification"]}
@@ -259,6 +294,8 @@ def main():
     measure.add_argument("--trials", type=positive_int, default=30)
     measure.add_argument("--warm-samples", type=positive_int, default=10)
     measure.add_argument("--timeout", type=positive_int, default=10)
+    measure.add_argument("--startup-timeout", type=positive_int, help="initialize response budget, defaults to --timeout")
+    measure.add_argument("--cleanup-timeout", type=positive_int, help="EOF exit budget, defaults to --timeout")
     measure.add_argument("--output", type=Path, required=True)
     analyze = commands.add_parser("summarize")
     analyze.add_argument("input", type=Path)
@@ -276,7 +313,8 @@ def main():
         diagnostics = args.output.with_name(args.output.name + ".connections")
         diagnostics.mkdir(mode=0o700, exist_ok=False)
         report = probe([str(binary), "mcp-server", "--diagnostics-dir", str(diagnostics.resolve())],
-                       args.trials, args.warm_samples, args.timeout, args.expected_version)
+                       args.trials, args.warm_samples, args.timeout, args.expected_version,
+                       startup_timeout=args.startup_timeout, cleanup_timeout=args.cleanup_timeout)
         report["binary_sha256"] = digest
         report["runner_sha256"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         report["binary_unchanged"] = hashlib.sha256(binary.read_bytes()).hexdigest() == digest

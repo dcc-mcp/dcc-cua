@@ -217,6 +217,14 @@ pub(super) fn reject_unknown_flags(command: &str, flags: &[String]) -> Result<()
         }) else {
             continue;
         };
+        if command == "history"
+            && matches!(
+                name,
+                "--days" | "--recent" | "--traffic" | "--current" | "--session-tag"
+            )
+        {
+            continue;
+        }
         if !KNOWN_FLAG_NAMES.contains(&name) {
             return Err("unknown option; use `help` to list supported options".into());
         }
@@ -712,10 +720,11 @@ pub(super) fn global_help_text() -> String {
   host-jsonl [--endpoint PATH|--spawn BINARY] [--agent-name NAME] [--parallel-discovery] [--showcase] [--showcase-dir DIR] [--snapshot-transport binary_frame|shared_memory] [--response-format host|mcp] [--output-dir DIR] [--metrics-output FILE]
   task-jsonl [--diagnostics-dir PATH] [--via auto|host|local] [--endpoint PATH]
                                    # one terminal task service connection; send id, name and arguments per line
-  task-script (--json JSON|--json-file PATH) [--diagnostics-dir PATH] [--via auto|host|local] [--endpoint PATH]
+  task-script (--json JSON|--json-file PATH|--json-file -) [--check] [--diagnostics-dir PATH] [--via auto|host|local] [--endpoint PATH]
                                    # declarative deterministic step macro over one bounded task session
   mcp-server [--diagnostics-dir PATH] [--via auto|host|local] [--endpoint PATH]
                                    # automation-first stdio MCP bridge; auto-routes to Resident Host on non-interactive desktops
+  history [--days 1..30] [--recent 0..100] [--traffic user|benchmark|all] [--current|--session-tag TAG] [--diagnostics-dir PATH]
   connections [--diagnostics-dir PATH] # read-only local MCP connection records; no Host/UI startup
   host-ensure [--endpoint PATH] [--grant existing-profile]
   host-install [--endpoint PATH] [--no-start]
@@ -724,6 +733,7 @@ pub(super) fn global_help_text() -> String {
   browser-extension plan|status|install-native-host --browser chrome|edge|firefox --extension-id PUBLISHED_ID [--cdp-state available|unavailable]
   browser-extension update --browser chrome|edge|firefox [--check|--apply] [--source-dir PATH] [--target-dir PATH] [--extension-id ID] [--register-native-host]
   config show|init|set [--config PATH] [--cursor-scale F] [--font-scale F] [--adaptive-resolution|--no-adaptive-resolution] [--reference-height PX]
+  memory plan-list|plan-query|plan-forget [--procedure-id SCOPE_DIGEST] [--memory-file PATH]
   memory list|query|clear [--tag TAG] [--id PROFILE --surface SURFACE --intent INTENT] [--procedure-id ID] [--memory-file PATH]
   manifest
   profiles [--state valid|invalid|all] [--profile-store DIR]

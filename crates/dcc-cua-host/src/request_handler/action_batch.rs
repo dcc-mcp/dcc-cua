@@ -292,7 +292,10 @@ pub(super) async fn handle_execute_action(
     let deadline = step_deadline(host, &session_id, "execute_action", &action)
         .inspect_err(|_| action.text.zeroize())?;
     let before_frame_digest = host.session.latest_target_frame_digest();
-    let before_windows = host.session.capture_window_list_snapshot();
+    let before_windows = timed(Phase::Verification, async {
+        host.session.capture_window_list_snapshot()
+    })
+    .await;
     let feedback_target = if buddy::feedback_connected(buddy_client) {
         buddy::observed_action_target(
             host.target_process_id,
@@ -337,7 +340,10 @@ pub(super) async fn handle_execute_action(
         .await
         {
             drop(input_turn);
-            let after_windows = host.session.capture_window_list_snapshot();
+            let after_windows = timed(Phase::Verification, async {
+                host.session.capture_window_list_snapshot()
+            })
+            .await;
             attach_action_effect(
                 &mut result,
                 host.target_window_handle,
@@ -374,7 +380,10 @@ pub(super) async fn handle_execute_action(
             .await;
             let accessibility = host.finish_observation_sensitive_attempt(accessibility);
             drop(input_turn);
-            let after_windows = host.session.capture_window_list_snapshot();
+            let after_windows = timed(Phase::Verification, async {
+                host.session.capture_window_list_snapshot()
+            })
+            .await;
             attach_action_effect(
                 &mut result,
                 host.target_window_handle,
@@ -453,7 +462,10 @@ pub(super) async fn handle_execute_action(
             guard.finish(screenshot.is_ok());
         }
         drop(input_turn);
-        let after_windows = host.session.capture_window_list_snapshot();
+        let after_windows = timed(Phase::Verification, async {
+            host.session.capture_window_list_snapshot()
+        })
+        .await;
         let after_frame_digest = screenshot
             .is_ok()
             .then(|| host.session.latest_target_frame_digest())
@@ -506,7 +518,10 @@ pub(super) async fn handle_execute_action(
         };
     }
     drop(input_turn);
-    let after_windows = host.session.capture_window_list_snapshot();
+    let after_windows = timed(Phase::Verification, async {
+        host.session.capture_window_list_snapshot()
+    })
+    .await;
     attach_action_effect(
         &mut result,
         host.target_window_handle,

@@ -481,6 +481,8 @@ enum Request {
         request: ComputerUseLiveObservationStartRequest,
     },
     LiveObservationState {
+        #[serde(default)]
+        wait_for_change: Option<dcc_cua_core::LiveChangeWait>,
         session_id: String,
         task_grant_id: String,
         window_capability: String,

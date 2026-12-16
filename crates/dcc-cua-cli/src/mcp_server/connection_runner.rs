@@ -27,6 +27,8 @@ pub(crate) async fn run(
     framing: Framing,
     host_route: crate::cli_args::HostRouteConfig,
 ) -> Result<(), Box<dyn Error>> {
+    // Protect the transport before any task can launch a long-lived helper.
+    crate::stdio_inheritance::protect(crate::stdio_inheritance::Handles::Pipes)?;
     let mut server = TaskAuthorizationServer::automatic();
     server.host_route = host_route;
     server.workflows = workflows::startup_policy()?;
@@ -70,8 +72,13 @@ async fn run_connection_with_owner_exit<R: AsyncBufRead + Unpin, W: AsyncWrite +
     framing: Framing,
     owner_signal: Option<sidecarkit::ShutdownSignal>,
 ) -> Result<(), Box<dyn Error>> {
+    #[cfg(windows)]
+    {
+        server.owner_exit = owner_signal.clone();
+    }
     let mut reason = CloseReason::InputError;
     if framing == Framing::Terminal {
+        server.source = super::coordination::Source::Jsonl;
         server.initialize_client(&json!({"clientInfo": {
             "name": "dcc-cua-task-jsonl", "title": "DCC-CUA CLI", "version": env!("CARGO_PKG_VERSION")
         }}));
@@ -124,6 +131,7 @@ impl ScriptServerSession {
         host_route: crate::cli_args::HostRouteConfig,
     ) -> Result<Self, Box<dyn Error>> {
         let mut server = TaskAuthorizationServer::automatic();
+        server.source = super::coordination::Source::Script;
         server.host_route = host_route;
         server.workflows = workflows::startup_policy()?;
         server.diagnostics = Some(ConnectionDiagnostics::new(runtime_build(), diagnostics_dir));
@@ -133,6 +141,29 @@ impl ScriptServerSession {
             "version": env!("CARGO_PKG_VERSION")
         }}));
         Ok(Self { server })
+    }
+
+    pub(crate) fn checked_window(
+        &mut self,
+        pid: u32,
+        hwnd: u64,
+        steps: usize,
+        elapsed_us: u64,
+        waited: bool,
+    ) {
+        self.server.source = super::coordination::Source::Checked {
+            pid,
+            hwnd,
+            steps,
+            elapsed_us,
+            waited,
+        };
+    }
+
+    pub(crate) fn checked_outcome(&mut self, result: &Value) {
+        for p in self.server.proposals.values_mut().filter(|p| !p.revoked) {
+            p.trace.checked_outcome(result);
+        }
     }
 
     pub(crate) async fn call_tool(

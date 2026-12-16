@@ -461,6 +461,14 @@ pub(crate) fn root_z_order_proof(
     roots: &[(u64, [i32; 4], bool)],
 ) -> Result<(), VisibleWindowCaptureError> {
     let regions = root_occlusion_regions(target_window_handle, target_bounds, roots)?;
+    check_root_regions(target_bounds, roots, &regions)
+}
+
+fn check_root_regions(
+    target_bounds: [i32; 4],
+    roots: &[(u64, [i32; 4], bool)],
+    regions: &[[i32; 4]],
+) -> Result<(), VisibleWindowCaptureError> {
     if let Some(bounds) = regions.first() {
         let mut error = proof_error(
             VisibleWindowCaptureReason::RootOverlap,
@@ -721,7 +729,10 @@ pub fn is_trusted_buddy_overlay_pid(pid: u32) -> bool {
 
 fn is_trusted_buddy_process_name(image_path: &str) -> bool {
     let file_name = image_path.rsplit(['\\', '/']).next().unwrap_or(image_path);
-    file_name.eq_ignore_ascii_case("dcc-buddy-daemon.exe")
+    // Both released daemon names speak the same verified overlay protocol.
+    // The connection's confirmed PID, class, styles and affinity are checked independently.
+    file_name.eq_ignore_ascii_case("agent-buddy-daemon.exe")
+        || file_name.eq_ignore_ascii_case("dcc-buddy-daemon.exe")
         || file_name.eq_ignore_ascii_case("dcc-buddy.exe")
         || file_name.eq_ignore_ascii_case("dcc-mcp-desktop.exe")
 }
@@ -985,15 +996,29 @@ pub(super) unsafe fn enumerate_target_root_proof(
     Result<(), VisibleWindowCaptureError>,
     Vec<RootProofTraceEntry>,
 ) {
+    unsafe { enumerate_proof(target, rect, trace, None) }
+}
+
+unsafe fn enumerate_proof(
+    target: HWND,
+    rect: RECT,
+    trace: bool,
+    regions: Option<&mut Vec<[i32; 4]>>,
+) -> (
+    Result<(), VisibleWindowCaptureError>,
+    Vec<RootProofTraceEntry>,
+) {
     let (roots, trace) = unsafe { enumerate_target_roots(target, rect, trace) };
     let bounds = physical_root_bounds(rect).unwrap_or_default();
     let proof = roots
         .and_then(|roots| {
-            root_z_order_proof(
-                unsafe { root_or_self(target) }.0 as usize as u64,
-                bounds,
-                &roots,
-            )
+            let root = unsafe { root_or_self(target) }.0 as usize as u64;
+            if let Some(output) = regions {
+                *output = root_occlusion_regions(root, bounds, &roots)?;
+                check_root_regions(bounds, &roots, output)
+            } else {
+                root_z_order_proof(root, bounds, &roots)
+            }
         })
         .map_err(|mut error| {
             error.diagnostic.target_bounds = Some(bounds);
@@ -1053,6 +1078,17 @@ pub(crate) fn exact_window_point_evidence(
     let hwnd = HWND(window_handle as usize as *mut _);
     let rect = physical_capture_rect(physical_window_rect(hwnd)?)?;
     let regions = unsafe { target_redactions(hwnd, rect) }?;
+    point_from_regions(process_id, window_handle, point, rect, regions)
+}
+
+fn point_from_regions(
+    process_id: u32,
+    window_handle: u64,
+    point: (i32, i32),
+    rect: RECT,
+    regions: Vec<[i32; 4]>,
+) -> Result<ExactWindowPointEvidence, VisibleWindowCaptureError> {
+    let hwnd = HWND(window_handle as usize as *mut _);
     let hit = unsafe {
         WindowFromPoint(POINT {
             x: point.0,
@@ -1150,6 +1186,18 @@ pub fn exact_window_pixel_evidence(
     process_id: u32,
     window_handle: u64,
 ) -> Result<ExactWindowPixelEvidence, VisibleWindowCaptureError> {
+    exact_evidence_for_input(process_id, window_handle, None).map(|(evidence, _)| evidence)
+}
+
+/// Both facts refer to the very same fresh z-order traversal. Never share
+/// regions between mutations or across input checks. A point still needs
+/// a direct hit test and a final independent target-state check by the fence.
+pub(crate) fn exact_evidence_for_input(
+    process_id: u32,
+    window_handle: u64,
+    point: Option<(i32, i32)>,
+) -> Result<(ExactWindowPixelEvidence, Option<ExactWindowPointEvidence>), VisibleWindowCaptureError>
+{
     let _dpi_scope = ThreadDpiAwarenessGuard::per_monitor_v2()?;
     validate_exact_window_owner(process_id, window_handle)
         .map_err(|error| capture_error(error.to_string()))?;
@@ -1182,11 +1230,14 @@ pub fn exact_window_pixel_evidence(
     let visible_rect = physical_capture_rect(physical_window_rect(hwnd)?)?;
     let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
     let minimized = unsafe { IsIconic(hwnd) }.as_bool();
-    // Keep the same proof attempt and acquisition order; never retry for details.
-    let visibility_failure = unsafe { prove_target_unobscured(hwnd, visible_rect) }
-        .err()
-        .map(|error| *error.diagnostic);
-    Ok(ExactWindowPixelEvidence {
+    let mut regions = Vec::new();
+    let proof = if point.is_some() {
+        unsafe { enumerate_proof(hwnd, visible_rect, false, Some(&mut regions)) }.0
+    } else {
+        unsafe { prove_target_unobscured(hwnd, visible_rect) }
+    };
+    let visibility_failure = proof.err().map(|error| *error.diagnostic);
+    let evidence = ExactWindowPixelEvidence {
         process_id,
         window_handle,
         bounds: [rect.left, rect.top, width, height],
@@ -1202,7 +1253,36 @@ pub fn exact_window_pixel_evidence(
         unobscured: visibility_failure.is_none(),
         visibility_failure,
         instance: exact_window_instance_evidence(process_id, window_handle)?,
-    })
+    };
+    let hit = match point {
+        Some(point)
+            if evidence.unobscured
+                || evidence
+                    .visibility_failure
+                    .is_some_and(|d| d.reason == VisibleWindowCaptureReason::RootOverlap) =>
+        {
+            validate_exact_window_owner(process_id, window_handle)
+                .map_err(|e| capture_error(e.to_string()))?;
+            let current = physical_capture_rect(physical_window_rect(hwnd)?)?;
+            if physical_root_bounds(current) != physical_root_bounds(visible_rect) {
+                return Err(proof_error(
+                    VisibleWindowCaptureReason::TargetBoundsChanged,
+                    "physical bounds changed before the point hit test",
+                ));
+            }
+            regions.sort_unstable();
+            regions.dedup();
+            Some(point_from_regions(
+                process_id,
+                window_handle,
+                point,
+                current,
+                regions,
+            )?)
+        }
+        _ => None,
+    };
+    Ok((evidence, hit))
 }
 
 /// Capture only an exact HWND's currently visible screen rectangle.

@@ -457,8 +457,8 @@ impl Drop for OverlayYieldGuard<'_> {
     }
 }
 
-/// RAII snapshot/observe guard: emits `Status(Capture)` + `Orav(Observe)` on
-/// start and settles with `Done`/`Failed` when finished or dropped early.
+/// Report observation intent separately from completion. A control-tree read
+/// uses Search (Seek), while requests for pixels use Capture (Scan).
 pub struct ObserveGuard<'a> {
     buddy: Cow<'a, BuddyClient>,
     session_id: String,
@@ -491,6 +491,31 @@ impl<'a> ObserveGuard<'a> {
             OravPhase::Observe,
             BuddyStatus::Capture,
             "snapshot",
+        )
+    }
+
+    pub(crate) fn begin_semantic(
+        buddy: &'a BuddyClient,
+        session_id: &str,
+        target: Option<TargetRef>,
+    ) -> Option<Self> {
+        Self::semantic_with(buddy, session_id, target, Delivery::Queued)
+    }
+
+    fn semantic_with(
+        buddy: &'a BuddyClient,
+        session_id: &str,
+        target: Option<TargetRef>,
+        delivery: Delivery,
+    ) -> Option<Self> {
+        Self::begin_kind(
+            buddy,
+            session_id,
+            target,
+            delivery,
+            OravPhase::Observe,
+            BuddyStatus::Search,
+            "Reading controls",
         )
     }
 
@@ -1297,6 +1322,15 @@ impl CliBuddySession {
     pub fn begin_observe(&self, target: Option<&Value>) -> Option<ObserveGuard<'_>> {
         let target_ref = target.map(target_ref_from_value);
         ObserveGuard::begin_with(&self.client, &self.session_id, target_ref, self.delivery())
+    }
+
+    pub fn begin_semantic(&self, target: Option<&Value>) -> Option<ObserveGuard<'_>> {
+        ObserveGuard::semantic_with(
+            &self.client,
+            &self.session_id,
+            target.map(target_ref_from_value),
+            self.delivery(),
+        )
     }
 
     pub fn yield_if_pixels_only(

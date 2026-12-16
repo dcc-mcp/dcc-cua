@@ -274,11 +274,10 @@ fn document_header(root: &Value) -> Value {
 /// actions and policy checks continue to resolve tokens against the complete
 /// observation; only the wire `response` is projected down to the delta.
 pub fn apply_options(
-    full_root: &Value,
+    mut root: Value,
     options: AccessibilitySnapshotOptions,
     previous_full: Option<&Value>,
 ) -> (Value, Value) {
-    let mut root = full_root.clone();
     let header = document_header(&root);
     root["document_title"] = header["document_title"].clone();
     root["document_url"] = header["document_url"].clone();
@@ -289,14 +288,10 @@ pub fn apply_options(
     // The cached baseline always retains the complete tree so semantic actions
     // and policy checks resolve against every actionable element. It never
     // carries the projected text payload.
-    let cached = root.clone();
-
-    let mut response = root;
-    if options.diff_enabled()
-        && let Some(previous) = previous_full
-    {
+    let cached = root;
+    let mut response = if let Some(previous) = previous_full.filter(|_| options.diff_enabled()) {
         let previous_header = document_header(previous);
-        let diff = diff_elements(previous, &response);
+        let diff = diff_elements(previous, &cached);
         let mut visible = Vec::new();
         visible.extend(diff.added.iter().cloned());
         visible.extend(diff.changed.iter().cloned());
@@ -311,18 +306,27 @@ pub fn apply_options(
             "changed_count": changed_count,
             "token_rebind": diff.token_rebind,
         });
-        if let Some(object) = response.as_object_mut() {
-            object.insert("elements".into(), json!(visible));
-            object.insert("diff".into(), summary);
-            object.insert("diff_from_state_id".into(), previous["snapshot_id"].clone());
-            object.insert("header_changed".into(), json!(previous_header != header));
-            object.insert("node_count".into(), json!(visible.len()));
-            object.insert(
-                "full_node_count".into(),
-                json!(cached["elements"].as_array().map_or(0, Vec::len)),
-            );
-        }
-    }
+        // Do not clone a complete element array just to replace it with a delta.
+        let mut object: Map<_, _> = cached
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| key.as_str() != "elements")
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect();
+        object.insert("node_count".into(), json!(visible.len()));
+        object.insert("elements".into(), Value::Array(visible));
+        object.insert("diff".into(), summary);
+        object.insert("diff_from_state_id".into(), previous["snapshot_id"].clone());
+        object.insert("header_changed".into(), json!(previous_header != header));
+        object.insert(
+            "full_node_count".into(),
+            json!(cached["elements"].as_array().map_or(0, Vec::len)),
+        );
+        Value::Object(object)
+    } else {
+        cached.clone()
+    };
     // Generate the line-oriented text from the *projected* element set so an
     // incremental response transmits only the delta, not the entire tree.
     // An empty diff therefore carries an empty compact_text instead of a full

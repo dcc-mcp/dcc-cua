@@ -502,7 +502,7 @@ async fn execute_action(
                 None
             };
             let (observation, action_result, post_snapshot) = if semantic_action {
-                let observe = buddy.begin_observe(target.as_ref());
+                let observe = buddy.begin_semantic(target.as_ref());
                 let accessibility = session
                     .accessibility_snapshot(max_elements, max_depth)
                     .await;
@@ -525,7 +525,7 @@ async fn execute_action(
                     guard.finish(action_interaction_succeeded(&action_res));
                 }
                 let mut action_result = action_res?;
-                let post_observe = buddy.begin_observe(target.as_ref());
+                let post_observe = buddy.begin_semantic(target.as_ref());
                 let post_acc = session
                     .accessibility_snapshot(max_elements, max_depth)
                     .await;

@@ -17,7 +17,7 @@ use crate::policy::*;
 use crate::window_target::WindowTarget;
 #[cfg(windows)]
 use crate::windows_uia_fallback::WindowsUiaFallback;
-use dcc_cua_showcase::{ShowcaseRecorder, fit_dimensions_with_bounds, resize_bgra_if_needed};
+use dcc_cua_showcase::{ShowcaseRecorder, fit_dimensions_with_bounds};
 
 fn map_showcase_error(error: dcc_cua_showcase::ShowcaseError) -> ComputerUseError {
     ComputerUseError::new(
@@ -1670,12 +1670,12 @@ pub struct ComputerUseSession {
     /// Full accessibility root from the most recent snapshot, retained for
     /// semantic-action authorization. Cleared whenever observations are
     /// invalidated, so actions never authorize against a stale tree.
-    pub(crate) last_accessibility_snapshot: Option<serde_json::Value>,
+    pub(crate) last_accessibility_snapshot: Option<Arc<serde_json::Value>>,
     /// Incremental-diff baseline, kept separate from action-authorization
     /// state so an ordinary `snapshot -> action -> diff snapshot` cycle still
     /// reports a delta instead of degrading to a full tree. Bound to the
     /// window identity and cleared on session invalidation.
-    pub(crate) diff_baseline: Option<(u32, u64, serde_json::Value)>,
+    pub(crate) diff_baseline: Option<(u32, u64, Arc<serde_json::Value>)>,
     sdk_element_tokens: Option<sdk_action_compat::ObservedSdkElementTokens>,
     #[cfg(any(windows, test))]
     observed_element_bounds: Option<element_fallback::ObservedElementBounds>,
@@ -1691,6 +1691,8 @@ pub struct ComputerUseSession {
     capture_preparation:
         Option<dcc_cua_platform_windows::capture_preparation::CapturePreparationHandle>,
     action_evidence_epoch: ActionEvidenceEpoch,
+    #[cfg(windows)]
+    snapshot_device: dcc_cua_platform_windows::SnapshotDevice,
     live_observation: Option<LiveObservation>,
     post_action_live_sequence_fence: Option<LiveObservationFence>,
     observation_transition_live_sequence_fence: Option<LiveObservationFence>,
@@ -1706,6 +1708,9 @@ pub struct ComputerUseSession {
     native_task_authorization: Option<Arc<crate::NativeTaskAuthorization>>,
     #[cfg(windows)]
     pub(crate) windows_uia: Option<WindowsUiaFallback>,
+    /// A one-use worker for the next read. Never participates in dispatch.
+    #[cfg(windows)]
+    pub(crate) uia_readback: Option<crate::windows_uia_fallback::UiaReadback>,
     upstream_session_state: UpstreamSessionState,
     last_upstream_session_refresh: Option<Instant>,
     active: bool,
@@ -1788,6 +1793,7 @@ impl ComputerUseSession {
         #[cfg(windows)]
         {
             self.windows_uia = None;
+            self.uia_readback = None;
         }
         self.active = true;
         self.escalated = false;

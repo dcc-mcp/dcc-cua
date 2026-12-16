@@ -1,0 +1,196 @@
+//! Cross-process admission for one window. Never reuses a grant or a view.
+use super::*;
+
+#[derive(Clone, Copy, Default)]
+pub(super) enum Source {
+    #[default]
+    Mcp,
+    Jsonl,
+    Script,
+    // Only the in-process checked interpreter may install this value.
+    Checked {
+        pid: u32,
+        hwnd: u64,
+        steps: usize,
+        elapsed_us: u64,
+        waited: bool,
+    },
+}
+
+impl Source {
+    pub(super) fn kind(self) -> &'static str {
+        match self {
+            Self::Mcp => "mcp",
+            Self::Jsonl => "task_jsonl",
+            Self::Script => "script_v1",
+            Self::Checked { .. } => "checked_v2",
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Admission {
+    pub(super) target: Option<(u32, u64)>,
+    pub(super) waited: bool,
+    pub(super) micros: u64,
+    #[cfg(windows)]
+    turn: Option<crate::window_turn::AsyncWindowTurn>,
+}
+
+pub(super) fn mutation(method: &str) -> bool {
+    matches!(
+        method,
+        "execute_action"
+            | "execute_batch"
+            | "change_window_state"
+            | "minimize_window"
+            | "set_window_frame"
+            | "capture_preparation_begin"
+            | "capture_preparation_stop"
+            | "browser_extension_call"
+            | "browser_extension_pair"
+            | "browser_prepare"
+            | "browser_navigate"
+            | "browser_activate_tab"
+            | "browser_click"
+            | "browser_type"
+            | "browser_pointer"
+            | "browser_set_input_files"
+            | "browser_download"
+            | "browser_dialog"
+    )
+}
+
+pub(super) fn refusal(reason: &str) -> Option<Value> {
+    let next = match reason {
+        "window_already_held_on_connection" => "finish_existing_task",
+        "previous_plan_stopped" | "previous_owner_lost" => "review_current_state",
+        "queue_timeout" | "queue_unavailable" | "target_exited" | "target_unavailable"
+        | "queue_cancelled" => "stop",
+        _ => return None,
+    };
+    // Queue outcomes are not invalid arguments. Never suggest resubmitting
+    // the original input or attach the generic start_task example.
+    Some(json!({"ok":false,"code":reason,"error":reason,"next":next,
+       "action_attempted":false,"authorization_granted":false,"automatic_retry":false}))
+}
+
+fn writer(input: &PrepareTaskInput) -> bool {
+    !input.allowed_actions.is_empty()
+        || input.allow_capture_preparation
+        || input.allowed_methods.iter().any(|m| mutation(m))
+}
+
+impl Admission {
+    pub(super) fn report(&self) -> Value {
+        json!({"mode": if self.target.is_some() {"exclusive_window"}else{"independent"},
+            "waited":self.waited,"acquire_us":self.micros})
+    }
+
+    pub(super) async fn release(&mut self, _confirmed: bool) {
+        #[cfg(windows)]
+        if let Some(turn) = self.turn.take() {
+            turn.finish(_confirmed).await;
+        }
+        self.target = None;
+    }
+}
+
+impl TaskAuthorizationServer {
+    pub(super) async fn admit_writer(&mut self, pid: u32, hwnd: u64) -> Result<Admission, String> {
+        if let Source::Checked {
+            pid: expected_pid,
+            hwnd: expected_hwnd,
+            elapsed_us,
+            waited,
+            ..
+        } = self.source
+        {
+            if (pid, hwnd) != (expected_pid, expected_hwnd) {
+                return Err("checked_window_changed".into());
+            }
+            return Ok(Admission {
+                target: cfg!(windows).then_some((pid, hwnd)),
+                waited,
+                micros: elapsed_us,
+                ..Default::default()
+            });
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(Admission::default())
+        }
+        #[cfg(windows)]
+        {
+            // This connection serves requests in order. Parking here behind
+            // its own task would prevent its stop_task from ever running.
+            if self
+                .proposals
+                .values()
+                .any(|q| q.admission.target == Some((pid, hwnd)))
+            {
+                return Err("window_already_held_on_connection".into());
+            }
+            let started = Instant::now();
+            let admission = crate::window_turn::AsyncWindowTurn::acquire(pid, hwnd, 30_000);
+            // A parked request owns neither an authorization nor an active
+            // native call. Cancel only this wait on owner exit. Once admitted
+            // the normal RPC drain retains ownership until cleanup completes.
+            let guard = if let Some(signal) = &self.owner_exit {
+                tokio::select! {
+                    biased;
+                    _ = signal.wait()=>Err("queue_cancelled"),
+                    outcome = admission=>outcome,
+                }
+            } else {
+                admission.await
+            }
+            .map_err(str::to_owned)?;
+            Ok(Admission {
+                target: Some((pid, hwnd)),
+                waited: guard.waited,
+                micros: started.elapsed().as_micros() as u64,
+                turn: Some(guard),
+            })
+        }
+    }
+
+    pub(super) async fn prepare_queued_task(
+        &mut self,
+        arguments: Value,
+        owned_workflow: Option<&str>,
+        context: Option<dcc_cua_host::AgentContext>,
+    ) -> Result<Value, String> {
+        let input: PrepareTaskInput =
+            serde_json::from_value(arguments).map_err(|e| format!("invalid task request: {e}"))?;
+        // Reject invalid declarations without joining the queue. Validate
+        // again on admission, before registering any runtime authorization.
+        start_contract::validate_task_start(&input, false)?;
+        self.ensure_task_capacity()?;
+        let admission = match (input.target_process_id, input.target_window_handle) {
+            (Some(pid), Some(hwnd)) if writer(&input) => {
+                let begin = Instant::now();
+                match self.admit_writer(pid, hwnd).await {
+                    Ok(ticket) => ticket,
+                    Err(reason) => {
+                        self.record_start_refusal(
+                            &input,
+                            context.as_ref(),
+                            begin.elapsed(),
+                            &reason,
+                        );
+                        return Err(reason);
+                    }
+                }
+            }
+            _ => Admission::default(),
+        };
+        self.register_scoped_task(input, owned_workflow, context, admission)
+    }
+
+    pub(super) fn mark_outcome(&mut self, task_id: &str, method: &str, reply: &Value) {
+        if let Some(proposal) = self.proposals.get_mut(task_id).filter(|q| !q.revoked) {
+            proposal.trace.action(method, reply);
+        }
+    }
+}
