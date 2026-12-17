@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.31.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.30.1...v1.31.0) (2026-12-16)
+
+
+### Features
+
+* batch verified window actions and coordinate shared input ([#596](https://github.com/dcc-mcp/dcc-cua/issues/596)) ([33df1f7](https://github.com/dcc-mcp/dcc-cua/commit/33df1f76e2e4c9a6bd8bd19979ce6715973504bc))
+
 ## [1.30.1](https://github.com/dcc-mcp/dcc-cua/compare/v1.30.0...v1.30.1) (2026-12-16)
 
 
