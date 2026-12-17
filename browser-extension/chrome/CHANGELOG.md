@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.9.0](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.8.0...dcc-cua-browser-extension-v0.9.0) (2026-12-17)
+
+
+### Features
+
+* batch verified window actions and coordinate shared input ([#596](https://github.com/dcc-mcp/dcc-cua/issues/596)) ([33df1f7](https://github.com/dcc-mcp/dcc-cua/commit/33df1f76e2e4c9a6bd8bd19979ce6715973504bc))
+* **browser-extension:** add container-scoped light-DOM mode, resize re-projection, and multi-DPI scaling ([#591](https://github.com/dcc-mcp/dcc-cua/issues/591)) ([ff4b2c1](https://github.com/dcc-mcp/dcc-cua/commit/ff4b2c1f95166e41d2a60934c98896c318b48038))
+
 ## [0.8.0](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.7.0...dcc-cua-browser-extension-v0.8.0) (2026-12-13)
 
 
