@@ -162,6 +162,7 @@ pub const HOST_CAPABILITIES: &[&str] = &[
     "workbench_region_v1",
     "workbench_auto_v1",
     "workbench_auto_probe_v1",
+    "drawn_panel_v1",
     "workbench_auto_consent_v1",
     "workbench_rail_v1",
     "connection_scoped_sessions",
@@ -284,6 +285,7 @@ pub fn host_capabilities(cursor_controls_available: bool) -> Vec<&'static str> {
                 && (*capability != "workbench_region_v1" || cfg!(windows))
                 && (*capability != "workbench_auto_v1" || cfg!(windows))
                 && (*capability != "workbench_auto_probe_v1" || cfg!(windows))
+                && (*capability != "drawn_panel_v1" || cfg!(windows))
                 && (*capability != "workbench_auto_consent_v1" || cfg!(windows))
                 && (*capability != "workbench_rail_v1" || cfg!(windows))
                 && (!capability.starts_with("input_backend:windows.") || cfg!(windows))

@@ -105,6 +105,8 @@ pub struct Probe {
     pub foreign_lineage_verified: bool,
     pub same_process_visible: bool,
     pub same_process_panel: bool,
+    pub drawn_panel_bound: bool,
+    pub drawn_panel_area: bool,
     pub same_process_multiple_panels: bool,
     pub same_process_rail: bool,
     pub uia_document: bool,
@@ -215,6 +217,7 @@ struct Grid {
     area: [i32; 4],
     // Only a proposed custom-drawn area binds an additional client frame.
     proposed_client: Option<[i32; 4]>,
+    panel_client: Option<[i32; 4]>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -453,6 +456,7 @@ fn authorize(
 ) -> Result<(), Reason> {
     if !active()
         || !grid.host.live(state)
+        || grid.host.drawing_client() != grid.panel_client
         || grid
             .proposed_client
             .is_some_and(|expected| region::client(state).map(rect) != Some(expected))
@@ -520,8 +524,22 @@ fn resolve(
                 && region::client(state) == Some(frame)
                 && active()
         };
-        let image = region::capture::read(state, frame, bounds(grid.area), &current)
-            .ok_or(Reason::Occluded)?;
+        let image = if let Some(panel) = grid.panel_client {
+            if grid.proposed_client.is_none() {
+                return Err(Reason::Ineligible);
+            }
+            region::capture::read_panel(
+                state,
+                frame,
+                grid.host.hwnd,
+                bounds(panel),
+                bounds(grid.area),
+                &current,
+            )
+        } else {
+            region::capture::read(state, frame, bounds(grid.area), &current)
+        }
+        .ok_or(Reason::Occluded)?;
         if !current() {
             return Err(Reason::Changed);
         }

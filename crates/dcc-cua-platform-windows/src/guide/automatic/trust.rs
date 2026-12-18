@@ -229,6 +229,7 @@ fn pin(path: &Path) -> Option<(File, Vec<u16>)> {
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Kind {
     Native,
+    DrawnPanel,
     Compatible,
     Updated,
     Flutter,

@@ -278,6 +278,7 @@ impl Surface<'_> {
                 cards: vec![],
                 semantic: None,
                 proposed_client: None,
+                panel_client: None,
             }));
         }
         if !(2..=48).contains(&count) {
@@ -380,6 +381,7 @@ impl Surface<'_> {
             semantic,
             area,
             proposed_client: None,
+            panel_client: None,
         }))
     }
 }
@@ -474,7 +476,7 @@ pub(super) fn inspect(
                     && hosts.len() == 1
                     && report.known_layout
                     && !report.visible_foreign
-                    && !report.same_process_visible
+                    && (!report.same_process_visible || report.same_process_panel)
                     && !report.workbench_selected)
             {
                 let present = |test: &IUIAutomationCondition| -> Result<bool, Reason> {
@@ -506,6 +508,13 @@ pub(super) fn inspect(
             if grid.is_none()
                 && hosts.len() == 1
                 && lookup.may_propose()
+                && report.shell.can_propose_panel(report)
+            {
+                grid = Some(surface.drawn_panel(&visible, client, safe, report)?);
+            }
+            if grid.is_none()
+                && hosts.len() == 1
+                && lookup.may_propose()
                 && !report.workbench_selected
                 && report.shell.eligible(report)
             {
@@ -522,6 +531,7 @@ pub(super) fn inspect(
                             semantic: None,
                             area,
                             proposed_client: Some(client),
+                            panel_client: None,
                         });
                     } else {
                         return Err(Reason::ShellGeometry);

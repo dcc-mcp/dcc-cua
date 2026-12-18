@@ -2,6 +2,7 @@
 //! may veto a proposal. No flag alone grants area access or input.
 use super::*;
 mod legacy;
+mod panel;
 
 #[derive(Default, Serialize)]
 pub(in crate::guide::automatic) struct Shell {
@@ -27,10 +28,22 @@ pub(in crate::guide::automatic) struct Shell {
 
 impl Shell {
     pub(super) fn eligible(&self, report: &Probe) -> bool {
+        !report.same_process_visible && self.unambiguous(report)
+    }
+    pub(super) fn can_propose_panel(&self, report: &Probe) -> bool {
+        self.unambiguous(report)
+            && report.same_process_visible
+            && report.same_process_panel
+            && !report.same_process_multiple_panels
+            && !report.workbench_selected
+            && self.uia_content_panel
+            && self.uia_legacy_bridge
+            && !self.uia_nested_panel
+    }
+    fn unambiguous(&self, report: &Probe) -> bool {
         report.known_layout
             && report.uia_available
             && !report.visible_foreign
-            && !report.same_process_visible
             && !report.uia_document
             && !report.uia_same_process_cards
             && !report.workbench_landmark

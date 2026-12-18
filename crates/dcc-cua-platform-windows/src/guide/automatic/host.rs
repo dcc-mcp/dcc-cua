@@ -27,6 +27,74 @@ impl Host {
             instance: state.instance,
         })
     }
+    /// A direct same-process child gets its own immutable generation and
+    /// client frame. Cross-process hosts still use the separate signer path.
+    pub fn panel(
+        state: ExactWindowNativeState,
+        hwnd: u64,
+    ) -> Option<(Self, crate::drawn_panel::PanelFrame)> {
+        let raw = usize::try_from(hwnd).ok()? as Raw;
+        let main = state.window_handle as Raw;
+        if hwnd == 0 || main.is_null() || state.window_handle == hwnd {
+            return None;
+        }
+        let instance = exact_window_instance_evidence(state.process_id, hwnd).ok()?;
+        if instance.process_creation_time_100ns != state.instance.process_creation_time_100ns
+            || instance.owner_window_handle != 0
+        {
+            return None;
+        }
+        let frame = rect(raw)?;
+        let host = Self {
+            pid: state.process_id,
+            hwnd,
+            frame,
+            kind: Kind::DrawnPanel,
+            instance,
+        };
+        if !host.live(state) {
+            return None;
+        }
+        let client = host.client()?;
+        if !hints::contains(state.visible_bounds?, client) {
+            return None;
+        }
+        Some((
+            host,
+            crate::drawn_panel::PanelFrame {
+                process: state.process_id,
+                process_birth: instance.process_creation_time_100ns,
+                thread: instance.window_thread_id,
+                class_hash: instance.window_class_hash,
+                root: state.window_handle,
+                window: hwnd,
+                dpi: state.dpi,
+                outer: frame,
+                client,
+            },
+        ))
+    }
+    fn client(self) -> Option<[i32; 4]> {
+        use windows_sys::Win32::{Foundation::POINT, Graphics::Gdi::ClientToScreen};
+        let hwnd = usize::try_from(self.hwnd).ok()? as Raw;
+        let mut r = Rect::default();
+        let mut left_top = POINT::default();
+        // SAFETY: query only the checked child, never a desktop handle.
+        if hwnd.is_null()
+            || unsafe { GetClientRect(hwnd, &mut r) } == 0
+            || unsafe { ClientToScreen(hwnd, &mut left_top) } == 0
+        {
+            return None;
+        }
+        Some([left_top.x, left_top.y, r.right, r.bottom])
+    }
+    pub fn drawing_client(self) -> Option<[i32; 4]> {
+        if self.kind == Kind::DrawnPanel {
+            self.client()
+        } else {
+            None
+        }
+    }
     pub fn child(self) -> Option<(u32, u64)> {
         (self.kind != Kind::Native).then_some((self.pid, self.hwnd))
     }
@@ -38,6 +106,13 @@ impl Host {
         let root = state.window_handle as Raw;
         unsafe {
             IsChild(root, hwnd) != 0
+                && (self.kind != Kind::DrawnPanel
+                    || (self.pid == state.process_id
+                        && GetParent(hwnd) == root
+                        && GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 & WS_CHILD != 0
+                        && GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32
+                            & (WS_EX_LAYERED | WS_EX_TRANSPARENT)
+                            == 0))
                 && GetAncestor(hwnd, GA_ROOT) == root
                 && IsWindowVisible(hwnd) != 0
                 && rect(hwnd) == Some(self.frame)
@@ -58,7 +133,7 @@ impl Host {
             });
             let mut pid = 0;
             !hit.is_null()
-                && (hit == hwnd || IsChild(hwnd, hit) != 0)
+                && (hit == hwnd || (self.kind != Kind::DrawnPanel && IsChild(hwnd, hit) != 0))
                 && GetWindowThreadProcessId(hit, &mut pid) != 0
                 && pid == self.pid
                 && GetAncestor(hit, GA_ROOT) == state.window_handle as Raw
@@ -207,7 +282,7 @@ pub(super) fn discover(
             Kind::Compatible => scan.report.compatible_web = true,
             Kind::Updated => scan.report.updated_web = true,
             Kind::Flutter => scan.report.flutter = true,
-            Kind::Native => continue,
+            Kind::Native | Kind::DrawnPanel => continue,
         }
         hosts.push(host);
     }

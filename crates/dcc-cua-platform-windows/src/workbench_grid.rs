@@ -4,7 +4,7 @@ use crate::workbench_ocr::{RecognitionError, recognize_grid_captions};
 use std::time::Instant;
 use zeroize::Zeroizing;
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum GridError {
+pub enum GridError {
     Invalid,
     Ambiguous,
     Unavailable,
@@ -417,12 +417,12 @@ fn verify(a: &Grid, b: &Grid, dpi: u32) -> bool {
 }
 /// Region-relative physical pixels only. Not an input capability.
 #[derive(Clone, PartialEq, Eq)]
-pub(crate) struct GridHit {
-    pub(crate) tile: [i32; 4],
-    pub(crate) icon: [i32; 4],
-    pub(crate) caption: [i32; 4],
-    pub(crate) rows: u32,
-    pub(crate) cols: u32,
+pub struct GridHit {
+    pub tile: [i32; 4],
+    pub icon: [i32; 4],
+    pub caption: [i32; 4],
+    pub rows: u32,
+    pub cols: u32,
 }
 /// The caller must establish a complete, application-only region and revalidate
 /// page, authorization, host, frame and image evidence before any delivery.
@@ -431,6 +431,25 @@ pub(crate) fn locate_grid(
     width: u32,
     height: u32,
     dpi: u32,
+) -> Result<Option<GridHit>, GridError> {
+    locate_grid_with(bgra, width, height, dpi, |prepared, original, tiles| {
+        recognize_grid_captions(prepared, original, width, height, tiles).map_err(|e| match e {
+            RecognitionError::Invalid => Invalid,
+            RecognitionError::Ambiguous => Ambiguous,
+            RecognitionError::Unavailable => Unavailable,
+        })
+    })
+}
+
+/// Apply a trusted caption recognizer to an already authorized, in-memory
+/// panel. The recognizer must reject ambiguous or incomplete caption sets.
+/// The resulting geometry cannot be submitted as an input reference.
+pub fn locate_grid_with(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    dpi: u32,
+    recognize: impl FnOnce(&[u8], &[u8], &[[i32; 4]]) -> Result<Option<usize>, GridError>,
 ) -> Result<Option<GridHit>, GridError> {
     let start = Instant::now();
     // Rebuild the layout at a second contrast threshold, including its
@@ -445,12 +464,10 @@ pub(crate) fn locate_grid(
     if start.elapsed().as_millis() >= 2000 {
         return Err(Unavailable);
     }
-    let found =
-        recognize_grid_captions(&normalized, bgra, width, height, &tiles).map_err(|e| match e {
-            RecognitionError::Invalid => Invalid,
-            RecognitionError::Ambiguous => Ambiguous,
-            RecognitionError::Unavailable => Unavailable,
-        })?;
+    let found = recognize(&normalized, bgra, &tiles)?;
+    if found.is_some_and(|index| index >= tiles.len()) {
+        return Err(Invalid);
+    }
     if start.elapsed().as_millis() >= 2000 {
         return Err(Unavailable);
     }
@@ -626,6 +643,35 @@ mod tests {
                 assert!(ok);
             }
         }
+    }
+
+    #[test]
+    fn drawn_panel_routes_only_validated_captions_and_checks_the_returned_index() {
+        let mut s = Sample::make(3, 4, 144, false, true);
+        s.bars();
+        for index in [0usize, 7, 11, 12, usize::MAX] {
+            let result = locate_grid_with(&s.bytes, s.w, s.h, s.dpi, |prepared, raw, tiles| {
+                assert_eq!(tiles.len(), 12);
+                assert_eq!(prepared.len(), raw.len());
+                Ok(Some(index))
+            });
+            if index >= 12 {
+                assert!(matches!(result, Err(Invalid)))
+            } else {
+                let hit = result.unwrap().unwrap();
+                assert_eq!(hit.rows, 3);
+                assert_eq!(hit.cols, 4);
+                assert_eq!(hit.icon, s.icons[index].rect());
+            }
+        }
+        let mut clipped = Sample::make(1, 4, 144, true, false);
+        clipped.bars();
+        assert!(
+            locate_grid_with(&clipped.bytes, clipped.w, clipped.h, 144, |_, _, _| panic!(
+                "no grid"
+            ))
+            .is_err()
+        );
     }
 
     #[test]

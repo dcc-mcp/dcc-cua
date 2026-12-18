@@ -90,7 +90,34 @@ fn copy_client(
     b: Bounds,
     current: &dyn Fn() -> bool,
 ) -> Option<Crop> {
-    let hwnd = usize::try_from(state.window_handle).ok()? as HWND;
+    copy_from(state.window_handle, client, b, current)
+}
+
+/// The app-specific caller must revalidate the exact signed root and the
+/// independently matched native child before and after the restricted copy.
+pub(in crate::guide) fn read_panel(
+    state: ExactWindowNativeState,
+    client: Bounds,
+    hwnd: u64,
+    panel: Bounds,
+    b: Bounds,
+    current: &dyn Fn() -> bool,
+) -> Option<Crop> {
+    let safe = inset(client, state.dpi)?;
+    if hwnd == 0
+        || hwnd == state.window_handle
+        || b == panel
+        || b == safe
+        || !hints::contains(rect(safe), rect(b))
+        || !hints::contains(rect(client), rect(panel))
+    {
+        return None;
+    }
+    copy_from(hwnd, panel, b, current)
+}
+
+fn copy_from(handle: u64, client: Bounds, b: Bounds, current: &dyn Fn() -> bool) -> Option<Crop> {
+    let hwnd = usize::try_from(handle).ok()? as HWND;
     if hwnd.is_null()
         || !hints::contains(rect(client), rect(b))
         || !(32..=4096).contains(&b.width)

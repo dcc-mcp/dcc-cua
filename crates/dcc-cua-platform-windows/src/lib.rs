@@ -17,6 +17,7 @@ mod capture_proof;
 mod contracts;
 #[cfg(windows)]
 mod display_color;
+pub mod drawn_panel;
 #[cfg(windows)]
 mod exact_window_frame;
 #[cfg(windows)]
