@@ -1583,41 +1583,6 @@ fn powershell_policy_tiers_are_behaviorally_fixture_tested() {
     let mut worker = UiaWorker::start().expect("start policy fixture worker");
     for (facts, expected_tier, expected_category) in [
         (
-            json!({"name": "Allow", "control_type": "ControlType.Button", "process_id": 100, "maya_warning": {"process_id": 100, "exe": "maya.exe", "title": "Untrusted Plug-in Loading - Security Warning"}}),
-            "action_confirmation",
-            "plugin_trust",
-        ),
-        (
-            json!({"name": "\u{5141}\u{8bb8}", "control_type": "ControlType.Button", "process_id": 100, "maya_warning": {"process_id": 100, "exe": "maya.exe", "title": "\u{4e0d}\u{53d7}\u{4fe1}\u{4efb}\u{7684}\u{63d2}\u{4ef6}\u{52a0}\u{8f7d} - \u{5b89}\u{5168}\u{8b66}\u{544a}"}}),
-            "action_confirmation",
-            "plugin_trust",
-        ),
-        (
-            json!({"name": "Allow", "control_type": "ControlType.Button", "process_id": 100, "maya_warning": {"process_id": 100, "exe": "unrelated.exe", "title": "Untrusted Plug-in Loading - Security Warning"}}),
-            "task_grant",
-            "ordinary",
-        ),
-        (
-            json!({"name": "Apply to all plug-ins in this location", "control_type": "ControlType.CheckBox", "process_id": 100, "maya_warning": {"process_id": 100, "exe": "maya.exe", "title": "Untrusted Plug-in Loading - Security Warning"}}),
-            "task_grant",
-            "ordinary",
-        ),
-        (
-            json!({"name": "Allow", "control_type": "ControlType.Button", "process_id": 100, "maya_warning": {"process_id": 100, "exe": "maya.exe", "title": "Different Maya dialog"}}),
-            "task_grant",
-            "ordinary",
-        ),
-        (
-            json!({"name": "Allow", "control_type": "ControlType.Button", "process_id": 101, "maya_warning": {"process_id": 100, "exe": "maya.exe", "title": "Untrusted Plug-in Loading - Security Warning"}}),
-            "task_grant",
-            "ordinary",
-        ),
-        (
-            json!({"name": "Allow", "control_type": "ControlType.Button", "process_id": 100}),
-            "task_grant",
-            "ordinary",
-        ),
-        (
             json!({"is_password": true, "name": "", "automation_id": "", "class_name": "", "secret_marker": false}),
             "action_confirmation",
             "credential",

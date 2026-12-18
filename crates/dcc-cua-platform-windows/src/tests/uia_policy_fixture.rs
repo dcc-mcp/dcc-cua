@@ -631,3 +631,49 @@ fn uia_pattern_timeout_returns_pending_promptly_and_disabled_control_refuses() {
     assert_eq!(follow_up["ok"], true);
     assert_eq!(follow_up["message"], "invoked control");
 }
+
+#[rstest]
+fn maya_plugin_warning_classification_is_codepage_independent() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    // The localized zh-CN warning label is built in-process from numeric HTML
+    // entities. Sending the literal characters through a JSON/stdin worker or
+    // a -Command argument decodes them with the console codepage, so on hosts
+    // with a non-UTF-8 codepage the facts mangle and the classifier falls back
+    // to "ordinary". Calling the real classifier directly keeps this fixture
+    // deterministic on every Windows codepage.
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$backend = Get-Content -Raw -LiteralPath windows_uia_backend.ps1
+. ([scriptblock]::Create($backend.Substring(0, $backend.IndexOf('[Console]::Out.WriteLine'))))
+function Check($facts, [string]$expectedTier, [string]$expectedCategory) {
+  $tier = Control-Policy-Tier-From-Facts $facts
+  $category = Control-Policy-Category-From-Facts $facts
+  if ($tier -cne $expectedTier) { throw "tier mismatch: got [$tier], expected [$expectedTier]" }
+  if ($category -cne $expectedCategory) { throw "category mismatch: got [$category], expected [$expectedCategory]" }
+}
+$allowCn = [System.Net.WebUtility]::HtmlDecode("&#20801;&#35768;")
+$titleCn = [System.Net.WebUtility]::HtmlDecode("&#19981;&#21463;&#20449;&#20219;&#30340;&#25554;&#20214;&#21152;&#36733; - &#23433;&#20840;&#35686;&#21578;")
+$allowEn = "Allow"
+$titleEn = "Untrusted Plug-in Loading - Security Warning"
+Check @{name=$allowEn; control_type="ControlType.Button"; process_id=100; maya_warning=@{process_id=100; exe="maya.exe"; title=$titleEn}} "action_confirmation" "plugin_trust"
+Check @{name=$allowCn; control_type="ControlType.Button"; process_id=100; maya_warning=@{process_id=100; exe="maya.exe"; title=$titleCn}} "action_confirmation" "plugin_trust"
+Check @{name=$allowEn; control_type="ControlType.Button"; process_id=100; maya_warning=@{process_id=100; exe="unrelated.exe"; title=$titleEn}} "task_grant" "ordinary"
+Check @{name="Apply to all plug-ins in this location"; control_type="ControlType.CheckBox"; process_id=100; maya_warning=@{process_id=100; exe="maya.exe"; title=$titleEn}} "task_grant" "ordinary"
+Check @{name=$allowEn; control_type="ControlType.Button"; process_id=100; maya_warning=@{process_id=100; exe="maya.exe"; title="Different Maya dialog"}} "task_grant" "ordinary"
+Check @{name=$allowEn; control_type="ControlType.Button"; process_id=101; maya_warning=@{process_id=100; exe="maya.exe"; title=$titleEn}} "task_grant" "ordinary"
+Check @{name=$allowEn; control_type="ControlType.Button"; process_id=100} "task_grant" "ordinary"
+"#;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"))
+        .creation_flags(0x0800_0000)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
