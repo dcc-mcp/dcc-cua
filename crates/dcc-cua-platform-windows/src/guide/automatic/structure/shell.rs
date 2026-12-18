@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Default, Serialize)]
 pub(in crate::guide::automatic) struct Shell {
+    shell_outer_normalized: bool,
     uia_single_shell: bool,
     uia_multiple_panels: bool,
     uia_content_panel: bool,
@@ -90,7 +91,133 @@ fn workbench_auto_proposal_requires_a_known_shell_and_no_conflicting_surface() {
     assert!(!p.shell.eligible(&p));
 }
 
+fn project_outer(
+    outer: [i32; 4],
+    visible: [i32; 4],
+    client: [i32; 4],
+    safe: [i32; 4],
+    raw: [i32; 4],
+) -> Result<[i32; 4], Reason> {
+    if raw != outer || !hints::contains(outer, visible) || !hints::contains(outer, client) {
+        return Err(Reason::ShellGeometry);
+    }
+    let interior = crate::occlusion::intersection(client, visible).ok_or(Reason::ShellGeometry)?;
+    if !hints::contains(interior, safe) {
+        return Err(Reason::ShellGeometry);
+    }
+    Ok(interior)
+}
+
+#[test]
+fn workbench_auto_projects_only_exact_shell_into_stable_client() {
+    let outer = [0, 0, 1280, 800];
+    let visible = [8, 0, 1264, 792];
+    let client = [8, 32, 1264, 760];
+    let safe = [268, 180, 960, 540];
+    assert_eq!(
+        project_outer(outer, visible, client, safe, outer),
+        Ok(client)
+    );
+    assert_eq!(
+        project_outer(outer, visible, outer, safe, outer),
+        Ok(visible)
+    );
+    for raw in [
+        [0, 0, 1279, 800],
+        [7, 0, 80, 24],
+        [-1, 0, 1281, 800],
+        [0, 1, 1280, 799],
+    ] {
+        assert_eq!(
+            project_outer(outer, visible, client, safe, raw),
+            Err(Reason::ShellGeometry)
+        );
+    }
+    for bad in [[0, 0, 1280, 800], [7, 35, 412, 428], [1020, 180, 460, 280]] {
+        assert_eq!(
+            project_outer(outer, visible, client, bad, outer),
+            Err(Reason::ShellGeometry)
+        );
+    }
+    assert_eq!(
+        project_outer(outer, visible, [-1, 32, 1264, 760], safe, outer),
+        Err(Reason::ShellGeometry)
+    );
+    let shift = |[x, y, w, h]: [i32; 4]| [x - 1600, y - 100, w, h];
+    assert_eq!(
+        project_outer(
+            shift(outer),
+            shift(visible),
+            shift(client),
+            shift(safe),
+            shift(outer)
+        ),
+        Ok(shift(client))
+    );
+}
+
 impl Surface<'_> {
+    // Only the single outer pane of a known, otherwise empty native shell
+    // can differ from the DWM frame. Preserve its original identity as well
+    // as the projected one. Never project a card, app panel or child HWND.
+    pub(super) fn shell_markers(
+        &self,
+        visible: &IUIAutomationElementArray,
+        client: [i32; 4],
+        safe: [i32; 4],
+        report: &mut Shell,
+    ) -> Result<(Vec<Identity>, Vec<Identity>), Reason> {
+        if self.host.child().is_some() {
+            return Err(Reason::RootStructure);
+        }
+        let outer = self.q.state.bounds.ok_or(Reason::ShellGeometry)?;
+        let mut markers = Vec::new();
+        let mut projected = Vec::new();
+        // SAFETY: exact same root and PID, same cached interface on the MTA.
+        unsafe {
+            let count = visible.Length()?;
+            for i in 0..count {
+                if !(self.active)() {
+                    return Err(Reason::Interrupted);
+                }
+                let item = visible.GetElement(i)?;
+                if self.q.geometry(&item)?.is_some() {
+                    let id = self.identity(&item)?;
+                    markers.push(id.clone());
+                    projected.push(id);
+                    continue;
+                }
+                let hwnd = item.CachedNativeWindowHandle()?.0 as usize as u64;
+                let role = item.CachedControlType()?;
+                if count != 1
+                    || (hwnd != 0 && hwnd != self.host.hwnd)
+                    || ![UIA_PaneControlTypeId, UIA_GroupControlTypeId].contains(&role)
+                {
+                    return Err(Reason::RootStructure);
+                }
+                let q = hints::Query {
+                    window: outer,
+                    ..self.q
+                };
+                let g = q.geometry(&item)?.ok_or(Reason::ShellGeometry)?;
+                let rect = project_outer(outer, self.q.window, client, safe, g.rect)?;
+                let raw = Identity {
+                    rect: g.rect,
+                    role: g.role.0,
+                    id: navigation::identity(&item)?.ok_or(Reason::RootStructure)?,
+                };
+                projected.push(Identity {
+                    rect,
+                    ..raw.clone()
+                });
+                markers.push(raw);
+                report.shell_outer_normalized = true;
+                report.panel(self.q.window, safe, rect, self.q.state.dpi);
+            }
+        }
+        Ok((markers, projected))
+    }
+
     pub(super) fn diagnose_shell(
         &self,
         visible: &IUIAutomationElementArray,

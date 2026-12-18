@@ -1,6 +1,7 @@
 //! One local UI attempt. Every transition consumes its predecessor before awaiting.
 use super::*;
 use guide::automatic::{self as native, Evidence, Lookup, Proposal, Reason, ResultKind};
+use std::sync::OnceLock;
 
 const TTL: Duration = Duration::from_secs(8);
 const DISPLAY: Duration = Duration::from_millis(220);
@@ -37,7 +38,7 @@ impl<T> Pending<T> {
             && self.generation == generation
             && now < self.expires
             && self.reference == reference
-            && !self.watch.lost.load(Ordering::Acquire)
+            && self.watch.lost.get().is_none()
     }
 }
 
@@ -67,7 +68,7 @@ impl<T> Flow<T> {
 // A transient foreground loss invalidates the observation even if the user
 // brings the window back before the next request. No other HWND is retained.
 struct Watch {
-    lost: Arc<AtomicBool>,
+    lost: Arc<OnceLock<Reason>>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
 impl Watch {
@@ -76,20 +77,25 @@ impl Watch {
         epoch: u64,
         lifetime: Arc<crate::RecordingAuthorization>,
     ) -> Self {
-        let lost = Arc::new(AtomicBool::new(false));
+        let lost = Arc::new(OnceLock::new());
         let flag = lost.clone();
         let task = tokio::spawn(async move {
             let start = Instant::now();
             while start.elapsed() < CONSENT_TTL + TTL + Duration::from_secs(16) {
-                if lifetime.with_active(|| ()).is_err()
-                    || interrupt_generation() != epoch
-                    || !native::foreground(state)
-                {
-                    break;
+                let failure = if lifetime.with_active(|| ()).is_err() {
+                    Some(Reason::Authorization)
+                } else if interrupt_generation() != epoch {
+                    Some(Reason::Interrupted)
+                } else {
+                    native::state_failure(state)
+                };
+                if let Some(reason) = failure {
+                    let _ = flag.set(reason);
+                    return;
                 }
                 tokio::time::sleep(Duration::from_millis(32)).await;
             }
-            flag.store(true, Ordering::Release);
+            let _ = flag.set(Reason::Timeout);
         });
         Self {
             lost,
@@ -144,7 +150,7 @@ impl ComputerUseSession {
             let active = || {
                 live()
                     && Instant::now() < expires
-                    && !lost.load(Ordering::Acquire)
+                    && lost.get().is_none()
                     && interrupt_generation() == generation
                     && lifetime.with_active(|| ()).is_ok()
                     && interactive_desktop::require_exact_window_observation_available().is_ok()
@@ -157,7 +163,7 @@ impl ComputerUseSession {
             let Ok(_guard) =
                 exclusion.begin_until(expires.min(Instant::now() + Duration::from_millis(600)))
             else {
-                return ResultKind::Refused(Reason::Occluded);
+                return ResultKind::Refused(Reason::OverlayExclusion);
             };
             native::query(state, lookup, &active)
         })
@@ -220,7 +226,7 @@ impl ComputerUseSession {
                 let active = || {
                     live()
                         && Instant::now() < expires
-                        && !lost.load(Ordering::Acquire)
+                        && lost.get().is_none()
                         && interrupt_generation() == generation
                         && lease.with_active(|| ()).is_ok()
                         && interactive_desktop::require_exact_window_observation_available().is_ok()
@@ -236,14 +242,17 @@ impl ComputerUseSession {
         if Instant::now() >= expires {
             return Ok(fail(Reason::Timeout));
         }
+        if let Some(reason) = watch.lost.get() {
+            return Ok(fail(*reason));
+        }
         let Some(target) = approved else {
             return Ok(fail(Reason::CueUnverified));
         };
-        if self.check_guide(scope, generation)? != state
-            || Instant::now() >= expires
-            || watch.lost.load(Ordering::Acquire)
-        {
-            return Ok(fail(Reason::Changed));
+        if let Some(reason) = native::compare_state(state, self.check_guide(scope, generation)?) {
+            return Ok(fail(reason));
+        }
+        if Instant::now() >= expires {
+            return Ok(fail(Reason::Timeout));
         }
         self.locate_auto(
             scope,
@@ -251,7 +260,7 @@ impl ComputerUseSession {
             state,
             generation,
             watch,
-            Lookup::Confirm(target),
+            Lookup::Confirm(Box::new(target)),
         )
         .await
     }
@@ -277,11 +286,17 @@ impl ComputerUseSession {
                 Instant::now() + Duration::from_secs(7),
             )
             .await;
-        if self.check_guide(scope, generation)? != state
-            || lifetime.with_active(|| ()).is_err()
-            || watch.lost.load(Ordering::Acquire)
+        if lifetime.with_active(|| ()).is_err() {
+            return Ok(fail(Reason::Authorization));
+        }
+        let current = self.check_guide(scope, generation)?;
+        if let Some(reason) = watch
+            .lost
+            .get()
+            .copied()
+            .or_else(|| native::compare_state(state, current))
         {
-            return Ok(fail(Reason::Changed));
+            return Ok(fail(reason));
         }
         match result {
             ResultKind::Offer(target) if offer => {
@@ -397,13 +412,16 @@ impl ComputerUseSession {
                 expires,
             )
             .await;
+        if let Some(reason) = watch.lost.get() {
+            return Ok(fail(*reason));
+        }
         if let ResultKind::Refused(r) = result {
             return Ok(fail(r));
         }
         if !matches!(result,ResultKind::Unique(ref hit) if hit==prior.as_ref())
             || self.check_guide(scope, epoch)? != state
             || Instant::now() >= expires
-            || watch.lost.load(Ordering::Acquire)
+            || watch.lost.get().is_some()
         {
             return Ok(fail(Reason::Changed));
         }
@@ -413,7 +431,7 @@ impl ComputerUseSession {
         }
         let point = prior.point();
         self.deliver_guide_point(state, epoch, expires, point, lifetime, move || {
-            !watch.lost.load(Ordering::Acquire) && prior.owns_point(state)
+            watch.lost.get().is_none() && prior.owns_point(state)
         })
         .await
     }

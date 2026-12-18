@@ -7,6 +7,7 @@ pub(super) fn automatic_failure_reason(code: &str) -> &'static str {
     match code {
         "invalid_target" | "target_unavailable" | "missing_window" | "target_minimized" => "target",
         "target_modal_changed" => "modal",
+        "foreground_activation_refused" => "focus_lost",
         "stale_observation" => "stale",
         "user_interrupted" => "interrupted",
         "interactive_desktop_unavailable" => "desktop_unavailable",

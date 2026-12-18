@@ -86,6 +86,7 @@ fn workbench_auto_requires_separate_local_profile_and_closed_parameters() {
 fn workbench_auto_remote_errors_are_closed_categories() {
     for (raw, reason) in [
         ("invalid_target", "target"),
+        ("foreground_activation_refused", "focus_lost"),
         ("task_authorization_denied", "authorization"),
         ("user_interrupted", "interrupted"),
         ("timeout", "timeout"),

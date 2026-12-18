@@ -1,6 +1,28 @@
 use super::*;
 use std::path::Path;
 
+#[test]
+fn workbench_auto_old_target_classifier_never_accepts_outer_shell() {
+    let visible = [8, 0, 1264, 792];
+    let outer = RECT {
+        left: 0,
+        top: 0,
+        right: 1280,
+        bottom: 800,
+    };
+    // Even a stable, native outer frame must remain ineligible as a target.
+    assert_eq!(classify(1, visible, || Some(outer)), Match::Unavailable);
+    assert_eq!(
+        classify(1, visible, || Some(RECT {
+            left: 7,
+            top: 0,
+            right: 86,
+            bottom: 24
+        })),
+        Match::Unavailable
+    );
+}
+
 const VIEW: [i32; 4] = [-1200, 90, 1000, 720];
 const PANEL: [i32; 4] = [-1120, 186, 760, 520];
 
@@ -44,6 +66,34 @@ fn workbench_auto_cue_must_be_adjacent_inside_and_clear() {
     ] {
         assert!(!host::cue_geometry(VIEW, target, cue, 96));
     }
+}
+
+#[test]
+fn workbench_auto_outline_and_button_stay_outside_but_an_overlapping_tooltip_blocks() {
+    use crate::{occlusion::intersection, visible_capture::root_occlusion_regions};
+    let frame = [8, 0, 1264, 792];
+    let area = [270, 196, 948, 520];
+    let button = [534, 129, 420, 56];
+    assert!(host::cue_geometry(frame, area, button, 96));
+    let mut roots = vec![
+        (10, button, true),
+        (11, [267, 193, 954, 3], true),
+        (12, [267, 716, 954, 3], true),
+        (13, [267, 196, 3, 520], true),
+        (14, [1218, 196, 3, 520], true),
+        (1, frame, true),
+    ];
+    let clear = |roots: &[_]| {
+        root_occlusion_regions(1, frame, roots)
+            .unwrap()
+            .iter()
+            .all(|r| intersection(*r, area).is_none())
+    };
+    assert!(clear(&roots));
+    roots.insert(0, (15, [320, 160, 80, 36], true));
+    assert!(clear(&roots));
+    roots[0].1[3] += 1;
+    assert!(!clear(&roots));
 }
 
 #[test]

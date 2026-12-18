@@ -53,6 +53,11 @@ Use a separate task with exactly `allowed_methods:["workbench_auto_probe"]`, `al
 | `workbench_selected`, `workbench_landmark`, `app_area_verified`, `cards_verified` | Positive structural evidence in the restricted lookup |
 | `visual_grid_eligible` | A dedicated app panel supports local recognition under a new action grant |
 | `known_layout`, `confirmed_region_supported` | The known custom-drawn version and a possible confirmation route. The latter still requires an explicit new grant and gesture |
+| `shell_outer_normalized` | A single native shell pane exactly matched the outer frame. The proposal uses its visible client intersection. This grants no pixel or input access |
+
+The 1.31.1 candidate distinguishes `root_structure` (unexpected native root or shell role), `shell_geometry` (no provable shell interior), `geometry_changed` (bound frame or DPI changed), `focus_lost`, `authorization`, `overlay_exclusion` (indicator exclusion unavailable) and `occluded` (area not provably clear). These are terminal. Keep the first cause when a transient change has already invalidated the attempt. An auto request can also return `status=unavailable,reason=focus_lost` before lookup.
+
+The outer-frame exception is limited to a single direct Pane or Group on the known, verified custom-drawn shell. The original UIA identity, raw rectangle, exact client rectangle and projected evidence are checked again. An arbitrary overhang, an additional child HWND, a changed frame or a partially hidden application card cannot use the exception. An outside outline may touch the area edge. Any overlap, even one physical pixel from a tooltip, invalidates the area.
 
 `no_visible_foreign`, `foreign_outside_area` and `foreign_too_small` distinguish absent or unusable child geometry from identity failures. `workbench_unverified`, `area_unverified`, `cards_unverified`, `sensitive_context`, `ambiguous`, `occluded`, `changed`, `stale`, `cue_unverified` and `timeout` are terminal for this attempt. A Host failure before a report can instead return `ok=false,status=unavailable` with a fixed reason category. Never infer a working or absent application from that failure.
 

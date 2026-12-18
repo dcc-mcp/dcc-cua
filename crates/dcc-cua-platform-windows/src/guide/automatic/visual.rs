@@ -66,7 +66,7 @@ pub(super) fn resolve(
     active: &dyn Fn() -> bool,
 ) -> Result<ResultKind, Reason> {
     let (tile, point) = mapped(grid.area, &hit).ok_or(Reason::CardsUnverified)?;
-    let consent_epoch = if grid.requires_consent {
+    let consent_epoch = if grid.proposed_client.is_some() {
         Some(consent::input_epoch().ok_or(Reason::Changed)?)
     } else {
         None

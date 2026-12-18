@@ -58,7 +58,7 @@ impl Proposal {
         self.receipt
     }
     pub(super) fn matches(&self, grid: &Grid) -> bool {
-        grid.requires_consent && &self.grid == grid && self.unchanged()
+        grid.proposed_client.is_some() && &self.grid == grid && self.unchanged()
     }
     pub(super) fn unchanged(&self) -> bool {
         current(self.receipt, input_epoch())

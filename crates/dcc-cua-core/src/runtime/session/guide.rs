@@ -213,6 +213,12 @@ mod native {
             self.require_observed_exact_window_observation_available()?;
             let (target, state) = self.guide_window(scope)?;
             self.ensure_observed_target_available(&target)?;
+            if !state.foreground && scope.profile.is_some_and(|profile| profile.is_auto()) {
+                return Err(ComputerUseError::new(
+                    ComputerUseErrorCode::ForegroundActivationRefused,
+                    "automatic navigation requires an existing foreground binding",
+                ));
+            }
             if !state.foreground
                 || self
                     .target

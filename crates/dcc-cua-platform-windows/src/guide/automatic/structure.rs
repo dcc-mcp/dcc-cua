@@ -277,7 +277,7 @@ impl Surface<'_> {
                 markers,
                 cards: vec![],
                 semantic: None,
-                requires_consent: false,
+                proposed_client: None,
             }));
         }
         if !(2..=48).contains(&count) {
@@ -379,7 +379,7 @@ impl Surface<'_> {
             cards,
             semantic,
             area,
-            requires_consent: false,
+            proposed_client: None,
         }))
     }
 }
@@ -387,6 +387,7 @@ impl Surface<'_> {
 pub(super) fn inspect(
     state: ExactWindowNativeState,
     hosts: &[Host],
+    client: [i32; 4],
     safe: [i32; 4],
     report: &mut Probe,
     active: &dyn Fn() -> bool,
@@ -425,7 +426,7 @@ pub(super) fn inspect(
             if root.CachedNativeWindowHandle()? != hwnd
                 || root.CachedProcessId()? != host.pid as i32
             {
-                return Err(Reason::Host);
+                return Err(Reason::RootStructure);
             }
             let q = hints::Query {
                 uia: &u,
@@ -510,20 +511,23 @@ pub(super) fn inspect(
             {
                 let count = visible.Length()?;
                 if (1..=12).contains(&count) {
-                    let markers = (0..count)
-                        .map(|i| surface.identity(&visible.GetElement(i)?))
-                        .collect::<Result<Vec<_>, Reason>>()?;
-                    if let Some(area) = consent::suggested_area(safe, &markers, state.dpi) {
+                    let (markers, projected) =
+                        surface.shell_markers(&visible, client, safe, &mut report.shell)?;
+                    if let Some(area) = consent::suggested_area(safe, &projected, state.dpi) {
                         grid = Some(Grid {
                             host,
-                            panel: markers[0].clone(),
+                            panel: projected[0].clone(),
                             markers,
                             cards: vec![],
                             semantic: None,
                             area,
-                            requires_consent: true,
+                            proposed_client: Some(client),
                         });
+                    } else {
+                        return Err(Reason::ShellGeometry);
                     }
+                } else {
+                    return Err(Reason::RootStructure);
                 }
             }
         }

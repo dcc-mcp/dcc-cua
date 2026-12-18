@@ -33,6 +33,12 @@ pub fn presenter_live(owner: (u32, u64)) -> bool {
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
     Target,
+    RootStructure,
+    ShellGeometry,
+    GeometryChanged,
+    FocusLost,
+    Authorization,
+    OverlayExclusion,
     Installation,
     Host,
     UiaUnavailable,
@@ -205,7 +211,8 @@ struct Grid {
     cards: Vec<Card>,
     semantic: Option<usize>,
     area: [i32; 4],
-    requires_consent: bool,
+    // Only a proposed custom-drawn area binds an additional client frame.
+    proposed_client: Option<[i32; 4]>,
 }
 
 #[derive(PartialEq, Eq)]
@@ -221,7 +228,8 @@ pub struct Evidence {
 }
 impl Evidence {
     pub fn page_current(&self) -> bool {
-        !self.grid.requires_consent || consent::current(self.consent_epoch, consent::input_epoch())
+        self.grid.proposed_client.is_none()
+            || consent::current(self.consent_epoch, consent::input_epoch())
     }
     pub fn bounds(&self) -> RegionBounds {
         bounds(self.tile)
@@ -245,9 +253,35 @@ impl Evidence {
 }
 
 pub fn foreground(state: ExactWindowNativeState) -> bool {
-    state.process_id != 0
-        && state.window_handle != 0
-        && exact_window_native_state(state.process_id, state.window_handle).ok() == Some(state)
+    state_failure(state).is_none()
+}
+
+pub fn state_failure(state: ExactWindowNativeState) -> Option<Reason> {
+    if state.process_id == 0 || state.window_handle == 0 {
+        return Some(Reason::Target);
+    }
+    match exact_window_native_state(state.process_id, state.window_handle) {
+        Ok(current) => compare_state(state, current),
+        Err(_) => Some(Reason::Target),
+    }
+}
+
+pub fn compare_state(
+    state: ExactWindowNativeState,
+    current: ExactWindowNativeState,
+) -> Option<Reason> {
+    if current.process_id != state.process_id
+        || current.window_handle != state.window_handle
+        || current.instance != state.instance
+    {
+        Some(Reason::Target)
+    } else if !current.foreground {
+        Some(Reason::FocusLost)
+    } else if current != state {
+        Some(Reason::GeometryChanged)
+    } else {
+        None
+    }
 }
 
 pub enum ResultKind {
@@ -261,7 +295,7 @@ pub enum ResultKind {
 pub enum Lookup {
     Probe,
     Observe { offer: bool },
-    Confirm(Proposal),
+    Confirm(Box<Proposal>),
     Repeat(std::sync::Arc<Evidence>),
 }
 impl Lookup {
@@ -269,7 +303,7 @@ impl Lookup {
         match self {
             Self::Probe | Self::Confirm(_) => true,
             Self::Observe { offer } => *offer,
-            Self::Repeat(old) => old.grid.requires_consent,
+            Self::Repeat(old) => old.grid.proposed_client.is_some(),
         }
     }
 }
@@ -340,6 +374,9 @@ fn verify_grid(
 fn authorized(state: ExactWindowNativeState, grid: &Grid, active: &dyn Fn() -> bool) -> bool {
     active()
         && grid.host.live(state)
+        && grid
+            .proposed_client
+            .is_none_or(|expected| region::client(state).map(rect) == Some(expected))
         && region::protection::clear_for(state, bounds(grid.area), grid.host.child())
         && region::same(state, active)
 }
@@ -356,7 +393,15 @@ fn inspect(
     let client = region::client(state).ok_or(Reason::Target)?;
     let safe = region::inset(client, state.dpi).ok_or(Reason::AreaUnverified)?;
     let hosts = host::discover(state, rect(safe), report, active)?;
-    let grid = structure::inspect(state, &hosts, rect(safe), report, active, lookup)?;
+    let grid = structure::inspect(
+        state,
+        &hosts,
+        rect(client),
+        rect(safe),
+        report,
+        active,
+        lookup,
+    )?;
     if !authorized(state, &grid, active) {
         return Err(Reason::Occluded);
     }
@@ -367,10 +412,10 @@ fn inspect(
             .map_err(|_| Reason::SensitiveContext)?;
     }
     if !authorized(state, &grid, active) {
-        return Err(Reason::Changed);
+        return Err(Reason::Occluded);
     }
-    report.confirmed_region_supported = grid.requires_consent;
-    report.visual_grid_eligible = grid.cards.is_empty() && !grid.requires_consent;
+    report.confirmed_region_supported = grid.proposed_client.is_some();
+    report.visual_grid_eligible = grid.cards.is_empty() && grid.proposed_client.is_none();
     Ok(grid)
 }
 
@@ -469,7 +514,7 @@ pub fn query(
     // Revoke the old area BEFORE querying the page or acquiring a client DC.
     let epoch = match &lookup {
         Lookup::Confirm(p) => p.epoch(),
-        Lookup::Repeat(p) if p.grid.requires_consent => p.consent_epoch,
+        Lookup::Repeat(p) if p.grid.proposed_client.is_some() => p.consent_epoch,
         _ => None,
     };
     if matches!(&lookup,Lookup::Repeat(p) if !p.page_current())
@@ -490,10 +535,12 @@ pub fn query(
     }
     checked
         .and_then(|g| match lookup {
-            Lookup::Observe { offer: true } if g.requires_consent => {
+            Lookup::Observe { offer: true } if g.proposed_client.is_some() => {
                 Ok(ResultKind::Offer(Proposal::new(g)))
             }
-            Lookup::Observe { .. } if !g.requires_consent => resolve(state, g, None, active),
+            Lookup::Observe { .. } if g.proposed_client.is_none() => {
+                resolve(state, g, None, active)
+            }
             Lookup::Confirm(p) if p.matches(&g) => {
                 resolve(state, g, None, &|| active() && p.unchanged())
             }
