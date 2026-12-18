@@ -1531,6 +1531,14 @@ async fn open_task_session(
     {
         return Err("local Host lacks workbench_region_v1".into());
     }
+    if proposal.navigation_profile.is_some_and(|p| p.is_panel())
+        && !client
+            .capabilities()
+            .iter()
+            .any(|cap| cap == "workbench_panel_v1")
+    {
+        return Err("local Host lacks workbench_panel_v1".into());
+    }
     if proposal.navigation_profile.is_some_and(|p| p.is_rail())
         && !client
             .capabilities()

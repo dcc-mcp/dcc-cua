@@ -28,6 +28,7 @@ impl From<windows::core::Error> for RecognitionError {
 }
 
 const LABEL: &str = "智能机器人";
+pub(crate) mod cards;
 pub(crate) mod rail;
 const MAX_PIXELS: u32 = 6 * 1024 * 1024;
 const MAX_WORDS: u32 = 2048;

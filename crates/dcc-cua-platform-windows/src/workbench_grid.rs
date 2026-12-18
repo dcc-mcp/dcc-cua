@@ -768,6 +768,49 @@ mod tests {
 
     #[test]
     #[ignore = "requires local zh-Hans OCR and Microsoft YaHei UI"]
+    fn synthetic_grid_verified_panel() {
+        use crate::workbench_ocr::cards::{Checks, recognize};
+        for dpi in [96, 144] {
+            for dark in [true, false] {
+                for vertical in [true, false] {
+                    for (label, peer) in [
+                        ("智能机器人", "日程"),
+                        ("智能机器人", "智能机器人"),
+                        ("添加智能机器人", "文档"),
+                        ("智能机器人管理", "会议"),
+                        ("智能机器人", "输入密码"),
+                        ("机器人", "公告"),
+                    ] {
+                        let mut s = Sample::make(3, 3, dpi, dark, vertical);
+                        s.paint(&[
+                            "日历", "审批", "邮件", "微盘", label, "会议", "汇报", "文档", peer,
+                        ]);
+                        let mut checks = Checks::default();
+                        let hit = recognize(&s.bytes, s.w, s.h, s.dpi, &mut checks);
+                        if label == "智能机器人" && peer == "日程" {
+                            let (_, point) = hit
+                                .unwrap_or_else(|e| {
+                                    panic!(
+                                        "positive {dpi} {dark} {vertical} {e:?} {}",
+                                        serde_json::to_string(&checks).unwrap()
+                                    )
+                                })
+                                .expect("missing");
+                            assert_eq!(point, (s.icons[4].cx(), s.icons[4].cy()));
+                        } else {
+                            assert!(
+                                !matches!(hit, Ok(Some(_))),
+                                "unsafe {dpi} {dark} {vertical} {label} {peer}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires local zh-Hans OCR and Microsoft YaHei UI"]
     fn synthetic_grid_ocr() {
         for (rows, cols, dpi, points, short) in [
             (2, 3, 96, 16, false),

@@ -18,7 +18,7 @@ pub(in crate::request_handler) async fn automatic(
         let (scope, lifetime) = permission(host)?;
         let lease = host.task_authorization.as_ref().ok_or_else(refused)?;
         let profile = scope.navigation_profile().ok_or_else(refused)?;
-        let inspection = profile.is_rail()
+        let inspection = (profile.is_rail() || profile.is_panel())
             && method == "workbench_auto_observe"
             && lease.allowed_host_methods == ["workbench_auto_observe"];
         if !profile.is_auto()
