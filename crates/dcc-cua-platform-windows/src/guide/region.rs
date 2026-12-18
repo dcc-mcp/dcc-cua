@@ -11,8 +11,8 @@ use windows_sys::Win32::{
     Graphics::Gdi::ClientToScreen,
     UI::WindowsAndMessaging::*,
 };
-mod capture;
-mod protection;
+pub(super) mod capture;
+pub(super) mod protection;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
@@ -30,10 +30,10 @@ pub enum Outcome {
     Refused,
 }
 
-fn rect(b: Bounds) -> [i32; 4] {
+pub(super) fn rect(b: Bounds) -> [i32; 4] {
     [b.x, b.y, b.width, b.height]
 }
-fn bounds([x, y, width, height]: [i32; 4]) -> Bounds {
+pub(super) fn bounds([x, y, width, height]: [i32; 4]) -> Bounds {
     Bounds {
         x,
         y,
@@ -47,7 +47,7 @@ fn valid(b: Bounds) -> bool {
         && b.x.checked_add(b.width).is_some()
         && b.y.checked_add(b.height).is_some()
 }
-fn inset(client: Bounds, dpi: u32) -> Option<Bounds> {
+pub(super) fn inset(client: Bounds, dpi: u32) -> Option<Bounds> {
     if !valid(client) || !(72..=480).contains(&dpi) {
         return None;
     }
@@ -78,7 +78,7 @@ impl Layout {
     }
 }
 
-fn client(state: ExactWindowNativeState) -> Option<Bounds> {
+pub(super) fn client(state: ExactWindowNativeState) -> Option<Bounds> {
     let hwnd = usize::try_from(state.window_handle).ok()? as windows_sys::Win32::Foundation::HWND;
     if hwnd.is_null()
         || state.process_id == 0
@@ -109,7 +109,7 @@ fn client(state: ExactWindowNativeState) -> Option<Bounds> {
     Some(b)
 }
 
-fn same(state: ExactWindowNativeState, active: &dyn Fn() -> bool) -> bool {
+pub(super) fn same(state: ExactWindowNativeState, active: &dyn Fn() -> bool) -> bool {
     active()
         && state.process_id != 0
         && state.window_handle != 0

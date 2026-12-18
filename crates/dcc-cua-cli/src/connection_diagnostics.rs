@@ -5,6 +5,29 @@
 
 pub(crate) mod history;
 mod process_identity;
+
+/// Bind a local presenter independently of optional diagnostic recording.
+#[cfg(windows)]
+pub(crate) fn live_presenter() -> Option<(u32, u64)> {
+    let bridge = process_identity::current_process();
+    let parent = process_identity::parent_process(&bridge)?;
+    if !parent.is_live() || bridge.creation_id.is_none() {
+        return None;
+    }
+    Some((
+        parent.pid,
+        parent
+            .creation_id?
+            .strip_prefix("windows-filetime:")?
+            .parse()
+            .ok()?,
+    ))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn live_presenter() -> Option<(u32, u64)> {
+    None
+}
 mod registry;
 mod shutdown;
 

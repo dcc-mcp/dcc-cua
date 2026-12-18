@@ -64,18 +64,25 @@ pub enum NavigationProfile {
     WecomWorkbenchRobot,
     WecomWorkbenchRobotOnly,
     WecomWorkbenchRobotRegion,
+    WecomWorkbenchRobotAuto,
 }
 
 impl NavigationProfile {
     pub fn first_index(self) -> u8 {
         match self {
             Self::WecomWorkbenchRobot => 0,
-            Self::WecomWorkbenchRobotOnly | Self::WecomWorkbenchRobotRegion => 1,
+            Self::WecomWorkbenchRobotOnly
+            | Self::WecomWorkbenchRobotRegion
+            | Self::WecomWorkbenchRobotAuto => 1,
         }
     }
 
     pub fn permits_index(self, index: u8) -> bool {
-        !self.is_region() && (self.first_index()..=1).contains(&index)
+        !self.is_region() && !self.is_auto() && (self.first_index()..=1).contains(&index)
+    }
+
+    pub fn is_auto(self) -> bool {
+        self == Self::WecomWorkbenchRobotAuto
     }
 
     pub fn is_region(self) -> bool {
@@ -87,6 +94,7 @@ impl NavigationProfile {
             Self::WecomWorkbenchRobot => Some("navigation_click"),
             Self::WecomWorkbenchRobotOnly => Some("navigation_click_bot"),
             Self::WecomWorkbenchRobotRegion => None,
+            Self::WecomWorkbenchRobotAuto => Some("workbench_auto_open"),
         }
     }
 
@@ -95,9 +103,9 @@ impl NavigationProfile {
             Self::WecomWorkbenchRobot => ["WXWork.exe", "WeCom.exe"]
                 .iter()
                 .any(|n| name.eq_ignore_ascii_case(n)),
-            Self::WecomWorkbenchRobotOnly | Self::WecomWorkbenchRobotRegion => {
-                name.eq_ignore_ascii_case("WXWork.exe")
-            }
+            Self::WecomWorkbenchRobotOnly
+            | Self::WecomWorkbenchRobotRegion
+            | Self::WecomWorkbenchRobotAuto => name.eq_ignore_ascii_case("WXWork.exe"),
         }
     }
 
@@ -106,7 +114,8 @@ impl NavigationProfile {
         let names = match self {
             Self::WecomWorkbenchRobot
             | Self::WecomWorkbenchRobotOnly
-            | Self::WecomWorkbenchRobotRegion => ["工作台", "智能机器人"],
+            | Self::WecomWorkbenchRobotRegion
+            | Self::WecomWorkbenchRobotAuto => ["工作台", "智能机器人"],
         };
         names
             .into_iter()
@@ -145,6 +154,49 @@ pub fn region_methods(methods: &[String]) -> bool {
         && ["workbench_region_prepare", "workbench_region_locate"]
             .iter()
             .all(|expected| methods.iter().any(|m| m == expected))
+}
+
+pub const AUTO_METHODS: [&str; 3] = [
+    "workbench_auto_observe",
+    "workbench_auto_presented",
+    "workbench_auto_open",
+];
+pub const CONSENT_METHODS: [&str; 4] = [
+    "workbench_auto_observe",
+    "workbench_auto_confirm",
+    "workbench_auto_presented",
+    "workbench_auto_open",
+];
+pub fn auto_methods(methods: &[String]) -> bool {
+    [AUTO_METHODS.as_slice(), CONSENT_METHODS.as_slice()]
+        .iter()
+        .any(|allowed| {
+            methods.len() == allowed.len()
+                && allowed
+                    .iter()
+                    .all(|expected| methods.iter().any(|m| m == expected))
+        })
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Confirm {
+    pub proposal_ref: String,
+    pub cue_hwnd: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Presented {
+    pub target_ref: String,
+    pub cue_hwnd: u64,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Open {
+    pub target_ref: String,
+    pub presentation_ref: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, serde::Serialize)]

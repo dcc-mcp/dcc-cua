@@ -160,6 +160,9 @@ pub const HOST_CAPABILITIES: &[&str] = &[
     "scoped_navigation_bot_v1",
     "scoped_navigation_host_diagnostics_v1",
     "workbench_region_v1",
+    "workbench_auto_v1",
+    "workbench_auto_probe_v1",
+    "workbench_auto_consent_v1",
     "connection_scoped_sessions",
     "multi_agent_sessions",
     "isolated_runtime_sessions",
@@ -278,6 +281,9 @@ pub fn host_capabilities(cursor_controls_available: bool) -> Vec<&'static str> {
                 && (*capability != "scoped_navigation_bot_v1" || cfg!(windows))
                 && (*capability != "scoped_navigation_host_diagnostics_v1" || cfg!(windows))
                 && (*capability != "workbench_region_v1" || cfg!(windows))
+                && (*capability != "workbench_auto_v1" || cfg!(windows))
+                && (*capability != "workbench_auto_probe_v1" || cfg!(windows))
+                && (*capability != "workbench_auto_consent_v1" || cfg!(windows))
                 && (!capability.starts_with("input_backend:windows.") || cfg!(windows))
         })
         .collect()
@@ -325,6 +331,36 @@ struct NavigationObserveParams {
     index: u8,
     #[serde(default)]
     host_diagnostics: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AutoConfirmParams {
+    session_id: String,
+    task_grant_id: String,
+    window_capability: String,
+    proposal_ref: String,
+    cue_hwnd: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AutoPresentedParams {
+    session_id: String,
+    task_grant_id: String,
+    window_capability: String,
+    target_ref: String,
+    cue_hwnd: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AutoOpenParams {
+    session_id: String,
+    task_grant_id: String,
+    window_capability: String,
+    target_ref: String,
+    presentation_ref: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -558,6 +594,11 @@ enum Request {
     GuideTarget(GuideTargetParams),
     NavigationObserve(NavigationObserveParams),
     WorkbenchRegionPrepare(CapturePreparationBindings),
+    WorkbenchAutoProbe(CapturePreparationBindings),
+    WorkbenchAutoObserve(CapturePreparationBindings),
+    WorkbenchAutoConfirm(AutoConfirmParams),
+    WorkbenchAutoPresented(AutoPresentedParams),
+    WorkbenchAutoOpen(AutoOpenParams),
     WorkbenchRegionLocate(RegionLocateParams),
     NavigationClick(NavigationClickParams),
     GetWindowState {
@@ -1903,6 +1944,10 @@ fn is_interruptible_connection_request(request: &Request) -> bool {
             | Request::GuideTarget(_)
             | Request::NavigationObserve(_)
             | Request::WorkbenchRegionPrepare(_)
+            | Request::WorkbenchAutoProbe(_)
+            | Request::WorkbenchAutoObserve(_)
+            | Request::WorkbenchAutoConfirm(_)
+            | Request::WorkbenchAutoPresented(_)
             | Request::WorkbenchRegionLocate(_)
     )
 }

@@ -675,7 +675,7 @@ impl TaskAuthorizationServer {
         let allowed_browser_origins = start_contract::validate_task_start(&input, false)?;
         if input
             .navigation_profile
-            .is_some_and(|profile| profile.is_region())
+            .is_some_and(|profile| profile.is_region() || profile.is_auto())
             && !matches!(self.source, coordination::Source::Jsonl)
         {
             return Err("workbench region requires interactive task-jsonl".into());
@@ -816,10 +816,20 @@ impl TaskAuthorizationServer {
             || {
                 registration.validate().map_err(|error| error.to_string())?;
                 if let Some(profile) = input.navigation_profile {
+                    let presenter = if profile.is_auto() && !registration.allowed_actions.is_empty()
+                    {
+                        crate::connection_diagnostics::live_presenter()
+                    } else {
+                        None
+                    };
                     return self
                         .authority
                         .issuer
-                        .register_navigation(registration.clone(), profile)
+                        .register_navigation_with_presenter(
+                            registration.clone(),
+                            profile,
+                            presenter,
+                        )
                         .map_err(|error| error.to_string());
                 }
                 if let Some(targets) = input.guide_targets {
@@ -1253,19 +1263,25 @@ impl TaskAuthorizationServer {
         let response = match response {
             Ok(response) => response,
             Err(HostClientError::Remote { code, .. })
-                if method.starts_with("navigation_") || method.starts_with("workbench_region_") =>
+                if method.starts_with("navigation_")
+                    || method.starts_with("workbench_region_")
+                    || method.starts_with("workbench_auto_") =>
             {
                 let status = match code.as_str() {
                     "user_interrupted" => "user_interrupted",
                     "task_authorization_denied"
+                    | "task_authorization_revoked"
                     | "task_authorization_required"
                     | "task_authorization_expired" => "authorization_denied",
                     "completion_unknown" => "completion_unknown",
                     _ => "unavailable",
                 };
-                return Ok(tool_result(
-                    json!({"ok":false,"status":status,"automatic_retry":false}),
-                ));
+                let mut result = json!({"ok":false,"status":status,"automatic_retry":false});
+                if method.starts_with("workbench_auto_") {
+                    result["reason"] = json!(start_contract::automatic_failure_reason(&code));
+                    result["click_allowed"] = json!(false);
+                }
+                return Ok(tool_result(result));
             }
             Err(HostClientError::Remote { code, .. }) if method == "guide_target" => {
                 let status = match code.as_str() {
@@ -1291,6 +1307,7 @@ impl TaskAuthorizationServer {
         if method == "guide_target"
             || method.starts_with("navigation_")
             || method.starts_with("workbench_region_")
+            || method.starts_with("workbench_auto_")
         {
             host.as_object_mut()
                 .ok_or("invalid guide result")?
@@ -1359,6 +1376,7 @@ async fn open_task_session(
             m == "guide_target"
                 || m.starts_with("navigation_")
                 || m.starts_with("workbench_region_")
+                || m.starts_with("workbench_auto_")
         }) {
             return Err("guide_target requires the local task Host".into());
         }
@@ -1513,6 +1531,24 @@ async fn open_task_session(
     {
         return Err("local Host lacks workbench_region_v1".into());
     }
+    if proposal.navigation_profile.is_some_and(|p| p.is_auto())
+        && !client
+            .capabilities()
+            .iter()
+            .any(|cap| cap == "workbench_auto_v1")
+    {
+        return Err("local Host lacks workbench_auto_v1".into());
+    }
+    for (method, capability) in [
+        ("workbench_auto_confirm", "workbench_auto_consent_v1"),
+        ("workbench_auto_probe", "workbench_auto_probe_v1"),
+    ] {
+        if proposal.allowed_methods.iter().any(|m| m == method)
+            && !client.capabilities().iter().any(|cap| cap == capability)
+        {
+            return Err("local Host lacks workbench_auto_v1".into());
+        }
+    }
     if proposal.navigation_profile
         == Some(dcc_cua_protocol::guide::NavigationProfile::WecomWorkbenchRobotOnly)
         && !client
@@ -1566,11 +1602,11 @@ async fn open_task_session(
         if let HostClientError::Remote { response, .. } = &error {
             proposal.cleanup = startup_cleanup_receipt(response);
         }
-        if proposal
-            .allowed_methods
-            .iter()
-            .any(|m| m == "navigation_observe" || m == "workbench_region_prepare")
-        {
+        if proposal.allowed_methods.iter().any(|m| {
+            m == "navigation_observe"
+                || m == "workbench_region_prepare"
+                || m.starts_with("workbench_auto_")
+        }) {
             return start_contract::navigation_open_failure(&error).into();
         }
         let message = error.to_string();
@@ -1613,6 +1649,7 @@ fn task_session_grant_with_receipt(
 ) -> Value {
     let browser = matches!(proposal.surface, TaskSurface::Browser);
     let guide = proposal.allowed_methods == ["guide_target"]
+        || proposal.navigation_profile.is_some_and(|p| p.is_auto())
         || dcc_cua_protocol::guide::region_methods(&proposal.allowed_methods)
         || proposal.allowed_methods == ["navigation_observe"]
         || dcc_cua_protocol::guide::navigation_methods(&proposal.allowed_methods);
@@ -1705,6 +1742,11 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
                     | "navigation_click"
                     | "workbench_region_prepare"
                     | "workbench_region_locate"
+                    | "workbench_auto_probe"
+                    | "workbench_auto_observe"
+                    | "workbench_auto_presented"
+                    | "workbench_auto_open"
+                    | "workbench_auto_confirm"
             ))
         || (surface == TaskSurface::Window
             && matches!(
@@ -1737,6 +1779,38 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
 }
 
 fn validate_task_method_params(method: &str, params: &Value) -> Result<(), String> {
+    if matches!(method, "workbench_auto_probe" | "workbench_auto_observe") {
+        return (params == &json!({}))
+            .then_some(())
+            .ok_or_else(|| "automatic observation requires empty params".into());
+    }
+    if method == "workbench_auto_confirm" {
+        let p: dcc_cua_protocol::guide::Confirm = serde_json::from_value(params.clone())
+            .map_err(|_| "expected a live proposal binding")?;
+        if p.cue_hwnd == 0 || uuid::Uuid::parse_str(&p.proposal_ref).is_err() {
+            return Err("invalid proposal binding".into());
+        }
+        return Ok(());
+    }
+    if method == "workbench_auto_presented" {
+        let p: dcc_cua_protocol::guide::Presented = serde_json::from_value(params.clone())
+            .map_err(|_| "expected a presentation receipt")?;
+        if p.cue_hwnd == 0 || uuid::Uuid::parse_str(&p.target_ref).is_err() {
+            return Err("invalid presentation binding".into());
+        }
+        return Ok(());
+    }
+    if method == "workbench_auto_open" {
+        let p: dcc_cua_protocol::guide::Open = serde_json::from_value(params.clone())
+            .map_err(|_| "expected both workbench references")?;
+        if [&p.target_ref, &p.presentation_ref]
+            .into_iter()
+            .any(|id| uuid::Uuid::parse_str(id).is_err())
+        {
+            return Err("invalid workbench references".into());
+        }
+        return Ok(());
+    }
     if method == "workbench_region_prepare" {
         return (params == &json!({}))
             .then_some(())
@@ -2272,7 +2346,9 @@ fn tool_error_with_hint(tool_name: &str, arguments: &Value, message: String) -> 
         || arguments["allowed_methods"].as_array().is_some_and(|m| {
             m.iter().any(|v| {
                 v.as_str().is_some_and(|s| {
-                    s.starts_with("navigation_") || s.starts_with("workbench_region_")
+                    s.starts_with("navigation_")
+                        || s.starts_with("workbench_region_")
+                        || s.starts_with("workbench_auto_")
                 })
             })
         })

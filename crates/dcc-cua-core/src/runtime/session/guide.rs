@@ -13,6 +13,7 @@ pub struct GuideScope {
     instance: dcc_cua_platform_windows::ExactWindowPixelInstanceEvidence,
     targets: Vec<GuideTarget>,
     profile: Option<NavigationProfile>,
+    presenter: Option<(u32, u64)>,
 }
 
 impl std::fmt::Debug for GuideScope {
@@ -44,6 +45,7 @@ impl GuideScope {
                 instance: state.instance,
                 targets,
                 profile: None,
+                presenter: None,
             })
         }
     }
@@ -54,6 +56,23 @@ impl GuideScope {
 
     pub fn navigation_profile(&self) -> Option<NavigationProfile> {
         self.profile
+    }
+
+    pub fn with_presenter(mut self, owner: (u32, u64)) -> Result<Self, &'static str> {
+        if !self.profile.is_some_and(|p| p.is_auto())
+            || self.presenter.is_some()
+            || owner.0 == 0
+            || owner.0 == self.pid
+            || owner.1 == 0
+        {
+            return Err("automatic navigation requires a live presenter");
+        }
+        #[cfg(windows)]
+        if !dcc_cua_platform_windows::guide::automatic::presenter_live(owner) {
+            return Err("automatic navigation requires a live presenter");
+        }
+        self.presenter = Some(owner);
+        Ok(self)
     }
 
     pub fn bind_navigation(
@@ -73,6 +92,7 @@ impl GuideScope {
             profile,
             NavigationProfile::WecomWorkbenchRobotOnly
                 | NavigationProfile::WecomWorkbenchRobotRegion
+                | NavigationProfile::WecomWorkbenchRobotAuto
         ) && (scope.instance.owner_window_handle != 0
             || crate::window_target::window_class_name(hwnd as usize as *mut _).as_deref()
                 != Some("WeWorkWindow"))
@@ -135,6 +155,7 @@ mod native {
                 Some(
                     NavigationProfile::WecomWorkbenchRobotOnly
                         | NavigationProfile::WecomWorkbenchRobotRegion
+                        | NavigationProfile::WecomWorkbenchRobotAuto
                 )
             ) {
                 use windows_sys::Win32::UI::{

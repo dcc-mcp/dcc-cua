@@ -84,6 +84,18 @@ pub(super) fn prove(
         if !active() {
             return Ok(None);
         }
+        selected_rail(query, cache, active, Some(bot))
+    }
+}
+
+pub(super) fn selected_rail(
+    query: &hints::Query<'_>,
+    cache: &IUIAutomationCacheRequest,
+    active: &dyn Fn() -> bool,
+    except: Option<&IUIAutomationElement>,
+) -> Result<Option<Vec<Identity>>> {
+    let u = query.uia;
+    unsafe {
         let items = query.root.FindAllBuildCache(
             TreeScope_Descendants,
             &selected(u, query.state.process_id as i32)?,
@@ -97,7 +109,10 @@ pub(super) fn prove(
             return Ok(None);
         };
         if !hints::item_size(info.rect, query.window, query.state.dpi)
-            || u.CompareElements(&item, bot)?.as_bool()
+            || match except {
+                Some(bot) => u.CompareElements(&item, bot)?.as_bool(),
+                None => false,
+            }
         {
             return Ok(None);
         }

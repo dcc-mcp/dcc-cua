@@ -4,7 +4,7 @@ use std::{ops::Deref, ptr::null_mut};
 use windows_sys::Win32::{Foundation::HWND, Graphics::Gdi::*};
 use zeroize::Zeroize;
 
-pub(super) struct Crop {
+pub(in crate::guide) struct Crop {
     hwnd: HWND,
     source: HDC,
     dest: HDC,
@@ -42,7 +42,7 @@ impl Drop for Crop {
     }
 }
 
-pub(super) fn read(
+pub(in crate::guide) fn read(
     state: ExactWindowNativeState,
     client: Bounds,
     b: Bounds,

@@ -57,6 +57,8 @@ mod wgc;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
+mod workbench_grid;
+#[cfg(windows)]
 mod workbench_ocr;
 
 pub use capture_geometry::{

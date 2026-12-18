@@ -6,6 +6,7 @@ use windows_sys::Win32::{
 };
 
 struct Check {
+    trusted: Option<(u32, Raw)>,
     root: Raw,
     pid: u32,
     selection: [i32; 4],
@@ -39,7 +40,12 @@ unsafe extern "system" fn child(hwnd: Raw, param: LPARAM) -> i32 {
         return 1;
     }
     let mut pid = 0;
-    if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0 || pid != check.pid {
+    if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0
+        || (pid != check.pid
+            && !check.trusted.is_some_and(|(allowed, host)| {
+                pid == allowed && (hwnd == host || unsafe { IsChild(host, hwnd) } != 0)
+            }))
+    {
         check.valid = false;
         return 0;
     }
@@ -59,6 +65,15 @@ unsafe extern "system" fn child(hwnd: Raw, param: LPARAM) -> i32 {
 }
 
 pub(super) fn clear(state: ExactWindowNativeState, b: Bounds) -> bool {
+    clear_for(state, b, None)
+}
+
+pub(in crate::guide) fn clear_for(
+    state: ExactWindowNativeState,
+    b: Bounds,
+    host: Option<(u32, u64)>,
+) -> bool {
+    let trusted = host.map(|(pid, h)| (pid, h as Raw));
     let hwnd = state.window_handle as Raw;
     if hwnd.is_null() || state.instance.window_thread_id == 0 || !valid(b) {
         return false;
@@ -88,13 +103,17 @@ pub(super) fn clear(state: ExactWindowNativeState, b: Bounds) -> bool {
         if !gui.hwndFocus.is_null() {
             let mut owner = 0;
             if GetWindowThreadProcessId(gui.hwndFocus, &mut owner) == 0
-                || owner != state.process_id
+                || (owner != state.process_id
+                    && !trusted.is_some_and(|(pid, h)| {
+                        owner == pid && (gui.hwndFocus == h || IsChild(h, gui.hwndFocus) != 0)
+                    }))
                 || GetAncestor(gui.hwndFocus, GA_ROOT) != hwnd
             {
                 return false;
             }
         }
         let mut check = Check {
+            trusted,
             root: hwnd,
             pid: state.process_id,
             selection: rect(b),
@@ -120,7 +139,12 @@ pub(super) fn clear(state: ExactWindowNativeState, b: Bounds) -> bool {
         visible_capture::exact_window_point_evidence(state.process_id, state.window_handle, centre)
             .is_ok_and(|proof| {
                 proof.visible
-                    && proof.hit_process_id == Some(state.process_id)
+                    && proof.hit_process_id == Some(host.map_or(state.process_id, |h| h.0))
+                    && trusted.is_none_or(|(_, h)| {
+                        proof.hit_window_handle.is_some_and(|hit| {
+                            hit as Raw == h || unsafe { IsChild(h, hit as Raw) } != 0
+                        })
+                    })
                     && proof.hit_root_window_handle == Some(state.window_handle)
                     && proof
                         .redacted_regions
@@ -146,7 +170,7 @@ fn safe_node(node: &IUIAutomationElement, pid: i32) -> windows::core::Result<Opt
     }
 }
 
-pub(super) fn inspect(
+pub(in crate::guide) fn inspect(
     state: ExactWindowNativeState,
     safe: Bounds,
     selection: Option<Bounds>,
@@ -156,7 +180,21 @@ pub(super) fn inspect(
         return Err(());
     }
     let pid = i32::try_from(state.process_id).map_err(|_| ())?;
-    let hwnd = HWND(state.window_handle as usize as *mut _);
+    inspect_host(pid as u32, state.window_handle, safe, selection, active)
+}
+
+pub(in crate::guide) fn inspect_host(
+    process: u32,
+    window: u64,
+    safe: Bounds,
+    selection: Option<Bounds>,
+    active: &dyn Fn() -> bool,
+) -> Result<Option<Bounds>, ()> {
+    let pid = i32::try_from(process).map_err(|_| ())?;
+    let hwnd = HWND(window as usize as *mut _);
+    if hwnd.0.is_null() || pid == 0 || !active() {
+        return Err(());
+    }
     // SAFETY: only exact native predicates on the authorized root. Cache only
     // the metadata needed to exclude controls and verify a known container.
     unsafe {

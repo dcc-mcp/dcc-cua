@@ -63,7 +63,7 @@ impl TrustedTaskActionScope {
     pub fn is_navigation(&self) -> bool {
         matches!(
             self.action.as_str(),
-            "navigation_click" | "navigation_click_bot"
+            "navigation_click" | "navigation_click_bot" | "workbench_auto_open"
         ) && self.input_kind == "navigation"
             && self.authorization_category == "navigation"
             && !self.secret_input
@@ -803,6 +803,11 @@ pub fn valid_profile_scope(
     if profile.is_region() {
         return actions.is_empty() && dcc_cua_protocol::guide::region_methods(methods);
     }
+    if profile.is_auto() {
+        return (methods == ["workbench_auto_probe"] && actions.is_empty())
+            || (dcc_cua_protocol::guide::auto_methods(methods)
+                && matches!(actions,[a] if a.is_navigation() && Some(a.action.as_str())==profile.action()));
+    }
     (methods == ["navigation_observe"] && actions.is_empty())
         || (dcc_cua_protocol::guide::navigation_methods(methods)
             && matches!(actions,[a] if a.is_navigation() && Some(a.action.as_str()) == profile.action()))
@@ -827,6 +832,11 @@ pub(crate) fn valid_scoped_methods(
                         | "navigation_click"
                         | "workbench_region_prepare"
                         | "workbench_region_locate"
+                        | "workbench_auto_probe"
+                        | "workbench_auto_confirm"
+                        | "workbench_auto_observe"
+                        | "workbench_auto_presented"
+                        | "workbench_auto_open"
                 )
             }) && !actions.iter().any(TrustedTaskActionScope::is_navigation)
         }

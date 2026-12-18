@@ -289,6 +289,11 @@ pub(crate) fn is_task_authorizable_host_method(method: &str) -> bool {
             | "guide_target"
             | "navigation_observe"
             | "workbench_region_prepare"
+            | "workbench_auto_probe"
+            | "workbench_auto_observe"
+            | "workbench_auto_presented"
+            | "workbench_auto_open"
+            | "workbench_auto_confirm"
             | "workbench_region_locate"
             | "navigation_click"
             | "change_window_state"
@@ -504,6 +509,11 @@ fn enforce_task_authorized_browser_scope(
         | Request::GuideTarget(_)
         | Request::NavigationObserve(_)
         | Request::WorkbenchRegionPrepare(_)
+        | Request::WorkbenchAutoProbe(_)
+        | Request::WorkbenchAutoObserve(_)
+        | Request::WorkbenchAutoPresented(_)
+        | Request::WorkbenchAutoOpen(_)
+        | Request::WorkbenchAutoConfirm(_)
         | Request::WorkbenchRegionLocate(_)
         | Request::NavigationClick(_)
         | Request::ChangeWindowState { .. }
@@ -688,6 +698,36 @@ impl Request {
                 &p.task_grant_id,
                 &p.window_capability,
                 "navigation_observe",
+            ),
+            Self::WorkbenchAutoProbe(p) => (
+                &p.session_id,
+                &p.task_grant_id,
+                &p.window_capability,
+                "workbench_auto_probe",
+            ),
+            Self::WorkbenchAutoObserve(p) => (
+                &p.session_id,
+                &p.task_grant_id,
+                &p.window_capability,
+                "workbench_auto_observe",
+            ),
+            Self::WorkbenchAutoConfirm(p) => (
+                &p.session_id,
+                &p.task_grant_id,
+                &p.window_capability,
+                "workbench_auto_confirm",
+            ),
+            Self::WorkbenchAutoPresented(p) => (
+                &p.session_id,
+                &p.task_grant_id,
+                &p.window_capability,
+                "workbench_auto_presented",
+            ),
+            Self::WorkbenchAutoOpen(p) => (
+                &p.session_id,
+                &p.task_grant_id,
+                &p.window_capability,
+                "workbench_auto_open",
             ),
             Self::WorkbenchRegionPrepare(p) => (
                 &p.session_id,

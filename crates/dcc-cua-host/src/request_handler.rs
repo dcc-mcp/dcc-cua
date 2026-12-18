@@ -856,6 +856,13 @@ async fn handle_request_inner(
             Ok((response, None))
         }
         Request::NavigationObserve(params) => navigation::observe(sessions, params).await,
+        req @ (Request::WorkbenchAutoProbe(_)
+        | Request::WorkbenchAutoObserve(_)
+        | Request::WorkbenchAutoConfirm(_)
+        | Request::WorkbenchAutoPresented(_)
+        | Request::WorkbenchAutoOpen(_)) => {
+            navigation::automatic(sessions, security_services, req).await
+        }
         Request::WorkbenchRegionPrepare(p) => navigation::region(sessions, p, None).await,
         Request::WorkbenchRegionLocate(p) => {
             navigation::region(

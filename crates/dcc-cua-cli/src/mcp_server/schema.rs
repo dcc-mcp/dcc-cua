@@ -80,7 +80,7 @@ pub(super) fn task_action_scope_schema() -> Value {
             native_frame_scope_schema(),
             native_menu_dismiss_scope_schema(),
             {"type":"object","additionalProperties":false,"required":required,
-             "properties":{"action":{"enum":["navigation_click","navigation_click_bot"]},"input_kind":{"const":"navigation"},
+             "properties":{"action":{"enum":["navigation_click","navigation_click_bot","workbench_auto_open"]},"input_kind":{"const":"navigation"},
                 "authorization_category":{"const":"navigation"},"secret_input":{"const":false}}},
             capture_preparation_scope_schema(),
             recording_audio::scope_schema(),
@@ -206,6 +206,16 @@ pub(super) fn tool_definitions() -> Vec<Value> {
         "workbench_region_prepare",
         #[cfg(windows)]
         "workbench_region_locate",
+        #[cfg(windows)]
+        "workbench_auto_probe",
+        #[cfg(windows)]
+        "workbench_auto_observe",
+        #[cfg(windows)]
+        "workbench_auto_confirm",
+        #[cfg(windows)]
+        "workbench_auto_presented",
+        #[cfg(windows)]
+        "workbench_auto_open",
         "get_window_state",
         "change_window_state",
         "minimize_window",
@@ -297,11 +307,17 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "else":{"not":{"required":["guide_targets"]}}
                 }, {
                     "if":{"anyOf":[{"required":["navigation_profile"]},
-                        {"properties":{"allowed_methods":{"contains":{"enum":["navigation_observe","navigation_click","workbench_region_prepare","workbench_region_locate"]}}}},
-                        {"properties":{"allowed_actions":{"contains":{"properties":{"action":{"enum":["navigation_click","navigation_click_bot"]}}}}}}]},
+                        {"properties":{"allowed_methods":{"contains":{"enum":["navigation_observe","navigation_click","workbench_region_prepare","workbench_region_locate","workbench_auto_probe","workbench_auto_observe","workbench_auto_confirm","workbench_auto_presented","workbench_auto_open"]}}}},
+                        {"properties":{"allowed_actions":{"contains":{"properties":{"action":{"enum":["navigation_click","navigation_click_bot","workbench_auto_open"]}}}}}}]},
                     "then":{"required":["navigation_profile","target_process_id","target_window_handle"],"properties":{
                         "surface":{"const":"window"},"observation_mode":{"const":"semantic"}},
-                        "oneOf":[{"properties":{"navigation_profile":{"const":"wecom_workbench_robot_region"},
+                        "oneOf":[{"properties":{"navigation_profile":{"const":"wecom_workbench_robot_auto"},
+                            "allowed_methods":{"const":["workbench_auto_probe"]},"allowed_actions":{"maxItems":0}}},
+                        {"properties":{"navigation_profile":{"const":"wecom_workbench_robot_auto"},
+                            "allowed_methods":{"oneOf":[{"minItems":3,"maxItems":3,"items":{"enum":dcc_cua_protocol::guide::AUTO_METHODS}},
+                              {"minItems":4,"maxItems":4,"items":{"enum":dcc_cua_protocol::guide::CONSENT_METHODS}}]},
+                            "allowed_actions":{"minItems":1,"maxItems":1,"items":{"properties":{"action":{"const":"workbench_auto_open"}}}}}},
+                        {"properties":{"navigation_profile":{"const":"wecom_workbench_robot_region"},
                             "allowed_methods":{"minItems":2,"maxItems":2,"items":{"enum":["workbench_region_prepare","workbench_region_locate"]}},
                             "allowed_actions":{"maxItems":0}}},
                         {"properties":{"navigation_profile":{"enum":["wecom_workbench_robot","wecom_workbench_robot_only"]},"allowed_methods":{"const":["navigation_observe"]},"allowed_actions":{"maxItems":0}}},
@@ -386,7 +402,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                                 "items":{"enum":["button","tab_item","list_item","hyperlink","menu_item","tree_item"]}}
                         }}
                     },
-                    "navigation_profile":{"enum":["wecom_workbench_robot","wecom_workbench_robot_only","wecom_workbench_robot_region"],"description":"Windows local only. The region profile permits one user-confirmed workbench selection for local hinting only. The robot-only profile accepts index 1 and requires separate navigation_click_bot authority for input."},
+                    "navigation_profile":{"enum":["wecom_workbench_robot","wecom_workbench_robot_only","wecom_workbench_robot_region","wecom_workbench_robot_auto"],"description":"Windows local only. Automatic workbench navigation requires an independent action grant and an authenticated visible cue. A probe or a user-selected region cannot authorize input."},
                     "allow_recording": {"type":"boolean","default":false,
                         "description":"Explicit native pixels video-only permission. Requires recording_start/state/stop and an operator-configured DCC_CUA_RECORDING_OUTPUT_ROOT. The server allocates an immutable task directory; callers cannot configure its root."},
                     "allow_capture_preparation":{"type":"boolean","default":false,
@@ -490,8 +506,20 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "then":{"properties":{"params":{"type":"object","additionalProperties":false,
                         "required":["index"],"properties":{"index":{"type":"integer","minimum":0,"maximum":3}}}}}
                 }, {
-                    "if":{"properties":{"method":{"const":"workbench_region_prepare"}}},
+                    "if":{"properties":{"method":{"enum":["workbench_auto_probe","workbench_auto_observe","workbench_region_prepare"]}}},
                     "then":{"properties":{"params":{"const":{}}}}
+                }, {
+                    "if":{"properties":{"method":{"const":"workbench_auto_confirm"}}},
+                    "then":{"properties":{"params":{"type":"object","additionalProperties":false,"required":["proposal_ref","cue_hwnd"],
+                        "properties":{"proposal_ref":{"type":"string","format":"uuid"},"cue_hwnd":{"type":"integer","minimum":1}}}}}
+                }, {
+                    "if":{"properties":{"method":{"const":"workbench_auto_presented"}}},
+                    "then":{"properties":{"params":{"type":"object","additionalProperties":false,"required":["target_ref","cue_hwnd"],
+                        "properties":{"target_ref":{"type":"string","format":"uuid"},"cue_hwnd":{"type":"integer","minimum":1}}}}}
+                }, {
+                    "if":{"properties":{"method":{"const":"workbench_auto_open"}}},
+                    "then":{"properties":{"params":{"type":"object","additionalProperties":false,"required":["target_ref","presentation_ref"],
+                        "properties":{"target_ref":{"type":"string","format":"uuid"},"presentation_ref":{"type":"string","format":"uuid"}}}}}
                 }, {
                     "if":{"properties":{"method":{"const":"workbench_region_locate"}}},
                     "then":{"properties":{"params":{"type":"object","additionalProperties":false,

@@ -15,6 +15,12 @@ pub(crate) fn window_evidence_epoch_route(request: &Request) -> Option<WindowEvi
         Request::GuideTarget(params) => Some(standard(&params.session_id)),
         Request::NavigationObserve(params) => Some(standard(&params.session_id)),
         Request::WorkbenchRegionPrepare(params) => Some(standard(&params.session_id)),
+        Request::WorkbenchAutoProbe(p) | Request::WorkbenchAutoObserve(p) => {
+            Some(standard(&p.session_id))
+        }
+        Request::WorkbenchAutoPresented(p) => Some(standard(&p.session_id)),
+        Request::WorkbenchAutoConfirm(p) => Some(standard(&p.session_id)),
+        Request::WorkbenchAutoOpen(p) => Some(standard(&p.session_id)),
         Request::WorkbenchRegionLocate(params) => Some(standard(&params.session_id)),
         Request::NavigationClick(params) => Some(standard(&params.session_id)),
         Request::CapturePreparationBegin(params) => Some(standard(&params.session_id)),

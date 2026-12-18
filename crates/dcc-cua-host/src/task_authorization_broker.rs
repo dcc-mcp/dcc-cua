@@ -151,6 +151,17 @@ impl TrustedTaskAuthorizationIssuer {
         registration: TrustedTaskAuthorizationRegistration,
         profile: dcc_cua_protocol::guide::NavigationProfile,
     ) -> Result<TrustedTaskAuthorizationReceipt, TrustedTaskAuthorizationBrokerError> {
+        self.register_navigation_with_presenter(registration, profile, None)
+    }
+
+    /// Only the embedding can supply the local transport owner's PID and
+    /// creation timestamp. Neither value comes from tool arguments.
+    pub fn register_navigation_with_presenter(
+        &self,
+        registration: TrustedTaskAuthorizationRegistration,
+        profile: dcc_cua_protocol::guide::NavigationProfile,
+        presenter: Option<(u32, u64)>,
+    ) -> Result<TrustedTaskAuthorizationReceipt, TrustedTaskAuthorizationBrokerError> {
         registration.validate()?;
         let TrustedTaskAuthorizationTarget::ExactWindow {
             process_id,
@@ -169,12 +180,19 @@ impl TrustedTaskAuthorizationIssuer {
                 "navigation requires exclusive methods and its own explicit permission",
             );
         }
+        if (profile.is_auto() && !registration.allowed_actions.is_empty()) != presenter.is_some() {
+            return invalid("automatic navigation requires a live presenter");
+        }
         let scope = dcc_cua_core::GuideScope::bind_navigation(process_id, window_handle, profile)
+            .and_then(|scope| match presenter {
+                Some(owner) => scope.with_presenter(owner),
+                None => Ok(scope),
+            })
             .map_err(
-            |reason| TrustedTaskAuthorizationBrokerError::InvalidRegistration {
-                reason: reason.into(),
-            },
-        )?;
+                |reason| TrustedTaskAuthorizationBrokerError::InvalidRegistration {
+                    reason: reason.into(),
+                },
+            )?;
         self.register_inner(registration, None, Some(scope))
     }
 

@@ -4,6 +4,8 @@ use super::*;
 use crate::action_confirmation::{ConfirmationBinding, TrustedActionConfirmationRequest};
 
 type Reply = Result<(Value, Option<Vec<u8>>), HostError>;
+mod auto;
+pub(super) use auto::automatic;
 fn refused() -> HostError {
     HostError::coded_protocol(
         HostProtocolErrorCode::TaskAuthorizationDenied,

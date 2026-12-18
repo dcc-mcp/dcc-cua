@@ -1,5 +1,6 @@
 //! Purpose-bound observation and at most one native delivery per recipe step.
 use super::*;
+mod automatic;
 mod region;
 use crate::runtime::windows_pixel_input::{pixel_presentation_error, run_owned_pixel_worker};
 use dcc_cua_platform_windows::{
@@ -9,6 +10,7 @@ use guide::NavigationHit;
 
 const TTL: Duration = Duration::from_secs(3);
 pub(in crate::runtime) struct NavigationState<T = NavigationHit> {
+    auto: automatic::Flow,
     region: region::Lease,
     profile: NavigationProfile,
     next: u8,
@@ -26,6 +28,7 @@ struct Observation<T> {
 impl<T> NavigationState<T> {
     pub(super) fn new(profile: NavigationProfile) -> Self {
         Self {
+            auto: automatic::Flow::default(),
             region: region::Lease::default(),
             profile,
             next: profile.first_index(),
@@ -198,6 +201,22 @@ impl ComputerUseSession {
             return Err(refused());
         }
         self.require_observed_input_available()?;
+        let value = self
+            .deliver_guide_point(state, generation, expires, hit.point, lifetime, || true)
+            .await?;
+        self.navigation.as_mut().ok_or_else(refused)?.next = index + 1;
+        Ok(value)
+    }
+
+    async fn deliver_guide_point(
+        &mut self,
+        state: ExactWindowNativeState,
+        generation: u64,
+        expires: Instant,
+        point: (i32, i32),
+        lifetime: Arc<crate::RecordingAuthorization>,
+        valid: impl Fn() -> bool + Send + 'static,
+    ) -> ComputerUseResult<Value> {
         let fence = WindowsPhysicalInputFence {
             target: UiaTarget {
                 process_id: state.process_id,
@@ -227,10 +246,11 @@ impl ComputerUseSession {
                         || interrupt_generation() != generation
                         || lifetime.with_active(|| ()).is_err()
                         || input.validate_active().is_err()
+                        || !valid()
                 };
                 let outcome = send_guarded_click(
                     fence,
-                    hit.point,
+                    point,
                     1,
                     WindowsPointerButton::Left,
                     &[],
@@ -251,7 +271,6 @@ impl ComputerUseSession {
         if !result {
             return Err(refused());
         }
-        self.navigation.as_mut().ok_or_else(refused)?.next = index + 1;
         Ok(json!({"ok":true,"status":"dispatched","verified":false,"automatic_retry":false}))
     }
 }

@@ -126,8 +126,17 @@ pub(super) fn broad(
 
 impl Query<'_> {
     pub(super) fn geometry(&self, node: &IUIAutomationElement) -> Result<Option<Geometry>> {
+        self.bound_geometry(node, self.state.process_id, self.state.window_handle)
+    }
+
+    pub(super) fn bound_geometry(
+        &self,
+        node: &IUIAutomationElement,
+        expected_pid: u32,
+        host: u64,
+    ) -> Result<Option<Geometry>> {
         unsafe {
-            if node.CachedProcessId()? != self.state.process_id as i32
+            if node.CachedProcessId()? != expected_pid as i32
                 || node.CachedIsPassword()?.as_bool()
                 || node.CachedIsOffscreen()?.as_bool()
                 || !node.CachedIsEnabled()?.as_bool()
@@ -137,11 +146,14 @@ impl Query<'_> {
             let hwnd = node.CachedNativeWindowHandle()?;
             if !hwnd.0.is_null() {
                 use windows::Win32::UI::WindowsAndMessaging::{
-                    GA_ROOT, GetAncestor, GetWindowThreadProcessId,
+                    GA_ROOT, GetAncestor, GetWindowThreadProcessId, IsChild,
                 };
                 let mut pid = 0;
                 if GetWindowThreadProcessId(hwnd, Some(&mut pid)) == 0
-                    || pid != self.state.process_id
+                    || pid != expected_pid
+                    || (host != self.state.window_handle
+                        && hwnd.0 as usize as u64 != host
+                        && !IsChild(HWND(host as usize as *mut _), hwnd).as_bool())
                     || GetAncestor(hwnd, GA_ROOT).0 as usize as u64 != self.state.window_handle
                 {
                     return Ok(None);

@@ -1,6 +1,103 @@
 use super::*;
 
 #[test]
+fn workbench_auto_requires_separate_local_profile_and_closed_parameters() {
+    let mut auto = task();
+    auto["navigation_profile"] = json!("wecom_workbench_robot_auto");
+    auto["allowed_methods"] = json!(dcc_cua_protocol::guide::AUTO_METHODS);
+    auto["allowed_actions"][0]["action"] = json!("workbench_auto_open");
+    let mut probe = auto.clone();
+    probe["allowed_methods"] = json!(["workbench_auto_probe"]);
+    probe["allowed_actions"] = json!([]);
+    let mut consent = auto.clone();
+    consent["allowed_methods"] = json!(dcc_cua_protocol::guide::CONSENT_METHODS);
+    for sample in [&auto, &probe, &consent] {
+        assert_eq!(valid(sample.clone()), cfg!(windows));
+        for (field, value) in [
+            ("navigation_profile", json!("wecom_workbench_robot_only")),
+            ("navigation_profile", json!("wecom_workbench_robot_region")),
+            ("allowed_methods", json!(["workbench_auto_open"])),
+            (
+                "allowed_methods",
+                json!(["workbench_auto_probe", "workbench_auto_open"]),
+            ),
+            ("allowed_actions", task()["allowed_actions"].clone()),
+            ("allow_recording", json!(true)),
+            ("observation_mode", json!("pixels_only")),
+            ("surface", json!("browser")),
+        ] {
+            let mut bad = sample.clone();
+            bad[field] = value;
+            assert!(!valid(bad), "{field}");
+        }
+    }
+    let id = uuid::Uuid::new_v4().to_string();
+    let ack = uuid::Uuid::new_v4().to_string();
+    for (method, params) in [
+        ("workbench_auto_probe", json!({})),
+        ("workbench_auto_observe", json!({})),
+        (
+            "workbench_auto_confirm",
+            json!({"proposal_ref":id,"cue_hwnd":42}),
+        ),
+        (
+            "workbench_auto_presented",
+            json!({"target_ref":id,"cue_hwnd":42}),
+        ),
+        (
+            "workbench_auto_open",
+            json!({"target_ref":id,"presentation_ref":ack}),
+        ),
+    ] {
+        validate_task_method_params(method, &params).unwrap();
+        for field in [
+            "bounds",
+            "pixels",
+            "user_confirmed",
+            "shown",
+            "input",
+            "label",
+            "index",
+            "presenter_pid",
+        ] {
+            let mut bad = params.clone();
+            bad[field] = json!(true);
+            assert!(validate_task_method_params(method, &bad).is_err());
+        }
+    }
+    assert!(
+        validate_task_method_params(
+            "workbench_auto_presented",
+            &json!({"target_ref":id,"cue_hwnd":0})
+        )
+        .is_err()
+    );
+    assert!(
+        validate_task_method_params(
+            "workbench_auto_open",
+            &json!({"target_ref":id,"presentation_ref":""})
+        )
+        .is_err()
+    );
+    assert!(coordination::mutation("workbench_auto_open"));
+}
+
+#[test]
+fn workbench_auto_remote_errors_are_closed_categories() {
+    for (raw, reason) in [
+        ("invalid_target", "target"),
+        ("task_authorization_denied", "authorization"),
+        ("user_interrupted", "interrupted"),
+        ("timeout", "timeout"),
+        ("overlay_exclusion_unavailable", "overlay_exclusion"),
+        ("unknown_session", "session"),
+        ("private fixture text", "host"),
+    ] {
+        assert_eq!(start_contract::automatic_failure_reason(raw), reason);
+    }
+}
+
+#[test]
 fn workbench_region_is_a_separate_local_observation_grant() {
     let mut r = task();
     r["navigation_profile"] = json!("wecom_workbench_robot_region");

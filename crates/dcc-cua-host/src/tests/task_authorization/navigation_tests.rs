@@ -1,6 +1,100 @@
 use super::*;
 
 #[test]
+fn workbench_auto_permissions_are_not_interchangeable() {
+    let profile = NavigationProfile::WecomWorkbenchRobotAuto;
+    let methods = dcc_cua_protocol::guide::AUTO_METHODS.map(String::from);
+    let consent = dcc_cua_protocol::guide::CONSENT_METHODS.map(String::from);
+    let probe = ["workbench_auto_probe".to_string()];
+    let mut open = navigation_action();
+    open.action = "workbench_auto_open".into();
+    assert!(!profile.permits_index(0) && !profile.permits_index(1));
+    assert!(crate::valid_profile_scope(
+        profile,
+        &methods,
+        &[open.clone()]
+    ));
+    assert!(crate::valid_profile_scope(
+        profile,
+        &consent,
+        &[open.clone()]
+    ));
+    assert!(!crate::valid_profile_scope(profile, &consent, &[]));
+    assert!(!crate::valid_profile_scope(
+        profile,
+        &consent[1..],
+        &[open.clone()]
+    ));
+    assert!(crate::valid_profile_scope(profile, &probe, &[]));
+    assert!(!crate::valid_profile_scope(
+        profile,
+        &probe,
+        &[open.clone()]
+    ));
+    assert!(!crate::valid_profile_scope(profile, &methods, &[]));
+    assert!(!crate::valid_profile_scope(
+        profile,
+        &methods,
+        &[navigation_action()]
+    ));
+    assert!(!crate::task_authorization::valid_scoped_methods(
+        &methods,
+        &[open.clone()],
+        None
+    ));
+    assert!(!crate::task_authorization::valid_scoped_methods(
+        &probe,
+        &[],
+        None
+    ));
+    for grant in [
+        NavigationProfile::WecomWorkbenchRobot,
+        NavigationProfile::WecomWorkbenchRobotOnly,
+        NavigationProfile::WecomWorkbenchRobotRegion,
+    ] {
+        assert!(!crate::valid_profile_scope(
+            grant,
+            &methods,
+            &[open.clone()]
+        ));
+        assert!(!crate::valid_profile_scope(grant, &probe, &[]));
+    }
+    let (issuer, _) = trusted_task_authorization_broker();
+    let mut reg = browser_credential_registration(unix_time_millis() + 60_000);
+    reg.allowed_browser_origins.clear();
+    reg.allowed_host_methods = methods.to_vec();
+    reg.allowed_actions = vec![open];
+    assert!(issuer.register(reg.clone()).is_err());
+    assert!(issuer.register_navigation(reg, profile).is_err());
+    for method in consent.iter().chain(&probe) {
+        let mut args = json!({"method":method,"params":{"session_id":"s","task_grant_id":"g","window_capability":"c"}});
+        if method == "workbench_auto_confirm" {
+            args["params"]["proposal_ref"] = json!("one-use");
+            args["params"]["cue_hwnd"] = json!(14);
+        }
+        if method == "workbench_auto_presented" || method == "workbench_auto_open" {
+            args["params"]["target_ref"] = json!("opaque");
+            if method == "workbench_auto_presented" {
+                args["params"]["cue_hwnd"] = json!(42);
+            } else {
+                args["params"]["presentation_ref"] = json!("opaque2");
+            }
+        }
+        let request: Request = serde_json::from_value(args.clone()).unwrap();
+        assert_eq!(request.window_method_scope().unwrap().3, method);
+        // Mutations observe Esc through the guarded worker and retain their
+        // completion outcome even if the transport is cancelled.
+        assert_eq!(
+            is_interruptible_connection_request(&request),
+            method != "workbench_auto_open"
+        );
+        assert!(!is_parallel_request(&request));
+        args["params"]["x"] = json!(123);
+        assert!(serde_json::from_value::<Request>(args).is_err());
+    }
+}
+
+#[test]
 fn workbench_region_is_never_an_input_capability() {
     let profile = NavigationProfile::WecomWorkbenchRobotRegion;
     assert!(!profile.permits_index(0) && !profile.permits_index(1));

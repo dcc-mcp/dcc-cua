@@ -42,6 +42,7 @@ pub(super) fn mutation(method: &str) -> bool {
         method,
         "execute_action"
             | "navigation_click"
+            | "workbench_auto_open"
             | "execute_batch"
             | "change_window_state"
             | "minimize_window"

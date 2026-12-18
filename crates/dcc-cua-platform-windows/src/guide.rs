@@ -3,6 +3,7 @@ use crate::{
     ExactWindowNativeState, exact_window_native_state, visible_capture::ThreadDpiAwarenessGuard,
 };
 use dcc_cua_protocol::guide::{GuideRole, GuideTarget};
+pub mod automatic;
 mod hints;
 mod hosts;
 mod navigation;

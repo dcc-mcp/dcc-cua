@@ -1,6 +1,32 @@
 //! Pure task contract checks shared by attachment and owned workflow admission.
 use super::*;
 
+/// Only public categories may cross the workbench boundary. In particular
+/// do not copy a Host message, unknown code, nested error or window metadata.
+pub(super) fn automatic_failure_reason(code: &str) -> &'static str {
+    match code {
+        "invalid_target" | "target_unavailable" | "missing_window" | "target_minimized" => "target",
+        "target_modal_changed" => "modal",
+        "stale_observation" => "stale",
+        "user_interrupted" => "interrupted",
+        "interactive_desktop_unavailable" => "desktop_unavailable",
+        "overlay_exclusion_unavailable" => "overlay_exclusion",
+        "session_refresh_required" | "invalid_session" | "unknown_session" => "session",
+        "no_accessibility_provider" => "uia_unavailable",
+        "invalid_action" | "unsupported_action" | "invalid_request" => "method",
+        "timeout" | "timed_out" => "timeout",
+        "task_authorization_required"
+        | "task_authorization_denied"
+        | "task_authorization_expired"
+        | "task_authorization_revoked"
+        | "permission_denied"
+        | "forbidden" => "authorization",
+        "completion_unknown" => "completion_unknown",
+        "backend_unavailable" => "backend_unavailable",
+        _ => "host",
+    }
+}
+
 // Classify the typed error before its message, target or cleanup receipt can
 // be formatted. These constants pass through the shared startup error path.
 pub(super) fn navigation_open_failure(error: &HostClientError) -> &'static str {
@@ -50,7 +76,11 @@ pub(super) fn navigation_refusal_stage(message: &str) -> &'static str {
         "local Host lacks scoped_navigation_hints_v1"
         | "local Host lacks scoped_navigation_v1"
         | "local Host lacks scoped_navigation_bot_v1"
-        | "local Host lacks workbench_region_v1" => "capability",
+        | "local Host lacks workbench_region_v1"
+        | "local Host lacks workbench_auto_v1" => "capability",
+        "task authorization registration is invalid: automatic navigation requires a live presenter" => {
+            "presenter_unavailable"
+        }
         "workbench region requires interactive task-jsonl"
         | "guide_target requires explicit --via local and a directly bound task"
         | "guide_target requires the local task Host" => "local_route",
@@ -90,17 +120,18 @@ pub(super) fn validate_task_start(
     }
     validate_allowed_methods(input.surface, &input.allowed_methods)?;
     let navigation = input.navigation_profile.is_some();
-    if navigation
-        || input
-            .allowed_methods
-            .iter()
-            .any(|m| m.starts_with("navigation_") || m.starts_with("workbench_region_"))
+    let requests_navigation = navigation
+        || input.allowed_methods.iter().any(|m| {
+            m.starts_with("navigation_")
+                || m.starts_with("workbench_region_")
+                || m.starts_with("workbench_auto_")
+        })
         || input
             .allowed_actions
             .iter()
-            .any(TrustedTaskActionScope::is_navigation)
-    {
-        if !input.navigation_profile.is_some_and(|profile| {
+            .any(TrustedTaskActionScope::is_navigation);
+    if requests_navigation
+        && (!input.navigation_profile.is_some_and(|profile| {
             dcc_cua_host::valid_profile_scope(
                 profile,
                 &input.allowed_methods,
@@ -117,10 +148,9 @@ pub(super) fn validate_task_start(
             || input.allow_recording
             || input.recording_audio.is_some()
             || input.allow_capture_preparation
-            || input.allow_native_capture_popup_keyboard
-        {
-            return Err("navigation requires a fixed profile, exact semantic window and only its dedicated action and methods".into());
-        }
+            || input.allow_native_capture_popup_keyboard)
+    {
+        return Err("navigation requires a fixed profile, exact semantic window and only its dedicated action and methods".into());
     }
     let guide = input.allowed_methods.iter().any(|m| m == "guide_target");
     if guide != input.guide_targets.is_some()

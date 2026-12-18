@@ -164,6 +164,7 @@ pub fn host_method_traits(method: &str) -> HostMethodTraits {
         method,
         "execute_action"
             | "navigation_click"
+            | "workbench_auto_open"
             | "execute_batch"
             | "execute_action_sequence"
             | "execute_desktop_action"
@@ -187,6 +188,8 @@ pub fn host_method_traits(method: &str) -> HostMethodTraits {
             | "navigation_observe"
             | "workbench_region_prepare"
             | "workbench_region_locate"
+            | "workbench_auto_probe"
+            | "workbench_auto_observe"
             | "find"
             | "get_session_state"
             | "get_input_state"

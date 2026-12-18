@@ -9,6 +9,116 @@ use windows::Win32::System::{
 use windows::core::{Error, IUnknown, Interface, implement};
 mod find;
 
+#[test]
+fn workbench_auto_rejects_a_conflicting_accessible_action() -> Result<()> {
+    with_uia(|u| {
+        let allowed = crate::guide::automatic::structure::unqualified_entry(u)?;
+        let exact = condition(u, 1, std::process::id() as i32, false)?;
+        let test = unsafe { u.CreateAndCondition(&exact, &allowed)? };
+        for help in ["创建智能机器人", "编辑", "发送", "授权", "聊天", "配置"] {
+            assert_eq!(
+                find::query(
+                    &Node::root(
+                        TAB,
+                        &[Control {
+                            help,
+                            invoke: true,
+                            ..BOT
+                        }]
+                    ),
+                    &test
+                )?,
+                Match::Missing
+            );
+        }
+        assert_eq!(
+            find::query(
+                &Node::root(
+                    TAB,
+                    &[Control {
+                        help: "智能机器人",
+                        invoke: true,
+                        ..BOT
+                    }]
+                ),
+                &test
+            )?,
+            Match::Unique(SECOND)
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn workbench_auto_uia_requires_positive_landmarks_and_actionable_cards() -> Result<()> {
+    use crate::guide::automatic::structure::{app_panel, card_role, page_landmark};
+    with_uia(|u| {
+        let page = page_landmark(u)?;
+        let apps = app_panel(u)?;
+        let action = card_role(u)?;
+        let doc = Control {
+            role: UIA_DocumentControlTypeId,
+            ..TAB
+        };
+        let panel = Control::new(UIA_ListControlTypeId, "全部应用", WORKBENCH);
+        let opener = Control {
+            invoke: true,
+            ..BOT
+        };
+        for item in [doc, TAB] {
+            assert_eq!(
+                find::query(&Node::root(item, &[BOT]), &page)?,
+                Match::Unique(WORKBENCH)
+            );
+        }
+        for item in [
+            Control {
+                name: "工作台设置",
+                ..doc
+            },
+            Control {
+                role: UIA_TabItemControlTypeId,
+                ..doc
+            },
+            OPEN,
+        ] {
+            assert_eq!(find::query(&Node::root(item, &[]), &page)?, Match::Missing);
+        }
+        assert_eq!(
+            find::query(&Node::root(doc, &[panel]), &apps)?,
+            Match::Unique(WORKBENCH)
+        );
+        for item in [
+            Control {
+                name: "应用管理",
+                ..panel
+            },
+            Control {
+                role: UIA_TextControlTypeId,
+                ..panel
+            },
+        ] {
+            assert_eq!(
+                find::query(&Node::root(doc, &[item]), &apps)?,
+                Match::Missing
+            );
+        }
+        assert_eq!(
+            find::query(&Node::root(panel, &[BOT]), &action)?,
+            Match::Missing
+        );
+        assert_eq!(
+            find::query(&Node::root(panel, &[opener]), &action)?,
+            Match::Unique(SECOND)
+        );
+        assert_eq!(
+            find::query(&Node::root(panel, &[opener, opener]), &action)?,
+            Match::Ambiguous
+        );
+        Ok(())
+    })
+}
+
 const RAIL: [i32; 4] = [-1270, 32, 96, 770];
 const WORKBENCH: [i32; 4] = [-1150, 64, 940, 740];
 const FIRST: [i32; 4] = [-1260, 110, 60, 48];

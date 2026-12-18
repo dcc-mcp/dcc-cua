@@ -1,5 +1,7 @@
 # Scoped navigation on Windows
 
+For the independent application-grid route, read [Opening the Smart Robot entry from the workbench](workbench-auto.md).
+
 Use the DCC-MCP ui-control adapter with an explicit navigation authorization and the pinned local runtime. Reuse the build instructions in [Window-scoped guidance](guide-target.md). Require `scoped_navigation_v1` in `manifest.host.capabilities`. Use one `task-jsonl --via local` connection. Existing read-only guide leases remain ineligible for input.
 
 The two-step profile is `wecom_workbench_robot`. It admits an exact authorized WXWork.exe or WeCom.exe main window. The adapter owns any separately authorized foreground transition. No navigation method activates or restores a window. The profile fixes step 0 to 工作台 and step 1 to 智能机器人. Never send credentials. The caller must stop before creation, configuration, authorization, sending or credential entry.
