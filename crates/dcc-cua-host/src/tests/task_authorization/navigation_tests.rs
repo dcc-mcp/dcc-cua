@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn workbench_auto_rail_cannot_use_the_app_open_or_confirmation_grant() {
+    let rail = NavigationProfile::WecomWorkbenchRail;
+    let app = NavigationProfile::WecomWorkbenchRobotAuto;
+    let methods = dcc_cua_protocol::guide::AUTO_METHODS.map(String::from);
+    let confirm = dcc_cua_protocol::guide::CONSENT_METHODS.map(String::from);
+    let inspect = ["workbench_auto_observe".into()];
+    let mut permit = navigation_action();
+    permit.action = "workbench_rail_open".into();
+    let actions = std::slice::from_ref(&permit);
+    assert!(crate::valid_profile_scope(rail, &inspect, &[]));
+    assert!(!crate::valid_profile_scope(rail, &inspect, actions));
+    assert!(crate::valid_profile_scope(rail, &methods, actions));
+    assert!(!crate::valid_profile_scope(rail, &confirm, actions));
+    assert!(!crate::valid_profile_scope(rail, &methods, &[]));
+    assert!(!crate::valid_profile_scope(app, &methods, actions));
+    assert!(!crate::valid_profile_scope(app, &inspect, &[]));
+    permit.action = "workbench_auto_open".into();
+    assert!(!crate::valid_profile_scope(rail, &methods, &[permit]));
+    assert!(!rail.permits_index(0) && !rail.permits_index(1));
+    assert_eq!(rail.targets().len(), 1);
+    assert_eq!(rail.targets()[0].name, "工作台");
+}
+
+#[test]
 fn workbench_auto_permissions_are_not_interchangeable() {
     let profile = NavigationProfile::WecomWorkbenchRobotAuto;
     let methods = dcc_cua_protocol::guide::AUTO_METHODS.map(String::from);

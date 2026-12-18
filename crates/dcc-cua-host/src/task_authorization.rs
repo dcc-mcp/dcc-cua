@@ -63,7 +63,10 @@ impl TrustedTaskActionScope {
     pub fn is_navigation(&self) -> bool {
         matches!(
             self.action.as_str(),
-            "navigation_click" | "navigation_click_bot" | "workbench_auto_open"
+            "navigation_click"
+                | "navigation_click_bot"
+                | "workbench_auto_open"
+                | "workbench_rail_open"
         ) && self.input_kind == "navigation"
             && self.authorization_category == "navigation"
             && !self.secret_input
@@ -802,6 +805,14 @@ pub fn valid_profile_scope(
 ) -> bool {
     if profile.is_region() {
         return actions.is_empty() && dcc_cua_protocol::guide::region_methods(methods);
+    }
+    if profile.is_rail() {
+        // A rail inspection has no presenter or input action. An opening
+        // requires all three one-use methods, never the app-area gesture.
+        return (methods == ["workbench_auto_observe"] && actions.is_empty())
+            || (methods.len() == dcc_cua_protocol::guide::AUTO_METHODS.len()
+                && dcc_cua_protocol::guide::auto_methods(methods)
+                && matches!(actions, [a] if a.is_navigation() && Some(a.action.as_str()) == profile.action()));
     }
     if profile.is_auto() {
         return (methods == ["workbench_auto_probe"] && actions.is_empty())

@@ -93,6 +93,7 @@ impl GuideScope {
             NavigationProfile::WecomWorkbenchRobotOnly
                 | NavigationProfile::WecomWorkbenchRobotRegion
                 | NavigationProfile::WecomWorkbenchRobotAuto
+                | NavigationProfile::WecomWorkbenchRail
         ) && (scope.instance.owner_window_handle != 0
             || crate::window_target::window_class_name(hwnd as usize as *mut _).as_deref()
                 != Some("WeWorkWindow"))
@@ -156,6 +157,7 @@ mod native {
                     NavigationProfile::WecomWorkbenchRobotOnly
                         | NavigationProfile::WecomWorkbenchRobotRegion
                         | NavigationProfile::WecomWorkbenchRobotAuto
+                        | NavigationProfile::WecomWorkbenchRail
                 )
             ) {
                 use windows_sys::Win32::UI::{

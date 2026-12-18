@@ -1,6 +1,8 @@
 //! One local UI attempt. Every transition consumes its predecessor before awaiting.
 use super::*;
-use guide::automatic::{self as native, Evidence, Lookup, Proposal, Reason, ResultKind};
+use guide::automatic::{
+    self as native, Candidate as Evidence, Lookup, Proposal, Reason, ResultKind,
+};
 use std::sync::OnceLock;
 
 const TTL: Duration = Duration::from_secs(8);
@@ -178,16 +180,22 @@ impl ComputerUseSession {
         probe: bool,
         offer: bool,
     ) -> ComputerUseResult<Value> {
+        let rail = scope.profile.is_some_and(|p| p.is_rail());
         if !matches!(self.auto_flow(scope)?.take(), Flow::Fresh)
-            || probe != scope.presenter.is_none()
+            || (!rail && probe != scope.presenter.is_none())
             || (probe && offer)
+            || (rail && (probe || offer))
         {
             return Err(refused());
         }
         let generation = interrupt_generation();
         let state = self.check_guide(scope, generation)?;
         let watch = Watch::start(state, generation, lifetime.clone());
-        let lookup = if probe {
+        let lookup = if rail {
+            Lookup::Rail {
+                inspect_only: scope.presenter.is_none(),
+            }
+        } else if probe {
             Lookup::Probe
         } else {
             Lookup::Observe { offer }
@@ -323,9 +331,21 @@ impl ComputerUseSession {
                 value["automatic_retry"] = json!(false);
                 Ok(value)
             }
-            ResultKind::Unique(target) if !probe => {
+            ResultKind::RailReport(report, reason)
+                if scope.presenter.is_none() && scope.profile.is_some_and(|p| p.is_rail()) =>
+            {
+                Ok(
+                    json!({"ok":true, "status":"rail_checked","context":"workbench_rail",
+                    "reason":reason,"checks":report,"click_allowed":false,"automatic_retry":false}),
+                )
+            }
+            ResultKind::Unique(target)
+                if !probe
+                    && scope.presenter.is_some()
+                    && target.rail() == scope.profile.is_some_and(|p| p.is_rail()) =>
+            {
                 let reference = uuid::Uuid::new_v4().to_string();
-                let result = json!({"ok":true,"status":"unique","context":"workbench_apps","source":target.source(),
+                let result = json!({"ok":true,"status":"unique","context":target.context(),"source":target.source(),
                     "bounds":target.bounds(),"coordinate_space":"physical_desktop_pixels","click_allowed":true,"ttl_ms":TTL.as_millis(),
                     "target_ref":reference,"automatic_retry":false});
                 *self.auto_flow(scope)? = Flow::Located(Pending {

@@ -47,6 +47,27 @@ fn valid(b: Bounds) -> bool {
         && b.x.checked_add(b.width).is_some()
         && b.y.checked_add(b.height).is_some()
 }
+/// Only the fixed interior of the navigation column in the signed layout.
+/// Exclude the avatar, window chrome, bottom command bar and conversation pane.
+pub(super) fn rail_interior(client: Bounds, dpi: u32) -> Option<Bounds> {
+    if !valid(client) || !(96..=384).contains(&dpi) {
+        return None;
+    }
+    let px = |v: i32| (v * dpi as i32 + 95) / 96;
+    if client.width < px(740) || client.height < px(560) {
+        return None;
+    }
+    let start = px(104);
+    let end = (client.height - px(132)).min(px(720));
+    let b = Bounds {
+        x: client.x.checked_add(px(6))?,
+        y: client.y.checked_add(start)?,
+        width: (96 * dpi as i32 / 96) - px(6),
+        height: end - start,
+    };
+    (valid(b) && b.height >= px(280) && hints::contains(rect(client), rect(b))).then_some(b)
+}
+
 pub(super) fn inset(client: Bounds, dpi: u32) -> Option<Bounds> {
     if !valid(client) || !(72..=480).contains(&dpi) {
         return None;

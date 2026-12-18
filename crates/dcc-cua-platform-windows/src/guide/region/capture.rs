@@ -50,9 +50,49 @@ pub(in crate::guide) fn read(
 ) -> Option<Crop> {
     let hwnd = usize::try_from(state.window_handle).ok()? as HWND;
     let safe = inset(client, state.dpi)?;
+    if hwnd.is_null() || b == safe || !hints::contains(rect(safe), rect(b)) {
+        return None;
+    }
+    copy_client(state, client, b, current)
+}
+
+/// Sample only the icon column first. The adjacent caption column needs
+/// evidence of repeated horizontal icon and text pairs in this inner strip.
+pub(in crate::guide) fn read_icons(
+    state: ExactWindowNativeState,
+    client: Bounds,
+    current: &dyn Fn() -> bool,
+) -> Option<(Crop, usize)> {
+    let mut b = rail_interior(client, state.dpi)?;
+    if super::client(state)? != client {
+        return None;
+    }
+    b.width = (54 * state.dpi as i32 / 96) - (6 * state.dpi as i32 + 95) / 96;
+    Some((copy_client(state, client, b, current)?, b.width as usize))
+}
+
+/// A separate, fixed rail crop. It cannot take a caller-selected rectangle.
+pub(in crate::guide) fn read_rail(
+    state: ExactWindowNativeState,
+    client: Bounds,
+    current: &dyn Fn() -> bool,
+) -> Option<Crop> {
+    let b = rail_interior(client, state.dpi)?;
+    if super::client(state)? != client {
+        return None;
+    }
+    copy_client(state, client, b, current)
+}
+
+fn copy_client(
+    state: ExactWindowNativeState,
+    client: Bounds,
+    b: Bounds,
+    current: &dyn Fn() -> bool,
+) -> Option<Crop> {
+    let hwnd = usize::try_from(state.window_handle).ok()? as HWND;
     if hwnd.is_null()
-        || b == safe
-        || !hints::contains(rect(safe), rect(b))
+        || !hints::contains(rect(client), rect(b))
         || !(32..=4096).contains(&b.width)
         || !(12..=4096).contains(&b.height)
         || b.width * b.height > 1_500_000

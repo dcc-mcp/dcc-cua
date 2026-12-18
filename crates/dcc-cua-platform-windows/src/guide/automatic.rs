@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 mod consent;
 mod host;
+mod rail;
 mod visual;
 pub use consent::Proposal;
 pub(super) mod structure;
@@ -285,26 +286,90 @@ pub fn compare_state(
     }
 }
 
+#[derive(PartialEq, Eq)]
+pub enum Candidate {
+    Apps(Box<Evidence>),
+    Rail(rail::Target),
+}
+
+impl Candidate {
+    pub fn rail(&self) -> bool {
+        matches!(self, Self::Rail(_))
+    }
+    pub fn context(&self) -> &'static str {
+        if self.rail() {
+            "workbench_rail"
+        } else {
+            "workbench_apps"
+        }
+    }
+    pub fn page_current(&self) -> bool {
+        match self {
+            Self::Apps(e) => e.page_current(),
+            Self::Rail(t) => t.current(),
+        }
+    }
+    pub fn source(&self) -> &'static str {
+        match self {
+            Self::Apps(e) => e.source(),
+            Self::Rail(_) => "local_ocr",
+        }
+    }
+    pub fn point(&self) -> (i32, i32) {
+        match self {
+            Self::Apps(e) => e.point(),
+            Self::Rail(t) => t.point(),
+        }
+    }
+    pub fn bounds(&self) -> RegionBounds {
+        match self {
+            Self::Apps(e) => e.bounds(),
+            Self::Rail(t) => bounds(t.tile),
+        }
+    }
+    pub fn owns_point(&self, state: ExactWindowNativeState) -> bool {
+        match self {
+            Self::Apps(e) => e.owns_point(state),
+            Self::Rail(t) => t.owns_point(state),
+        }
+    }
+    pub fn cue_visible(&self, state: ExactWindowNativeState, owner: (u32, u64), cue: u64) -> bool {
+        match self {
+            Self::Apps(e) => e.cue_visible(state, owner, cue),
+            Self::Rail(t) => host::cue(state, owner, cue, t.tile),
+        }
+    }
+    fn app(&self) -> Option<&Evidence> {
+        match self {
+            Self::Apps(e) => Some(e),
+            Self::Rail(_) => None,
+        }
+    }
+}
+
 pub enum ResultKind {
     Probe(Probe, Reason),
     Refused(Reason),
     Hint(RegionBounds),
-    Unique(Evidence),
+    Unique(Candidate),
+    RailReport(rail::Report, Reason),
     Offer(Proposal),
 }
 
 pub enum Lookup {
+    Rail { inspect_only: bool },
     Probe,
     Observe { offer: bool },
     Confirm(Box<Proposal>),
-    Repeat(std::sync::Arc<Evidence>),
+    Repeat(std::sync::Arc<Candidate>),
 }
 impl Lookup {
     fn may_propose(&self) -> bool {
         match self {
             Self::Probe | Self::Confirm(_) => true,
             Self::Observe { offer } => *offer,
-            Self::Repeat(old) => old.grid.proposed_client.is_some(),
+            Self::Rail { .. } => false,
+            Self::Repeat(old) => old.app().is_some_and(|e| e.grid.proposed_client.is_some()),
         }
     }
 }
@@ -521,7 +586,7 @@ fn resolve(
     if prior.is_some_and(|p| p != &evidence) || !evidence.owns_point(state) || !active() {
         return Err(Reason::Changed);
     }
-    Ok(ResultKind::Unique(evidence))
+    Ok(ResultKind::Unique(Candidate::Apps(Box::new(evidence))))
 }
 
 pub fn query(
@@ -532,10 +597,19 @@ pub fn query(
     let Ok(_dpi) = ThreadDpiAwarenessGuard::per_monitor_v2() else {
         return ResultKind::Refused(Reason::Target);
     };
+    match &lookup {
+        Lookup::Rail { inspect_only } => return rail::query(state, active, *inspect_only, None),
+        Lookup::Repeat(old) => {
+            if let Candidate::Rail(t) = old.as_ref() {
+                return rail::query(state, active, false, Some(t));
+            }
+        }
+        _ => {}
+    }
     // Revoke the old area BEFORE querying the page or acquiring a client DC.
     let epoch = match &lookup {
         Lookup::Confirm(p) => p.epoch(),
-        Lookup::Repeat(p) if p.grid.proposed_client.is_some() => p.consent_epoch,
+        Lookup::Repeat(p) => p.app().and_then(|a| a.consent_epoch),
         _ => None,
     };
     if matches!(&lookup,Lookup::Repeat(p) if !p.page_current())
@@ -565,7 +639,9 @@ pub fn query(
             Lookup::Confirm(p) if p.matches(&g) => {
                 resolve(state, g, None, &|| active() && p.unchanged())
             }
-            Lookup::Repeat(prior) if prior.grid == g => resolve(state, g, Some(&prior), active),
+            Lookup::Repeat(prior) if prior.app().is_some_and(|a| a.grid == g) => {
+                resolve(state, g, prior.app(), active)
+            }
             _ => Err(Reason::Changed),
         })
         .unwrap_or_else(ResultKind::Refused)

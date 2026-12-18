@@ -65,12 +65,13 @@ pub enum NavigationProfile {
     WecomWorkbenchRobotOnly,
     WecomWorkbenchRobotRegion,
     WecomWorkbenchRobotAuto,
+    WecomWorkbenchRail,
 }
 
 impl NavigationProfile {
     pub fn first_index(self) -> u8 {
         match self {
-            Self::WecomWorkbenchRobot => 0,
+            Self::WecomWorkbenchRobot | Self::WecomWorkbenchRail => 0,
             Self::WecomWorkbenchRobotOnly
             | Self::WecomWorkbenchRobotRegion
             | Self::WecomWorkbenchRobotAuto => 1,
@@ -82,7 +83,14 @@ impl NavigationProfile {
     }
 
     pub fn is_auto(self) -> bool {
-        self == Self::WecomWorkbenchRobotAuto
+        matches!(
+            self,
+            Self::WecomWorkbenchRobotAuto | Self::WecomWorkbenchRail
+        )
+    }
+
+    pub fn is_rail(self) -> bool {
+        self == Self::WecomWorkbenchRail
     }
 
     pub fn is_region(self) -> bool {
@@ -95,6 +103,7 @@ impl NavigationProfile {
             Self::WecomWorkbenchRobotOnly => Some("navigation_click_bot"),
             Self::WecomWorkbenchRobotRegion => None,
             Self::WecomWorkbenchRobotAuto => Some("workbench_auto_open"),
+            Self::WecomWorkbenchRail => Some("workbench_rail_open"),
         }
     }
 
@@ -105,20 +114,23 @@ impl NavigationProfile {
                 .any(|n| name.eq_ignore_ascii_case(n)),
             Self::WecomWorkbenchRobotOnly
             | Self::WecomWorkbenchRobotRegion
+            | Self::WecomWorkbenchRail
             | Self::WecomWorkbenchRobotAuto => name.eq_ignore_ascii_case("WXWork.exe"),
         }
     }
 
     pub fn targets(self) -> Vec<GuideTarget> {
         use GuideRole::*;
-        let names = match self {
+        let names: &[&str] = match self {
+            Self::WecomWorkbenchRail => &["工作台"],
             Self::WecomWorkbenchRobot
             | Self::WecomWorkbenchRobotOnly
             | Self::WecomWorkbenchRobotRegion
-            | Self::WecomWorkbenchRobotAuto => ["工作台", "智能机器人"],
+            | Self::WecomWorkbenchRobotAuto => &["工作台", "智能机器人"],
         };
         names
-            .into_iter()
+            .iter()
+            .copied()
             .map(|name| GuideTarget {
                 name: name.into(),
                 roles: vec![Button, TabItem, ListItem, Hyperlink, MenuItem, TreeItem],

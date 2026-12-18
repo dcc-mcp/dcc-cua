@@ -74,7 +74,7 @@ pub(in crate::guide) enum Block {
     InputActive,
 }
 
-fn root_focus(state: ExactWindowNativeState) -> Result<Raw, Block> {
+fn root_focus(state: ExactWindowNativeState, rail: bool) -> Result<Raw, Block> {
     let hwnd = state.window_handle as Raw;
     if hwnd.is_null() || state.instance.window_thread_id == 0 {
         return Err(Block::Occluded);
@@ -94,8 +94,22 @@ fn root_focus(state: ExactWindowNativeState) -> Result<Raw, Block> {
         if GetGUIThreadInfo(state.instance.window_thread_id, &mut gui) == 0 {
             return Err(Block::Occluded);
         }
-        idle_focus(hwnd, &gui)
+        // The independently granted sidebar is disjoint from the editor.
+        // No text or caret coordinates are read back by the caller.
+        match idle_focus(hwnd, &gui) {
+            Err(Block::InputActive) if rail && separate_editor(hwnd, &gui, state.dpi) => Ok(hwnd),
+            result => result,
+        }
     }
+}
+
+fn separate_editor(hwnd: Raw, gui: &GUITHREADINFO, dpi: u32) -> bool {
+    (96..=384).contains(&dpi)
+        && gui.hwndCaret == hwnd
+        && gui.hwndFocus == hwnd
+        && gui.rcCaret.right > gui.rcCaret.left
+        && gui.rcCaret.bottom > gui.rcCaret.top
+        && i64::from(gui.rcCaret.left) * 96 >= i64::from(dpi) * 200
 }
 
 fn idle_focus(hwnd: Raw, gui: &GUITHREADINFO) -> Result<Raw, Block> {
@@ -113,7 +127,7 @@ fn idle_focus(hwnd: Raw, gui: &GUITHREADINFO) -> Result<Raw, Block> {
 }
 
 pub(in crate::guide) fn preflight(state: ExactWindowNativeState) -> Result<(), Block> {
-    root_focus(state).map(|_| ())
+    root_focus(state, false).map(|_| ())
 }
 
 pub(in crate::guide) fn check_visibility(
@@ -121,12 +135,32 @@ pub(in crate::guide) fn check_visibility(
     b: Bounds,
     host: Option<(u32, u64)>,
 ) -> Result<(), Block> {
+    check_region(state, b, host, false)
+}
+
+pub(in crate::guide) fn check_rail(
+    state: ExactWindowNativeState,
+    client: Bounds,
+) -> Result<(), Block> {
+    let area = rail_interior(client, state.dpi).ok_or(Block::Occluded)?;
+    if super::client(state) != Some(client) {
+        return Err(Block::Occluded);
+    }
+    check_region(state, area, None, true)
+}
+
+fn check_region(
+    state: ExactWindowNativeState,
+    b: Bounds,
+    host: Option<(u32, u64)>,
+    rail: bool,
+) -> Result<(), Block> {
     if !valid(b) {
         return Err(Block::Occluded);
     }
     let trusted = host.map(|(pid, h)| (pid, h as Raw));
     let hwnd = state.window_handle as Raw;
-    let focus = root_focus(state)?;
+    let focus = root_focus(state, rail)?;
     // SAFETY: inspect only descendants of the already bound foreground root.
     unsafe {
         if !focus.is_null() {
@@ -195,6 +229,17 @@ fn workbench_auto_rejects_input_before_enumerating_controls() {
     assert_eq!(idle_focus(root, &gui), Ok(root));
     gui.hwndCaret = root;
     assert_eq!(idle_focus(root, &gui), Err(Block::InputActive));
+    assert!(!separate_editor(root, &gui, 144));
+    gui.rcCaret = WinRect {
+        left: 420,
+        top: 200,
+        right: 422,
+        bottom: 228,
+    };
+    assert!(separate_editor(root, &gui, 144));
+    assert_eq!(idle_focus(root, &gui), Err(Block::InputActive));
+    gui.rcCaret.left = 40;
+    assert!(!separate_editor(root, &gui, 144));
     gui.hwndCapture = root;
     assert_eq!(idle_focus(root, &gui), Err(Block::Occluded));
     gui.hwndCapture = std::ptr::null_mut();

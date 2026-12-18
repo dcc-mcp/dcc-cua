@@ -25,6 +25,23 @@ Display the non-activating bubble adjacent to the tile before requesting a recei
 
 Send the fourth line only after receiving `ok=true,status=presented` with a new `presentation_ref`. `ok=true,status=dispatched,verified=false` reports a single guarded delivery. Stop on any timeout, refusal, uncertainty, dismissal or interruption. Always stop the task, including on errors. Never automatically retry delivery, invoke a generic input method or convert an old guide, region or probe grant.
 
+## Separately authorized Workbench sidebar
+
+Only enable `workbench_rail_v1` after the user authorizes local recognition of the fixed left navigation column. This profile covers the horizontal Chinese layout with the icon to the left of the caption. The ordinary app-area profile never authorizes the sidebar. The sidebar task ends after a single request to open Workbench. A client that also needs the Smart Bot tile must separately obtain permission to inspect the app area.
+
+Use `navigation_profile: "wecom_workbench_rail"` on the same type of exact local main-window binding. There are two mutually exclusive declarations.
+
+| Purpose | Methods | Allowed actions |
+| --- | --- | --- |
+| Local OCR check | `workbench_auto_observe` | Empty |
+| Open Workbench | `workbench_auto_observe`, `workbench_auto_presented`, `workbench_auto_open` | One `workbench_rail_open` action of kind and category `navigation`, with `secret_input=false` |
+
+The first declaration returns `rail_checked`, a closed reason and boolean checks. It cannot produce a target reference, bounds, an image, text, or a click. The accent checks indicate the caption and icon color only. They do not grant a click or attest that the new page loaded. This is a local visual check distinct from the app profile's non-pixel `workbench_auto_probe`.
+
+The second declaration requires an authenticated presenter. Only a unique `workbench_rail` result from `local_ocr` can be presented. Show the adjacent Workbench cue, verify its receipt, hide it, and submit the one-use references as above. The profile rejects application gestures, custom labels, manual bounds and any other step index.
+
+The signed layout must pass its root, visibility and sensitive-control checks. Client-relative offsets are physical pixels converted from DIP once. The inner sample covers x 6–54 DIP and y 104–720 DIP at most, stopping at least 132 DIP above the bottom. Three aligned icon/text rows must be present before the caption sample can extend to x 96 DIP. The shared strip must be identical in both reads. Local OCR requires the complete unique caption at two scales, an icon in that row and aligned named neighbors. An editor must be verifiably outside the sidebar. The app-area rule still rejects any text caret. Input, identity, geometry, occlusion or pixel changes invalidate the attempt. All image buffers are ephemeral and remain inside the provider.
+
 ## Explicit confirmation for a custom-drawn shell
 
 The optional fourth authorized method is `workbench_auto_confirm`. Declare it in the same initial `allowed_methods` array beside all three automatic methods. Keep the same action. The normal automatic path has priority. Only the separately declared method set can receive a proposal when the client exposes a verified shell without an application landmark.

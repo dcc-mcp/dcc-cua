@@ -1,6 +1,35 @@
 use super::*;
 
 #[test]
+fn workbench_auto_rail_observation_never_borrows_an_app_grant() {
+    let mut request = task();
+    request["navigation_profile"] = json!("wecom_workbench_rail");
+    request["allowed_methods"] = json!(dcc_cua_protocol::guide::AUTO_METHODS);
+    request["allowed_actions"][0]["action"] = json!("workbench_rail_open");
+    assert_eq!(valid(request.clone()), cfg!(windows));
+    for (field, value) in [
+        ("navigation_profile", json!("wecom_workbench_robot_auto")),
+        (
+            "allowed_methods",
+            json!(dcc_cua_protocol::guide::CONSENT_METHODS),
+        ),
+        ("allowed_methods", json!(["workbench_auto_observe"])),
+        ("allowed_actions", json!([])),
+        ("allow_recording", json!(true)),
+        ("observation_mode", json!("pixels_only")),
+    ] {
+        let mut bad = request.clone();
+        bad[field] = value;
+        assert!(!valid(bad));
+    }
+    request["allowed_methods"] = json!(["workbench_auto_observe"]);
+    request["allowed_actions"] = json!([]);
+    assert_eq!(valid(request.clone()), cfg!(windows));
+    request["allowed_methods"] = json!(["workbench_auto_probe"]);
+    assert!(!valid(request));
+}
+
+#[test]
 fn workbench_auto_requires_separate_local_profile_and_closed_parameters() {
     let mut auto = task();
     auto["navigation_profile"] = json!("wecom_workbench_robot_auto");

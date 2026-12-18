@@ -82,7 +82,7 @@ pub(super) fn resolve(
     if prior.is_some_and(|old| old != &evidence) || !active() || !evidence.owns_point(state) {
         return Err(Reason::Changed);
     }
-    Ok(ResultKind::Unique(evidence))
+    Ok(ResultKind::Unique(Candidate::Apps(Box::new(evidence))))
 }
 
 #[test]

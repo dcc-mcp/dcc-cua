@@ -17,8 +17,12 @@ pub(in crate::request_handler) async fn automatic(
     {
         let (scope, lifetime) = permission(host)?;
         let lease = host.task_authorization.as_ref().ok_or_else(refused)?;
-        if !scope.navigation_profile().is_some_and(|p| p.is_auto())
-            || lease.allowed_actions.is_empty() != (method == "workbench_auto_probe")
+        let profile = scope.navigation_profile().ok_or_else(refused)?;
+        let inspection = profile.is_rail()
+            && method == "workbench_auto_observe"
+            && lease.allowed_host_methods == ["workbench_auto_observe"];
+        if !profile.is_auto()
+            || lease.allowed_actions.is_empty() != (method == "workbench_auto_probe" || inspection)
         {
             return Err(refused());
         }
@@ -74,7 +78,7 @@ pub(in crate::request_handler) async fn automatic(
                             ),
                             "navigate",
                             json!({
-                                "action":"workbench_auto_open",
+                                "action":profile.action().ok_or_else(refused)?,
                                 "input_kind":"navigation",
                                 "authorization_category":"navigation",
                                 "presentation_ref":p.presentation_ref,
