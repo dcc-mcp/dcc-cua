@@ -74,18 +74,12 @@ pub(in crate::guide) enum Block {
     InputActive,
 }
 
-pub(in crate::guide) fn check_visibility(
-    state: ExactWindowNativeState,
-    b: Bounds,
-    host: Option<(u32, u64)>,
-) -> Result<(), Block> {
-    let trusted = host.map(|(pid, h)| (pid, h as Raw));
+fn root_focus(state: ExactWindowNativeState) -> Result<Raw, Block> {
     let hwnd = state.window_handle as Raw;
-    if hwnd.is_null() || state.instance.window_thread_id == 0 || !valid(b) {
+    if hwnd.is_null() || state.instance.window_thread_id == 0 {
         return Err(Block::Occluded);
     }
-    // SAFETY: inspect only metadata for the already bound foreground root and
-    // its descendants. Never treat an inactive selection overlay as transparent.
+    // SAFETY: read native metadata only for the exact foreground root.
     unsafe {
         if GetForegroundWindow() != hwnd
             || IsWindowEnabled(hwnd) == 0
@@ -97,27 +91,52 @@ pub(in crate::guide) fn check_visibility(
             cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
             ..Default::default()
         };
-        if GetGUIThreadInfo(state.instance.window_thread_id, &mut gui) == 0
-            || gui.hwndActive != hwnd
-            || !gui.hwndMenuOwner.is_null()
-            || !gui.hwndCapture.is_null()
-            || !gui.hwndMoveSize.is_null()
-        {
+        if GetGUIThreadInfo(state.instance.window_thread_id, &mut gui) == 0 {
             return Err(Block::Occluded);
         }
-        // A live text caret is a privacy boundary, not an overlapping window.
-        // Do not inspect its position or return any editing metadata.
-        if !gui.hwndCaret.is_null() {
-            return Err(Block::InputActive);
-        }
-        if !gui.hwndFocus.is_null() {
+        idle_focus(hwnd, &gui)
+    }
+}
+
+fn idle_focus(hwnd: Raw, gui: &GUITHREADINFO) -> Result<Raw, Block> {
+    if gui.hwndActive != hwnd
+        || !gui.hwndMenuOwner.is_null()
+        || !gui.hwndCapture.is_null()
+        || !gui.hwndMoveSize.is_null()
+    {
+        return Err(Block::Occluded);
+    }
+    if !gui.hwndCaret.is_null() {
+        return Err(Block::InputActive);
+    }
+    Ok(gui.hwndFocus)
+}
+
+pub(in crate::guide) fn preflight(state: ExactWindowNativeState) -> Result<(), Block> {
+    root_focus(state).map(|_| ())
+}
+
+pub(in crate::guide) fn check_visibility(
+    state: ExactWindowNativeState,
+    b: Bounds,
+    host: Option<(u32, u64)>,
+) -> Result<(), Block> {
+    if !valid(b) {
+        return Err(Block::Occluded);
+    }
+    let trusted = host.map(|(pid, h)| (pid, h as Raw));
+    let hwnd = state.window_handle as Raw;
+    let focus = root_focus(state)?;
+    // SAFETY: inspect only descendants of the already bound foreground root.
+    unsafe {
+        if !focus.is_null() {
             let mut owner = 0;
-            if GetWindowThreadProcessId(gui.hwndFocus, &mut owner) == 0
+            if GetWindowThreadProcessId(focus, &mut owner) == 0
                 || (owner != state.process_id
                     && !trusted.is_some_and(|(pid, h)| {
-                        owner == pid && (gui.hwndFocus == h || IsChild(h, gui.hwndFocus) != 0)
+                        owner == pid && (focus == h || IsChild(h, focus) != 0)
                     }))
-                || GetAncestor(gui.hwndFocus, GA_ROOT) != hwnd
+                || GetAncestor(focus, GA_ROOT) != hwnd
             {
                 return Err(Block::Occluded);
             }
@@ -163,6 +182,24 @@ pub(in crate::guide) fn check_visibility(
             })
     });
     clear.then_some(()).ok_or(Block::Occluded)
+}
+
+#[test]
+fn workbench_auto_rejects_input_before_enumerating_controls() {
+    let root = std::ptr::dangling_mut();
+    let mut gui = GUITHREADINFO {
+        hwndActive: root,
+        hwndFocus: root,
+        ..Default::default()
+    };
+    assert_eq!(idle_focus(root, &gui), Ok(root));
+    gui.hwndCaret = root;
+    assert_eq!(idle_focus(root, &gui), Err(Block::InputActive));
+    gui.hwndCapture = root;
+    assert_eq!(idle_focus(root, &gui), Err(Block::Occluded));
+    gui.hwndCapture = std::ptr::null_mut();
+    gui.hwndActive = std::ptr::null_mut();
+    assert_eq!(idle_focus(root, &gui), Err(Block::Occluded));
 }
 
 fn safe_node(node: &IUIAutomationElement, pid: i32) -> windows::core::Result<Option<Bounds>> {

@@ -372,6 +372,15 @@ fn verify_grid(
     Ok([x as i32, y as i32, w as i32, h as i32])
 }
 
+impl From<region::protection::Block> for Reason {
+    fn from(issue: region::protection::Block) -> Self {
+        match issue {
+            region::protection::Block::InputActive => Reason::InputActive,
+            region::protection::Block::Occluded => Reason::Occluded,
+        }
+    }
+}
+
 fn authorize(
     state: ExactWindowNativeState,
     grid: &Grid,
@@ -385,12 +394,7 @@ fn authorize(
     {
         return Err(Reason::Changed);
     }
-    region::protection::check_visibility(state, bounds(grid.area), grid.host.child()).map_err(
-        |issue| match issue {
-            region::protection::Block::InputActive => Reason::InputActive,
-            region::protection::Block::Occluded => Reason::Occluded,
-        },
-    )?;
+    region::protection::check_visibility(state, bounds(grid.area), grid.host.child())?;
     region::same(state, active)
         .then_some(())
         .ok_or(Reason::Changed)
@@ -408,6 +412,9 @@ fn inspect(
     let client = region::client(state).ok_or(Reason::Target)?;
     let safe = region::inset(client, state.dpi).ok_or(Reason::AreaUnverified)?;
     let hosts = host::discover(state, rect(safe), report, active)?;
+    // Fail closed before the first UIA query on an editing surface. This
+    // preflight never replaces the full area checks before and after lookup.
+    region::protection::preflight(state)?;
     let grid = structure::inspect(
         state,
         &hosts,
