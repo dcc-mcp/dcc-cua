@@ -785,16 +785,19 @@ fn validation_request(
     })
 }
 
+pub fn valid_navigation_scope(methods: &[String], actions: &[TrustedTaskActionScope]) -> bool {
+    (methods == ["navigation_observe"] && actions.is_empty())
+        || (dcc_cua_protocol::guide::navigation_methods(methods)
+            && matches!(actions,[a] if a.is_navigation()))
+}
+
 pub(crate) fn valid_scoped_methods(
     methods: &[String],
     actions: &[TrustedTaskActionScope],
     scope: Option<&dcc_cua_core::GuideScope>,
 ) -> bool {
     match scope {
-        Some(s) if s.navigation_profile().is_some() => {
-            dcc_cua_protocol::guide::navigation_methods(methods)
-                && matches!(actions,[a] if a.is_navigation())
-        }
+        Some(s) if s.navigation_profile().is_some() => valid_navigation_scope(methods, actions),
         Some(_) => methods == ["guide_target"] && actions.is_empty(),
         None => {
             !methods.iter().any(|m| {

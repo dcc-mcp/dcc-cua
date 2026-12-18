@@ -40,8 +40,7 @@ pub(super) fn validate_task_start(
             .any(TrustedTaskActionScope::is_navigation)
     {
         if !navigation
-            || !dcc_cua_protocol::guide::navigation_methods(&input.allowed_methods)
-            || !matches!(input.allowed_actions.as_slice(),[action] if action.is_navigation())
+            || !dcc_cua_host::valid_navigation_scope(&input.allowed_methods, &input.allowed_actions)
             || input.guide_targets.is_some()
             || host_derived_target
             || input.surface != TaskSurface::Window

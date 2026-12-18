@@ -1476,6 +1476,14 @@ async fn open_task_session(
     .await
     .map_err(|_| startup_timeout("Host hello", TASK_STARTUP_TIMEOUT_MS))?
     .map_err(|error| format!("DCC-CUA task startup failed during Host hello: {error}"))?;
+    if proposal.allowed_methods == ["navigation_observe"]
+        && !client
+            .capabilities()
+            .iter()
+            .any(|cap| cap == "scoped_navigation_hints_v1")
+    {
+        return Err("local Host lacks scoped_navigation_hints_v1".into());
+    }
     if dcc_cua_protocol::guide::navigation_methods(&proposal.allowed_methods)
         && !client
             .capabilities()
@@ -1552,6 +1560,7 @@ fn task_session_grant_with_receipt(
 ) -> Value {
     let browser = matches!(proposal.surface, TaskSurface::Browser);
     let guide = proposal.allowed_methods == ["guide_target"]
+        || proposal.allowed_methods == ["navigation_observe"]
         || dcc_cua_protocol::guide::navigation_methods(&proposal.allowed_methods);
     let allow_raw_input = proposal.registration.allowed_actions.iter().any(|scope| {
         (scope.input_kind == "raw_input"

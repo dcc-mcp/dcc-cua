@@ -1,4 +1,31 @@
 use super::*;
+
+#[test]
+fn navigation_hint_scope_is_a_closed_read_only_pair() {
+    let read = vec!["navigation_observe".to_owned()];
+    let both = vec![
+        "navigation_observe".to_owned(),
+        "navigation_click".to_owned(),
+    ];
+    assert!(crate::valid_navigation_scope(&read, &[]));
+    assert!(!crate::valid_navigation_scope(
+        &read,
+        &[navigation_action()]
+    ));
+    assert!(!crate::valid_navigation_scope(&both, &[]));
+    assert!(crate::valid_navigation_scope(&both, &[navigation_action()]));
+    assert!(!crate::task_authorization::valid_scoped_methods(
+        &read,
+        &[],
+        None
+    ));
+    let (issuer, _) = trusted_task_authorization_broker();
+    let mut reg = browser_credential_registration(unix_time_millis() + 60_000);
+    reg.allowed_browser_origins.clear();
+    reg.allowed_host_methods = read;
+    reg.allowed_actions.clear();
+    assert!(issuer.register(reg).is_err());
+}
 use dcc_cua_protocol::guide::NavigationProfile;
 
 fn navigation_action() -> TrustedTaskActionScope {

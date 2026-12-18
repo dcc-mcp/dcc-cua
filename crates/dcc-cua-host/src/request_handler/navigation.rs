@@ -63,10 +63,16 @@ pub(super) async fn observe(
     #[cfg(windows)]
     {
         let (scope, lifetime) = permission(host)?;
-        let value = host
-            .session
-            .navigation_observe(&scope, p.index, lifetime)
-            .await?;
+        let lease = host.task_authorization.as_ref().ok_or_else(refused)?;
+        let value = if lease.allowed_actions.is_empty() {
+            host.session
+                .navigation_hint(&scope, p.index, lifetime)
+                .await?
+        } else {
+            host.session
+                .navigation_observe(&scope, p.index, lifetime)
+                .await?
+        };
         revalidate_queued_window_mutation(host).await?;
         ensure_session_not_interrupted(host).await?;
         Ok((value, None))
@@ -93,7 +99,8 @@ pub(super) async fn click(
     }
     #[cfg(windows)]
     {
-        if p.index > 1 || Uuid::parse_str(&p.target_ref).is_err() {
+        if p.index > 1 || Uuid::parse_str(&p.target_ref).is_err()
+            || !host.task_authorization.as_ref().is_some_and(|lease|matches!(lease.allowed_actions.as_slice(),[action] if action.is_navigation())) {
             return Err(refused());
         }
         let (scope, lifetime) = permission(host)?;

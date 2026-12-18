@@ -296,10 +296,13 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         {"properties":{"allowed_methods":{"contains":{"enum":["navigation_observe","navigation_click"]}}}},
                         {"properties":{"allowed_actions":{"contains":{"properties":{"action":{"const":"navigation_click"}}}}}}]},
                     "then":{"required":["navigation_profile","target_process_id","target_window_handle"],"properties":{
+                        "surface":{"const":"window"},"observation_mode":{"const":"semantic"}},
+                        "oneOf":[{"properties":{"allowed_methods":{"const":["navigation_observe"]},"allowed_actions":{"maxItems":0}}},
+                        {"properties":{
                         "surface":{"const":"window"},"observation_mode":{"const":"semantic"},
                         "allowed_methods":{"minItems":2,"maxItems":2,"items":{"enum":["navigation_observe","navigation_click"]}},
                         "allowed_actions":{"minItems":1,"maxItems":1,"items":{"properties":{"action":{"const":"navigation_click"}}}}
-                    }}
+                    }}]}
                 }, {
                     "if":{"anyOf":[
                         {"required":["allow_capture_preparation"],"properties":{"allow_capture_preparation":{"const":true}}},
@@ -371,7 +374,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                                 "items":{"enum":["button","tab_item","list_item","hyperlink","menu_item","tree_item"]}}
                         }}
                     },
-                    "navigation_profile":{"const":"wecom_workbench_robot","description":"Windows local only. Two ordered navigation clicks with independent authorization and fresh, single-use target references."},
+                    "navigation_profile":{"const":"wecom_workbench_robot","description":"Windows local only. Use navigation_observe alone for non-actionable hints or authorize both ordered navigation steps with fresh, single-use target references."},
                     "allow_recording": {"type":"boolean","default":false,
                         "description":"Explicit native pixels video-only permission. Requires recording_start/state/stop and an operator-configured DCC_CUA_RECORDING_OUTPUT_ROOT. The server allocates an immutable task directory; callers cannot configure its root."},
                     "allow_capture_preparation":{"type":"boolean","default":false,

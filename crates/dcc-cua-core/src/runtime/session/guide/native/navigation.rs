@@ -77,6 +77,33 @@ async fn lookup(
 }
 
 impl ComputerUseSession {
+    /// Read-only tasks have no action sequence. A person may navigate between
+    /// requests. Never issue a reference, even when the provider supports input.
+    pub async fn navigation_hint(
+        &mut self,
+        scope: &GuideScope,
+        index: u8,
+        lifetime: Arc<crate::RecordingAuthorization>,
+    ) -> ComputerUseResult<Value> {
+        let profile = scope.profile.ok_or_else(refused)?;
+        let nav = self.navigation.as_mut().ok_or_else(refused)?;
+        nav.latest = None;
+        if nav.profile != profile || index > 1 {
+            return Err(refused());
+        }
+        let generation = interrupt_generation();
+        let state = self.check_guide(scope, generation)?;
+        let result = lookup(state, profile, index, generation, lifetime.clone()).await;
+        if self.check_guide(scope, generation)? != state || lifetime.with_active(|| ()).is_err() {
+            return Err(refused());
+        }
+        Ok(response(match result {
+            Match::Navigable(hit) => Match::Hint(hit.bounds),
+            Match::Unique(_) => Match::Unavailable,
+            other => other,
+        }))
+    }
+
     pub async fn navigation_observe(
         &mut self,
         scope: &GuideScope,
@@ -117,7 +144,7 @@ impl ComputerUseSession {
             hit,
         });
         Ok(
-            json!({"ok":true,"status":"unique","coordinate_space":"physical_desktop_pixels",
+            json!({"ok":true,"status":"unique","click_allowed":true,"coordinate_space":"physical_desktop_pixels",
             "bounds":{"x":x,"y":y,"width":width,"height":height},"target_ref":id,"ttl_ms":TTL.as_millis()}),
         )
     }

@@ -1,5 +1,15 @@
 use super::*;
 
+#[test]
+fn navigation_hint_contains_only_a_rectangle_and_no_reference() {
+    let hint = response(Match::Hint([-20, 55, 68, 25]));
+    assert_eq!(
+        hint,
+        json!({"ok":true,"status":"hint_only","click_allowed":false,
+        "coordinate_space":"physical_desktop_pixels","bounds":{"x":-20,"y":55,"width":68,"height":25}})
+    );
+}
+
 #[tokio::test]
 async fn guide_timeout_discards_late_geometry_and_refuses_more_workers() {
     let (release, wait) = std::sync::mpsc::channel();

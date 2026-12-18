@@ -201,6 +201,10 @@ mod native {
 
     fn response(result: Match) -> Value {
         let status = match result {
+            Match::Hint([x, y, width, height]) => {
+                return json!({"ok":true,"status":"hint_only","click_allowed":false,
+                    "coordinate_space":"physical_desktop_pixels","bounds":{"x":x,"y":y,"width":width,"height":height}});
+            }
             Match::Unique([x, y, width, height]) => {
                 return json!({"ok":true, "status":"unique",
                 "coordinate_space":"physical_desktop_pixels", "bounds":{ "x":x,"y":y,"width":width,"height":height }});

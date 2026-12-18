@@ -1,8 +1,9 @@
-//! Single native UIA predicate. Never walk the tree, request patterns or read a label.
+//! Native UIA predicates with bounded navigation ancestry. Never fetch text or a tree.
 use crate::{
     ExactWindowNativeState, exact_window_native_state, visible_capture::ThreadDpiAwarenessGuard,
 };
 use dcc_cua_protocol::guide::{GuideRole, GuideTarget};
+mod hints;
 mod navigation;
 pub use navigation::NavigationHit;
 use windows::{
@@ -20,6 +21,7 @@ use windows::{
 #[derive(Debug, PartialEq, Eq)]
 pub enum Match {
     Unique([i32; 4]),
+    Hint([i32; 4]),
     Navigable(NavigationHit),
     Missing,
     Ambiguous,
@@ -79,7 +81,7 @@ pub fn locate(
     selector: &GuideTarget,
     active: impl Fn() -> bool,
 ) -> Match {
-    query_scoped(state, selector, active, false)
+    query_scoped(state, selector, active, None)
 }
 
 pub fn locate_navigation(
@@ -92,14 +94,14 @@ pub fn locate_navigation(
     let Some(target) = targets.get(usize::from(index)) else {
         return Match::Unavailable;
     };
-    query_scoped(state, target, active, true)
+    query_scoped(state, target, active, Some(index))
 }
 
 fn query_scoped(
     state: ExactWindowNativeState,
     selector: &GuideTarget,
     active: impl Fn() -> bool,
-    navigation: bool,
+    navigation: Option<u8>,
 ) -> Match {
     let Ok(_dpi) = ThreadDpiAwarenessGuard::per_monitor_v2() else {
         return Match::Unavailable;
@@ -157,7 +159,7 @@ fn query_scoped(
                 UIA_NamePropertyId,
                 &VARIANT::from(selector.name.as_str()),
             )?;
-            condition = if navigation {
+            condition = if navigation.is_some() {
                 navigation::predicate(&uia, &condition, &name, &selector.name)?
             } else {
                 uia.CreateAndCondition(&condition, &name)?
@@ -171,14 +173,21 @@ fn query_scoped(
             }
             let cache = uia.CreateCacheRequest()?;
             cache.SetTreeScope(TreeScope_Element)?;
-            if navigation {
-                cache.AddProperty(UIA_ControlTypePropertyId)?;
-            } else {
-                cache.SetAutomationElementMode(AutomationElementMode_None)?;
-            }
+            cache.SetAutomationElementMode(AutomationElementMode_None)?;
             cache.AddProperty(UIA_BoundingRectanglePropertyId)?;
             cache.AddProperty(UIA_IsOffscreenPropertyId)?;
             cache.AddProperty(UIA_IsEnabledPropertyId)?;
+            if let Some(index) = navigation {
+                let query = hints::Query {
+                    uia: &uia,
+                    root: &root,
+                    state,
+                    index,
+                    label: &selector.name,
+                    window,
+                };
+                return query.resolve(&condition, &current);
+            }
             if !current() {
                 return Ok(Match::Unavailable);
             }
@@ -195,12 +204,6 @@ fn query_scoped(
                 }
                 node.CachedBoundingRectangle().ok()
             });
-            if navigation && let Match::Unique(bounds) = result {
-                if !current() {
-                    return Ok(Match::Unavailable);
-                }
-                return navigation::hit(&matches.GetElement(0)?, bounds);
-            }
             Ok(result)
         };
         query().unwrap_or(Match::Unavailable)

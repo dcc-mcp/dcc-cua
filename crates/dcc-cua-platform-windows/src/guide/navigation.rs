@@ -11,6 +11,8 @@ pub struct NavigationHit {
     pub point: (i32, i32),
     control_type: i32,
     runtime_id: Vec<i32>,
+    // The same navigation ancestry and optional matching leaf must survive revalidation.
+    pub(super) chain: Vec<(i32, [i32; 4], Vec<i32>)>,
 }
 
 impl std::fmt::Debug for NavigationHit {
@@ -81,8 +83,6 @@ impl Drop for RuntimeId {
 }
 
 pub(super) fn hit(node: &IUIAutomationElement, bounds: [i32; 4]) -> windows::core::Result<Match> {
-    // SAFETY: the UIA-owned result transfers to the RAII guard. Check the
-    // dimension, element type and both bounds before copying individual i32s.
     unsafe {
         let mut p = POINT::default();
         let [x, y, w, h] = bounds;
@@ -94,6 +94,23 @@ pub(super) fn hit(node: &IUIAutomationElement, bounds: [i32; 4]) -> windows::cor
         {
             return Ok(Match::Unavailable);
         }
+        let Some(runtime_id) = identity(node)? else {
+            return Ok(Match::Unavailable);
+        };
+        Ok(Match::Navigable(NavigationHit {
+            bounds,
+            point: (p.x, p.y),
+            control_type: node.CachedControlType()?.0,
+            runtime_id,
+            chain: Vec::new(),
+        }))
+    }
+}
+
+pub(super) fn identity(node: &IUIAutomationElement) -> windows::core::Result<Option<Vec<i32>>> {
+    // SAFETY: the UIA-owned result transfers to the RAII guard. Check the
+    // dimension, element type and both bounds before copying individual i32s.
+    unsafe {
         let id = RuntimeId(node.GetRuntimeId()?);
         if id.0.is_null()
             || SafeArrayGetDim(id.0) != 1
@@ -101,11 +118,11 @@ pub(super) fn hit(node: &IUIAutomationElement, bounds: [i32; 4]) -> windows::cor
             || SafeArrayGetElemsize(id.0) != 4
             || SafeArrayGetLBound(id.0, 1)? != 0
         {
-            return Ok(Match::Unavailable);
+            return Ok(None);
         }
         let last = SafeArrayGetUBound(id.0, 1)?;
         if !(0..64).contains(&last) {
-            return Ok(Match::Unavailable);
+            return Ok(None);
         }
         let mut runtime_id = Vec::new();
         for index in 0..=last {
@@ -113,11 +130,6 @@ pub(super) fn hit(node: &IUIAutomationElement, bounds: [i32; 4]) -> windows::cor
             SafeArrayGetElement(id.0, &index, (&mut value as *mut i32).cast())?;
             runtime_id.push(value);
         }
-        Ok(Match::Navigable(NavigationHit {
-            bounds,
-            point: (p.x, p.y),
-            control_type: node.CachedControlType()?.0,
-            runtime_id,
-        }))
+        Ok(Some(runtime_id))
     }
 }

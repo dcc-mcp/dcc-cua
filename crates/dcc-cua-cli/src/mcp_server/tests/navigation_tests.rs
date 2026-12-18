@@ -1,5 +1,47 @@
 use super::*;
 
+#[test]
+fn navigation_hints_have_no_action_or_selectors() {
+    let mut hints = task();
+    hints["allowed_methods"] = json!(["navigation_observe"]);
+    assert!(!valid(hints.clone()));
+    hints["allowed_actions"] = json!([]);
+    assert_eq!(valid(hints.clone()), cfg!(windows));
+    let manifest = crate::manifest::document_for_platform(cfg!(windows));
+    assert_eq!(
+        manifest["host"]["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|cap| cap == "scoped_navigation_hints_v1"),
+        cfg!(windows)
+    );
+    for (key, value) in [
+        (
+            "allowed_methods",
+            json!(["navigation_observe", "execute_action"]),
+        ),
+        (
+            "allowed_methods",
+            json!(["navigation_observe", "navigation_click"]),
+        ),
+        (
+            "guide_targets",
+            json!([{"name":"Other","roles":["button"]}]),
+        ),
+        ("navigation_profile", Value::Null),
+        ("observation_mode", json!("pixels_only")),
+    ] {
+        let mut changed = hints.clone();
+        changed[key] = value;
+        assert!(!valid(changed));
+    }
+    let mut server = test_server();
+    server.host_route = Default::default();
+    assert!(server.prepare_task(hints).is_err());
+    assert!(server.proposals.is_empty());
+}
+
 fn task() -> Value {
     json!({"application_label":"fixture","surface":"window","target_process_id":42,"target_window_handle":7,
         "observation_mode":"semantic","navigation_profile":"wecom_workbench_robot",

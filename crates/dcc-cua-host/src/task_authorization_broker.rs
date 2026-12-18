@@ -159,9 +159,10 @@ impl TrustedTaskAuthorizationIssuer {
         else {
             return invalid("navigation requires an exact window");
         };
-        if !dcc_cua_protocol::guide::navigation_methods(&registration.allowed_host_methods)
-            || !matches!(registration.allowed_actions.as_slice(),[a] if a.is_navigation())
-            || !registration.allowed_browser_origins.is_empty()
+        if !crate::task_authorization::valid_navigation_scope(
+            &registration.allowed_host_methods,
+            &registration.allowed_actions,
+        ) || !registration.allowed_browser_origins.is_empty()
         {
             return invalid(
                 "navigation requires exclusive methods and its own explicit permission",
