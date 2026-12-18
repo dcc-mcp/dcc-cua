@@ -7,7 +7,7 @@ The only current profile is `wecom_workbench_robot`. It admits an exact authoriz
 Run the focused headless checks from the same PowerShell build shell.
 
 ```powershell
-vx cargo undefined
+vx cargo test --locked --lib -p dcc-cua-cli -p dcc-cua-host -p dcc-cua-core -p dcc-cua-platform-windows -- guide_tests guide:: observation_only_authorization_ public_tool_schema_advertises_closed_pixel_actions task_call_scope_rejects_methods_not_declared_by_the_agent task_call_schema_advertises_scoped_diffing_params accessibility_snapshot_params_are_validated minimize_cannot_escape_declared_method_scope_or_start_fence navigation_tests
 ```
 
 The fixture tests cover protocol validation, authority isolation and reference consumption. They do not activate a live window or establish which controls a particular client version exposes.
