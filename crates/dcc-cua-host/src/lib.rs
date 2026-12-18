@@ -154,6 +154,7 @@ pub const HOST_CAPABILITIES: &[&str] = &[
     "in_process_qt_capture_v1",
     "exact_window_state",
     "exact_window_capture_preparation_v1",
+    "guide_target_v1",
     "connection_scoped_sessions",
     "multi_agent_sessions",
     "isolated_runtime_sessions",
@@ -266,6 +267,7 @@ pub fn host_capabilities(cursor_controls_available: bool) -> Vec<&'static str> {
                 && (*capability != "guarded_key_sequence_v1"
                     || cfg!(any(windows, target_os = "linux", target_os = "macos")))
                 && (*capability != "exact_window_capture_preparation_v1" || cfg!(windows))
+                && (*capability != "guide_target_v1" || cfg!(windows))
                 && (!capability.starts_with("input_backend:windows.") || cfg!(windows))
         })
         .collect()
@@ -293,6 +295,15 @@ enum PostSnapshotMode {
     #[default]
     Full,
     Semantic,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GuideTargetParams {
+    session_id: String,
+    task_grant_id: String,
+    window_capability: String,
+    index: u8,
 }
 
 #[derive(Debug, Deserialize)]
@@ -502,6 +513,7 @@ enum Request {
         #[serde(default = "default_session_idle_timeout_ms")]
         idle_timeout_ms: u64,
     },
+    GuideTarget(GuideTargetParams),
     GetWindowState {
         session_id: String,
         task_grant_id: String,
@@ -1839,7 +1851,10 @@ fn is_parallel_request(request: &Request) -> bool {
 fn is_interruptible_connection_request(request: &Request) -> bool {
     matches!(
         request,
-        Request::WaitFor { .. } | Request::WaitForWindow(_) | Request::PollSessionEvents { .. }
+        Request::WaitFor { .. }
+            | Request::WaitForWindow(_)
+            | Request::PollSessionEvents { .. }
+            | Request::GuideTarget(_)
     )
 }
 

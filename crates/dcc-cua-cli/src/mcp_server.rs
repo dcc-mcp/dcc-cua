@@ -238,6 +238,8 @@ fn driver_with_browser_prepare_authorization(
 #[serde(deny_unknown_fields)]
 struct PrepareTaskInput {
     #[serde(default)]
+    guide_targets: Option<Vec<dcc_cua_protocol::guide::GuideTarget>>,
+    #[serde(default)]
     decision_mode: Option<journal::Hint>,
     application_label: String,
     #[serde(default)]
@@ -668,6 +670,14 @@ impl TaskAuthorizationServer {
             }
         }
         let allowed_browser_origins = start_contract::validate_task_start(&input, false)?;
+        if input.guide_targets.is_some()
+            && (self.host_route.via != crate::cli_args::HostRouteMode::Local
+                || owned_workflow.is_some())
+        {
+            return Err(
+                "guide_target requires explicit --via local and a directly bound task".into(),
+            );
+        }
         let target = match (
             input.target_process_id,
             input.target_window_handle,
@@ -795,6 +805,13 @@ impl TaskAuthorizationServer {
             registration.recording_output_dir.as_deref(),
             || {
                 registration.validate().map_err(|error| error.to_string())?;
+                if let Some(targets) = input.guide_targets {
+                    return self
+                        .authority
+                        .issuer
+                        .register_guide(registration.clone(), targets)
+                        .map_err(|error| error.to_string());
+                }
                 match retained_deadline {
                     Some(deadline) => self
                         .authority
@@ -1204,6 +1221,13 @@ impl TaskAuthorizationServer {
             .await;
         let response = match response {
             Ok(response) => response,
+            Err(HostClientError::Remote { code, .. }) if method == "guide_target" => {
+                let status = match code.as_str() {
+                    "user_interrupted" => "user_interrupted",
+                    _ => "unavailable",
+                };
+                return Ok(tool_result(json!({"ok":false,"status":status})));
+            }
             Err(error @ HostClientError::Remote { .. }) => {
                 let result = interaction_recovery::task_remote_error(
                     &error,
@@ -1218,6 +1242,12 @@ impl TaskAuthorizationServer {
             Err(error) => return Err(error.to_string()),
         };
         let mut host = response.value;
+        if method == "guide_target" {
+            host.as_object_mut()
+                .ok_or("invalid guide result")?
+                .remove("request_id");
+            return Ok(tool_result(host));
+        }
         form_edit::annotate(&mut host, &method, &performance_params);
         frame_recovery::annotate(&mut host, &proposal_id, &method, proposal);
         interaction_recovery::annotate(&mut host, &method, proposal);
@@ -1276,6 +1306,9 @@ async fn open_task_session(
         .ok_or_else(|| "task runtime lease was not issued".to_owned())?;
     let remote_endpoint = crate::resolve_host_endpoint(host_route).await;
     if let Some(endpoint) = remote_endpoint {
+        if proposal.allowed_methods.iter().any(|m| m == "guide_target") {
+            return Err("guide_target requires the local task Host".into());
+        }
         let mut grant = task_session_grant_with_receipt(proposal, None);
         let wants_extension = proposal
             .allowed_methods
@@ -1417,6 +1450,14 @@ async fn open_task_session(
     .await
     .map_err(|_| startup_timeout("Host hello", TASK_STARTUP_TIMEOUT_MS))?
     .map_err(|error| format!("DCC-CUA task startup failed during Host hello: {error}"))?;
+    if proposal.allowed_methods.iter().any(|m| m == "guide_target")
+        && !client
+            .capabilities()
+            .iter()
+            .any(|cap| cap == "guide_target_v1")
+    {
+        return Err("local Host lacks guide_target_v1".into());
+    }
     // Opening an owned browser includes launching Chromium and binding its
     // native window. Keep hello and existing-window opens on the short budget.
     let open_timeout_ms = match proposal.registration.target {
@@ -1476,6 +1517,7 @@ fn task_session_grant_with_receipt(
     receipt: Option<&TrustedTaskAuthorizationReceipt>,
 ) -> Value {
     let browser = matches!(proposal.surface, TaskSurface::Browser);
+    let guide = proposal.allowed_methods == ["guide_target"];
     let allow_raw_input = proposal.registration.allowed_actions.iter().any(|scope| {
         (scope.input_kind == "raw_input"
             && (proposal.observation_mode == TaskObservationMode::Semantic
@@ -1510,7 +1552,7 @@ fn task_session_grant_with_receipt(
         "allow_raw_input": allow_raw_input,
         "allow_clipboard_read": allow_clipboard,
         "allow_clipboard_write": allow_clipboard,
-        "allow_live_observation": true,
+        "allow_live_observation": !guide,
         "allow_recording": proposal.registration.recording_output_dir.is_some(),
         "allow_capture_preparation": proposal.registration.capture_preparation.is_some(),
         "recording_output_dir": proposal.registration.recording_output_dir,
@@ -1518,7 +1560,7 @@ fn task_session_grant_with_receipt(
         "allow_browser_input": browser,
         "allow_browser_prepare": proposal.authorizes_existing_profile_prepare(),
         "allow_browser_download": allow_browser_download,
-        "allow_trusted_confirmation": true,
+        "allow_trusted_confirmation": !guide,
     });
     if let Some(context) = &proposal.agent_context {
         grant["agent_context"] = json!(context);
@@ -1556,6 +1598,7 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
             | "recording_stop"
     );
     common
+        || (cfg!(windows) && surface == TaskSurface::Window && method == "guide_target")
         || (surface == TaskSurface::Window
             && matches!(
                 method,
@@ -1587,6 +1630,14 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
 }
 
 fn validate_task_method_params(method: &str, params: &Value) -> Result<(), String> {
+    if method == "guide_target" {
+        let query: dcc_cua_protocol::guide::GuideQuery = serde_json::from_value(params.clone())
+            .map_err(|_| "guide_target accepts only an integer index")?;
+        if query.index >= 4 {
+            return Err("guide_target index outside the bounded selector list".into());
+        }
+        return Ok(());
+    }
     capture_popup::validate_params(method, params)?;
     if method == "accessibility_snapshot" {
         let object = params
@@ -2084,6 +2135,13 @@ fn tool_error(message: String) -> Value {
 }
 
 fn tool_error_with_hint(tool_name: &str, arguments: &Value, message: String) -> Value {
+    if arguments.get("guide_targets").is_some()
+        || arguments["allowed_methods"]
+            .as_array()
+            .is_some_and(|methods| methods.iter().any(|m| m == "guide_target"))
+    {
+        return tool_result(json!({"ok":false,"status":"guide_refused"}));
+    }
     if tool_name == "start_task"
         && let Some(refusal) = coordination::refusal(&message)
     {

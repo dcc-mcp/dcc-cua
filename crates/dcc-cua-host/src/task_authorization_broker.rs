@@ -115,7 +115,35 @@ impl TrustedTaskAuthorizationIssuer {
         &self,
         registration: TrustedTaskAuthorizationRegistration,
     ) -> Result<TrustedTaskAuthorizationReceipt, TrustedTaskAuthorizationBrokerError> {
-        self.register_inner(registration, None)
+        self.register_inner(registration, None, None)
+    }
+
+    /// Bind a local read-only task to immutable selectors and one process lifetime.
+    pub fn register_guide(
+        &self,
+        registration: TrustedTaskAuthorizationRegistration,
+        targets: Vec<dcc_cua_protocol::guide::GuideTarget>,
+    ) -> Result<TrustedTaskAuthorizationReceipt, TrustedTaskAuthorizationBrokerError> {
+        registration.validate()?;
+        let TrustedTaskAuthorizationTarget::ExactWindow {
+            process_id,
+            window_handle,
+        } = registration.target
+        else {
+            return invalid("guide requires an exact window");
+        };
+        if registration.allowed_host_methods != ["guide_target"]
+            || !registration.allowed_actions.is_empty()
+            || !registration.allowed_browser_origins.is_empty()
+        {
+            return invalid("guide requires an isolated read-only grant");
+        }
+        let scope = dcc_cua_core::GuideScope::bind(process_id, window_handle, targets).map_err(
+            |reason| TrustedTaskAuthorizationBrokerError::InvalidRegistration {
+                reason: reason.into(),
+            },
+        )?;
+        self.register_inner(registration, None, Some(scope))
     }
 
     /// A trusted embedding may tighten lifetime with an already-retained deadline.
@@ -124,15 +152,24 @@ impl TrustedTaskAuthorizationIssuer {
         registration: TrustedTaskAuthorizationRegistration,
         deadline: Instant,
     ) -> Result<TrustedTaskAuthorizationReceipt, TrustedTaskAuthorizationBrokerError> {
-        self.register_inner(registration, Some(deadline))
+        self.register_inner(registration, Some(deadline), None)
     }
 
     fn register_inner(
         &self,
         registration: TrustedTaskAuthorizationRegistration,
         deadline: Option<Instant>,
+        guide_scope: Option<dcc_cua_core::GuideScope>,
     ) -> Result<TrustedTaskAuthorizationReceipt, TrustedTaskAuthorizationBrokerError> {
         registration.validate()?;
+        if registration
+            .allowed_host_methods
+            .iter()
+            .any(|m| m == "guide_target")
+            != guide_scope.is_some()
+        {
+            return invalid("guide requires an immutable local authorization");
+        }
         let now = crate::task_authorization::unix_time_millis();
         let mut state = self
             .state
@@ -168,6 +205,7 @@ impl TrustedTaskAuthorizationIssuer {
             authorization_id.clone(),
             BrokerRecord {
                 registration,
+                guide_scope,
                 window_capability: window_capability.clone(),
                 binding: None,
                 revoked: false,
@@ -233,6 +271,7 @@ struct BrokerState {
 
 struct BrokerRecord {
     registration: TrustedTaskAuthorizationRegistration,
+    guide_scope: Option<dcc_cua_core::GuideScope>,
     window_capability: String,
     binding: Option<BrokerBinding>,
     revoked: bool,
@@ -293,6 +332,7 @@ impl TrustedTaskAuthorizationHost for BrokerHost {
         let record = state.authorizations.get(&lease.authorization_id)?;
         let binding = record.binding.as_ref()?;
         if !record.is_active()
+            || record.guide_scope != lease.guide_scope
             || record.registration.expires_at_unix_ms != lease.expires_at_unix_ms
             || binding.connection_id != lease.connection_id
             || binding.session_id != lease.session_id
@@ -390,6 +430,7 @@ impl TrustedTaskAuthorizationHost for BrokerHost {
             ));
         }
         Ok(TrustedTaskAuthorizationLease {
+            guide_scope: record.guide_scope.clone(),
             connection_id: request.connection_id,
             authorization_id: request.authorization_id,
             session_id: request.session_id,

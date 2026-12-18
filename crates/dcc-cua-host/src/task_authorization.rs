@@ -326,6 +326,9 @@ struct UnsignedTaskAuthorizationRequest<'a> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrustedTaskAuthorizationLease {
+    /// Constructor-owned local scope. Never exposed through Host IPC or diagnostics.
+    #[serde(skip)]
+    pub guide_scope: Option<dcc_cua_core::GuideScope>,
     pub connection_id: String,
     pub authorization_id: String,
     pub session_id: String,
@@ -810,6 +813,17 @@ fn validate_lease(
         && methods.iter().all(|method| {
             crate::task_authorization_scope::is_task_authorizable_host_method(method)
         });
+    let guide_requested = lease
+        .allowed_host_methods
+        .iter()
+        .any(|m| m == "guide_target");
+    let valid_guide = guide_requested == lease.guide_scope.is_some()
+        && lease.guide_scope.as_ref().is_none_or(|scope| {
+            scope.matches(lease.target_process_id, lease.target_window_handle)
+                && methods.len() == 1
+                && actions.is_empty()
+                && lease.allowed_browser_origins.is_empty()
+        });
     let origins = lease
         .allowed_browser_origins
         .iter()
@@ -856,6 +870,7 @@ fn validate_lease(
         });
     if !fields_match
         || !valid_time
+        || !valid_guide
         || !valid_methods
         || !valid_actions
         || !valid_origins

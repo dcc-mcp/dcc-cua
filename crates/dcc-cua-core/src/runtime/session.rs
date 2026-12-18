@@ -3,6 +3,7 @@ pub(super) mod action_dispatch;
 mod application_name;
 pub(crate) use application_name::resolved_application_name;
 mod gates;
+pub(super) mod guide;
 mod input_target_policy;
 #[cfg(any(windows, test))]
 use gates::run_gated_preinvalidated_window_mutation;

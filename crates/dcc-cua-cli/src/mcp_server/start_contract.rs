@@ -28,6 +28,31 @@ pub(super) fn validate_task_start(
         ));
     }
     validate_allowed_methods(input.surface, &input.allowed_methods)?;
+    let guide = input.allowed_methods.iter().any(|m| m == "guide_target");
+    if guide != input.guide_targets.is_some()
+        || (guide
+            && (host_derived_target
+                || input.surface != TaskSurface::Window
+                || input.observation_mode != TaskObservationMode::Semantic
+                || input.target_process_id.unwrap_or_default() == 0
+                || input.target_window_handle.unwrap_or_default() == 0
+                || input.owned_browser_launch.is_some()
+                || !input.allowed_browser_origins.is_empty()
+                || input.allowed_methods.len() != 1
+                || !input.allowed_actions.is_empty()
+                || input.allow_recording
+                || input.recording_audio.is_some()
+                || input.allow_capture_preparation
+                || input.allow_native_capture_popup_keyboard))
+    {
+        return Err(
+            "guide_target requires an isolated exact semantic window task with fixed selectors"
+                .into(),
+        );
+    }
+    if let Some(targets) = &input.guide_targets {
+        dcc_cua_protocol::guide::validate_targets(targets)?;
+    }
     validate_native_lifecycle_methods(&input.allowed_methods)?;
     capture_popup::validate_start(input)?;
     let preparation_requested = input

@@ -86,6 +86,29 @@ pub(crate) fn validate_grant_against_task_authorization(
     grant: &TaskGrant,
     lease: &TrustedTaskAuthorizationLease,
 ) -> Result<(), HostError> {
+    if lease.guide_scope.is_some()
+        && (grant.observation_mode != crate::TaskObservationMode::Semantic
+            || grant.window_title.is_some()
+            || grant.allow_app_launch
+            || grant.allow_app_terminate
+            || grant.allow_menu_invoke
+            || grant.allow_browser_extension
+            || grant.allow_browser_prepare
+            || grant.allow_browser_download
+            || grant.allow_raw_input
+            || grant.allow_live_observation
+            || grant.allow_recording
+            || grant.allow_trusted_confirmation
+            || grant.allow_browser_input
+            || grant.allow_native_tool
+            || grant.allow_clipboard_read
+            || grant.allow_clipboard_write
+            || grant.allow_session_escalation)
+    {
+        return Err(browser_scope_denied(
+            "guide requires an isolated semantic observation grant",
+        ));
+    }
     if grant.recording_audio_grant != lease.recording_audio_grant
         || (lease.recording_audio_grant.is_some()
             && (!grant.allow_recording
@@ -263,6 +286,7 @@ pub(crate) fn is_task_authorizable_host_method(method: &str) -> bool {
             | "live_observation_state"
             | "live_observation_stop"
             | "get_window_state"
+            | "guide_target"
             | "change_window_state"
             | "minimize_window"
             | "set_window_frame"
@@ -473,6 +497,7 @@ fn enforce_task_authorized_browser_scope(
         | Request::LiveObservationStop { .. }
         | Request::OpenSession { .. }
         | Request::GetWindowState { .. }
+        | Request::GuideTarget(_)
         | Request::ChangeWindowState { .. }
         | Request::MinimizeWindow { .. }
         | Request::SetWindowFrame { .. }
@@ -643,6 +668,12 @@ impl Request {
                 task_grant_id,
                 window_capability,
                 "live_observation_stop",
+            ),
+            Self::GuideTarget(p) => (
+                &p.session_id,
+                &p.task_grant_id,
+                &p.window_capability,
+                "guide_target",
             ),
             Self::GetWindowState {
                 session_id,

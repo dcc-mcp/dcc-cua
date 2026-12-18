@@ -125,6 +125,7 @@ impl Trace {
         let observe = matches!(
             method,
             "accessibility_snapshot"
+                | "guide_target"
                 | "snapshot"
                 | "verify_state"
                 | "browser_snapshot"

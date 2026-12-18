@@ -420,7 +420,7 @@ fn effect_title(hwnd: windows_sys::Win32::Foundation::HWND) -> Result<String, St
 }
 
 #[cfg(windows)]
-fn process_name(pid: u32) -> Result<String, String> {
+pub(crate) fn process_name(pid: u32) -> Result<String, String> {
     use windows_sys::Win32::Foundation::CloseHandle;
     use windows_sys::Win32::System::Threading::{
         OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,

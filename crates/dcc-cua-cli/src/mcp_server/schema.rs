@@ -193,6 +193,8 @@ pub(super) fn task_action_scope_schema() -> Value {
 pub(super) fn tool_definitions() -> Vec<Value> {
     let action_scope = task_action_scope_schema();
     let allowed_method_names: &[&str] = &[
+        #[cfg(windows)]
+        "guide_target",
         "get_window_state",
         "change_window_state",
         "minimize_window",
@@ -277,6 +279,12 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         }
                     }
                 }, {
+                    "if":{"properties":{"allowed_methods":{"contains":{"const":"guide_target"}}}},
+                    "then":{"required":["guide_targets","target_process_id","target_window_handle"],
+                        "properties":{"surface":{"const":"window"},"observation_mode":{"const":"semantic"},
+                        "allowed_methods":{"const":["guide_target"]},"allowed_actions":{"maxItems":0}}},
+                    "else":{"not":{"required":["guide_targets"]}}
+                }, {
                     "if":{"anyOf":[
                         {"required":["allow_capture_preparation"],"properties":{"allow_capture_preparation":{"const":true}}},
                         {"properties":{"allowed_methods":{"contains":{"enum":["capture_preparation_begin","capture_preparation_state","capture_preparation_stop","capture_preparation_snapshot"]}}}},
@@ -338,6 +346,15 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     },
                     "surface": {"type": "string", "enum": ["window", "browser"]},
                     "observation_mode": {"type": "string", "enum": ["semantic", "pixels_only"], "default": "semantic"},
+                    "guide_targets": {
+                        "description":"Windows --via local only. Exact navigation labels and roles fixed at admission. No snapshot, input or activation.",
+                        "type":"array","minItems":1,"maxItems":4,"uniqueItems":true,
+                        "items":{"type":"object","additionalProperties":false,"required":["name","roles"],"properties":{
+                            "name":{"type":"string","minLength":1,"maxLength":64},
+                            "roles":{"type":"array","minItems":1,"maxItems":6,"uniqueItems":true,
+                                "items":{"enum":["button","tab_item","list_item","hyperlink","menu_item","tree_item"]}}
+                        }}
+                    },
                     "allow_recording": {"type":"boolean","default":false,
                         "description":"Explicit native pixels video-only permission. Requires recording_start/state/stop and an operator-configured DCC_CUA_RECORDING_OUTPUT_ROOT. The server allocates an immutable task directory; callers cannot configure its root."},
                     "allow_capture_preparation":{"type":"boolean","default":false,
@@ -436,6 +453,10 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 }, {
                     "if":{"required":["response_projection"]},
                     "then":{"properties":{"method":{"enum":["snapshot","execute_action"]}}}
+                }, {
+                    "if":{"properties":{"method":{"const":"guide_target"}}},
+                    "then":{"properties":{"params":{"type":"object","additionalProperties":false,
+                        "required":["index"],"properties":{"index":{"type":"integer","minimum":0,"maximum":3}}}}}
                 }, {
                     "if":{"properties":{"method":{"const":"live_observation_state"}}},
                     "then":{"properties":{"params":{

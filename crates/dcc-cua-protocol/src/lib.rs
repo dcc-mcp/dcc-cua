@@ -26,6 +26,7 @@ pub mod capture_preparation;
 pub mod continuity;
 pub mod external_app_handoff;
 pub mod frame_quality;
+pub mod guide;
 pub mod in_process_qt;
 pub mod native_input_diagnostic;
 pub mod recording_audio;
@@ -181,6 +182,7 @@ pub fn host_method_traits(method: &str) -> HostMethodTraits {
     let semantic_observation = matches!(
         method,
         "accessibility_snapshot"
+            | "guide_target"
             | "find"
             | "get_session_state"
             | "get_input_state"

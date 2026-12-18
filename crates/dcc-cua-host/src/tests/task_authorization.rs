@@ -7,6 +7,7 @@ use rstest::rstest;
 use super::*;
 mod browser_activation_tests;
 mod capture_popup_tests;
+mod guide_tests;
 mod native_menu_tests;
 mod native_target_tests;
 mod pixel_drag_tests;
@@ -751,6 +752,7 @@ impl TrustedTaskAuthorizationHost for TaskAuthorizationHost {
     ) -> Result<TrustedTaskAuthorizationLease, TrustedTaskAuthorizationHostError> {
         let now = unix_time_millis();
         Ok(TrustedTaskAuthorizationLease {
+            guide_scope: None,
             connection_id: request.connection_id,
             authorization_id: request.authorization_id,
             session_id: request.session_id,

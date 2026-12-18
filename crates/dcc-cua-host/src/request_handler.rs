@@ -673,6 +673,9 @@ async fn handle_request_inner(
                             .as_ref()?
                             .native_target_authorization(lease)
                     }),
+                    preauthorized
+                        .as_ref()
+                        .and_then(|lease| lease.guide_scope.as_ref()),
                     buddy_owns_cursor,
                 ),
             )
@@ -850,6 +853,49 @@ async fn handle_request_inner(
                 response["activation"] = activation.clone();
             }
             Ok((response, None))
+        }
+        Request::GuideTarget(params) => {
+            let host = authorized_session(
+                sessions,
+                &params.session_id,
+                &params.task_grant_id,
+                &params.window_capability,
+            )
+            .await?;
+            let denied = || {
+                HostError::coded_protocol(
+                    HostProtocolErrorCode::TaskAuthorizationDenied,
+                    "guide requires a live scoped local task",
+                )
+            };
+            let lease = host.task_authorization.as_ref().ok_or_else(denied)?;
+            let scope = lease.guide_scope.as_ref().ok_or_else(denied)?;
+            let lifetime = host
+                .task_authorization_host
+                .as_ref()
+                .and_then(|issuer| issuer.recording_authorization(lease))
+                .ok_or_else(denied)?;
+            #[cfg(not(windows))]
+            {
+                let _ = (scope, lifetime, params.index);
+                Err(denied())
+            }
+            #[cfg(windows)]
+            {
+                let result = host
+                    .session
+                    .guide_target(scope, params.index, lifetime)
+                    .await;
+                ensure_session_not_interrupted(host).await?;
+                let value = host.finish_observation_sensitive_attempt(result)?;
+                crate::task_authorization::validate_active_task_authorization(
+                    host.task_authorization_host.as_deref(),
+                    host.task_authorization.as_ref(),
+                )
+                .await?;
+                ensure_session_not_interrupted(host).await?;
+                Ok((value, None))
+            }
         }
         Request::GetWindowState {
             session_id,

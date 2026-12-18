@@ -46,6 +46,7 @@ pub(crate) async fn start_granted_window_session(
     runtime_session_id: &str,
     start_request: &ComputerUseSessionStartRequest,
     native_target_authorization: Option<Arc<dcc_cua_core::NativeTaskAuthorization>>,
+    guide_scope: Option<&dcc_cua_core::GuideScope>,
     suppress_upstream_cursor_marker: bool,
 ) -> Result<(dcc_cua_core::ComputerUseSession, Value), HostError> {
     if let Some(launch) = grant.owned_browser_launch {
@@ -80,6 +81,15 @@ pub(crate) async fn start_granted_window_session(
     session.set_suppress_upstream_cursor_marker(suppress_upstream_cursor_marker)?;
     if let Some(authorization) = native_target_authorization {
         session.set_native_task_authorization(authorization)?;
+    }
+    #[cfg(windows)]
+    if let Some(scope) = guide_scope {
+        let started = session.start_guide(scope).await?;
+        return Ok((session, started));
+    }
+    #[cfg(not(windows))]
+    if guide_scope.is_some() {
+        return Err(HostError::Protocol("guide requires Windows".into()));
     }
     let started = if grant.observation_mode == TaskObservationMode::PixelsOnly {
         if start_request.activate_before {

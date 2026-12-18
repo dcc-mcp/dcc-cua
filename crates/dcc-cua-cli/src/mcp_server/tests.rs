@@ -12,6 +12,7 @@ mod capture_popup_tests;
 mod capture_preparation_tests;
 mod dispatched_agent_tests;
 mod form_edit_receipt_tests;
+mod guide_tests;
 mod interaction_recovery_tests;
 mod lifetime_tests;
 mod native_menu_tests;

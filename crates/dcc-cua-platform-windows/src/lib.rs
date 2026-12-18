@@ -26,6 +26,8 @@ mod exact_window_state;
 #[cfg(windows)]
 mod focused_popup;
 #[cfg(windows)]
+pub mod guide;
+#[cfg(windows)]
 mod input;
 #[cfg(windows)]
 mod native_capture_popup;
