@@ -29,6 +29,8 @@ For step 0 the container must be a vertical rail near the left edge. It must hav
 
 ## Verification
 
+On startup failure, `status=navigation_refused` keeps `automatic_retry=false`. The optional `refusal_stage` is limited to `scope`, `local_route`, `capability`, `profile_mismatch`, `target_unavailable`, `authorization`, `timeout`, `interrupted`, `host_startup` or `unavailable`. Treat an absent or unknown stage as a generic refusal. A failed start does not establish whether a navigation label exists. Only validate the returned target binding after a successful start.
+
 Run the focused headless checks from the same PowerShell build shell.
 
 ```powershell

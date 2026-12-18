@@ -1,6 +1,82 @@
 use super::*;
 
 #[test]
+fn navigation_start_errors_use_only_static_stages() {
+    for (code, expected) in [
+        ("task_authorization_denied", "authorization"),
+        ("task_authorization_revoked", "authorization"),
+        ("missing_window", "target_unavailable"),
+        ("invalid_target", "target_unavailable"),
+        ("user_interrupted", "interrupted"),
+        ("timeout", "timeout"),
+        ("private-detail", "host_startup"),
+    ] {
+        let error = HostClientError::Remote {
+            code: code.into(),
+            message: "private-detail".into(),
+            response: json!({"window_title":"private-detail","window_handle":999}),
+        };
+        let reason = start_contract::navigation_open_failure(&error);
+        let actual = tool_error_with_hint(
+            "start_task",
+            &task(),
+            format!("{reason}; startup cleanup: private-detail"),
+        );
+        assert_eq!(
+            actual,
+            tool_result(
+                json!({"ok":false,"status":"navigation_refused","automatic_retry":false,"refusal_stage":expected})
+            )
+        );
+        assert!(!actual.to_string().contains("private-detail"));
+    }
+    for (message, expected) in [
+        (startup_timeout("Host open_session", 1), "timeout"),
+        (
+            dcc_cua_host::TrustedTaskAuthorizationBrokerError::InvalidRegistration {
+                reason: "guide window identity unavailable".into(),
+            }
+            .to_string(),
+            "target_unavailable",
+        ),
+        (
+            dcc_cua_host::TrustedTaskAuthorizationBrokerError::InvalidRegistration {
+                reason: "navigation profile does not cover the target executable".into(),
+            }
+            .to_string(),
+            "profile_mismatch",
+        ),
+        (
+            "invalid task request: private-detail timeout".into(),
+            "unavailable",
+        ),
+    ] {
+        assert_eq!(start_contract::navigation_refusal_stage(&message), expected);
+    }
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn navigation_start_local_route_and_scope_are_distinct_without_window_access() {
+    let mut server = test_server();
+    server.host_route = Default::default();
+    let mut hints = task();
+    hints["allowed_methods"] = json!(["navigation_observe"]);
+    for expected in ["scope", "local_route"] {
+        let result = server
+            .call_tool(json!({"name":"start_task","arguments":hints}))
+            .await
+            .unwrap();
+        assert_eq!(
+            result["structuredContent"],
+            json!({"ok":false,"status":"navigation_refused","automatic_retry":false,"refusal_stage":expected})
+        );
+        hints["allowed_actions"] = json!([]);
+        assert!(server.proposals.is_empty());
+    }
+}
+
+#[test]
 fn navigation_hints_have_no_action_or_selectors() {
     let mut hints = task();
     hints["allowed_methods"] = json!(["navigation_observe"]);

@@ -1520,6 +1520,13 @@ async fn open_task_session(
         if let HostClientError::Remote { response, .. } = &error {
             proposal.cleanup = startup_cleanup_receipt(response);
         }
+        if proposal
+            .allowed_methods
+            .iter()
+            .any(|m| m == "navigation_observe")
+        {
+            return start_contract::navigation_open_failure(&error).into();
+        }
         let message = error.to_string();
         if crate::desktop_context_non_interactive() && message.contains("MissingWindow") {
             format!(
@@ -2206,9 +2213,10 @@ fn tool_error_with_hint(tool_name: &str, arguments: &Value, message: String) -> 
                 .any(|v| v.as_str().is_some_and(|s| s.starts_with("navigation_")))
         })
     {
-        return tool_result(
-            json!({"ok":false,"status":"navigation_refused","automatic_retry":false}),
-        );
+        return tool_result(json!({
+            "ok":false,"status":"navigation_refused","automatic_retry":false,
+            "refusal_stage":start_contract::navigation_refusal_stage(&message)
+        }));
     }
     if arguments.get("guide_targets").is_some()
         || arguments["allowed_methods"]

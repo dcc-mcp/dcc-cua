@@ -1,6 +1,65 @@
 //! Pure task contract checks shared by attachment and owned workflow admission.
 use super::*;
 
+// Classify the typed error before its message, target or cleanup receipt can
+// be formatted. These constants pass through the shared startup error path.
+pub(super) fn navigation_open_failure(error: &HostClientError) -> &'static str {
+    match error {
+        HostClientError::Timeout { .. } => "navigation: timeout",
+        HostClientError::Remote { code, .. } => match code.as_str() {
+            "task_authorization_required"
+            | "task_authorization_denied"
+            | "task_authorization_expired"
+            | "task_authorization_revoked"
+            | "forbidden"
+            | "permission_denied" => "navigation: authorization",
+            "missing_window"
+            | "target_unavailable"
+            | "target_minimized"
+            | "invalid_target"
+            | "interactive_desktop_unavailable" => "navigation: target",
+            "user_interrupted" => "navigation: interrupted",
+            "timeout" | "timed_out" => "navigation: timeout",
+            _ => "navigation: host",
+        },
+        _ => "navigation: host",
+    }
+}
+
+/// Only fixed stage names may leave the process. Never interpolate rejected
+/// arguments or forward a provider or broker diagnostic to the caller.
+pub(super) fn navigation_refusal_stage(message: &str) -> &'static str {
+    let reason = message
+        .split_once("; startup cleanup")
+        .map_or(message, |(first, _)| first);
+    match reason {
+        "navigation: authorization" => "authorization",
+        "navigation: interrupted" => "interrupted",
+        "navigation: target"
+        | "target_exited"
+        | "target_unavailable"
+        | "task authorization registration is invalid: guide window identity unavailable"
+        | "task authorization registration is invalid: guide requires a verified process and window lifetime" => {
+            "target_unavailable"
+        }
+        "task authorization registration is invalid: navigation profile does not cover the target executable" => {
+            "profile_mismatch"
+        }
+        "navigation: timeout" | "queue_timeout" => "timeout",
+        s if s.starts_with("DCC-CUA task startup timed out during ") => "timeout",
+        "local Host lacks scoped_navigation_hints_v1" | "local Host lacks scoped_navigation_v1" => {
+            "capability"
+        }
+        "guide_target requires explicit --via local and a directly bound task"
+        | "guide_target requires the local task Host" => "local_route",
+        "navigation requires a fixed profile, exact semantic window and only its dedicated action and methods" => {
+            "scope"
+        }
+        "navigation: host" => "host_startup",
+        _ => "unavailable",
+    }
+}
+
 pub(super) fn validate_task_start(
     input: &PrepareTaskInput,
     host_derived_target: bool,
