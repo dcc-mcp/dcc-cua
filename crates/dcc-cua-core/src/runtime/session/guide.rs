@@ -68,6 +68,14 @@ impl GuideScope {
         {
             return Err("navigation profile does not cover the target executable");
         }
+        #[cfg(windows)]
+        if profile == NavigationProfile::WecomWorkbenchRobotOnly
+            && (scope.instance.owner_window_handle != 0
+                || crate::window_target::window_class_name(hwnd as usize as *mut _).as_deref()
+                    != Some("WeWorkWindow"))
+        {
+            return Err("guide window identity unavailable");
+        }
         scope.profile = Some(profile);
         Ok(scope)
     }
@@ -119,6 +127,17 @@ mod native {
                 z_index: None,
             };
             self.validate_target_policy(&target)?;
+            if scope.profile == Some(NavigationProfile::WecomWorkbenchRobotOnly) {
+                use windows_sys::Win32::UI::{
+                    Input::KeyboardAndMouse::IsWindowEnabled,
+                    WindowsAndMessaging::GetLastActivePopup,
+                };
+                let hwnd = scope.hwnd as usize as *mut _;
+                // A modal or disabled main window cannot establish a current workbench.
+                if unsafe { IsWindowEnabled(hwnd) == 0 || GetLastActivePopup(hwnd) != hwnd } {
+                    return Err(refused());
+                }
+            }
             if scope
                 .profile
                 .is_some_and(|profile| !profile.permits_executable(&target.app_name))

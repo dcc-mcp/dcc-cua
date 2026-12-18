@@ -286,6 +286,7 @@ impl TaskSurface {
 }
 
 struct TaskProposal {
+    navigation_profile: Option<dcc_cua_protocol::guide::NavigationProfile>,
     admission: coordination::Admission,
     trace: journal::Trace,
     runtime_lease: Option<std::fs::File>,
@@ -832,6 +833,7 @@ impl TaskAuthorizationServer {
             },
         )?;
         let proposal = TaskProposal {
+            navigation_profile: input.navigation_profile,
             admission,
             trace,
             runtime_lease,
@@ -1145,6 +1147,19 @@ impl TaskAuthorizationServer {
         {
             return Err(format!(
                 "Host method {method:?} is outside the configured task method scope"
+            ));
+        }
+        if let Some(profile) = proposal.navigation_profile
+            && matches!(method.as_str(), "navigation_observe" | "navigation_click")
+            && (!params["index"]
+                .as_u64()
+                .and_then(|i| u8::try_from(i).ok())
+                .is_some_and(|i| profile.permits_index(i))
+                || (params["host_diagnostics"] == true
+                    && !proposal.registration.allowed_actions.is_empty()))
+        {
+            return Ok(tool_result(
+                json!({"ok":false,"status":"authorization_denied","automatic_retry":false}),
             ));
         }
         if method == "change_window_state"
@@ -1476,6 +1491,15 @@ async fn open_task_session(
     .await
     .map_err(|_| startup_timeout("Host hello", TASK_STARTUP_TIMEOUT_MS))?
     .map_err(|error| format!("DCC-CUA task startup failed during Host hello: {error}"))?;
+    if proposal.navigation_profile
+        == Some(dcc_cua_protocol::guide::NavigationProfile::WecomWorkbenchRobotOnly)
+        && !client
+            .capabilities()
+            .iter()
+            .any(|cap| cap == "scoped_navigation_bot_v1")
+    {
+        return Err("local Host lacks scoped_navigation_bot_v1".into());
+    }
     if proposal.allowed_methods == ["navigation_observe"]
         && !client
             .capabilities()
@@ -1687,8 +1711,8 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
 
 fn validate_task_method_params(method: &str, params: &Value) -> Result<(), String> {
     if method == "navigation_observe" {
-        let q: dcc_cua_protocol::guide::GuideQuery =
-            serde_json::from_value(params.clone()).map_err(|_| "navigation requires only index")?;
+        let q: dcc_cua_protocol::guide::NavigationObserve = serde_json::from_value(params.clone())
+            .map_err(|_| "navigation accepts an index and optional read-only host_diagnostics")?;
         if q.index > 1 {
             return Err("invalid navigation step".into());
         }

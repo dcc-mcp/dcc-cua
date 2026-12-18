@@ -95,7 +95,7 @@ pub use task_authorization::{
     TrustedTaskAuthorizationHostError, TrustedTaskAuthorizationLease,
     TrustedTaskAuthorizationLeaseValidationRequest, TrustedTaskAuthorizationRequest,
     TrustedTaskAuthorizationStatus, TrustedTaskAuthorizationValidationDecision,
-    TrustedTaskAuthorizationValidationRequest, valid_navigation_scope,
+    TrustedTaskAuthorizationValidationRequest, valid_navigation_scope, valid_profile_scope,
 };
 pub use task_authorization_broker::{
     TrustedTaskAuthorizationBrokerError, TrustedTaskAuthorizationIssuer,
@@ -157,6 +157,8 @@ pub const HOST_CAPABILITIES: &[&str] = &[
     "guide_target_v1",
     "scoped_navigation_v1",
     "scoped_navigation_hints_v1",
+    "scoped_navigation_bot_v1",
+    "scoped_navigation_host_diagnostics_v1",
     "connection_scoped_sessions",
     "multi_agent_sessions",
     "isolated_runtime_sessions",
@@ -272,6 +274,8 @@ pub fn host_capabilities(cursor_controls_available: bool) -> Vec<&'static str> {
                 && (*capability != "guide_target_v1" || cfg!(windows))
                 && (*capability != "scoped_navigation_v1" || cfg!(windows))
                 && (*capability != "scoped_navigation_hints_v1" || cfg!(windows))
+                && (*capability != "scoped_navigation_bot_v1" || cfg!(windows))
+                && (*capability != "scoped_navigation_host_diagnostics_v1" || cfg!(windows))
                 && (!capability.starts_with("input_backend:windows.") || cfg!(windows))
         })
         .collect()
@@ -308,6 +312,17 @@ struct GuideTargetParams {
     task_grant_id: String,
     window_capability: String,
     index: u8,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NavigationObserveParams {
+    session_id: String,
+    task_grant_id: String,
+    window_capability: String,
+    index: u8,
+    #[serde(default)]
+    host_diagnostics: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -528,7 +543,7 @@ enum Request {
         idle_timeout_ms: u64,
     },
     GuideTarget(GuideTargetParams),
-    NavigationObserve(GuideTargetParams),
+    NavigationObserve(NavigationObserveParams),
     NavigationClick(NavigationClickParams),
     GetWindowState {
         session_id: String,

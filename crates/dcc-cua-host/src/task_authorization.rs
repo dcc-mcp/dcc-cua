@@ -61,8 +61,10 @@ impl TrustedTaskAuthorizationBrowserScope {
 
 impl TrustedTaskActionScope {
     pub fn is_navigation(&self) -> bool {
-        self.action == "navigation_click"
-            && self.input_kind == "navigation"
+        matches!(
+            self.action.as_str(),
+            "navigation_click" | "navigation_click_bot"
+        ) && self.input_kind == "navigation"
             && self.authorization_category == "navigation"
             && !self.secret_input
             && self.browser_origin.is_none()
@@ -786,9 +788,21 @@ fn validation_request(
 }
 
 pub fn valid_navigation_scope(methods: &[String], actions: &[TrustedTaskActionScope]) -> bool {
+    valid_profile_scope(
+        dcc_cua_protocol::guide::NavigationProfile::WecomWorkbenchRobot,
+        methods,
+        actions,
+    )
+}
+
+pub fn valid_profile_scope(
+    profile: dcc_cua_protocol::guide::NavigationProfile,
+    methods: &[String],
+    actions: &[TrustedTaskActionScope],
+) -> bool {
     (methods == ["navigation_observe"] && actions.is_empty())
         || (dcc_cua_protocol::guide::navigation_methods(methods)
-            && matches!(actions,[a] if a.is_navigation()))
+            && matches!(actions,[a] if a.is_navigation() && a.action == profile.action()))
 }
 
 pub(crate) fn valid_scoped_methods(
@@ -797,8 +811,10 @@ pub(crate) fn valid_scoped_methods(
     scope: Option<&dcc_cua_core::GuideScope>,
 ) -> bool {
     match scope {
-        Some(s) if s.navigation_profile().is_some() => valid_navigation_scope(methods, actions),
-        Some(_) => methods == ["guide_target"] && actions.is_empty(),
+        Some(s) => match s.navigation_profile() {
+            Some(profile) => valid_profile_scope(profile, methods, actions),
+            None => methods == ["guide_target"] && actions.is_empty(),
+        },
         None => {
             !methods.iter().any(|m| {
                 matches!(

@@ -62,21 +62,41 @@ pub struct GuideQuery {
 #[serde(rename_all = "snake_case")]
 pub enum NavigationProfile {
     WecomWorkbenchRobot,
+    WecomWorkbenchRobotOnly,
 }
 
 impl NavigationProfile {
+    pub fn first_index(self) -> u8 {
+        match self {
+            Self::WecomWorkbenchRobot => 0,
+            Self::WecomWorkbenchRobotOnly => 1,
+        }
+    }
+
+    pub fn permits_index(self, index: u8) -> bool {
+        (self.first_index()..=1).contains(&index)
+    }
+
+    pub fn action(self) -> &'static str {
+        match self {
+            Self::WecomWorkbenchRobot => "navigation_click",
+            Self::WecomWorkbenchRobotOnly => "navigation_click_bot",
+        }
+    }
+
     pub fn permits_executable(self, name: &str) -> bool {
         match self {
             Self::WecomWorkbenchRobot => ["WXWork.exe", "WeCom.exe"]
                 .iter()
                 .any(|n| name.eq_ignore_ascii_case(n)),
+            Self::WecomWorkbenchRobotOnly => name.eq_ignore_ascii_case("WXWork.exe"),
         }
     }
 
     pub fn targets(self) -> Vec<GuideTarget> {
         use GuideRole::*;
         let names = match self {
-            Self::WecomWorkbenchRobot => ["工作台", "智能机器人"],
+            Self::WecomWorkbenchRobot | Self::WecomWorkbenchRobotOnly => ["工作台", "智能机器人"],
         };
         names
             .into_iter()
@@ -86,6 +106,14 @@ impl NavigationProfile {
             })
             .collect()
     }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationObserve {
+    pub index: u8,
+    #[serde(default)]
+    pub host_diagnostics: bool,
 }
 
 #[derive(Deserialize)]

@@ -2,6 +2,28 @@ use super::*;
 use dcc_cua_platform_windows::ExactWindowPixelInstanceEvidence;
 const PROFILE: NavigationProfile = NavigationProfile::WecomWorkbenchRobot;
 
+#[test]
+fn navigation_bot_only_never_accepts_step_zero_another_profile_or_replay() {
+    let profile = NavigationProfile::WecomWorkbenchRobotOnly;
+    assert!(!profile.permits_index(0));
+    assert!(!profile.permits_executable("WeCom.exe"));
+    let mut task = NavigationState::<()>::new(profile);
+    assert!(task.observe(profile, 0).is_err());
+    assert!(task.observe(PROFILE, 1).is_err());
+    task.observe(profile, 1).unwrap();
+    task.latest = ready().latest;
+    assert!(task.consume(profile, 0, "one-use", Instant::now()).is_err());
+    task.latest = ready().latest;
+    task.consume(profile, 1, "one-use", Instant::now()).unwrap();
+    assert!(task.observe(profile, 1).is_err());
+    assert!(task.consume(profile, 1, "one-use", Instant::now()).is_err());
+    assert!(
+        NavigationState::<()>::new(PROFILE)
+            .observe(PROFILE, 1)
+            .is_err()
+    );
+}
+
 fn ready() -> NavigationState<()> {
     let mut task = NavigationState::new(PROFILE);
     task.latest = Some(Observation {

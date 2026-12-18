@@ -2,7 +2,32 @@
 
 Use the DCC-MCP ui-control adapter with an explicit navigation authorization and the pinned local runtime. Reuse the build instructions in [Window-scoped guidance](guide-target.md). Require `scoped_navigation_v1` in `manifest.host.capabilities`. Use one `task-jsonl --via local` connection. Existing read-only guide leases remain ineligible for input.
 
-The only current profile is `wecom_workbench_robot`. It admits an exact authorized WXWork.exe or WeCom.exe main window. The adapter owns any separately authorized foreground transition. No navigation method activates or restores a window. The profile fixes step 0 to 工作台 and step 1 to 智能机器人. Never send credentials. The caller must stop before creation, configuration, authorization, sending or credential entry.
+The two-step profile is `wecom_workbench_robot`. It admits an exact authorized WXWork.exe or WeCom.exe main window. The adapter owns any separately authorized foreground transition. No navigation method activates or restores a window. The profile fixes step 0 to 工作台 and step 1 to 智能机器人. Never send credentials. The caller must stop before creation, configuration, authorization, sending or credential entry.
+
+## Start from an already open workbench
+
+Require `scoped_navigation_bot_v1`. Use a fresh `wecom_workbench_robot_only` task for the ordinary, unowned WXWork.exe main window (WeWorkWindow). Only index 1 is legal. This profile never activates the window or dispatches index 0. It cannot consume an earlier task's reference.
+
+For location without input, request only `navigation_observe` with `allowed_actions: []`. To opt into the optional child-host flags, require `scoped_navigation_host_diagnostics_v1` and explicitly set `host_diagnostics` on that observation.
+
+```jsonl
+{"id":1,"name":"start_task","arguments":{"application_label":"企业微信","surface":"window","target_process_id":123,"target_window_handle":456,"observation_mode":"semantic","navigation_profile":"wecom_workbench_robot_only","allowed_methods":["navigation_observe"],"allowed_actions":[]}}
+{"id":2,"name":"dcc_cua_task_call","arguments":{"task_id":"<task_id>","method":"navigation_observe","params":{"index":1,"host_diagnostics":true}}}
+{"id":3,"name":"stop_task","arguments":{"task_id":"<task_id>"}}
+```
+
+The optional `host_diagnostics` object contains only `has_same_process_child` and `has_other_process_child`. These booleans describe native child HWNDs, including descendants. They cannot establish which process provides a specific label. The lookup stays in the bound PID. A negative match may still carry the flags. A click-capable task cannot request them.
+
+Only after independent, explicit authorization for opening the second entry, use this separate task. Check each reply before continuing. The binding, cleanup, timeout and handoff rules below also apply.
+
+```jsonl
+{"id":1,"name":"start_task","arguments":{"application_label":"企业微信","surface":"window","target_process_id":123,"target_window_handle":456,"observation_mode":"semantic","navigation_profile":"wecom_workbench_robot_only","allowed_methods":["navigation_observe","navigation_click"],"allowed_actions":[{"action":"navigation_click_bot","input_kind":"navigation","authorization_category":"navigation","secret_input":false}]}}
+{"id":2,"name":"dcc_cua_task_call","arguments":{"task_id":"<task_id>","method":"navigation_observe","params":{"index":1}}}
+{"id":3,"name":"dcc_cua_task_call","arguments":{"task_id":"<task_id>","method":"navigation_click","params":{"index":1,"target_ref":"<fresh_ref>"}}}
+{"id":4,"name":"stop_task","arguments":{"task_id":"<task_id>"}}
+```
+
+The runtime requires a single selected or pressed 工作台 control on the left navigation rail. The unique bot control must belong to the named workbench navigation container and expose invoke or unselected selection-item support. The active item, target, ancestor identities, roles, geometry and provider point must remain stable at delivery. Without positive evidence, the result can only be a hint or a refusal. Do not replay the first step.
 
 ## Read-only hints
 
@@ -37,7 +62,7 @@ Run the focused headless checks from the same PowerShell build shell.
 vx cargo test --locked --lib -p dcc-cua-cli -p dcc-cua-host -p dcc-cua-core -p dcc-cua-platform-windows -- guide_tests guide:: observation_only_authorization_ public_tool_schema_advertises_closed_pixel_actions task_call_scope_rejects_methods_not_declared_by_the_agent task_call_schema_advertises_scoped_diffing_params accessibility_snapshot_params_are_validated minimize_cannot_escape_declared_method_scope_or_start_fence navigation_tests
 ```
 
-The fixture tests cover protocol validation, authority isolation and reference consumption. They do not activate a live window or establish which controls a particular client version exposes.
+The Windows tests include an in-process UIAutomationCore fragment with no HWND, account or input. They translate the runtime's actual COM predicates to UiaFind conditions and validate native match count and physical rectangles. Run just this fixture with `vx cargo test --locked --lib -p dcc-cua-platform-windows guide::hints::tests::provider`. The test controls expose no working mutations. These tests do not cover a real window attachment, physical delivery or which labels a particular client exposes. An allocated empty Name can match the exact HelpText alias. A null Name and a label with a shortcut suffix can fail the comparison.
 
 To keep earlier previews intact, use the following commands from the repository root in the same build shell. Pin the resulting absolute path and verify its capabilities before opening a task.
 

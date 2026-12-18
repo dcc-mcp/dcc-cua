@@ -359,7 +359,7 @@ fn collect_windows(
 }
 
 #[cfg(windows)]
-fn window_class_name(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<String> {
+pub(crate) fn window_class_name(hwnd: windows_sys::Win32::Foundation::HWND) -> Option<String> {
     use windows_sys::Win32::UI::WindowsAndMessaging::GetClassNameW;
 
     let mut buffer = [0_u16; 256];

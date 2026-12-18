@@ -46,7 +46,7 @@ fn permission(
 
 pub(super) async fn observe(
     sessions: &mut HashMap<String, HostSession>,
-    p: GuideTargetParams,
+    p: NavigationObserveParams,
 ) -> Reply {
     let host = authorized_session(
         sessions,
@@ -57,16 +57,23 @@ pub(super) async fn observe(
     .await?;
     #[cfg(not(windows))]
     {
-        let _ = host;
+        let _ = (host, p.index, p.host_diagnostics);
         Err(refused())
     }
     #[cfg(windows)]
     {
         let (scope, lifetime) = permission(host)?;
         let lease = host.task_authorization.as_ref().ok_or_else(refused)?;
+        if !scope
+            .navigation_profile()
+            .is_some_and(|profile| profile.permits_index(p.index))
+            || (p.host_diagnostics && !lease.allowed_actions.is_empty())
+        {
+            return Err(refused());
+        }
         let value = if lease.allowed_actions.is_empty() {
             host.session
-                .navigation_hint(&scope, p.index, lifetime)
+                .navigation_hint(&scope, p.index, lifetime, p.host_diagnostics)
                 .await?
         } else {
             host.session
@@ -104,6 +111,10 @@ pub(super) async fn click(
             return Err(refused());
         }
         let (scope, lifetime) = permission(host)?;
+        let profile = scope.navigation_profile().ok_or_else(refused)?;
+        if !profile.permits_index(p.index) {
+            return Err(refused());
+        }
         let _turn = acquire_raw_input_turn(true).await?;
         revalidate_queued_window_mutation(host).await?;
         let confirmation = TrustedActionConfirmationRequest::for_bound_window_action_value(
@@ -119,7 +130,7 @@ pub(super) async fn click(
                 None,
             ),
             "navigate",
-            json!({"action":"navigation_click","input_kind":"navigation","authorization_category":"navigation",
+            json!({"action":profile.action(),"input_kind":"navigation","authorization_category":"navigation",
                 "index":p.index,"target_ref":p.target_ref}),
         )?;
         if crate::task_authorization::authorize_window_confirmation(security, host, confirmation)

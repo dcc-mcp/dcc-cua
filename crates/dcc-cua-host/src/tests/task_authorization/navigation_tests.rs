@@ -1,6 +1,32 @@
 use super::*;
 
 #[test]
+fn navigation_bot_action_is_not_interchangeable_with_two_step_authority() {
+    let bot = NavigationProfile::WecomWorkbenchRobotOnly;
+    let both = NavigationProfile::WecomWorkbenchRobot;
+    let methods = vec![
+        "navigation_observe".to_owned(),
+        "navigation_click".to_owned(),
+    ];
+    let mut click = navigation_action();
+    assert!(!crate::valid_profile_scope(bot, &methods, &[click.clone()]));
+    click.action = "navigation_click_bot".into();
+    assert!(crate::valid_profile_scope(bot, &methods, &[click.clone()]));
+    assert!(!crate::valid_profile_scope(
+        both,
+        &methods,
+        &[click.clone()]
+    ));
+    assert!(!crate::task_authorization::valid_scoped_methods(
+        &methods,
+        &[click.clone()],
+        None
+    ));
+    click.secret_input = true;
+    assert!(!crate::valid_profile_scope(bot, &methods, &[click]));
+}
+
+#[test]
 fn navigation_hint_scope_is_a_closed_read_only_pair() {
     let read = vec!["navigation_observe".to_owned()];
     let both = vec![

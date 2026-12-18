@@ -47,9 +47,9 @@ pub(super) fn navigation_refusal_stage(message: &str) -> &'static str {
         }
         "navigation: timeout" | "queue_timeout" => "timeout",
         s if s.starts_with("DCC-CUA task startup timed out during ") => "timeout",
-        "local Host lacks scoped_navigation_hints_v1" | "local Host lacks scoped_navigation_v1" => {
-            "capability"
-        }
+        "local Host lacks scoped_navigation_hints_v1"
+        | "local Host lacks scoped_navigation_v1"
+        | "local Host lacks scoped_navigation_bot_v1" => "capability",
         "guide_target requires explicit --via local and a directly bound task"
         | "guide_target requires the local task Host" => "local_route",
         "navigation requires a fixed profile, exact semantic window and only its dedicated action and methods" => {
@@ -98,9 +98,13 @@ pub(super) fn validate_task_start(
             .iter()
             .any(TrustedTaskActionScope::is_navigation)
     {
-        if !navigation
-            || !dcc_cua_host::valid_navigation_scope(&input.allowed_methods, &input.allowed_actions)
-            || input.guide_targets.is_some()
+        if !input.navigation_profile.is_some_and(|profile| {
+            dcc_cua_host::valid_profile_scope(
+                profile,
+                &input.allowed_methods,
+                &input.allowed_actions,
+            )
+        }) || input.guide_targets.is_some()
             || host_derived_target
             || input.surface != TaskSurface::Window
             || input.observation_mode != TaskObservationMode::Semantic

@@ -7,18 +7,19 @@ pub(super) struct Query<'a> {
     pub uia: &'a IUIAutomation2,
     pub root: &'a IUIAutomationElement,
     pub index: u8,
+    pub profile: dcc_cua_protocol::guide::NavigationProfile,
     pub state: ExactWindowNativeState,
     pub label: &'a str,
     pub window: [i32; 4],
 }
 
 #[derive(Clone, Copy)]
-struct Geometry {
-    role: UIA_CONTROLTYPE_ID,
-    rect: [i32; 4],
+pub(super) struct Geometry {
+    pub(super) role: UIA_CONTROLTYPE_ID,
+    pub(super) rect: [i32; 4],
 }
 
-fn contains([x, y, w, h]: [i32; 4], [a, b, c, d]: [i32; 4]) -> bool {
+pub(super) fn contains([x, y, w, h]: [i32; 4], [a, b, c, d]: [i32; 4]) -> bool {
     w > 0
         && h > 0
         && c > 0
@@ -29,7 +30,7 @@ fn contains([x, y, w, h]: [i32; 4], [a, b, c, d]: [i32; 4]) -> bool {
         && i64::from(b) + i64::from(d) <= i64::from(y) + i64::from(h)
 }
 
-fn navigation_container(
+pub(super) fn navigation_container(
     index: u8,
     window: [i32; 4],
     dpi: u32,
@@ -71,59 +72,60 @@ fn navigation_container(
     }
 }
 
-impl Query<'_> {
-    fn broad(&self, strict: &IUIAutomationCondition) -> Result<IUIAutomationCondition> {
-        // The provider compares BSTRs. No Name, HelpText, Value or Legacy text
-        // property is cached or read, including on rejected candidates.
-        unsafe {
-            let u = self.uia;
-            let prop = |id, v: VARIANT| u.CreatePropertyCondition(id, &v);
-            let exact = |id| prop(id, self.label.into());
-            let empty = prop(UIA_NamePropertyId, "".into())?;
-            let legacy = u.CreateAndCondition(
-                &prop(
-                    UIA_IsLegacyIAccessiblePatternAvailablePropertyId,
-                    true.into(),
-                )?,
-                &exact(UIA_LegacyIAccessibleNamePropertyId)?,
-            )?;
-            let alias = u.CreateAndCondition(
-                &empty,
-                &u.CreateOrCondition(&legacy, &exact(UIA_HelpTextPropertyId)?)?,
-            )?;
-            let name = u.CreateOrCondition(&exact(UIA_NamePropertyId)?, &alias)?;
-            let kind = |id: UIA_CONTROLTYPE_ID| prop(UIA_ControlTypePropertyId, id.0.into());
-            let mut roles = kind(UIA_TextControlTypeId)?;
-            for id in [
-                UIA_ImageControlTypeId,
-                UIA_PaneControlTypeId,
-                UIA_GroupControlTypeId,
-                UIA_CustomControlTypeId,
-                UIA_ButtonControlTypeId,
-                UIA_ListItemControlTypeId,
-                UIA_TabItemControlTypeId,
-                UIA_HyperlinkControlTypeId,
-                UIA_MenuItemControlTypeId,
-                UIA_TreeItemControlTypeId,
-                UIA_ToolBarControlTypeId,
-            ] {
-                roles = u.CreateOrCondition(&roles, &kind(id)?)?;
-            }
-            let mut filter = u.CreateOrCondition(strict, &u.CreateAndCondition(&roles, &name)?)?;
-            for condition in [
-                prop(
-                    UIA_ProcessIdPropertyId,
-                    (self.state.process_id as i32).into(),
-                )?,
-                prop(UIA_IsPasswordPropertyId, false.into())?,
-            ] {
-                filter = u.CreateAndCondition(&filter, &condition)?;
-            }
-            Ok(filter)
+pub(super) fn broad(
+    u: &IUIAutomation2,
+    label: &str,
+    pid: i32,
+    strict: &IUIAutomationCondition,
+) -> Result<IUIAutomationCondition> {
+    // The provider compares BSTRs. No Name, HelpText, Value or Legacy text
+    // property is cached or read, including on rejected candidates.
+    unsafe {
+        let prop = |id, v: VARIANT| u.CreatePropertyCondition(id, &v);
+        let exact = |id| prop(id, label.into());
+        let empty = prop(UIA_NamePropertyId, "".into())?;
+        let legacy = u.CreateAndCondition(
+            &prop(
+                UIA_IsLegacyIAccessiblePatternAvailablePropertyId,
+                true.into(),
+            )?,
+            &exact(UIA_LegacyIAccessibleNamePropertyId)?,
+        )?;
+        let alias = u.CreateAndCondition(
+            &empty,
+            &u.CreateOrCondition(&legacy, &exact(UIA_HelpTextPropertyId)?)?,
+        )?;
+        let name = u.CreateOrCondition(&exact(UIA_NamePropertyId)?, &alias)?;
+        let kind = |id: UIA_CONTROLTYPE_ID| prop(UIA_ControlTypePropertyId, id.0.into());
+        let mut roles = kind(UIA_TextControlTypeId)?;
+        for id in [
+            UIA_ImageControlTypeId,
+            UIA_PaneControlTypeId,
+            UIA_GroupControlTypeId,
+            UIA_CustomControlTypeId,
+            UIA_ButtonControlTypeId,
+            UIA_ListItemControlTypeId,
+            UIA_TabItemControlTypeId,
+            UIA_HyperlinkControlTypeId,
+            UIA_MenuItemControlTypeId,
+            UIA_TreeItemControlTypeId,
+            UIA_ToolBarControlTypeId,
+        ] {
+            roles = u.CreateOrCondition(&roles, &kind(id)?)?;
         }
+        let mut filter = u.CreateOrCondition(strict, &u.CreateAndCondition(&roles, &name)?)?;
+        for condition in [
+            prop(UIA_ProcessIdPropertyId, pid.into())?,
+            prop(UIA_IsPasswordPropertyId, false.into())?,
+        ] {
+            filter = u.CreateAndCondition(&condition, &filter)?;
+        }
+        Ok(filter)
     }
+}
 
-    fn geometry(&self, node: &IUIAutomationElement) -> Result<Option<Geometry>> {
+impl Query<'_> {
+    pub(super) fn geometry(&self, node: &IUIAutomationElement) -> Result<Option<Geometry>> {
         unsafe {
             if node.CachedProcessId()? != self.state.process_id as i32
                 || node.CachedIsPassword()?.as_bool()
@@ -193,9 +195,11 @@ impl Query<'_> {
             if !active() {
                 return Ok(Match::Unavailable);
             }
-            let matches =
-                self.root
-                    .FindAllBuildCache(TreeScope_Descendants, &self.broad(strict)?, &cache)?;
+            let matches = self.root.FindAllBuildCache(
+                TreeScope_Descendants,
+                &broad(u, self.label, self.state.process_id as i32, strict)?,
+                &cache,
+            )?;
             let count = matches.Length()?;
             if !active() {
                 return Ok(Match::Unavailable);
@@ -307,6 +311,17 @@ impl Query<'_> {
                         };
                         hit.chain.push((info.role.0, info.rect, id));
                     }
+                    if self.profile
+                        == dcc_cua_protocol::guide::NavigationProfile::WecomWorkbenchRobotOnly
+                    {
+                        if !active() {
+                            return Ok(Match::Unavailable);
+                        }
+                        let Some(proof) = workbench::prove(self, a, &cache, active)? else {
+                            return Ok(Match::Hint(label.rect));
+                        };
+                        hit.chain.extend(proof);
+                    }
                     return Ok(Match::Navigable(hit));
                 }
                 if !is_action
@@ -339,7 +354,7 @@ fn reject_count(count: i32, action: bool) -> Option<Match> {
     }
 }
 
-fn item_size([_, _, w, h]: [i32; 4], window: [i32; 4], dpi: u32) -> bool {
+pub(super) fn item_size([_, _, w, h]: [i32; 4], window: [i32; 4], dpi: u32) -> bool {
     w > 0
         && h > 0
         && w <= window[2] / 2

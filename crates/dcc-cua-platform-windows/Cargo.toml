@@ -55,3 +55,7 @@ windows = { version = "0.58", features = [
 
 [dev-dependencies]
 rstest.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.58", features = ["implement"] }
+windows-core = "0.58"

@@ -4,7 +4,10 @@ use crate::{
 };
 use dcc_cua_protocol::guide::{GuideRole, GuideTarget};
 mod hints;
+mod hosts;
 mod navigation;
+pub use hosts::{HostDiagnostics, host_diagnostics};
+mod workbench;
 pub use navigation::NavigationHit;
 use windows::{
     Win32::{
@@ -90,18 +93,21 @@ pub fn locate_navigation(
     index: u8,
     active: impl Fn() -> bool,
 ) -> Match {
+    if !profile.permits_index(index) {
+        return Match::Unavailable;
+    }
     let targets = profile.targets();
     let Some(target) = targets.get(usize::from(index)) else {
         return Match::Unavailable;
     };
-    query_scoped(state, target, active, Some(index))
+    query_scoped(state, target, active, Some((profile, index)))
 }
 
 fn query_scoped(
     state: ExactWindowNativeState,
     selector: &GuideTarget,
     active: impl Fn() -> bool,
-    navigation: Option<u8>,
+    navigation: Option<(dcc_cua_protocol::guide::NavigationProfile, u8)>,
 ) -> Match {
     let Ok(_dpi) = ThreadDpiAwarenessGuard::per_monitor_v2() else {
         return Match::Unavailable;
@@ -142,48 +148,21 @@ fn query_scoped(
             if root.CachedProcessId()? != pid || root.CachedNativeWindowHandle()? != hwnd {
                 return Ok(Match::Unavailable);
             }
-            let role = |r| {
-                uia.CreatePropertyCondition(
-                    UIA_ControlTypePropertyId,
-                    &VARIANT::from(control_type(r)),
-                )
-            };
-            let Some((&first, rest)) = selector.roles.split_first() else {
-                return Ok(Match::Unavailable);
-            };
-            let mut condition = role(first)?;
-            for &item in rest {
-                condition = uia.CreateOrCondition(&condition, &role(item)?)?;
-            }
-            let name = uia.CreatePropertyCondition(
-                UIA_NamePropertyId,
-                &VARIANT::from(selector.name.as_str()),
-            )?;
-            condition = if navigation.is_some() {
-                navigation::predicate(&uia, &condition, &name, &selector.name)?
-            } else {
-                uia.CreateAndCondition(&condition, &name)?
-            };
-            for (property, value) in [
-                (UIA_ProcessIdPropertyId, VARIANT::from(pid)),
-                (UIA_IsPasswordPropertyId, VARIANT::from(false)),
-            ] {
-                let exact = uia.CreatePropertyCondition(property, &value)?;
-                condition = uia.CreateAndCondition(&condition, &exact)?;
-            }
+            let condition = scoped_condition(&uia, selector, pid, navigation.is_some())?;
             let cache = uia.CreateCacheRequest()?;
             cache.SetTreeScope(TreeScope_Element)?;
             cache.SetAutomationElementMode(AutomationElementMode_None)?;
             cache.AddProperty(UIA_BoundingRectanglePropertyId)?;
             cache.AddProperty(UIA_IsOffscreenPropertyId)?;
             cache.AddProperty(UIA_IsEnabledPropertyId)?;
-            if let Some(index) = navigation {
+            if let Some((profile, index)) = navigation {
                 let query = hints::Query {
                     uia: &uia,
                     root: &root,
                     state,
                     index,
                     label: &selector.name,
+                    profile,
                     window,
                 };
                 return query.resolve(&condition, &current);
@@ -207,6 +186,41 @@ fn query_scoped(
             Ok(result)
         };
         query().unwrap_or(Match::Unavailable)
+    }
+}
+
+fn scoped_condition(
+    uia: &IUIAutomation2,
+    selector: &GuideTarget,
+    pid: i32,
+    use_navigation: bool,
+) -> windows::core::Result<IUIAutomationCondition> {
+    unsafe {
+        let role = |r| {
+            uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &VARIANT::from(control_type(r)))
+        };
+        let Some((&first, rest)) = selector.roles.split_first() else {
+            return uia.CreateFalseCondition();
+        };
+        let mut condition = role(first)?;
+        for &item in rest {
+            condition = uia.CreateOrCondition(&condition, &role(item)?)?;
+        }
+        let name = uia
+            .CreatePropertyCondition(UIA_NamePropertyId, &VARIANT::from(selector.name.as_str()))?;
+        condition = if use_navigation {
+            navigation::predicate(uia, &condition, &name, &selector.name)?
+        } else {
+            uia.CreateAndCondition(&condition, &name)?
+        };
+        for (property, value) in [
+            (UIA_ProcessIdPropertyId, VARIANT::from(pid)),
+            (UIA_IsPasswordPropertyId, VARIANT::from(false)),
+        ] {
+            let exact = uia.CreatePropertyCondition(property, &value)?;
+            condition = uia.CreateAndCondition(&exact, &condition)?;
+        }
+        Ok(condition)
     }
 }
 

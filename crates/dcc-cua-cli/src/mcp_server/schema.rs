@@ -80,7 +80,7 @@ pub(super) fn task_action_scope_schema() -> Value {
             native_frame_scope_schema(),
             native_menu_dismiss_scope_schema(),
             {"type":"object","additionalProperties":false,"required":required,
-             "properties":{"action":{"const":"navigation_click"},"input_kind":{"const":"navigation"},
+             "properties":{"action":{"enum":["navigation_click","navigation_click_bot"]},"input_kind":{"const":"navigation"},
                 "authorization_category":{"const":"navigation"},"secret_input":{"const":false}}},
             capture_preparation_scope_schema(),
             recording_audio::scope_schema(),
@@ -294,15 +294,20 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 }, {
                     "if":{"anyOf":[{"required":["navigation_profile"]},
                         {"properties":{"allowed_methods":{"contains":{"enum":["navigation_observe","navigation_click"]}}}},
-                        {"properties":{"allowed_actions":{"contains":{"properties":{"action":{"const":"navigation_click"}}}}}}]},
+                        {"properties":{"allowed_actions":{"contains":{"properties":{"action":{"enum":["navigation_click","navigation_click_bot"]}}}}}}]},
                     "then":{"required":["navigation_profile","target_process_id","target_window_handle"],"properties":{
                         "surface":{"const":"window"},"observation_mode":{"const":"semantic"}},
                         "oneOf":[{"properties":{"allowed_methods":{"const":["navigation_observe"]},"allowed_actions":{"maxItems":0}}},
                         {"properties":{
                         "surface":{"const":"window"},"observation_mode":{"const":"semantic"},
                         "allowed_methods":{"minItems":2,"maxItems":2,"items":{"enum":["navigation_observe","navigation_click"]}},
-                        "allowed_actions":{"minItems":1,"maxItems":1,"items":{"properties":{"action":{"const":"navigation_click"}}}}
-                    }}]}
+                        "allowed_actions":{"minItems":1,"maxItems":1}
+                    },"oneOf":[
+                        {"properties":{"navigation_profile":{"const":"wecom_workbench_robot"},
+                            "allowed_actions":{"items":{"properties":{"action":{"const":"navigation_click"}}}}}},
+                        {"properties":{"navigation_profile":{"const":"wecom_workbench_robot_only"},
+                            "allowed_actions":{"items":{"properties":{"action":{"const":"navigation_click_bot"}}}}}}
+                    ]}]}
                 }, {
                     "if":{"anyOf":[
                         {"required":["allow_capture_preparation"],"properties":{"allow_capture_preparation":{"const":true}}},
@@ -374,7 +379,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                                 "items":{"enum":["button","tab_item","list_item","hyperlink","menu_item","tree_item"]}}
                         }}
                     },
-                    "navigation_profile":{"const":"wecom_workbench_robot","description":"Windows local only. Use navigation_observe alone for non-actionable hints or authorize both ordered navigation steps with fresh, single-use target references."},
+                    "navigation_profile":{"enum":["wecom_workbench_robot","wecom_workbench_robot_only"],"description":"Windows local only. The robot-only profile accepts index 1 exclusively and requires independent navigation_click_bot authority plus proof of a selected Workbench. Either profile supports read-only observation."},
                     "allow_recording": {"type":"boolean","default":false,
                         "description":"Explicit native pixels video-only permission. Requires recording_start/state/stop and an operator-configured DCC_CUA_RECORDING_OUTPUT_ROOT. The server allocates an immutable task directory; callers cannot configure its root."},
                     "allow_capture_preparation":{"type":"boolean","default":false,
@@ -480,7 +485,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 }, {
                     "if":{"properties":{"method":{"const":"navigation_observe"}}},
                     "then":{"properties":{"params":{"type":"object","additionalProperties":false,
-                        "required":["index"],"properties":{"index":{"enum":[0,1]}}}}}
+                        "required":["index"],"properties":{"index":{"enum":[0,1]},"host_diagnostics":{"type":"boolean","default":false,"description":"Only for a read-only navigation grant. Reports two child-host presence flags."}}}}}
                 }, {
                     "if":{"properties":{"method":{"const":"navigation_click"}}},
                     "then":{"properties":{"params":{"type":"object","additionalProperties":false,

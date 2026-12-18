@@ -25,13 +25,13 @@ impl<T> NavigationState<T> {
     pub(super) fn new(profile: NavigationProfile) -> Self {
         Self {
             profile,
-            next: 0,
+            next: profile.first_index(),
             latest: None,
         }
     }
     fn observe(&mut self, profile: NavigationProfile, index: u8) -> ComputerUseResult<()> {
         self.latest = None;
-        if self.profile != profile || index != self.next || index > 1 {
+        if self.profile != profile || index != self.next || !profile.permits_index(index) {
             return Err(refused());
         }
         Ok(())
@@ -46,7 +46,7 @@ impl<T> NavigationState<T> {
         let current = self.latest.take().ok_or_else(refused)?;
         if self.profile != profile
             || index != self.next
-            || index > 1
+            || !profile.permits_index(index)
             || current.id != id
             || now >= current.expires
         {
@@ -84,11 +84,12 @@ impl ComputerUseSession {
         scope: &GuideScope,
         index: u8,
         lifetime: Arc<crate::RecordingAuthorization>,
+        host_diagnostics: bool,
     ) -> ComputerUseResult<Value> {
         let profile = scope.profile.ok_or_else(refused)?;
         let nav = self.navigation.as_mut().ok_or_else(refused)?;
         nav.latest = None;
-        if nav.profile != profile || index > 1 {
+        if nav.profile != profile || !profile.permits_index(index) {
             return Err(refused());
         }
         let generation = interrupt_generation();
@@ -97,11 +98,23 @@ impl ComputerUseSession {
         if self.check_guide(scope, generation)? != state || lifetime.with_active(|| ()).is_err() {
             return Err(refused());
         }
-        Ok(response(match result {
+        let mut value = response(match result {
             Match::Navigable(hit) => Match::Hint(hit.bounds),
             Match::Unique(_) => Match::Unavailable,
             other => other,
-        }))
+        });
+        if host_diagnostics {
+            let diagnostic = guide::host_diagnostics(state, || {
+                interrupt_generation() == generation && lifetime.with_active(|| ()).is_ok()
+            })
+            .ok_or_else(refused)?;
+            if self.check_guide(scope, generation)? != state || lifetime.with_active(|| ()).is_err()
+            {
+                return Err(refused());
+            }
+            value["host_diagnostics"] = json!(diagnostic);
+        }
+        Ok(value)
     }
 
     pub async fn navigation_observe(

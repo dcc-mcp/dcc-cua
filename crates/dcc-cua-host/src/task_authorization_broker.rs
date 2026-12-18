@@ -159,7 +159,8 @@ impl TrustedTaskAuthorizationIssuer {
         else {
             return invalid("navigation requires an exact window");
         };
-        if !crate::task_authorization::valid_navigation_scope(
+        if !crate::task_authorization::valid_profile_scope(
+            profile,
             &registration.allowed_host_methods,
             &registration.allowed_actions,
         ) || !registration.allowed_browser_origins.is_empty()

@@ -1,6 +1,54 @@
 use super::*;
 
 #[test]
+fn navigation_bot_contract_is_independent_and_read_only_by_default() {
+    let manifest = crate::manifest::document_for_platform(cfg!(windows));
+    for capability in [
+        "scoped_navigation_bot_v1",
+        "scoped_navigation_host_diagnostics_v1",
+    ] {
+        assert_eq!(
+            manifest["host"]["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c == capability),
+            cfg!(windows)
+        );
+    }
+    let mut bot = task();
+    bot["navigation_profile"] = json!("wecom_workbench_robot_only");
+    assert!(!valid(bot.clone()));
+    bot["allowed_actions"][0]["action"] = json!("navigation_click_bot");
+    assert_eq!(valid(bot.clone()), cfg!(windows));
+    let mut wrong = bot.clone();
+    wrong["navigation_profile"] = json!("wecom_workbench_robot");
+    assert!(!valid(wrong));
+    bot["allowed_actions"] = json!([]);
+    assert!(!valid(bot.clone()));
+    bot["allowed_methods"] = json!(["navigation_observe"]);
+    assert_eq!(valid(bot), cfg!(windows));
+    validate_task_method_params(
+        "navigation_observe",
+        &json!({"index":1,"host_diagnostics":true}),
+    )
+    .unwrap();
+    for method in ["guide_target", "navigation_click"] {
+        assert!(
+            validate_task_method_params(method, &json!({"index":1,"host_diagnostics":true}))
+                .is_err()
+        );
+    }
+    assert!(
+        validate_task_method_params(
+            "navigation_observe",
+            &json!({"index":1,"host_diagnostics":"true"})
+        )
+        .is_err()
+    );
+}
+
+#[test]
 fn navigation_start_errors_use_only_static_stages() {
     for (code, expected) in [
         ("task_authorization_denied", "authorization"),

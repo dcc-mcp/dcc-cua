@@ -1,4 +1,5 @@
 use super::*;
+mod provider;
 
 #[test]
 fn navigation_hints_never_select_among_duplicates() {
