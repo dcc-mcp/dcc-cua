@@ -157,6 +157,7 @@ async fn browser_credential_permission_requires_its_secret_typing_method() {
 #[case("semantic", "content_change", "content_change")]
 #[case("semantic", "task_grant", "task_grant")]
 #[case("semantic", "task_grant", "credential")]
+#[case("semantic", "task_grant", "content_change")]
 #[case("raw_input", "raw_input", "raw_input")]
 #[tokio::test]
 async fn routine_click_requires_its_explicit_task_scope_before_core_dispatch(
@@ -234,6 +235,8 @@ async fn routine_click_requires_its_explicit_task_scope_before_core_dispatch(
         } else {
             let (response, _) = response.unwrap();
             assert_eq!(response["error"], "task_authorization_out_of_scope");
+            assert_eq!(response["policy_tier"], "task_grant");
+            assert_eq!(response["effective_authorization_category"], category);
         }
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
     }

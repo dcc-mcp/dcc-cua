@@ -205,7 +205,7 @@ pub(super) async fn handle_execute_action(
         let mut action_value = serde_json::to_value(&action).map_err(|error| {
             HostError::Protocol(format!("could not bind task authorization: {error}"))
         })?;
-        action_value["authorization_category"] = Value::String(authorization_category);
+        action_value["authorization_category"] = Value::String(authorization_category.clone());
         let confirmed_action_value = action_value.clone();
         let request = TrustedActionConfirmationRequest::for_bound_window_action_value(
             ConfirmationBinding::window(
@@ -226,7 +226,10 @@ pub(super) async fn handle_execute_action(
         )?;
         let outcome = authorize_window_confirmation(security_services, host, request).await;
         if outcome != ActionConfirmationOutcome::Allowed {
-            return Ok(action_confirmation_refusal(outcome));
+            let (mut response, attachments) = action_confirmation_refusal(outcome);
+            response["policy_tier"] = json!(safety_tier.wire_label());
+            response["effective_authorization_category"] = json!(authorization_category);
+            return Ok((response, attachments));
         }
         if safety_tier.requires_confirmation()
             && host.observation_mode == TaskObservationMode::Semantic
