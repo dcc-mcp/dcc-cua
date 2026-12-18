@@ -1190,7 +1190,7 @@ function Format-ActActionResponse($actionResult, $beforeFocus, $target) {
         $failedResponse.after_focus_runtime_id = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
       } catch {}
       try {
-        $failedResponse.control = Element-Raw $target 0 "target"
+        $failedResponse.control = Element-Raw $target 0 "target" (Resolve-Maya-Warning-Context-From-Ancestors $target)
       } catch {}
     }
     return $failedResponse
@@ -1220,7 +1220,7 @@ function Format-ActActionResponse($actionResult, $beforeFocus, $target) {
   $control = $null
   if ($null -ne $target) {
     try {
-      $control = Element-Raw $target 0 "target"
+      $control = Element-Raw $target 0 "target" (Resolve-Maya-Warning-Context-From-Ancestors $target)
     } catch {}
   }
   return @{

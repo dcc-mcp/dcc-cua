@@ -6,6 +6,26 @@ use crate::windows::UiaWorker;
 use super::{evaluate_policy_fixture, policy_fixture_test_guard};
 
 #[rstest]
+fn action_result_preserves_maya_warning_policy_context() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg(root.join("src/tests/uia_action_policy_context.ps1"))
+        .arg(root.join("assets/windows_uia_backend.ps1"))
+        .creation_flags(0x0800_0000)
+        .output()
+        .expect("run inert action policy context fixture");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[rstest]
 fn embedded_webview_child_proof_is_narrow_and_fails_closed() {
     let _guard = policy_fixture_test_guard();
     let mut worker = UiaWorker::start().expect("start webview ownership fixture worker");
