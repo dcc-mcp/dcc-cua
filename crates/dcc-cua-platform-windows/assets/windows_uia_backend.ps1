@@ -371,7 +371,7 @@ function Document-Metadata([System.Windows.Automation.AutomationElement]$root, $
   return $result
 }
 
-function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int]$depth, [string]$path) {
+function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int]$depth, [string]$path, $policyContext = $null) {
   $script:nodeCount = $script:nodeCount + 1
   $cached = if ($script:snapshotCached) { $element.Cached } else { $element.Current }
   $isPassword = [bool]$cached.IsPassword
@@ -389,6 +389,8 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     automation_id = $secretFacts.automation_id
     class_name = $secretFacts.class_name
     control_type = $controlTypeName
+    process_id = [int]$cached.ProcessId
+    maya_warning = $policyContext
   }
   $redactValue = $isPassword -or [bool]$policyFacts.secret_marker
   if ($script:snapshotCached) {
@@ -445,7 +447,7 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
         $child = $items.Item($i)
         # Chrome scope intentionally omits web Document content.
         if ($script:snapshotScope -eq "chrome" -and (Is-Document-Element $child)) { continue }
-        $children.Add((Element-Raw $child ($depth + 1) "$path.$i"))
+        $children.Add((Element-Raw $child ($depth + 1) "$path.$i" $policyContext))
       }
     } catch {}
   }
@@ -499,12 +501,41 @@ function Has-Authentication-Secret-Marker([System.Windows.Automation.AutomationE
   }
 }
 
+function Maya-Plugin-Warning-Allow-Name([string]$title) {
+  if ($title -ceq "Untrusted Plug-in Loading - Security Warning") { return "Allow" }
+  if ($title -ceq [System.Net.WebUtility]::HtmlDecode("&#19981;&#21463;&#20449;&#20219;&#30340;&#25554;&#20214;&#21152;&#36733; - &#23433;&#20840;&#35686;&#21578;")) {
+    return [System.Net.WebUtility]::HtmlDecode("&#20801;&#35768;")
+  }
+  return $null
+}
+
+# Only the native window owner supplies these facts, never the request's app label.
+function Get-Maya-Plugin-Warning-Context([System.Windows.Automation.AutomationElement]$root) {
+  try {
+    $info = $root.Current
+    if ($info.ClassName -cne "QDialog" -or $info.NativeWindowHandle -eq 0) { return $null }
+    if ($null -eq (Maya-Plugin-Warning-Allow-Name $info.Name)) { return $null }
+    [uint32]$ownerPid = 0
+    if ([DccMcpNativeUi]::GetWindowThreadProcessId([IntPtr]$info.NativeWindowHandle, [ref]$ownerPid) -eq 0 -or
+        $ownerPid -ne $info.ProcessId) { return $null }
+    $path = (Get-Process -Id ([int]$ownerPid) -ErrorAction Stop).Path
+    return @{ process_id = [int]$ownerPid; exe = [IO.Path]::GetFileName($path); title = [string]$info.Name }
+  } catch { return $null }
+}
+
 function Control-Policy-Category-From-Facts($facts) {
   if ([bool]$facts.is_password -or [bool]$facts.secret_marker) { return "credential" }
   $nonSecretSelection = Is-Non-Secret-Selection-ControlType ([string]$facts.control_type)
   $text = (([string]$facts.name) + " " + ([string]$facts.automation_id) + " " + ([string]$facts.class_name)).ToLowerInvariant()
   foreach ($needle in @("windows run", "command prompt", "powershell", "terminal")) {
     if ($text.Contains($needle)) { return "hard_deny" }
+  }
+  if ($null -ne $facts.maya_warning -and [int]$facts.process_id -gt 0 -and
+      [int]$facts.process_id -eq [int]$facts.maya_warning.process_id -and
+      [string]$facts.control_type -ceq "ControlType.Button" -and
+      [string]$facts.maya_warning.exe -ieq "maya.exe") {
+    $allowName = Maya-Plugin-Warning-Allow-Name ([string]$facts.maya_warning.title)
+    if ($null -ne $allowName -and [string]$facts.name -ceq $allowName) { return "plugin_trust" }
   }
   foreach ($needle in @("password", "credential", "authentication code", "security settings", "privacy settings")) {
     if ($text.Contains($needle)) {
@@ -552,34 +583,6 @@ function Control-Policy-Tier-From-Category([string]$category) {
   return "action_confirmation"
 }
 
-function Control-Policy-Tier([System.Windows.Automation.AutomationElement]$element) {
-  try {
-    $current = $element.Current
-    return Control-Policy-Tier-From-Facts @{
-      is_password = [bool]$current.IsPassword
-      secret_marker = Has-Authentication-Secret-Marker $element
-      name = [string]$current.Name
-      automation_id = [string]$current.AutomationId
-      class_name = [string]$current.ClassName
-      control_type = [string]$current.ControlType.ProgrammaticName
-    }
-  } catch { return "hard_deny" }
-}
-
-function Control-Policy-Category([System.Windows.Automation.AutomationElement]$element) {
-  try {
-    $current = $element.Current
-    return Control-Policy-Category-From-Facts @{
-      is_password = [bool]$current.IsPassword
-      secret_marker = Has-Authentication-Secret-Marker $element
-      name = [string]$current.Name
-      automation_id = [string]$current.AutomationId
-      class_name = [string]$current.ClassName
-      control_type = [string]$current.ControlType.ProgrammaticName
-    }
-  } catch { return "hard_deny" }
-}
-
 function Matches-Expected-Fence-From-Facts($facts, $expected) {
   if ($null -eq $expected) { return $false }
   try {
@@ -595,7 +598,7 @@ function Matches-Expected-Fence-From-Facts($facts, $expected) {
   } catch { return $false }
 }
 
-function Matches-Expected-Fence([System.Windows.Automation.AutomationElement]$element, $expected) {
+function Matches-Expected-Fence([System.Windows.Automation.AutomationElement]$element, $expected, $policyContext = $null) {
   if ($null -eq $expected) { return $false }
   try {
     $current = $element.Current
@@ -607,14 +610,24 @@ function Matches-Expected-Fence([System.Windows.Automation.AutomationElement]$el
     } else {
       $identity = $runtimeId
     }
+    $category = Control-Policy-Category-From-Facts @{
+      is_password = [bool]$current.IsPassword
+      secret_marker = Has-Authentication-Secret-Marker $element
+      name = [string]$current.Name
+      automation_id = [string]$current.AutomationId
+      class_name = [string]$current.ClassName
+      control_type = [string]$current.ControlType.ProgrammaticName
+      process_id = [int]$current.ProcessId
+      maya_warning = $policyContext
+    }
     return Matches-Expected-Fence-From-Facts @{
       identity = $identity
       is_password = [bool]$current.IsPassword
       name = [string]$current.Name
       automation_id = [string]$current.AutomationId
       class_name = [string]$current.ClassName
-      policy_tier = Control-Policy-Tier $element
-      policy_category = Control-Policy-Category $element
+      policy_tier = Control-Policy-Tier-From-Category $category
+      policy_category = $category
       process_id = [long]$current.ProcessId
       native_window_handle = [long]$current.NativeWindowHandle
     } $expected
@@ -1990,7 +2003,7 @@ function Invoke-UiaRequest($requestPayload) {
         return @{ok = $false; error = "not_found"; message = "Control not found in scoped Windows UIA window."}
       }
       $beforeFocus = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
-      if (-not (Matches-Expected-Fence $target $payload.expected_fence)) {
+      if (-not (Matches-Expected-Fence $target $payload.expected_fence (Get-Maya-Plugin-Warning-Context $actionRoot))) {
         $script:controlPathCache.Remove($cacheKey)
         return @{ok = $false; error = "stale_observation"; message = "The action-time UI Automation target changed after confirmation."}
       }
@@ -2029,13 +2042,13 @@ function Invoke-UiaRequest($requestPayload) {
       foreach ($scopeRoot in $scopeRoots) {
         $script:windowPathHints = [object]::ReferenceEquals($scopeRoot, $root)
         $cachedRoot = $scopeRoot.GetUpdatedCache($SnapshotCacheRequest)
-        $rawRoots += Element-Raw $cachedRoot 0 "0"
+        $rawRoots += Element-Raw $cachedRoot 0 "0" (Get-Maya-Plugin-Warning-Context $scopeRoot)
       }
       $script:windowPathHints = $false
       for ($pIdx = 0; $pIdx -lt $relatedPopupRoots.Count; $pIdx++) {
         try {
           $cachedPopup = $relatedPopupRoots[$pIdx].GetUpdatedCache($SnapshotCacheRequest)
-          $rawRoots += Element-Raw $cachedPopup 0 ("popup-$pIdx")
+          $rawRoots += Element-Raw $cachedPopup 0 ("popup-$pIdx") (Get-Maya-Plugin-Warning-Context $relatedPopupRoots[$pIdx])
         } catch {
           continue
         }

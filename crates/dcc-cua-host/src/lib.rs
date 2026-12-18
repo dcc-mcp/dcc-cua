@@ -979,6 +979,7 @@ impl HostAction {
                     *category,
                     "account_access"
                         | "account_security"
+                        | "plugin_trust"
                         | "content_change"
                         | "credential"
                         | "destructive"
