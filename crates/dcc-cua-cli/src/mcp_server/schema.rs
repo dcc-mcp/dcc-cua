@@ -202,6 +202,10 @@ pub(super) fn tool_definitions() -> Vec<Value> {
         "navigation_observe",
         #[cfg(windows)]
         "navigation_click",
+        #[cfg(windows)]
+        "workbench_region_prepare",
+        #[cfg(windows)]
+        "workbench_region_locate",
         "get_window_state",
         "change_window_state",
         "minimize_window",
@@ -293,11 +297,14 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "else":{"not":{"required":["guide_targets"]}}
                 }, {
                     "if":{"anyOf":[{"required":["navigation_profile"]},
-                        {"properties":{"allowed_methods":{"contains":{"enum":["navigation_observe","navigation_click"]}}}},
+                        {"properties":{"allowed_methods":{"contains":{"enum":["navigation_observe","navigation_click","workbench_region_prepare","workbench_region_locate"]}}}},
                         {"properties":{"allowed_actions":{"contains":{"properties":{"action":{"enum":["navigation_click","navigation_click_bot"]}}}}}}]},
                     "then":{"required":["navigation_profile","target_process_id","target_window_handle"],"properties":{
                         "surface":{"const":"window"},"observation_mode":{"const":"semantic"}},
-                        "oneOf":[{"properties":{"allowed_methods":{"const":["navigation_observe"]},"allowed_actions":{"maxItems":0}}},
+                        "oneOf":[{"properties":{"navigation_profile":{"const":"wecom_workbench_robot_region"},
+                            "allowed_methods":{"minItems":2,"maxItems":2,"items":{"enum":["workbench_region_prepare","workbench_region_locate"]}},
+                            "allowed_actions":{"maxItems":0}}},
+                        {"properties":{"navigation_profile":{"enum":["wecom_workbench_robot","wecom_workbench_robot_only"]},"allowed_methods":{"const":["navigation_observe"]},"allowed_actions":{"maxItems":0}}},
                         {"properties":{
                         "surface":{"const":"window"},"observation_mode":{"const":"semantic"},
                         "allowed_methods":{"minItems":2,"maxItems":2,"items":{"enum":["navigation_observe","navigation_click"]}},
@@ -379,7 +386,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                                 "items":{"enum":["button","tab_item","list_item","hyperlink","menu_item","tree_item"]}}
                         }}
                     },
-                    "navigation_profile":{"enum":["wecom_workbench_robot","wecom_workbench_robot_only"],"description":"Windows local only. The robot-only profile accepts index 1 exclusively and requires independent navigation_click_bot authority plus proof of a selected Workbench. Either profile supports read-only observation."},
+                    "navigation_profile":{"enum":["wecom_workbench_robot","wecom_workbench_robot_only","wecom_workbench_robot_region"],"description":"Windows local only. The region profile permits one user-confirmed workbench selection for local hinting only. The robot-only profile accepts index 1 and requires separate navigation_click_bot authority for input."},
                     "allow_recording": {"type":"boolean","default":false,
                         "description":"Explicit native pixels video-only permission. Requires recording_start/state/stop and an operator-configured DCC_CUA_RECORDING_OUTPUT_ROOT. The server allocates an immutable task directory; callers cannot configure its root."},
                     "allow_capture_preparation":{"type":"boolean","default":false,
@@ -482,6 +489,17 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "if":{"properties":{"method":{"const":"guide_target"}}},
                     "then":{"properties":{"params":{"type":"object","additionalProperties":false,
                         "required":["index"],"properties":{"index":{"type":"integer","minimum":0,"maximum":3}}}}}
+                }, {
+                    "if":{"properties":{"method":{"const":"workbench_region_prepare"}}},
+                    "then":{"properties":{"params":{"const":{}}}}
+                }, {
+                    "if":{"properties":{"method":{"const":"workbench_region_locate"}}},
+                    "then":{"properties":{"params":{"type":"object","additionalProperties":false,
+                        "required":["region_ref","user_confirmed","bounds"],"properties":{
+                        "region_ref":{"type":"string","format":"uuid"},"user_confirmed":{"const":true},
+                        "bounds":{"type":"object","additionalProperties":false,"required":["x","y","width","height"],"properties":{
+                            "x":{"type":"integer"},"y":{"type":"integer"},"width":{"type":"integer","minimum":32,"maximum":4096},
+                            "height":{"type":"integer","minimum":12,"maximum":4096}}}}}}}
                 }, {
                     "if":{"properties":{"method":{"const":"navigation_observe"}}},
                     "then":{"properties":{"params":{"type":"object","additionalProperties":false,

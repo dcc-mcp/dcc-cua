@@ -1,6 +1,53 @@
 use super::*;
 
 #[test]
+fn workbench_region_is_never_an_input_capability() {
+    let profile = NavigationProfile::WecomWorkbenchRobotRegion;
+    assert!(!profile.permits_index(0) && !profile.permits_index(1));
+    assert!(profile.action().is_none());
+    let methods = vec![
+        "workbench_region_prepare".into(),
+        "workbench_region_locate".into(),
+    ];
+    assert!(crate::valid_profile_scope(profile, &methods, &[]));
+    assert!(!crate::valid_profile_scope(
+        profile,
+        &methods,
+        &[navigation_action()]
+    ));
+    assert!(!crate::task_authorization::valid_scoped_methods(
+        &methods,
+        &[],
+        None
+    ));
+    assert!(!crate::valid_profile_scope(
+        NavigationProfile::WecomWorkbenchRobotOnly,
+        &methods,
+        &[]
+    ));
+    let (issuer, _) = trusted_task_authorization_broker();
+    let mut reg = browser_credential_registration(unix_time_millis() + 60_000);
+    reg.allowed_browser_origins.clear();
+    reg.allowed_host_methods = methods;
+    reg.allowed_actions.clear();
+    assert!(issuer.register(reg).is_err());
+    for method in ["workbench_region_prepare", "workbench_region_locate"] {
+        let mut args = json!({"method":method,"params":{"session_id":"session","task_grant_id":"task","window_capability":"cap"}});
+        if method == "workbench_region_locate" {
+            args["params"]["bounds"] = json!({"x":-480,"y":250,"width":320,"height":180});
+            args["params"]["region_ref"] = json!("opaque");
+            args["params"]["user_confirmed"] = json!(true);
+        }
+        let r: Request = serde_json::from_value(args.clone()).unwrap();
+        assert_eq!(r.window_method_scope().unwrap().3, method);
+        assert!(is_interruptible_connection_request(&r));
+        assert!(!is_parallel_request(&r));
+        args["params"]["input"] = json!(true);
+        assert!(serde_json::from_value::<Request>(args).is_err());
+    }
+}
+
+#[test]
 fn navigation_bot_action_is_not_interchangeable_with_two_step_authority() {
     let bot = NavigationProfile::WecomWorkbenchRobotOnly;
     let both = NavigationProfile::WecomWorkbenchRobot;

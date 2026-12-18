@@ -127,6 +127,8 @@ impl Trace {
             "accessibility_snapshot"
                 | "guide_target"
                 | "navigation_observe"
+                | "workbench_region_prepare"
+                | "workbench_region_locate"
                 | "snapshot"
                 | "verify_state"
                 | "browser_snapshot"

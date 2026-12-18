@@ -673,6 +673,13 @@ impl TaskAuthorizationServer {
             }
         }
         let allowed_browser_origins = start_contract::validate_task_start(&input, false)?;
+        if input
+            .navigation_profile
+            .is_some_and(|profile| profile.is_region())
+            && !matches!(self.source, coordination::Source::Jsonl)
+        {
+            return Err("workbench region requires interactive task-jsonl".into());
+        }
         if (input.guide_targets.is_some() || input.navigation_profile.is_some())
             && (self.host_route.via != crate::cli_args::HostRouteMode::Local
                 || owned_workflow.is_some())
@@ -1245,7 +1252,9 @@ impl TaskAuthorizationServer {
             .await;
         let response = match response {
             Ok(response) => response,
-            Err(HostClientError::Remote { code, .. }) if method.starts_with("navigation_") => {
+            Err(HostClientError::Remote { code, .. })
+                if method.starts_with("navigation_") || method.starts_with("workbench_region_") =>
+            {
                 let status = match code.as_str() {
                     "user_interrupted" => "user_interrupted",
                     "task_authorization_denied"
@@ -1279,7 +1288,10 @@ impl TaskAuthorizationServer {
             Err(error) => return Err(error.to_string()),
         };
         let mut host = response.value;
-        if method == "guide_target" || method.starts_with("navigation_") {
+        if method == "guide_target"
+            || method.starts_with("navigation_")
+            || method.starts_with("workbench_region_")
+        {
             host.as_object_mut()
                 .ok_or("invalid guide result")?
                 .remove("request_id");
@@ -1343,11 +1355,11 @@ async fn open_task_session(
         .ok_or_else(|| "task runtime lease was not issued".to_owned())?;
     let remote_endpoint = crate::resolve_host_endpoint(host_route).await;
     if let Some(endpoint) = remote_endpoint {
-        if proposal
-            .allowed_methods
-            .iter()
-            .any(|m| m == "guide_target" || m.starts_with("navigation_"))
-        {
+        if proposal.allowed_methods.iter().any(|m| {
+            m == "guide_target"
+                || m.starts_with("navigation_")
+                || m.starts_with("workbench_region_")
+        }) {
             return Err("guide_target requires the local task Host".into());
         }
         let mut grant = task_session_grant_with_receipt(proposal, None);
@@ -1491,6 +1503,16 @@ async fn open_task_session(
     .await
     .map_err(|_| startup_timeout("Host hello", TASK_STARTUP_TIMEOUT_MS))?
     .map_err(|error| format!("DCC-CUA task startup failed during Host hello: {error}"))?;
+    if proposal
+        .navigation_profile
+        .is_some_and(|profile| profile.is_region())
+        && !client
+            .capabilities()
+            .iter()
+            .any(|cap| cap == "workbench_region_v1")
+    {
+        return Err("local Host lacks workbench_region_v1".into());
+    }
     if proposal.navigation_profile
         == Some(dcc_cua_protocol::guide::NavigationProfile::WecomWorkbenchRobotOnly)
         && !client
@@ -1547,7 +1569,7 @@ async fn open_task_session(
         if proposal
             .allowed_methods
             .iter()
-            .any(|m| m == "navigation_observe")
+            .any(|m| m == "navigation_observe" || m == "workbench_region_prepare")
         {
             return start_contract::navigation_open_failure(&error).into();
         }
@@ -1591,6 +1613,7 @@ fn task_session_grant_with_receipt(
 ) -> Value {
     let browser = matches!(proposal.surface, TaskSurface::Browser);
     let guide = proposal.allowed_methods == ["guide_target"]
+        || dcc_cua_protocol::guide::region_methods(&proposal.allowed_methods)
         || proposal.allowed_methods == ["navigation_observe"]
         || dcc_cua_protocol::guide::navigation_methods(&proposal.allowed_methods);
     let allow_raw_input = proposal.registration.allowed_actions.iter().any(|scope| {
@@ -1677,7 +1700,11 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
             && surface == TaskSurface::Window
             && matches!(
                 method,
-                "guide_target" | "navigation_observe" | "navigation_click"
+                "guide_target"
+                    | "navigation_observe"
+                    | "navigation_click"
+                    | "workbench_region_prepare"
+                    | "workbench_region_locate"
             ))
         || (surface == TaskSurface::Window
             && matches!(
@@ -1710,6 +1737,16 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
 }
 
 fn validate_task_method_params(method: &str, params: &Value) -> Result<(), String> {
+    if method == "workbench_region_prepare" {
+        return (params == &json!({}))
+            .then_some(())
+            .ok_or_else(|| "workbench_region_prepare requires empty params".into());
+    }
+    if method == "workbench_region_locate" {
+        let _: dcc_cua_protocol::guide::RegionSelection = serde_json::from_value(params.clone())
+            .map_err(|_| "expected a bound workbench region selection")?;
+        return Ok(());
+    }
     if method == "navigation_observe" {
         let q: dcc_cua_protocol::guide::NavigationObserve = serde_json::from_value(params.clone())
             .map_err(|_| "navigation accepts an index and optional read-only host_diagnostics")?;
@@ -2233,8 +2270,11 @@ fn tool_error(message: String) -> Value {
 fn tool_error_with_hint(tool_name: &str, arguments: &Value, message: String) -> Value {
     if arguments.get("navigation_profile").is_some()
         || arguments["allowed_methods"].as_array().is_some_and(|m| {
-            m.iter()
-                .any(|v| v.as_str().is_some_and(|s| s.starts_with("navigation_")))
+            m.iter().any(|v| {
+                v.as_str().is_some_and(|s| {
+                    s.starts_with("navigation_") || s.starts_with("workbench_region_")
+                })
+            })
         })
     {
         return tool_result(json!({

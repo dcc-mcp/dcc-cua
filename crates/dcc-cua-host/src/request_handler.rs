@@ -856,6 +856,23 @@ async fn handle_request_inner(
             Ok((response, None))
         }
         Request::NavigationObserve(params) => navigation::observe(sessions, params).await,
+        Request::WorkbenchRegionPrepare(p) => navigation::region(sessions, p, None).await,
+        Request::WorkbenchRegionLocate(p) => {
+            navigation::region(
+                sessions,
+                CapturePreparationBindings {
+                    session_id: p.session_id,
+                    task_grant_id: p.task_grant_id,
+                    window_capability: p.window_capability,
+                },
+                Some(dcc_cua_protocol::guide::RegionSelection {
+                    region_ref: p.region_ref,
+                    user_confirmed: p.user_confirmed,
+                    bounds: p.bounds,
+                }),
+            )
+            .await
+        }
         Request::NavigationClick(params) => {
             navigation::click(sessions, security_services, params).await
         }

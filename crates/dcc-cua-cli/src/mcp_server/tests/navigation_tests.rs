@@ -1,6 +1,58 @@
 use super::*;
 
 #[test]
+fn workbench_region_is_a_separate_local_observation_grant() {
+    let mut r = task();
+    r["navigation_profile"] = json!("wecom_workbench_robot_region");
+    r["allowed_actions"] = json!([]);
+    r["allowed_methods"] = json!(["workbench_region_prepare", "workbench_region_locate"]);
+    assert_eq!(valid(r.clone()), cfg!(windows));
+    let mut server = test_server();
+    server.host_route = Default::default();
+    assert!(server.prepare_task(r.clone()).is_err());
+    for (key, value) in [
+        ("navigation_profile", json!("wecom_workbench_robot_only")),
+        ("navigation_profile", Value::Null),
+        ("allowed_methods", json!(["workbench_region_locate"])),
+        ("allowed_methods", json!(["navigation_observe"])),
+        (
+            "allowed_methods",
+            json!([
+                "workbench_region_prepare",
+                "workbench_region_locate",
+                "snapshot"
+            ]),
+        ),
+        ("allowed_actions", task()["allowed_actions"].clone()),
+        ("allow_recording", json!(true)),
+        ("surface", json!("browser")),
+        ("observation_mode", json!("pixels_only")),
+    ] {
+        let mut bad = r.clone();
+        bad[key] = value;
+        assert!(!valid(bad));
+    }
+    let good = json!({"region_ref":"once","user_confirmed":true,"bounds":{"x":-810,"y":305,"width":310,"height":140}});
+    validate_task_method_params("workbench_region_locate", &good).unwrap();
+    assert!(validate_task_method_params("workbench_region_prepare", &good).is_err());
+    for extra in [
+        "text",
+        "query",
+        "profile",
+        "screenshot",
+        "image",
+        "capture_after",
+        "click",
+        "pid",
+        "action",
+    ] {
+        let mut bad = good.clone();
+        bad[extra] = json!(true);
+        assert!(validate_task_method_params("workbench_region_locate", &bad).is_err());
+    }
+}
+
+#[test]
 fn navigation_bot_contract_is_independent_and_read_only_by_default() {
     let manifest = crate::manifest::document_for_platform(cfg!(windows));
     for capability in [

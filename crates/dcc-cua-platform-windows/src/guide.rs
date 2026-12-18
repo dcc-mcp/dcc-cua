@@ -6,6 +6,7 @@ use dcc_cua_protocol::guide::{GuideRole, GuideTarget};
 mod hints;
 mod hosts;
 mod navigation;
+pub mod region;
 pub use hosts::{HostDiagnostics, host_diagnostics};
 mod workbench;
 pub use navigation::NavigationHit;

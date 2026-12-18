@@ -1,0 +1,260 @@
+//! Metadata-only preflight for a selected workbench patch. No text getters.
+use super::*;
+use windows_sys::Win32::{
+    Foundation::{HWND as Raw, LPARAM},
+    UI::Input::KeyboardAndMouse::IsWindowEnabled,
+};
+
+struct Check {
+    root: Raw,
+    pid: u32,
+    selection: [i32; 4],
+    remaining: u16,
+    valid: bool,
+}
+
+unsafe extern "system" fn child(hwnd: Raw, param: LPARAM) -> i32 {
+    // SAFETY: stack data is borrowed only during the synchronous child enumeration.
+    let check = unsafe { &mut *(param as *mut Check) };
+    if check.remaining == 0 {
+        check.valid = false;
+        return 0;
+    }
+    check.remaining -= 1;
+    if unsafe { IsWindowVisible(hwnd) } == 0 {
+        return 1;
+    }
+    let mut r = WinRect::default();
+    if unsafe { GetWindowRect(hwnd, &mut r) } == 0 || unsafe { IsChild(check.root, hwnd) } == 0 {
+        check.valid = false;
+        return 0;
+    }
+    let bounds = [
+        r.left,
+        r.top,
+        r.right.saturating_sub(r.left),
+        r.bottom.saturating_sub(r.top),
+    ];
+    if occlusion::intersection(bounds, check.selection).is_none() {
+        return 1;
+    }
+    let mut pid = 0;
+    if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0 || pid != check.pid {
+        check.valid = false;
+        return 0;
+    }
+    let mut buf = [0u16; 128];
+    let n = unsafe { GetClassNameW(hwnd, buf.as_mut_ptr(), buf.len() as i32) };
+    if n <= 0 || n as usize >= buf.len() - 1 {
+        check.valid = false;
+        return 0;
+    }
+    let class = String::from_utf16_lossy(&buf[..n as usize]).to_ascii_lowercase();
+    check.valid = ![
+        "edit", "combobox", "password", "#32770", "#32768", "tooltip", "textbox",
+    ]
+    .iter()
+    .any(|pattern| class.contains(pattern));
+    i32::from(check.valid)
+}
+
+pub(super) fn clear(state: ExactWindowNativeState, b: Bounds) -> bool {
+    let hwnd = state.window_handle as Raw;
+    if hwnd.is_null() || state.instance.window_thread_id == 0 || !valid(b) {
+        return false;
+    }
+    // SAFETY: inspect only metadata for the already bound foreground root and
+    // its descendants. Never treat an inactive selection overlay as transparent.
+    unsafe {
+        if GetForegroundWindow() != hwnd
+            || IsWindowEnabled(hwnd) == 0
+            || GetLastActivePopup(hwnd) != hwnd
+        {
+            return false;
+        }
+        let mut gui = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        if GetGUIThreadInfo(state.instance.window_thread_id, &mut gui) == 0
+            || gui.hwndActive != hwnd
+            || !gui.hwndMenuOwner.is_null()
+            || !gui.hwndCapture.is_null()
+            || !gui.hwndMoveSize.is_null()
+            || !gui.hwndCaret.is_null()
+        {
+            return false;
+        }
+        if !gui.hwndFocus.is_null() {
+            let mut owner = 0;
+            if GetWindowThreadProcessId(gui.hwndFocus, &mut owner) == 0
+                || owner != state.process_id
+                || GetAncestor(gui.hwndFocus, GA_ROOT) != hwnd
+            {
+                return false;
+            }
+        }
+        let mut check = Check {
+            root: hwnd,
+            pid: state.process_id,
+            selection: rect(b),
+            remaining: 512,
+            valid: true,
+        };
+        EnumChildWindows(hwnd, Some(child), std::ptr::from_mut(&mut check) as LPARAM);
+        if !check.valid {
+            return false;
+        }
+        let desktop = [
+            GetSystemMetrics(SM_XVIRTUALSCREEN),
+            GetSystemMetrics(SM_YVIRTUALSCREEN),
+            GetSystemMetrics(SM_CXVIRTUALSCREEN),
+            GetSystemMetrics(SM_CYVIRTUALSCREEN),
+        ];
+        if !hints::contains(desktop, rect(b)) {
+            return false;
+        }
+    }
+    let centre = (b.x + b.width / 2, b.y + b.height / 2);
+    visible_capture::with_trusted_buddy_overlay_pid(None, || {
+        visible_capture::exact_window_point_evidence(state.process_id, state.window_handle, centre)
+            .is_ok_and(|proof| {
+                proof.visible
+                    && proof.hit_process_id == Some(state.process_id)
+                    && proof.hit_root_window_handle == Some(state.window_handle)
+                    && proof
+                        .redacted_regions
+                        .iter()
+                        .all(|r| occlusion::intersection(*r, rect(b)).is_none())
+            })
+    })
+}
+
+fn safe_node(node: &IUIAutomationElement, pid: i32) -> windows::core::Result<Option<Bounds>> {
+    unsafe {
+        if node.CachedProcessId()? != pid || node.CachedIsOffscreen()?.as_bool() {
+            return Ok(None);
+        }
+        let r = node.CachedBoundingRectangle()?;
+        Ok(Some(Bounds {
+            x: r.left,
+            y: r.top,
+            width: r.right.saturating_sub(r.left),
+            height: r.bottom.saturating_sub(r.top),
+        })
+        .filter(|b| valid(*b)))
+    }
+}
+
+pub(super) fn inspect(
+    state: ExactWindowNativeState,
+    safe: Bounds,
+    selection: Option<Bounds>,
+    active: &dyn Fn() -> bool,
+) -> Result<Option<Bounds>, ()> {
+    if !active() {
+        return Err(());
+    }
+    let pid = i32::try_from(state.process_id).map_err(|_| ())?;
+    let hwnd = HWND(state.window_handle as usize as *mut _);
+    // SAFETY: only exact native predicates on the authorized root. Cache only
+    // the metadata needed to exclude controls and verify a known container.
+    unsafe {
+        CoInitializeEx(None, COINIT_MULTITHREADED)
+            .ok()
+            .map_err(|_| ())?;
+        let _apt = Apartment;
+        let check = || -> windows::core::Result<Option<Bounds>> {
+            let deny =
+                || windows::core::Error::from_hresult(windows::Win32::Foundation::E_ACCESSDENIED);
+            let u: IUIAutomation2 = CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER)?;
+            u.SetConnectionTimeout(500)?;
+            u.SetTransactionTimeout(900)?;
+            let cache = u.CreateCacheRequest()?;
+            cache.SetTreeScope(TreeScope_Element)?;
+            for id in [
+                UIA_ProcessIdPropertyId,
+                UIA_NativeWindowHandlePropertyId,
+                UIA_BoundingRectanglePropertyId,
+                UIA_IsOffscreenPropertyId,
+                UIA_HasKeyboardFocusPropertyId,
+            ] {
+                cache.AddProperty(id)?;
+            }
+            let root = u.ElementFromHandleBuildCache(hwnd, &cache)?;
+            if root.CachedProcessId()? != pid
+                || root.CachedNativeWindowHandle()? != hwnd
+                || !active()
+            {
+                return Err(deny());
+            }
+            cache.SetAutomationElementMode(AutomationElementMode_None)?;
+            let prop = |id, v: VARIANT| u.CreatePropertyCondition(id, &v);
+            let kind = |t: UIA_CONTROLTYPE_ID| prop(UIA_ControlTypePropertyId, t.0.into());
+            let visible = u.CreateAndCondition(
+                &prop(UIA_ProcessIdPropertyId, pid.into())?,
+                &prop(UIA_IsOffscreenPropertyId, false.into())?,
+            )?;
+            let find = |predicate: &IUIAutomationCondition| {
+                if !active() {
+                    return Err(deny());
+                }
+                root.FindAllBuildCache(
+                    TreeScope_Descendants,
+                    &u.CreateAndCondition(&visible, predicate)?,
+                    &cache,
+                )
+            };
+            let sensitive = u.CreateOrCondition(
+                &prop(UIA_IsPasswordPropertyId, true.into())?,
+                &prop(UIA_IsDialogPropertyId, true.into())?,
+            )?;
+            if find(&sensitive)?.Length()? != 0 {
+                return Err(deny());
+            }
+            let editable = u.CreateAndCondition(
+                &prop(UIA_IsValuePatternAvailablePropertyId, true.into())?,
+                &prop(UIA_ValueIsReadOnlyPropertyId, false.into())?,
+            )?;
+            let editors = find(&u.CreateOrCondition(&editable, &kind(UIA_EditControlTypeId)?)?)?;
+            let count = editors.Length()?;
+            if !(0..=32).contains(&count) {
+                return Err(deny());
+            }
+            for index in 0..count {
+                let node = editors.GetElement(index)?;
+                let area = safe_node(&node, pid)?.ok_or_else(deny)?;
+                if node.CachedHasKeyboardFocus()?.as_bool()
+                    || selection
+                        .is_some_and(|b| occlusion::intersection(rect(area), rect(b)).is_some())
+                {
+                    return Err(deny());
+                }
+            }
+            // A positively unselected Workbench tab invalidates even manual selection.
+            let name = prop(UIA_NamePropertyId, "工作台".into())?;
+            let inactive = u.CreateAndCondition(
+                &prop(UIA_IsSelectionItemPatternAvailablePropertyId, true.into())?,
+                &prop(UIA_SelectionItemIsSelectedPropertyId, false.into())?,
+            )?;
+            if find(&u.CreateAndCondition(&name, &inactive)?)?.Length()? != 0 {
+                return Err(deny());
+            }
+            let roles = u.CreateOrCondition(
+                &kind(UIA_TabControlTypeId)?,
+                &kind(UIA_ToolBarControlTypeId)?,
+            )?;
+            let panels = find(&u.CreateAndCondition(&name, &roles)?)?;
+            match panels.Length()? {
+                0 => return Ok(None),
+                1 => {}
+                _ => return Err(deny()),
+            }
+            let panel = safe_node(&panels.GetElement(0)?, pid)?.ok_or_else(deny)?;
+            Ok(occlusion::intersection(rect(panel), rect(safe))
+                .map(bounds)
+                .filter(|b| b.width >= 64 && b.height >= 36 && *b != safe))
+        };
+        check().map_err(|_| ())
+    }
+}

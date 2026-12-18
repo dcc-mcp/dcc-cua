@@ -86,6 +86,46 @@ pub(super) async fn observe(
     }
 }
 
+pub(super) async fn region(
+    sessions: &mut HashMap<String, HostSession>,
+    p: CapturePreparationBindings,
+    selection: Option<dcc_cua_protocol::guide::RegionSelection>,
+) -> Reply {
+    let host = authorized_session(
+        sessions,
+        &p.session_id,
+        &p.task_grant_id,
+        &p.window_capability,
+    )
+    .await?;
+    #[cfg(not(windows))]
+    {
+        let _ = (host, selection);
+        Err(refused())
+    }
+    #[cfg(windows)]
+    {
+        let (scope, lifetime) = permission(host)?;
+        if !scope
+            .navigation_profile()
+            .is_some_and(|profile| profile.is_region())
+            || !host
+                .task_authorization
+                .as_ref()
+                .is_some_and(|lease| lease.allowed_actions.is_empty())
+        {
+            return Err(refused());
+        }
+        let value = host
+            .session
+            .workbench_region(&scope, selection, lifetime)
+            .await?;
+        revalidate_queued_window_mutation(host).await?;
+        ensure_session_not_interrupted(host).await?;
+        Ok((value, None))
+    }
+}
+
 pub(super) async fn click(
     sessions: &mut HashMap<String, HostSession>,
     security: &HostSecurityServices,
@@ -130,7 +170,7 @@ pub(super) async fn click(
                 None,
             ),
             "navigate",
-            json!({"action":profile.action(),"input_kind":"navigation","authorization_category":"navigation",
+            json!({"action":profile.action().ok_or_else(refused)?,"input_kind":"navigation","authorization_category":"navigation",
                 "index":p.index,"target_ref":p.target_ref}),
         )?;
         if crate::task_authorization::authorize_window_confirmation(security, host, confirmation)

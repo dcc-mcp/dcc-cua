@@ -56,6 +56,8 @@ mod visible_capture;
 mod wgc;
 #[cfg(windows)]
 mod windows;
+#[cfg(windows)]
+mod workbench_ocr;
 
 pub use capture_geometry::{
     NativeWindowGeometry, ResolvedWgcGeometry, WgcFrameGeometry, WgcGeometryError, WgcSourceOrigin,

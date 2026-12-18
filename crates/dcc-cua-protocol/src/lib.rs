@@ -185,6 +185,8 @@ pub fn host_method_traits(method: &str) -> HostMethodTraits {
         "accessibility_snapshot"
             | "guide_target"
             | "navigation_observe"
+            | "workbench_region_prepare"
+            | "workbench_region_locate"
             | "find"
             | "get_session_state"
             | "get_input_state"

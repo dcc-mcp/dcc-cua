@@ -288,6 +288,8 @@ pub(crate) fn is_task_authorizable_host_method(method: &str) -> bool {
             | "get_window_state"
             | "guide_target"
             | "navigation_observe"
+            | "workbench_region_prepare"
+            | "workbench_region_locate"
             | "navigation_click"
             | "change_window_state"
             | "minimize_window"
@@ -501,6 +503,8 @@ fn enforce_task_authorized_browser_scope(
         | Request::GetWindowState { .. }
         | Request::GuideTarget(_)
         | Request::NavigationObserve(_)
+        | Request::WorkbenchRegionPrepare(_)
+        | Request::WorkbenchRegionLocate(_)
         | Request::NavigationClick(_)
         | Request::ChangeWindowState { .. }
         | Request::MinimizeWindow { .. }
@@ -684,6 +688,18 @@ impl Request {
                 &p.task_grant_id,
                 &p.window_capability,
                 "navigation_observe",
+            ),
+            Self::WorkbenchRegionPrepare(p) => (
+                &p.session_id,
+                &p.task_grant_id,
+                &p.window_capability,
+                "workbench_region_prepare",
+            ),
+            Self::WorkbenchRegionLocate(p) => (
+                &p.session_id,
+                &p.task_grant_id,
+                &p.window_capability,
+                "workbench_region_locate",
             ),
             Self::NavigationClick(p) => (
                 &p.session_id,

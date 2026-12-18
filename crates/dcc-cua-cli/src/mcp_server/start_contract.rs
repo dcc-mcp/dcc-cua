@@ -49,8 +49,10 @@ pub(super) fn navigation_refusal_stage(message: &str) -> &'static str {
         s if s.starts_with("DCC-CUA task startup timed out during ") => "timeout",
         "local Host lacks scoped_navigation_hints_v1"
         | "local Host lacks scoped_navigation_v1"
-        | "local Host lacks scoped_navigation_bot_v1" => "capability",
-        "guide_target requires explicit --via local and a directly bound task"
+        | "local Host lacks scoped_navigation_bot_v1"
+        | "local Host lacks workbench_region_v1" => "capability",
+        "workbench region requires interactive task-jsonl"
+        | "guide_target requires explicit --via local and a directly bound task"
         | "guide_target requires the local task Host" => "local_route",
         "navigation requires a fixed profile, exact semantic window and only its dedicated action and methods" => {
             "scope"
@@ -92,7 +94,7 @@ pub(super) fn validate_task_start(
         || input
             .allowed_methods
             .iter()
-            .any(|m| m.starts_with("navigation_"))
+            .any(|m| m.starts_with("navigation_") || m.starts_with("workbench_region_"))
         || input
             .allowed_actions
             .iter()

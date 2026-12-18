@@ -159,6 +159,7 @@ pub const HOST_CAPABILITIES: &[&str] = &[
     "scoped_navigation_hints_v1",
     "scoped_navigation_bot_v1",
     "scoped_navigation_host_diagnostics_v1",
+    "workbench_region_v1",
     "connection_scoped_sessions",
     "multi_agent_sessions",
     "isolated_runtime_sessions",
@@ -276,6 +277,7 @@ pub fn host_capabilities(cursor_controls_available: bool) -> Vec<&'static str> {
                 && (*capability != "scoped_navigation_hints_v1" || cfg!(windows))
                 && (*capability != "scoped_navigation_bot_v1" || cfg!(windows))
                 && (*capability != "scoped_navigation_host_diagnostics_v1" || cfg!(windows))
+                && (*capability != "workbench_region_v1" || cfg!(windows))
                 && (!capability.starts_with("input_backend:windows.") || cfg!(windows))
         })
         .collect()
@@ -323,6 +325,17 @@ struct NavigationObserveParams {
     index: u8,
     #[serde(default)]
     host_diagnostics: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RegionLocateParams {
+    session_id: String,
+    task_grant_id: String,
+    window_capability: String,
+    region_ref: String,
+    user_confirmed: bool,
+    bounds: dcc_cua_protocol::guide::RegionBounds,
 }
 
 #[derive(Debug, Deserialize)]
@@ -544,6 +557,8 @@ enum Request {
     },
     GuideTarget(GuideTargetParams),
     NavigationObserve(NavigationObserveParams),
+    WorkbenchRegionPrepare(CapturePreparationBindings),
+    WorkbenchRegionLocate(RegionLocateParams),
     NavigationClick(NavigationClickParams),
     GetWindowState {
         session_id: String,
@@ -1887,6 +1902,8 @@ fn is_interruptible_connection_request(request: &Request) -> bool {
             | Request::PollSessionEvents { .. }
             | Request::GuideTarget(_)
             | Request::NavigationObserve(_)
+            | Request::WorkbenchRegionPrepare(_)
+            | Request::WorkbenchRegionLocate(_)
     )
 }
 

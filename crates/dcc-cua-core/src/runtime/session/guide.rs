@@ -69,10 +69,13 @@ impl GuideScope {
             return Err("navigation profile does not cover the target executable");
         }
         #[cfg(windows)]
-        if profile == NavigationProfile::WecomWorkbenchRobotOnly
-            && (scope.instance.owner_window_handle != 0
-                || crate::window_target::window_class_name(hwnd as usize as *mut _).as_deref()
-                    != Some("WeWorkWindow"))
+        if matches!(
+            profile,
+            NavigationProfile::WecomWorkbenchRobotOnly
+                | NavigationProfile::WecomWorkbenchRobotRegion
+        ) && (scope.instance.owner_window_handle != 0
+            || crate::window_target::window_class_name(hwnd as usize as *mut _).as_deref()
+                != Some("WeWorkWindow"))
         {
             return Err("guide window identity unavailable");
         }
@@ -127,7 +130,13 @@ mod native {
                 z_index: None,
             };
             self.validate_target_policy(&target)?;
-            if scope.profile == Some(NavigationProfile::WecomWorkbenchRobotOnly) {
+            if matches!(
+                scope.profile,
+                Some(
+                    NavigationProfile::WecomWorkbenchRobotOnly
+                        | NavigationProfile::WecomWorkbenchRobotRegion
+                )
+            ) {
                 use windows_sys::Win32::UI::{
                     Input::KeyboardAndMouse::IsWindowEnabled,
                     WindowsAndMessaging::GetLastActivePopup,
@@ -265,8 +274,17 @@ mod native {
         timeout: Duration,
         query: impl FnOnce(&dyn Fn() -> bool) -> Match + Send + 'static,
     ) -> Match {
+        bounded_worker(timeout, query)
+            .await
+            .unwrap_or(Match::Unavailable)
+    }
+
+    async fn bounded_worker<T: Send + 'static>(
+        timeout: Duration,
+        query: impl FnOnce(&dyn Fn() -> bool) -> T + Send + 'static,
+    ) -> Option<T> {
         if BUSY.swap(true, Ordering::AcqRel) {
-            return Match::Unavailable;
+            return None;
         }
         let slot = Slot;
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -279,11 +297,11 @@ mod native {
                 let _ = tx.send(result);
             });
         if worker.is_err() {
-            return Match::Unavailable;
+            return None;
         }
         match tokio::time::timeout_at(deadline.into(), rx).await {
-            Ok(Ok(result)) if Instant::now() < deadline => result,
-            _ => Match::Unavailable,
+            Ok(Ok(result)) if Instant::now() < deadline => Some(result),
+            _ => None,
         }
     }
 

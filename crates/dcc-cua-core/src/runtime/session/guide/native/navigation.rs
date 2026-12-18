@@ -1,5 +1,6 @@
 //! Purpose-bound observation and at most one native delivery per recipe step.
 use super::*;
+mod region;
 use crate::runtime::windows_pixel_input::{pixel_presentation_error, run_owned_pixel_worker};
 use dcc_cua_platform_windows::{
     UiaTarget, WindowsPhysicalInputFence, WindowsPointerButton, send_guarded_click,
@@ -8,6 +9,7 @@ use guide::NavigationHit;
 
 const TTL: Duration = Duration::from_secs(3);
 pub(in crate::runtime) struct NavigationState<T = NavigationHit> {
+    region: region::Lease,
     profile: NavigationProfile,
     next: u8,
     latest: Option<Observation<T>>,
@@ -24,6 +26,7 @@ struct Observation<T> {
 impl<T> NavigationState<T> {
     pub(super) fn new(profile: NavigationProfile) -> Self {
         Self {
+            region: region::Lease::default(),
             profile,
             next: profile.first_index(),
             latest: None,

@@ -1,0 +1,129 @@
+//! Copy a prevalidated client-relative rectangle directly into a same-sized DIB.
+use super::*;
+use std::{ops::Deref, ptr::null_mut};
+use windows_sys::Win32::{Foundation::HWND, Graphics::Gdi::*};
+use zeroize::Zeroize;
+
+pub(super) struct Crop {
+    hwnd: HWND,
+    source: HDC,
+    dest: HDC,
+    bitmap: HBITMAP,
+    bits: *mut u8,
+    len: usize,
+}
+
+impl Deref for Crop {
+    type Target = [u8];
+    fn deref(&self) -> &Self::Target {
+        // SAFETY: only a fully initialized, deselected and flushed DIB is returned.
+        unsafe { std::slice::from_raw_parts(self.bits, self.len) }
+    }
+}
+
+impl Drop for Crop {
+    fn drop(&mut self) {
+        // SAFETY: all resources are owned by this worker on the creating thread.
+        unsafe {
+            if !self.dest.is_null() {
+                GdiFlush();
+                DeleteDC(self.dest);
+            }
+            if !self.bitmap.is_null() {
+                if !self.bits.is_null() {
+                    std::slice::from_raw_parts_mut(self.bits, self.len).zeroize();
+                }
+                DeleteObject(self.bitmap);
+            }
+            if !self.source.is_null() {
+                ReleaseDC(self.hwnd, self.source);
+            }
+        }
+    }
+}
+
+pub(super) fn read(
+    state: ExactWindowNativeState,
+    client: Bounds,
+    b: Bounds,
+    current: &dyn Fn() -> bool,
+) -> Option<Crop> {
+    let hwnd = usize::try_from(state.window_handle).ok()? as HWND;
+    let safe = inset(client, state.dpi)?;
+    if hwnd.is_null()
+        || b == safe
+        || !hints::contains(rect(safe), rect(b))
+        || !(32..=4096).contains(&b.width)
+        || !(12..=4096).contains(&b.height)
+        || b.width * b.height > 1_500_000
+        || !current()
+    {
+        return None;
+    }
+    let dx = b.x.checked_sub(client.x)?;
+    let dy = b.y.checked_sub(client.y)?;
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: b.width,
+            biHeight: -b.height,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: acquire a non-null client DC only. No screen DC, full frame,
+    // layered-window flag, shared mapping, file or encoded image is involved.
+    unsafe {
+        let mut crop = Crop {
+            hwnd,
+            source: GetDC(hwnd),
+            dest: null_mut(),
+            bitmap: null_mut(),
+            bits: null_mut(),
+            len: (b.width * b.height * 4) as usize,
+        };
+        if crop.source.is_null() {
+            return None;
+        }
+        crop.dest = CreateCompatibleDC(crop.source);
+        if crop.dest.is_null() {
+            return None;
+        }
+        let mut bits = null_mut();
+        crop.bitmap =
+            CreateDIBSection(crop.source, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+        if crop.bitmap.is_null() || bits.is_null() {
+            return None;
+        }
+        crop.bits = bits.cast();
+        let previous = SelectObject(crop.dest, crop.bitmap);
+        if previous.is_null() || previous as isize == -1 {
+            return None;
+        }
+        windows::Win32::Graphics::Dwm::DwmFlush().ok()?;
+        if !current() {
+            return None;
+        }
+        if BitBlt(
+            crop.dest,
+            0,
+            0,
+            b.width,
+            b.height,
+            crop.source,
+            dx,
+            dy,
+            SRCCOPY,
+        ) == 0
+            || GdiFlush() == 0
+            || SelectObject(crop.dest, previous) != crop.bitmap
+            || !current()
+        {
+            return None;
+        }
+        Some(crop)
+    }
+}

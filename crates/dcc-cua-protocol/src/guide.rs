@@ -63,24 +63,30 @@ pub struct GuideQuery {
 pub enum NavigationProfile {
     WecomWorkbenchRobot,
     WecomWorkbenchRobotOnly,
+    WecomWorkbenchRobotRegion,
 }
 
 impl NavigationProfile {
     pub fn first_index(self) -> u8 {
         match self {
             Self::WecomWorkbenchRobot => 0,
-            Self::WecomWorkbenchRobotOnly => 1,
+            Self::WecomWorkbenchRobotOnly | Self::WecomWorkbenchRobotRegion => 1,
         }
     }
 
     pub fn permits_index(self, index: u8) -> bool {
-        (self.first_index()..=1).contains(&index)
+        !self.is_region() && (self.first_index()..=1).contains(&index)
     }
 
-    pub fn action(self) -> &'static str {
+    pub fn is_region(self) -> bool {
+        self == Self::WecomWorkbenchRobotRegion
+    }
+
+    pub fn action(self) -> Option<&'static str> {
         match self {
-            Self::WecomWorkbenchRobot => "navigation_click",
-            Self::WecomWorkbenchRobotOnly => "navigation_click_bot",
+            Self::WecomWorkbenchRobot => Some("navigation_click"),
+            Self::WecomWorkbenchRobotOnly => Some("navigation_click_bot"),
+            Self::WecomWorkbenchRobotRegion => None,
         }
     }
 
@@ -89,14 +95,18 @@ impl NavigationProfile {
             Self::WecomWorkbenchRobot => ["WXWork.exe", "WeCom.exe"]
                 .iter()
                 .any(|n| name.eq_ignore_ascii_case(n)),
-            Self::WecomWorkbenchRobotOnly => name.eq_ignore_ascii_case("WXWork.exe"),
+            Self::WecomWorkbenchRobotOnly | Self::WecomWorkbenchRobotRegion => {
+                name.eq_ignore_ascii_case("WXWork.exe")
+            }
         }
     }
 
     pub fn targets(self) -> Vec<GuideTarget> {
         use GuideRole::*;
         let names = match self {
-            Self::WecomWorkbenchRobot | Self::WecomWorkbenchRobotOnly => ["工作台", "智能机器人"],
+            Self::WecomWorkbenchRobot
+            | Self::WecomWorkbenchRobotOnly
+            | Self::WecomWorkbenchRobotRegion => ["工作台", "智能机器人"],
         };
         names
             .into_iter()
@@ -128,4 +138,28 @@ pub fn navigation_methods(methods: &[String]) -> bool {
         && ["navigation_observe", "navigation_click"]
             .iter()
             .all(|expected| methods.iter().any(|m| m == expected))
+}
+
+pub fn region_methods(methods: &[String]) -> bool {
+    methods.len() == 2
+        && ["workbench_region_prepare", "workbench_region_locate"]
+            .iter()
+            .all(|expected| methods.iter().any(|m| m == expected))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegionBounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RegionSelection {
+    pub region_ref: String,
+    pub user_confirmed: bool,
+    pub bounds: RegionBounds,
 }

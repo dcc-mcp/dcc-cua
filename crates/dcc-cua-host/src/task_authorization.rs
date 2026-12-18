@@ -800,9 +800,12 @@ pub fn valid_profile_scope(
     methods: &[String],
     actions: &[TrustedTaskActionScope],
 ) -> bool {
+    if profile.is_region() {
+        return actions.is_empty() && dcc_cua_protocol::guide::region_methods(methods);
+    }
     (methods == ["navigation_observe"] && actions.is_empty())
         || (dcc_cua_protocol::guide::navigation_methods(methods)
-            && matches!(actions,[a] if a.is_navigation() && a.action == profile.action()))
+            && matches!(actions,[a] if a.is_navigation() && Some(a.action.as_str()) == profile.action()))
 }
 
 pub(crate) fn valid_scoped_methods(
@@ -819,7 +822,11 @@ pub(crate) fn valid_scoped_methods(
             !methods.iter().any(|m| {
                 matches!(
                     m.as_str(),
-                    "guide_target" | "navigation_observe" | "navigation_click"
+                    "guide_target"
+                        | "navigation_observe"
+                        | "navigation_click"
+                        | "workbench_region_prepare"
+                        | "workbench_region_locate"
                 )
             }) && !actions.iter().any(TrustedTaskActionScope::is_navigation)
         }
