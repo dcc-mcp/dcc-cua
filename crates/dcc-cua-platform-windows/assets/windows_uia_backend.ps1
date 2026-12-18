@@ -371,7 +371,7 @@ function Document-Metadata([System.Windows.Automation.AutomationElement]$root, $
   return $result
 }
 
-function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int]$depth, [string]$path) {
+function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int]$depth, [string]$path, $policyContext = $null) {
   $script:nodeCount = $script:nodeCount + 1
   $cached = if ($script:snapshotCached) { $element.Cached } else { $element.Current }
   $isPassword = [bool]$cached.IsPassword
@@ -382,6 +382,21 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     class_name = [string]$cached.ClassName
     control_type = $controlTypeName
   }
+  # A modal Maya warning QDialog is exposed as a subtree node of the authorized
+  # main window. When the caller supplied no context (the lease is bound to the
+  # main window), derive one from this native window so its Allow button is not
+  # misclassified as an ordinary task grant. The derived context flows to all
+  # descendants of the dialog.
+  $effectivePolicyContext = $policyContext
+  if ($null -eq $effectivePolicyContext -and
+      (Looks-Like-Maya-Warning-QDialog ([string]$cached.ClassName) ([string]$cached.Name) ([long]$cached.NativeWindowHandle))) {
+    $effectivePolicyContext = Get-Maya-Plugin-Warning-Context $element @{
+      class_name = [string]$cached.ClassName
+      name = [string]$cached.Name
+      native_window_handle = [long]$cached.NativeWindowHandle
+      process_id = [long]$cached.ProcessId
+    }
+  }
   $policyFacts = @{
     is_password = $isPassword
     secret_marker = Has-Authentication-Secret-Marker-From-Facts $secretFacts
@@ -389,6 +404,8 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     automation_id = $secretFacts.automation_id
     class_name = $secretFacts.class_name
     control_type = $controlTypeName
+    process_id = [int]$cached.ProcessId
+    maya_warning = $effectivePolicyContext
   }
   $redactValue = $isPassword -or [bool]$policyFacts.secret_marker
   if ($script:snapshotCached) {
@@ -445,7 +462,7 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
         $child = $items.Item($i)
         # Chrome scope intentionally omits web Document content.
         if ($script:snapshotScope -eq "chrome" -and (Is-Document-Element $child)) { continue }
-        $children.Add((Element-Raw $child ($depth + 1) "$path.$i"))
+        $children.Add((Element-Raw $child ($depth + 1) "$path.$i" $effectivePolicyContext))
       }
     } catch {}
   }
@@ -499,12 +516,106 @@ function Has-Authentication-Secret-Marker([System.Windows.Automation.AutomationE
   }
 }
 
+function Maya-Plugin-Warning-Allow-Name([string]$title) {
+  if (([string]$title).Equals("Untrusted Plug-in Loading - Security Warning", [System.StringComparison]::Ordinal)) { return "Allow" }
+  if (([string]$title).Equals([System.Net.WebUtility]::HtmlDecode("&#19981;&#21463;&#20449;&#20219;&#30340;&#25554;&#20214;&#21152;&#36733; - &#23433;&#20840;&#35686;&#21578;"), [System.StringComparison]::Ordinal)) {
+    return [System.Net.WebUtility]::HtmlDecode("&#20801;&#35768;")
+  }
+  return $null
+}
+
+# Cheap, side-effect-free gate used before performing native ownership checks.
+# A modal warning is a native QDialog window with a recognized title.
+function Looks-Like-Maya-Warning-QDialog([string]$className, [string]$name, [long]$nativeWindowHandle) {
+  return ([string]$className).Equals("QDialog", [System.StringComparison]::Ordinal) -and
+    $nativeWindowHandle -ne 0 -and
+    $null -ne (Maya-Plugin-Warning-Allow-Name $name)
+}
+
+# Build a warning context from window facts whose native ownership has already
+# been verified. Pure with respect to UIA so nested-dialog classification can
+# be exercised by fixtures. The exe name must come from the verified process
+# path, never from a request label.
+function Maya-Plugin-Warning-Context-From-Facts([string]$className, [string]$name, [long]$nativeWindowHandle, [long]$processId, [string]$exeName) {
+  if (-not (Looks-Like-Maya-Warning-QDialog $className $name $nativeWindowHandle)) { return $null }
+  if ($processId -le 0) { return $null }
+  if (-not ([string]$exeName).Equals("maya.exe", [System.StringComparison]::OrdinalIgnoreCase)) { return $null }
+  return @{ process_id = [int]$processId; exe = $exeName; title = $name }
+}
+
+# Effective context for a node: the inherited context when present, otherwise
+# one derived from verified ancestor window facts. A modal QDialog owned by the
+# Maya main window is exposed as a subtree node, so it must supply its own
+# context instead of inheriting the main window's null context.
+function Effective-Maya-Warning-Context($inheritedContext, $ancestorFacts) {
+  if ($null -ne $inheritedContext) { return $inheritedContext }
+  if ($null -eq $ancestorFacts) { return $null }
+  return Maya-Plugin-Warning-Context-From-Facts `
+    ([string]$ancestorFacts.class_name) ([string]$ancestorFacts.name) `
+    ([long]$ancestorFacts.native_window_handle) ([long]$ancestorFacts.process_id) `
+    ([string]$ancestorFacts.exe)
+}
+
+# Only the native window owner supplies these facts, never the request's app label.
+# Facts may be supplied by a caller that already captured cached element state.
+function Get-Maya-Plugin-Warning-Context([System.Windows.Automation.AutomationElement]$root, $facts = $null) {
+  try {
+    if ($null -eq $facts) {
+      $info = $root.Current
+      $facts = @{
+        class_name = [string]$info.ClassName
+        name = [string]$info.Name
+        native_window_handle = [long]$info.NativeWindowHandle
+        process_id = [long]$info.ProcessId
+      }
+    }
+    [long]$handle = [long]$facts.native_window_handle
+    [long]$processId = [long]$facts.process_id
+    if ($handle -eq 0 -or $processId -le 0) { return $null }
+    [uint32]$ownerPid = 0
+    if ([DccMcpNativeUi]::GetWindowThreadProcessId([IntPtr]$handle, [ref]$ownerPid) -eq 0 -or
+        [long]$ownerPid -ne $processId) { return $null }
+    $path = (Get-Process -Id ([int]$ownerPid) -ErrorAction Stop).Path
+    return Maya-Plugin-Warning-Context-From-Facts `
+      ([string]$facts.class_name) ([string]$facts.name) $handle $processId ([IO.Path]::GetFileName($path))
+  } catch { return $null }
+}
+
+# Resolve the warning context by walking up from a target to its nearest
+# enclosing native Maya warning QDialog. Bounded so a malformed tree cannot
+# loop; used at action time where the target is often a descendant of the
+# dialog rather than the dialog itself.
+function Resolve-Maya-Warning-Context-From-Ancestors([System.Windows.Automation.AutomationElement]$element) {
+  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
+  $current = $element
+  $steps = 0
+  while ($null -ne $current -and $steps -lt 256) {
+    $steps++
+    try {
+      $info = $current.Current
+      if (Looks-Like-Maya-Warning-QDialog ([string]$info.ClassName) ([string]$info.Name) ([long]$info.NativeWindowHandle)) {
+        $derived = Get-Maya-Plugin-Warning-Context $current
+        if ($null -ne $derived) { return $derived }
+      }
+      $current = $walker.GetParent($current)
+    } catch { return $null }
+  }
+  return $null
+}
+
 function Control-Policy-Category-From-Facts($facts) {
   if ([bool]$facts.is_password -or [bool]$facts.secret_marker) { return "credential" }
   $nonSecretSelection = Is-Non-Secret-Selection-ControlType ([string]$facts.control_type)
   $text = (([string]$facts.name) + " " + ([string]$facts.automation_id) + " " + ([string]$facts.class_name)).ToLowerInvariant()
   foreach ($needle in @("windows run", "command prompt", "powershell", "terminal")) {
     if ($text.Contains($needle)) { return "hard_deny" }
+  }
+  if ($null -ne $facts.maya_warning -and [int]$facts.process_id -gt 0 -and
+      [int]$facts.process_id -eq [int]$facts.maya_warning.process_id -and
+      ([string]$facts.control_type).Equals("ControlType.Button", [System.StringComparison]::Ordinal) -and
+      ([string]$facts.maya_warning.exe).Equals("maya.exe", [System.StringComparison]::OrdinalIgnoreCase)) {
+    $allowName = Maya-Plugin-Warning-Allow-Name ([string]$facts.maya_warning.title)
+    if ($null -ne $allowName -and ([string]$facts.name).Equals($allowName, [System.StringComparison]::Ordinal)) { return "plugin_trust" }
   }
   foreach ($needle in @("password", "credential", "authentication code", "security settings", "privacy settings")) {
     if ($text.Contains($needle)) {
@@ -552,34 +663,6 @@ function Control-Policy-Tier-From-Category([string]$category) {
   return "action_confirmation"
 }
 
-function Control-Policy-Tier([System.Windows.Automation.AutomationElement]$element) {
-  try {
-    $current = $element.Current
-    return Control-Policy-Tier-From-Facts @{
-      is_password = [bool]$current.IsPassword
-      secret_marker = Has-Authentication-Secret-Marker $element
-      name = [string]$current.Name
-      automation_id = [string]$current.AutomationId
-      class_name = [string]$current.ClassName
-      control_type = [string]$current.ControlType.ProgrammaticName
-    }
-  } catch { return "hard_deny" }
-}
-
-function Control-Policy-Category([System.Windows.Automation.AutomationElement]$element) {
-  try {
-    $current = $element.Current
-    return Control-Policy-Category-From-Facts @{
-      is_password = [bool]$current.IsPassword
-      secret_marker = Has-Authentication-Secret-Marker $element
-      name = [string]$current.Name
-      automation_id = [string]$current.AutomationId
-      class_name = [string]$current.ClassName
-      control_type = [string]$current.ControlType.ProgrammaticName
-    }
-  } catch { return "hard_deny" }
-}
-
 function Matches-Expected-Fence-From-Facts($facts, $expected) {
   if ($null -eq $expected) { return $false }
   try {
@@ -595,7 +678,7 @@ function Matches-Expected-Fence-From-Facts($facts, $expected) {
   } catch { return $false }
 }
 
-function Matches-Expected-Fence([System.Windows.Automation.AutomationElement]$element, $expected) {
+function Matches-Expected-Fence([System.Windows.Automation.AutomationElement]$element, $expected, $policyContext = $null) {
   if ($null -eq $expected) { return $false }
   try {
     $current = $element.Current
@@ -607,14 +690,31 @@ function Matches-Expected-Fence([System.Windows.Automation.AutomationElement]$el
     } else {
       $identity = $runtimeId
     }
+    # At action time the target is often a descendant of the warning dialog.
+    # Resolve the context from the target's ancestors so the fence agrees with
+    # the observation-time classification.
+    $effectivePolicyContext = $policyContext
+    if ($null -eq $effectivePolicyContext) {
+      $effectivePolicyContext = Resolve-Maya-Warning-Context-From-Ancestors $element
+    }
+    $category = Control-Policy-Category-From-Facts @{
+      is_password = [bool]$current.IsPassword
+      secret_marker = Has-Authentication-Secret-Marker $element
+      name = [string]$current.Name
+      automation_id = [string]$current.AutomationId
+      class_name = [string]$current.ClassName
+      control_type = [string]$current.ControlType.ProgrammaticName
+      process_id = [int]$current.ProcessId
+      maya_warning = $effectivePolicyContext
+    }
     return Matches-Expected-Fence-From-Facts @{
       identity = $identity
       is_password = [bool]$current.IsPassword
       name = [string]$current.Name
       automation_id = [string]$current.AutomationId
       class_name = [string]$current.ClassName
-      policy_tier = Control-Policy-Tier $element
-      policy_category = Control-Policy-Category $element
+      policy_tier = Control-Policy-Tier-From-Category $category
+      policy_category = $category
       process_id = [long]$current.ProcessId
       native_window_handle = [long]$current.NativeWindowHandle
     } $expected
@@ -1090,7 +1190,7 @@ function Format-ActActionResponse($actionResult, $beforeFocus, $target) {
         $failedResponse.after_focus_runtime_id = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
       } catch {}
       try {
-        $failedResponse.control = Element-Raw $target 0 "target"
+        $failedResponse.control = Element-Raw $target 0 "target" (Resolve-Maya-Warning-Context-From-Ancestors $target)
       } catch {}
     }
     return $failedResponse
@@ -1120,7 +1220,7 @@ function Format-ActActionResponse($actionResult, $beforeFocus, $target) {
   $control = $null
   if ($null -ne $target) {
     try {
-      $control = Element-Raw $target 0 "target"
+      $control = Element-Raw $target 0 "target" (Resolve-Maya-Warning-Context-From-Ancestors $target)
     } catch {}
   }
   return @{
@@ -1990,7 +2090,7 @@ function Invoke-UiaRequest($requestPayload) {
         return @{ok = $false; error = "not_found"; message = "Control not found in scoped Windows UIA window."}
       }
       $beforeFocus = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
-      if (-not (Matches-Expected-Fence $target $payload.expected_fence)) {
+      if (-not (Matches-Expected-Fence $target $payload.expected_fence (Get-Maya-Plugin-Warning-Context $actionRoot))) {
         $script:controlPathCache.Remove($cacheKey)
         return @{ok = $false; error = "stale_observation"; message = "The action-time UI Automation target changed after confirmation."}
       }
@@ -2029,13 +2129,13 @@ function Invoke-UiaRequest($requestPayload) {
       foreach ($scopeRoot in $scopeRoots) {
         $script:windowPathHints = [object]::ReferenceEquals($scopeRoot, $root)
         $cachedRoot = $scopeRoot.GetUpdatedCache($SnapshotCacheRequest)
-        $rawRoots += Element-Raw $cachedRoot 0 "0"
+        $rawRoots += Element-Raw $cachedRoot 0 "0" (Get-Maya-Plugin-Warning-Context $scopeRoot)
       }
       $script:windowPathHints = $false
       for ($pIdx = 0; $pIdx -lt $relatedPopupRoots.Count; $pIdx++) {
         try {
           $cachedPopup = $relatedPopupRoots[$pIdx].GetUpdatedCache($SnapshotCacheRequest)
-          $rawRoots += Element-Raw $cachedPopup 0 ("popup-$pIdx")
+          $rawRoots += Element-Raw $cachedPopup 0 ("popup-$pIdx") (Get-Maya-Plugin-Warning-Context $relatedPopupRoots[$pIdx])
         } catch {
           continue
         }

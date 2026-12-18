@@ -70,3 +70,36 @@ async fn policy_file_allows_matching_action_and_asks_otherwise() {
         authorize_action_confirmation(Some(&host), true, sample_request("delete")).await;
     assert_eq!(requires_approval, ActionConfirmationOutcome::Required);
 }
+
+#[rstest]
+#[case("allow", ActionConfirmationOutcome::Required)]
+#[case("deny", ActionConfirmationOutcome::Denied)]
+#[tokio::test]
+async fn plugin_trust_never_inherits_a_generic_saved_allow(
+    #[case] decision: &str,
+    #[case] expected: ActionConfirmationOutcome,
+) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let policy_path = dir.path().join("policy.json");
+    std::fs::write(
+        &policy_path,
+        json!({
+            "schema": "dcc-cua.policy.v1",
+            "enforcement": "enforce",
+            "default_decision": decision
+        })
+        .to_string(),
+    )
+    .expect("write policy");
+    let host = PolicyBackedConfirmationHost::from_policy_file_strict(&policy_path, None);
+    let mut request = sample_request("click");
+    request.action = json!({
+        "action": "click",
+        "input_kind": "semantic",
+        "authorization_category": "plugin_trust"
+    });
+    assert_eq!(
+        authorize_action_confirmation(Some(&host), true, request).await,
+        expected
+    );
+}

@@ -159,6 +159,8 @@ async fn browser_credential_permission_requires_its_secret_typing_method() {
 #[case("semantic", "task_grant", "credential")]
 #[case("semantic", "task_grant", "content_change")]
 #[case("raw_input", "raw_input", "raw_input")]
+#[case("semantic", "plugin_trust", "task_grant")]
+#[case("semantic", "plugin_trust", "account_security")]
 #[tokio::test]
 async fn routine_click_requires_its_explicit_task_scope_before_core_dispatch(
     #[case] input_kind: &str,
@@ -181,8 +183,13 @@ async fn routine_click_requires_its_explicit_task_scope_before_core_dispatch(
         host.capability = lease.window_capability.clone();
         host.task_authorization = Some(lease.clone());
         host.task_authorization_host = Some(Arc::clone(&authority));
+        let expected_tier = if category == "plugin_trust" {
+            "action_confirmation"
+        } else {
+            "task_grant"
+        };
         host.latest_accessibility_root = Some(json!({"elements":[{
-            "element_index":7, "element_token":"ordinary-control", "policy_tier":"task_grant",
+            "element_index":7, "element_token":"ordinary-control", "policy_tier":expected_tier,
             "policy_category": if category == "task_grant" { Value::Null } else { json!(category) }
         }]}));
         host.session
@@ -235,7 +242,7 @@ async fn routine_click_requires_its_explicit_task_scope_before_core_dispatch(
         } else {
             let (response, _) = response.unwrap();
             assert_eq!(response["error"], "task_authorization_out_of_scope");
-            assert_eq!(response["policy_tier"], "task_grant");
+            assert_eq!(response["policy_tier"], expected_tier);
             assert_eq!(response["effective_authorization_category"], category);
         }
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);

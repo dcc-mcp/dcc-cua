@@ -120,8 +120,17 @@ impl TrustedActionConfirmationHost for PolicyBackedConfirmationHost {
         request: TrustedActionConfirmationRequest,
     ) -> Result<TrustedActionConfirmationDecision, TrustedActionConfirmationHostError> {
         let engine = self.load_engine()?;
-        let eval = engine.evaluate_now(&Self::request_to_policy(&request));
-        match eval.decision {
+        let policy_request = Self::request_to_policy(&request);
+        let eval = engine.evaluate_now(&policy_request);
+        // A generic saved Allow cannot stand in for exact plug-in trust confirmation.
+        let decision = if policy_request.category == "plugin_trust"
+            && eval.decision == PolicyDecision::Allow
+        {
+            PolicyDecision::Ask
+        } else {
+            eval.decision
+        };
+        match decision {
             PolicyDecision::Allow => Ok(TrustedActionConfirmationDecision {
                 request_digest: request.request_digest,
                 action: TrustedActionConfirmationAction::Allow,

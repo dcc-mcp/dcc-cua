@@ -6,6 +6,26 @@ use crate::windows::UiaWorker;
 use super::{evaluate_policy_fixture, policy_fixture_test_guard};
 
 #[rstest]
+fn action_result_preserves_maya_warning_policy_context() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg(root.join("src/tests/uia_action_policy_context.ps1"))
+        .arg(root.join("assets/windows_uia_backend.ps1"))
+        .creation_flags(0x0800_0000)
+        .output()
+        .expect("run inert action policy context fixture");
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[rstest]
 fn embedded_webview_child_proof_is_narrow_and_fails_closed() {
     let _guard = policy_fixture_test_guard();
     let mut worker = UiaWorker::start().expect("start webview ownership fixture worker");
@@ -630,4 +650,121 @@ fn uia_pattern_timeout_returns_pending_promptly_and_disabled_control_refuses() {
         .clone();
     assert_eq!(follow_up["ok"], true);
     assert_eq!(follow_up["message"], "invoked control");
+}
+
+#[rstest]
+fn maya_plugin_warning_classification_is_codepage_independent() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    // The localized zh-CN warning label is built in-process from numeric HTML
+    // entities. Sending the literal characters through a JSON/stdin worker or
+    // a -Command argument decodes them with the console codepage, so on hosts
+    // with a non-UTF-8 codepage the facts mangle and the classifier falls back
+    // to "ordinary". Calling the real classifier directly keeps this fixture
+    // deterministic on every Windows codepage.
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$backend = Get-Content -Raw -LiteralPath windows_uia_backend.ps1
+. ([scriptblock]::Create($backend.Substring(0, $backend.IndexOf('[Console]::Out.WriteLine'))))
+function Check($facts, [string]$expectedTier, [string]$expectedCategory) {
+  $tier = Control-Policy-Tier-From-Facts $facts
+  $category = Control-Policy-Category-From-Facts $facts
+  if ($tier -cne $expectedTier) { throw "tier mismatch: got [$tier], expected [$expectedTier]" }
+  if ($category -cne $expectedCategory) { throw "category mismatch: got [$category], expected [$expectedCategory]" }
+}
+$allowCn = [System.Net.WebUtility]::HtmlDecode("&#20801;&#35768;")
+$titleCn = [System.Net.WebUtility]::HtmlDecode("&#19981;&#21463;&#20449;&#20219;&#30340;&#25554;&#20214;&#21152;&#36733; - &#23433;&#20840;&#35686;&#21578;")
+$allowEn = "Allow"
+$titleEn = "Untrusted Plug-in Loading - Security Warning"
+Check @{name=$allowEn; control_type="ControlType.Button"; process_id=100; maya_warning=@{process_id=100; exe="maya.exe"; title=$titleEn}} "action_confirmation" "plugin_trust"
+Check @{name=$allowCn; control_type="ControlType.Button"; process_id=100; maya_warning=@{process_id=100; exe="maya.exe"; title=$titleCn}} "action_confirmation" "plugin_trust"
+Check @{name=$allowEn; control_type="ControlType.Button"; process_id=100; maya_warning=@{process_id=100; exe="unrelated.exe"; title=$titleEn}} "task_grant" "ordinary"
+Check @{name="Apply to all plug-ins in this location"; control_type="ControlType.CheckBox"; process_id=100; maya_warning=@{process_id=100; exe="maya.exe"; title=$titleEn}} "task_grant" "ordinary"
+Check @{name=$allowEn; control_type="ControlType.Button"; process_id=100; maya_warning=@{process_id=100; exe="maya.exe"; title="Different Maya dialog"}} "task_grant" "ordinary"
+Check @{name=$allowEn; control_type="ControlType.Button"; process_id=101; maya_warning=@{process_id=100; exe="maya.exe"; title=$titleEn}} "task_grant" "ordinary"
+Check @{name=$allowEn; control_type="ControlType.Button"; process_id=100} "task_grant" "ordinary"
+"#;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"))
+        .creation_flags(0x0800_0000)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[rstest]
+fn nested_qdialog_derives_warning_context_for_allow_button() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    // A modal QDialog owned by the Maya main window is exposed as a subtree
+    // node. When a lease is bound to the main window, Element-Raw receives a
+    // null context at the root and must derive one from the nested QDialog.
+    // This exercises the pure derivation helpers in-process so the behavior
+    // is deterministic on every host (no live dialog or codepage involved).
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$backend = Get-Content -Raw -LiteralPath windows_uia_backend.ps1
+. ([scriptblock]::Create($backend.Substring(0, $backend.IndexOf('[Console]::Out.WriteLine'))))
+function Category-From-Ancestor($ancestor, [string]$buttonName) {
+  $context = Effective-Maya-Warning-Context $null $ancestor
+  $facts = @{
+    is_password = $false
+    secret_marker = $false
+    name = $buttonName
+    automation_id = ""
+    class_name = ""
+    control_type = "ControlType.Button"
+    process_id = [int]$ancestor.process_id
+    maya_warning = $context
+  }
+  return Control-Policy-Category-From-Facts $facts
+}
+$titleEn = "Untrusted Plug-in Loading - Security Warning"
+$warningDialog = @{
+  class_name = "QDialog"
+  name = $titleEn
+  native_window_handle = 12345
+  process_id = 100
+  exe = "maya.exe"
+}
+# The nested warning dialog must supply context; Allow becomes plugin_trust.
+if ((Category-From-Ancestor $warningDialog "Allow") -cne "plugin_trust") { throw "nested QDialog Allow must be plugin_trust" }
+# A non-Allow button must not be plugin_trust.
+if ((Category-From-Ancestor $warningDialog "Cancel") -cne "ordinary") { throw "non-Allow button must be ordinary" }
+# Not a QDialog: no context derived.
+$notDialog = $warningDialog.Clone(); $notDialog.class_name = "QWidget"
+if ((Category-From-Ancestor $notDialog "Allow") -cne "ordinary") { throw "non-QDialog must not derive context" }
+# No native window handle: no context derived.
+$noHandle = $warningDialog.Clone(); $noHandle.native_window_handle = 0
+if ((Category-From-Ancestor $noHandle "Allow") -cne "ordinary") { throw "zero handle must not derive context" }
+# Non-Maya process exe: no context derived.
+$notMaya = $warningDialog.Clone(); $notMaya.exe = "unrelated.exe"
+if ((Category-From-Ancestor $notMaya "Allow") -cne "ordinary") { throw "non-Maya exe must not derive context" }
+# An inherited context still wins over derivation.
+$inherited = @{process_id=100; exe="maya.exe"; title=$titleEn}
+$factsInherited = @{
+  is_password = $false; secret_marker = $false; name = "Allow"; automation_id = ""
+  class_name = ""; control_type = "ControlType.Button"; process_id = 100
+  maya_warning = (Effective-Maya-Warning-Context $inherited $notDialog)
+}
+if ((Control-Policy-Category-From-Facts $factsInherited) -cne "plugin_trust") { throw "inherited context must win" }
+"#;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"))
+        .creation_flags(0x0800_0000)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }

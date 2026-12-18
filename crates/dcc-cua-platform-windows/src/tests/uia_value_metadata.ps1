@@ -13,6 +13,8 @@ $functions = @(
   "Cached-Pattern-Available", "Pattern-Available", "Pattern-Checked", "Cached-Pattern-Checked",
   "Is-Non-Secret-Selection-ControlType", "Has-Authentication-Secret-Marker-From-Facts",
   "Element-Raw", "Is-Common-Save-Label",
+  "Maya-Plugin-Warning-Allow-Name", "Looks-Like-Maya-Warning-QDialog",
+  "Maya-Plugin-Warning-Context-From-Facts", "Get-Maya-Plugin-Warning-Context",
   "Control-Policy-Category-From-Facts", "Control-Policy-Tier-From-Facts", "Control-Policy-Tier-From-Category"
 )
 foreach ($function in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
