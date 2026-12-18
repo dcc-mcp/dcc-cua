@@ -80,7 +80,7 @@ pub(super) fn task_action_scope_schema() -> Value {
             native_frame_scope_schema(),
             native_menu_dismiss_scope_schema(),
             {"type":"object","additionalProperties":false,"required":required,
-             "properties":{"action":{"enum":["navigation_click","navigation_click_bot","workbench_auto_open","workbench_rail_open"]},"input_kind":{"const":"navigation"},
+             "properties":{"action":{"enum":["navigation_click","navigation_click_bot","workbench_auto_open","workbench_rail_open","workbench_panel_open"]},"input_kind":{"const":"navigation"},
                 "authorization_category":{"const":"navigation"},"secret_input":{"const":false}}},
             capture_preparation_scope_schema(),
             recording_audio::scope_schema(),
@@ -308,10 +308,15 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                 }, {
                     "if":{"anyOf":[{"required":["navigation_profile"]},
                         {"properties":{"allowed_methods":{"contains":{"enum":["navigation_observe","navigation_click","workbench_region_prepare","workbench_region_locate","workbench_auto_probe","workbench_auto_observe","workbench_auto_confirm","workbench_auto_presented","workbench_auto_open"]}}}},
-                        {"properties":{"allowed_actions":{"contains":{"properties":{"action":{"enum":["navigation_click","navigation_click_bot","workbench_auto_open","workbench_rail_open"]}}}}}}]},
+                        {"properties":{"allowed_actions":{"contains":{"properties":{"action":{"enum":["navigation_click","navigation_click_bot","workbench_auto_open","workbench_rail_open","workbench_panel_open"]}}}}}}]},
                     "then":{"required":["navigation_profile","target_process_id","target_window_handle"],"properties":{
                         "surface":{"const":"window"},"observation_mode":{"const":"semantic"}},
-                        "oneOf":[{"properties":{"navigation_profile":{"const":"wecom_workbench_rail"},
+                        "oneOf":[{"properties":{"navigation_profile":{"const":"wecom_workbench_panel"},
+                            "allowed_methods":{"const":["workbench_auto_observe"]},"allowed_actions":{"maxItems":0}}},
+                        {"properties":{"navigation_profile":{"const":"wecom_workbench_panel"},
+                            "allowed_methods":{"minItems":3,"maxItems":3,"items":{"enum":dcc_cua_protocol::guide::AUTO_METHODS}},
+                            "allowed_actions":{"minItems":1,"maxItems":1,"items":{"properties":{"action":{"const":"workbench_panel_open"}}}}}},
+                        {"properties":{"navigation_profile":{"const":"wecom_workbench_rail"},
                             "allowed_methods":{"const":["workbench_auto_observe"]},"allowed_actions":{"maxItems":0}}},
                         {"properties":{"navigation_profile":{"const":"wecom_workbench_rail"},
                             "allowed_methods":{"minItems":3,"maxItems":3,"items":{"enum":dcc_cua_protocol::guide::AUTO_METHODS}},
@@ -407,7 +412,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                                 "items":{"enum":["button","tab_item","list_item","hyperlink","menu_item","tree_item"]}}
                         }}
                     },
-                    "navigation_profile":{"enum":["wecom_workbench_robot","wecom_workbench_robot_only","wecom_workbench_robot_region","wecom_workbench_robot_auto","wecom_workbench_rail"],"description":"Windows local only. Rail OCR is restricted to the Workbench control in the left sidebar. It requires a separate rail profile. Opening requires an independent action grant and a verified visible cue. Probes and checks cannot authorize input."},
+                    "navigation_profile":{"enum":["wecom_workbench_robot","wecom_workbench_robot_only","wecom_workbench_robot_region","wecom_workbench_robot_auto","wecom_workbench_rail","wecom_workbench_panel"],"description":"Windows local only. The rail profile checks the Workbench sidebar entry. The panel profile checks the selected rail and the verified child application list for Smart Bot. Each requires separate authority. Checks cannot authorize input."},
                     "allow_recording": {"type":"boolean","default":false,
                         "description":"Explicit native pixels video-only permission. Requires recording_start/state/stop and an operator-configured DCC_CUA_RECORDING_OUTPUT_ROOT. The server allocates an immutable task directory; callers cannot configure its root."},
                     "allow_capture_preparation":{"type":"boolean","default":false,

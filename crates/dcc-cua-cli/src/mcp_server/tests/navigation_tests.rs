@@ -1,6 +1,30 @@
 use super::*;
 
 #[test]
+fn workbench_auto_panel_requires_its_own_action_and_rejects_one_step_reuse() {
+    let mut q = task();
+    q["navigation_profile"] = json!("wecom_workbench_panel");
+    q["allowed_methods"] = json!(dcc_cua_protocol::guide::AUTO_METHODS);
+    q["allowed_actions"][0]["action"] = json!("workbench_panel_open");
+    assert_eq!(valid(q.clone()), cfg!(windows));
+    for wrong in [
+        "workbench_rail_open",
+        "workbench_auto_open",
+        "navigation_click_bot",
+    ] {
+        let mut bad = q.clone();
+        bad["allowed_actions"][0]["action"] = json!(wrong);
+        assert!(!valid(bad));
+    }
+    q["allowed_methods"] = json!(["workbench_auto_observe"]);
+    assert!(!valid(q.clone()));
+    q["allowed_actions"] = json!([]);
+    assert_eq!(valid(q.clone()), cfg!(windows));
+    q["allowed_methods"] = json!(["workbench_auto_probe"]);
+    assert!(!valid(q));
+}
+
+#[test]
 fn workbench_auto_rail_observation_never_borrows_an_app_grant() {
     let mut request = task();
     request["navigation_profile"] = json!("wecom_workbench_rail");

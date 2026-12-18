@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 
 mod consent;
 mod host;
+mod panel;
 mod rail;
 mod visual;
 pub use consent::Proposal;
@@ -79,6 +80,10 @@ impl From<windows::core::Error> for Reason {
 
 #[derive(Default, Serialize)]
 pub struct Probe {
+    #[serde(skip)]
+    native_overlap: bool,
+    #[serde(skip)]
+    panel: Option<(u64, [i32; 4])>,
     pub has_same_process_child: bool,
     pub has_other_process_child: bool,
     pub compatible_web: bool,
@@ -290,59 +295,69 @@ pub fn compare_state(
 pub enum Candidate {
     Apps(Box<Evidence>),
     Rail(rail::Target),
+    Panel(Box<panel::Target>),
 }
 
 impl Candidate {
-    pub fn rail(&self) -> bool {
-        matches!(self, Self::Rail(_))
+    pub fn profile(&self) -> NavigationProfile {
+        match self {
+            Self::Rail(_) => NavigationProfile::WecomWorkbenchRail,
+            Self::Panel(_) => NavigationProfile::WecomWorkbenchPanel,
+            Self::Apps(_) => NavigationProfile::WecomWorkbenchRobotAuto,
+        }
     }
     pub fn context(&self) -> &'static str {
-        if self.rail() {
-            "workbench_rail"
-        } else {
-            "workbench_apps"
+        match self {
+            Self::Rail(_) => "workbench_rail",
+            Self::Panel(_) => "workbench_panel",
+            Self::Apps(_) => "workbench_apps",
         }
     }
     pub fn page_current(&self) -> bool {
         match self {
             Self::Apps(e) => e.page_current(),
             Self::Rail(t) => t.current(),
+            Self::Panel(t) => t.current(),
         }
     }
     pub fn source(&self) -> &'static str {
         match self {
             Self::Apps(e) => e.source(),
-            Self::Rail(_) => "local_ocr",
+            Self::Rail(_) | Self::Panel(_) => "local_ocr",
         }
     }
     pub fn point(&self) -> (i32, i32) {
         match self {
             Self::Apps(e) => e.point(),
             Self::Rail(t) => t.point(),
+            Self::Panel(t) => t.point,
         }
     }
     pub fn bounds(&self) -> RegionBounds {
         match self {
             Self::Apps(e) => e.bounds(),
             Self::Rail(t) => bounds(t.tile),
+            Self::Panel(t) => bounds(t.tile),
         }
     }
     pub fn owns_point(&self, state: ExactWindowNativeState) -> bool {
         match self {
             Self::Apps(e) => e.owns_point(state),
             Self::Rail(t) => t.owns_point(state),
+            Self::Panel(t) => t.owns_point(state),
         }
     }
     pub fn cue_visible(&self, state: ExactWindowNativeState, owner: (u32, u64), cue: u64) -> bool {
         match self {
             Self::Apps(e) => e.cue_visible(state, owner, cue),
             Self::Rail(t) => host::cue(state, owner, cue, t.tile),
+            Self::Panel(t) => host::cue(state, owner, cue, t.tile),
         }
     }
     fn app(&self) -> Option<&Evidence> {
         match self {
             Self::Apps(e) => Some(e),
-            Self::Rail(_) => None,
+            Self::Rail(_) | Self::Panel(_) => None,
         }
     }
 }
@@ -353,11 +368,13 @@ pub enum ResultKind {
     Hint(RegionBounds),
     Unique(Candidate),
     RailReport(rail::Report, Reason),
+    PanelReport(panel::Report, Reason),
     Offer(Proposal),
 }
 
 pub enum Lookup {
     Rail { inspect_only: bool },
+    Panel { inspect_only: bool },
     Probe,
     Observe { offer: bool },
     Confirm(Box<Proposal>),
@@ -368,7 +385,7 @@ impl Lookup {
         match self {
             Self::Probe | Self::Confirm(_) => true,
             Self::Observe { offer } => *offer,
-            Self::Rail { .. } => false,
+            Self::Rail { .. } | Self::Panel { .. } => false,
             Self::Repeat(old) => old.app().is_some_and(|e| e.grid.proposed_client.is_some()),
         }
     }
@@ -599,9 +616,13 @@ pub fn query(
     };
     match &lookup {
         Lookup::Rail { inspect_only } => return rail::query(state, active, *inspect_only, None),
+        Lookup::Panel { inspect_only } => return panel::query(state, active, *inspect_only, None),
         Lookup::Repeat(old) => {
             if let Candidate::Rail(t) = old.as_ref() {
                 return rail::query(state, active, false, Some(t));
+            }
+            if let Candidate::Panel(t) = old.as_ref() {
+                return panel::query(state, active, false, Some(t));
             }
         }
         _ => {}

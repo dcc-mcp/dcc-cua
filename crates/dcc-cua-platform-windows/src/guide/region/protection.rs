@@ -6,6 +6,7 @@ use windows_sys::Win32::{
 };
 
 struct Check {
+    root_only: bool,
     trusted: Option<(u32, Raw)>,
     root: Raw,
     pid: u32,
@@ -38,6 +39,10 @@ unsafe extern "system" fn child(hwnd: Raw, param: LPARAM) -> i32 {
     ];
     if occlusion::intersection(bounds, check.selection).is_none() {
         return 1;
+    }
+    if check.root_only {
+        check.valid = false;
+        return 0;
     }
     let mut pid = 0;
     if unsafe { GetWindowThreadProcessId(hwnd, &mut pid) } == 0
@@ -176,6 +181,7 @@ fn check_region(
             }
         }
         let mut check = Check {
+            root_only: rail,
             trusted,
             root: hwnd,
             pid: state.process_id,
@@ -283,6 +289,35 @@ pub(in crate::guide) fn inspect_host(
     selection: Option<Bounds>,
     active: &dyn Fn() -> bool,
 ) -> Result<Option<Bounds>, ()> {
+    inspect_controls(process, window, safe, selection, active, None)
+}
+
+pub(in crate::guide) fn inspect_panel(
+    state: ExactWindowNativeState,
+    safe: Bounds,
+    area: Bounds,
+    child: (u64, [i32; 4]),
+    active: &dyn Fn() -> bool,
+) -> Result<(), ()> {
+    inspect_controls(
+        state.process_id,
+        state.window_handle,
+        safe,
+        Some(area),
+        active,
+        Some(child),
+    )
+    .map(|_| ())
+}
+
+fn inspect_controls(
+    process: u32,
+    window: u64,
+    safe: Bounds,
+    selection: Option<Bounds>,
+    active: &dyn Fn() -> bool,
+    child: Option<(u64, [i32; 4])>,
+) -> Result<Option<Bounds>, ()> {
     let pid = i32::try_from(process).map_err(|_| ())?;
     let hwnd = HWND(window as usize as *mut _);
     if hwnd.0.is_null() || pid == 0 || !active() {
@@ -326,6 +361,29 @@ pub(in crate::guide) fn inspect_host(
                 &prop(UIA_ProcessIdPropertyId, pid.into())?,
                 &prop(UIA_IsOffscreenPropertyId, false.into())?,
             )?;
+            if let Some((target, frame)) = child {
+                let roles = u.CreateOrCondition(
+                    &kind(UIA_PaneControlTypeId)?,
+                    &kind(UIA_GroupControlTypeId)?,
+                )?;
+                let condition = u.CreateAndCondition(
+                    &visible,
+                    &u.CreateAndCondition(
+                        &roles,
+                        &prop(UIA_NativeWindowHandlePropertyId, (target as i32).into())?,
+                    )?,
+                )?;
+                let panels = root.FindAllBuildCache(TreeScope_Children, &condition, &cache)?;
+                if panels.Length()? != 1 {
+                    return Err(deny());
+                }
+                let panel = panels.GetElement(0)?;
+                if panel.CachedNativeWindowHandle()?.0 as usize as u64 != target
+                    || safe_node(&panel, pid)?.map(rect) != Some(frame)
+                {
+                    return Err(deny());
+                }
+            }
             let find = |predicate: &IUIAutomationCondition| {
                 if !active() {
                     return Err(deny());

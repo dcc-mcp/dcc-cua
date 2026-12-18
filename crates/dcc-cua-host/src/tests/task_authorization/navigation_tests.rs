@@ -1,6 +1,25 @@
 use super::*;
 
 #[test]
+fn workbench_auto_panel_rejects_rail_actions_and_unbound_inputs() {
+    let panel = NavigationProfile::WecomWorkbenchPanel;
+    let rail = NavigationProfile::WecomWorkbenchRail;
+    let methods = dcc_cua_protocol::guide::AUTO_METHODS.map(String::from);
+    let mut a = navigation_action();
+    a.action = "workbench_panel_open".into();
+    let actions = std::slice::from_ref(&a);
+    assert!(crate::valid_profile_scope(panel, &methods, actions));
+    assert!(!crate::valid_profile_scope(rail, &methods, actions));
+    assert!(!crate::valid_profile_scope(panel, &methods, &[]));
+    assert!(!panel.permits_index(0) && !panel.permits_index(1));
+    assert!(!crate::valid_profile_scope(
+        panel,
+        &dcc_cua_protocol::guide::CONSENT_METHODS.map(String::from),
+        actions
+    ));
+}
+
+#[test]
 fn workbench_auto_rail_cannot_use_the_app_open_or_confirmation_grant() {
     let rail = NavigationProfile::WecomWorkbenchRail;
     let app = NavigationProfile::WecomWorkbenchRobotAuto;

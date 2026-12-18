@@ -113,6 +113,7 @@ unsafe extern "system" fn collect(hwnd: Raw, param: LPARAM) -> i32 {
         s.valid = false;
         return 0;
     };
+    s.report.native_overlap |= crate::occlusion::intersection(s.allowed, r).is_some();
     if same {
         let [left, _, w, h] = s.state.visible_bounds.unwrap_or_default();
         s.report.same_process_rail |= r[0] >= left
@@ -123,6 +124,7 @@ unsafe extern "system" fn collect(hwnd: Raw, param: LPARAM) -> i32 {
         if crate::occlusion::intersection(s.allowed, r).is_some_and(|v| v[2] >= 128 && v[3] >= 96) {
             s.report.same_process_multiple_panels |= s.report.same_process_panel;
             s.report.same_process_panel = true;
+            s.report.panel = Some((hwnd as usize as u64, r));
         }
         return 1;
     }

@@ -66,6 +66,7 @@ pub enum NavigationProfile {
     WecomWorkbenchRobotRegion,
     WecomWorkbenchRobotAuto,
     WecomWorkbenchRail,
+    WecomWorkbenchPanel,
 }
 
 impl NavigationProfile {
@@ -74,6 +75,7 @@ impl NavigationProfile {
             Self::WecomWorkbenchRobot | Self::WecomWorkbenchRail => 0,
             Self::WecomWorkbenchRobotOnly
             | Self::WecomWorkbenchRobotRegion
+            | Self::WecomWorkbenchPanel
             | Self::WecomWorkbenchRobotAuto => 1,
         }
     }
@@ -85,12 +87,16 @@ impl NavigationProfile {
     pub fn is_auto(self) -> bool {
         matches!(
             self,
-            Self::WecomWorkbenchRobotAuto | Self::WecomWorkbenchRail
+            Self::WecomWorkbenchRobotAuto | Self::WecomWorkbenchRail | Self::WecomWorkbenchPanel
         )
     }
 
     pub fn is_rail(self) -> bool {
         self == Self::WecomWorkbenchRail
+    }
+
+    pub fn is_panel(self) -> bool {
+        self == Self::WecomWorkbenchPanel
     }
 
     pub fn is_region(self) -> bool {
@@ -104,6 +110,7 @@ impl NavigationProfile {
             Self::WecomWorkbenchRobotRegion => None,
             Self::WecomWorkbenchRobotAuto => Some("workbench_auto_open"),
             Self::WecomWorkbenchRail => Some("workbench_rail_open"),
+            Self::WecomWorkbenchPanel => Some("workbench_panel_open"),
         }
     }
 
@@ -115,6 +122,7 @@ impl NavigationProfile {
             Self::WecomWorkbenchRobotOnly
             | Self::WecomWorkbenchRobotRegion
             | Self::WecomWorkbenchRail
+            | Self::WecomWorkbenchPanel
             | Self::WecomWorkbenchRobotAuto => name.eq_ignore_ascii_case("WXWork.exe"),
         }
     }
@@ -124,6 +132,7 @@ impl NavigationProfile {
         let names: &[&str] = match self {
             Self::WecomWorkbenchRail => &["工作台"],
             Self::WecomWorkbenchRobot
+            | Self::WecomWorkbenchPanel
             | Self::WecomWorkbenchRobotOnly
             | Self::WecomWorkbenchRobotRegion
             | Self::WecomWorkbenchRobotAuto => &["工作台", "智能机器人"],

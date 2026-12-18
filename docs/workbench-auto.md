@@ -42,6 +42,22 @@ The second declaration requires an authenticated presenter. Only a unique `workb
 
 The signed layout must pass its root, visibility and sensitive-control checks. Client-relative offsets are physical pixels converted from DIP once. The inner sample covers x 6–54 DIP and y 104–720 DIP at most, stopping at least 132 DIP above the bottom. Three aligned icon/text rows must be present before the caption sample can extend to x 96 DIP. The shared strip must be identical in both reads. Local OCR requires the complete unique caption at two scales, an icon in that row and aligned named neighbors. An editor must be verifiably outside the sidebar. The app-area rule still rejects any text caret. Input, identity, geometry, occlusion or pixel changes invalidate the attempt. All image buffers are ephemeral and remain inside the provider.
 
+A visible native child confined to a different panel does not invalidate a rail inspection. Any intersection with the rail, even by a child of the same process, stops the operation. This condition is checked again during capture and before dispatch.
+
+When the icon and its exact caption are both accented, the opening task returns `hint_only`, `highlighted=true` and no target reference. The presenter can point at the row but cannot click it. A single conflicting accent blocks the request. Highlighting alone does not verify the contents of the destination.
+
+## Smart Bot on the selected Workbench panel
+
+The optional `workbench_panel_v1` capability uses `wecom_workbench_panel`. It requires authorization for both the fixed sidebar and the current application-list interior. It has no permission to click the sidebar. It never accepts the application's own claim that Workbench is selected. Use it on the signed horizontal Chinese layout only.
+
+An inspection declares `workbench_auto_observe` alone with no actions. The result contains `panel_checked`, a closed reason, and boolean checks. An opening declares the same three ordered methods as the sidebar profile with its own `workbench_panel_open` action of kind and category `navigation`. It accepts no manual bounds, no confirmation flag, and no grant from a different profile.
+
+Before reading any application pixels, the provider checks the exact foreground window, excludes text input and dialogs, and verifies one same-process content pane through both native ownership and its accessible identity. The application interior must be contained by that pane and by the normal inset limits. The sidebar must independently show a unique, highlighted Workbench icon and caption. A host that cannot supply this evidence receives no visual fallback.
+
+Only the application-list interior is processed. Color segmentation separates icons from adjacent text. The provider checks the exact caption against the original caption crop, excludes qualifiers and duplicates, and requires known neighboring applications and aligned application rows and columns. The initial two observations and all pixel digests stay local. The result can only authorize an opening in the `workbench_panel` context.
+
+Use a new presentation receipt and the normal visible cue for the Smart Bot tile. Before opening, the provider verifies the same native instances, panel, sidebar, input epoch, geometry and pixel digests. It stops on any difference. No follow-up inspection of a configuration screen is performed. Transfer control to the user and accept connection success only after a fresh, independent client verification.
+
 ## Explicit confirmation for a custom-drawn shell
 
 The optional fourth authorized method is `workbench_auto_confirm`. Declare it in the same initial `allowed_methods` array beside all three automatic methods. Keep the same action. The normal automatic path has priority. Only the separately declared method set can receive a proposal when the client exposes a verified shell without an application landmark.

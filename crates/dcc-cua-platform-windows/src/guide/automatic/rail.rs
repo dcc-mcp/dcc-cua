@@ -5,6 +5,10 @@ use crate::workbench_ocr::rail as ocr;
 
 #[derive(Default, Serialize)]
 pub struct Report {
+    signed_layout: bool,
+    embedded_view: bool,
+    child_outside_strip: bool,
+    child_intersects_strip: bool,
     layout_verified: bool,
     controls_clear: bool,
     strip_read: bool,
@@ -36,11 +40,12 @@ impl Target {
             && self.host.owns_point(state, self.point())
             && region::client(state) == Some(self.client)
             && region::rail_interior(self.client, state.dpi) == Some(self.strip)
+            && region::protection::check_rail(state, self.client).is_ok()
     }
 }
 
-// Verification hint only. Compare a fixed accent on the approved caption
-// and its icon before and after opening. It never supplies input authority.
+// An accent on the approved caption and its icon can veto input. It never
+// supplies input authority or proves that the linked document has loaded.
 fn accent(pixels: &[u8], width: usize, [x, y, w, h]: [i32; 4]) -> bool {
     if width == 0
         || width > 360
@@ -87,7 +92,41 @@ fn workbench_auto_rail_accent_is_only_a_local_readback_hint() {
     assert!(!accent(&image, 80, [40, 10, 46, 15]));
 }
 
-fn inspect(
+fn supported(native: &Probe, host_count: usize, report: &mut Report) -> bool {
+    report.signed_layout = native.known_layout;
+    report.embedded_view = native.has_same_process_child || native.has_other_process_child;
+    report.child_intersects_strip = native.native_overlap;
+    report.child_outside_strip =
+        (native.same_process_visible || native.visible_foreign) && !native.native_overlap;
+    // An unrelated pane to the right cannot veto or authorize a rail match.
+    // A single overlapping pixel from any child invalidates the entire strip.
+    report.signed_layout
+        && report.embedded_view
+        && !report.child_intersects_strip
+        && host_count == 1
+}
+
+#[test]
+fn workbench_auto_rail_rejects_child_overlap_even_if_the_owner_is_trusted() {
+    let mut p = Probe {
+        known_layout: true,
+        has_same_process_child: true,
+        same_process_visible: true,
+        ..Default::default()
+    };
+    let mut r = Report::default();
+    assert!(supported(&p, 1, &mut r) && r.child_outside_strip);
+    p.visible_foreign = true;
+    assert!(supported(&p, 1, &mut r));
+    p.native_overlap = true;
+    assert!(!supported(&p, 1, &mut r));
+    p.native_overlap = false;
+    assert!(!supported(&p, 2, &mut r));
+    p.known_layout = false;
+    assert!(!supported(&p, 1, &mut r));
+}
+
+pub(super) fn inspect(
     state: ExactWindowNativeState,
     active: &dyn Fn() -> bool,
     prior: Option<&Target>,
@@ -110,13 +149,7 @@ fn inspect(
     }
     let mut native = Probe::default();
     let hosts = host::discover(state, rect(strip), &mut native, &same)?;
-    if hosts.len() != 1
-        || !native.known_layout
-        || native.same_process_visible
-        || native.visible_foreign
-        || !native.has_same_process_child
-        || !native.has_other_process_child
-    {
+    if !supported(&native, hosts.len(), report) {
         return Err(Reason::RootStructure);
     }
     let host = hosts[0];
@@ -125,8 +158,13 @@ fn inspect(
     // Exclude any dialog, password editor or conflicting control. The
     // protected app-area code still vetoes every caret, including one
     // positively located well outside this separately authorized rail.
-    region::protection::inspect(state, strip, Some(strip), &same)
-        .map_err(|_| Reason::SensitiveContext)?;
+    region::protection::inspect(state, strip, Some(strip), &same).map_err(|_| {
+        if same() {
+            Reason::SensitiveContext
+        } else {
+            Reason::Changed
+        }
+    })?;
     report.controls_clear = true;
     let current =
         || same() && host.live(state) && region::protection::check_rail(state, client).is_ok();
@@ -193,6 +231,12 @@ fn inspect(
     Ok(target)
 }
 
+impl Report {
+    pub(super) fn highlighted(&self) -> bool {
+        self.accent_on_label && self.accent_on_icon
+    }
+}
+
 pub(super) fn query(
     state: ExactWindowNativeState,
     active: &dyn Fn() -> bool,
@@ -205,6 +249,12 @@ pub(super) fn query(
         ResultKind::RailReport(report, result.err().unwrap_or(Reason::Ready))
     } else {
         match result {
+            Ok(t) if report.accent_on_icon && report.accent_on_label => {
+                ResultKind::Hint(bounds(t.tile))
+            }
+            Ok(_) if report.accent_on_icon || report.accent_on_label => {
+                ResultKind::Refused(Reason::Ambiguous)
+            }
             Ok(t) => ResultKind::Unique(Candidate::Rail(t)),
             Err(code) => ResultKind::Refused(code),
         }

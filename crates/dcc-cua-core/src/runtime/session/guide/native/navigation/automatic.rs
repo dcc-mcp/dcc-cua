@@ -181,17 +181,22 @@ impl ComputerUseSession {
         offer: bool,
     ) -> ComputerUseResult<Value> {
         let rail = scope.profile.is_some_and(|p| p.is_rail());
+        let panel = scope.profile.is_some_and(|p| p.is_panel());
         if !matches!(self.auto_flow(scope)?.take(), Flow::Fresh)
-            || (!rail && probe != scope.presenter.is_none())
+            || (!rail && !panel && probe != scope.presenter.is_none())
             || (probe && offer)
-            || (rail && (probe || offer))
+            || ((rail || panel) && (probe || offer))
         {
             return Err(refused());
         }
         let generation = interrupt_generation();
         let state = self.check_guide(scope, generation)?;
         let watch = Watch::start(state, generation, lifetime.clone());
-        let lookup = if rail {
+        let lookup = if panel {
+            Lookup::Panel {
+                inspect_only: scope.presenter.is_none(),
+            }
+        } else if rail {
             Lookup::Rail {
                 inspect_only: scope.presenter.is_none(),
             }
@@ -339,10 +344,18 @@ impl ComputerUseSession {
                     "reason":reason,"checks":report,"click_allowed":false,"automatic_retry":false}),
                 )
             }
+            ResultKind::PanelReport(report, reason)
+                if scope.presenter.is_none() && scope.profile.is_some_and(|p| p.is_panel()) =>
+            {
+                Ok(
+                    json!({"ok":true,"status":"panel_checked","context":"workbench_panel",
+                    "reason":reason,"checks":report,"click_allowed":false,"automatic_retry":false}),
+                )
+            }
             ResultKind::Unique(target)
                 if !probe
                     && scope.presenter.is_some()
-                    && target.rail() == scope.profile.is_some_and(|p| p.is_rail()) =>
+                    && target.profile() == scope.profile.ok_or_else(refused)? =>
             {
                 let reference = uuid::Uuid::new_v4().to_string();
                 let result = json!({"ok":true,"status":"unique","context":target.context(),"source":target.source(),
@@ -359,6 +372,13 @@ impl ComputerUseSession {
                 Ok(result)
             }
             ResultKind::Hint(bounds) if !probe => {
+                if scope.profile.is_some_and(|p| p.is_rail()) {
+                    return Ok(
+                        json!({"ok":true,"status":"hint_only","context":"workbench_rail",
+                    "highlighted":true,"bounds":bounds,"coordinate_space":"physical_desktop_pixels",
+                    "click_allowed":false,"automatic_retry":false}),
+                    );
+                }
                 Ok(json!({"ok":true,"status":"hint_only","bounds":bounds,
                 "coordinate_space":"physical_desktop_pixels","click_allowed":false,"automatic_retry":false}))
             }
