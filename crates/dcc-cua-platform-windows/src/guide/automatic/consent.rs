@@ -20,14 +20,43 @@ pub(super) fn suggested_area(safe: [i32; 4], markers: &[Identity], dpi: u32) -> 
     if panels.any(|r| r != [x, y, w, h]) || !(72..=480).contains(&dpi) {
         return None;
     }
-    let inset = (12 * dpi as i32 + 95) / 96;
-    let area = [
-        x.checked_add(inset)?,
-        y.checked_add(inset)?,
-        w - 2 * inset,
-        h - 2 * inset,
-    ];
-    visual::bounded_area(safe, area, dpi).then_some(area)
+    // At high DPI the nominal inset can exceed the same 1.5 MP budget as
+    // the capture and grid stages. Tighten symmetrically before presentation,
+    // never move or resize a proposal after the user has seen it.
+    let dip = |n: i32| (n * dpi as i32 + 95) / 96;
+    (dip(12)..=dip(48)).find_map(|inset| {
+        let area = [
+            x.checked_add(inset)?,
+            y.checked_add(inset)?,
+            w - 2 * inset,
+            h - 2 * inset,
+        ];
+        visual::bounded_area(safe, area, dpi).then_some(area)
+    })
+}
+
+#[test]
+fn workbench_auto_proposal_keeps_large_dpi_frames_inside_the_pixel_budget() {
+    let panel = Identity {
+        id: vec![4],
+        role: 1,
+        rect: [-1800, 0, 1771, 1543],
+    };
+    let safe = [-1446, 257, 1393, 1214];
+    let rect = suggested_area(safe, std::slice::from_ref(&panel), 144).unwrap();
+    assert!(visual::bounded_area(safe, rect, 144));
+    let margin = rect[0] - safe[0];
+    assert!((19..=72).contains(&margin));
+    assert_eq!(margin, rect[1] - safe[1]);
+    assert_eq!(rect[2] + 2 * margin, safe[2]);
+    assert_eq!(rect[3] + 2 * margin, safe[3]);
+    assert_eq!(rect, suggested_area(safe, &[panel], 144).unwrap());
+    let huge = Identity {
+        id: vec![5],
+        role: 1,
+        rect: [0, 0, 3840, 2160],
+    };
+    assert!(suggested_area([800, 360, 2900, 1640], &[huge], 144).is_none());
 }
 
 pub(super) fn input_epoch() -> Option<u32> {

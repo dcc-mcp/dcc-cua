@@ -1,10 +1,14 @@
 //! Read-only evidence for custom-drawn top-level clients. Negative evidence
 //! may veto a proposal. No flag alone grants area access or input.
 use super::*;
+mod legacy;
 
 #[derive(Default, Serialize)]
 pub(in crate::guide::automatic) struct Shell {
     shell_outer_normalized: bool,
+    uia_owned_title_bar: bool,
+    uia_owned_shadow: bool,
+    uia_root_frame_verified: bool,
     uia_single_shell: bool,
     uia_multiple_panels: bool,
     uia_content_panel: bool,
@@ -186,6 +190,11 @@ impl Surface<'_> {
                     markers.push(id.clone());
                     projected.push(id);
                     continue;
+                }
+                // The legacy bridge can expose two owned decorations as direct
+                // UIA panes. Never project either of them into the application.
+                if count == 2 && report.uia_legacy_bridge && !report.uia_nested_panel {
+                    return self.decorated_shell(visible, client, safe, report);
                 }
                 let hwnd = item.CachedNativeWindowHandle()?.0 as usize as u64;
                 let role = item.CachedControlType()?;

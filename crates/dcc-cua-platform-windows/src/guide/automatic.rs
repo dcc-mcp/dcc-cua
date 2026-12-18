@@ -46,6 +46,7 @@ pub enum Reason {
     AreaUnverified,
     CardsUnverified,
     SensitiveContext,
+    InputActive,
     Occluded,
     Ambiguous,
     Missing,
@@ -371,14 +372,28 @@ fn verify_grid(
     Ok([x as i32, y as i32, w as i32, h as i32])
 }
 
-fn authorized(state: ExactWindowNativeState, grid: &Grid, active: &dyn Fn() -> bool) -> bool {
-    active()
-        && grid.host.live(state)
-        && grid
+fn authorize(
+    state: ExactWindowNativeState,
+    grid: &Grid,
+    active: &dyn Fn() -> bool,
+) -> Result<(), Reason> {
+    if !active()
+        || !grid.host.live(state)
+        || grid
             .proposed_client
-            .is_none_or(|expected| region::client(state).map(rect) == Some(expected))
-        && region::protection::clear_for(state, bounds(grid.area), grid.host.child())
-        && region::same(state, active)
+            .is_some_and(|expected| region::client(state).map(rect) != Some(expected))
+    {
+        return Err(Reason::Changed);
+    }
+    region::protection::check_visibility(state, bounds(grid.area), grid.host.child()).map_err(
+        |issue| match issue {
+            region::protection::Block::InputActive => Reason::InputActive,
+            region::protection::Block::Occluded => Reason::Occluded,
+        },
+    )?;
+    region::same(state, active)
+        .then_some(())
+        .ok_or(Reason::Changed)
 }
 
 fn inspect(
@@ -402,18 +417,14 @@ fn inspect(
         active,
         lookup,
     )?;
-    if !authorized(state, &grid, active) {
-        return Err(Reason::Occluded);
-    }
+    authorize(state, &grid, active)?;
     region::protection::inspect(state, safe, Some(bounds(grid.area)), active)
         .map_err(|_| Reason::SensitiveContext)?;
     if let Some((pid, hwnd)) = grid.host.child() {
         region::protection::inspect_host(pid, hwnd, safe, Some(bounds(grid.area)), active)
             .map_err(|_| Reason::SensitiveContext)?;
     }
-    if !authorized(state, &grid, active) {
-        return Err(Reason::Occluded);
-    }
+    authorize(state, &grid, active)?;
     report.confirmed_region_supported = grid.proposed_client.is_some();
     report.visual_grid_eligible = grid.cards.is_empty() && grid.proposed_client.is_none();
     Ok(grid)
@@ -432,8 +443,11 @@ fn resolve(
         (index, None)
     } else {
         let frame = region::client(state).ok_or(Reason::Target)?;
-        let current =
-            || authorized(state, &grid, active) && region::client(state) == Some(frame) && active();
+        let current = || {
+            authorize(state, &grid, active).is_ok()
+                && region::client(state) == Some(frame)
+                && active()
+        };
         let image = region::capture::read(state, frame, bounds(grid.area), &current)
             .ok_or(Reason::Occluded)?;
         if !current() {

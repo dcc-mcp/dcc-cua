@@ -75,6 +75,7 @@ fn workbench_auto_classifies_exact_state_and_latches_the_first_loss() {
         (Reason::GeometryChanged, "geometry_changed"),
         (Reason::Authorization, "authorization"),
         (Reason::Occluded, "occluded"),
+        (Reason::InputActive, "input_active"),
         (Reason::OverlayExclusion, "overlay_exclusion"),
     ] {
         assert_eq!(

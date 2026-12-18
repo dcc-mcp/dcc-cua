@@ -65,18 +65,24 @@ unsafe extern "system" fn child(hwnd: Raw, param: LPARAM) -> i32 {
 }
 
 pub(super) fn clear(state: ExactWindowNativeState, b: Bounds) -> bool {
-    clear_for(state, b, None)
+    check_visibility(state, b, None).is_ok()
 }
 
-pub(in crate::guide) fn clear_for(
+#[derive(Debug, PartialEq, Eq)]
+pub(in crate::guide) enum Block {
+    Occluded,
+    InputActive,
+}
+
+pub(in crate::guide) fn check_visibility(
     state: ExactWindowNativeState,
     b: Bounds,
     host: Option<(u32, u64)>,
-) -> bool {
+) -> Result<(), Block> {
     let trusted = host.map(|(pid, h)| (pid, h as Raw));
     let hwnd = state.window_handle as Raw;
     if hwnd.is_null() || state.instance.window_thread_id == 0 || !valid(b) {
-        return false;
+        return Err(Block::Occluded);
     }
     // SAFETY: inspect only metadata for the already bound foreground root and
     // its descendants. Never treat an inactive selection overlay as transparent.
@@ -85,7 +91,7 @@ pub(in crate::guide) fn clear_for(
             || IsWindowEnabled(hwnd) == 0
             || GetLastActivePopup(hwnd) != hwnd
         {
-            return false;
+            return Err(Block::Occluded);
         }
         let mut gui = GUITHREADINFO {
             cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
@@ -96,9 +102,13 @@ pub(in crate::guide) fn clear_for(
             || !gui.hwndMenuOwner.is_null()
             || !gui.hwndCapture.is_null()
             || !gui.hwndMoveSize.is_null()
-            || !gui.hwndCaret.is_null()
         {
-            return false;
+            return Err(Block::Occluded);
+        }
+        // A live text caret is a privacy boundary, not an overlapping window.
+        // Do not inspect its position or return any editing metadata.
+        if !gui.hwndCaret.is_null() {
+            return Err(Block::InputActive);
         }
         if !gui.hwndFocus.is_null() {
             let mut owner = 0;
@@ -109,7 +119,7 @@ pub(in crate::guide) fn clear_for(
                     }))
                 || GetAncestor(gui.hwndFocus, GA_ROOT) != hwnd
             {
-                return false;
+                return Err(Block::Occluded);
             }
         }
         let mut check = Check {
@@ -122,7 +132,7 @@ pub(in crate::guide) fn clear_for(
         };
         EnumChildWindows(hwnd, Some(child), std::ptr::from_mut(&mut check) as LPARAM);
         if !check.valid {
-            return false;
+            return Err(Block::Occluded);
         }
         let desktop = [
             GetSystemMetrics(SM_XVIRTUALSCREEN),
@@ -131,11 +141,11 @@ pub(in crate::guide) fn clear_for(
             GetSystemMetrics(SM_CYVIRTUALSCREEN),
         ];
         if !hints::contains(desktop, rect(b)) {
-            return false;
+            return Err(Block::Occluded);
         }
     }
     let centre = (b.x + b.width / 2, b.y + b.height / 2);
-    visible_capture::with_trusted_buddy_overlay_pid(None, || {
+    let clear = visible_capture::with_trusted_buddy_overlay_pid(None, || {
         visible_capture::exact_window_point_evidence(state.process_id, state.window_handle, centre)
             .is_ok_and(|proof| {
                 proof.visible
@@ -151,7 +161,8 @@ pub(in crate::guide) fn clear_for(
                         .iter()
                         .all(|r| occlusion::intersection(*r, rect(b)).is_none())
             })
-    })
+    });
+    clear.then_some(()).ok_or(Block::Occluded)
 }
 
 fn safe_node(node: &IUIAutomationElement, pid: i32) -> windows::core::Result<Option<Bounds>> {
