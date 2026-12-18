@@ -55,3 +55,49 @@ pub fn validate_targets(targets: &[GuideTarget]) -> Result<(), &'static str> {
 pub struct GuideQuery {
     pub index: u8,
 }
+
+/// Trusted recipes own both the executable boundary and all navigation labels.
+/// The caller cannot supply a label, role, point, action or alternative target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NavigationProfile {
+    WecomWorkbenchRobot,
+}
+
+impl NavigationProfile {
+    pub fn permits_executable(self, name: &str) -> bool {
+        match self {
+            Self::WecomWorkbenchRobot => ["WXWork.exe", "WeCom.exe"]
+                .iter()
+                .any(|n| name.eq_ignore_ascii_case(n)),
+        }
+    }
+
+    pub fn targets(self) -> Vec<GuideTarget> {
+        use GuideRole::*;
+        let names = match self {
+            Self::WecomWorkbenchRobot => ["工作台", "智能机器人"],
+        };
+        names
+            .into_iter()
+            .map(|name| GuideTarget {
+                name: name.into(),
+                roles: vec![Button, TabItem, ListItem, Hyperlink, MenuItem, TreeItem],
+            })
+            .collect()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NavigationClick {
+    pub index: u8,
+    pub target_ref: String,
+}
+
+pub fn navigation_methods(methods: &[String]) -> bool {
+    methods.len() == 2
+        && ["navigation_observe", "navigation_click"]
+            .iter()
+            .all(|expected| methods.iter().any(|m| m == expected))
+}

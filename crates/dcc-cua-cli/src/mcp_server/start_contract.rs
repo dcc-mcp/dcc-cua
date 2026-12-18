@@ -28,6 +28,36 @@ pub(super) fn validate_task_start(
         ));
     }
     validate_allowed_methods(input.surface, &input.allowed_methods)?;
+    let navigation = input.navigation_profile.is_some();
+    if navigation
+        || input
+            .allowed_methods
+            .iter()
+            .any(|m| m.starts_with("navigation_"))
+        || input
+            .allowed_actions
+            .iter()
+            .any(TrustedTaskActionScope::is_navigation)
+    {
+        if !navigation
+            || !dcc_cua_protocol::guide::navigation_methods(&input.allowed_methods)
+            || !matches!(input.allowed_actions.as_slice(),[action] if action.is_navigation())
+            || input.guide_targets.is_some()
+            || host_derived_target
+            || input.surface != TaskSurface::Window
+            || input.observation_mode != TaskObservationMode::Semantic
+            || input.target_process_id.unwrap_or_default() == 0
+            || input.target_window_handle.unwrap_or_default() == 0
+            || input.owned_browser_launch.is_some()
+            || !input.allowed_browser_origins.is_empty()
+            || input.allow_recording
+            || input.recording_audio.is_some()
+            || input.allow_capture_preparation
+            || input.allow_native_capture_popup_keyboard
+        {
+            return Err("navigation requires a fixed profile, exact semantic window and only its dedicated action and methods".into());
+        }
+    }
     let guide = input.allowed_methods.iter().any(|m| m == "guide_target");
     if guide != input.guide_targets.is_some()
         || (guide

@@ -1685,6 +1685,8 @@ pub struct ComputerUseSession {
     #[cfg(windows)]
     native_menu_metadata: Option<native_menu_commands::NativeMenuMetadata>,
     #[cfg(windows)]
+    navigation: Option<session::guide::NavigationState>,
+    #[cfg(windows)]
     capture_popup_metadata: Option<capture_popup::CapturePopupMetadata>,
     #[cfg(windows)]
     capture_popup_initial_root: Option<dcc_cua_platform_windows::ExactWindowPixelInstanceEvidence>,

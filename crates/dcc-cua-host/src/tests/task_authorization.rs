@@ -10,6 +10,7 @@ mod capture_popup_tests;
 mod guide_tests;
 mod native_menu_tests;
 mod native_target_tests;
+mod navigation_tests;
 mod pixel_drag_tests;
 use crate::action_confirmation::ConfirmationBinding;
 use crate::task_authorization::{

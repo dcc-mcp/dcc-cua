@@ -168,6 +168,8 @@ impl ComputerUseSession {
             #[cfg(windows)]
             native_menu_metadata: None,
             #[cfg(windows)]
+            navigation: None,
+            #[cfg(windows)]
             capture_popup_metadata: None,
             #[cfg(windows)]
             capture_popup_initial_root: None,

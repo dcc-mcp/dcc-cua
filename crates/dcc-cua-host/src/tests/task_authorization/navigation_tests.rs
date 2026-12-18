@@ -1,0 +1,66 @@
+use super::*;
+use dcc_cua_protocol::guide::NavigationProfile;
+
+fn navigation_action() -> TrustedTaskActionScope {
+    serde_json::from_value(json!({"action":"navigation_click","input_kind":"navigation","authorization_category":"navigation","secret_input":false})).unwrap()
+}
+
+#[test]
+fn navigation_cannot_be_minted_by_generic_broker_or_raw_grant() {
+    let (issuer, _) = trusted_task_authorization_broker();
+    let mut reg = browser_credential_registration(unix_time_millis() + 60_000);
+    reg.allowed_browser_origins.clear();
+    reg.allowed_host_methods = vec!["navigation_observe".into(), "navigation_click".into()];
+    reg.allowed_actions = vec![navigation_action()];
+    reg.validate().unwrap();
+    assert!(issuer.register(reg.clone()).is_err());
+    reg.allowed_actions.clear();
+    assert!(
+        issuer
+            .register_navigation(reg.clone(), NavigationProfile::WecomWorkbenchRobot)
+            .is_err()
+    );
+    reg.allowed_actions = vec![navigation_action()];
+    reg.allowed_host_methods.push("execute_action".into());
+    assert!(
+        issuer
+            .register_navigation(reg, NavigationProfile::WecomWorkbenchRobot)
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn navigation_action_is_refused_on_existing_lease_before_dispatch() {
+    let (_issuer, authority, lease) = observation_only_lease().await;
+    let (driver, calls) = observation_only_test_driver();
+    let mut host = cached_host_session(&driver);
+    host.capability = lease.window_capability.clone();
+    host.task_authorization_host = Some(authority);
+    host.task_authorization = Some(lease.clone());
+    let mut sessions = ConnectionSessions {
+        connection_id: "connection-test".into(),
+        ..Default::default()
+    };
+    sessions.windows.insert("session-1".into(), host);
+    for method in ["navigation_observe", "navigation_click"] {
+        let mut req = json!({"method":method,"params":{"session_id":"session-1","task_grant_id":"grant-1",
+            "window_capability":lease.window_capability,"index":0}});
+        if method == "navigation_click" {
+            req["params"]["target_ref"] = json!(Uuid::new_v4().to_string());
+        }
+        let request: Request = serde_json::from_value(req.clone()).unwrap();
+        assert_eq!(request.window_method_scope().unwrap().3, method);
+        assert!(!is_parallel_request(&request));
+        assert_eq!(
+            is_interruptible_connection_request(&request),
+            method == "navigation_observe"
+        );
+        assert!(
+            task_authorization_scope::enforce_task_authorized_method(&mut sessions, &request)
+                .is_err()
+        );
+        req["params"]["x"] = json!(1);
+        assert!(serde_json::from_value::<Request>(req).is_err());
+    }
+    assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 0);
+}

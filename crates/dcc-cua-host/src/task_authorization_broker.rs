@@ -146,6 +146,36 @@ impl TrustedTaskAuthorizationIssuer {
         self.register_inner(registration, None, Some(scope))
     }
 
+    pub fn register_navigation(
+        &self,
+        registration: TrustedTaskAuthorizationRegistration,
+        profile: dcc_cua_protocol::guide::NavigationProfile,
+    ) -> Result<TrustedTaskAuthorizationReceipt, TrustedTaskAuthorizationBrokerError> {
+        registration.validate()?;
+        let TrustedTaskAuthorizationTarget::ExactWindow {
+            process_id,
+            window_handle,
+        } = registration.target
+        else {
+            return invalid("navigation requires an exact window");
+        };
+        if !dcc_cua_protocol::guide::navigation_methods(&registration.allowed_host_methods)
+            || !matches!(registration.allowed_actions.as_slice(),[a] if a.is_navigation())
+            || !registration.allowed_browser_origins.is_empty()
+        {
+            return invalid(
+                "navigation requires exclusive methods and its own explicit permission",
+            );
+        }
+        let scope = dcc_cua_core::GuideScope::bind_navigation(process_id, window_handle, profile)
+            .map_err(
+            |reason| TrustedTaskAuthorizationBrokerError::InvalidRegistration {
+                reason: reason.into(),
+            },
+        )?;
+        self.register_inner(registration, None, Some(scope))
+    }
+
     /// A trusted embedding may tighten lifetime with an already-retained deadline.
     pub fn register_with_monotonic_deadline(
         &self,
@@ -162,12 +192,11 @@ impl TrustedTaskAuthorizationIssuer {
         guide_scope: Option<dcc_cua_core::GuideScope>,
     ) -> Result<TrustedTaskAuthorizationReceipt, TrustedTaskAuthorizationBrokerError> {
         registration.validate()?;
-        if registration
-            .allowed_host_methods
-            .iter()
-            .any(|m| m == "guide_target")
-            != guide_scope.is_some()
-        {
+        if !crate::task_authorization::valid_scoped_methods(
+            &registration.allowed_host_methods,
+            &registration.allowed_actions,
+            guide_scope.as_ref(),
+        ) {
             return invalid("guide requires an immutable local authorization");
         }
         let now = crate::task_authorization::unix_time_millis();

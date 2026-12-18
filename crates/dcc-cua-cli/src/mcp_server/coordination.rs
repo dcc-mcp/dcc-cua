@@ -41,6 +41,7 @@ pub(super) fn mutation(method: &str) -> bool {
     matches!(
         method,
         "execute_action"
+            | "navigation_click"
             | "execute_batch"
             | "change_window_state"
             | "minimize_window"

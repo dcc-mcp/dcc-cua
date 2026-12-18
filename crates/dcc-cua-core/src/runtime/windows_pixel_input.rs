@@ -516,7 +516,7 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
 }
 
 #[cfg(any(windows, test))]
-async fn run_owned_pixel_worker<Lease, Outcome>(
+pub(super) async fn run_owned_pixel_worker<Lease, Outcome>(
     acquire: impl FnOnce() -> ComputerUseResult<Lease> + Send + 'static,
     dispatch: impl FnOnce() -> ComputerUseResult<Outcome> + Send + 'static,
 ) -> ComputerUseResult<Outcome>
@@ -545,7 +545,7 @@ where
 }
 
 #[cfg(windows)]
-fn pixel_presentation_error(error: crate::FenceError) -> ComputerUseError {
+pub(super) fn pixel_presentation_error(error: crate::FenceError) -> ComputerUseError {
     map_indicator_error("owned indicator input suppression", error).with_details(
         ComputerUseErrorDetails {
             phase: Some(ComputerUseErrorPhase::PreDispatch),

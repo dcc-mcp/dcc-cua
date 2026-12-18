@@ -163,6 +163,7 @@ pub fn host_method_traits(method: &str) -> HostMethodTraits {
     let action = matches!(
         method,
         "execute_action"
+            | "navigation_click"
             | "execute_batch"
             | "execute_action_sequence"
             | "execute_desktop_action"
@@ -183,6 +184,7 @@ pub fn host_method_traits(method: &str) -> HostMethodTraits {
         method,
         "accessibility_snapshot"
             | "guide_target"
+            | "navigation_observe"
             | "find"
             | "get_session_state"
             | "get_input_state"

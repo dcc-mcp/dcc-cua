@@ -3,6 +3,8 @@ use crate::{
     ExactWindowNativeState, exact_window_native_state, visible_capture::ThreadDpiAwarenessGuard,
 };
 use dcc_cua_protocol::guide::{GuideRole, GuideTarget};
+mod navigation;
+pub use navigation::NavigationHit;
 use windows::{
     Win32::{
         Foundation::{HWND, RECT},
@@ -18,6 +20,7 @@ use windows::{
 #[derive(Debug, PartialEq, Eq)]
 pub enum Match {
     Unique([i32; 4]),
+    Navigable(NavigationHit),
     Missing,
     Ambiguous,
     Unavailable,
@@ -76,6 +79,28 @@ pub fn locate(
     selector: &GuideTarget,
     active: impl Fn() -> bool,
 ) -> Match {
+    query_scoped(state, selector, active, false)
+}
+
+pub fn locate_navigation(
+    state: ExactWindowNativeState,
+    profile: dcc_cua_protocol::guide::NavigationProfile,
+    index: u8,
+    active: impl Fn() -> bool,
+) -> Match {
+    let targets = profile.targets();
+    let Some(target) = targets.get(usize::from(index)) else {
+        return Match::Unavailable;
+    };
+    query_scoped(state, target, active, true)
+}
+
+fn query_scoped(
+    state: ExactWindowNativeState,
+    selector: &GuideTarget,
+    active: impl Fn() -> bool,
+    navigation: bool,
+) -> Match {
     let Ok(_dpi) = ThreadDpiAwarenessGuard::per_monitor_v2() else {
         return Match::Unavailable;
     };
@@ -128,17 +153,29 @@ pub fn locate(
             for &item in rest {
                 condition = uia.CreateOrCondition(&condition, &role(item)?)?;
             }
+            let name = uia.CreatePropertyCondition(
+                UIA_NamePropertyId,
+                &VARIANT::from(selector.name.as_str()),
+            )?;
+            condition = if navigation {
+                navigation::predicate(&uia, &condition, &name, &selector.name)?
+            } else {
+                uia.CreateAndCondition(&condition, &name)?
+            };
             for (property, value) in [
                 (UIA_ProcessIdPropertyId, VARIANT::from(pid)),
                 (UIA_IsPasswordPropertyId, VARIANT::from(false)),
-                (UIA_NamePropertyId, VARIANT::from(selector.name.as_str())),
             ] {
                 let exact = uia.CreatePropertyCondition(property, &value)?;
                 condition = uia.CreateAndCondition(&condition, &exact)?;
             }
             let cache = uia.CreateCacheRequest()?;
             cache.SetTreeScope(TreeScope_Element)?;
-            cache.SetAutomationElementMode(AutomationElementMode_None)?;
+            if navigation {
+                cache.AddProperty(UIA_ControlTypePropertyId)?;
+            } else {
+                cache.SetAutomationElementMode(AutomationElementMode_None)?;
+            }
             cache.AddProperty(UIA_BoundingRectanglePropertyId)?;
             cache.AddProperty(UIA_IsOffscreenPropertyId)?;
             cache.AddProperty(UIA_IsEnabledPropertyId)?;
@@ -149,7 +186,7 @@ pub fn locate(
             if !current() {
                 return Ok(Match::Unavailable);
             }
-            Ok(classify(matches.Length()?, window, || {
+            let result = classify(matches.Length()?, window, || {
                 let node = matches.GetElement(0).ok()?;
                 if node.CachedIsOffscreen().ok()?.as_bool()
                     || !node.CachedIsEnabled().ok()?.as_bool()
@@ -157,7 +194,14 @@ pub fn locate(
                     return None;
                 }
                 node.CachedBoundingRectangle().ok()
-            }))
+            });
+            if navigation && let Match::Unique(bounds) = result {
+                if !current() {
+                    return Ok(Match::Unavailable);
+                }
+                return navigation::hit(&matches.GetElement(0)?, bounds);
+            }
+            Ok(result)
         };
         query().unwrap_or(Match::Unavailable)
     }

@@ -13,6 +13,8 @@ pub(crate) fn window_evidence_epoch_route(request: &Request) -> Option<WindowEvi
     };
     match request {
         Request::GuideTarget(params) => Some(standard(&params.session_id)),
+        Request::NavigationObserve(params) => Some(standard(&params.session_id)),
+        Request::NavigationClick(params) => Some(standard(&params.session_id)),
         Request::CapturePreparationBegin(params) => Some(standard(&params.session_id)),
         Request::CapturePreparationState(params)
         | Request::CapturePreparationStop(params)

@@ -79,6 +79,9 @@ pub(super) fn task_action_scope_schema() -> Value {
             native_minimize_scope_schema(),
             native_frame_scope_schema(),
             native_menu_dismiss_scope_schema(),
+            {"type":"object","additionalProperties":false,"required":required,
+             "properties":{"action":{"const":"navigation_click"},"input_kind":{"const":"navigation"},
+                "authorization_category":{"const":"navigation"},"secret_input":{"const":false}}},
             capture_preparation_scope_schema(),
             recording_audio::scope_schema(),
             {
@@ -195,6 +198,10 @@ pub(super) fn tool_definitions() -> Vec<Value> {
     let allowed_method_names: &[&str] = &[
         #[cfg(windows)]
         "guide_target",
+        #[cfg(windows)]
+        "navigation_observe",
+        #[cfg(windows)]
+        "navigation_click",
         "get_window_state",
         "change_window_state",
         "minimize_window",
@@ -285,6 +292,15 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "allowed_methods":{"const":["guide_target"]},"allowed_actions":{"maxItems":0}}},
                     "else":{"not":{"required":["guide_targets"]}}
                 }, {
+                    "if":{"anyOf":[{"required":["navigation_profile"]},
+                        {"properties":{"allowed_methods":{"contains":{"enum":["navigation_observe","navigation_click"]}}}},
+                        {"properties":{"allowed_actions":{"contains":{"properties":{"action":{"const":"navigation_click"}}}}}}]},
+                    "then":{"required":["navigation_profile","target_process_id","target_window_handle"],"properties":{
+                        "surface":{"const":"window"},"observation_mode":{"const":"semantic"},
+                        "allowed_methods":{"minItems":2,"maxItems":2,"items":{"enum":["navigation_observe","navigation_click"]}},
+                        "allowed_actions":{"minItems":1,"maxItems":1,"items":{"properties":{"action":{"const":"navigation_click"}}}}
+                    }}
+                }, {
                     "if":{"anyOf":[
                         {"required":["allow_capture_preparation"],"properties":{"allow_capture_preparation":{"const":true}}},
                         {"properties":{"allowed_methods":{"contains":{"enum":["capture_preparation_begin","capture_preparation_state","capture_preparation_stop","capture_preparation_snapshot"]}}}},
@@ -355,6 +371,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                                 "items":{"enum":["button","tab_item","list_item","hyperlink","menu_item","tree_item"]}}
                         }}
                     },
+                    "navigation_profile":{"const":"wecom_workbench_robot","description":"Windows local only. Two ordered navigation clicks with independent authorization and fresh, single-use target references."},
                     "allow_recording": {"type":"boolean","default":false,
                         "description":"Explicit native pixels video-only permission. Requires recording_start/state/stop and an operator-configured DCC_CUA_RECORDING_OUTPUT_ROOT. The server allocates an immutable task directory; callers cannot configure its root."},
                     "allow_capture_preparation":{"type":"boolean","default":false,
@@ -457,6 +474,14 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     "if":{"properties":{"method":{"const":"guide_target"}}},
                     "then":{"properties":{"params":{"type":"object","additionalProperties":false,
                         "required":["index"],"properties":{"index":{"type":"integer","minimum":0,"maximum":3}}}}}
+                }, {
+                    "if":{"properties":{"method":{"const":"navigation_observe"}}},
+                    "then":{"properties":{"params":{"type":"object","additionalProperties":false,
+                        "required":["index"],"properties":{"index":{"enum":[0,1]}}}}}
+                }, {
+                    "if":{"properties":{"method":{"const":"navigation_click"}}},
+                    "then":{"properties":{"params":{"type":"object","additionalProperties":false,
+                        "required":["index","target_ref"],"properties":{"index":{"enum":[0,1]},"target_ref":{"type":"string","format":"uuid"}}}}}
                 }, {
                     "if":{"properties":{"method":{"const":"live_observation_state"}}},
                     "then":{"properties":{"params":{

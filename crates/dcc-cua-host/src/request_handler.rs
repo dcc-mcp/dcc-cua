@@ -12,6 +12,7 @@ mod desktop_session;
 mod evidence_epoch;
 mod input_turn;
 pub(crate) mod native_menu;
+mod navigation;
 pub(crate) mod request_timing;
 mod session_helpers;
 mod verification;
@@ -853,6 +854,10 @@ async fn handle_request_inner(
                 response["activation"] = activation.clone();
             }
             Ok((response, None))
+        }
+        Request::NavigationObserve(params) => navigation::observe(sessions, params).await,
+        Request::NavigationClick(params) => {
+            navigation::click(sessions, security_services, params).await
         }
         Request::GuideTarget(params) => {
             let host = authorized_session(

@@ -16,6 +16,7 @@ mod guide_tests;
 mod interaction_recovery_tests;
 mod lifetime_tests;
 mod native_menu_tests;
+mod navigation_tests;
 mod performance_latency_tests;
 mod response_projection_tests;
 mod skill_capability_tests;

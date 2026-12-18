@@ -240,6 +240,8 @@ struct PrepareTaskInput {
     #[serde(default)]
     guide_targets: Option<Vec<dcc_cua_protocol::guide::GuideTarget>>,
     #[serde(default)]
+    navigation_profile: Option<dcc_cua_protocol::guide::NavigationProfile>,
+    #[serde(default)]
     decision_mode: Option<journal::Hint>,
     application_label: String,
     #[serde(default)]
@@ -670,7 +672,7 @@ impl TaskAuthorizationServer {
             }
         }
         let allowed_browser_origins = start_contract::validate_task_start(&input, false)?;
-        if input.guide_targets.is_some()
+        if (input.guide_targets.is_some() || input.navigation_profile.is_some())
             && (self.host_route.via != crate::cli_args::HostRouteMode::Local
                 || owned_workflow.is_some())
         {
@@ -805,6 +807,13 @@ impl TaskAuthorizationServer {
             registration.recording_output_dir.as_deref(),
             || {
                 registration.validate().map_err(|error| error.to_string())?;
+                if let Some(profile) = input.navigation_profile {
+                    return self
+                        .authority
+                        .issuer
+                        .register_navigation(registration.clone(), profile)
+                        .map_err(|error| error.to_string());
+                }
                 if let Some(targets) = input.guide_targets {
                     return self
                         .authority
@@ -1221,6 +1230,19 @@ impl TaskAuthorizationServer {
             .await;
         let response = match response {
             Ok(response) => response,
+            Err(HostClientError::Remote { code, .. }) if method.starts_with("navigation_") => {
+                let status = match code.as_str() {
+                    "user_interrupted" => "user_interrupted",
+                    "task_authorization_denied"
+                    | "task_authorization_required"
+                    | "task_authorization_expired" => "authorization_denied",
+                    "completion_unknown" => "completion_unknown",
+                    _ => "unavailable",
+                };
+                return Ok(tool_result(
+                    json!({"ok":false,"status":status,"automatic_retry":false}),
+                ));
+            }
             Err(HostClientError::Remote { code, .. }) if method == "guide_target" => {
                 let status = match code.as_str() {
                     "user_interrupted" => "user_interrupted",
@@ -1242,7 +1264,7 @@ impl TaskAuthorizationServer {
             Err(error) => return Err(error.to_string()),
         };
         let mut host = response.value;
-        if method == "guide_target" {
+        if method == "guide_target" || method.starts_with("navigation_") {
             host.as_object_mut()
                 .ok_or("invalid guide result")?
                 .remove("request_id");
@@ -1306,7 +1328,11 @@ async fn open_task_session(
         .ok_or_else(|| "task runtime lease was not issued".to_owned())?;
     let remote_endpoint = crate::resolve_host_endpoint(host_route).await;
     if let Some(endpoint) = remote_endpoint {
-        if proposal.allowed_methods.iter().any(|m| m == "guide_target") {
+        if proposal
+            .allowed_methods
+            .iter()
+            .any(|m| m == "guide_target" || m.starts_with("navigation_"))
+        {
             return Err("guide_target requires the local task Host".into());
         }
         let mut grant = task_session_grant_with_receipt(proposal, None);
@@ -1450,6 +1476,14 @@ async fn open_task_session(
     .await
     .map_err(|_| startup_timeout("Host hello", TASK_STARTUP_TIMEOUT_MS))?
     .map_err(|error| format!("DCC-CUA task startup failed during Host hello: {error}"))?;
+    if dcc_cua_protocol::guide::navigation_methods(&proposal.allowed_methods)
+        && !client
+            .capabilities()
+            .iter()
+            .any(|cap| cap == "scoped_navigation_v1")
+    {
+        return Err("local Host lacks scoped_navigation_v1".into());
+    }
     if proposal.allowed_methods.iter().any(|m| m == "guide_target")
         && !client
             .capabilities()
@@ -1517,7 +1551,8 @@ fn task_session_grant_with_receipt(
     receipt: Option<&TrustedTaskAuthorizationReceipt>,
 ) -> Value {
     let browser = matches!(proposal.surface, TaskSurface::Browser);
-    let guide = proposal.allowed_methods == ["guide_target"];
+    let guide = proposal.allowed_methods == ["guide_target"]
+        || dcc_cua_protocol::guide::navigation_methods(&proposal.allowed_methods);
     let allow_raw_input = proposal.registration.allowed_actions.iter().any(|scope| {
         (scope.input_kind == "raw_input"
             && (proposal.observation_mode == TaskObservationMode::Semantic
@@ -1598,7 +1633,12 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
             | "recording_stop"
     );
     common
-        || (cfg!(windows) && surface == TaskSurface::Window && method == "guide_target")
+        || (cfg!(windows)
+            && surface == TaskSurface::Window
+            && matches!(
+                method,
+                "guide_target" | "navigation_observe" | "navigation_click"
+            ))
         || (surface == TaskSurface::Window
             && matches!(
                 method,
@@ -1630,6 +1670,22 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
 }
 
 fn validate_task_method_params(method: &str, params: &Value) -> Result<(), String> {
+    if method == "navigation_observe" {
+        let q: dcc_cua_protocol::guide::GuideQuery =
+            serde_json::from_value(params.clone()).map_err(|_| "navigation requires only index")?;
+        if q.index > 1 {
+            return Err("invalid navigation step".into());
+        }
+        return Ok(());
+    }
+    if method == "navigation_click" {
+        let q: dcc_cua_protocol::guide::NavigationClick = serde_json::from_value(params.clone())
+            .map_err(|_| "navigation requires index and target_ref")?;
+        if q.index > 1 || Uuid::parse_str(&q.target_ref).is_err() {
+            return Err("invalid navigation step or reference".into());
+        }
+        return Ok(());
+    }
     if method == "guide_target" {
         let query: dcc_cua_protocol::guide::GuideQuery = serde_json::from_value(params.clone())
             .map_err(|_| "guide_target accepts only an integer index")?;
@@ -2135,6 +2191,16 @@ fn tool_error(message: String) -> Value {
 }
 
 fn tool_error_with_hint(tool_name: &str, arguments: &Value, message: String) -> Value {
+    if arguments.get("navigation_profile").is_some()
+        || arguments["allowed_methods"].as_array().is_some_and(|m| {
+            m.iter()
+                .any(|v| v.as_str().is_some_and(|s| s.starts_with("navigation_")))
+        })
+    {
+        return tool_result(
+            json!({"ok":false,"status":"navigation_refused","automatic_retry":false}),
+        );
+    }
     if arguments.get("guide_targets").is_some()
         || arguments["allowed_methods"]
             .as_array()

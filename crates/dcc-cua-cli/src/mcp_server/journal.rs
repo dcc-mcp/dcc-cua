@@ -126,6 +126,7 @@ impl Trace {
             method,
             "accessibility_snapshot"
                 | "guide_target"
+                | "navigation_observe"
                 | "snapshot"
                 | "verify_state"
                 | "browser_snapshot"

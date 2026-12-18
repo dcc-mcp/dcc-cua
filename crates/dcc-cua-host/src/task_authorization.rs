@@ -60,6 +60,13 @@ impl TrustedTaskAuthorizationBrowserScope {
 }
 
 impl TrustedTaskActionScope {
+    pub fn is_navigation(&self) -> bool {
+        self.action == "navigation_click"
+            && self.input_kind == "navigation"
+            && self.authorization_category == "navigation"
+            && !self.secret_input
+            && self.browser_origin.is_none()
+    }
     pub(crate) fn allows_browser_tab_activation(&self, origin: Option<&str>) -> bool {
         self.action == "browser_activate_tab"
             && self.input_kind == "browser"
@@ -188,6 +195,7 @@ impl TrustedTaskActionScope {
 
     pub(crate) fn validate(&self) -> bool {
         match self.input_kind.as_str() {
+            "navigation" => self.is_navigation(),
             "playback_audio" => self.is_recording_audio(),
             "window_state" => {
                 self.is_window_minimize()
@@ -777,6 +785,28 @@ fn validation_request(
     })
 }
 
+pub(crate) fn valid_scoped_methods(
+    methods: &[String],
+    actions: &[TrustedTaskActionScope],
+    scope: Option<&dcc_cua_core::GuideScope>,
+) -> bool {
+    match scope {
+        Some(s) if s.navigation_profile().is_some() => {
+            dcc_cua_protocol::guide::navigation_methods(methods)
+                && matches!(actions,[a] if a.is_navigation())
+        }
+        Some(_) => methods == ["guide_target"] && actions.is_empty(),
+        None => {
+            !methods.iter().any(|m| {
+                matches!(
+                    m.as_str(),
+                    "guide_target" | "navigation_observe" | "navigation_click"
+                )
+            }) && !actions.iter().any(TrustedTaskActionScope::is_navigation)
+        }
+    }
+}
+
 fn validate_lease(
     request: &TrustedTaskAuthorizationRequest,
     lease: &TrustedTaskAuthorizationLease,
@@ -813,17 +843,14 @@ fn validate_lease(
         && methods.iter().all(|method| {
             crate::task_authorization_scope::is_task_authorizable_host_method(method)
         });
-    let guide_requested = lease
-        .allowed_host_methods
-        .iter()
-        .any(|m| m == "guide_target");
-    let valid_guide = guide_requested == lease.guide_scope.is_some()
-        && lease.guide_scope.as_ref().is_none_or(|scope| {
-            scope.matches(lease.target_process_id, lease.target_window_handle)
-                && methods.len() == 1
-                && actions.is_empty()
-                && lease.allowed_browser_origins.is_empty()
-        });
+    let valid_guide = valid_scoped_methods(
+        &lease.allowed_host_methods,
+        &lease.allowed_actions,
+        lease.guide_scope.as_ref(),
+    ) && lease.guide_scope.as_ref().is_none_or(|scope| {
+        scope.matches(lease.target_process_id, lease.target_window_handle)
+            && lease.allowed_browser_origins.is_empty()
+    });
     let origins = lease
         .allowed_browser_origins
         .iter()

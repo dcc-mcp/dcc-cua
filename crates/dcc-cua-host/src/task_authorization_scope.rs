@@ -287,6 +287,8 @@ pub(crate) fn is_task_authorizable_host_method(method: &str) -> bool {
             | "live_observation_stop"
             | "get_window_state"
             | "guide_target"
+            | "navigation_observe"
+            | "navigation_click"
             | "change_window_state"
             | "minimize_window"
             | "set_window_frame"
@@ -498,6 +500,8 @@ fn enforce_task_authorized_browser_scope(
         | Request::OpenSession { .. }
         | Request::GetWindowState { .. }
         | Request::GuideTarget(_)
+        | Request::NavigationObserve(_)
+        | Request::NavigationClick(_)
         | Request::ChangeWindowState { .. }
         | Request::MinimizeWindow { .. }
         | Request::SetWindowFrame { .. }
@@ -674,6 +678,18 @@ impl Request {
                 &p.task_grant_id,
                 &p.window_capability,
                 "guide_target",
+            ),
+            Self::NavigationObserve(p) => (
+                &p.session_id,
+                &p.task_grant_id,
+                &p.window_capability,
+                "navigation_observe",
+            ),
+            Self::NavigationClick(p) => (
+                &p.session_id,
+                &p.task_grant_id,
+                &p.window_capability,
+                "navigation_click",
             ),
             Self::GetWindowState {
                 session_id,

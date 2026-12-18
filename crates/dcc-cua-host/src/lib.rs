@@ -155,6 +155,7 @@ pub const HOST_CAPABILITIES: &[&str] = &[
     "exact_window_state",
     "exact_window_capture_preparation_v1",
     "guide_target_v1",
+    "scoped_navigation_v1",
     "connection_scoped_sessions",
     "multi_agent_sessions",
     "isolated_runtime_sessions",
@@ -268,6 +269,7 @@ pub fn host_capabilities(cursor_controls_available: bool) -> Vec<&'static str> {
                     || cfg!(any(windows, target_os = "linux", target_os = "macos")))
                 && (*capability != "exact_window_capture_preparation_v1" || cfg!(windows))
                 && (*capability != "guide_target_v1" || cfg!(windows))
+                && (*capability != "scoped_navigation_v1" || cfg!(windows))
                 && (!capability.starts_with("input_backend:windows.") || cfg!(windows))
         })
         .collect()
@@ -304,6 +306,16 @@ struct GuideTargetParams {
     task_grant_id: String,
     window_capability: String,
     index: u8,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NavigationClickParams {
+    session_id: String,
+    task_grant_id: String,
+    window_capability: String,
+    index: u8,
+    target_ref: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -514,6 +526,8 @@ enum Request {
         idle_timeout_ms: u64,
     },
     GuideTarget(GuideTargetParams),
+    NavigationObserve(GuideTargetParams),
+    NavigationClick(NavigationClickParams),
     GetWindowState {
         session_id: String,
         task_grant_id: String,
@@ -1855,6 +1869,7 @@ fn is_interruptible_connection_request(request: &Request) -> bool {
             | Request::WaitForWindow(_)
             | Request::PollSessionEvents { .. }
             | Request::GuideTarget(_)
+            | Request::NavigationObserve(_)
     )
 }
 

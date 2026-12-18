@@ -1,7 +1,9 @@
-//! Bounded guide-only attachment and publication. No title, SDK observation or input token.
+//! Title-free attachment with disjoint read-only and profile-bound navigation scopes.
 #[cfg(windows)]
 use super::*;
-use dcc_cua_protocol::guide::{GuideTarget, validate_targets};
+use dcc_cua_protocol::guide::{GuideTarget, NavigationProfile, validate_targets};
+#[cfg(windows)]
+pub(in crate::runtime) use native::navigation::NavigationState;
 
 #[derive(Clone, PartialEq, Eq)]
 pub struct GuideScope {
@@ -10,6 +12,7 @@ pub struct GuideScope {
     #[cfg(windows)]
     instance: dcc_cua_platform_windows::ExactWindowPixelInstanceEvidence,
     targets: Vec<GuideTarget>,
+    profile: Option<NavigationProfile>,
 }
 
 impl std::fmt::Debug for GuideScope {
@@ -40,6 +43,7 @@ impl GuideScope {
                 hwnd,
                 instance: state.instance,
                 targets,
+                profile: None,
             })
         }
     }
@@ -47,10 +51,31 @@ impl GuideScope {
     pub fn matches(&self, pid: u32, hwnd: u64) -> bool {
         (self.pid, self.hwnd) == (pid, hwnd)
     }
+
+    pub fn navigation_profile(&self) -> Option<NavigationProfile> {
+        self.profile
+    }
+
+    pub fn bind_navigation(
+        pid: u32,
+        hwnd: u64,
+        profile: NavigationProfile,
+    ) -> Result<Self, &'static str> {
+        let mut scope = Self::bind(pid, hwnd, profile.targets())?;
+        #[cfg(windows)]
+        if !crate::window_target::process_name(pid)
+            .is_ok_and(|name| profile.permits_executable(&name))
+        {
+            return Err("navigation profile does not cover the target executable");
+        }
+        scope.profile = Some(profile);
+        Ok(scope)
+    }
 }
 
 #[cfg(windows)]
 mod native {
+    pub(super) mod navigation;
     use super::*;
     use dcc_cua_interrupt::interrupt_generation;
     use dcc_cua_platform_windows::{
@@ -94,6 +119,12 @@ mod native {
                 z_index: None,
             };
             self.validate_target_policy(&target)?;
+            if scope
+                .profile
+                .is_some_and(|profile| !profile.permits_executable(&target.app_name))
+            {
+                return Err(refused());
+            }
             Ok((target, state))
         }
 
@@ -106,7 +137,9 @@ mod native {
             let request = ComputerUseSessionStartRequest::default();
             request.validate_for_scope(&self.scope)?;
             let (target, _) = self.guide_window(scope)?;
-            self.finish_started_session(target, &request, None).await
+            let result = self.finish_started_session(target, &request, None).await?;
+            self.navigation = scope.profile.map(navigation::NavigationState::new);
+            Ok(result)
         }
 
         fn check_guide(
@@ -148,6 +181,9 @@ mod native {
             index: u8,
             lifetime: Arc<crate::RecordingAuthorization>,
         ) -> ComputerUseResult<Value> {
+            if scope.profile.is_some() || self.navigation.is_some() {
+                return Err(refused());
+            }
             let target = scope
                 .targets
                 .get(usize::from(index))
@@ -171,7 +207,7 @@ mod native {
             }
             Match::Missing => "missing",
             Match::Ambiguous => "ambiguous",
-            Match::Unavailable => "unavailable",
+            Match::Unavailable | Match::Navigable(_) => "unavailable",
         };
         json!({"ok":false,"status":status})
     }
@@ -215,8 +251,8 @@ mod native {
         let worker = std::thread::Builder::new()
             .name("uia-guide".into())
             .spawn(move || {
-                let _slot = slot;
                 let result = query(&|| !tx.is_closed() && Instant::now() < deadline);
+                drop(slot);
                 let _ = tx.send(result);
             });
         if worker.is_err() {
