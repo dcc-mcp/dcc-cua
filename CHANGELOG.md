@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.31.1](https://github.com/dcc-mcp/dcc-cua/compare/v1.31.0...v1.31.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **host:** report effective native action authorization tier ([aca5f64](https://github.com/dcc-mcp/dcc-cua/commit/aca5f649ed300066c88c63cce0eb15cef40c465e))
+
 ## [1.31.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.30.1...v1.31.0) (2026-12-16)
 
 
