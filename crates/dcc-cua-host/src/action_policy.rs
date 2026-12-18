@@ -230,6 +230,15 @@ impl HostActionSafetyTier {
         }
     }
 
+    pub(super) const fn wire_label(self) -> &'static str {
+        match self {
+            Self::HardDeny => "hard_deny",
+            Self::ActionConfirmation => "action_confirmation",
+            Self::PreApproval => "pre_approval",
+            Self::TaskGrant => "task_grant",
+        }
+    }
+
     pub(super) const fn requires_confirmation(self) -> bool {
         matches!(self, Self::ActionConfirmation | Self::PreApproval)
     }
