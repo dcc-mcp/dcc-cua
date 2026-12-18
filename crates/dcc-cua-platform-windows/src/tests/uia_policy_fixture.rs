@@ -677,3 +677,74 @@ Check @{name=$allowEn; control_type="ControlType.Button"; process_id=100} "task_
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[rstest]
+fn nested_qdialog_derives_warning_context_for_allow_button() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    // A modal QDialog owned by the Maya main window is exposed as a subtree
+    // node. When a lease is bound to the main window, Element-Raw receives a
+    // null context at the root and must derive one from the nested QDialog.
+    // This exercises the pure derivation helpers in-process so the behavior
+    // is deterministic on every host (no live dialog or codepage involved).
+    let script = r#"
+$ErrorActionPreference = 'Stop'
+$backend = Get-Content -Raw -LiteralPath windows_uia_backend.ps1
+. ([scriptblock]::Create($backend.Substring(0, $backend.IndexOf('[Console]::Out.WriteLine'))))
+function Category-From-Ancestor($ancestor, [string]$buttonName) {
+  $context = Effective-Maya-Warning-Context $null $ancestor
+  $facts = @{
+    is_password = $false
+    secret_marker = $false
+    name = $buttonName
+    automation_id = ""
+    class_name = ""
+    control_type = "ControlType.Button"
+    process_id = [int]$ancestor.process_id
+    maya_warning = $context
+  }
+  return Control-Policy-Category-From-Facts $facts
+}
+$titleEn = "Untrusted Plug-in Loading - Security Warning"
+$warningDialog = @{
+  class_name = "QDialog"
+  name = $titleEn
+  native_window_handle = 12345
+  process_id = 100
+  exe = "maya.exe"
+}
+# The nested warning dialog must supply context; Allow becomes plugin_trust.
+if ((Category-From-Ancestor $warningDialog "Allow") -cne "plugin_trust") { throw "nested QDialog Allow must be plugin_trust" }
+# A non-Allow button must not be plugin_trust.
+if ((Category-From-Ancestor $warningDialog "Cancel") -cne "ordinary") { throw "non-Allow button must be ordinary" }
+# Not a QDialog: no context derived.
+$notDialog = $warningDialog.Clone(); $notDialog.class_name = "QWidget"
+if ((Category-From-Ancestor $notDialog "Allow") -cne "ordinary") { throw "non-QDialog must not derive context" }
+# No native window handle: no context derived.
+$noHandle = $warningDialog.Clone(); $noHandle.native_window_handle = 0
+if ((Category-From-Ancestor $noHandle "Allow") -cne "ordinary") { throw "zero handle must not derive context" }
+# Non-Maya process exe: no context derived.
+$notMaya = $warningDialog.Clone(); $notMaya.exe = "unrelated.exe"
+if ((Category-From-Ancestor $notMaya "Allow") -cne "ordinary") { throw "non-Maya exe must not derive context" }
+# An inherited context still wins over derivation.
+$inherited = @{process_id=100; exe="maya.exe"; title=$titleEn}
+$factsInherited = @{
+  is_password = $false; secret_marker = $false; name = "Allow"; automation_id = ""
+  class_name = ""; control_type = "ControlType.Button"; process_id = 100
+  maya_warning = (Effective-Maya-Warning-Context $inherited $notDialog)
+}
+if ((Control-Policy-Category-From-Facts $factsInherited) -cne "plugin_trust") { throw "inherited context must win" }
+"#;
+    let output = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", script])
+        .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("assets"))
+        .creation_flags(0x0800_0000)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
