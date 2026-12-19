@@ -67,7 +67,7 @@ RELEASE_PLEASE_ACTION = (
     "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
 )
 CI_EXECUTABLE_SURFACE_SHA256 = (
-    "c04226f5f5bb073abba9881a29c5fc8afdb51ec865640f3119edaac5b82a7ac9"
+    "09c33793db249557d6c077e2793585f3055b87ce258cfe16e94a4c8adf11eaa0"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
 PYTHON_BYTECODE_SUFFIXES = {".pyc", ".pyo"}
@@ -941,6 +941,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 self.assertGreaterEqual(job.count(trusted_integrity), 2)
 
     def test_ci_builds_only_the_event_selected_immutable_source_checkout(self):
+        self.assertIn("python -B -m unittest scripts.test_cua_private_display",
+                      CI_WORKFLOW.read_text(encoding="utf-8"))
         self.assert_ci_source_checkout_contract(CI_WORKFLOW.read_text(encoding="utf-8"))
 
     def test_ci_source_checkout_rejects_an_additional_executable_job(self):
