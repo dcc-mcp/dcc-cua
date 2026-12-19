@@ -1437,3 +1437,87 @@ fn first_move_compensates_for_press_guard_but_keeps_the_timeline() {
     }
     assert_eq!(DragPacer::after_press(1, 100, 200, 2).deadline(1), 200);
 }
+
+#[test]
+fn cached_keyboard_proof_respects_ttl_fence_identity_and_live_kernel_checks() {
+    let base_fence = fence();
+    let backend = FakeBackend::new();
+    let verified_at = Instant::now();
+    let proof = Some(CachedKeyboardProof {
+        fence: base_fence,
+        evidence: backend.evidence,
+        keyboard_pass_through: false,
+        verified_at,
+    });
+
+    // Hit within TTL for the exact same fence.
+    assert!(
+        CachedKeyboardProof::lookup(proof, base_fence, verified_at + Duration::from_millis(40))
+            .is_some()
+    );
+
+    // Miss at/past TTL expiry.
+    assert!(
+        CachedKeyboardProof::lookup(
+            proof,
+            base_fence,
+            verified_at + KEYBOARD_OCCLUSION_PROOF_TTL
+        )
+        .is_none()
+    );
+
+    // Miss if fence identity, bounds, or DPI changes.
+    let mut moved_fence = base_fence;
+    moved_fence.native_window_bounds[0] += 1;
+    assert!(
+        CachedKeyboardProof::lookup(proof, moved_fence, verified_at + Duration::from_millis(10))
+            .is_none()
+    );
+
+    // Even when cached occlusion evidence is reused, live kernel state loss
+    // (foreground loss, bounds shift, interruption) still fails closed.
+    let mut lost_focus = backend.state;
+    lost_focus.foreground = false;
+    let err = check_physical_fence(
+        base_fence,
+        None,
+        || Ok(()),
+        || false,
+        || Ok((backend.evidence, false, false)),
+        || backend.desktop,
+        || Ok(lost_focus),
+    )
+    .unwrap_err();
+    assert_eq!(err, Reason::TargetNotForeground);
+
+    let mut moved_state = backend.state;
+    moved_state.bounds.as_mut().unwrap()[0] += 4;
+    let err = check_physical_fence(
+        base_fence,
+        None,
+        || Ok(()),
+        || false,
+        || Ok((backend.evidence, false, false)),
+        || backend.desktop,
+        || Ok(moved_state),
+    )
+    .unwrap_err();
+    assert_eq!(err, Reason::BoundsChanged);
+}
+
+#[test]
+fn numpad_viewport_keys_are_accepted_in_guarded_key_sequences() {
+    let mut backend = FakeBackend::new();
+    let steps = [
+        "NUMPAD1",
+        "NUMPAD5",
+        "NUMPAD6",
+        "NUMPAD8",
+        "CTRL+NUMPAD1",
+        "NUMPAD.",
+    ]
+    .map(String::from);
+    let outcome = run_key_sequence(&mut backend, fence(), &steps, 0, || true).unwrap();
+    assert!(outcome.delivery_completed);
+    assert_eq!(backend.mutations.len(), 6);
+}
