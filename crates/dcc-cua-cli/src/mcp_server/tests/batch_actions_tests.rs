@@ -177,11 +177,7 @@ async fn browser_validation_errors_run_after_task_authorization() {
     let (session, host) = cleanup_mock_session(None).await;
     let mut server = test_server();
     let mut task = browser_task();
-    task["allowed_methods"] = json!([
-        "browser_snapshot",
-        "browser_navigate",
-        "browser_type"
-    ]);
+    task["allowed_methods"] = json!(["browser_snapshot", "browser_navigate", "browser_type"]);
     let prepared = server.prepare_task(task).unwrap();
     let task_id = prepared["task_id"].as_str().unwrap().to_owned();
     server.proposals.get_mut(&task_id).unwrap().session = Some(session);
