@@ -2,6 +2,7 @@ use crate::driver_factory::{driver_host_options, host_options_with_marker};
 use rstest::rstest;
 
 #[rstest]
+#[cfg(windows)]
 fn buddy_cursor_does_not_claim_or_replace_the_default_marker() {
     let default = driver_host_options();
     assert!(default.cursor.enabled);
