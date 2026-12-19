@@ -553,6 +553,94 @@ fn cursor_speed_presets_follow_logarithmic_calibration() {
 }
 
 #[rstest]
+fn display_frame_fence_enforces_sequence_compositor_uncertainty_and_pixel_change() {
+    use display_fence::{
+        DisplayFenceEvaluation, DisplayFenceInvalidation, DisplayFenceWaitReason,
+        DisplayFrameCandidate, DisplayFrameFence,
+    };
+    let fence = DisplayFrameFence::new(7, 10, Some(100_000), 1_700_000_000_000, 500)
+        .unwrap()
+        .with_pixel_change(0x1111_2222);
+
+    // Wrong stream invalidates the fence immediately.
+    assert_eq!(
+        fence.evaluate(DisplayFrameCandidate {
+            stream_id: 8,
+            sequence: 11,
+            compositor_time_100ns: Some(120_000),
+            calibration_uncertainty_100ns: 100,
+            fallback_captured_after_input: true,
+            rgb_digest: Some(0x9999_0000),
+        }),
+        DisplayFenceEvaluation::Invalidated {
+            reason: DisplayFenceInvalidation::StreamReplaced,
+        }
+    );
+
+    // Sequence not advanced keeps waiting.
+    assert_eq!(
+        fence.evaluate(DisplayFrameCandidate {
+            stream_id: 7,
+            sequence: 10,
+            compositor_time_100ns: Some(120_000),
+            calibration_uncertainty_100ns: 100,
+            fallback_captured_after_input: true,
+            rgb_digest: Some(0x9999_0000),
+        }),
+        DisplayFenceEvaluation::Waiting {
+            reason: DisplayFenceWaitReason::SequenceNotAdvanced,
+        }
+    );
+
+    // Compositor time within uncertainty bracket of input is rejected.
+    assert_eq!(
+        fence.evaluate(DisplayFrameCandidate {
+            stream_id: 7,
+            sequence: 11,
+            compositor_time_100ns: Some(100_500),
+            calibration_uncertainty_100ns: 1_000,
+            fallback_captured_after_input: true,
+            rgb_digest: Some(0x9999_0000),
+        }),
+        DisplayFenceEvaluation::Waiting {
+            reason: DisplayFenceWaitReason::CompositorBeforeInput,
+        }
+    );
+
+    // Post-input frame with identical RGB digest waits when require_pixel_change=true.
+    assert_eq!(
+        fence.evaluate(DisplayFrameCandidate {
+            stream_id: 7,
+            sequence: 11,
+            compositor_time_100ns: Some(115_000),
+            calibration_uncertainty_100ns: 500,
+            fallback_captured_after_input: true,
+            rgb_digest: Some(0x1111_2222),
+        }),
+        DisplayFenceEvaluation::Waiting {
+            reason: DisplayFenceWaitReason::PixelsUnchanged,
+        }
+    );
+
+    // Post-input frame with distinct RGB digest satisfies the fence with exact latency.
+    match fence.evaluate(DisplayFrameCandidate {
+        stream_id: 7,
+        sequence: 12,
+        compositor_time_100ns: Some(125_000),
+        calibration_uncertainty_100ns: 500,
+        fallback_captured_after_input: true,
+        rgb_digest: Some(0xdead_beef),
+    }) {
+        DisplayFenceEvaluation::Satisfied(receipt) => {
+            assert_eq!(receipt.sequence, 12);
+            assert_eq!(receipt.compositor_latency_us, Some(2_500));
+            assert_eq!(receipt.pixel_changed, Some(true));
+        }
+        other => panic!("expected Satisfied, got {other:?}"),
+    }
+}
+
+#[rstest]
 fn logical_coordinate_mapper_scales_reversibly_and_bounds_zoom() {
     let mapper =
         visual_servo::LogicalCoordinateMapper::for_max_dimension(2560, 1440, 1280).unwrap();

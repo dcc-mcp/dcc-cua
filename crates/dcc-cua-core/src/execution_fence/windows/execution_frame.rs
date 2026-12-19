@@ -102,6 +102,21 @@ impl ExecutionFrame {
         Ok(Some(Exposure::new(&self.window, placement, monitor, depth)))
     }
 
+    pub(super) fn set_compositor_alpha(&self, alpha: u8) -> Result<(), FenceError> {
+        if !self.window.still_owned() {
+            return Err(FenceError::Rendering(
+                "execution frame identity changed before compositor alpha update".into(),
+            ));
+        }
+        // Update layered opacity directly in the DWM compositor without
+        // invalidating the GDI client surface or forcing WM_PAINT.
+        unsafe { SetLayeredWindowAttributes(self.window.0, COLORREF(0), alpha, LWA_ALPHA) }.map_err(
+            |error| {
+                FenceError::Rendering(format!("update execution frame compositor alpha: {error}"))
+            },
+        )
+    }
+
     fn hide(&mut self) {
         if self.placement.take().is_some() {
             let _ = unsafe { ShowWindow(self.window.0, SW_HIDE) };
