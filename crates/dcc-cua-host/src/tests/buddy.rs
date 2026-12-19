@@ -182,9 +182,10 @@ fn background_activation_is_not_a_physical_click() {
         delivery_mode: Some("background".into()),
         ..Default::default()
     };
-    let (_, target) =
-        crate::request_handler::buddy::action_target::observed_action_feedback(77, 42, &action, None, None)
-            .unwrap();
+    let (_, target) = crate::request_handler::buddy::action_target::observed_action_feedback(
+        77, 42, &action, None, None,
+    )
+    .unwrap();
     assert_eq!(target.anchor.as_deref(), Some("activate.semantic"));
 }
 

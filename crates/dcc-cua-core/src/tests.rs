@@ -2112,6 +2112,7 @@ fn map_windows_unicode_typing_error_maps_invalid_and_send_input_failures() {
 mod sdk_action_contract;
 
 #[rstest]
+#[allow(clippy::chunks_exact_to_as_chunks)]
 fn exact_live_png_preserves_odd_rows_alpha_and_rgb_digest() {
     let size = (513_u32, 257_u32);
     let mut source = Vec::new();
@@ -2130,13 +2131,8 @@ fn exact_live_png_preserves_odd_rows_alpha_and_rgb_digest() {
     let decoded = reader.next_frame(&mut rgba).unwrap();
     assert_eq!((decoded.width, decoded.height), size);
     assert_eq!(decoded.color_type, png::ColorType::Rgba);
-    for (pixel, actual) in source
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .zip(rgba.as_chunks::<4>().0.iter())
-    {
-        assert_eq!(*actual, [pixel[2], pixel[1], pixel[0], pixel[3]]);
+    for (pixel, actual) in source.chunks_exact(4).zip(rgba.chunks_exact(4)) {
+        assert_eq!(actual, [pixel[2], pixel[1], pixel[0], pixel[3]]);
     }
     assert!(encode_live_decision(&source[1..], size, size, false).is_err());
 }
