@@ -9,6 +9,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(test)]
+mod tests;
+
 const DAY_MS: u64 = 86_400_000;
 const RETENTION_DAYS: u64 = 30;
 const MAX_FILES: usize = 4096;
@@ -99,6 +102,51 @@ pub(crate) struct Event {
     pub planned_steps: Option<u32>,
     pub confirmed_steps: Option<u32>,
     pub status: Status,
+}
+
+// One category per task. A successful mutation RPC does not establish its
+// effect, and a readback alone does not verify the application goal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum ExecutionEvidence {
+    BlockedBeforeStart,
+    StartFailed,
+    NoActionRecorded,
+    RpcAcceptedAwaitingReadback,
+    RpcAcceptedWithReadback,
+    CheckedPlanCompleted,
+    OutcomeUnknown,
+}
+
+impl Event {
+    fn checked_plan_completed(&self) -> bool {
+        let Some(steps) = self.planned_steps else {
+            return false;
+        };
+        self.route == Route::CheckedScript
+            && self.origin == "checked_v2"
+            && steps > 0
+            && self.confirmed_steps == Some(steps)
+            && self.actions >= steps
+            && self.readbacks >= steps
+    }
+
+    fn execution_evidence(&self) -> ExecutionEvidence {
+        use ExecutionEvidence::*;
+        match self.status {
+            Status::QueueTimeout
+            | Status::SameConnection
+            | Status::PreviousStopped
+            | Status::QueueUnavailable => BlockedBeforeStart,
+            Status::StartFailed => StartFailed,
+            // Earlier readbacks may precede the final pending action.
+            Status::NoReadback if self.actions > 0 => RpcAcceptedAwaitingReadback,
+            Status::Closed if self.checked_plan_completed() => CheckedPlanCompleted,
+            Status::Closed if self.actions > 0 && self.readbacks > 0 => RpcAcceptedWithReadback,
+            Status::Closed if self.actions == 0 && self.errors == 0 => NoActionRecorded,
+            _ => OutcomeUnknown,
+        }
+    }
 }
 
 pub(crate) fn session_tag(value: &str) -> String {
@@ -413,6 +461,7 @@ struct Summary {
     cached_tokens: u64,
     reasons: BTreeMap<String, u64>,
     outcomes: BTreeMap<String, u64>,
+    execution_evidence: BTreeMap<ExecutionEvidence, u64>,
     origins: BTreeMap<String, u64>,
     latest: Vec<(u64, Value)>,
     truncated: bool,
@@ -462,6 +511,8 @@ impl Summary {
                 .add(&row);
             *self.origins.entry(row.origin.clone()).or_default() += 1;
             *self.outcomes.entry(enum_key(row.status)).or_default() += 1;
+            let evidence = row.execution_evidence();
+            *self.execution_evidence.entry(evidence).or_default() += 1;
             if row.contended {
                 self.waits += 1;
                 self.wait_us = self.wait_us.saturating_add(row.queue_us);
@@ -502,7 +553,11 @@ impl Summary {
             if query.recent > 0 {
                 let pos = self.latest.partition_point(|(ts, _)| *ts >= row.ended_ms);
                 if pos < query.recent {
-                    self.latest.insert(pos,(row.ended_ms,json!({"version":report.version,"revision":report.revision,"event":row})));
+                    let item = json!({
+                        "version": report.version, "revision": report.revision,
+                        "execution_evidence": evidence, "event": row
+                    });
+                    self.latest.insert(pos, (row.ended_ms, item));
                     self.latest.truncate(query.recent);
                 }
             }
@@ -519,6 +574,7 @@ impl Summary {
             "days":query.days,"traffic":query.traffic.map_or_else(||"all".to_owned(),enum_key),"session_tag":query.session,
             "partial":self.truncated||self.invalid>0,"invalid_records":self.invalid,"tasks":self.tasks,"connections":self.connections,
             "runtimes":self.versions,"routes":self.routes,"origins":self.origins,"outcomes":self.outcomes,
+            "execution_evidence":self.execution_evidence,
             "code_first":{"candidates":self.candidates,"classified":self.known,"unclassified":self.unattributed,"unclassified_with_readback_loop":self.unattributed_loops,
                "observed_programs":self.loops,"classified_hit_rate":ratio(self.loops,self.known),
                "classification_coverage":ratio(self.known,self.candidates),
