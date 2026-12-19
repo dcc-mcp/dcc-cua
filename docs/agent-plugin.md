@@ -494,6 +494,21 @@ Use the delivered post-snapshot or independent application state for readback.
 A verifier that takes a newer snapshot on the same task must return
 `WindowReadback(evidence, latest_snapshot)` so the runner can advance its
 observation ID. Only the evidence is stored in the journal.
+
+If the verifier always waits for the application to settle and then takes
+its own fresh snapshot, pass `verifier_captures=True` to `window_sequence`.
+This skips the automatic post-action capture that the verifier would discard.
+It saves one image per intermediate action and one for the final action when
+`capture_final=True`. The number of tool calls stays the same.
+
+Start with a full `snapshot` receipt. On every step, including the last,
+the verifier must use the same authorized task to read and check the effect,
+then return `WindowReadback(evidence, snapshot)` with that exact receipt.
+Keep `task_context` and both observation IDs intact. Missing, repeated or
+mismatched evidence stops the sequence without another capture or input.
+Leave this option off when the verifier reads `receipt["post_snapshot"]`
+or relies on the Host's immediate post-action frame comparison.
+
 For a decision that needs the final window state, set `capture_final=True`
 and use the returned snapshot to start the next plan on the same connection,
 task and target. A failed final capture follows the same observation-only

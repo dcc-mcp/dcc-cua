@@ -109,6 +109,129 @@ class ObservationRecoveryTests(unittest.TestCase):
         self.assertEqual(journal[0]["status"], "observation_failed")
 
 
+class VerifierCaptureTests(unittest.TestCase):
+    def setUp(self):
+        self.context = {"provider": "dcc-cua", "runtime_version": "fixture", "task_id": "task-1",
+                        "target": {"process_id": 100, "window_handle": 200}}
+        self.steps = [{"action": "move"}, {"action": "click"}, {"action": "drag"}]
+        self.journal = []
+        self.actions = []
+        self.captures = []
+        self.overrides = {}
+
+    def snapshot(self, token):
+        return {"type": "snapshot", "task_context": self.context, "observation_id": token,
+                "observation": dict(self.context["target"], observation_id=token)}
+
+    def call(self, method, params):
+        if method == "snapshot":
+            self.captures.append("verifier")
+            return self.snapshot(f"read-{len(self.actions)}")
+        self.assertEqual(method, "execute_action")
+        self.actions.append(params["observation_id"])
+        result = {"type": "action_completed", "task_context": self.context, "status": "succeeded",
+                  "success": True, "observation_required": not params["capture_after"]}
+        if params["capture_after"]:
+            self.captures.append("host")
+            result["post_snapshot"] = self.snapshot(f"post-{len(self.actions)}")
+        result.update(self.overrides)
+        return result
+
+    def verify(self, step, receipt):
+        return WindowReadback(step["action"], self.call("snapshot", {}))
+
+    def sequence(self, verify, *, capture_final=True, **options):
+        return window_sequence(self.call, (100, 200), self.snapshot("before"), self.steps,
+                               self.journal, verify, capture_final=capture_final, **options)
+
+    def test_default_retains_host_capture_for_existing_verifiers(self):
+        self.sequence(self.verify)
+        self.assertEqual(self.captures, ["host", "verifier"] * 3)
+
+    def test_verifier_supplies_the_only_capture_and_next_action_evidence(self):
+        final = self.sequence(self.verify, verifier_captures=True)
+        self.assertEqual(self.captures, ["verifier"] * 3)
+        self.assertEqual(self.actions, ["before", "read-1", "read-2"])
+        self.assertEqual(final["observation_id"], "read-3")
+        self.assertEqual([entry["readback"] for entry in self.journal], ["move", "click", "drag"])
+
+    def test_verifier_required_before_input(self):
+        with self.assertRaises(ValueError):
+            self.sequence(None, verifier_captures=True)
+        with self.assertRaises(ValueError):
+            self.sequence(self.verify, verifier_captures="false")
+        self.context.pop("task_id")
+        with self.assertRaises(RuntimeError):
+            self.sequence(self.verify, verifier_captures=True)
+        self.assertEqual(self.actions, [])
+
+    def test_unconfirmed_delivery_never_reaches_verifier(self):
+        for changes in (
+            {"status": "pending"}, {"success": False, "error": "permission_denied"},
+            {"completion_unknown": True}, {"completion": "unknown"}, {"action_attempted": False},
+            {"input_sent": "not_sent"}, {"input_sent": "unknown"},
+            {"task_context": dict(self.context, task_id="another")},
+            {"post_snapshot": {"success": False, "code": "user_interrupted"}},
+        ):
+            with self.subTest(changes=changes):
+                self.actions.clear()
+                self.journal.clear()
+                self.overrides = changes
+                with self.assertRaises(RuntimeError):
+                    self.sequence(self.verify, verifier_captures=True)
+                self.assertEqual(self.actions, ["before"])
+                self.assertEqual(self.captures, [])
+                self.assertEqual(self.journal[0]["status"], "dispatch_unconfirmed")
+
+    def test_untrusted_readback_stops_without_recovery_or_replay(self):
+        fresh = self.snapshot("fresh")
+        for changed in (
+            None, self.snapshot("before"), dict(fresh, success=False), dict(fresh, status="pending"),
+            dict(fresh, observation_id="unrelated"),
+            dict(fresh, observation=dict(fresh["observation"], process_id=101)),
+            dict(fresh, observation=dict(fresh["observation"], window_handle=201)),
+            dict(fresh, task_context=dict(self.context, provider="another")),
+            dict(fresh, task_context=dict(self.context, task_id="another")),
+            dict(fresh, task_context=dict(self.context, runtime_version="another")),
+        ):
+            with self.subTest(changed=changed):
+                self.actions.clear()
+                self.journal.clear()
+                with self.assertRaises(RuntimeError):
+                    self.sequence(lambda *_: WindowReadback("ok", changed) if changed else "ok",
+                                  verifier_captures=True)
+                self.assertEqual(self.actions, ["before"])
+                self.assertEqual(self.captures, [])
+                self.assertEqual(self.journal[0]["status"], "verification_failed")
+                self.assertEqual(self.journal[0]["delivery_status"], "succeeded")
+
+    def test_terminal_readback_cannot_reuse_an_earlier_observation(self):
+        def verify(step, receipt):
+            if step["action"] == "drag":
+                return WindowReadback("stale", self.snapshot("read-1"))
+            return self.verify(step, receipt)
+
+        with self.assertRaisesRegex(RuntimeError, "fresh snapshot"):
+            self.sequence(verify, verifier_captures=True, capture_final=False)
+        self.assertEqual(self.actions, ["before", "read-1", "read-2"])
+        self.assertEqual(self.journal[-1]["status"], "verification_failed")
+
+    def test_refused_readback_never_repeats_input(self):
+        for reason in ("user_interrupted", "permission_denied"):
+            with self.subTest(reason=reason):
+                self.actions.clear()
+                self.journal.clear()
+
+                def refused(*_):
+                    raise RuntimeError(reason)
+
+                with self.assertRaisesRegex(RuntimeError, reason):
+                    self.sequence(refused, verifier_captures=True)
+                self.assertEqual(self.actions, ["before"])
+                self.assertEqual(self.captures, [])
+                self.assertEqual(self.journal[0]["status"], "verification_failed")
+
+
 class TimedTrajectoryChunkTests(unittest.TestCase):
     def test_valid_six_slice_orbit_chunk_matches_protocol_bounds(self):
         chunk = timed_trajectory_chunk(
