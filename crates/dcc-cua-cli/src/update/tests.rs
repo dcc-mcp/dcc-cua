@@ -147,7 +147,8 @@ fn real_download_http_failures_reach_the_public_cli_error(#[case] status: u16, #
             .set_read_timeout(Some(std::time::Duration::from_secs(5)))
             .unwrap();
         let mut request = [0; 4096];
-        stream.read(&mut request).unwrap();
+        let request_len = stream.read(&mut request).unwrap();
+        assert!(request_len > 0);
         write!(
             stream,
             "HTTP/1.1 {status} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
