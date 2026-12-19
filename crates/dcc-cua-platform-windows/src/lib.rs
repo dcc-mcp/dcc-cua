@@ -61,6 +61,8 @@ pub use cadence::with_capture_priority;
 #[cfg(windows)]
 mod wgc;
 #[cfg(windows)]
+pub mod wic_jpeg;
+#[cfg(windows)]
 mod windows;
 
 pub use capture_geometry::{

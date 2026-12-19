@@ -26,6 +26,8 @@ pub mod capture_preparation;
 pub mod continuity;
 pub mod display_fence;
 pub mod external_app_handoff;
+pub mod fast_path;
+pub mod frame_gate;
 pub mod frame_quality;
 pub mod in_process_qt;
 pub mod native_input_diagnostic;
