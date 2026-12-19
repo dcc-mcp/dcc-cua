@@ -5,11 +5,8 @@ use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::FenceError;
-use rstest::rstest;
-use serde_json::{Value, json};
 use super::*;
-use crate::runtime::session::observation::live_snapshot::EncodedLiveSnapshot;
+use crate::FenceError;
 use crate::contracts::{
     DEFAULT_SNAPSHOT_MAX_DEPTH, DEFAULT_SNAPSHOT_MAX_ELEMENTS, MAX_SNAPSHOT_DEPTH,
     MAX_SNAPSHOT_ELEMENTS, MAX_TEXT_UTF16_UNITS, MOUSE_CURSOR_THEME,
@@ -32,6 +29,9 @@ use crate::live_observation::{
     wait_for_latest_frame,
 };
 use crate::policy::*;
+use crate::runtime::session::observation::live_snapshot::EncodedLiveSnapshot;
+use rstest::rstest;
+use serde_json::{Value, json};
 
 #[rstest]
 fn bounded_jsonl_reader_accepts_limit_and_resynchronizes_after_oversize() {
