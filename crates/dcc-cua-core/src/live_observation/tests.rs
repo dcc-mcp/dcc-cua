@@ -673,7 +673,7 @@ fn revoked_preparation_is_terminal_without_retry_or_input_authority(
 }
 
 #[cfg(windows)]
-#[test]
+#[rstest]
 fn quiet_wgc_does_not_pay_a_second_frame_grace_period() {
     let ms = Duration::from_millis;
     for input in [true, false] {
@@ -713,3 +713,5 @@ async fn ready_frame_wins_over_an_idle_refresh_and_cancellation_withdraws_demand
     }
     assert!(!request.is_requested());
 }
+
+
