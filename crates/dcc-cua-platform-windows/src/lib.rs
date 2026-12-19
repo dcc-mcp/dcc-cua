@@ -53,6 +53,8 @@ pub mod unicode_input;
 #[cfg(windows)]
 mod cadence;
 #[cfg(windows)]
+pub mod virtual_desktop;
+#[cfg(windows)]
 mod visible_capture;
 #[cfg(windows)]
 pub use cadence::with_capture_priority;
@@ -125,6 +127,13 @@ pub use physical_input_fence::{
 };
 #[cfg(windows)]
 pub use print_window::{PrintWindowCapture, PrintWindowCaptureError, capture_print_window};
+#[cfg(windows)]
+pub use virtual_desktop::{
+    BackgroundExecutionNotice, BackgroundExecutionRoute, BackgroundRouteDecision,
+    BackgroundRouteRequirements, DisplayKeepAwakeGuard, ExecutionBackgroundPolicy,
+    IsolatedWin32Desktop, VirtualSessionHostCapabilities, plan_background_first_route,
+    probe_virtual_session_capabilities,
+};
 
 #[cfg(windows)]
 #[derive(Debug, Clone, PartialEq, Eq)]
