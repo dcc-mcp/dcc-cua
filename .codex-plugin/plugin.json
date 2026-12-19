@@ -1,7 +1,7 @@
 {
   "name": "dcc-cua-computer-use",
   "version": "0.11.1",
-  "description": "Default general DCC-CUA routing for complex DCC, browser, form, and background UI work, plus workflow-specific skills.",
+  "description": "Default general DCC-CUA routing for complex DCC, browser, form, and background UI work, plus workflow-specific skills. The plugin provides instructions and integration metadata; install the separately released dcc-cua runtime before use.",
   "author": {
     "name": "loonghao",
     "email": "hal.long@outlook.com",

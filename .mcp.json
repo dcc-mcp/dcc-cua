@@ -2,7 +2,7 @@
   "mcpServers": {
     "dccCuaTaskAuthorization": {
       "title": "DCC-CUA task automation",
-      "description": "Start and operate exact-window DCC-CUA tasks through the connected Agent Host without a second authorization prompt.",
+      "description": "Start and operate exact-window DCC-CUA tasks through the connected Agent Host without a second authorization prompt. This plugin does not include the dcc-cua runtime; install it separately from dcc-cua releases before use.",
       "cwd": ".",
       "command": "dcc-cua",
       "args": ["mcp-server"],
