@@ -165,6 +165,26 @@ fn validate_physical_metadata(
     point: Option<(i32, i32)>,
     point_unobscured: bool,
 ) -> Result<(), Reason> {
+    validate_physical_metadata_with_keyboard_overlay(
+        fence,
+        evidence,
+        state,
+        desktop,
+        point,
+        point_unobscured,
+        false,
+    )
+}
+
+fn validate_physical_metadata_with_keyboard_overlay(
+    fence: WindowsPhysicalInputFence,
+    evidence: ExactWindowPixelEvidence,
+    state: ExactWindowNativeState,
+    desktop: [i32; 4],
+    point: Option<(i32, i32)>,
+    point_unobscured: bool,
+    keyboard_pass_through: bool,
+) -> Result<(), Reason> {
     if fence.target.process_id == 0
         || fence.target.window_handle == 0
         || fence.native_instance.process_creation_time_100ns == 0
@@ -205,14 +225,15 @@ fn validate_physical_metadata(
     if !state.foreground {
         return Err(Reason::TargetNotForeground);
     }
-    let proven_point = point_unobscured
-        && evidence
-            .visibility_failure
-            .is_some_and(|proof| proof.reason == crate::VisibleWindowCaptureReason::RootOverlap);
+    let root_overlap = evidence
+        .visibility_failure
+        .is_some_and(|proof| proof.reason == crate::VisibleWindowCaptureReason::RootOverlap);
+    let proven_point = point_unobscured && root_overlap;
+    let proven_keyboard = keyboard_pass_through && root_overlap;
     let visible = if point.is_some() {
         point_unobscured && (evidence.unobscured || proven_point)
     } else {
-        evidence.unobscured
+        evidence.unobscured || proven_keyboard
     };
     if !visible {
         return Err(Reason::TargetOccluded);
@@ -329,7 +350,7 @@ fn check_physical_fence(
     point: Option<(i32, i32)>,
     mut gate: impl FnMut() -> Result<(), UiaError>,
     mut interrupted: impl FnMut() -> bool,
-    read_proof: impl FnOnce() -> Result<(ExactWindowPixelEvidence, bool), Reason>,
+    read_proof: impl FnOnce() -> Result<(ExactWindowPixelEvidence, bool, bool), Reason>,
     read_desktop: impl FnOnce() -> [i32; 4],
     read_final_state: impl FnOnce() -> Result<ExactWindowNativeState, Reason>,
 ) -> Result<(), Reason> {
@@ -337,7 +358,7 @@ fn check_physical_fence(
         return Err(Reason::Interrupted);
     }
     gate().map_err(|_| Reason::DesktopUnavailable)?;
-    let (evidence, point_unobscured) = read_proof()?;
+    let (evidence, point_unobscured, keyboard_pass_through) = read_proof()?;
     gate().map_err(|_| Reason::DesktopUnavailable)?;
     let desktop = read_desktop();
     // This full native identity/physical state read follows proof enumeration.
@@ -345,7 +366,15 @@ fn check_physical_fence(
     if interrupted() {
         return Err(Reason::Interrupted);
     }
-    validate_physical_metadata(fence, evidence, state, desktop, point, point_unobscured)
+    validate_physical_metadata_with_keyboard_overlay(
+        fence,
+        evidence,
+        state,
+        desktop,
+        point,
+        point_unobscured,
+        keyboard_pass_through,
+    )
 }
 
 impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> NativeBackend<G, I> {
@@ -370,12 +399,13 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> NativeBackend<G, I>
             &mut self.gate,
             &mut self.interrupted,
             || {
-                let (evidence, hit) = crate::visible_capture::exact_evidence_for_input(
-                    fence.target.process_id,
-                    fence.target.window_handle,
-                    points,
-                )
-                .map_err(|_| Reason::TargetUnavailable)?;
+                let (evidence, hit, keyboard_pass_through) =
+                    crate::visible_capture::exact_evidence_for_input(
+                        fence.target.process_id,
+                        fence.target.window_handle,
+                        points,
+                    )
+                    .map_err(|_| Reason::TargetUnavailable)?;
                 let mut sample = RejectedFenceDiagnostic::new(
                     fence,
                     hit.as_ref().map(|(p, _)| *p).or(point),
@@ -386,7 +416,7 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> NativeBackend<G, I>
                     sample.attach_point(proof);
                 }
                 diagnostic = Some(sample);
-                Ok((evidence, visible))
+                Ok((evidence, visible, keyboard_pass_through))
             },
             || unsafe {
                 [

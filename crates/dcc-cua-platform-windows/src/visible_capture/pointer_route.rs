@@ -1,6 +1,6 @@
 //! Input-only proof for layered, mouse-transparent overlays. Window styles
-//! alone never prove delivery. Capture, keyboard input and redaction keep
-//! their original full-visibility checks.
+//! alone never prove delivery. Capture and redaction keep their original
+//! full-visibility checks.
 use super::{
     CompositedRoots, ExactWindowPixelEvidence, ExactWindowPointEvidence, VisibleWindowCaptureReason,
 };
@@ -9,19 +9,48 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::{
         GA_ROOT, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetForegroundWindow,
         GetGUIThreadInfo, GetWindowLongPtrW, GetWindowThreadProcessId, IsChild, IsWindow,
-        IsWindowVisible, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
-        WindowFromPoint,
+        IsWindowVisible, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT, WindowFromPoint,
     },
 };
 
 const PASS_THROUGH: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+const TOPMOST_PASS_THROUGH: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST;
 
 fn covers(rect: [i32; 4], (x, y): (i32, i32)) -> bool {
     crate::occlusion::point_visible((x, y), rect, &[])
 }
 
+fn rects_overlap(a: [i32; 4], b: [i32; 4]) -> bool {
+    let a_right = i64::from(a[0]) + i64::from(a[2]);
+    let a_bottom = i64::from(a[1]) + i64::from(a[3]);
+    let b_right = i64::from(b[0]) + i64::from(b[2]);
+    let b_bottom = i64::from(b[1]) + i64::from(b[3]);
+    i64::from(a[0]) < b_right
+        && a_right > i64::from(b[0])
+        && i64::from(a[1]) < b_bottom
+        && a_bottom > i64::from(b[1])
+}
+
+/// Passive click-through overlay style proof:
+/// - Always requires BOTH `WS_EX_LAYERED` and `WS_EX_TRANSPARENT` (so Win32
+///   hit-testing passes pointer input straight through).
+/// - Accepts either:
+///   1. Standard non-activating pass-through overlay (`WS_EX_NOACTIVATE`,
+///      enabled), e.g., `DccPointerPatch` pass-through mode; or
+///   2. Topmost transparent system/companion overlay (`WS_EX_TOPMOST`), which
+///      may also carry `WS_DISABLED` (as used by NVIDIA GeForce Overlay so it
+///      cannot take focus or activation) or `WS_EX_TOOLWINDOW`.
+/// Plain disabled non-topmost windows and interactive overlays lacking
+/// `WS_EX_TRANSPARENT` remain strictly rejected.
 fn passive_style(style: u32, extended: u32) -> bool {
-    style != 0 && style & WS_DISABLED == 0 && extended & PASS_THROUGH == PASS_THROUGH
+    if style == 0 {
+        return false;
+    }
+    if extended & TOPMOST_PASS_THROUGH == TOPMOST_PASS_THROUGH {
+        return true;
+    }
+    style & WS_DISABLED == 0 && extended & PASS_THROUGH == PASS_THROUGH
 }
 
 /// Require a complete traversal to the owner and independent evidence for
@@ -38,6 +67,29 @@ fn all_pass_through(
             return found && visible && covers(bounds, point);
         }
         if visible && covers(bounds, point) {
+            if !inspect(id) {
+                return false;
+            }
+            found = true;
+        }
+    }
+    false
+}
+
+/// Require a complete traversal to the target and passive click-through proof
+/// for EVERY visible root overlapping ANY pixel of `target_bounds`.
+fn all_overlapping_pass_through(
+    target: u64,
+    target_bounds: [i32; 4],
+    roots: &CompositedRoots,
+    mut inspect: impl FnMut(u64) -> bool,
+) -> bool {
+    let mut found = false;
+    for &(id, bounds, visible) in roots {
+        if id == target {
+            return found && visible;
+        }
+        if visible && rects_overlap(bounds, target_bounds) {
             if !inspect(id) {
                 return false;
             }
@@ -95,6 +147,36 @@ fn recipient_is_bound_window(
         && root == Some(window)
 }
 
+unsafe fn foreground_queue_belongs_to_target(target_pid: u32, hwnd: HWND) -> Option<GUITHREADINFO> {
+    let mut gui = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    unsafe {
+        if GetGUIThreadInfo(0, &mut gui) == 0
+            || gui.hwndActive != hwnd
+            || GetForegroundWindow() != hwnd
+            || !gui.hwndMenuOwner.is_null()
+            || !gui.hwndMoveSize.is_null()
+        {
+            return None;
+        }
+        for recipient in [gui.hwndCapture, gui.hwndFocus] {
+            if recipient.is_null() {
+                continue;
+            }
+            let mut pid = 0;
+            if GetWindowThreadProcessId(recipient, &mut pid) == 0
+                || pid != target_pid
+                || (recipient != hwnd && IsChild(hwnd, recipient) == 0)
+            {
+                return None;
+            }
+        }
+    }
+    Some(gui)
+}
+
 pub(super) fn confirmed(
     target: &ExactWindowPixelEvidence,
     hit: &ExactWindowPointEvidence,
@@ -119,31 +201,10 @@ pub(super) fn confirmed(
         return false;
     }
     let hwnd = target.window_handle as usize as HWND;
-    let mut gui = GUITHREADINFO {
-        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-        ..Default::default()
-    };
     unsafe {
-        if GetGUIThreadInfo(0, &mut gui) == 0
-            || gui.hwndActive != hwnd
-            || GetForegroundWindow() != hwnd
-            || !gui.hwndMenuOwner.is_null()
-            || !gui.hwndMoveSize.is_null()
-        {
+        let Some(gui) = foreground_queue_belongs_to_target(target.process_id, hwnd) else {
             return false;
-        }
-        for recipient in [gui.hwndCapture, gui.hwndFocus] {
-            if recipient.is_null() {
-                continue;
-            }
-            let mut pid = 0;
-            if GetWindowThreadProcessId(recipient, &mut pid) == 0
-                || pid != target.process_id
-                || (recipient != hwnd && IsChild(hwnd, recipient) == 0)
-            {
-                return false;
-            }
-        }
+        };
         // A transient panel may have become interactive during inspection.
         let current = WindowFromPoint(POINT {
             x: point.0,
@@ -158,6 +219,26 @@ pub(super) fn confirmed(
             && GetAncestor(current, GA_ROOT) == hwnd
             && (current == hwnd || IsChild(hwnd, current) != 0)
     }
+}
+
+/// Confirm foreground keyboard delivery when every root overlapping the target
+/// is proven to be a foreign passive click-through overlay and the live Win32
+/// foreground/focus queue belongs strictly to the bound target window.
+pub(super) fn confirmed_keyboard(
+    target: &ExactWindowPixelEvidence,
+    roots: &CompositedRoots,
+) -> bool {
+    if !target
+        .visibility_failure
+        .is_some_and(|failure| failure.reason == VisibleWindowCaptureReason::RootOverlap)
+        || !all_overlapping_pass_through(target.window_handle, target.visible_bounds, roots, |id| {
+            passive_root(id, target.process_id)
+        })
+    {
+        return false;
+    }
+    let hwnd = target.window_handle as usize as HWND;
+    unsafe { foreground_queue_belongs_to_target(target.process_id, hwnd).is_some() }
 }
 
 #[cfg(test)]
