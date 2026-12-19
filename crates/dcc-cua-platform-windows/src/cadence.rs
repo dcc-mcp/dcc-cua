@@ -15,7 +15,7 @@ pub fn with_capture_priority<T>(work: impl FnOnce() -> T) -> T {
     )
 }
 
-fn scoped_priority<T>(
+pub(crate) fn scoped_priority<T>(
     read: impl FnOnce() -> i32,
     set: impl Fn(i32) -> bool,
     work: impl FnOnce() -> T,
@@ -31,45 +31,3 @@ fn scoped_priority<T>(
     work()
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::cell::RefCell;
-
-    #[test]
-    fn worker_priority_restores_on_success_denial_and_unwind() {
-        for level in [-1, 0, 1, 2, i32::MAX] {
-            for allowed in [false, true] {
-                let calls = RefCell::new(Vec::new());
-                let answer = scoped_priority(
-                    || level,
-                    |p| {
-                        calls.borrow_mut().push(p);
-                        allowed
-                    },
-                    || 42,
-                );
-                assert_eq!(answer, 42);
-                let expected: &[i32] = match (level, allowed) {
-                    (0, true) => &[1, 0],
-                    (0, false) => &[1],
-                    _ => &[],
-                };
-                assert_eq!(calls.into_inner(), expected);
-            }
-        }
-        let calls = RefCell::new(Vec::new());
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            scoped_priority(
-                || 0,
-                |p| {
-                    calls.borrow_mut().push(p);
-                    true
-                },
-                || panic!("worker failed"),
-            );
-        }));
-        assert!(result.is_err());
-        assert_eq!(calls.into_inner(), [1, 0]);
-    }
-}
