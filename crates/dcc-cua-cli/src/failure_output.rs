@@ -17,8 +17,7 @@ const NO_ACCESSIBILITY_PROVIDER_MESSAGE: &str =
     "The exact window has no usable accessibility provider.";
 const NATIVE_TOOL_ROUTE_MESSAGE: &str =
     "This tool cannot be called through one-shot call --tool on the selected route.";
-const LAUNCH_NON_INTERACTIVE_MESSAGE: &str =
-    "Application launch requires an interactive desktop. Run on an interactive desktop or use the supported owned-browser route for browser automation.";
+const LAUNCH_NON_INTERACTIVE_MESSAGE: &str = "Application launch requires an interactive desktop. Run on an interactive desktop or use the supported owned-browser route for browser automation.";
 pub(super) const OVERLAY_EXCLUSION_MESSAGE: &str =
     "Another DCC-CUA cursor overlay did not acknowledge capture exclusion.";
 pub(super) const CAPTURE_PROOF_MESSAGE: &str =
@@ -350,14 +349,7 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
     }
     if let Some(error) = error.downcast_ref::<HostClientError>() {
         if let HostClientError::Remote { code, .. } = error
-            && matches!(
-                code.as_str(),
-                "app_launch_not_granted"
-                    | "task_authorization_required"
-                    | "task_authorization_denied"
-                    | "task_authorization_expired"
-                    | "task_authorization_revoked"
-            )
+            && matches!(code.as_str(), "app_launch_not_granted")
         {
             return json!({
                 "success": false,
@@ -369,6 +361,26 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
                     }
                 }
             });
+        }
+        if let HostClientError::Remote { code, response, .. } = error
+            && (code == "invalid_request"
+                || crate::lifetime_diagnostics::one_shot_failure(code).is_none())
+            && let Some(launch) = response
+                .get("details")
+                .and_then(|details| details.get("launch"))
+                .and_then(|value| {
+                    serde_json::from_value::<dcc_cua_core::ComputerUseLaunchDiagnostic>(
+                        value.clone(),
+                    )
+                    .ok()
+                })
+            && let Some(code) = if code == "invalid_request" {
+                Some(ComputerUseErrorCode::InvalidAction)
+            } else {
+                serde_json::from_value::<ComputerUseErrorCode>(json!(code)).ok()
+            }
+        {
+            return launch_failure(&ComputerUseError::new(code, ""), launch.category);
         }
         if let HostClientError::Remote { code, .. } = error
             && let Some(value) = crate::lifetime_diagnostics::one_shot_failure(code)

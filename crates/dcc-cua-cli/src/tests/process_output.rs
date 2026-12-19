@@ -130,10 +130,12 @@ fn launch_failures_project_safe_classification_and_recovery_hint(
     let value = fatal_error_value(&error);
 
     assert_eq!(value["error"]["code"], expected_code);
-    assert!(value["error"]["details"]["recovery_hint"]
-        .as_str()
-        .unwrap()
-        .contains(expected_hint));
+    assert!(
+        value["error"]["details"]["recovery_hint"]
+            .as_str()
+            .unwrap()
+            .contains(expected_hint)
+    );
     assert!(!value.to_string().contains("PRIVATE_LAUNCH_BACKEND_MESSAGE"));
 }
 
@@ -147,10 +149,12 @@ fn host_launch_route_failures_have_actionable_guidance() {
     let value = fatal_error_value(&error);
 
     assert_eq!(value["error"]["code"], "launch_host_route_failed");
-    assert!(value["error"]["details"]["recovery_hint"]
-        .as_str()
-        .unwrap()
-        .contains("authorized Host"));
+    assert!(
+        value["error"]["details"]["recovery_hint"]
+            .as_str()
+            .unwrap()
+            .contains("authorized Host")
+    );
     assert!(!value.to_string().contains("PRIVATE_HOST_MESSAGE"));
 }
 
@@ -494,6 +498,50 @@ fn remote_host_failure_uses_a_local_allowlisted_identity() {
 }
 
 #[rstest]
+#[case("request_invalid", "launch_request_invalid")]
+#[case("application_resolution_failed", "launch_application_not_found")]
+#[case("process_start_failed", "launch_process_start_failed")]
+#[case("non_interactive_desktop", "launch_non_interactive_desktop")]
+fn remote_launch_diagnostics_publish_only_closed_facts(
+    #[case] category: &str,
+    #[case] expected: &str,
+) {
+    let error = HostClientError::Remote {
+        code: "input_failed".into(),
+        message: "PRIVATE_REMOTE_MESSAGE".into(),
+        response: json!({"details": {"launch": {"category": category, "private": "PRIVATE_REMOTE_TOKEN"}, "token": "PRIVATE_REMOTE_TOKEN"}}),
+    };
+    let value = fatal_error_value(&error);
+    assert_eq!(value["error"]["code"], expected);
+    assert!(!value.to_string().contains("PRIVATE_"));
+}
+
+#[test]
+fn unknown_remote_launch_category_is_not_projected() {
+    let error = HostClientError::Remote {
+        code: "input_failed".into(),
+        message: "PRIVATE_MESSAGE".into(),
+        response: json!({"details": {"launch": {"category": "PRIVATE_CATEGORY"}}}),
+    };
+    let value = fatal_error_value(&error);
+    assert_eq!(value["error"]["code"], "host_remote_failed");
+    assert!(!value.to_string().contains("PRIVATE_"));
+}
+
+#[test]
+fn host_invalid_request_with_launch_details_retains_the_launch_diagnostic() {
+    let error = HostClientError::Remote {
+        code: "invalid_request".into(),
+        message: "PRIVATE_MESSAGE".into(),
+        response: json!({"details": {"launch": {"category": "request_invalid"}}}),
+    };
+    let value = fatal_error_value(&error);
+    assert_eq!(value["error"]["code"], "launch_request_invalid");
+    assert_eq!(value["error"]["details"]["launch_error"], "invalid_action");
+    assert!(!value.to_string().contains("PRIVATE_"));
+}
+
+#[rstest]
 #[case("completion_unknown", "Do not blindly retry input")]
 #[case("stale_observation", "same live task")]
 #[case("session_not_found", "Host connection")]
@@ -506,10 +554,14 @@ fn remote_lifetime_failures_publish_only_fixed_local_guidance(
     #[case] code: &str,
     #[case] guidance: &str,
 ) {
+    let mut response = json!({"code":code,"details":{"token":"PRIVATE_REMOTE_TOKEN"}});
+    if code.starts_with("task_authorization_") {
+        response["details"]["launch"] = json!({"category":"process_start_failed"});
+    }
     let error = HostClientError::Remote {
         code: code.into(),
         message: "PRIVATE_REMOTE_MESSAGE".into(),
-        response: json!({"code":code,"details":{"token":"PRIVATE_REMOTE_TOKEN"}}),
+        response,
     };
     let value = fatal_error_value(&error);
     assert_eq!(value["success"], false);

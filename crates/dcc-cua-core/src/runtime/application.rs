@@ -2,9 +2,9 @@ use serde_json::{Map, Value, json};
 
 use super::ComputerUseDriver;
 use crate::contracts::{
-    ComputerUseError, ComputerUseErrorCode, ComputerUseErrorDetails,
-    ComputerUseLaunchDiagnostic, ComputerUseLaunchFailureCategory, ComputerUseLaunchRequest,
-    ComputerUseResult, MAX_LAUNCH_ARGUMENTS, MAX_LAUNCH_URLS,
+    ComputerUseError, ComputerUseErrorCode, ComputerUseErrorDetails, ComputerUseLaunchDiagnostic,
+    ComputerUseLaunchFailureCategory, ComputerUseLaunchRequest, ComputerUseResult,
+    MAX_LAUNCH_ARGUMENTS, MAX_LAUNCH_URLS,
 };
 use crate::sensitive_target_policy::validate_launch_application_identity;
 
@@ -18,12 +18,37 @@ fn launch_error(code: ComputerUseErrorCode, message: impl Into<String>) -> Compu
 }
 
 fn mark_launch_error(
-    error: ComputerUseError,
+    mut error: ComputerUseError,
     category: ComputerUseLaunchFailureCategory,
 ) -> ComputerUseError {
-    let mut details = error.details.map(|details| *details).unwrap_or_default();
+    let mut details = error
+        .details
+        .take()
+        .map(|details| *details)
+        .unwrap_or_default();
     details.launch = Some(ComputerUseLaunchDiagnostic { category });
     error.with_details(details)
+}
+
+pub(crate) fn diagnose_launch_error(error: ComputerUseError, desktop: &Value) -> ComputerUseError {
+    let existing = error.details.as_ref().and_then(|details| details.launch);
+    let category = existing
+        .map(|diagnostic| diagnostic.category)
+        .unwrap_or_else(|| crate::policy::launch_failure_category("", error.code));
+    // Only generic backend failures may be refined by desktop readiness.
+    // Request and application-resolution failures retain their specific cause.
+    let category = if category == ComputerUseLaunchFailureCategory::ProcessStartFailed
+        && matches!(
+            error.code,
+            ComputerUseErrorCode::InputFailed | ComputerUseErrorCode::BackendUnavailable
+        )
+        && desktop["input_ready"] == false
+    {
+        ComputerUseLaunchFailureCategory::NonInteractiveDesktop
+    } else {
+        category
+    };
+    mark_launch_error(error, category)
 }
 
 impl ComputerUseDriver {
@@ -31,6 +56,9 @@ impl ComputerUseDriver {
     pub async fn launch_app(&self, request: &ComputerUseLaunchRequest) -> ComputerUseResult<Value> {
         self.call_tool_value("launch_app", launch_arguments(request, None)?)
             .await
+            .map_err(|error| {
+                diagnose_launch_error(error, &crate::interactive_desktop::diagnostic())
+            })
     }
 
     /// Launch an application under the CUA runtime session that will own its lifecycle.
@@ -50,10 +78,12 @@ impl ComputerUseDriver {
             "start_session",
             json!({"session": session_id, "capture_scope": "window"}),
         )
-        .await?;
+        .await
+        .map_err(|error| diagnose_launch_error(error, &crate::interactive_desktop::diagnostic()))?;
         match self.call_tool_value("launch_app", arguments).await {
             Ok(result) => Ok(result),
             Err(error) => {
+                let error = diagnose_launch_error(error, &crate::interactive_desktop::diagnostic());
                 let _ = self.end_launch_session(session_id).await;
                 Err(error)
             }

@@ -1490,10 +1490,7 @@ pub(crate) fn ensure_tool_ok(
             result.text.clone()
         };
         let mapped = classify_driver_failure(code, ComputerUseErrorCode::InputFailed);
-        let error = ComputerUseError::new(
-            mapped,
-            format!("{context}: {message}"),
-        );
+        let error = ComputerUseError::new(mapped, format!("{context}: {message}"));
         return Err(with_launch_diagnostic_if_needed(
             context,
             error,
@@ -1558,24 +1555,37 @@ pub(crate) fn map_driver_error(
     }
 }
 
-fn launch_failure_category(
+pub(crate) fn launch_failure_category(
     source_code: &str,
     mapped_code: ComputerUseErrorCode,
 ) -> ComputerUseLaunchFailureCategory {
     match source_code.trim().to_ascii_lowercase().as_str() {
-        "application_not_found" | "app_not_found" | "missing_application" | "application_unavailable"
-        | "target_unavailable" | "missing_window" | "invalid_target" => {
-            ComputerUseLaunchFailureCategory::ApplicationResolutionFailed
-        }
-        "interactive_desktop_unavailable" | "interactive_input_surface_unavailable"
-        | "input_gate_stage=foreground_dispatch" | "activation_gate_stage=foreground_dispatch" => {
+        "application_not_found"
+        | "app_not_found"
+        | "missing_application"
+        | "application_unavailable"
+        | "target_unavailable"
+        | "missing_window"
+        | "invalid_target" => ComputerUseLaunchFailureCategory::ApplicationResolutionFailed,
+        "interactive_desktop_unavailable"
+        | "interactive_input_surface_unavailable"
+        | "input_gate_stage=foreground_dispatch"
+        | "activation_gate_stage=foreground_dispatch" => {
             ComputerUseLaunchFailureCategory::NonInteractiveDesktop
         }
-        "invalid_action" | "invalid_arguments" => {
-            ComputerUseLaunchFailureCategory::RequestInvalid
-        }
+        "invalid_action" | "invalid_arguments" => ComputerUseLaunchFailureCategory::RequestInvalid,
         _ if mapped_code == ComputerUseErrorCode::InteractiveDesktopUnavailable => {
             ComputerUseLaunchFailureCategory::NonInteractiveDesktop
+        }
+        _ if mapped_code == ComputerUseErrorCode::InvalidAction => {
+            ComputerUseLaunchFailureCategory::RequestInvalid
+        }
+        _ if matches!(
+            mapped_code,
+            ComputerUseErrorCode::TargetUnavailable | ComputerUseErrorCode::InvalidTarget
+        ) =>
+        {
+            ComputerUseLaunchFailureCategory::ApplicationResolutionFailed
         }
         _ => ComputerUseLaunchFailureCategory::ProcessStartFailed,
     }
@@ -1583,13 +1593,17 @@ fn launch_failure_category(
 
 fn with_launch_diagnostic_if_needed(
     context: &str,
-    error: ComputerUseError,
+    mut error: ComputerUseError,
     category: ComputerUseLaunchFailureCategory,
 ) -> ComputerUseError {
     if !context.contains("launch_app") {
         return error;
     }
-    let mut details = error.details.map(|details| *details).unwrap_or_default();
+    let mut details = error
+        .details
+        .take()
+        .map(|details| *details)
+        .unwrap_or_default();
     details.launch = Some(ComputerUseLaunchDiagnostic { category });
     error.with_details(details)
 }
