@@ -33,20 +33,41 @@ pub(super) fn eligible(target: UiaTarget, fence: &ElementFence, action: &UiaActi
         && fence.identity == format!("42.{}", fence.native_window_handle)
 }
 
-fn validate_hwnd(target: UiaTarget, edit: HWND) -> Result<(), UiaError> {
+fn same_window_thread(
+    target: UiaTarget,
+    ancestor: u64,
+    root: (u32, u32),
+    edit: (u32, u32),
+) -> bool {
+    ancestor == target.window_handle && root.0 == target.process_id && root.1 != 0 && edit == root
+}
+
+// Related popup edits stay on the normal UIA route. Re-query at dispatch
+// because a control can be reparented during the UIA policy check.
+pub(super) fn shares_root(target: UiaTarget, edit: HWND) -> bool {
     let root = target.window_handle as HWND;
     let (mut root_pid, mut pid) = (0, 0);
+    // SAFETY: all calls query borrowed handles and write to local PID slots.
+    unsafe {
+        let thread = GetWindowThreadProcessId(edit, &mut pid);
+        let root_thread = GetWindowThreadProcessId(root, &mut root_pid);
+        same_window_thread(
+            target,
+            GetAncestor(edit, GA_ROOT) as u64,
+            (root_pid, root_thread),
+            (pid, thread),
+        )
+    }
+}
+
+fn validate_hwnd(target: UiaTarget, edit: HWND) -> Result<(), UiaError> {
+    let root = target.window_handle as HWND;
     let mut name = [0u16; 32];
     // SAFETY: borrowed handles are queried only. Each out pointer is valid
     // for the entire synchronous call. Reject failed queries and reparenting.
     unsafe {
-        let thread = GetWindowThreadProcessId(edit, &mut pid);
         let style = GetWindowLongW(edit, GWL_STYLE);
-        if thread == 0
-            || pid != target.process_id
-            || GetWindowThreadProcessId(root, &mut root_pid) != thread
-            || root_pid != pid
-            || GetAncestor(edit, GA_ROOT) != root
+        if !shares_root(target, edit)
             || IsWindowVisible(edit) == 0
             || IsWindowEnabled(edit) == 0
             || IsWindowEnabled(root) == 0

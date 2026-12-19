@@ -39,9 +39,13 @@ enabled editor using `accessibility_snapshot`, change a known non-secret value
 using the current token, then verify the exact target and value in a new
 `accessibility_snapshot`. Check `result.windows_uia.native_edit_dispatched`,
 cursor and foreground evidence. Separate the first cycle from subsequent
-cycles on that connection. Use `dcc_cua_metrics` for method counts and
-`history --traffic benchmark --recent 0` with an isolated diagnostics directory
-for task totals. These aggregates cannot recover exact per-edit percentiles.
+cycles on that connection. Use `dcc_cua_metrics` for method counts.
+
+For task totals, set `DCC_CUA_TRAFFIC=benchmark` in the test host environment
+before collection. Pass the same absolute `--diagnostics-dir` to `task-jsonl`
+and `history --traffic benchmark --recent 0`. Check that `partial` is false
+before using totals. History retains the latest 64 tasks per connection.
+These aggregates cannot recover exact per-edit percentiles.
 
 ## 2. Deterministic Macro Replay (`dcc-cua task-script`)
 

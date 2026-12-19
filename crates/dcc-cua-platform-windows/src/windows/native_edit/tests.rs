@@ -1,6 +1,25 @@
 use super::*;
 use rstest::rstest;
 
+#[rstest]
+#[case(21, (18, 42), (18, 42), true)]
+#[case(22, (18, 42), (18, 42), false)]
+#[case(21, (18, 42), (18, 43), false)]
+#[case(21, (18, 42), (19, 42), false)]
+#[case(21, (19, 42), (19, 42), false)]
+#[case(21, (18, 0), (18, 0), false)]
+fn popup_or_unproven_ownership_uses_the_ordinary_route(
+    #[case] ancestor: u64,
+    #[case] root: (u32, u32),
+    #[case] edit: (u32, u32),
+    #[case] expected: bool,
+) {
+    assert_eq!(
+        same_window_thread(fixture().0, ancestor, root, edit),
+        expected
+    );
+}
+
 fn fixture() -> (UiaTarget, ElementFence, UiaAction) {
     let target = UiaTarget {
         process_id: 18,
