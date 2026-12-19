@@ -36,7 +36,7 @@ fn annotate_cli_routes(inventory: &mut serde_json::Value) {
             .as_ref()
             .map(|route| route.recommended_entrypoint)
         {
-            None => "call --tool",
+            None | Some(ComputerUseNativeToolRouteEntrypoint::CallGlobalTool) => "call --tool",
             Some(ComputerUseNativeToolRouteEntrypoint::LaunchSubcommand) => "launch",
             Some(ComputerUseNativeToolRouteEntrypoint::McpServerStartTask) => {
                 "mcp-server start_task + dcc_cua_task_call"

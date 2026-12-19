@@ -781,6 +781,7 @@ pub struct ComputerUseWindowInventoryDiagnostic {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComputerUseNativeToolRouteCategory {
+    GlobalCall,
     TaskBound,
     DedicatedCommand,
     PersistentTask,
@@ -789,6 +790,7 @@ pub enum ComputerUseNativeToolRouteCategory {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComputerUseNativeToolRouteReason {
+    GlobalToolRequiresUnscopedCall,
     BrowserRequiresTaskBoundSession,
     LaunchRequiresDedicatedCommand,
     RequiresPersistentTaskSession,
@@ -797,6 +799,7 @@ pub enum ComputerUseNativeToolRouteReason {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ComputerUseNativeToolRouteEntrypoint {
+    CallGlobalTool,
     McpServerStartTask,
     LaunchSubcommand,
     McpServerStartTaskOrHostSession,

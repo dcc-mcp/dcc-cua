@@ -43,6 +43,7 @@ async fn native_tool_route_inventory_matches_core_policy() {
         );
         if let Some(route) = route {
             let expected = match route.recommended_entrypoint {
+                dcc_cua_core::ComputerUseNativeToolRouteEntrypoint::CallGlobalTool => "call --tool",
                 dcc_cua_core::ComputerUseNativeToolRouteEntrypoint::LaunchSubcommand => "launch",
                 dcc_cua_core::ComputerUseNativeToolRouteEntrypoint::McpServerStartTask =>
                     "mcp-server start_task + dcc_cua_task_call",
@@ -127,4 +128,52 @@ async fn native_tool_route_call_failures_reach_terminal_output() {
             .unwrap()
             .contains("listed")
     );
+}
+
+#[rstest]
+#[tokio::test]
+async fn native_tool_route_window_rejection_preserves_global_accessibility_entrypoint() {
+    let driver = dcc_cua_core::ComputerUseDriver::create().unwrap();
+    let mut session = driver
+        .session(
+            dcc_cua_core::ComputerUseTargetScope {
+                process_id: Some(42),
+                window_handle: Some(7),
+                ..Default::default()
+            },
+            "Route test",
+            "global-route-test",
+        )
+        .unwrap();
+    let error = session
+        .call_tool("get_accessibility_tree", json!({}))
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .message
+            .contains("call --tool without a window target")
+    );
+    assert!(error.message.contains("call_global_tool"));
+    assert!(error.message.contains("accessibility command"));
+    let value = crate::failure_output::fatal_error_value(&error);
+    assert_eq!(value["error"]["code"], "native_tool_route_rejected");
+    assert_eq!(
+        value["error"]["details"]["route"],
+        json!({
+            "category": "global_call",
+            "reason": "global_tool_requires_unscoped_call",
+            "recommended_entrypoint": "call_global_tool",
+        })
+    );
+    let mut inventory = json!({"tools": [{"name": "get_accessibility_tree"}]});
+    annotate_cli_routes(&mut inventory);
+    assert_eq!(
+        inventory["tools"][0]["cli_route"],
+        json!({
+            "unscoped_call": true,
+            "recommended_entrypoint": "call --tool",
+        })
+    );
+    assert!(dcc_cua_core::native_tool_route("get_accessibility_tree").is_none());
 }
