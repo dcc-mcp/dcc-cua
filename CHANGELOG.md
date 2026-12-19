@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.32.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.31.2...v1.32.0) (2026-12-19)
+
+
+### Features
+
+* record native input and streamline concurrent window capture ([d1b7b57](https://github.com/dcc-mcp/dcc-cua/commit/d1b7b575c68a5b4d6c8bc8b8f21d2eda11084168))
+
 ## [1.31.2](https://github.com/dcc-mcp/dcc-cua/compare/v1.31.1...v1.31.2) (2026-12-18)
 
 
