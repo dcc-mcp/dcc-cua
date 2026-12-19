@@ -1107,6 +1107,9 @@ impl TaskAuthorizationServer {
             .filter(|value| value.is_object())
             .cloned()
             .ok_or_else(|| "task call params must be an object".to_owned())?;
+        // Preserve the established pre-dispatch validation order for all existing
+        // methods. Browser request typing is handled after task authorization.
+        validate_task_method_params(&method, &params)?;
         self.validate_workflow_process(&proposal_id).await?;
         let proposal = self
             .proposals
@@ -1165,10 +1168,9 @@ impl TaskAuthorizationServer {
                     .into(),
             );
         }
-        // Validate the typed browser request only after task lifetime, method scope,
-        // and start attestation checks. Those checks define the authorization and
-        // lifecycle boundary and must not be hidden by malformed input.
-        validate_task_method_params(&method, &params)?;
+        // Browser request typing follows task lifetime, method scope, and start
+        // attestation checks so malformed input cannot hide authorization failures.
+        validate_browser_task_method_params(&method, &params)?;
         if method == "recording_start" {
             recording_audio::bind(
                 &mut params,
@@ -1614,8 +1616,7 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
         )
 }
 
-fn validate_task_method_params(method: &str, params: &Value) -> Result<(), String> {
-    capture_popup::validate_params(method, params)?;
+fn validate_browser_task_method_params(method: &str, params: &Value) -> Result<(), String> {
     if matches!(method, "browser_snapshot" | "browser_navigate") {
         let request = params
             .get("request")
@@ -1631,6 +1632,11 @@ fn validate_task_method_params(method: &str, params: &Value) -> Result<(), Strin
         }
         .map_err(|error| format!("{method} params.request: {error}"))?;
     }
+    Ok(())
+}
+
+fn validate_task_method_params(method: &str, params: &Value) -> Result<(), String> {
+    capture_popup::validate_params(method, params)?;
     if method == "accessibility_snapshot" {
         let object = params
             .as_object()

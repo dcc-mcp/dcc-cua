@@ -128,12 +128,25 @@ successful `browser_snapshot` response:
 ~~~
 
 For `session_refresh_required` with `phase=pre_dispatch` and
-`input_sent=not_sent`, call `browser_snapshot` on the same task using
-`params: {"request": {}}`. This read refreshes the upstream session; browser
-tasks do not need or expose `refresh_session`. Wait for a successful fresh
-snapshot and revalidate its exact target, tab and authorized origin before
-explicitly retrying the refused operation. Rebuild requests from the fresh
-snapshot rather than reusing stale references. If the snapshot fails, stop
+`input_sent=not_sent`, refresh the upstream session with a `browser_snapshot`
+on the same task. For an owned-browser binding, `params: {"request": {}}` is
+the binding refresh form; browser tasks do not need or expose `refresh_session`.
+For an exact browser authorization, include the current identifiers instead:
+
+~~~json
+{
+  "request": {
+    "target_id": "<target_id>",
+    "tab_id": "<tab_id>"
+  }
+}
+~~~
+
+The exact-identifier form rebuilds the latest snapshot evidence, including the
+`snapshot_id` and element refs needed by `browser_click`, `browser_type`,
+`browser_download`, or `browser_activate_tab`. Wait for a successful fresh
+snapshot, revalidate its exact target, tab and authorized origin, then rebuild
+the refused request and explicitly retry it. If the snapshot fails, stop
 without replaying the mutation; the runtime does not retry input automatically.
 
 For `task_authorization_out_of_scope`, compare the refused target, method,

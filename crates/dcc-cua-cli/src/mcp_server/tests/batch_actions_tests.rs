@@ -131,21 +131,6 @@ async fn validation_errors_include_expected_example_for_start_find_action_and_ba
     assert!(start_err["structuredContent"]["expected_example"]["allowed_methods"].is_array());
 
     for (method, params, expected_msg) in [
-        (
-            "browser_snapshot",
-            json!({}),
-            "browser_snapshot requires params.request object",
-        ),
-        (
-            "browser_navigate",
-            json!({}),
-            "browser_navigate requires params.request object",
-        ),
-        (
-            "browser_navigate",
-            json!({"request":{"url":"https://example.com"}}),
-            "missing field `target_id`",
-        ),
         ("find", json!({}), "find requires params.query object"),
         (
             "execute_action",
@@ -184,4 +169,59 @@ async fn validation_errors_include_expected_example_for_start_find_action_and_ba
             method
         );
     }
+}
+
+#[rstest]
+#[tokio::test]
+async fn browser_validation_errors_run_after_task_authorization() {
+    let (session, host) = cleanup_mock_session(None).await;
+    let mut server = test_server();
+    let mut task = browser_task();
+    task["allowed_methods"] = json!([
+        "browser_snapshot",
+        "browser_navigate",
+        "browser_type"
+    ]);
+    let prepared = server.prepare_task(task).unwrap();
+    let task_id = prepared["task_id"].as_str().unwrap().to_owned();
+    server.proposals.get_mut(&task_id).unwrap().session = Some(session);
+
+    for (method, params, expected_msg) in [
+        (
+            "browser_snapshot",
+            json!({}),
+            "browser_snapshot requires params.request object",
+        ),
+        (
+            "browser_navigate",
+            json!({}),
+            "browser_navigate requires params.request object",
+        ),
+        (
+            "browser_navigate",
+            json!({"request":{"url":"https://example.com"}}),
+            "missing field `target_id`",
+        ),
+    ] {
+        let err = server
+            .call_tool(json!({
+                "name": "dcc_cua_task_call",
+                "arguments": {
+                    "task_id": task_id.clone(),
+                    "method": method,
+                    "params": params
+                }
+            }))
+            .await
+            .unwrap();
+        assert_eq!(err["isError"], true);
+        let msg = err["content"][0]["text"].as_str().unwrap_or_default();
+        assert!(msg.contains(expected_msg), "{msg}");
+        assert_eq!(
+            err["structuredContent"]["expected_example"]["method"],
+            method
+        );
+    }
+
+    host.abort();
 }

@@ -30,6 +30,6 @@ fn browser_task_call_examples_use_the_request_envelope() {
         let example =
             expected_example_for_tool("dcc_cua_task_call", &json!({"method": method})).unwrap();
         assert!(example.pointer("/params/request").is_some());
-        super::super::validate_task_method_params(method, &example["params"]).unwrap();
+        super::super::validate_browser_task_method_params(method, &example["params"]).unwrap();
     }
 }
