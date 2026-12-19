@@ -2134,3 +2134,6 @@ fn exact_live_png_preserves_odd_rows_alpha_and_rgb_digest() {
     }
     assert!(encode_live_decision(&source[1..], size, size, false).is_err());
 }
+
+mod driver_factory;
+
