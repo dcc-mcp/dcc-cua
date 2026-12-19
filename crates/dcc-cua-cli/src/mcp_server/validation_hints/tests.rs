@@ -20,6 +20,8 @@ fn browser_start_example_is_self_contained() {
         json!(["browser_snapshot", "browser_navigate"])
     );
     assert!(example["owned_browser_launch"].is_object());
+    let input = serde_json::from_value::<super::super::PrepareTaskInput>(example).unwrap();
+    super::super::start_contract::validate_task_start(&input, false).unwrap();
 }
 
 #[rstest]
@@ -28,5 +30,6 @@ fn browser_task_call_examples_use_the_request_envelope() {
         let example =
             expected_example_for_tool("dcc_cua_task_call", &json!({"method": method})).unwrap();
         assert!(example.pointer("/params/request").is_some());
+        super::super::validate_task_method_params(method, &example["params"]).unwrap();
     }
 }

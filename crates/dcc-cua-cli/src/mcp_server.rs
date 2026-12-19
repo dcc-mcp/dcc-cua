@@ -1613,6 +1613,21 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
 
 fn validate_task_method_params(method: &str, params: &Value) -> Result<(), String> {
     capture_popup::validate_params(method, params)?;
+    if matches!(method, "browser_snapshot" | "browser_navigate") {
+        let request = params
+            .get("request")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| format!("{method} requires params.request object"))?;
+        match method {
+            "browser_snapshot" => {
+                serde_json::from_value::<dcc_cua_browser::BrowserSnapshotRequest>(request.clone())
+                    .map(|_| ())
+            }
+            _ => serde_json::from_value::<dcc_cua_browser::BrowserNavigateRequest>(request.clone())
+                .map(|_| ()),
+        }
+        .map_err(|error| format!("{method} params.request: {error}"))?;
+    }
     if method == "accessibility_snapshot" {
         let object = params
             .as_object()

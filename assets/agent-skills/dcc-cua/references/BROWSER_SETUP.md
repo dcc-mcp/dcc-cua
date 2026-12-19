@@ -110,7 +110,8 @@ inside params:
 ~~~
 
 Navigation uses the same envelope and an exact origin already present in
-allowed_browser_origins:
+allowed_browser_origins. Copy `target_id` and `tab_id` from the preceding
+successful `browser_snapshot` response:
 
 ~~~json
 {
@@ -118,11 +119,22 @@ allowed_browser_origins:
   "method": "browser_navigate",
   "params": {
     "request": {
+      "target_id": "<target_id>",
+      "tab_id": "<tab_id>",
       "url": "https://example.com"
     }
   }
 }
 ~~~
+
+For `session_refresh_required` with `phase=pre_dispatch` and
+`input_sent=not_sent`, call `browser_snapshot` on the same task using
+`params: {"request": {}}`. This read refreshes the upstream session; browser
+tasks do not need or expose `refresh_session`. Wait for a successful fresh
+snapshot and revalidate its exact target, tab and authorized origin before
+explicitly retrying the refused operation. Rebuild requests from the fresh
+snapshot rather than reusing stale references. If the snapshot fails, stop
+without replaying the mutation; the runtime does not retry input automatically.
 
 For `task_authorization_out_of_scope`, compare the refused target, method,
 action and origin with the task grant. If existing user authorization covers the

@@ -423,7 +423,7 @@ impl ComputerUseSession {
         self.invalidate_action_observations();
         Err(ComputerUseError::new(
             ComputerUseErrorCode::SessionRefreshRequired,
-            "the upstream session requires a fresh exact-target refresh; call browser_snapshot with params.request, then retry browser_navigate only after the fresh observation succeeds",
+            "the upstream session requires a fresh exact-target observation; retry the requested operation only after the fresh observation succeeds",
         )
         .with_details(ComputerUseErrorDetails {
             phase: Some(ComputerUseErrorPhase::PreDispatch),

@@ -1229,6 +1229,7 @@ version = "1.33.0"
 dependencies = [
  "async-trait",
  "base64 0.22.1",
+ "dcc-cua-browser",
  "dcc-cua-client",
  "dcc-cua-core",
  "dcc-cua-host",

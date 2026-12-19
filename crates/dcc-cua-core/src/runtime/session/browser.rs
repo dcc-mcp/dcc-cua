@@ -21,6 +21,18 @@ pub(super) fn browser_tool_timeout(
 }
 
 impl ComputerUseSession {
+    fn require_current_browser_session(&mut self, method: &str) -> ComputerUseResult<()> {
+        self.require_current_upstream_session_for_evidence()
+            .map_err(|mut error| {
+                if error.code == ComputerUseErrorCode::SessionRefreshRequired {
+                    error.message = format!(
+                        "the upstream session requires a fresh exact-target refresh; call browser_snapshot with params.request, then retry {method} only after the fresh observation succeeds"
+                    );
+                }
+                error
+            })
+    }
+
     /// Call one of CUA's typed browser tools within this exact native window.
     ///
     /// The allow-list is deliberate: browser adapters must not turn the Core
@@ -51,7 +63,7 @@ impl ComputerUseSession {
                     .await?;
             }
             BrowserToolDisposition::PotentialMutation => {
-                self.require_current_upstream_session_for_evidence()?;
+                self.require_current_browser_session(name)?;
             }
         }
         let _ = name;
@@ -183,7 +195,7 @@ impl ComputerUseSession {
     ) -> ComputerUseResult<Value> {
         validate_native_tool_request("browser_download", &arguments)?;
         self.ensure_active()?;
-        self.require_current_upstream_session_for_evidence()?;
+        self.require_current_browser_session("browser_download")?;
         self.require_observed_target_available().await?;
         self.require_observed_input_available()?;
         let mut object = arguments.as_object().cloned().ok_or_else(|| {

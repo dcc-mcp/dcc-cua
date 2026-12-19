@@ -1427,8 +1427,8 @@ async fn assert_due_refresh_fences_evidence_tool(route: &str) {
         structured_error_details(&error).action_attempted,
         Some(false)
     );
-    assert!(error.message.contains("browser_snapshot"));
-    assert!(error.message.contains("params.request"));
+    assert!(!error.message.contains("browser_"));
+    assert!(error.message.contains("exact-target observation"));
     assert!(
         error
             .message

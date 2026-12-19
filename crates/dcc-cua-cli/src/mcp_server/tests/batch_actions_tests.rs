@@ -131,6 +131,21 @@ async fn validation_errors_include_expected_example_for_start_find_action_and_ba
     assert!(start_err["structuredContent"]["expected_example"]["allowed_methods"].is_array());
 
     for (method, params, expected_msg) in [
+        (
+            "browser_snapshot",
+            json!({}),
+            "browser_snapshot requires params.request object",
+        ),
+        (
+            "browser_navigate",
+            json!({}),
+            "browser_navigate requires params.request object",
+        ),
+        (
+            "browser_navigate",
+            json!({"request":{"url":"https://example.com"}}),
+            "missing field `target_id`",
+        ),
         ("find", json!({}), "find requires params.query object"),
         (
             "execute_action",

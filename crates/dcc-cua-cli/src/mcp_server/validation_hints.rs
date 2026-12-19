@@ -97,7 +97,11 @@ pub(super) fn expected_example_for_tool(tool_name: &str, arguments: &Value) -> O
             "task_id": "<task_id>",
             "method": "browser_navigate",
             "params": {
-                "request": {"url": "https://example.com"}
+                "request": {
+                    "target_id": "<target_id>",
+                    "tab_id": "<tab_id>",
+                    "url": "https://example.com"
+                }
             }
         })),
         _ => None,
