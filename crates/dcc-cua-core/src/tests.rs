@@ -2136,4 +2136,16 @@ fn exact_live_png_preserves_odd_rows_alpha_and_rgb_digest() {
 }
 
 mod driver_factory;
+#[rstest]
+fn only_bounded_extra_startup_time_is_accepted() {
+    for (value, expected) in [
+        (None, 15_000),
+        (Some("bad"), 15_000),
+        (Some("999"), 15_000),
+        (Some("60000"), 60_000),
+        (Some("999999"), 90_000),
+    ] {
+        assert_eq!(crate::parse_window_budget(value), expected);
+    }
+}
 

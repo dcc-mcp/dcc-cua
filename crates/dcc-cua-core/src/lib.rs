@@ -153,19 +153,4 @@ fn parse_window_budget(value: Option<&str>) -> u64 {
         .unwrap_or(15_000)
         .clamp(15_000, 90_000)
 }
-
-#[cfg(test)]
-mod startup_budget_tests {
-    #[test]
-    fn only_bounded_extra_startup_time_is_accepted() {
-        for (v, expected) in [
-            (None, 15_000),
-            (Some("bad"), 15_000),
-            (Some("999"), 15_000),
-            (Some("60000"), 60_000),
-            (Some("999999"), 90_000),
-        ] {
-            assert_eq!(super::parse_window_budget(v), expected);
-        }
-    }
-}
+`r`n
