@@ -839,6 +839,13 @@ pub(super) async fn handle_execute_batch(
     let mut completed_steps = 0_usize;
     let mut step_results = Vec::with_capacity(prepared_actions.len());
     let mut last_result: Option<ComputerUseToolResult> = None;
+    // Hold one overlay yield guard across the whole pixels_only batch instead of
+    // paying a Buddy hide/restore IPC round-trip (up to 160ms) on every step.
+    let batch_yield_guard = OverlayYieldGuard::yield_if_pixels_only(
+        buddy_client,
+        host.observation_mode,
+        host.target_window_handle,
+    );
 
     for (index, (mut step_action, feedback)) in prepared_actions.into_iter().enumerate() {
         let batch_step_error = |completed_steps: usize,
@@ -857,6 +864,7 @@ pub(super) async fn handle_execute_batch(
         if let Err(error) = revalidate_queued_action(host, &mut step_action).await {
             step_action.text.zeroize();
             drop(input_turn);
+            drop(batch_yield_guard);
             host.session.finish_batch_observations();
             host.invalidate_observations();
             if completed_steps == 0 {
@@ -873,6 +881,7 @@ pub(super) async fn handle_execute_batch(
             Err(error) => {
                 step_action.text.zeroize();
                 drop(input_turn);
+                drop(batch_yield_guard);
                 host.session.finish_batch_observations();
                 host.invalidate_observations();
                 if completed_steps == 0 {
@@ -891,18 +900,12 @@ pub(super) async fn handle_execute_batch(
             &step_action,
             feedback,
         );
-        let yield_guard = OverlayYieldGuard::yield_if_pixels_only(
-            buddy_client,
-            host.observation_mode,
-            host.target_window_handle,
-        );
         let step_result = timed(
             Phase::NativeAction,
             host.session
                 .perform_batch_step_with_deadline(&step_action, deadline),
         )
         .await;
-        drop(yield_guard);
         step_action.text.zeroize();
         let step_result = host.finish_observation_sensitive_attempt(step_result);
         if let Some(guard) = interaction {
@@ -923,6 +926,7 @@ pub(super) async fn handle_execute_batch(
                     let (step_outcome, action_attempted, completion_unknown) =
                         classify_unsuccessful_batch_step_result(&result);
                     drop(input_turn);
+                    drop(batch_yield_guard);
                     host.session.finish_batch_observations();
                     host.invalidate_observations();
                     return Ok((
@@ -945,6 +949,7 @@ pub(super) async fn handle_execute_batch(
                 completed_steps += 1;
                 if restore_failed {
                     drop(input_turn);
+                    drop(batch_yield_guard);
                     host.session.finish_batch_observations();
                     host.invalidate_observations();
                     return Ok((
@@ -970,6 +975,7 @@ pub(super) async fn handle_execute_batch(
             }
             Err(error) => {
                 drop(input_turn);
+                drop(batch_yield_guard);
                 host.session.finish_batch_observations();
                 host.invalidate_observations();
                 let host_error = HostError::ComputerUse(error);
@@ -981,6 +987,7 @@ pub(super) async fn handle_execute_batch(
         }
     }
 
+    drop(batch_yield_guard);
     host.session.finish_batch_observations();
     let mut last_result = last_result.ok_or_else(|| {
         HostError::Protocol("execute_batch completed without a tool result".into())

@@ -356,7 +356,7 @@ trait InputBackend {
 /// verifying exact PID/HWND, foreground, bounds, visible bounds, DPI, and
 /// visibility), and `Transaction::finish` always forces a fresh full
 /// `EnumWindows` occlusion sweep via `check_final`.
-const KEYBOARD_OCCLUSION_PROOF_TTL: Duration = Duration::from_millis(150);
+const KEYBOARD_OCCLUSION_PROOF_TTL: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy)]
 struct CachedKeyboardProof {

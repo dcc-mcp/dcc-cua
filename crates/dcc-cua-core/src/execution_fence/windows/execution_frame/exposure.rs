@@ -1,7 +1,7 @@
 use super::*;
 use windows::Win32::Graphics::Dwm::DWMWA_CLOAKED;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GW_HWNDNEXT, GWL_EXSTYLE, GetTopWindow, GetWindow, GetWindowLongPtrW, WS_EX_TOPMOST,
+    GW_HWNDNEXT, GWL_EXSTYLE, GetTopWindow, GetWindow, GetWindowLongPtrW, IsIconic, WS_EX_TOPMOST,
 };
 
 // Retain only the presenter's instance and sample bands. Every input fence
@@ -94,7 +94,36 @@ impl Exposure {
             if root == window {
                 return exposed.iter().any(|value| *value);
             }
-            if unsafe { IsWindowVisible(root) }.as_bool() {
+            if unsafe { IsWindowVisible(root) }.as_bool() && !unsafe { IsIconic(root) }.as_bool() {
+                // Passive click-through layered overlays (e.g., NVIDIA Overlay,
+                // transparent desktop assistants) do not visually occlude the
+                // exterior execution frame edge.
+                let ex_style = unsafe { GetWindowLongPtrW(root, GWL_EXSTYLE) } as u32;
+                let click_through = ex_style & (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0)
+                    == (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0)
+                    && (ex_style & (WS_EX_NOACTIVATE.0 | WS_EX_TOPMOST.0) != 0);
+                if click_through {
+                    next = unsafe { GetWindow(root, GW_HWNDNEXT) };
+                    continue;
+                }
+                // Fast zero-IPC bounding-box rejection: DWM extended frame
+                // bounds are contained within GetWindowRect. Skip synchronous
+                // dwm.exe ALPC calls (DWMWA_CLOAKED / DWMWA_EXTENDED_FRAME_BOUNDS)
+                // for unrelated desktop windows that cannot intersect any
+                // remaining exposed exterior band.
+                let mut raw_rect = RECT::default();
+                let have_raw = unsafe { GetWindowRect(root, &mut raw_rect) }.is_ok();
+                if have_raw
+                    && !exposed.iter().zip(self.bands).any(|(&vis, band)| {
+                        vis && raw_rect.left < band.right
+                            && raw_rect.right > band.left
+                            && raw_rect.top < band.bottom
+                            && raw_rect.bottom > band.top
+                    })
+                {
+                    next = unsafe { GetWindow(root, GW_HWNDNEXT) };
+                    continue;
+                }
                 let mut cloaked = 0_u32;
                 if unsafe {
                     DwmGetWindowAttribute(
@@ -110,18 +139,7 @@ impl Exposure {
                     next = unsafe { GetWindow(root, GW_HWNDNEXT) };
                     continue;
                 }
-                // Passive click-through layered overlays (e.g., NVIDIA Overlay,
-                // transparent desktop assistants) do not visually occlude the
-                // exterior execution frame edge.
-                let ex_style = unsafe { GetWindowLongPtrW(root, GWL_EXSTYLE) } as u32;
-                let click_through = ex_style & (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0)
-                    == (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0)
-                    && (ex_style & (WS_EX_NOACTIVATE.0 | WS_EX_TOPMOST.0) != 0);
-                if click_through {
-                    next = unsafe { GetWindow(root, GW_HWNDNEXT) };
-                    continue;
-                }
-                let mut above = RECT::default();
+                let mut above = raw_rect;
                 if unsafe {
                     DwmGetWindowAttribute(
                         root,
@@ -131,7 +149,7 @@ impl Exposure {
                     )
                 }
                 .is_err()
-                    && unsafe { GetWindowRect(root, &mut above) }.is_err()
+                    && !have_raw
                 {
                     return false;
                 }

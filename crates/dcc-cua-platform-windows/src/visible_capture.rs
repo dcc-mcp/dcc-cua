@@ -901,6 +901,24 @@ unsafe extern "system" fn collect_root_z_order(window: HWND, context: LPARAM) ->
         enumeration.roots.push((window_handle, [0; 4], false));
         return BOOL(1);
     }
+    // Fast zero-IPC rejection for foreign windows during non-traced live proofs:
+    // 1. Minimized foreign windows cannot occlude a foreground target.
+    // 2. Non-empty Win32 bounds strictly disjoint from target_bounds cannot
+    //    produce overlapping DWM extended bounds (which lie inside GetWindowRect).
+    if visible && enumeration.trace.is_none() && window_handle != enumeration.target_window_handle {
+        if unsafe { IsIconic(window) }.as_bool() {
+            enumeration.roots.push((window_handle, [0; 4], false));
+            return BOOL(1);
+        }
+        let mut win32 = RECT::default();
+        if unsafe { GetWindowRect(window, &mut win32) }.is_ok()
+            && let Some(raw_bounds) = physical_root_bounds(win32)
+            && !rectangles_intersect(raw_bounds, enumeration.target_bounds)
+        {
+            enumeration.roots.push((window_handle, raw_bounds, true));
+            return BOOL(1);
+        }
+    }
     let mut trace = enumeration
         .trace
         .as_ref()

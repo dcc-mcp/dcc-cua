@@ -60,34 +60,112 @@ impl FrameConverter {
             }
             self.source_width = sw;
         }
-        for y in (0..h).step_by(2) {
-            let top = (y * sh / h) * sw;
-            let bottom = ((y + 1) * sh / h) * sw;
-            let row0 = &pixels[top..top + sw];
-            let row1 = &pixels[bottom..bottom + sw];
-            let (y0, y1) = luma[y * w..(y + 2) * w].split_at_mut(w);
-            for (i, pair) in self.columns.as_chunks::<2>().0.iter().enumerate() {
-                let a = row0[pair[0]];
-                let b = row0[pair[1]];
-                let c = row1[pair[0]];
-                let d = row1[pair[1]];
-                let x = i * 2;
-                y0[x] = brightness(a);
-                y0[x + 1] = brightness(b);
-                y1[x] = brightness(c);
-                y1[x + 1] = brightness(d);
-                // Divide by four only after applying the matrix. Premature
-                // rounding of the average changes fine foliage and text edges.
-                let sum = |n: usize| {
-                    i32::from(a[n]) + i32::from(b[n]) + i32::from(c[n]) + i32::from(d[n])
-                };
-                let (red, green, blue) = (sum(2), sum(1), sum(0));
-                let dst = y * w / 4 + i;
-                u[dst] = (128 + ((112 * blue - 38 * red - 74 * green) >> 10)) as u8;
-                v[dst] = (128 + ((112 * red - 94 * green - 18 * blue) >> 10)) as u8;
-            }
+        let workers = if w.saturating_mul(h) >= 512_000 && h >= 8 {
+            std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4))
+        } else {
+            1
+        };
+        if workers > 1 {
+            convert_scaled_parallel(pixels, luma, u, v, &self.columns, sw, sh, w, h, workers);
+        } else {
+            convert_scaled_band(pixels, luma, u, v, &self.columns, sw, sh, w, h, 0, h / 2);
         }
         Ok(YUVSlices::new((luma, u, v), (w, h), (w, w / 2, w / 2)))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convert_scaled_parallel(
+    pixels: &[[u8; 4]],
+    luma: &mut [u8],
+    u: &mut [u8],
+    v: &mut [u8],
+    columns: &[usize],
+    sw: usize,
+    sh: usize,
+    w: usize,
+    h: usize,
+    workers: usize,
+) {
+    let total_pairs = h / 2;
+    let pairs_per_worker = total_pairs.div_ceil(workers).max(1);
+    let chroma_row = w / 2;
+    std::thread::scope(|scope| {
+        let mut rem_luma = luma;
+        let mut rem_u = u;
+        let mut rem_v = v;
+        let mut pair_start = 0usize;
+        let mut rem_pairs = total_pairs;
+        while rem_pairs > 0 {
+            let take_pairs = pairs_per_worker.min(rem_pairs);
+            let px_count = take_pairs * 2 * w;
+            let uv_count = take_pairs * chroma_row;
+            let (luma_band, next_luma) = rem_luma.split_at_mut(px_count);
+            let (u_band, next_u) = rem_u.split_at_mut(uv_count);
+            let (v_band, next_v) = rem_v.split_at_mut(uv_count);
+            rem_luma = next_luma;
+            rem_u = next_u;
+            rem_v = next_v;
+            let start = pair_start;
+            pair_start += take_pairs;
+            rem_pairs -= take_pairs;
+            if rem_pairs == 0 {
+                convert_scaled_band(
+                    pixels, luma_band, u_band, v_band, columns, sw, sh, w, h, start, take_pairs,
+                );
+            } else {
+                scope.spawn(move || {
+                    convert_scaled_band(
+                        pixels, luma_band, u_band, v_band, columns, sw, sh, w, h, start, take_pairs,
+                    );
+                });
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convert_scaled_band(
+    pixels: &[[u8; 4]],
+    luma: &mut [u8],
+    u: &mut [u8],
+    v: &mut [u8],
+    columns: &[usize],
+    sw: usize,
+    sh: usize,
+    w: usize,
+    h: usize,
+    pair_start: usize,
+    row_pairs: usize,
+) {
+    let chroma_row = w / 2;
+    let col_pairs = columns.as_chunks::<2>().0;
+    for local_pair in 0..row_pairs {
+        let y = (pair_start + local_pair) * 2;
+        let top = (y * sh / h) * sw;
+        let bottom = ((y + 1) * sh / h) * sw;
+        let row0 = &pixels[top..top + sw];
+        let row1 = &pixels[bottom..bottom + sw];
+        let (y0, y1) = luma[local_pair * 2 * w..(local_pair + 1) * 2 * w].split_at_mut(w);
+        let uv_base = local_pair * chroma_row;
+        let u_row = &mut u[uv_base..uv_base + chroma_row];
+        let v_row = &mut v[uv_base..uv_base + chroma_row];
+        for (i, pair) in col_pairs.iter().enumerate() {
+            let a = row0[pair[0]];
+            let b = row0[pair[1]];
+            let c = row1[pair[0]];
+            let d = row1[pair[1]];
+            let x = i * 2;
+            y0[x] = brightness(a);
+            y0[x + 1] = brightness(b);
+            y1[x] = brightness(c);
+            y1[x + 1] = brightness(d);
+            let sum =
+                |n: usize| i32::from(a[n]) + i32::from(b[n]) + i32::from(c[n]) + i32::from(d[n]);
+            let (red, green, blue) = (sum(2), sum(1), sum(0));
+            u_row[i] = (128 + ((112 * blue - 38 * red - 74 * green) >> 10)) as u8;
+            v_row[i] = (128 + ((112 * red - 94 * green - 18 * blue) >> 10)) as u8;
+        }
     }
 }
 
