@@ -3,7 +3,8 @@ mod exposure;
 pub(super) use exposure::Exposure;
 use windows::Win32::Graphics::Gdi::CreateRectRgn;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetWindowDisplayAffinity, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+    GW_HWNDNEXT, GetWindow, GetWindowDisplayAffinity, SetWindowDisplayAffinity,
+    WDA_EXCLUDEFROMCAPTURE,
 };
 
 // This presenter has no surface in the target rectangle. It stays behind the
@@ -74,6 +75,23 @@ impl ExecutionFrame {
         };
         if self.placement == Some(placement) && unsafe { IsWindowVisible(self.window.0) }.as_bool()
         {
+            // Keep the exterior ring pinned directly behind the foreground target
+            // if another window slipped between them in z-order.
+            if matches!(placement, Placement::Ring(_))
+                && unsafe { GetWindow(target, GW_HWNDNEXT) }.ok() != Some(self.window.0)
+            {
+                let _ = unsafe {
+                    SetWindowPos(
+                        self.window.0,
+                        Some(target),
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER,
+                    )
+                };
+            }
             return Ok(Some(Exposure::new(&self.window, placement, monitor, depth)));
         }
         match placement {

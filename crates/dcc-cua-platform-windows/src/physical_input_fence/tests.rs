@@ -1521,3 +1521,41 @@ fn numpad_viewport_keys_are_accepted_in_guarded_key_sequences() {
     assert!(outcome.delivery_completed);
     assert_eq!(backend.mutations.len(), 6);
 }
+
+#[test]
+fn run_key_sequence_batch_coalesces_contiguous_steps_and_checks_final_once() {
+    let mut backend = FakeBackend::new();
+    let seq_a = ["A", "B"].map(String::from);
+    let seq_b = ["C", "D", "E"].map(String::from);
+    let batch: &[(&[String], u64)] = &[(&seq_a, 4), (&seq_b, 4)];
+    let outcomes = run_key_sequence_batch(&mut backend, fence(), batch, || true).unwrap();
+    assert_eq!(outcomes.len(), 2);
+    assert!(
+        outcomes
+            .iter()
+            .all(|o| o.delivery_completed && o.post_dispatch_validated)
+    );
+    assert_eq!(outcomes[0].key_sequence_timing.as_ref().unwrap().steps, 2);
+    assert_eq!(outcomes[1].key_sequence_timing.as_ref().unwrap().steps, 3);
+    assert_eq!(backend.mutations.len(), 5);
+    assert_eq!(backend.check_count, 6);
+}
+
+#[test]
+fn run_key_sequence_batch_preserves_completed_steps_on_mid_batch_frame_loss() {
+    let mut backend = FakeBackend::new();
+    let seq_a = ["A", "B"].map(String::from);
+    let seq_b = ["C", "D"].map(String::from);
+    let batch: &[(&[String], u64)] = &[(&seq_a, 0), (&seq_b, 0)];
+    let mut checks = 0usize;
+    let err = run_key_sequence_batch(&mut backend, fence(), batch, || {
+        checks += 1;
+        checks <= 3
+    })
+    .unwrap_err();
+    assert_eq!(err.0.len(), 1);
+    assert!(err.0[0].delivery_completed);
+    assert_eq!(err.1.reason, Reason::ExecutionFrameUnavailable);
+    assert_eq!(backend.mutations.len(), 3);
+    assert_eq!(backend.check_count, 3);
+}
