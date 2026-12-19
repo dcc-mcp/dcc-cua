@@ -1,16 +1,34 @@
 use super::*;
 use rstest::rstest;
 
-struct UnexpectedConfirmationHost;
+struct AllowingConfirmationHost;
+struct DenyingConfirmationHost;
 
 #[async_trait::async_trait]
-impl crate::TrustedActionConfirmationHost for UnexpectedConfirmationHost {
+impl crate::TrustedActionConfirmationHost for AllowingConfirmationHost {
     async fn confirm(
         &self,
-        _request: crate::TrustedActionConfirmationRequest,
+        request: crate::TrustedActionConfirmationRequest,
     ) -> Result<crate::TrustedActionConfirmationDecision, crate::TrustedActionConfirmationHostError>
     {
-        panic!("tab control without a lease must fail before confirmation")
+        Ok(crate::TrustedActionConfirmationDecision {
+            action: crate::TrustedActionConfirmationAction::Allow,
+            request_digest: request.request_digest,
+        })
+    }
+}
+
+#[async_trait::async_trait]
+impl crate::TrustedActionConfirmationHost for DenyingConfirmationHost {
+    async fn confirm(
+        &self,
+        request: crate::TrustedActionConfirmationRequest,
+    ) -> Result<crate::TrustedActionConfirmationDecision, crate::TrustedActionConfirmationHostError>
+    {
+        Ok(crate::TrustedActionConfirmationDecision {
+            action: crate::TrustedActionConfirmationAction::Deny,
+            request_digest: request.request_digest,
+        })
     }
 }
 
@@ -18,26 +36,32 @@ impl crate::TrustedActionConfirmationHost for UnexpectedConfirmationHost {
 #[case("browser_activate_tab")]
 #[case("browser_extension_close_tab")]
 #[tokio::test]
-async fn only_resident_preauthorized_tab_control_may_omit_a_lease(#[case] action: &str) {
+async fn tab_control_without_a_lease_requires_trusted_confirmation(#[case] action: &str) {
     let (_, authority) = crate::trusted_task_authorization_broker();
     let empty = crate::HostSecurityServices::default();
     let authorized = empty.clone().with_task_authorization_host(authority);
     let confirmed = empty
         .clone()
-        .with_confirmation_host(std::sync::Arc::new(UnexpectedConfirmationHost));
-    for (services, allow_browser_extension, allowed) in [
-        (&empty, true, true),
-        (&empty, false, false),
+        .with_confirmation_host(std::sync::Arc::new(AllowingConfirmationHost));
+    let denied_confirmation = empty
+        .clone()
+        .with_confirmation_host(std::sync::Arc::new(DenyingConfirmationHost));
+    let authorized_and_confirmed = authorized
+        .clone()
+        .with_confirmation_host(std::sync::Arc::new(AllowingConfirmationHost));
+    for (services, allow_trusted_confirmation, allowed) in [
+        (&empty, true, false),
         (&authorized, true, false),
-        (&authorized, false, false),
-        (&confirmed, true, false),
         (&confirmed, false, false),
+        (&confirmed, true, true),
+        (&denied_confirmation, true, false),
+        (&authorized_and_confirmed, true, false),
     ] {
         let result = authorize_tab_control_scope(
             services.task_authorization_host.as_deref(),
+            services.confirmation_host.as_deref(),
+            allow_trusted_confirmation,
             None,
-            services.confirmation_host.is_some(),
-            allow_browser_extension,
             "session",
             "grant",
             "window",
@@ -57,6 +81,58 @@ async fn only_resident_preauthorized_tab_control_may_omit_a_lease(#[case] action
                     ..
                 })
             ));
+        }
+    }
+}
+
+#[rstest]
+#[case("browser_activate_tab")]
+#[case("browser_extension_close_tab")]
+#[tokio::test]
+async fn tab_control_confirmation_respects_exact_origin_policy(#[case] action: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("policy.json");
+    for decision in ["allow", "deny", "ask"] {
+        std::fs::write(
+            &path,
+            json!({
+                "schema": "dcc-cua.policy.v1",
+                "enforcement": "enforce",
+                "default_decision": "deny",
+                "rules": [{
+                    "id": "tab-control",
+                    "match": {
+                        "origin": "https://example.com",
+                        "categories": ["external_effect"],
+                        "actions": [action]
+                    },
+                    "decision": decision
+                }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let host = crate::PolicyBackedConfirmationHost::from_policy_file_strict(&path, None);
+        for (origin, confirmation_enabled, allowed) in [
+            ("https://example.com", true, decision == "allow"),
+            ("https://example.com", false, false),
+            ("https://other.test", true, false),
+        ] {
+            let result = authorize_tab_control_scope(
+                None,
+                Some(&host),
+                confirmation_enabled,
+                None,
+                "session",
+                "grant",
+                "window",
+                42,
+                77,
+                origin,
+                action,
+            )
+            .await;
+            assert_eq!(result.is_ok(), allowed, "{decision}: {origin}");
         }
     }
 }
@@ -249,9 +325,9 @@ async fn tab_control_requires_its_exact_origin_action_scope(#[case] action: &str
     .unwrap();
     let denied = authorize_tab_control_scope(
         Some(authority.as_ref()),
-        Some(&empty_lease),
+        None,
         false,
-        true,
+        Some(&empty_lease),
         "sess-1",
         "grant-empty",
         &empty_receipt.window_capability,
@@ -316,9 +392,9 @@ async fn tab_control_requires_its_exact_origin_action_scope(#[case] action: &str
     .unwrap();
     authorize_tab_control_scope(
         Some(authority.as_ref()),
-        Some(&granted_lease),
+        None,
         false,
-        true,
+        Some(&granted_lease),
         "sess-2",
         "grant-ok",
         &granted_receipt.window_capability,
@@ -332,9 +408,9 @@ async fn tab_control_requires_its_exact_origin_action_scope(#[case] action: &str
     assert!(
         authorize_tab_control_scope(
             None,
-            Some(&granted_lease),
+            None,
             false,
-            true,
+            Some(&granted_lease),
             "sess-2",
             "grant-ok",
             &granted_receipt.window_capability,
@@ -355,9 +431,9 @@ async fn tab_control_requires_its_exact_origin_action_scope(#[case] action: &str
     assert!(
         authorize_tab_control_scope(
             Some(authority.as_ref()),
-            Some(&granted_lease),
+            None,
             false,
-            true,
+            Some(&granted_lease),
             "sess-2",
             "grant-ok",
             &granted_receipt.window_capability,
@@ -372,9 +448,9 @@ async fn tab_control_requires_its_exact_origin_action_scope(#[case] action: &str
     assert!(
         authorize_tab_control_scope(
             Some(authority.as_ref()),
-            Some(&granted_lease),
+            None,
             false,
-            true,
+            Some(&granted_lease),
             "sess-2",
             "grant-ok",
             &granted_receipt.window_capability,
@@ -390,9 +466,9 @@ async fn tab_control_requires_its_exact_origin_action_scope(#[case] action: &str
     assert!(
         authorize_tab_control_scope(
             Some(authority.as_ref()),
-            Some(&granted_lease),
+            None,
             false,
-            true,
+            Some(&granted_lease),
             "sess-2",
             "grant-ok",
             &granted_receipt.window_capability,

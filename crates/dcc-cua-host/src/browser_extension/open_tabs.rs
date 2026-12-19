@@ -27,9 +27,9 @@ pub fn validate_browser_open_tab_command(method: &str, params: &Value) -> Result
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn authorize_tab_control_scope(
     authorization_host: Option<&dyn crate::TrustedTaskAuthorizationHost>,
+    confirmation_host: Option<&dyn crate::TrustedActionConfirmationHost>,
+    allow_trusted_confirmation: bool,
     lease: Option<&crate::task_authorization::TrustedTaskAuthorizationLease>,
-    confirmation_host_configured: bool,
-    allow_browser_extension: bool,
     session_id: &str,
     task_grant_id: &str,
     window_capability: &str,
@@ -38,18 +38,46 @@ pub(super) async fn authorize_tab_control_scope(
     expected_origin: &str,
     action: &str,
 ) -> Result<(), HostError> {
-    let resident_preauthorized = lease.is_none()
-        && authorization_host.is_none()
-        && !confirmation_host_configured
-        && allow_browser_extension;
-    if resident_preauthorized {
-        return Ok(());
-    }
+    let confirmation = crate::action_confirmation::TrustedActionConfirmationRequest::for_bound_window_action_value(
+        crate::action_confirmation::ConfirmationBinding::window(
+            session_id,
+            task_grant_id,
+            window_capability,
+            crate::action_confirmation::ConfirmationWindowIdentity {
+                process_id: target_process_id,
+                window_handle: target_window_handle,
+            },
+            "browser-extension-tab-control",
+            None,
+        ),
+        "browser_extension_input",
+        json!({
+            "action": action,
+            "input_kind": "browser",
+            "authorization_category": "external_effect",
+            "browser_origin": expected_origin,
+        }),
+    )?;
     let Some(lease) = lease else {
-        return Err(HostError::coded_protocol(
-            HostProtocolErrorCode::TaskAuthorizationDenied,
-            "browser tab control requires a task authorization lease",
-        ));
+        if authorization_host.is_some() {
+            return Err(HostError::coded_protocol(
+                HostProtocolErrorCode::TaskAuthorizationDenied,
+                "browser tab control requires a task authorization lease",
+            ));
+        }
+        let outcome = crate::action_confirmation::authorize_action_confirmation(
+            confirmation_host,
+            allow_trusted_confirmation,
+            confirmation,
+        )
+        .await;
+        if outcome != crate::action_confirmation::ActionConfirmationOutcome::Allowed {
+            return Err(HostError::coded_protocol(
+                HostProtocolErrorCode::TaskAuthorizationDenied,
+                "browser tab control requires trusted confirmation",
+            ));
+        }
+        return Ok(());
     };
     if !lease.allowed_actions.iter().any(|scope| {
         scope.action == action
@@ -69,25 +97,6 @@ pub(super) async fn authorize_tab_control_scope(
             "browser tab control requires a task authorization host",
         ));
     };
-    let confirmation =
-        crate::action_confirmation::TrustedActionConfirmationRequest::for_bound_window_action_value(
-            crate::action_confirmation::ConfirmationBinding::window(
-                session_id,
-                task_grant_id,
-                window_capability,
-                crate::action_confirmation::ConfirmationWindowIdentity {
-                    process_id: target_process_id,
-                    window_handle: target_window_handle,
-                },
-                "browser-extension-tab-control",
-                None,
-            ),
-            "browser_extension_input",
-            json!({
-                "action": action,
-                "browser_origin": expected_origin,
-            }),
-        )?;
     let outcome = crate::task_authorization::authorize_task_scoped_action(
         Some(authorization_host),
         Some(lease),
