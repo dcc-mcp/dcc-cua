@@ -696,6 +696,7 @@ fn quiet_wgc_does_not_pay_a_second_frame_grace_period() {
 }
 
 #[cfg(windows)]
+#[rstest]
 #[tokio::test]
 async fn ready_frame_wins_over_an_idle_refresh_and_cancellation_withdraws_demand() {
     let request = FrameRefresh::default();
@@ -713,5 +714,4 @@ async fn ready_frame_wins_over_an_idle_refresh_and_cancellation_withdraws_demand
     }
     assert!(!request.is_requested());
 }
-
 
