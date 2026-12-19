@@ -4,6 +4,22 @@ use serde_json::{Value, json};
 
 pub(super) fn expected_example_for_tool(tool_name: &str, arguments: &Value) -> Option<Value> {
     if tool_name == "start_task" {
+        if arguments.get("surface").and_then(Value::as_str) == Some("browser")
+            || arguments.get("owned_browser_launch").is_some()
+        {
+            return Some(json!({
+                "application_label": "ExampleBrowser",
+                "owned_browser_launch": {
+                    "browser": "chromium",
+                    "profile": "isolated_new"
+                },
+                "surface": "browser",
+                "observation_mode": "semantic",
+                "allowed_methods": ["browser_snapshot", "browser_navigate"],
+                "allowed_actions": [],
+                "allowed_browser_origins": ["https://example.com"]
+            }));
+        }
         return Some(json!({
             "application_label": "ExampleApp",
             "target_process_id": 1234,
@@ -72,6 +88,18 @@ pub(super) fn expected_example_for_tool(tool_name: &str, arguments: &Value) -> O
                 "post_snapshot": {"diff": true}
             }
         })),
+        "browser_snapshot" => Some(json!({
+            "task_id": "<task_id>",
+            "method": "browser_snapshot",
+            "params": {"request": {}}
+        })),
+        "browser_navigate" => Some(json!({
+            "task_id": "<task_id>",
+            "method": "browser_navigate",
+            "params": {
+                "request": {"url": "https://example.com"}
+            }
+        })),
         _ => None,
     }
 }
@@ -79,5 +107,39 @@ pub(super) fn expected_example_for_tool(tool_name: &str, arguments: &Value) -> O
 pub(super) fn attach_validation_hint(payload: &mut Value, tool_name: &str, arguments: &Value) {
     if let Some(example) = expected_example_for_tool(tool_name, arguments) {
         payload["expected_example"] = example;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_start_example_is_self_contained() {
+        let example = expected_example_for_tool(
+            "start_task",
+            &json!({"surface": "browser", "owned_browser_launch": {}}),
+        )
+        .unwrap();
+
+        assert_eq!(example["surface"], "browser");
+        assert_eq!(
+            example["allowed_browser_origins"],
+            json!(["https://example.com"])
+        );
+        assert_eq!(
+            example["allowed_methods"],
+            json!(["browser_snapshot", "browser_navigate"])
+        );
+        assert!(example["owned_browser_launch"].is_object());
+    }
+
+    #[test]
+    fn browser_task_call_examples_use_the_request_envelope() {
+        for method in ["browser_snapshot", "browser_navigate"] {
+            let example =
+                expected_example_for_tool("dcc_cua_task_call", &json!({"method": method})).unwrap();
+            assert!(example.pointer("/params/request").is_some());
+        }
     }
 }
