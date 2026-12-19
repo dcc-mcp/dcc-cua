@@ -235,7 +235,7 @@ fn cleanup_waits_for_the_watcher_handoff_even_when_restore_queues_are_empty() {
     worker.join().unwrap();
 }
 
-#[test]
+#[rstest]
 fn renderer_leases_follow_session_lifetime_instead_of_process_lifetime() {
     let state = CaptureExclusionState::new();
     let intent =
@@ -255,7 +255,7 @@ fn renderer_leases_follow_session_lifetime_instead_of_process_lifetime() {
     assert_eq!(intent(false, false), CursorIntent::Present);
 }
 
-#[test]
+#[rstest]
 fn publication_rechecks_candidates_and_failures_but_not_unrelated_classes() {
     for (name, expected_reads) in [
         (Some("Other"), 1),
@@ -294,3 +294,4 @@ fn publication_rechecks_candidates_and_failures_but_not_unrelated_classes() {
         Ok(None)
     );
 }
+
