@@ -2,27 +2,6 @@ use super::*;
 use rstest::rstest;
 
 #[rstest]
-fn clean_readback_consumes_only_a_never_used_shell() {
-    let target = UiaTarget {
-        process_id: 42,
-        window_handle: 77,
-    };
-    let mut session = UiaSession::new(target);
-    session.worker = Some(UiaWorker::start().unwrap());
-    let old = session.worker.as_ref().unwrap().process_id;
-    session.readback_shell = Some(IdleShell::spawn().unwrap());
-    let mut fresh = session.into_clean_readback().unwrap();
-    assert_eq!(fresh.target.process_id, target.process_id);
-    assert_eq!(fresh.target.window_handle, target.window_handle);
-    assert!(fresh.worker.is_none());
-    assert!(fresh.snapshot.is_none() && fresh.previous_snapshot.is_none());
-    assert!(fresh.root_activation_snapshot.is_none());
-    let worker = UiaWorker::initialize(fresh.initial_shell.take().unwrap()).unwrap();
-    assert_ne!(worker.process_id, old);
-    assert!(fresh.into_clean_readback().is_none());
-}
-
-#[rstest]
 fn activation_frame_coordinates_are_physical_and_restore_unaware_caller() {
     std::thread::spawn(|| {
         use windows_sys::Win32::{

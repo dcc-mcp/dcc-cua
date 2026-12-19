@@ -4,48 +4,31 @@ use serde_json::json;
 use crate::window_target::WindowTarget;
 use crate::{ComputerUseAction, ComputerUseMarker, ComputerUseToolStatus};
 
-use super::{ReadbackMode, windows_uia_tool_result, wrap_windows_uia_action_result};
+use super::{windows_uia_tool_result, wrap_windows_uia_action_result};
 
 #[rstest]
-#[case("click", None, "background", Some(ReadbackMode::ReuseWorker))]
-#[case("toggle", None, "foreground", Some(ReadbackMode::ReuseWorker))]
-#[case("click", Some("value"), "background", None)]
-#[case("set_text", Some("value"), "foreground", None)]
-#[case(
-    "set_text",
-    Some("value"),
-    "background",
-    Some(ReadbackMode::UnusedShell)
-)]
-#[case(
-    "set_value",
-    Some("value"),
-    "background",
-    Some(ReadbackMode::UnusedShell)
-)]
-fn readback_never_keeps_a_text_worker(
-    #[case] action: &str,
-    #[case] text: Option<&str>,
-    #[case] delivery_mode: &str,
-    #[case] expected: Option<ReadbackMode>,
-) {
+fn native_edit_readback_requires_platform_dispatch_proof() {
     let mut action = ComputerUseAction {
-        action: action.into(),
-        text: text.map(str::to_owned),
-        delivery_mode: Some(delivery_mode.into()),
+        action: "set_text".into(),
+        text: Some("fixture".into()),
+        delivery_mode: Some("background".into()),
         ..Default::default()
     };
-    let success = windows_uia_tool_result(json!({"success":true}));
-    assert_eq!(super::confirmed_readback_mode(&action, &success), expected);
-    for value in [
-        json!({"success":false}),
-        json!({"success":true,"status":"pending"}),
-    ] {
-        let result = windows_uia_tool_result(value);
-        assert_eq!(super::confirmed_readback_mode(&action, &result), None);
-    }
+    let mut result = windows_uia_tool_result(json!({"success":true}));
+    assert!(!super::can_retain_readback(&action, &result));
+    result.value["windows_uia"] = json!({"native_edit_dispatched":true});
+    assert!(super::can_retain_readback(&action, &result));
+    result.value["status"] = json!("pending");
+    assert!(!super::can_retain_readback(&action, &result));
+    result.value["status"] = json!("succeeded");
     action.expected_file_path = Some("fixture.txt".into());
-    assert_eq!(super::confirmed_readback_mode(&action, &success), None);
+    assert!(!super::can_retain_readback(&action, &result));
+    action.expected_file_path = None;
+    action.delivery_mode = Some("foreground".into());
+    assert!(!super::can_retain_readback(&action, &result));
+    action.delivery_mode = Some("background".into());
+    result.value["success"] = json!(false);
+    assert!(!super::can_retain_readback(&action, &result));
 }
 
 fn sample_target() -> WindowTarget {
