@@ -487,7 +487,8 @@ fn main() {
     let _ = set_soft_pause(false);
     results.push(interrupt_stats.to_json());
 
-    let comparisons = json!({
+    #[cfg_attr(not(windows), allow(unused_mut))]
+    let mut comparisons = json!({
         "rgb_digest_4lane_vs_scalar_p50_speedup": round2(
             digest_scalar_stats.p50_us / digest_4lane_stats.p50_us.max(0.001)
         ),

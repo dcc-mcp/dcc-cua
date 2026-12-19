@@ -114,6 +114,7 @@ def run_protocol_benchmark(
 
 
 def run_json_executable(executable: Path, extra_args: list[str]) -> dict[str, Any]:
+    executable = executable.resolve()
     raw = subprocess.check_output(
         [str(executable), *extra_args],
         text=True,

@@ -782,9 +782,7 @@ pub(super) async fn handle_execute_batch(
             }
             return Ok((response, None));
         }
-        if (host.task_authorization.is_none() || step.secret_handle.is_some())
-            && safety_tier.requires_confirmation()
-        {
+        if safety_tier.requires_confirmation() {
             return Err(denied(
                 HostProtocolErrorCode::TaskAuthorizationDenied,
                 "execute_batch refuses actions requiring interactive confirmation; dispatch them individually",
@@ -879,8 +877,14 @@ pub(super) async fn handle_execute_batch(
                 .session
                 .can_coalesce_batch_key_sequences(&prepared_actions[cursor..run_end])
         {
-            if let Err(error) = revalidate_queued_action(host, &mut prepared_actions[cursor]).await
-            {
+            let mut revalidation_error = None;
+            for action in &mut prepared_actions[cursor..run_end] {
+                if let Err(error) = revalidate_queued_action(host, action).await {
+                    revalidation_error = Some(error);
+                    break;
+                }
+            }
+            if let Some(error) = revalidation_error {
                 for action in &mut prepared_actions[cursor..] {
                     action.text.zeroize();
                 }
@@ -1015,6 +1019,12 @@ pub(super) async fn handle_execute_batch(
                     host.session.finish_batch_observations();
                     host.invalidate_observations();
                     let host_error = HostError::ComputerUse(error);
+                    let host_error = match host
+                        .finish_observation_sensitive_attempt::<()>(Err(host_error))
+                    {
+                        Ok(()) => unreachable!(),
+                        Err(error) => error,
+                    };
                     return Ok((
                         batch_step_error(
                             failed_index,

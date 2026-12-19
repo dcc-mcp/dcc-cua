@@ -1551,11 +1551,11 @@ fn run_key_sequence_batch_coalesces_contiguous_steps_and_checks_final_once() {
     let batch: &[(&[String], u64)] = &[(&seq_a, 4), (&seq_b, 4)];
     let outcomes = run_key_sequence_batch(&mut backend, fence(), batch, || true).unwrap();
     assert_eq!(outcomes.len(), 2);
-    assert!(
-        outcomes
-            .iter()
-            .all(|o| o.delivery_completed && o.post_dispatch_validated)
-    );
+    assert!(outcomes.iter().all(|o| o.delivery_completed));
+    assert!(outcomes[..outcomes.len() - 1]
+        .iter()
+        .all(|o| !o.post_dispatch_validated));
+    assert!(outcomes.last().is_some_and(|o| o.post_dispatch_validated));
     assert_eq!(outcomes[0].key_sequence_timing.as_ref().unwrap().steps, 2);
     assert_eq!(outcomes[1].key_sequence_timing.as_ref().unwrap().steps, 3);
     assert_eq!(backend.mutations.len(), 5);

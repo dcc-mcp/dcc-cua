@@ -1001,6 +1001,7 @@ pub(crate) fn virtual_key(key: &str) -> Result<u16, WindowsHeldKeyError> {
         "comma" | "," => VK_OEM_COMMA,
         "." => VK_OEM_PERIOD,
         "-" => VK_OEM_MINUS,
+        "plus" | "+" => VK_OEM_PLUS,
         "numpad0" | "num0" => VK_NUMPAD0,
         "numpad1" | "num1" => VK_NUMPAD1,
         "numpad2" | "num2" => VK_NUMPAD2,

@@ -11,7 +11,7 @@
 //!   with its own `WinSta0\Default` and DWM compositor).
 
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::{marker::PhantomData, path::Path};
 use windows_sys::Win32::{
     Foundation::GENERIC_ALL,
     Graphics::Gdi::{DISPLAY_DEVICEW, EnumDisplayDevicesW},
@@ -323,6 +323,7 @@ impl Drop for IsolatedWin32Desktop {
 /// automatically releases the keep-awake request on drop.
 pub struct DisplayKeepAwakeGuard {
     active: bool,
+    _thread_affine: PhantomData<*const ()>,
 }
 
 impl DisplayKeepAwakeGuard {
@@ -331,7 +332,10 @@ impl DisplayKeepAwakeGuard {
         let prev = unsafe {
             SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED)
         };
-        Self { active: prev != 0 }
+        Self {
+            active: prev != 0,
+            _thread_affine: PhantomData,
+        }
     }
 
     #[must_use]

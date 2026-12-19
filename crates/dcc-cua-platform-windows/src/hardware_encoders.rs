@@ -9,7 +9,9 @@ use std::ptr;
 
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -183,7 +185,9 @@ impl OwnedLibrary {
     fn load(name: &str) -> Option<Self> {
         let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
         // SAFETY: `wide` is NUL-terminated UTF-16.
-        let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+        let module = unsafe {
+            LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)
+        };
         if module.is_null() {
             None
         } else {

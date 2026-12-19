@@ -1,7 +1,7 @@
 use super::*;
 use windows::Win32::Graphics::Dwm::DWMWA_CLOAKED;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GW_HWNDNEXT, GWL_EXSTYLE, GetTopWindow, GetWindow, GetWindowLongPtrW, IsIconic, WS_EX_TOPMOST,
+    GW_HWNDNEXT, GetTopWindow, GetWindow, IsIconic,
 };
 
 // Retain only the presenter's instance and sample bands. Every input fence
@@ -98,17 +98,6 @@ impl Exposure {
                 return exposed.iter().any(|value| *value);
             }
             if unsafe { IsWindowVisible(root) }.as_bool() && !unsafe { IsIconic(root) }.as_bool() {
-                // Passive click-through layered overlays (e.g., NVIDIA Overlay,
-                // transparent desktop assistants) do not visually occlude the
-                // exterior execution frame edge.
-                let ex_style = unsafe { GetWindowLongPtrW(root, GWL_EXSTYLE) } as u32;
-                let click_through = ex_style & (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0)
-                    == (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0)
-                    && (ex_style & (WS_EX_NOACTIVATE.0 | WS_EX_TOPMOST.0) != 0);
-                if click_through {
-                    next = unsafe { GetWindow(root, GW_HWNDNEXT) };
-                    continue;
-                }
                 // Fast zero-IPC bounding-box rejection: DWM extended frame
                 // bounds are contained within GetWindowRect. Skip synchronous
                 // dwm.exe ALPC calls (DWMWA_CLOAKED / DWMWA_EXTENDED_FRAME_BOUNDS)

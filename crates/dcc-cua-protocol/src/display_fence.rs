@@ -19,6 +19,8 @@ pub enum DisplayFenceError {
         "display fence max_wait_ms ({0}) must be within {MIN_DISPLAY_FENCE_WAIT_MS}..={MAX_DISPLAY_FENCE_WAIT_MS}"
     )]
     InvalidWaitBudget(u64),
+    #[error("display fence pixel-change mode requires baseline_rgb_digest")]
+    MissingPixelBaseline,
 }
 
 /// Immutable synchronization fence minted immediately after an input mutation
@@ -80,6 +82,9 @@ impl DisplayFrameFence {
         if !(MIN_DISPLAY_FENCE_WAIT_MS..=MAX_DISPLAY_FENCE_WAIT_MS).contains(&self.max_wait_ms) {
             return Err(DisplayFenceError::InvalidWaitBudget(self.max_wait_ms));
         }
+        if self.require_pixel_change && self.baseline_rgb_digest.is_none() {
+            return Err(DisplayFenceError::MissingPixelBaseline);
+        }
         Ok(())
     }
 
@@ -104,14 +109,14 @@ impl DisplayFrameFence {
             (Some(input_qpc), Some(frame_qpc)) => {
                 // Account for the conservative calibration uncertainty so a
                 // frame sampled *before* input finished never satisfies the fence.
-                let earliest_frame_qpc =
-                    frame_qpc.saturating_sub(candidate.calibration_uncertainty_100ns);
-                if earliest_frame_qpc < input_qpc {
+                let earliest_frame_qpc = frame_qpc
+                    .saturating_sub(candidate.calibration_uncertainty_100ns.max(0));
+                if earliest_frame_qpc <= input_qpc {
                     return DisplayFenceEvaluation::Waiting {
                         reason: DisplayFenceWaitReason::CompositorBeforeInput,
                     };
                 }
-                Some((frame_qpc - input_qpc).max(0) as u64 / 10)
+                Some(frame_qpc.saturating_sub(input_qpc).max(0) as u64 / 10)
             }
             (Some(_), None) => {
                 if !candidate.fallback_captured_after_input {

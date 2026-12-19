@@ -163,6 +163,17 @@ impl ComputerUseSession {
         }
         #[cfg(windows)]
         {
+            if self.pixel_observation_route != Some(PixelObservationRoute::ExplicitPixelsOnly)
+                || actions.iter().any(|action| action.action != "key_sequence")
+            {
+                return Err((
+                    Vec::new(),
+                    ComputerUseError::new(
+                        ComputerUseErrorCode::InvalidAction,
+                        "coalesced batch requires explicit-pixels key_sequence actions",
+                    ),
+                ));
+            }
             if authorization_deadline.is_none() {
                 return Err((
                     Vec::new(),

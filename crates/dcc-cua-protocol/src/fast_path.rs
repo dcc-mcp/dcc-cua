@@ -113,7 +113,7 @@ pub fn resolve_fast_path(utterance: &str, app: FastPathAppContext) -> Option<Fas
         // Universal undo / redo / zoom
         "undo" | "撤销" => key_plan("undo", &["CTRL+Z"]),
         "redo" | "重做" => key_plan("redo", &["CTRL+SHIFT+Z"]),
-        "zoom in" | "放大" => key_plan("zoom_in", &["CTRL+="]),
+        "zoom in" | "放大" => key_plan("zoom_in", &["CTRL+PLUS"]),
         "zoom out" | "缩小" => key_plan("zoom_out", &["CTRL+-"]),
         // Browser-guarded shortcuts (never misfired in DCC apps!)
         "find" | "open find bar" | "查找" if app == FastPathAppContext::Browser => {

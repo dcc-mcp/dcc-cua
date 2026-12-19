@@ -6,13 +6,14 @@
 //! 5x–10x vs lossless PNG and encode in a few milliseconds without adding any
 //! third-party crate dependencies.
 
-use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr;
 use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
-use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
+use windows_sys::Win32::System::LibraryLoader::{
+    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+};
 
 /// Default JPEG quality (matches Freefall / Opensky visual-grounding balance).
 pub const DEFAULT_WIC_JPEG_QUALITY: f32 = 0.75;
@@ -78,7 +79,7 @@ struct PropBag2 {
     clsid: Guid,
 }
 
-#[repr(C)]
+#[repr(C, align(8))]
 struct VariantR4 {
     vt: u16,
     reserved1: u16,
@@ -158,7 +159,9 @@ impl Ole32 {
 
     fn load() -> Result<Self, String> {
         let wide: Vec<u16> = "ole32.dll\0".encode_utf16().collect();
-        let module = unsafe { LoadLibraryW(wide.as_ptr()) };
+        let module = unsafe {
+            LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)
+        };
         if module.is_null() {
             return Err("wic_jpeg: failed to load ole32.dll".into());
         }
@@ -258,10 +261,6 @@ impl ThreadWicState {
             owns_com,
         })
     }
-}
-
-thread_local! {
-    static THREAD_WIC: RefCell<Option<ThreadWicState>> = const { RefCell::new(None) };
 }
 
 fn pack_bgra_to_bgr24_into(
@@ -377,30 +376,29 @@ pub fn encode_bgra_to_wic_jpeg(
     };
 
     let ole = Ole32::global()?;
-    THREAD_WIC.with(|cell| {
-        let mut slot = cell.borrow_mut();
-        if slot.is_none() {
-            *slot = Some(ThreadWicState::init(ole)?);
-        }
-        let state = slot.as_mut().expect("initialized thread WIC state");
-        let stride = pack_bgra_to_bgr24_into(
-            bgra,
-            width,
-            height,
-            src_stride_bytes,
-            &mut state.scratch_bgr24,
-        )
-        .ok_or_else(|| "wic_jpeg: invalid BGRA dimensions or stride".to_owned())?;
-        encode_bgr24_with_factory(
-            ole,
-            &state.factory,
-            &state.scratch_bgr24,
-            width,
-            height,
-            stride,
-            clamped_quality,
-        )
-    })
+    // Keep COM and WIC lifetimes inside the synchronous call. Releasing COM
+    // objects from thread-local destructors can run under the Windows loader
+    // lock during thread teardown.
+    let mut state = ThreadWicState::init(ole)?;
+    let stride = pack_bgra_to_bgr24_into(
+        bgra,
+        width,
+        height,
+        src_stride_bytes,
+        &mut state.scratch_bgr24,
+    )
+    .ok_or_else(|| "wic_jpeg: invalid BGRA dimensions or stride".to_owned())?;
+    let result = encode_bgr24_with_factory(
+        ole,
+        &state.factory,
+        &state.scratch_bgr24,
+        width,
+        height,
+        stride,
+        clamped_quality,
+    );
+    drop(state);
+    result
 }
 
 fn encode_bgr24_with_factory(

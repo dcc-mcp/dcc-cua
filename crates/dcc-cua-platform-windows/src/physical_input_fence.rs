@@ -21,8 +21,8 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VK_RETURN, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    ClipCursor, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-    SM_YVIRTUALSCREEN, SetCursorPos,
+    ClipCursor, GetClipCursor, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos,
 };
 
 use crate::{
@@ -607,12 +607,15 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
                 None => {
                     // RAII 1px cursor pin during a click SendInput batch prevents
                     // micro-drift from moving the pointer off target mid-click.
-                    struct PointerPinGuard(bool);
+                    struct PointerPinGuard {
+                        pinned: bool,
+                        previous: RECT,
+                    }
                     impl Drop for PointerPinGuard {
                         fn drop(&mut self) {
-                            if self.0 {
+                            if self.pinned {
                                 unsafe {
-                                    ClipCursor(std::ptr::null());
+                                    ClipCursor(&self.previous);
                                 }
                             }
                         }
@@ -624,7 +627,23 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
                             right: x.saturating_add(1),
                             bottom: y.saturating_add(1),
                         };
-                        PointerPinGuard(unsafe { ClipCursor(&rect) } != 0)
+                        let mut previous = RECT::default();
+                        let had_previous = unsafe { GetClipCursor(&mut previous) } != 0;
+                        PointerPinGuard {
+                            pinned: unsafe { ClipCursor(&rect) } != 0,
+                            previous: if had_previous {
+                                previous
+                            } else {
+                                RECT {
+                                    left: unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) },
+                                    top: unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) },
+                                    right: unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) }
+                                        + unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) },
+                                    bottom: unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) }
+                                        + unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) },
+                                }
+                            },
+                        }
                     });
                     let requested = inputs.len() as u32;
                     let inserted = unsafe {
@@ -1582,7 +1601,10 @@ fn run_key_sequence_batch<B: InputBackend>(
                 return Err((completed, err));
             }
             transaction.outcome.delivery_completed = true;
-            transaction.outcome.post_dispatch_validated = true;
+            // The bounded cleanup keeps the next sequence eligible for the
+            // fast path, but it does not prove that this intermediate step
+            // remained focused and visible after dispatch.
+            transaction.outcome.post_dispatch_validated = false;
             completed.push(transaction.outcome);
         }
     }
