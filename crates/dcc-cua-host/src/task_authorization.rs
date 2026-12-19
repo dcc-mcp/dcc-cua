@@ -208,6 +208,7 @@ impl TrustedTaskActionScope {
                             | "browser_extension_set_input_files"
                             | "browser_extension_pair"
                             | "browser_activate_tab"
+                            | "browser_extension_close_tab"
                     ) && !self.secret_input
                         && self.authorization_category == "external_effect")
                     && self
@@ -264,6 +265,7 @@ impl TrustedTaskActionScope {
                 | "browser_extension_set_input_files"
                 | "browser_extension_pair"
                 | "browser_activate_tab"
+                | "browser_extension_close_tab"
         ) {
             return Some(Self {
                 action: action.into(),

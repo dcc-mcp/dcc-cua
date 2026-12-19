@@ -42,6 +42,7 @@ export type NativeMethod =
   | "list_open_tabs"
   | "claim_tab"
   | "activate_tab"
+  | "close_tab"
   | "cdp_set_focus_emulation"
   | "cdp_set_file_input_files"
   | "cdp_ax_snapshot"
@@ -67,6 +68,7 @@ type PairedRequestBase = {
   request_id: string;
   session_nonce: string;
   tab_id: number;
+  task_scope?: string;
 };
 
 export type NativeRequest =
@@ -121,6 +123,7 @@ export type NativeRequest =
       color?: TabGroupColor;
     })
   | (PairedRequestBase & { method: "list_open_tabs" })
+  | (PairedRequestBase & { method: "close_tab"; target_tab_id: number })
   | (PairedRequestBase & {
       method: "claim_tab";
       target_tab_id: number;
@@ -173,13 +176,14 @@ const METHODS = new Set<NativeMethod>([
   "list_open_tabs",
   "claim_tab",
   "activate_tab",
+  "close_tab",
   "cdp_set_focus_emulation",
   "cdp_set_file_input_files",
   "cdp_ax_snapshot",
   "unpair",
   "reload_extension",
 ]);
-const COMMON_KEYS = new Set(["schema", "request_id", "method", "session_nonce", "tab_id"]);
+const COMMON_KEYS = new Set(["schema", "request_id", "method", "session_nonce", "tab_id", "task_scope"]);
 const METHOD_KEYS: Record<NativeMethod, ReadonlySet<string>> = {
   ping: new Set(),
   snapshot: new Set(["max_nodes"]),
@@ -197,6 +201,7 @@ const METHOD_KEYS: Record<NativeMethod, ReadonlySet<string>> = {
   list_open_tabs: new Set(),
   claim_tab: new Set(["target_tab_id", "title", "url"]),
   activate_tab: new Set(["target_tab_id"]),
+  close_tab: new Set(["target_tab_id"]),
   cdp_set_focus_emulation: new Set(["enabled"]),
   cdp_set_file_input_files: new Set(["files", "backend_node_id", "intercept_chooser"]),
   cdp_ax_snapshot: new Set(["max_nodes"]),
@@ -367,6 +372,8 @@ export function validateNativeRequest(message: unknown): NativeRequest {
     request_id: requestId,
     session_nonce: boundedString(message.session_nonce, "session_nonce", 64),
     tab_id: positiveInteger(message.tab_id, "tab_id"),
+    ...(message.task_scope !== undefined
+      ? { task_scope: boundedString(message.task_scope, "task_scope", 256) } : {}),
   };
   if (method === "snapshot") {
     const maxNodes = message.max_nodes ?? MAX_SNAPSHOT_NODES;
@@ -384,6 +391,10 @@ export function validateNativeRequest(message: unknown): NativeRequest {
     method === "list_open_tabs"
   ) {
     return { ...base, method };
+  }
+  if (method === "close_tab") {
+    if (!base.task_scope) throw new Error("close_tab requires a native task scope");
+    return { ...base, method, target_tab_id: positiveInteger(message.target_tab_id, "target_tab_id") };
   }
   if (method === "claim_tab") {
     const target_tab_id = positiveInteger(message.target_tab_id, "target_tab_id");
@@ -649,6 +660,7 @@ export function buildHello(pairing: Pairing, extension: { id: string; version: s
       "semantic_tab_groups_v1",
       "task_tab_group_lookup_v1",
       "autonomous_tab_control_v1",
+      "task_tab_cleanup_v1",
       "cdp_enhanced_opt_in_v1",
       "extension_reload_v1",
     ],
