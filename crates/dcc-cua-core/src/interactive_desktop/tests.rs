@@ -108,7 +108,7 @@ fn linux_probe_detects_docker_container_codex_and_display_states() {
 }
 
 #[cfg(windows)]
-#[test]
+#[rstest]
 fn fast_active_probe_agrees_with_full_authority_report() {
     for foreground in [false, true] {
         for state in [
@@ -146,3 +146,4 @@ fn fast_active_probe_agrees_with_full_authority_report() {
         }
     }
 }
+
