@@ -1145,6 +1145,32 @@ fn unscoped_driver_tools_return_actionable_task_bridge_guidance() {
 }
 
 #[rstest]
+#[case(
+    "browser_prepare",
+    ComputerUseNativeToolRouteCategory::TaskBound,
+    ComputerUseNativeToolRouteReason::BrowserRequiresTaskBoundSession
+)]
+#[case(
+    "launch_app",
+    ComputerUseNativeToolRouteCategory::DedicatedCommand,
+    ComputerUseNativeToolRouteReason::LaunchRequiresDedicatedCommand
+)]
+fn unscoped_route_rejections_include_closed_route_diagnostics(
+    #[case] name: &str,
+    #[case] category: ComputerUseNativeToolRouteCategory,
+    #[case] reason: ComputerUseNativeToolRouteReason,
+) {
+    let error = validate_unscoped_native_tool_route(name).unwrap_err();
+    let route = error
+        .details
+        .as_deref()
+        .and_then(|details| details.native_tool_route)
+        .expect("dedicated routes must carry typed diagnostics");
+    assert_eq!(route.category, category);
+    assert_eq!(route.reason, reason);
+}
+
+#[rstest]
 fn native_tool_boundary_rejects_reserved_and_dedicated_routes() {
     assert!(validate_native_tool_request("debug_window_info", &json!({})).is_ok());
     assert!(validate_native_tool_request("bad-name", &json!({})).is_err());
