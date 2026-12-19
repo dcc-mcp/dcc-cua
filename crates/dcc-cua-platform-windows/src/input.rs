@@ -114,30 +114,38 @@ fn virtual_desktop() -> (i32, i32, i32, i32) {
     }
 }
 
+pub(crate) fn drag_waypoint(point: (i32, i32)) -> INPUT {
+    absolute_drag_move(point, virtual_desktop())
+}
+
+fn absolute_drag_move(point: (i32, i32), desktop: (i32, i32, i32, i32)) -> INPUT {
+    let (dx, dy) = platform_windows::virtualdesk::to_virtualdesk_absolute(
+        point.0, point.1, desktop.0, desktop.1, desktop.2, desktop.3,
+    );
+    INPUT {
+        r#type: INPUT_MOUSE,
+        Anonymous: INPUT_0 {
+            mi: MOUSEINPUT {
+                dx,
+                dy,
+                mouseData: 0,
+                dwFlags: MOUSEEVENTF_MOVE
+                    | MOUSEEVENTF_MOVE_NOCOALESCE
+                    | MOUSEEVENTF_ABSOLUTE
+                    | MOUSEEVENTF_VIRTUALDESK,
+                time: 0,
+                dwExtraInfo: 0,
+            },
+        },
+    }
+}
+
 pub(crate) fn combined_source_move_and_left_down_inputs(
     source: (i32, i32),
     desktop: (i32, i32, i32, i32),
 ) -> [INPUT; 2] {
-    let (normalized_x, normalized_y) = platform_windows::virtualdesk::to_virtualdesk_absolute(
-        source.0, source.1, desktop.0, desktop.1, desktop.2, desktop.3,
-    );
     [
-        INPUT {
-            r#type: INPUT_MOUSE,
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dx: normalized_x,
-                    dy: normalized_y,
-                    mouseData: 0,
-                    dwFlags: MOUSEEVENTF_MOVE
-                        | MOUSEEVENTF_MOVE_NOCOALESCE
-                        | MOUSEEVENTF_ABSOLUTE
-                        | MOUSEEVENTF_VIRTUALDESK,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        },
+        absolute_drag_move(source, desktop),
         INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {

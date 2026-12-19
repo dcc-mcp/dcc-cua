@@ -49,7 +49,11 @@ mod snapshot;
 pub mod unicode_input;
 
 #[cfg(windows)]
+mod cadence;
+#[cfg(windows)]
 mod visible_capture;
+#[cfg(windows)]
+pub use cadence::with_capture_priority;
 #[cfg(windows)]
 mod wgc;
 #[cfg(windows)]
@@ -114,8 +118,8 @@ pub use physical_input_fence::{
     WindowsPhysicalInputFailureReason, WindowsPhysicalInputFence,
     send_guarded_capture_popup_keypress, send_guarded_capture_popup_text,
     send_guarded_capture_popup_text_with_delay, send_guarded_click, send_guarded_drag,
-    send_guarded_key_sequence, send_guarded_keypress, send_guarded_text,
-    send_guarded_text_with_delay,
+    send_guarded_drag_with_feedback, send_guarded_key_sequence, send_guarded_keypress,
+    send_guarded_scroll, send_guarded_text, send_guarded_text_with_delay,
 };
 #[cfg(windows)]
 pub use print_window::{PrintWindowCapture, PrintWindowCaptureError, capture_print_window};
@@ -160,7 +164,7 @@ pub use visible_capture::{
     capture_redacted_visible_window, capture_visible_window, current_trusted_buddy_overlay_pid,
     exact_window_pixel_evidence, exact_window_point_visible, is_trusted_buddy_overlay_pid,
     set_connection_trusted_buddy_overlay_pid, trusted_buddy_overlay_pid_for_connection,
-    with_trusted_buddy_overlay_pid,
+    verified_buddy_layer_for_target, verified_buddy_presenter, with_trusted_buddy_overlay_pid,
 };
 #[cfg(windows)]
 pub use wgc::{

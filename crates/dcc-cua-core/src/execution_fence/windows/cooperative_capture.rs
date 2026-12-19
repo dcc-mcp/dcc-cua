@@ -32,8 +32,9 @@ pub(super) fn begin_input(
     pool: &Pool,
     active: &AtomicBool,
     presentation: super::PlatformInputSuppressionGuard,
+    recording: bool,
 ) -> Result<OwnedEpoch, FenceError> {
-    let cursor = capture_exclusion::begin_input_cursor(active)?;
+    let cursor = capture_exclusion::begin_input_cursor(active, recording)?;
     pool.publish(ExclusionResources::Input {
         _cursor: cursor,
         _presentation: presentation,

@@ -134,6 +134,28 @@ Do not invent a profile ID or unadvertised CLI flags. Runtime-advertised capabil
 
 ## Simplified CLI & Closed-Loop ORAV Quickstart
 
+For independent windows use separate exact tasks. Keep the dispatcher's
+stable session ID across calls. If the Host multiplexes agents, put
+`_meta.agent_context` alongside `name` and `arguments` on `start_task` only. Reuse
+the same ID for duplicate reports and give unrelated workers distinct IDs.
+Thread metadata identifies feedback only and grants no permissions.
+
+Prefer a semantic task for accessible controls. Check `interaction_routes`
+after binding. Request one fresh `accessibility_snapshot` for the controls
+you need. Use an authorized semantic action with `delivery_mode=background`
+only on a unique, enabled, verified control. Verify its effect with fresh
+readback. Keep physical drags and shortcuts on an exclusive foreground
+turn through button/key release. Never retry a refused or uncertain
+background action by moving the mouse or activating a window.
+
+Treat background delivery and foreground preservation separately. For a
+WebView2 button, inspect `windows_uia.target_foreground_before_restore`,
+`foreground_restore_attempted` and `foreground_changed`. If invocation activates
+the client, schedule further clicks between physical gestures. Keep the next
+window's foreground check fresh. `cursor_position_changed` compares only the
+two sampled endpoints. A null or missing result is unknown. A provider can
+activate its own window even with UIA automatic focus disabled.
+
 Always execute a real **Observe -> Reason -> Act -> Verify (ORAV)** closed loop. Never execute blind scene scripts or start showcase recordings over uninspected UI: inspect the initial snapshot first, dismiss any startup splash card, welcome dialog, or modal blocker (e.g. Blender's Welcome Splash, Maya's Home/Warning dialog, OBS Safe-Mode prompt), and verify the workspace is clear with a fresh snapshot before continuing.
 
 ### 1. Persistent multi-step `task-jsonl` / `mcp-server` session (default for snapshot-dependent actions)
@@ -325,6 +347,32 @@ runtime; `unpaired` alone does not block other authorized browser routes.
 When `dcc-buddy-daemon` (or the **DCC Buddy** desktop app) is running, `dcc-cua-host` automatically emits `SessionStart`/`SessionEnd`, `Status(capture)`, `Orav(observe)`, and session-attributed `Interaction` (`type|click|long_press|drag|scrub`) events to the daemon, and performs a synchronous `YieldOverlay` (**15 ms** timeout budget) + `RestoreOverlay` handoff around every `pixels_only` capture so zero-trust screenshots stay clean. On interactive desktops, start the daemon with `dcc-buddy daemon [--skin voxy]` (or `dcc-buddy-daemon [--skin voxy]`) and inspect state with `dcc-buddy status --json` (newer builds that advertise `dcc-buddy ensure` in `dcc-buddy --help` may use `ensure`; released `v0.2.2` exposes `daemon`, `status`, `emit`, and `manifest`). When the daemon is absent or `DCC_BUDDY_DISABLE=1` is set, all client hooks no-op in `< 2 ns` with no legacy fallback overlay. Quick probes (`list`, `ping`, `doctor`) stay silent. Read [Visual Companion & Presence](references/SWARM_COMPANION.md) for `dccmcp components ensure dcc-buddy`, maximized-window ergonomics, 7-status reducer rules, `--skin`, and `dcc-buddy emit` showcases.
 
 - **Headless / Docker / CI / SSH / Cloud VM safety**: When running inside a headless container, CI runner, SSH session, or cloud Personal Agent VM without a local desktop display, **do NOT run `dccmcp components ensure dcc-buddy`, `dcc-buddy ensure`, or start `dcc-buddy-daemon`** (unless the user explicitly asks for `dcc-buddy-daemon --headless` HTTP/SSE state aggregation). All `dcc-mcp-gateway`, `dccmcp`, `dcc-cua-host`, and Python `dcc_mcp_core` hooks carry zero GUI library dependencies and automatically degrade to a `< 2 ns` zero-cost in-memory no-op (or set `DCC_BUDDY_DISABLE=1` to skip even the initial socket probe).
+
+## Continuous Windows viewport snapshots
+
+For repeated full-size screenshots in a bound `pixels_only` window task,
+prefer one explicit live subscription if the runtime advertises it. Include
+`live_observation_start`, `live_observation_state`, `live_observation_stop`
+and `snapshot` in the authorized methods. After workspace preflight, use
+`live_observation_start` with `{"request":{"fps":30,"max_dimension":4096}}`
+for windows up to 4096 physical pixels on the longest edge. Lower the limit
+when a smaller bound is desired. A larger physical window can select the
+one-shot path instead. Starting a recording alone does not opt in.
+When both methods are granted and the task needs recording and snapshots,
+start live observation at 30 fps **before** `recording_start` on the same
+connection. Verify the stream is active and the recorder is healthy.
+Check the physical image size and new source sequence after each action.
+
+Read each returned observation ID and its coordinate space. Verify
+`live_stream_id` and an advancing `live_frame_sequence` when measuring
+live delivery. Identical pixels may reuse encoded PNG bytes. Never replay
+a stale image as proof of a new action. End the live stream explicitly
+before closing the task, after finalizing any recording that shares it.
+
+Raw pixel drags use 2–201 points and up to 10,000 ms. Only a two-point path
+accepts a separate step count. This route does not accept keyboard modifiers
+on drags. Preserve both endpoints when resampling. Stop on lost foreground
+or uncertain input, then inspect new evidence before deciding what to do.
 
 ## Target and evidence invariants
 

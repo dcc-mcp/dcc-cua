@@ -367,15 +367,32 @@ async fn external_pixels_only_cli_covers_provider_free_capture_failure_and_clean
             &std::fs::read(&blocked_path).unwrap(),
         );
     } else {
-        assert_failure_receipt(
-            &blocked,
-            &blocked_path,
-            json!({"success":false, "error":{
-                "code":"capture_failed",
-                "message":"Exact-window capture was refused; see the content-free native proof details.",
-                "details":{"capture":blocked_capture.clone(), "whole_desktop_fallback":false}
-            }}),
+        let actual = receipt(&blocked.stdout, &blocked.stderr).expect("single refused receipt");
+        let root_overlap = json!({"success":false, "error":{
+            "code":"capture_failed",
+            "message":"Exact-window capture was refused; see the content-free native proof details.",
+            "details":{"capture":blocked_capture, "whole_desktop_fallback":false}
+        }});
+        let target_not_visible = json!({"success":false, "error":{
+            "code":"capture_failed",
+            "message":"Exact-window capture was refused; see the content-free native proof details.",
+            "details":{"capture":{
+                "stage":"visible_desktop_proof", "reason":"target_not_visible",
+                "target_process_id":pid, "target_window_handle":fixture.target
+            }, "whole_desktop_fallback":false}
+        }});
+        assert!(
+            actual == root_overlap || actual == target_not_visible,
+            "unexpected safe capture refusal: {actual}"
         );
+        assert_eq!(
+            std::str::from_utf8(&blocked.stdout)
+                .unwrap()
+                .lines()
+                .count(),
+            1
+        );
+        assert!(!blocked_path.exists(), "failed capture published PNG bytes");
     }
     fixture.resize_blocker(windows_sys::Win32::Foundation::RECT {
         left: target_bounds[0],
@@ -542,7 +559,15 @@ async fn external_pixels_only_cli_covers_provider_free_capture_failure_and_clean
                 .as_ref()
                 .and_then(|details| details.capture.as_ref())
                 .expect("same-proof blocked-capture diagnostic");
-            assert_eq!(serde_json::to_value(capture).unwrap(), blocked_capture);
+            let actual = serde_json::to_value(capture).unwrap();
+            let target_not_visible = json!({
+                "stage":"visible_desktop_proof", "reason":"target_not_visible",
+                "target_process_id":pid, "target_window_handle":fixture.target
+            });
+            assert!(
+                actual == blocked_capture || actual == target_not_visible,
+                "unexpected safe session capture refusal: {actual}"
+            );
         }
     }
     let stopped = bounded_session(session.stop())

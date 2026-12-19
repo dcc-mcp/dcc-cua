@@ -58,6 +58,28 @@ task's method and action grant and serialize physical input with other callers.
 
 ## Visual Companion (`dcc-buddy`)
 
+For independent windows use separate exact tasks. Keep the dispatcher's
+stable session ID across calls. If the Host multiplexes agents, put
+`_meta.agent_context` alongside `name` and `arguments` on `start_task` only. Reuse
+the same ID for duplicate reports and give unrelated workers distinct IDs.
+Thread metadata identifies feedback only and grants no permissions.
+
+Prefer a semantic task for accessible controls. Check `interaction_routes`
+after binding. Request one fresh `accessibility_snapshot` for the controls
+you need. Use an authorized semantic action with `delivery_mode=background`
+only on a unique, enabled, verified control. Verify its effect with fresh
+readback. Keep physical drags and shortcuts on an exclusive foreground
+turn through button/key release. Never retry a refused or uncertain
+background action by moving the mouse or activating a window.
+
+Treat background delivery and foreground preservation separately. For a
+WebView2 button, inspect `windows_uia.target_foreground_before_restore`,
+`foreground_restore_attempted` and `foreground_changed`. If invocation activates
+the client, schedule further clicks between physical gestures. Keep the next
+window's foreground check fresh. `cursor_position_changed` compares only the
+two sampled endpoints. A null or missing result is unknown. A provider can
+activate its own window even with UIA automatic focus disabled.
+
 For DCC Buddy, keep the human portrait in conversation. Display a pet
 only while an explicit MCP or CUA dispatch is active. A running daemon,
 status update or ordinary chat does not qualify. Keep overlays off clean
@@ -588,11 +610,37 @@ that success. Both cases report no keyboard/mouse input and consume prior
 metadata and action observations. Reobserve and explicitly rebind when the
 popup is gone; the route never follows a replacement popup or owner.
 
-For fast visual loops on Windows, keep one `host-jsonl` connection open, grant
+## Continuous Windows viewport snapshots
+
+For repeated full-size screenshots in a bound `pixels_only` window task,
+prefer one explicit live subscription if the runtime advertises it. Include
+`live_observation_start`, `live_observation_state`, `live_observation_stop`
+and `snapshot` in the authorized methods. After workspace preflight, use
+`live_observation_start` with `{"request":{"fps":30,"max_dimension":4096}}`
+for windows up to 4096 physical pixels on the longest edge. Lower the limit
+when a smaller bound is desired. A larger physical window can select the
+one-shot path instead. Starting a recording alone does not opt in.
+When both methods are granted and the task needs recording and snapshots,
+start live observation at 30 fps **before** `recording_start` on the same
+connection. Verify the stream is active and the recorder is healthy.
+Check the physical image size and new source sequence after each action.
+
+Read each returned observation ID and its coordinate space. Verify
+`live_stream_id` and an advancing `live_frame_sequence` when measuring
+live delivery. Identical pixels may reuse encoded PNG bytes. Never replay
+a stale image as proof of a new action. End the live stream explicitly
+before closing the task, after finalizing any recording that shares it.
+
+Raw pixel drags use 2–201 points and up to 10,000 ms. Only a two-point path
+accepts a separate step count. This route does not accept keyboard modifiers
+on drags. Preserve both endpoints when resampling. Stop on lost foreground
+or uncertain input, then inspect new evidence before deciding what to do.
+
+When using the lower-level host API, keep one `host-jsonl` connection open, grant
 `allow_live_observation: true` in `open_session`, then send
 `live_observation_start` with a `params.request` payload of
-`{"fps":10,"max_dimension":1568}`. Subsequent `snapshot` requests wait
-for and return only a newer exact-window WGC frame without UIA work. Query
+`{"fps":30,"max_dimension":4096}`. Within the configured limit, subsequent
+`snapshot` requests use fresh exact-window WGC frames without UIA work. Query
 `live_observation_state` for capture/replacement counts and always send
 `live_observation_stop` before `stop_session`. Use a separate
 `accessibility_snapshot` only when semantic controls are required.

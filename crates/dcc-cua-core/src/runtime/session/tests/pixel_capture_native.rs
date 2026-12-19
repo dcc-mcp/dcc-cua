@@ -125,7 +125,7 @@ pub(crate) mod capture_diagnostics {
     pub struct PixelBufferDiagnostics;
     pub struct EncodedPixelFrame {
         pub data: Vec<u8>,
-        pub frame_digest: u64,
+        pub frame_digest: Option<u64>,
         pub diagnostics: Option<PixelBufferDiagnostics>,
     }
     pub(crate) use super::FramePurpose;
@@ -150,8 +150,12 @@ pub(crate) mod capture_diagnostics {
     ) -> ComputerUseResult<EncodedPixelFrame> {
         // Hashes/PNG correctness use the real pure module's separate tests.
         Ok(EncodedPixelFrame {
-            data: if purpose == FramePurpose::Publication { encode_bgra_to_png(bgra, width, height)? } else { Vec::new() },
-            frame_digest: 0,
+            data: if purpose == FramePurpose::Publication {
+                encode_bgra_to_png(bgra, width, height)?
+            } else {
+                Vec::new()
+            },
+            frame_digest: (purpose == FramePurpose::Publication).then_some(0),
             diagnostics: enabled.then_some(PixelBufferDiagnostics),
         })
     }

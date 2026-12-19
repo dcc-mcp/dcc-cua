@@ -640,6 +640,24 @@ impl LiveObservationStatus {
         })
     }
 
+    /// A pacing hint from the latest validated compositor clock. Never
+    /// expose a frame retained across an error, pause or terminal boundary.
+    #[cfg(windows)]
+    pub(crate) fn brush_clock(&self) -> Option<(u64, u64)> {
+        if self.pause_reason.is_some()
+            || self.terminal_reason.is_some()
+            || self.last_error.is_some()
+        {
+            return None;
+        }
+        let frame = self.latest.as_ref()?;
+        frame.wgc_timing()?;
+        Some((
+            frame.sequence(),
+            u64::try_from(frame.age_ms()).unwrap_or(u64::MAX),
+        ))
+    }
+
     pub(crate) fn latest(&self) -> Option<Arc<LiveObservationFrame>> {
         self.latest.clone()
     }
@@ -765,6 +783,7 @@ pub(crate) fn observation_sequence_fence(
 
 /// A cache hit requires byte-identical source pixels and the same output
 /// format. The visual-servo RGB digest alone ignores alpha and can collide.
+#[derive(Clone)]
 pub(crate) struct CachedLivePng {
     pub(crate) frame: Arc<LiveObservationFrame>,
     pub(crate) dimensions: (u32, u32),
@@ -783,6 +802,20 @@ struct FrameRefresh(Arc<AtomicBool>);
 
 #[cfg(windows)]
 impl FrameRefresh {
+    // A quiet exact-HWND source has already missed its normal delivery
+    // window. Request a fresh WGC surface without another fixed grace period.
+    // The receiver still enforces the sequence and compositor-time fences.
+    fn grace(fps: u32, after_input: bool, last_wgc_age: Option<Duration>) -> Duration {
+        let cadence = frame_interval(fps);
+        if last_wgc_age.is_some_and(|age| age >= (cadence * 3).max(Duration::from_millis(100))) {
+            Duration::ZERO
+        } else if after_input {
+            Duration::from_millis(12)
+        } else {
+            (cadence * 2).max(Duration::from_millis(75))
+        }
+    }
+
     fn is_requested(&self) -> bool {
         self.0.load(Ordering::Acquire)
     }
@@ -1069,6 +1102,15 @@ impl LiveObservation {
         #[cfg(not(windows))]
         let _ = after_input;
         self.require_active_source()?;
+        #[cfg(windows)]
+        let grace = {
+            let status = self.receiver.borrow();
+            let age = status.latest.as_ref().and_then(|frame| {
+                frame.wgc_timing()?;
+                Some(frame.captured_at.elapsed())
+            });
+            FrameRefresh::grace(self.fps, after_input, age)
+        };
         let wait = wait_for_fresh_frame(
             &mut self.receiver,
             sequence,
@@ -1076,17 +1118,7 @@ impl LiveObservation {
             FIRST_FRAME_TIMEOUT,
         );
         #[cfg(windows)]
-        let frame = self
-            .refresh
-            .while_waiting(
-                if after_input {
-                    Duration::from_millis(12)
-                } else {
-                    (frame_interval(self.fps) * 2).max(Duration::from_millis(75))
-                },
-                wait,
-            )
-            .await?;
+        let frame = self.refresh.while_waiting(grace, wait).await?;
         #[cfg(not(windows))]
         let frame = wait.await?;
         self.require_active_source()?;
@@ -1224,7 +1256,8 @@ impl LiveObservation {
 pub(crate) fn showcase_subscription(
     mut source: watch::Receiver<LiveObservationStatus>,
 ) -> watch::Receiver<dcc_cua_showcase::LiveObservationStatus> {
-    let (sender, receiver) = watch::channel(project_showcase_status(&source.borrow()));
+    let initial = project_showcase_status(&source.borrow_and_update());
+    let (sender, receiver) = watch::channel(initial);
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -1233,7 +1266,10 @@ pub(crate) fn showcase_subscription(
                     if changed.is_err() {
                         break;
                     }
-                    sender.send_replace(project_showcase_status(&source.borrow_and_update()));
+                    // The recorder can hold its own read lock. Never block
+                    // the WGC owner while waiting to publish downstream.
+                    let projected = project_showcase_status(&source.borrow_and_update());
+                    sender.send_replace(projected);
                 }
             }
         }
@@ -1482,7 +1518,14 @@ struct NativeCaptureLoop {
 #[cfg(windows)]
 async fn run_capture_loop(context: NativeCaptureLoop) {
     let join_error_sender = context.sender.clone();
-    if let Err(error) = tokio::task::spawn_blocking(move || run_windows_capture_loop(context)).await
+    if let Err(error) = tokio::task::spawn_blocking(move || {
+        if context.fps >= 24 {
+            dcc_cua_platform_windows::with_capture_priority(|| run_windows_capture_loop(context))
+        } else {
+            run_windows_capture_loop(context)
+        }
+    })
+    .await
     {
         let error = ComputerUseError::new(
             ComputerUseErrorCode::CaptureFailed,

@@ -58,6 +58,10 @@ pub(super) fn is_retryable_gate_open_error(error: &std::io::Error) -> bool {
 const CAPTURE_REQUEST_NAME: windows::core::PCWSTR =
     w!("Local\\DccCuaControlBannerCaptureExclusionV1");
 const CURSOR_CLASS_NAME: &str = "Cua.AgentCursorOverlay";
+// For this ASCII class the byte and UTF-16 lengths agree. Leave space for
+// one extra code unit and the NUL so a truncated longer name cannot match.
+const _: () = assert!(CURSOR_CLASS_NAME.is_ascii());
+const CURSOR_CLASS_BUFFER_LEN: usize = CURSOR_CLASS_NAME.len() + 2;
 const CROSS_PROCESS_GATE_FILE: &str = "dcc-cua-control-banner-capture-v1.lock";
 const CURSOR_WATCH_ACTIVE_INTERVAL: Duration = Duration::from_millis(10);
 const CURSOR_WATCH_IDLE_INTERVAL: Duration = Duration::from_millis(100);
@@ -67,11 +71,13 @@ pub(crate) enum DccCuaOverlayKind {
     AgentCursor,
 }
 
-pub(crate) fn dcc_cua_overlay_kind(class_name: &str) -> Option<DccCuaOverlayKind> {
-    match class_name {
-        CURSOR_CLASS_NAME => Some(DccCuaOverlayKind::AgentCursor),
-        _ => None,
-    }
+fn dcc_cua_overlay_kind(class_name: &[u16]) -> Option<DccCuaOverlayKind> {
+    (class_name.len() == CURSOR_CLASS_NAME.len()
+        && class_name
+            .iter()
+            .copied()
+            .eq(CURSOR_CLASS_NAME.bytes().map(u16::from)))
+    .then_some(DccCuaOverlayKind::AgentCursor)
 }
 
 /// A crash-safe, cross-process lease serializing cursor capture exclusion with
@@ -156,54 +162,100 @@ struct VisibleOverlayEnumeration {
     hidden_cursor_windows: *mut Vec<OwnedCursorWindow>,
 }
 
-struct OwnedCursorEnumeration {
-    hidden_cursor_windows: *mut Vec<OwnedCursorWindow>,
-    failed: bool,
-}
-
-unsafe extern "system" fn hide_registered_cursor(window: HWND, context: LPARAM) -> BOOL {
-    if !unsafe { IsWindowVisible(window) }.as_bool() {
-        return BOOL(1);
+// Only this process can suppress its registered cursor. Leave the full
+// desktop traversal to the capture owner's independent final proof.
+fn hide_registered_cursors(hidden: &mut Vec<OwnedCursorWindow>) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::FindWindowExW;
+    let mut previous = std::ptr::null_mut();
+    let mut settled = true;
+    for _ in 0..256 {
+        let raw = unsafe {
+            FindWindowExW(
+                std::ptr::null_mut(),
+                previous,
+                w!("Cua.AgentCursorOverlay").as_ptr(),
+                std::ptr::null(),
+            )
+        };
+        if raw.is_null() {
+            return settled;
+        }
+        previous = raw;
+        let window = HWND(raw);
+        if !unsafe { IsWindowVisible(window).as_bool() } {
+            continue;
+        }
+        let Some(owned) = registered_window(window) else {
+            continue;
+        };
+        if !hidden.contains(&owned) {
+            hidden.push(owned);
+        }
+        let requested = unsafe { ShowWindowAsync(window, SW_HIDE) }.as_bool();
+        settled &= requested && !unsafe { IsWindowVisible(window).as_bool() };
     }
-    let Some(owned) = registered_window(window) else {
-        return BOOL(1);
-    };
-    let enumeration = unsafe { &mut *(context.0 as *mut OwnedCursorEnumeration) };
-    let hidden_cursor_windows = unsafe { &mut *enumeration.hidden_cursor_windows };
-    if !hidden_cursor_windows.contains(&owned) {
-        hidden_cursor_windows.push(owned);
+    false
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum CursorIntent {
+    Park,
+    Suppress,
+    Present,
+}
+
+fn cursor_intent(registered: usize, capturing: bool, input: bool) -> CursorIntent {
+    if registered == 0 {
+        CursorIntent::Park
+    } else if capturing || input {
+        CursorIntent::Suppress
+    } else {
+        CursorIntent::Present
     }
-    let requested = unsafe { ShowWindowAsync(window, SW_HIDE) }.as_bool();
-    enumeration.failed |= !requested || unsafe { IsWindowVisible(window) }.as_bool();
-    BOOL(1)
 }
 
-fn hide_registered_cursors(hidden_cursor_windows: &mut Vec<OwnedCursorWindow>) -> bool {
-    let mut enumeration = OwnedCursorEnumeration {
-        hidden_cursor_windows,
-        failed: false,
-    };
-    let result = unsafe {
-        EnumWindows(
-            Some(hide_registered_cursor),
-            LPARAM(&mut enumeration as *mut OwnedCursorEnumeration as isize),
-        )
-    };
-    result.is_ok() && !enumeration.failed
+// An upstream renderer lives for the process, while a task owns only a lease.
+// Park only the renderer registered by this process. A new session consumes
+// the parked identities once and revalidates them before any restore.
+fn park_idle_cursors(queues: &mut CursorRestores, held: &mut Vec<OwnedCursorWindow>) -> bool {
+    let settled = cursor_restores_acknowledged(&mut queues.pending);
+    for owned in held.drain(..).chain(queues.deferred.drain(..)) {
+        if !queues.parked.contains(&owned) {
+            queues.parked.push(owned);
+        }
+    }
+    queues.parked.retain(|owned| {
+        let hwnd = HWND(owned.raw as *mut _);
+        unsafe { IsWindow(Some(hwnd)).as_bool() }
+    });
+    hide_registered_cursors(&mut queues.parked) && settled
 }
 
-fn synchronize_registered_cursors(requested: bool, cursors: &mut CursorSuppression) {
+fn synchronize_registered_cursors(requested: bool, cursors: &mut CursorSuppression) -> bool {
     let state = state();
-    let mut pending_restores = state
+    let mut queues = state
         .cursor_gate
         .lock()
         .unwrap_or_else(|error| error.into_inner());
-    if requested || state.input_cursor_requested.load(Ordering::Acquire) {
-        if cursor_restores_acknowledged(&mut pending_restores.pending) {
-            let _ = hide_registered_cursors(&mut cursors.0);
+    let (registered, local_capture) = {
+        let counts = state.acknowledgements();
+        (counts.registered, counts.active)
+    };
+    match cursor_intent(
+        registered,
+        requested || local_capture,
+        state.input_cursor_requested.load(Ordering::Acquire),
+    ) {
+        CursorIntent::Park => park_idle_cursors(&mut queues, &mut cursors.0),
+        CursorIntent::Suppress => {
+            cursor_restores_acknowledged(&mut queues.pending)
+                && hide_registered_cursors(&mut cursors.0)
         }
-    } else {
-        restore_cursors_locked(&mut cursors.0, &mut pending_restores);
+        CursorIntent::Present => {
+            cursors.0.append(&mut queues.parked);
+            restore_cursors_locked(&mut cursors.0, &mut queues);
+            queues.pending.is_empty() && queues.deferred.is_empty()
+        }
     }
 }
 
@@ -240,25 +292,47 @@ pub(crate) fn ensure_cursor_watcher() {
 }
 
 fn visible_overlay_kind(
+    visible: impl FnMut() -> bool,
+    read_class: impl FnOnce(&mut [u16]) -> i32,
+) -> Result<Option<DccCuaOverlayKind>, ()> {
+    inspect_overlay(OverlayPass::Acquire, visible, read_class)
+}
+
+#[derive(PartialEq, Eq)]
+enum OverlayPass {
+    Acquire,
+    Verify,
+}
+
+fn inspect_overlay(
+    pass: OverlayPass,
     mut visible: impl FnMut() -> bool,
     read_class: impl FnOnce(&mut [u16]) -> i32,
 ) -> Result<Option<DccCuaOverlayKind>, ()> {
     if !visible() {
         return Ok(None);
     }
-    let mut class_name = [0_u16; 128];
+    let mut class_name = [0_u16; CURSOR_CLASS_BUFFER_LEN];
     let length = read_class(&mut class_name);
+    // Verification never acts on unrelated windows. A successfully read,
+    // nonmatching class returns None for either result of a second visibility
+    // query. Keep both probes for candidates and failed reads, and keep the
+    // full acquisition path when we may have to hide a registered cursor.
+    let kind = if length > 0 && (length as usize) < class_name.len() {
+        let kind = dcc_cua_overlay_kind(&class_name[..length as usize]);
+        if pass == OverlayPass::Verify && kind.is_none() {
+            return Ok(None);
+        }
+        Ok(kind)
+    } else {
+        Err(())
+    };
     // EnumWindows can hand us a window that vanishes during GetClassNameW.
     // A still-visible window with an unreadable class must block capture.
     if !visible() {
         return Ok(None);
     }
-    if length <= 0 {
-        return Err(());
-    }
-    Ok(dcc_cua_overlay_kind(&String::from_utf16_lossy(
-        &class_name[..length as usize],
-    )))
+    kind
 }
 
 unsafe extern "system" fn find_visible_overlay(window: HWND, context: LPARAM) -> BOOL {
@@ -322,6 +396,7 @@ fn hide_cursor_overlays_and_confirm_all_hidden(
 }
 
 struct CursorRestores {
+    parked: Vec<OwnedCursorWindow>,
     pending: Vec<OwnedCursorWindow>,
     deferred: Vec<OwnedCursorWindow>,
 }
@@ -366,6 +441,7 @@ impl CaptureExclusionState {
             input_cursor_requested: AtomicBool::new(false),
             watcher_cursors: Mutex::new(CursorSuppression(Vec::new())),
             cursor_gate: Mutex::new(CursorRestores {
+                parked: Vec::new(),
                 pending: Vec::new(),
                 deferred: Vec::new(),
             }),
@@ -534,10 +610,9 @@ pub(super) fn begin_with_gate(
 unsafe extern "system" fn visible_overlay_owner(window: HWND, context: LPARAM) -> BOOL {
     let visible = unsafe { &mut *(context.0 as *mut Vec<(DccCuaOverlayKind, u32, usize)>) };
     if visible.len() < 8 && unsafe { IsWindowVisible(window) }.as_bool() {
-        let mut class = [0_u16; 128];
+        let mut class = [0_u16; CURSOR_CLASS_BUFFER_LEN];
         let len = unsafe { GetClassNameW(window, &mut class) };
-        if let Some(kind) = dcc_cua_overlay_kind(&String::from_utf16_lossy(&class[..len as usize]))
-        {
+        if let Some(kind) = dcc_cua_overlay_kind(&class[..len as usize]) {
             let mut pid = 0;
             unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
             visible.push((kind, pid, window.0 as usize));
@@ -558,9 +633,8 @@ unsafe extern "system" fn check_hidden_overlay(window: HWND, context: LPARAM) ->
     // SAFETY: EnumWindows is synchronous. Its caller holds the exclusive
     // reference to this diagnostic for the entire enumeration.
     let blocker = unsafe { &mut *(context.0 as *mut Option<&'static str>) };
-    // Use the same liveness checks as the initial capture exclusion pass.
-    // Windows that disappear during class lookup are no longer visible.
-    *blocker = overlay_blocker(visible_overlay_kind(
+    *blocker = overlay_blocker(inspect_overlay(
+        OverlayPass::Verify,
         || unsafe { IsWindowVisible(window) }.as_bool(),
         |class| unsafe { GetClassNameW(window, class) },
     ));
@@ -589,6 +663,7 @@ pub(super) fn confirm_overlays_hidden() -> Result<(), FenceError> {
 pub(crate) struct InputCursorGuard {
     state: &'static CaptureExclusionState,
     cursors: CursorSuppression,
+    _peer_request: Option<CrossProcessCaptureRequest>,
     _registration_gate: RegistrationGate,
     _cross_process_gate: CrossProcessGate,
 }
@@ -607,13 +682,22 @@ impl Drop for InputCursorGuard {
     }
 }
 
-pub(super) fn begin_input_cursor(active: &AtomicBool) -> Result<InputCursorGuard, FenceError> {
+pub(super) fn begin_input_cursor(
+    active: &AtomicBool,
+    recording: bool,
+) -> Result<InputCursorGuard, FenceError> {
     let cross_process_gate = CrossProcessGate::acquire()?;
     let registration_gate = RegistrationGate::acquire()?;
     let state = state();
     let mut guard = InputCursorGuard {
         state,
         cursors: CursorSuppression::default(),
+        // A local cursor guard cannot hide a cooperating renderer in a different Host.
+        // Keep the same request as a snapshot alive through the final button-up.
+        // Only owners hide their own cursors. Every live frame is still checked.
+        _peer_request: recording
+            .then(CrossProcessCaptureRequest::begin)
+            .transpose()?,
         _registration_gate: registration_gate,
         _cross_process_gate: cross_process_gate,
     };
@@ -652,7 +736,9 @@ pub(super) fn hide_and_acknowledge(
         synchronize_registered_cursors(false, cursors);
         return false;
     }
-    let hidden = hide_cursor_overlays_and_confirm_all_hidden(&mut cursors.0).is_ok();
+    // Each renderer acknowledges only its own cursor. The capture owner
+    // still verifies all foreign and local overlays after receiving all ACKs.
+    let hidden = synchronize_registered_cursors(true, cursors);
     registration.acknowledge(requested, hidden);
     true
 }
@@ -679,13 +765,17 @@ pub(crate) fn wait_for_cursor_restorations(timeout: Duration) -> Result<(), Fenc
                 .watcher_cursors
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
-            synchronize_registered_cursors(cross_process_capture_requested(), &mut cursors);
+            let settled =
+                synchronize_registered_cursors(cross_process_capture_requested(), &mut cursors);
             let mut restores = state()
                 .cursor_gate
                 .lock()
                 .unwrap_or_else(|error| error.into_inner());
             restore_cursors_locked(&mut Vec::new(), &mut restores);
-            cursors.0.is_empty() && restores.pending.is_empty() && restores.deferred.is_empty()
+            settled
+                && cursors.0.is_empty()
+                && restores.pending.is_empty()
+                && restores.deferred.is_empty()
         };
         if settled {
             return Ok(());
@@ -721,7 +811,20 @@ fn restore_cursors_locked(windows: &mut Vec<OwnedCursorWindow>, restores: &mut C
             restores.deferred.push(owned);
         }
     }
-    if state().input_cursor_requested.load(Ordering::Acquire) {
+    if restores.deferred.is_empty() {
+        return;
+    }
+    let (leased, capturing) = {
+        let counts = state().acknowledgements();
+        (counts.registered, counts.active)
+    };
+    if cursor_intent(
+        leased,
+        capturing,
+        state().input_cursor_requested.load(Ordering::Acquire),
+    ) != CursorIntent::Present
+        || cross_process_capture_requested()
+    {
         return;
     }
     for owned in std::mem::take(&mut restores.deferred) {

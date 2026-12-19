@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -42,13 +43,15 @@ use windows::{
     core::{IInspectable, Interface},
 };
 
+mod gpu_completion;
+use dcc_cua_showcase::NativeFramePoolStats as FramePoolStats;
+use gpu_completion::Completion;
 mod readback;
-use readback::{MappedBgra, ReadbackBuffer};
+use readback::{MappedBgra, ReadbackBuffer, SharedSlots};
 
 const PIXEL_FORMAT: DirectXPixelFormat = DirectXPixelFormat::B8G8R8A8UIntNormalized;
 const FRAME_POOL_SIZE: i32 = 2;
-// A static window need not produce any frames. Check cooperative control
-// requests on silence without repeatedly entering the WinRT frame pool.
+// Cooperative work remains interruptible even when a static window goes silent.
 const IDLE_CONTROL_INTERVAL: Duration = Duration::from_millis(25);
 const MAX_FUTURE_SOURCE_WAIT: Duration = Duration::from_millis(50);
 
@@ -188,6 +191,8 @@ pub struct WgcFrameMeasurement {
     pub source_wait: Duration,
     pub readback_total: Duration,
     pub gpu_copy_map: Duration,
+    pub gpu_event_wait: Duration,
+    pub pool_stats: FramePoolStats,
     pub cpu_copy: Duration,
     compositor_system_relative_time_100ns: Option<i64>,
 }
@@ -204,6 +209,13 @@ impl WgcFrameMeasurement {
             source_wait,
             readback_total,
             gpu_copy_map,
+            gpu_event_wait: Duration::ZERO,
+            pool_stats: FramePoolStats {
+                timeout_probes: 0,
+                dequeued: 0,
+                recovered_on_timeout: false,
+                delivery: None,
+            },
             cpu_copy,
             compositor_system_relative_time_100ns,
         }
@@ -217,6 +229,8 @@ impl WgcFrameMeasurement {
             source_wait: self.source_wait,
             readback_total: self.readback_total,
             gpu_copy_map: self.gpu_copy_map,
+            gpu_event_wait: self.gpu_event_wait,
+            pool_stats: self.pool_stats,
             cpu_copy: self.cpu_copy,
             compositor_system_relative_time_100ns: self.compositor_system_relative_time_100ns,
             published_qpc_100ns: publish_time_100ns,
@@ -323,6 +337,8 @@ pub struct WgcPublishedFrameMeasurement {
     pub source_wait: Duration,
     pub readback_total: Duration,
     pub gpu_copy_map: Duration,
+    pub gpu_event_wait: Duration,
+    pub pool_stats: FramePoolStats,
     pub cpu_copy: Duration,
     // Preserve the raw clock pair even when the frame clock is rejected.
     pub compositor_system_relative_time_100ns: Option<i64>,
@@ -400,6 +416,12 @@ struct FrameWait<'a> {
     service: Option<&'a mut dyn FnMut(Instant)>,
 }
 
+// The first busy Map submits the copy. Probe once after servicing control
+// before paying a timer tick, then back off for genuinely busy devices.
+fn gpu_retry_delay(retries: u32, remaining: Duration) -> Duration {
+    Duration::from_millis(u64::from(retries.min(2))).min(remaining)
+}
+
 impl FrameWait<'_> {
     fn service_pending(&mut self) {
         if Instant::now() < self.deadline
@@ -409,14 +431,23 @@ impl FrameWait<'_> {
         }
     }
 
-    fn poll<T>(&mut self, mut try_now: impl FnMut() -> Option<T>) -> Option<T> {
+    fn poll<T>(
+        &mut self,
+        mut try_now: impl FnMut() -> Option<T>,
+        mut pause: impl FnMut(Duration),
+    ) -> Option<T> {
+        let mut retries = 0_u32;
         while Instant::now() < self.deadline {
             if let Some(value) = try_now() {
                 return Some(value);
             }
             self.service_pending();
             let remaining = self.deadline.saturating_duration_since(Instant::now());
-            std::thread::sleep(remaining.min(Duration::from_millis(2)));
+            let delay = gpu_retry_delay(retries, remaining);
+            if !delay.is_zero() {
+                pause(delay);
+            }
+            retries = retries.saturating_add(1);
         }
         None
     }
@@ -445,47 +476,104 @@ impl FrameWait<'_> {
         &mut self,
         mut map: impl FnMut(u32) -> windows::core::Result<()>,
         flush: impl FnOnce(),
-    ) -> Result<(), WgcCaptureError> {
+        completion: Option<&Completion>,
+    ) -> Result<Duration, WgcCaptureError> {
         use windows::Win32::Graphics::Direct3D11::D3D11_MAP_FLAG_DO_NOT_WAIT;
         use windows::Win32::Graphics::Dxgi::DXGI_ERROR_WAS_STILL_DRAWING;
 
         let failed = |error| capture_error("map WGC staging texture", error);
         if self.service.is_none() {
             // One-shot captures have no control inbox.
-            return map(0).map_err(failed);
+            return map(0).map(|()| Duration::ZERO).map_err(failed);
         }
         let mut flush = Some(flush);
-        self.poll(|| match map(D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32) {
-            Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
-                // Submit the existing copy once. No texture is mapped while
-                // the owner services control work, and no second copy is issued.
-                if let Some(submit) = flush.take() {
-                    submit();
+        let armed = std::cell::Cell::new(false);
+        let mut event_wait = Duration::ZERO;
+        self.poll(
+            || match map(D3D11_MAP_FLAG_DO_NOT_WAIT.0 as u32) {
+                Err(error) if error.code() == DXGI_ERROR_WAS_STILL_DRAWING => {
+                    // Submit the existing copy once. No texture is mapped while
+                    // the owner services control work, and no second copy is issued.
+                    if let Some(submit) = flush.take() {
+                        if completion.is_some_and(Completion::submit) {
+                            armed.set(true);
+                        } else {
+                            submit();
+                        }
+                    }
+                    None
                 }
-                None
-            }
-            outcome => Some(outcome),
-        })
+                outcome => Some(outcome),
+            },
+            |delay| {
+                if armed.get() {
+                    let started = Instant::now();
+                    if completion.is_some_and(|signal| signal.wait(delay)) {
+                        event_wait += started.elapsed();
+                        return;
+                    }
+                    armed.set(false);
+                }
+                std::thread::sleep(delay);
+            },
+        )
         .ok_or_else(|| invalid_target("WGC staging readback exceeded its frame deadline"))?
-        .map_err(failed)
+        .map_err(failed)?;
+        Ok(event_wait)
     }
+}
+
+/// A delayed thread-pool callback can lag behind the actual GPU surface.
+/// Probe through the first 108 ms, then only once per four idle control ticks.
+/// A notification still wakes the owner immediately at every stage.
+#[derive(Default)]
+struct ArrivalBackoff {
+    timeouts: u8,
+}
+impl ArrivalBackoff {
+    fn interval(&self) -> Duration {
+        match self.timeouts {
+            0 => Duration::from_millis(4),
+            1 => Duration::from_millis(8),
+            2..=7 => Duration::from_millis(16),
+            _ => IDLE_CONTROL_INTERVAL,
+        }
+    }
+
+    fn on_timeout(&mut self) -> bool {
+        self.timeouts += 1;
+        if self.timeouts == 12 {
+            self.timeouts = 8;
+            return true;
+        }
+        self.timeouts <= 8
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wake {
+    Initial,
+    Notified(Option<i64>),
+    Probe,
+    Control,
 }
 
 /// A notification is a hint, never a frame or a new timestamp. Keep all
 /// geometry, readback and target checks on the capture owner.
 fn await_arrival<T>(
-    arrivals: &Receiver<()>,
+    arrivals: &Receiver<Option<i64>>,
     timeout: Duration,
-    mut service: impl FnMut(bool) -> Option<T>,
+    mut service: impl FnMut(Wake) -> Option<T>,
     mut yield_requested: impl FnMut() -> bool,
 ) -> Result<Option<T>, WgcCaptureError> {
     let started = Instant::now();
-    let mut drain = true;
+    let mut wake = Wake::Initial;
+    let mut backoff = ArrivalBackoff::default();
     loop {
         if yield_requested() {
             return Ok(None);
         }
-        if let Some(frame) = service(drain) {
+        if let Some(frame) = service(wake) {
             return Ok(Some(frame));
         }
         let remaining = timeout.saturating_sub(started.elapsed());
@@ -495,9 +583,10 @@ fn await_arrival<T>(
                 timeout.as_millis()
             )));
         }
-        drain = match arrivals.recv_timeout(remaining.min(IDLE_CONTROL_INTERVAL)) {
-            Ok(()) => true,
-            Err(RecvTimeoutError::Timeout) => false,
+        wake = match arrivals.recv_timeout(remaining.min(backoff.interval())) {
+            Ok(qpc) => Wake::Notified(qpc),
+            Err(RecvTimeoutError::Timeout) if backoff.on_timeout() => Wake::Probe,
+            Err(RecvTimeoutError::Timeout) => Wake::Control,
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(invalid_target("WGC frame arrival subscription closed"));
             }
@@ -511,7 +600,8 @@ pub use snapshot_device::SnapshotDevice;
 struct WgcSubscription {
     closed: bool,
     pool: Direct3D11CaptureFramePool,
-    arrivals: Receiver<()>,
+    arrivals: Receiver<Option<i64>>,
+    latest_callback: Arc<AtomicI64>,
     arrival_token: EventRegistrationToken,
     session: GraphicsCaptureSession,
 }
@@ -537,9 +627,15 @@ impl WgcSubscription {
         // Register before StartCapture, including for one-shot captures. The
         // callback owns no pool, device or frame and cannot stall the producer.
         let (signal, arrivals) = sync_channel(1);
+        let latest_callback = Arc::new(AtomicI64::new(0));
+        let callback_clock = Arc::clone(&latest_callback);
         let handler =
             TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
-                let _ = signal.try_send(());
+                let qpc = performance_counter_time_100ns();
+                if let Some(now) = qpc {
+                    callback_clock.fetch_max(now, Ordering::Relaxed);
+                }
+                let _ = signal.try_send(qpc);
                 Ok(())
             });
         let arrival_token = pool
@@ -554,6 +650,7 @@ impl WgcSubscription {
         Ok(Self {
             pool,
             arrivals,
+            latest_callback,
             arrival_token,
             session,
             closed: false,
@@ -577,13 +674,19 @@ pub struct PersistentWgcCapture {
     subscription: WgcSubscription,
     pool_size: SizeInt32,
     staging: Option<(ID3D11Texture2D, u32, u32)>,
+    shared_slots: SharedSlots,
+    completion: Option<Completion>,
     software_renderer: bool,
     _timer_guard: HighResolutionTimerGuard,
 }
 
 impl PersistentWgcCapture {
     pub fn new(process_id: u32, window_handle: u64) -> Result<Self, WgcCaptureError> {
-        Self::from_device(process_id, window_handle, None)
+        let mut capture = Self::from_device(process_id, window_handle, None)?;
+        if !capture.software_renderer {
+            capture.completion = Completion::new(&capture.d3d_context);
+        }
+        Ok(capture)
     }
 
     fn from_device(
@@ -642,6 +745,8 @@ impl PersistentWgcCapture {
             subscription,
             pool_size,
             staging: None,
+            shared_slots: SharedSlots::default(),
+            completion: None,
             software_renderer,
             _timer_guard: timer_guard,
         })
@@ -765,28 +870,57 @@ impl PersistentWgcCapture {
             service,
         };
         let source_wait_started = Instant::now();
+        let mut pool_stats = FramePoolStats::default();
+        let mut delivery = dcc_cua_showcase::NativeFrameDelivery {
+            wait_start_100ns: performance_counter_time_100ns(),
+            ..Default::default()
+        };
         let Some(frame) = await_arrival(
             &self.subscription.arrivals,
             timeout,
-            |drain| {
-                if drain {
-                    wait.latest_frame(|| self.subscription.pool.TryGetNextFrame().ok())
-                } else {
+            |wake| {
+                if wake == Wake::Control {
                     wait.service_pending();
-                    None
+                    return None;
                 }
+                if wake == Wake::Probe {
+                    pool_stats.timeout_probes = pool_stats.timeout_probes.saturating_add(1);
+                }
+                let wake_time = performance_counter_time_100ns();
+                let latest = wait.latest_frame(|| {
+                    let frame = self.subscription.pool.TryGetNextFrame().ok()?;
+                    delivery.dequeue_100ns = performance_counter_time_100ns();
+                    pool_stats.dequeued = pool_stats.dequeued.saturating_add(1);
+                    Some(frame)
+                });
+                if latest.is_some() {
+                    delivery.owner_wake_100ns = wake_time;
+                    delivery.notification_100ns = match wake {
+                        Wake::Notified(qpc) => qpc,
+                        _ => None,
+                    };
+                    let last = self.subscription.latest_callback.load(Ordering::Relaxed);
+                    delivery.latest_callback_100ns = (last > 0).then_some(last);
+                    delivery.drain_end_100ns = performance_counter_time_100ns();
+                    pool_stats.recovered_on_timeout = wake == Wake::Probe;
+                    pool_stats.delivery = Some(delivery);
+                } else if matches!(wake, Wake::Notified(_)) {
+                    delivery.empty_notifications = delivery.empty_notifications.saturating_add(1);
+                }
+                latest
             },
             yield_requested,
         )?
         else {
             return Ok(None);
         };
-        let frame = self.read_frame(
-            &frame,
+        let mut frame = self.read_frame(
+            frame,
             source_wait_started.elapsed(),
             item_size_before,
             &mut wait,
         )?;
+        frame.measurement.pool_stats = pool_stats;
         self.validate_owner()?;
         // Even a nonblocking Map can return late. Check after Unmap and
         // owner validation so a late success never escapes as a live frame.
@@ -818,13 +952,14 @@ impl PersistentWgcCapture {
                 .map_err(|_| geometry_error(WgcGeometryError::FrameMetadataUnavailable))?;
             self.pool_size = size;
             self.staging = None;
+            self.shared_slots = SharedSlots::default();
         }
         actual_size(size)
     }
 
     fn read_frame<Buffer: ReadbackBuffer>(
         &mut self,
-        frame: &Direct3D11CaptureFrame,
+        frame: Direct3D11CaptureFrame,
         source_wait: Duration,
         item_size_before: [u32; 2],
         wait: &mut FrameWait<'_>,
@@ -895,19 +1030,23 @@ impl PersistentWgcCapture {
         let gpu_copy_map_started = Instant::now();
         unsafe { self.d3d_context.CopyResource(staging, &texture) };
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
-        wait.map_staging(
+        let gpu_event_wait = wait.map_staging(
             |flags| unsafe {
                 self.d3d_context
                     .Map(staging, 0, D3D11_MAP_READ, flags, Some(&mut mapped))
             },
             || unsafe { self.d3d_context.Flush() },
+            self.completion.as_ref(),
         )?;
+        // Map succeeded. The GPU copy is complete, so the independent
+        // staging texture is the only resource needed for the CPU copy.
+        drop((texture, access, surface, frame));
         let gpu_copy_map = gpu_copy_map_started.elapsed();
         let cpu_copy_started = Instant::now();
         // SAFETY: the validated texture is mapped for CPU read until Unmap.
         // No native pointer escapes this synchronous copy, even on error.
         let bgra = unsafe { MappedBgra::new(&mapped, row_bytes, height) }
-            .map(|rows| Buffer::copy_rows(&rows));
+            .map(|rows| Buffer::copy_rows(&rows, &mut self.shared_slots));
         unsafe { self.d3d_context.Unmap(staging, 0) };
         let bgra = bgra?;
         let cpu_copy = cpu_copy_started.elapsed();
@@ -931,13 +1070,16 @@ impl PersistentWgcCapture {
             width: width as u32,
             height: height as u32,
             geometry,
-            measurement: WgcFrameMeasurement::new(
-                source_wait,
-                readback_total,
-                gpu_copy_map,
-                cpu_copy,
-                compositor_system_relative_time_100ns,
-            ),
+            measurement: WgcFrameMeasurement {
+                gpu_event_wait,
+                ..WgcFrameMeasurement::new(
+                    source_wait,
+                    readback_total,
+                    gpu_copy_map,
+                    cpu_copy,
+                    compositor_system_relative_time_100ns,
+                )
+            },
         })
     }
 }

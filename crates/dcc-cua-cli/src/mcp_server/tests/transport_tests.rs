@@ -7,6 +7,28 @@ use tokio::io::{AsyncWriteExt, BufReader};
 
 use super::super::*;
 
+#[rstest]
+#[case(Framing::Terminal)]
+#[case(Framing::Mcp)]
+fn large_png_response_preserves_json_escaping_and_framing(#[case] framing: Framing) {
+    let result = serde_json::json!({
+        "content": [
+            {"type": "text", "text": "line one\nline two \"quoted\""},
+            {"type": "image", "mimeType": "image/png", "data": "aB+/".repeat(65536)},
+            {"type": "image", "mimeType": "image/png", "data": "unexpected\n\"\\"}
+        ],
+        "structuredContent": {"observation_id": "fresh", "width": 1841, "height": 1361}
+    });
+    let response = framing.encode(rpc_result(Value::from(7), result));
+    let batch = Value::Array(vec![response.clone(), Value::Null]);
+    for value in [&response, &batch] {
+        let line = transport::response_line(value);
+        assert_eq!(line, format!("{value}\n"));
+        assert_eq!(line.lines().count(), 1);
+        assert_eq!(serde_json::from_str::<Value>(&line).unwrap(), *value);
+    }
+}
+
 fn isolated_server(path: &std::path::Path) -> TaskAuthorizationServer {
     let mut server = super::test_server();
     server.diagnostics = Some(ConnectionDiagnostics::new(

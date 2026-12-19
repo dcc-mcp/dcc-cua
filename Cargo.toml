@@ -46,3 +46,41 @@ cua-driver-testkit = { git = "https://github.com/loonghao/cua.git", rev = "56a1f
 cursor-overlay = { git = "https://github.com/loonghao/cua.git", rev = "56a1fabf3a39825cd841fe0675894b50ecfbadfe" }
 platform-macos = { git = "https://github.com/loonghao/cua.git", rev = "56a1fabf3a39825cd841fe0675894b50ecfbadfe" }
 platform-windows = { git = "https://github.com/loonghao/cua.git", rev = "56a1fabf3a39825cd841fe0675894b50ecfbadfe" }
+
+# Development recordings exercise the same real-time budget as release.
+# Optimize image compression, frame digests, video conversion and codecs.
+[profile.dev.package.dcc-cua-protocol]
+opt-level = 2
+
+[profile.dev.package.dcc-cua-platform-windows]
+opt-level = 2
+
+[profile.dev.package.dcc-cua-showcase]
+opt-level = 3
+
+[profile.dev.package.openh264-sys2]
+opt-level = 3
+# Build the C++ codec without debug CRT overhead in local real-time captures.
+debug = false
+
+[profile.dev.package.png]
+opt-level = 3
+
+# Snapshot encoding and transport run on the same latency budget as capture.
+[profile.dev.package.fdeflate]
+opt-level = 3
+
+[profile.dev.package.simd-adler32]
+opt-level = 3
+
+[profile.dev.package.crc32fast]
+opt-level = 3
+
+[profile.dev.package."base64:0.22.1"]
+opt-level = 3
+
+[profile.dev.package.flate2]
+opt-level = 3
+
+[profile.dev.package.miniz_oxide]
+opt-level = 3

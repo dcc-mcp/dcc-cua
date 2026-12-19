@@ -1,6 +1,11 @@
 //! Final physical mutation boundaries for an immutable, actually captured HWND.
 //! No activation, upstream input delegation, semantic provider or fallback.
+#![allow(clippy::result_large_err)]
+
 mod capture_popup;
+mod drag_pacing;
+use drag_pacing::Backpressure;
+pub use drag_pacing::DragFeedback;
 mod diagnostic;
 pub use capture_popup::{
     send_guarded_capture_popup_keypress, send_guarded_capture_popup_text,
@@ -11,8 +16,8 @@ use serde::Serialize;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, SendInput,
-    VK_RETURN, VK_TAB,
+    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
+    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VK_RETURN, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
@@ -59,6 +64,7 @@ pub enum WindowsPhysicalInputFailureReason {
 #[serde(rename_all = "snake_case")]
 pub enum WindowsGuardedInputOperation {
     Click,
+    Scroll,
     Drag,
     Keypress,
     KeySequence,
@@ -77,6 +83,10 @@ pub struct KeySequenceTiming {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WindowsGuardedInputOutcome {
     pub operation: WindowsGuardedInputOperation,
+    /// Successful native insertions on the recording clock. Never serialize
+    /// physical coordinates into a normal action receipt or retain text.
+    #[serde(skip)]
+    pub native_batches: Vec<(u64, Option<(i32, i32)>)>,
     pub mutation_attempted: bool,
     pub cursor_move_attempted: bool,
     pub cursor_move_succeeded: bool,
@@ -89,12 +99,15 @@ pub struct WindowsGuardedInputOutcome {
     pub fresh_observation_required: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub key_sequence_timing: Option<KeySequenceTiming>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drag_feedback: Option<DragFeedback>,
 }
 
 impl WindowsGuardedInputOutcome {
     fn new(operation: WindowsGuardedInputOperation) -> Self {
         Self {
             operation,
+            native_batches: Vec::new(),
             mutation_attempted: false,
             cursor_move_attempted: false,
             cursor_move_succeeded: false,
@@ -106,6 +119,7 @@ impl WindowsGuardedInputOutcome {
             post_dispatch_validated: false,
             fresh_observation_required: true,
             key_sequence_timing: None,
+            drag_feedback: None,
         }
     }
 }
@@ -222,6 +236,7 @@ enum Event {
     Unicode(u16, bool),
     Mouse(WindowsPointerButton, bool),
     Move(i32, i32),
+    Wheel(i32, bool),
 }
 
 impl Event {
@@ -274,6 +289,16 @@ trait InputBackend {
     fn rejection_diagnostic(&self) -> Option<RejectedFenceDiagnostic> {
         None
     }
+    fn preflight(
+        &mut self,
+        fence: WindowsPhysicalInputFence,
+        points: &[(i32, i32)],
+    ) -> Result<(), Reason> {
+        for &point in points {
+            self.check(fence, Some(point))?;
+        }
+        Ok(())
+    }
     fn check(
         &mut self,
         fence: WindowsPhysicalInputFence,
@@ -323,18 +348,21 @@ fn check_physical_fence(
     validate_physical_metadata(fence, evidence, state, desktop, point, point_unobscured)
 }
 
-impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for NativeBackend<G, I> {
-    fn rejection_diagnostic(&self) -> Option<RejectedFenceDiagnostic> {
-        self.rejection.clone()
-    }
-
-    fn check(
+impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> NativeBackend<G, I> {
+    fn check_route(
         &mut self,
         fence: WindowsPhysicalInputFence,
-        point: Option<(i32, i32)>,
+        points: &[(i32, i32)],
     ) -> Result<(), Reason> {
-        // Shared strict production occlusion collector; never exclude a sibling,
-        // allow a failed DWM query, follow a popup or capture pixels here.
+        // Point delivery requires fresh native recipient evidence. Full-window
+        // keyboard visibility and capture redactions remain independent.
+        let point = points.first().copied();
+        if points.iter().any(|&p| {
+            !point_inside(p, fence.native_window_bounds)
+                || !point_inside(p, fence.native_visible_bounds)
+        }) {
+            return Err(Reason::PointOutsideTarget);
+        }
         let mut diagnostic = None;
         let result = check_physical_fence(
             fence,
@@ -345,12 +373,16 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
                 let (evidence, hit) = crate::visible_capture::exact_evidence_for_input(
                     fence.target.process_id,
                     fence.target.window_handle,
-                    point,
+                    points,
                 )
                 .map_err(|_| Reason::TargetUnavailable)?;
-                let mut sample = RejectedFenceDiagnostic::new(fence, point, evidence);
-                let visible = hit.as_ref().is_some_and(|proof| proof.visible);
-                if let Some(proof) = hit {
+                let mut sample = RejectedFenceDiagnostic::new(
+                    fence,
+                    hit.as_ref().map(|(p, _)| *p).or(point),
+                    evidence,
+                );
+                let visible = hit.as_ref().is_some_and(|(_, proof)| proof.visible);
+                if let Some((_, proof)) = hit {
                     sample.attach_point(proof);
                 }
                 diagnostic = Some(sample);
@@ -372,6 +404,28 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
         self.rejection = if result.is_err() { diagnostic } else { None };
         result
     }
+}
+
+impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for NativeBackend<G, I> {
+    fn rejection_diagnostic(&self) -> Option<RejectedFenceDiagnostic> {
+        self.rejection.clone()
+    }
+
+    fn check(
+        &mut self,
+        fence: WindowsPhysicalInputFence,
+        point: Option<(i32, i32)>,
+    ) -> Result<(), Reason> {
+        self.check_route(fence, point.as_slice())
+    }
+
+    fn preflight(
+        &mut self,
+        fence: WindowsPhysicalInputFence,
+        points: &[(i32, i32)],
+    ) -> Result<(), Reason> {
+        self.check_route(fence, points)
+    }
 
     fn mutate(
         &mut self,
@@ -381,7 +435,21 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
         cursor: Option<(i32, i32)>,
         cleanup_only: bool,
     ) -> Result<MutationReceipt, Reason> {
-        let inputs = events.iter().copied().map(native_event).collect::<Vec<_>>();
+        // A held drag emits standalone moves. Preserve them under UI thread
+        // pressure; click batches still use their original move/down/up flags.
+        // Convert before the fence and avoid a heap allocation per waypoint.
+        let waypoint;
+        let batch;
+        let inputs: &[INPUT] = match events {
+            [Event::Move(x, y)] => {
+                waypoint = crate::input::drag_waypoint((*x, *y));
+                std::slice::from_ref(&waypoint)
+            }
+            _ => {
+                batch = events.iter().copied().map(native_event).collect::<Vec<_>>();
+                &batch
+            }
+        };
         let releases_only =
             cursor.is_none() && !events.is_empty() && events.iter().all(|event| event.is_release());
         // Prepare INPUT packets before the last fence. Dispatch contains only
@@ -447,6 +515,23 @@ fn native_event(event: Event) -> INPUT {
                 },
             },
         },
+        Event::Wheel(delta, horizontal) => INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: 0,
+                    dy: 0,
+                    mouseData: delta as u32,
+                    dwFlags: if horizontal {
+                        MOUSEEVENTF_HWHEEL
+                    } else {
+                        MOUSEEVENTF_WHEEL
+                    },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        },
         Event::Move(x, y) => click_input_batch((x, y), "left")[0],
         Event::Mouse(button, up) => click_input_batch(
             (0, 0),
@@ -494,7 +579,26 @@ impl<B: InputBackend> Transaction<'_, B> {
         {
             return Err(Reason::InjectionIncomplete);
         }
+        if !events.is_empty()
+            && (matches!(
+                self.outcome.operation,
+                WindowsGuardedInputOperation::Keypress | WindowsGuardedInputOperation::KeySequence
+            ) || events
+                .iter()
+                .any(|e| matches!(e, Event::Mouse(..) | Event::Move(..) | Event::Wheel(..))))
+        {
+            self.note_batch();
+        }
         Ok(())
+    }
+
+    fn note_batch(&mut self) {
+        let Ok(now) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) else {
+            return;
+        };
+        self.outcome
+            .native_batches
+            .push((now.as_millis() as u64, self.point));
     }
 
     fn cleanup(&mut self) -> Result<(), Reason> {
@@ -510,6 +614,11 @@ impl<B: InputBackend> Transaction<'_, B> {
         let receipt = self
             .backend
             .mutate(self.fence, self.point, &events, None, true)?;
+        if self.outcome.operation == WindowsGuardedInputOperation::Keypress
+            && receipt.inserted == receipt.requested
+        {
+            self.note_batch();
+        }
         self.outcome.cleanup_requested_events += receipt.requested;
         self.outcome.cleanup_inserted_events += receipt.inserted;
         // One bounded release-only batch, no retry and no new down/move/text.
@@ -615,12 +724,117 @@ fn run_click<B: InputBackend>(
     transaction.finish(result)
 }
 
+fn run_scroll<B: InputBackend>(
+    backend: &mut B,
+    fence: WindowsPhysicalInputFence,
+    point: (i32, i32),
+    delta: (i32, i32),
+) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
+    let mut tx = Transaction {
+        backend,
+        fence,
+        point: Some(point),
+        outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Scroll),
+        pending_releases: Vec::new(),
+    };
+    let result = (|| {
+        let (amount, horizontal) = match delta {
+            (x, 0) if (1..=12).contains(&x.unsigned_abs()) => (x, true),
+            (0, y) if (1..=12).contains(&y.unsigned_abs()) => (-y, false),
+            _ => return Err(Reason::InvalidRequest),
+        };
+        tx.mutate(&[], Some(point))?;
+        // One detent per guarded mutation. Blender counts separate wheel messages.
+        for _ in 0..amount.unsigned_abs() {
+            tx.mutate(&[Event::Wheel(amount.signum() * 120, horizontal)], None)?;
+        }
+        Ok(())
+    })();
+    tx.finish(result)
+}
+
+/// Schedule the start of the final guard, not an extra delay after it.
+/// All points retain their original time origin. A short guard-cost estimate
+/// compensates for load, while a bounded floor prevents a late wake from
+/// immediately dumping multiple moves into the application's message queue.
+struct DragPacer {
+    start: u64,
+    duration: u64,
+    moves: u64,
+    previous: u64,
+    guard_cost: u64,
+}
+
+impl DragPacer {
+    fn new(start: u64, duration: u64, moves: usize) -> Self {
+        Self {
+            start,
+            duration,
+            moves: moves as u64,
+            previous: start,
+            guard_cost: 0,
+        }
+    }
+
+    fn after_press(began: u64, pressed: u64, duration: u64, moves: usize) -> Self {
+        // The first move pays the same native recipient proof as button down.
+        // Use that measured cost instead of a zero estimate until the first
+        // move lands. The existing lead cap, final guard and release still apply.
+        let mut pacer = Self::new(pressed, duration, moves);
+        if moves >= 8 {
+            pacer.guard_cost = pressed.saturating_sub(began).min(24);
+        }
+        pacer
+    }
+    #[allow(dead_code)]
+    fn deadline(&self, index: usize) -> u64 {
+        self.deadline_with_offset(index, 0)
+    }
+
+    fn deadline_with_offset(&self, index: usize, offset: u64) -> u64 {
+        let slot = self.duration / self.moves;
+        let nominal = self
+            .start
+            .saturating_add(self.duration * index as u64 / self.moves);
+        // A final waypoint may never end a hold early. Do not extend a
+        // gesture's requested deadline or add a second validation after it.
+        if index as u64 == self.moves || slot < 8 {
+            return nominal;
+        }
+        let lead = self.guard_cost.min(slot / 3).min(12);
+        let floor = self.previous.saturating_add((slot / 4).min(8));
+        nominal
+            .saturating_add(offset)
+            .saturating_sub(lead)
+            .max(floor)
+            .min(self.start.saturating_add(self.duration))
+    }
+
+    fn delivered(&mut self, began: u64, finished: u64) {
+        let cost = finished.saturating_sub(began).min(24);
+        self.guard_cost = (self.guard_cost * 3 + cost + 2) / 4;
+        self.previous = finished;
+    }
+}
+
+#[allow(dead_code)]
 fn run_drag<B: InputBackend>(
     backend: &mut B,
     fence: WindowsPhysicalInputFence,
     points: &[(i32, i32)],
     duration_ms: u64,
     button: WindowsPointerButton,
+) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
+    run_drag_with_feedback(backend, fence, points, duration_ms, button, || None)
+}
+
+fn run_drag_with_feedback<B: InputBackend>(
+    backend: &mut B,
+    fence: WindowsPhysicalInputFence,
+    points: &[(i32, i32)],
+    duration_ms: u64,
+    button: WindowsPointerButton,
+    mut frame_age: impl FnMut() -> Option<(u64, u64)>,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     let mut transaction = Transaction {
         backend,
@@ -638,18 +852,41 @@ fn run_drag<B: InputBackend>(
         }
         // Prove the complete bounded path before even moving the cursor. These
         // checks do not replace the final check before every actual mutation.
-        for &point in points {
-            transaction.backend.check(fence, Some(point))?;
-        }
+        transaction.backend.preflight(fence, points)?;
         let start = points[0];
         transaction.mutate(&[], Some(start))?;
+        let press_began = transaction.backend.elapsed_ms();
         transaction.mutate(&[Event::Mouse(button, false)], None)?;
-        let started = transaction.backend.elapsed_ms();
+        let mut pacer = DragPacer::after_press(
+            press_began,
+            transaction.backend.elapsed_ms(),
+            duration_ms,
+            points.len() - 1,
+        );
+        let mut feedback = Backpressure::default();
+        let step_ms = duration_ms / pacer.moves;
         for (index, &point) in points.iter().enumerate().skip(1) {
-            let deadline =
-                started.saturating_add(duration_ms * index as u64 / (points.len() - 1) as u64);
+            let offset = if step_ms >= 8 && pacer.moves >= 8 && button == WindowsPointerButton::Left
+            {
+                feedback.adjust(
+                    frame_age(),
+                    step_ms,
+                    pacer.moves - index as u64,
+                    transaction.backend.elapsed_ms().saturating_sub(pacer.start),
+                )
+            } else {
+                0
+            };
+            let deadline = pacer.deadline_with_offset(index, offset);
             while transaction.backend.elapsed_ms() < deadline {
-                transaction.backend.check(fence, transaction.point)?;
+                // A move always has a fresh final check. Avoid doing the same
+                // desktop walk twice during the last interruptible wait slice.
+                if transaction.backend.interrupted() {
+                    return Err(Reason::Interrupted);
+                }
+                if deadline.saturating_sub(transaction.backend.elapsed_ms()) > 20 {
+                    transaction.backend.check(fence, transaction.point)?;
+                }
                 transaction.backend.pause(
                     deadline
                         .saturating_sub(transaction.backend.elapsed_ms())
@@ -657,7 +894,12 @@ fn run_drag<B: InputBackend>(
                 );
             }
             transaction.point = Some(point);
+            let began = transaction.backend.elapsed_ms();
             transaction.mutate(&[Event::Move(point.0, point.1)], None)?;
+            pacer.delivered(began, transaction.backend.elapsed_ms());
+        }
+        if feedback.stats.sampled_moves > 0 {
+            transaction.outcome.drag_feedback = Some(feedback.stats);
         }
         transaction.mutate(&[Event::Mouse(button, true)], None)
     })();
@@ -998,6 +1240,22 @@ pub fn send_guarded_click(
     )
 }
 
+/// Deliver signed line steps (positive down/right) to one verified window.
+pub fn send_guarded_scroll(
+    fence: WindowsPhysicalInputFence,
+    point: (i32, i32),
+    delta: (i32, i32),
+    input_available: impl FnMut() -> Result<(), UiaError>,
+    interrupted: impl FnMut() -> bool,
+) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
+    with_native_backend(
+        WindowsGuardedInputOperation::Scroll,
+        input_available,
+        interrupted,
+        |backend| run_scroll(backend, fence, point, delta),
+    )
+}
+
 /// Delivers an already observed, bounded physical path without activation.
 /// Every point is preflighted and every move/down/up has a fresh native fence.
 pub fn send_guarded_drag(
@@ -1008,11 +1266,39 @@ pub fn send_guarded_drag(
     input_available: impl FnMut() -> Result<(), UiaError>,
     interrupted: impl FnMut() -> bool,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
+    send_guarded_drag_with_feedback(
+        fence,
+        points,
+        duration_ms,
+        button,
+        input_available,
+        interrupted,
+        || None,
+    )
+}
+
+/// As for send_guarded_drag. The optional clock returns (sequence, age in
+/// milliseconds) from the owning capture session, never an authorization.
+pub fn send_guarded_drag_with_feedback(
+    fence: WindowsPhysicalInputFence,
+    points: &[(i32, i32)],
+    duration_ms: u64,
+    button: WindowsPointerButton,
+    input_available: impl FnMut() -> Result<(), UiaError>,
+    interrupted: impl FnMut() -> bool,
+    frame_age: impl FnMut() -> Option<(u64, u64)>,
+) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     with_native_backend(
         WindowsGuardedInputOperation::Drag,
         input_available,
         interrupted,
-        |backend| run_drag(backend, fence, points, duration_ms, button),
+        |backend| {
+            // Keep input deadlines competitive with the recorder, including
+            // the final owned-button release. All dispatch fences stay live.
+            crate::cadence::with_capture_priority(|| {
+                run_drag_with_feedback(backend, fence, points, duration_ms, button, frame_age)
+            })
+        },
     )
 }
 

@@ -106,3 +106,43 @@ fn linux_probe_detects_docker_container_codex_and_display_states() {
         serde_json::json!(["ci", "codex_sandbox"])
     );
 }
+
+#[cfg(windows)]
+#[rstest]
+fn fast_active_probe_agrees_with_full_authority_report() {
+    for foreground in [false, true] {
+        for state in [
+            Ok(super::WINDOWS_SESSION_ACTIVE),
+            Ok(super::WINDOWS_SESSION_DISCONNECTED),
+            Err(String::from("unavailable")),
+        ] {
+            for desktop in [
+                Ok(Some("Default".to_string())),
+                Ok(Some("Locked".to_string())),
+                Ok(None),
+                Err("denied".to_string()),
+            ] {
+                for owns in [true, false] {
+                    for input_surface in [Ok(()), Err("unavailable".to_string())] {
+                        let probe = super::WindowsDesktopProbe {
+                            state: state.clone(),
+                            foreground,
+                            input_surface,
+                            station: Ok(Some("WinSta0".to_string())),
+                            receives_input: Ok(owns),
+                            thread_desktop: Ok(Some("default".to_string())),
+                            input_desktop: desktop.clone(),
+                        };
+                        let report = probe.diagnostic();
+                        assert_eq!(probe.desktop_ready(), report["success"] == true);
+                        assert_eq!(
+                            probe.observation_ready(),
+                            report["observation_ready"] == true
+                        );
+                        assert_eq!(probe.input_ready(), report["input_ready"] == true);
+                    }
+                }
+            }
+        }
+    }
+}

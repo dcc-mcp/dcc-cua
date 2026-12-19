@@ -5,7 +5,7 @@
 //! agents (`WinSta0\exebox-*`, WSL, Codex CLI, IDE terminals) can always reach
 //! the Resident Host named pipe / socket without manual startup.
 
-use crate::cli_args::{flag_value, has_flag};
+use crate::cli_args::has_flag;
 use serde_json::{Value, json};
 use std::error::Error;
 use std::path::Path;
@@ -18,25 +18,73 @@ pub(crate) const MACOS_LAUNCH_AGENT_LABEL: &str = "com.dcc-mcp.dcc-cua-host";
 #[cfg(any(target_os = "linux", test))]
 pub(crate) const LINUX_SYSTEMD_UNIT: &str = "dcc-cua-host.service";
 
+/// Build a persistent task from the installed entry point and original host-install
+/// flags. An updater must pass the destination captured before self-replacement,
+/// never the worker's current_exe or the endpoint used to probe the old host.
 #[cfg(any(target_os = "windows", test))]
-pub(crate) fn build_windows_schtasks_create_args(
-    exe: &Path,
-    endpoint: Option<&str>,
-) -> Vec<String> {
-    let mut tr = format!("\"{}\" host --keep-awake", exe.display());
-    if let Some(ep) = endpoint {
-        tr.push_str(&format!(" --endpoint \"{}\"", ep));
+pub(crate) struct WindowsRegistration<'a> {
+    executable: &'a Path,
+    endpoint: Option<String>,
+    start_now: bool,
+}
+
+#[cfg(any(target_os = "windows", test))]
+impl<'a> WindowsRegistration<'a> {
+    pub(crate) fn from_install_flags(
+        installed_exe: &'a Path,
+        flags: &[String],
+    ) -> Result<Self, String> {
+        // A renamed updater (e.g. dcc-cua-next.exe) may disappear after handoff.
+        // Never guess a sibling executable or silently switch installations.
+        if !installed_exe.is_absolute()
+            || !installed_exe
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("dcc-cua.exe"))
+        {
+            return Err(
+                "host-install requires the absolute path of the installed dcc-cua.exe".into(),
+            );
+        }
+        let mut endpoints = crate::cli_args::checked_flag_values(flags, "--endpoint")?;
+        if endpoints.len() > 1 {
+            return Err("--endpoint must be supplied at most once".into());
+        }
+        // Only an explicit override survives logon. Even a session-shaped pipe
+        // can be deliberate, so never infer provenance from the pipe name.
+        let endpoint = endpoints.pop();
+        if let Some(value) = &endpoint
+            && (value.trim().is_empty() || value.contains(['"', '\r', '\n']))
+        {
+            return Err("invalid --endpoint for a Windows scheduled task".into());
+        }
+        Ok(Self {
+            executable: installed_exe,
+            endpoint,
+            start_now: !has_flag(flags, "--no-start"),
+        })
     }
-    vec![
-        "/Create".into(),
-        "/SC".into(),
-        "ONLOGON".into(),
-        "/TN".into(),
-        WINDOWS_TASK_NAME.into(),
-        "/TR".into(),
-        tr,
-        "/F".into(),
-    ]
+
+    pub(crate) fn run_args(&self) -> Option<[&'static str; 3]> {
+        self.start_now.then_some(["/Run", "/TN", WINDOWS_TASK_NAME])
+    }
+
+    pub(crate) fn create_args(&self) -> Vec<String> {
+        let mut tr = format!("\"{}\" host --keep-awake", self.executable.display());
+        if let Some(ep) = &self.endpoint {
+            tr.push_str(&format!(" --endpoint \"{ep}\""));
+        }
+        vec![
+            "/Create".into(),
+            "/SC".into(),
+            "ONLOGON".into(),
+            "/TN".into(),
+            WINDOWS_TASK_NAME.into(),
+            "/TR".into(),
+            tr,
+            "/F".into(),
+        ]
+    }
 }
 
 #[cfg(any(target_os = "macos", test))]
@@ -123,42 +171,48 @@ pub(crate) fn is_ignorable_teardown_error(stdout: &str, stderr: &str) -> bool {
     .any(|needle| combined.contains(needle))
 }
 
-pub(crate) fn install(flags: &[String]) -> Result<Value, Box<dyn Error>> {
-    let exe = std::env::current_exe()?;
-    let endpoint = flag_value(flags, "--endpoint");
-    let start_now = !has_flag(flags, "--no-start");
-
-    #[cfg(target_os = "windows")]
-    {
-        let args = build_windows_schtasks_create_args(&exe, endpoint.as_deref());
-        let output = Command::new("schtasks").args(&args).output()?;
+#[cfg(target_os = "windows")]
+impl WindowsRegistration<'_> {
+    pub(crate) fn register(self) -> std::io::Result<Value> {
+        let output = Command::new("schtasks").args(self.create_args()).output()?;
         if !output.status.success() {
-            return Err(format_command_failure("schtasks /Create", &output).into());
+            return Err(std::io::Error::other(format_command_failure(
+                "schtasks /Create",
+                &output,
+            )));
         }
-        let mut started = false;
-        if start_now {
-            let run_out = Command::new("schtasks")
-                .args(["/Run", "/TN", WINDOWS_TASK_NAME])
-                .output()?;
+        if let Some(args) = self.run_args() {
+            let run_out = Command::new("schtasks").args(args).output()?;
             if !run_out.status.success() {
-                return Err(format!(
+                return Err(std::io::Error::other(format!(
                     "{} (scheduled task {WINDOWS_TASK_NAME} was registered)",
                     format_command_failure("schtasks /Run", &run_out)
-                )
-                .into());
+                )));
             }
-            started = true;
         }
         Ok(json!({
             "type": "host_service_installed",
             "platform": "windows",
             "backend": "schtasks",
             "service_name": WINDOWS_TASK_NAME,
-            "executable": exe.display().to_string(),
-            "endpoint": endpoint,
-            "started": started,
+            "executable": self.executable.display().to_string(),
+            "endpoint": self.endpoint,
+            "started": self.start_now,
         }))
     }
+}
+
+#[cfg(target_os = "windows")]
+pub(crate) fn install(flags: &[String]) -> Result<Value, Box<dyn Error>> {
+    let exe = std::env::current_exe()?;
+    Ok(WindowsRegistration::from_install_flags(&exe, flags)?.register()?)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn install(flags: &[String]) -> Result<Value, Box<dyn Error>> {
+    let exe = std::env::current_exe()?;
+    let endpoint = crate::cli_args::flag_value(flags, "--endpoint");
+    let start_now = !has_flag(flags, "--no-start");
 
     #[cfg(target_os = "macos")]
     {

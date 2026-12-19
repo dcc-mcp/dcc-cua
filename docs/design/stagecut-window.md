@@ -5,6 +5,8 @@ StageCut can consume verified captures offline. Existing native MP4 recording
 works without StageCut. Never point StageCut at the desktop or switch capture
 providers when a DCC-CUA call is denied.
 
+For scoped Windows key, mouse and wheel playback, see the [native input timeline](native-input-timeline.md).
+
 ## One-step recording
 
 Run from the project root. Pick a new directory and the exact, previously
@@ -60,6 +62,21 @@ and does not need x86 NASM.
 python scripts/cua_capture_build.py --target-dir $buildDir --nasm $nasm
 ```
 
+For local profiling add `--profile dev`. The same object checks run on the
+debug binary. Keep the returned build receipt with each take. A fast recorder
+can still be limited by an idle source, an occluded window or a busy encoder.
+The MP4 nominal FPS alone does not measure delivery.
+
+The encoder uses buffer-based rate control and keeps admitted samples during
+large viewport changes. Output bitrate can vary. The bounded queue and file
+size limits remain in effect. The final manifest records
+`capture_provenance.frame_delivery.missing_source_sequences` between
+encoder inputs within each uninterrupted range and
+`empty_encoder_samples` for inputs with no encoded payload. Neither
+counter detects a compositor that never supplied a frame. Compare actual
+capture timestamps with the physical button-down and button-up times and
+inspect the pixels for visible motion. Check the scan layer separately.
+
 The encoder converts verified BGRA sources to I420 using cached sample columns
 and reusable planes. One row pair is converted at a time.
 Neither the admission fence nor the cancellation and evidence rules change.
@@ -73,6 +90,25 @@ start the silent recorder with empty parameters, check state and stop it before
 closing the task. Keep each new take in a separate output directory. Keep the
 original `showcase.mp4`, `showcase.capture.jsonl` and `showcase.manifest.json`
 together.
+
+### Measuring high-load viewport capture
+
+For repeated Windows viewport checks during recording, request both live and recording methods on the same authorized task. After workspace preflight and a fresh exact-window snapshot, start live observation at 30 fps with a maximum dimension covering the physical window (up to 4096), then start recording with empty parameters. Verify active status and the live frame sequence in each snapshot. End recording before stopping the live source. Do not substitute a cached observation ID or bypass a failed visibility or foreground check.
+
+Use `python scripts/measure_wgc_input.py <showcase.manifest.json>` to verify
+the finalized frame and input sidecars and inspect each gesture. Compare
+`intervals.gaps_at_least_100ms` only with runs using the same millisecond
+and gesture-boundary convention. `compositor_gaps_at_least_100ms` counts
+only exact internal clock differences. An empty source interval is a single
+boundary gap, and no frame is synthesized for it.
+
+On supported Windows hardware, live captures use a private D3D11 completion
+event as a wake hint. Only a successful Map permits readback. The
+`gpu_event_wait_us` measurement is included in `gpu_copy_map_us`.
+The optional `pool_stats` describes the frame pool before publication,
+including superseded samples and frames discovered by a timeout probe.
+These are distinct from recorder-ingress sequence gaps. Older recordings
+without instrumentation have unknown event counts.
 
 The optional offline bridge requires Python 3.11+, ffprobe, ffmpeg, StageCut
 with encode-capture and its matching FFmpeg shared libraries. Use a trusted

@@ -44,19 +44,30 @@ impl<'a> MappedBgra<'a> {
     }
 
     fn write(&self, destination: &mut [MaybeUninit<u8>]) {
-        assert_eq!(destination.len(), self.len());
+        // SAFETY: exclusive storage of exactly destination.len() bytes.
+        unsafe { self.copy_to(destination.as_mut_ptr().cast(), destination.len()) }
+    }
+
+    fn overwrite(&self, destination: &mut [u8]) {
+        // SAFETY: exclusive storage of exactly destination.len() bytes.
+        unsafe { self.copy_to(destination.as_mut_ptr(), destination.len()) }
+    }
+
+    // SAFETY: destination must be writable for length bytes and disjoint from the mapped texture.
+    unsafe fn copy_to(&self, destination: *mut u8, length: usize) {
+        assert_eq!(length, self.len());
         let source = self.mapped.pData.cast::<u8>();
         let stride = self.mapped.RowPitch as usize;
         // SAFETY: new validated all offsets. The output is a separate allocation
         // of exactly the tight pixel length. Every byte is initialized once.
         unsafe {
             if stride == self.row_bytes {
-                std::ptr::copy_nonoverlapping(source, destination.as_mut_ptr().cast(), self.len());
+                std::ptr::copy_nonoverlapping(source, destination, self.len());
             } else {
-                for (row, output) in destination.chunks_exact_mut(self.row_bytes).enumerate() {
+                for row in 0..self.height {
                     std::ptr::copy_nonoverlapping(
                         source.add(row * stride),
-                        output.as_mut_ptr().cast(),
+                        destination.add(row * self.row_bytes),
                         self.row_bytes,
                     );
                 }
@@ -66,11 +77,11 @@ impl<'a> MappedBgra<'a> {
 }
 
 pub(super) trait ReadbackBuffer: AsRef<[u8]> {
-    fn copy_rows(rows: &MappedBgra<'_>) -> Self;
+    fn copy_rows(rows: &MappedBgra<'_>, pool: &mut SharedSlots) -> Self;
 }
 
 impl ReadbackBuffer for Vec<u8> {
-    fn copy_rows(rows: &MappedBgra<'_>) -> Self {
+    fn copy_rows(rows: &MappedBgra<'_>, _pool: &mut SharedSlots) -> Self {
         let mut pixels = Vec::with_capacity(rows.len());
         rows.write(&mut pixels.spare_capacity_mut()[..rows.len()]);
         // SAFETY: write initialized exactly this many bytes.
@@ -79,11 +90,36 @@ impl ReadbackBuffer for Vec<u8> {
     }
 }
 
+// The watch receiver normally owns the latest frame; the encoder can
+// retain the preceding one. Bound retention by both count and byte size.
+// There is no lookup by timestamp or fallback to existing pixels.
+#[derive(Default)]
+pub(super) struct SharedSlots {
+    slots: [Option<Arc<[u8]>>; 3],
+    next: usize,
+}
+
 impl ReadbackBuffer for Arc<[u8]> {
-    fn copy_rows(rows: &MappedBgra<'_>) -> Self {
+    fn copy_rows(rows: &MappedBgra<'_>, pool: &mut SharedSlots) -> Self {
+        let reusable = rows.len() <= 48 * 1024 * 1024 / pool.slots.len();
+        if reusable {
+            for slot in pool.slots.iter_mut().flatten() {
+                if slot.len() == rows.len()
+                    && let Some(out) = Arc::get_mut(slot)
+                {
+                    rows.overwrite(out);
+                    return Arc::clone(slot);
+                }
+            }
+        }
         let mut pixels = Arc::<[u8]>::new_uninit_slice(rows.len());
         rows.write(Arc::get_mut(&mut pixels).expect("new frame has a single owner"));
         // SAFETY: write initialized the complete slice, including alpha.
-        unsafe { pixels.assume_init() }
+        let pixels = unsafe { pixels.assume_init() };
+        if reusable {
+            pool.slots[pool.next] = Some(Arc::clone(&pixels));
+            pool.next = (pool.next + 1) % pool.slots.len();
+        }
+        pixels
     }
 }

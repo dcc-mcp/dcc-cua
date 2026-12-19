@@ -5,11 +5,8 @@ use std::io::Cursor;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::FenceError;
-use rstest::rstest;
-use serde_json::{Value, json};
-
 use super::*;
+use crate::FenceError;
 use crate::contracts::{
     DEFAULT_SNAPSHOT_MAX_DEPTH, DEFAULT_SNAPSHOT_MAX_ELEMENTS, MAX_SNAPSHOT_DEPTH,
     MAX_SNAPSHOT_ELEMENTS, MAX_TEXT_UTF16_UNITS, MOUSE_CURSOR_THEME,
@@ -25,12 +22,16 @@ use crate::interactive_desktop::{
     require_window_activation_from, windows_diagnostic_base,
     windows_diagnostic_with_thread_fallback,
 };
+use crate::live_observation::EncodedPngCache;
 use crate::live_observation::{
     CaptureFailureDisposition, LiveObservation, LiveObservationFence, LiveObservationFrame,
     LiveObservationStatus, decode_png_to_bgra, observation_sequence_fence, terminal_capture_error,
     wait_for_latest_frame,
 };
 use crate::policy::*;
+use crate::runtime::session::observation::live_snapshot::EncodedLiveSnapshot;
+use rstest::rstest;
+use serde_json::{Value, json};
 
 #[rstest]
 fn bounded_jsonl_reader_accepts_limit_and_resynchronizes_after_oversize() {
@@ -2109,3 +2110,91 @@ fn map_windows_unicode_typing_error_maps_invalid_and_send_input_failures() {
 }
 
 mod sdk_action_contract;
+
+#[rstest]
+fn exact_live_png_preserves_odd_rows_alpha_and_rgb_digest() {
+    let size = (513_u32, 257_u32);
+    let mut source = Vec::new();
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            source.extend_from_slice(&[x as u8, y as u8, (x ^ y) as u8, (x + y) as u8]);
+        }
+    }
+    let (png, digest) = encode_live_decision(&source, size, size, false).unwrap();
+    assert_eq!(
+        digest,
+        dcc_cua_protocol::visual_servo::bgra_rgb_digest(&source)
+    );
+    let mut reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
+    let mut rgba = vec![0; reader.output_buffer_size()];
+    let decoded = reader.next_frame(&mut rgba).unwrap();
+    assert_eq!((decoded.width, decoded.height), size);
+    assert_eq!(decoded.color_type, png::ColorType::Rgba);
+    for (pixel, actual) in source
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(rgba.as_chunks::<4>().0.iter())
+    {
+        assert_eq!(*actual, [pixel[2], pixel[1], pixel[0], pixel[3]]);
+    }
+    assert!(encode_live_decision(&source[1..], size, size, false).is_err());
+}
+
+mod driver_factory;
+
+#[rstest]
+fn only_bounded_extra_startup_time_is_accepted() {
+    for (value, expected) in [
+        (None, 15_000),
+        (Some("bad"), 15_000),
+        (Some("999"), 15_000),
+        (Some("60000"), 60_000),
+        (Some("999999"), 90_000),
+    ] {
+        assert_eq!(crate::parse_window_budget(value), expected);
+    }
+}
+
+fn frame(sequence: u64, alpha: u8) -> Arc<LiveObservationFrame> {
+    Arc::new(LiveObservationFrame::new(
+        sequence,
+        vec![8, 4, 2, alpha],
+        1,
+        1,
+        Instant::now(),
+    ))
+}
+
+#[rstest]
+#[tokio::test]
+async fn live_snapshot_reuses_only_identical_pixels_and_advances_evidence() {
+    let cache = EncodedPngCache::default();
+    let encode =
+        |seq, alpha| EncodedLiveSnapshot::encode(frame(seq, alpha), 32, true, cache.clone());
+    let first = encode(1, 70).await.unwrap();
+    let second = encode(2, 70).await.unwrap();
+    assert!(!first.reused_png && second.reused_png);
+    assert_eq!(first.data, second.data);
+    assert_eq!(second.frame.sequence(), 2);
+    assert_eq!(cache.lock().unwrap().as_ref().unwrap().frame.sequence(), 2);
+    let third = encode(3, 71).await.unwrap();
+    assert_eq!(third.frame_digest, first.frame_digest);
+    assert!(
+        !third.reused_png,
+        "an alpha-only change invalidates the cache"
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn live_snapshot_late_encoder_cannot_rewind_the_change_baseline() {
+    let cache = EncodedPngCache::default();
+    let encode =
+        |seq, alpha| EncodedLiveSnapshot::encode(frame(seq, alpha), 32, true, cache.clone());
+    encode(4, 70).await.unwrap();
+    assert!(encode(3, 70).await.unwrap().reused_png);
+    assert!(!encode(2, 71).await.unwrap().reused_png);
+    assert_eq!(cache.lock().unwrap().as_ref().unwrap().frame.sequence(), 4);
+    assert!(encode(5, 70).await.unwrap().reused_png);
+}

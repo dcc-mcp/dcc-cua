@@ -1,3 +1,4 @@
+mod agent_context;
 use super::*;
 use crate::endpoint::endpoint_singleton_name;
 #[cfg(unix)]

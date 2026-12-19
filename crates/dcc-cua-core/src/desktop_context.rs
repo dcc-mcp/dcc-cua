@@ -65,46 +65,55 @@ fn user_object_name(
     object: windows_sys::Win32::Foundation::HANDLE,
     description: &str,
 ) -> Result<Option<String>, String> {
-    use std::{mem, ptr};
+    use std::mem;
     use windows_sys::Win32::{
         Foundation::ERROR_INSUFFICIENT_BUFFER,
         System::StationsAndDesktops::{GetUserObjectInformationW, UOI_NAME},
     };
 
+    // Current window-station and desktop names normally fit on the stack.
+    // Read each name once and keep the size-checked retry for long names.
+    let mut local = [0u16; 64];
     let mut required_bytes = 0_u32;
-    // SAFETY: the null buffer is an explicit size query for this borrowed handle.
-    let queried = unsafe {
-        GetUserObjectInformationW(object, UOI_NAME, ptr::null_mut(), 0, &mut required_bytes)
-    };
-    // Capture GetLastError immediately: a denied query must remain an error,
-    // rather than being silently represented as an unknown name.
-    if queried == 0 {
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() != Some(ERROR_INSUFFICIENT_BUFFER as i32) {
-            return Err(error.to_string());
+    let read = |out: &mut [u16], required_bytes: &mut u32| -> Result<usize, std::io::Error> {
+        let capacity = u32::try_from(mem::size_of_val(out)).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "object name too long")
+        })?;
+        // SAFETY: the borrowed handle is queried only for its name, and
+        // capacity is the writable byte extent of the whole supplied slice.
+        let ok = unsafe {
+            GetUserObjectInformationW(
+                object,
+                UOI_NAME,
+                out.as_mut_ptr().cast(),
+                capacity,
+                required_bytes,
+            )
+        };
+        if ok == 0 {
+            return Err(std::io::Error::last_os_error());
         }
-    }
-    if required_bytes < mem::size_of::<u16>() as u32 {
+        if *required_bytes > capacity || !required_bytes.is_multiple_of(2) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "invalid user object name length",
+            ));
+        }
+        Ok(*required_bytes as usize / 2)
+    };
+    let mut heap;
+    let buffer: &[u16] = match read(&mut local, &mut required_bytes) {
+        Ok(n) => &local[..n],
+        Err(error) if error.raw_os_error() == Some(ERROR_INSUFFICIENT_BUFFER as i32) => {
+            heap = vec![0u16; (required_bytes as usize).div_ceil(2)];
+            let n = read(&mut heap, &mut required_bytes).map_err(|error| error.to_string())?;
+            &heap[..n]
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    if buffer.is_empty() {
         return Ok(None);
     }
-
-    let units = (required_bytes as usize).div_ceil(mem::size_of::<u16>());
-    let mut buffer = vec![0_u16; units];
-    // SAFETY: the buffer is writable for the reported size and the output length
-    // pointer is valid for the duration of the call.
-    let succeeded = unsafe {
-        GetUserObjectInformationW(
-            object,
-            UOI_NAME,
-            buffer.as_mut_ptr().cast(),
-            required_bytes,
-            &mut required_bytes,
-        )
-    } != 0;
-    if !succeeded {
-        return Err(std::io::Error::last_os_error().to_string());
-    }
-
     let length = buffer
         .iter()
         .position(|value| *value == 0)

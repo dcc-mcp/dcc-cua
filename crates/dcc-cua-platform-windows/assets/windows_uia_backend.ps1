@@ -1871,6 +1871,26 @@ function Invoke-Action($element, $scopedRoot) {
     if (-not [bool]$expectation.ok) { return $expectation }
     $pattern = $null
     if ($element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+      if ($payload.action.delivery_mode -eq 'background' -and
+          $element.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
+          $element.Current.NativeWindowHandle -eq 0 -and
+          ('DccCuaBackgroundButton' -as [type])) {
+        $button = @{
+          hwnd = [IntPtr]::new([long]$scopedRoot.Current.NativeWindowHandle)
+          rootPid = [int]$scopedRoot.Current.ProcessId
+          elementPid = [int]$element.Current.ProcessId
+          runtime = [int[]]$element.GetRuntimeId()
+          name = [string]$element.Current.Name
+          automationId = [string]$element.Current.AutomationId
+          className = [string]$element.Current.ClassName
+        }
+        # Never fall through to a second dispatch on failure or timeout.
+        $outcome = Invoke-UiaPatternWithTimeout 'param($b) [DccCuaBackgroundButton]::Invoke($b.hwnd,$b.rootPid,$b.elementPid,$b.runtime,$b.name,$b.automationId,$b.className)' $button $patternTimeoutMs
+        if (-not [bool]$outcome.completed) {
+          return @{ok = $true; status = "pending"; modal_may_have_opened = $true; via = "ui-automation"; timeout_ms = [int]$outcome.timeout_ms; message = "Background UIA invocation pending. Verify before any further action."}
+        }
+        return @{ok = $true; message = "invoked control with UIA automatic focus disabled"}
+      }
       try {
         $outcome = Invoke-UiaPatternWithTimeout 'param($pattern) $pattern.Invoke()' $pattern $patternTimeoutMs
         if (-not [bool]$outcome.completed) {

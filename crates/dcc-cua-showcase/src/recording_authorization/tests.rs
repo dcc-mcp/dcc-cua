@@ -151,3 +151,55 @@ fn retained_deadline_cannot_extend_a_shorter_epoch_lease() {
     std::thread::sleep(Duration::from_millis(70));
     assert!(authority.with_active(|| ()).is_err());
 }
+
+#[rstest]
+fn concurrent_capture_and_encoder_drain_before_revocation_returns() {
+    let task = Arc::new(RecordingAuthorization::with_clock(100, Arc::new(|| 1)));
+    let stream = RecordingAuthorization::recording_local(task.clone());
+    let (entered, ready) = std::sync::mpsc::channel();
+    let (finish, wait) = std::sync::mpsc::channel();
+    let (revoked, done) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        let encoder = stream.admit().unwrap();
+        let source = stream.clone();
+        scope.spawn(move || {
+            let _frame = source.admit().unwrap();
+            entered.send(()).unwrap();
+            wait.recv_timeout(Duration::from_secs(5)).unwrap();
+        });
+        ready
+            .recv_timeout(Duration::from_secs(3))
+            .expect("capture stalled behind encoder");
+        let owner = task.clone();
+        scope.spawn(move || {
+            owner.revoke();
+            revoked.send(()).unwrap();
+        });
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !task.gate.lock().unwrap().revoked {
+            assert!(Instant::now() < deadline);
+            std::thread::yield_now();
+        }
+        assert!(stream.admit().is_err());
+        assert!(encoder.validate_current().is_err());
+        drop(encoder);
+        assert!(done.try_recv().is_err());
+        finish.send(()).unwrap();
+        done.recv_timeout(Duration::from_secs(3)).unwrap();
+    });
+}
+
+#[rstest]
+fn observed_expiry_stays_closed_after_rollback_even_with_an_inflight_frame() {
+    let clock = Arc::new(AtomicU64::new(1));
+    let read = clock.clone();
+    let stream =
+        RecordingAuthorization::with_clock(2, Arc::new(move || read.load(Ordering::SeqCst)));
+    let current = stream.admit().unwrap();
+    clock.store(2, Ordering::SeqCst);
+    assert!(current.validate_current().is_err());
+    clock.store(1, Ordering::SeqCst);
+    assert!(stream.admit().is_err());
+    drop(current);
+    assert!(stream.admit().is_err());
+}

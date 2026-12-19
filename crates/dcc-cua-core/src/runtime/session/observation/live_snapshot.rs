@@ -72,18 +72,37 @@ impl PublicationGuard {
     }
 }
 
-pub(super) struct EncodedLiveSnapshot {
-    pub(super) frame: Arc<LiveObservationFrame>,
-    pub(super) data: Vec<u8>,
-    pub(super) dimensions: (u32, u32),
-    pub(super) reused_png: bool,
-    pub(super) frame_digest: u64,
+pub(crate) struct EncodedLiveSnapshot {
+    pub(crate) frame: Arc<LiveObservationFrame>,
+    pub(crate) data: Vec<u8>,
+    pub(crate) dimensions: (u32, u32),
+    pub(crate) reused_png: bool,
+    pub(crate) frame_digest: u64,
     selected_at: Instant,
     encoded_at: Instant,
 }
 
+// Only Arc handles and scalar metadata move under the lock. Pixel comparison,
+// PNG copies and freeing the previous frame must not block the change reader.
+fn cache_decision(cache: &EncodedPngCache, next: CachedLivePng) {
+    let previous = {
+        let Ok(mut slot) = cache.lock() else {
+            return;
+        };
+        // A cancelled spawn_blocking encoder may finish after a later snapshot.
+        if slot
+            .as_ref()
+            .is_some_and(|prior| prior.frame.sequence() > next.frame.sequence())
+        {
+            return;
+        }
+        slot.replace(next)
+    };
+    drop(previous);
+}
+
 impl EncodedLiveSnapshot {
-    pub(super) async fn encode(
+    pub(crate) async fn encode(
         frame: Arc<LiveObservationFrame>,
         max_dimension: u32,
         physical: bool,
@@ -101,30 +120,31 @@ impl EncodedLiveSnapshot {
                 let digest = dcc_cua_protocol::visual_servo::bgra_rgb_digest(frame.bgra());
                 return Ok((Arc::clone(&frame), png.to_vec(), true, digest));
             }
-            if let Ok(mut cache) = encoded_cache.lock()
-                && let Some(entry) = cache.as_mut()
+            let cached = encoded_cache.lock().ok().and_then(|slot| slot.clone());
+            if let Some(mut entry) = cached
                 && entry.dimensions == dimensions
                 && entry.rgb == rgb
                 && entry.frame.dimensions() == source
                 && entry.frame.bgra() == frame.bgra()
             {
-                // Only bytes are reusable. Identity, sequence and freshness
-                // always come from the newly selected live frame.
-                // Associate the byte-identical baseline with the decision
-                // just returned, not the sequence of the original encoding.
+                // Reuse bytes only. All evidence comes from this new frame.
+                let data = entry.png.to_vec();
+                let digest = entry.digest;
                 entry.frame = Arc::clone(&frame);
-                return Ok((frame, entry.png.to_vec(), true, entry.digest));
+                cache_decision(&encoded_cache, entry);
+                return Ok((frame, data, true, digest));
             }
             let (png, digest) = encode_live_decision(frame.bgra(), source, dimensions, rgb)?;
-            if let Ok(mut cache) = encoded_cache.lock() {
-                *cache = Some(CachedLivePng {
+            cache_decision(
+                &encoded_cache,
+                CachedLivePng {
                     frame: Arc::clone(&frame),
                     dimensions,
                     rgb,
                     digest,
                     png: Arc::from(png.as_slice()),
-                });
-            }
+                },
+            );
             Ok::<_, ComputerUseError>((frame, png, false, digest))
         })
         .await

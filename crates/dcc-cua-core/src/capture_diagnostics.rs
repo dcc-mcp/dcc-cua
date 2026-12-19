@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use dcc_cua_protocol::frame_quality::{CaptureMode, FrameAssessment, assess_bgra};
 
 use crate::contracts::*;
-use crate::policy::encode_bgra_to_png;
+use crate::policy::{bgra_to_rgba, encode_bgra_to_png};
 
 #[derive(Debug, Serialize)]
 #[cfg_attr(not(windows), allow(dead_code))]
@@ -33,7 +33,7 @@ pub(crate) use crate::contracts::FramePurpose;
 pub(crate) struct EncodedPixelFrame {
     pub data: Vec<u8>,
     #[cfg_attr(not(windows), allow(dead_code))]
-    pub frame_digest: u64,
+    pub frame_digest: Option<u64>,
     pub diagnostics: Option<PixelBufferDiagnostics>,
 }
 
@@ -50,10 +50,17 @@ fn summarize_bgra(
     let started = Instant::now();
     let mut rgba_hash = Sha256::new();
     let mut histograms = std::array::from_fn(|_| vec![0_u64; 256]);
-    for pixel in bgra.as_chunks::<4>().0 {
-        rgba_hash.update([pixel[2], pixel[1], pixel[0], pixel[3]]);
-        for (channel, value) in pixel.iter().enumerate() {
-            histograms[channel][usize::from(*value)] += 1;
+    // Feed SHA-256 whole blocks instead of issuing one update per pixel.
+    let mut rgba = [0_u8; 4096];
+    for block in bgra.chunks(rgba.len()) {
+        let canonical = &mut rgba[..block.len()];
+        bgra_to_rgba(block, canonical);
+        rgba_hash.update(canonical);
+        for &[b, g, r, a] in block.as_chunks::<4>().0 {
+            histograms[0][usize::from(b)] += 1;
+            histograms[1][usize::from(g)] += 1;
+            histograms[2][usize::from(r)] += 1;
+            histograms[3][usize::from(a)] += 1;
         }
     }
     Ok(PixelBufferDiagnostics {
@@ -151,6 +158,38 @@ pub(crate) fn prepare_exact_visible_frame(
     )
 }
 
+// The publication digest and PNG consume the same immutable, already-redacted
+// bytes. Overlap the two passes on large frames without copying the buffer or
+// detaching work past the observation boundary.
+fn encode_publication(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    diagnostics: Option<&mut PixelBufferDiagnostics>,
+) -> ComputerUseResult<(Vec<u8>, u64)> {
+    let digest = || dcc_cua_protocol::visual_servo::bgra_rgb_digest(bgra);
+    std::thread::scope(|scope| {
+        let worker = if bgra.len() >= 4 * 1024 * 1024 {
+            std::thread::Builder::new().spawn_scoped(scope, digest).ok()
+        } else {
+            None
+        };
+        let started = Instant::now();
+        let data = encode_bgra_to_png(bgra, width, height)?;
+        if let Some(diagnostics) = diagnostics {
+            diagnostics.png_encoded = true;
+            diagnostics.png_encode_elapsed_micros = micros(started.elapsed());
+        }
+        let frame_digest = match worker {
+            Some(worker) => worker.join().map_err(|_| {
+                ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, "frame digest failed")
+            })?,
+            None => digest(),
+        };
+        Ok((data, frame_digest))
+    })
+}
+
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn prepare_exact_frame_with_mode(
     attempted_mode: CaptureMode,
@@ -171,21 +210,25 @@ pub(crate) fn prepare_exact_frame_with_mode(
             "exact capture requires a complete, nonempty BGRA frame",
         ));
     }
-    assess_frame_quality(attempted_mode, bgra, width, height)?;
-    let frame_digest = dcc_cua_protocol::visual_servo::bgra_rgb_digest(bgra);
+    // After length validation, one differing RGB pixel proves non-uniformity.
+    // Keep the protocol assessment for its size ceiling and full blank evidence.
+    // BI_RGB high-byte variation alone must never pass the quality gate.
+    let pixels = bgra.as_chunks::<4>().0;
+    let first = pixels[0];
+    if bgra.len() > dcc_cua_protocol::MAX_BINARY_FRAME_BYTES
+        || !pixels.iter().any(|pixel| pixel[..3] != first[..3])
+    {
+        assess_frame_quality(attempted_mode, bgra, width, height)?;
+    }
     let mut diagnostics = diagnostics_enabled
         .then(|| summarize_bgra(bgra, width, height, capture_to_raw_elapsed))
         .transpose()?;
-    let encode_started = Instant::now();
-    let data = if purpose == FramePurpose::Publication {
-        let data = encode_bgra_to_png(bgra, width, height)?;
-        if let Some(diagnostics) = &mut diagnostics {
-            diagnostics.png_encoded = true;
-            diagnostics.png_encode_elapsed_micros = micros(encode_started.elapsed());
+    let (data, frame_digest) = match purpose {
+        FramePurpose::Validation => (Vec::new(), None),
+        FramePurpose::Publication => {
+            let (data, digest) = encode_publication(bgra, width, height, diagnostics.as_mut())?;
+            (data, Some(digest))
         }
-        data
-    } else {
-        Vec::new()
     };
     Ok(EncodedPixelFrame {
         data,

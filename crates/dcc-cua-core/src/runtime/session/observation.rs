@@ -1,6 +1,6 @@
 use super::*;
 
-mod live_snapshot;
+pub(crate) mod live_snapshot;
 use live_snapshot::EncodedLiveSnapshot;
 
 fn live_snapshot_dimensions(
@@ -993,7 +993,7 @@ impl ComputerUseSession {
         self.observation = Some(observation.clone());
         #[cfg(windows)]
         {
-            self.latest_target_frame_digest = Some(final_capture.frame_digest);
+            self.latest_target_frame_digest = final_capture.frame_digest;
         }
         #[cfg(not(windows))]
         {
@@ -1260,7 +1260,7 @@ impl ComputerUseSession {
         };
         self.target = Some(after);
         self.observation = Some(observation.clone());
-        self.latest_target_frame_digest = Some(final_capture.frame_digest);
+        self.latest_target_frame_digest = final_capture.frame_digest;
         Ok(ComputerUseScreenshot {
             data: final_capture.data,
             observation,

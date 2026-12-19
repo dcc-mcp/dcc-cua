@@ -6,6 +6,8 @@ use std::sync::Arc;
 
 use super::*;
 
+mod recording;
+
 #[rstest]
 fn recording_authorization_expired_before_first_frame_creates_no_video() {
     let directory = std::env::temp_dir().join(format!(
@@ -149,6 +151,8 @@ async fn first_encoded_acknowledgement_matches_the_actual_first_sample_sidecar()
             published_qpc_100ns: 7_600_000,
             published_at_unix_ms: 50_750,
             calibration_bracket_ns: 50_000,
+            source_timing: None,
+            pool_stats: None,
             pipeline: NativeCapturePipelineTiming {
                 recording_precheck_us: 7,
                 exclusion_acquire_us: 11,
@@ -364,7 +368,8 @@ fn showcase_forwards_each_live_frame_sequence_at_most_once() {
     assert!(send_latest(
         &snapshot,
         &frame_sender,
-        &mut last_forwarded_sequence
+        &mut last_forwarded_sequence,
+        &AtomicU64::default(),
     ));
     let ShowcaseProducerEvent::Frame(frame) = frame_receiver.blocking_recv().unwrap() else {
         panic!("showcase should forward a frame event");
@@ -373,7 +378,8 @@ fn showcase_forwards_each_live_frame_sequence_at_most_once() {
     assert!(!send_latest(
         &snapshot,
         &frame_sender,
-        &mut last_forwarded_sequence
+        &mut last_forwarded_sequence,
+        &AtomicU64::default(),
     ));
     assert!(matches!(
         frame_receiver.try_recv(),
@@ -391,7 +397,8 @@ fn showcase_forwards_each_live_frame_sequence_at_most_once() {
     assert!(!send_latest(
         &snapshot,
         &frame_sender,
-        &mut last_forwarded_sequence
+        &mut last_forwarded_sequence,
+        &AtomicU64::default(),
     ));
     assert!(matches!(
         frame_receiver.try_recv(),
@@ -1199,6 +1206,7 @@ async fn showcase_pause_projection_uses_the_acknowledged_status_snapshot() {
             frames: status_receiver,
             sender: event_sender,
             last_forwarded_sequence: None,
+            queue_full: Arc::default(),
             last_applied_pause_fence: None,
             paused: false,
             pause_reason: producer_pause_reason,
@@ -1480,6 +1488,7 @@ async fn showcase_source_close_flushes_the_retained_latest_frame_after_backpress
             frames: status_receiver,
             sender: event_sender,
             last_forwarded_sequence: None,
+            queue_full: Arc::default(),
             last_applied_pause_fence: None,
             paused: false,
             pause_reason: Arc::new(Mutex::new(None)),
@@ -1977,6 +1986,10 @@ fn recording_manifest_covers_encoded_samples_across_pause_resize_and_source_gaps
     let (ready, _) = oneshot::channel();
     let state = encode_frames(receiver, &path, 10, ready).unwrap();
     assert_eq!(state["frames"], 3);
+    assert_eq!(
+        state["capture_provenance"]["frame_delivery"]["missing_source_sequences"],
+        1
+    );
     let provenance_path = PathBuf::from(state["capture_provenance"]["path"].as_str().unwrap());
     let bytes = std::fs::read(&provenance_path).unwrap();
     assert_eq!(

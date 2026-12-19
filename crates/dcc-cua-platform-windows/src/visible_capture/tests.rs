@@ -7,18 +7,52 @@ use super::{
 };
 
 #[rstest]
+fn masked_readback_requires_unchanged_occlusion_even_when_initially_clear() {
+    let region = [-2, 5, 1, 1];
+    let readback = |regions: Vec<[i32; 4]>| {
+        let bounds = [-2, 5, 2, 1];
+        let mut bgra = vec![7, 8, 9, 10, 11, 12, 13, 14];
+        assert!(crate::occlusion::redact_bgra(&mut bgra, bounds, &regions).unwrap());
+        super::VisibleWindowCapture {
+            bgra,
+            width: 2,
+            height: 1,
+            bounds,
+            redacted_regions: regions,
+        }
+    };
+    let masked = readback(vec![region]);
+    let buffer = masked.bgra.as_ptr();
+    let verified = super::verify_capture_redactions(masked, &[region]).unwrap();
+    assert_eq!(verified.bgra.as_ptr(), buffer);
+    assert_eq!(verified.bgra, [0, 0, 0, 255, 11, 12, 13, 14]);
+    assert_eq!(verified.redacted_regions, [region]);
+    for (before, after) in [
+        (vec![], vec![region]),
+        (vec![region], vec![]),
+        (vec![region], vec![[-1, 5, 1, 1]]),
+    ] {
+        let error = super::verify_capture_redactions(readback(before), &after).unwrap_err();
+        assert_eq!(
+            error.diagnostic.reason,
+            super::VisibleWindowCaptureReason::RootOverlap
+        );
+    }
+}
+
+#[rstest]
 fn trusted_buddy_process_names_require_exact_executable_match() {
-    assert!(is_trusted_buddy_process_name(
-        r"C:\Users\demo\.dcc-mcp\bin\dcc-buddy-daemon.exe"
-    ));
-    assert!(is_trusted_buddy_process_name(
-        r"C:\Program Files\DCC Buddy\DCC-BUDDY.EXE"
-    ));
-    assert!(is_trusted_buddy_process_name("dcc-mcp-desktop.exe"));
-    assert!(!is_trusted_buddy_process_name(
-        r"C:\Windows\System32\notepad.exe"
-    ));
-    assert!(!is_trusted_buddy_process_name("dcc-buddy-daemon-spoof.exe"));
+    let trusted =
+        |path: &str| is_trusted_buddy_process_name(&path.encode_utf16().collect::<Vec<_>>());
+    assert!(trusted(r"C:\Users\demo\.dcc-mcp\bin\dcc-buddy-daemon.exe"));
+    assert!(trusted(r"C:\Program Files\DCC Buddy\DCC-BUDDY.EXE"));
+    assert!(trusted("C:/工具/Agent-Buddy-Daemon.exe"));
+    assert!(trusted("dcc-mcp-desktop.exe"));
+    assert!(!trusted(r"C:\Windows\System32\notepad.exe"));
+    assert!(!trusted("dcc-buddy-daemon-spoof.exe"));
+    assert!(!trusted("dcc-buddy.exe\0"));
+    // U+0164 has the same low byte as ASCII 'd'.
+    assert!(!trusted("\u{0164}cc-buddy.exe"));
 }
 
 #[rstest]
@@ -113,4 +147,72 @@ fn occlusion_regions_excluding_preserves_higher_included_popups() {
         occlusion_regions_excluding(target, target_bounds, target_bounds, &above_roots, &[popup])
             .unwrap();
     assert_eq!(regions, vec![[10, 10, 50, 50]]);
+}
+
+#[rstest]
+fn uncut_redactions_keep_every_clipped_root_and_reject_invalid_overlaps() {
+    let target = [-10, 0, 20, 20];
+    let roots = [
+        (1, [-20, 2, 11, 1], true),
+        (2, target, false),
+        (3, [9, 19, 8, 8], true),
+        (4, target, true),
+    ];
+    assert_eq!(
+        super::root_occlusion_regions(4, target, &roots).unwrap(),
+        [[-10, 2, 1, 1], [9, 19, 1, 1]]
+    );
+    let invalid = [(1, [1, 0, i32::MAX, 1], true), (4, target, true)];
+    let error = super::root_occlusion_regions(4, target, &invalid).unwrap_err();
+    assert_eq!(
+        error.diagnostic.reason,
+        super::VisibleWindowCaptureReason::RootBoundsInvalid
+    );
+}
+
+#[rstest]
+fn drag_preflight_checks_every_hit_and_stops_on_the_first_blocker() {
+    let points = [(3, 2), (8, 9), (10, 15)];
+    let redactions = [[-8, 4, 1, 2], [11, 12, 30, 40]];
+    for denied in [None, Some(0usize), Some(1), Some(2)] {
+        let mut visits = 0;
+        let regions = redactions.to_vec();
+        let buffer = regions.as_ptr();
+        let (at, proof) = super::inspect_route(&points, regions, |point, regions| {
+            assert_eq!(point, points[visits]);
+            assert_eq!(regions.as_ptr(), buffer);
+            assert_eq!(regions, redactions);
+            let visible = Some(visits) != denied;
+            visits += 1;
+            Ok::<_, ()>(super::ExactWindowPointEvidence {
+                visible,
+                hit_process_id: None,
+                hit_root_window_handle: None,
+                hit_window_handle: None,
+                hit_is_target_or_child: visible,
+                redacted_regions: regions,
+            })
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(visits, denied.map_or(points.len(), |i| i + 1));
+        assert_eq!(at, points[visits - 1]);
+        assert_eq!(proof.visible, denied.is_none());
+        assert_eq!(proof.redacted_regions.as_ptr(), buffer);
+        assert_eq!(proof.redacted_regions, redactions);
+    }
+}
+
+#[rstest]
+fn a_visible_style_cannot_authorize_an_absent_desktop_surface() {
+    assert!(!super::root_is_composited(true, || Ok(2)).unwrap());
+    assert!(super::root_is_composited(true, || Err(-1)).is_err());
+    assert!(!super::any_target_hit([-1440, 20, 1200, 800], |_, _| false));
+    assert!(super::any_target_hit([-1440, 20, 1200, 800], |x, y| (x, y) == (-1140, 620)));
+    let mut calls = 0;
+    assert!(super::any_target_hit([0, 0, 1600, 1024], |_, _| {
+        calls += 1;
+        true
+    }));
+    assert_eq!(calls, 1);
 }

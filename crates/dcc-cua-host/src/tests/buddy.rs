@@ -45,7 +45,7 @@ fn action_observation() -> dcc_cua_core::ComputerUseObservation {
 
 #[rstest]
 fn semantic_feedback_uses_the_observed_control_in_physical_screen_coordinates() {
-    use crate::request_handler::buddy::observed_action_target;
+    use crate::request_handler::buddy::action_target::observed_action_target;
     let action = ComputerUseAction {
         observation_id: Some("control-observation".into()),
         element_token: Some("current-control".into()),
@@ -93,7 +93,7 @@ fn feedback_does_not_reuse_another_observation_or_native_target(
         y: Some(20.0),
         ..Default::default()
     };
-    let target = crate::request_handler::buddy::observed_action_target(
+    let target = crate::request_handler::buddy::action_target::observed_action_target(
         pid,
         hwnd,
         &action,
@@ -104,6 +104,92 @@ fn feedback_does_not_reuse_another_observation_or_native_target(
 }
 
 #[rstest]
+#[case(-1800, 120)]
+#[case(1820, 275)]
+fn drag_feedback_projects_both_endpoints_without_changing_input(
+    #[case] left: i32,
+    #[case] top: i32,
+) {
+    use crate::request_handler::buddy::action_target::observed_action_feedback;
+    let mut observation = action_observation();
+    observation.source_rect = [left, top, 800, 300];
+    let action = ComputerUseAction {
+        action: "drag".to_owned(),
+        observation_id: Some(observation.observation_id.clone()),
+        path: serde_json::from_value(json!([{"x":12,"y":20},{"x":375,"y":180}])).unwrap(),
+        ..Default::default()
+    };
+    let project = |obs| observed_action_feedback(77, 42, &action, None, Some(obs));
+    let (InteractionKind::Drag { from, to }, target) = project(&observation).unwrap() else {
+        panic!("drag expected")
+    };
+    assert_eq!(
+        (from.x, from.y),
+        (f64::from(left) + 24.0, f64::from(top) + 30.0)
+    );
+    assert_eq!(
+        (to.x, to.y),
+        (f64::from(left) + 750.0, f64::from(top) + 270.0)
+    );
+    assert_eq!(
+        target.coord_space,
+        Some(agent_buddy_protocol::CoordSpace::ScreenPhysical)
+    );
+    assert_eq!(target.anchor.as_deref(), Some("drag.left"));
+    assert_eq!(action.path[0].x, 12.0);
+    let mut stale = observation.clone();
+    stale.observation_id = "stale".into();
+    assert!(project(&stale).is_none());
+    assert!(observed_action_feedback(77, 43, &action, None, Some(&observation)).is_none());
+}
+
+#[rstest]
+#[case("drag", "middle", &["Shift"], Some("drag.shift.middle"))]
+#[case("drag", "right", &["alt"], Some("drag.alt.right"))]
+#[case("drag", "middle", &["shift","alt"], None)]
+#[case("drag", "left", &["private text"], None)]
+#[case("double_click", "left", &[], Some("click.double"))]
+#[case("scroll", "left", &[], Some("wheel"))]
+fn feedback_carries_only_recognized_gestures(
+    #[case] name: &str,
+    #[case] button: &str,
+    #[case] modifiers: &[&str],
+    #[case] expected: Option<&str>,
+) {
+    let observation = action_observation();
+    let action = ComputerUseAction {
+        action: name.into(),
+        button: Some(button.into()),
+        observation_id: Some(observation.observation_id.clone()),
+        modifiers: modifiers.iter().map(|key| (*key).to_owned()).collect(),
+        ..Default::default()
+    };
+    let (_, target) = crate::request_handler::buddy::action_target::observed_action_feedback(
+        77,
+        42,
+        &action,
+        None,
+        Some(&observation),
+    )
+    .unwrap();
+    assert_eq!(target.anchor.as_deref(), expected);
+}
+
+#[rstest]
+fn background_activation_is_not_a_physical_click() {
+    let action = ComputerUseAction {
+        action: "click".into(),
+        delivery_mode: Some("background".into()),
+        ..Default::default()
+    };
+    let (_, target) = crate::request_handler::buddy::action_target::observed_action_feedback(
+        77, 42, &action, None, None,
+    )
+    .unwrap();
+    assert_eq!(target.anchor.as_deref(), Some("activate.semantic"));
+}
+
+#[rstest]
 fn feedback_retains_raw_pointer_geometry_without_inventing_a_control() {
     let action = ComputerUseAction {
         observation_id: Some("control-observation".into()),
@@ -111,7 +197,7 @@ fn feedback_retains_raw_pointer_geometry_without_inventing_a_control() {
         y: Some(30.0),
         ..Default::default()
     };
-    let target = crate::request_handler::buddy::observed_action_target(
+    let target = crate::request_handler::buddy::action_target::observed_action_target(
         77,
         42,
         &action,

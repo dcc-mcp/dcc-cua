@@ -60,6 +60,12 @@ impl<W: Write + Seek> Write for BoundedRecordingOutput<W> {
 }
 
 impl<W: Write + Seek> Seek for BoundedRecordingOutput<W> {
+    // We own the stream cursor and already maintain it after every successful
+    // write and seek. Position queries by the muxer must not flush the buffer.
+    fn stream_position(&mut self) -> io::Result<u64> {
+        Ok(self.position)
+    }
+
     fn seek(&mut self, from: SeekFrom) -> io::Result<u64> {
         let position = match from {
             SeekFrom::Start(n) => i128::from(n),

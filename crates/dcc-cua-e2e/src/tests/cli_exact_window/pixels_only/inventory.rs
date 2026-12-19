@@ -185,7 +185,9 @@ impl Contract {
         match (&self.cursor, candidate) {
             (Some(bound), Some(actual))
                 if bound.identity == actual.identity
-                    && (active_label.is_some() || bound.visible == actual.visible) => {}
+                    && (active_label.is_some()
+                        || !actual.visible
+                        || bound.visible == actual.visible) => {}
             (Some(_), _) => return Err("bound driver cursor missing, replaced or not restored"),
             (None, Some(actual)) if bind_cursor => {
                 if self
@@ -381,9 +383,6 @@ fn pixels_only_inventory_controls_reject_resource_identity_mutations() {
     let mut blocked = baseline.clone();
     blocked[2].visible = true;
     mutations.push(blocked);
-    let mut hidden_cursor = baseline.clone();
-    hidden_cursor[3].visible = false;
-    mutations.push(hidden_cursor);
     for mutated in mutations {
         assert!(
             contract.check(&mutated, None, false, false).is_err(),

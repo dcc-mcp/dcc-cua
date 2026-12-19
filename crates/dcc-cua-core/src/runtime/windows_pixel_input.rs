@@ -265,7 +265,23 @@ fn input_error(failure: dcc_cua_platform_windows::WindowsGuardedInputError) -> C
                 })
             })
         });
-    ComputerUseError::new(code, failure.to_string()).with_details(ComputerUseErrorDetails {
+    let message = if failure.reason == Reason::TargetOccluded {
+        let hint = match failure.native_input_fence.as_deref() {
+            Some(p) if p.hit_is_target_or_child == Some(false) => {
+                "Another window may receive the pointer. Clear the obstruction and observe the target again."
+            }
+            Some(p) if p.hit_is_target_or_child == Some(true) => {
+                "The hit matches the target but the overlapping windows could not be proven passive. Check overlay controls and mouse capture."
+            }
+            _ => {
+                "The target requires full visibility. Clear overlapping windows and take a fresh observation."
+            }
+        };
+        format!("{failure}. {hint}")
+    } else {
+        failure.to_string()
+    };
+    ComputerUseError::new(code, message).with_details(ComputerUseErrorDetails {
         native_input_fence: failure.native_input_fence.map(|sample| *sample),
         capture,
         phase: Some(if attempted {
@@ -302,6 +318,9 @@ pub(super) struct PixelInputOwner {
     started_generation: u64,
     session_interrupted: bool,
     presentation: crate::execution_fence::InputSuppressionSource,
+    recording: bool,
+    timeline: Option<dcc_cua_showcase::InputTimeline>,
+    frames: Option<tokio::sync::watch::Receiver<crate::live_observation::LiveObservationStatus>>,
 }
 
 #[cfg(windows)]
@@ -322,6 +341,17 @@ impl ComputerUseSession {
             started_generation,
             session_interrupted: self.execution_fence_interrupted(),
             presentation: fence.input_suppression_source(),
+            recording: self.recording_active,
+            frames: self
+                .live_observation
+                .as_ref()
+                .filter(|live| self.recording_active && live.is_active() && live.fps() >= 24)
+                .map(|live| live.subscribe()),
+            timeline: self
+                .showcase
+                .as_ref()
+                .filter(|_| self.recording_active)
+                .and_then(|active| active.recorder.input_timeline()),
         })
     }
 }
@@ -341,6 +371,9 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
         started_generation,
         session_interrupted,
         presentation,
+        recording,
+        timeline,
+        frames,
     } = owner;
     validate_pixel_interrupt(
         started_generation,
@@ -352,12 +385,19 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
     let native_instance = fence.native_instance;
     let point = if matches!(
         action.action.as_str(),
-        "click" | "double_click" | "right_click" | "toggle"
+        "click" | "double_click" | "right_click" | "toggle" | "scroll"
     ) {
         Some(physical_point(action, observation)?)
     } else {
         None
     };
+    let brush_frames = frames.filter(|_| {
+        action.action == "drag"
+            && action.button.as_deref().unwrap_or("left") == "left"
+            && (target.app_name.eq_ignore_ascii_case("zbrush.exe")
+                || target.app_name.eq_ignore_ascii_case("zbrush"))
+    });
+    let requested = action;
     let action = action.clone();
     let drag_points = if action.action == "drag" {
         physical_drag_points(&action, observation)?
@@ -371,7 +411,7 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
             // The worker, not its cancellable async waiter, owns both leases
             // through every final fence, native key-up cleanup and postcheck.
             let guard = presentation
-                .begin_with_capture(fence.target.process_id, fence.target.window_handle)
+                .begin_with_capture(fence.target.process_id, fence.target.window_handle, recording)
                 .map_err(pixel_presentation_error)?;
             if require_execution_frame && !presentation.execution_frame_visible() {
                 return Err(pixel_presentation_error(crate::FenceError::Rendering(
@@ -432,6 +472,11 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
                         interrupted,
                     )
                 }
+                "scroll" => dcc_cua_platform_windows::send_guarded_scroll(
+                    fence,point.expect("validated wheel position"),
+                    (action.scroll_x.unwrap_or_default(),action.scroll_y.unwrap_or_default()),
+                    gate,interrupted,
+                ),
                 "drag" => {
                     let button = match action.button.as_deref().unwrap_or("left") {
                         "left" => dcc_cua_platform_windows::WindowsPointerButton::Left,
@@ -439,13 +484,20 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
                         "right" => dcc_cua_platform_windows::WindowsPointerButton::Right,
                         _ => unreachable!("validate_action checks button names"),
                     };
-                    dcc_cua_platform_windows::send_guarded_drag(
+                    dcc_cua_platform_windows::send_guarded_drag_with_feedback(
                         fence,
                         &drag_points,
                         action.duration_ms.unwrap_or(DEFAULT_PIXEL_DRAG_DURATION_MS),
                         button,
                         gate,
                         interrupted,
+                        || {
+                            let frames=brush_frames.as_ref()?;
+                            frames.has_changed().ok()?;
+                            // A scoped borrow reads two integers and releases
+                            // before every wait and every native input fence.
+                            frames.borrow().brush_clock()
+                        },
                     )
                 }
                 "key_sequence" => dcc_cua_platform_windows::send_guarded_key_sequence(
@@ -504,6 +556,27 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
     )
     .await?;
     let delivered = outcome.delivery_completed && outcome.post_dispatch_validated;
+    if delivered && let Some(timeline) = timeline {
+        if requested.action == "key_sequence"
+            && requested.keys.len() == outcome.native_batches.len()
+        {
+            for (step, batch) in requested.keys.iter().zip(&outcome.native_batches) {
+                let chord = ComputerUseAction {
+                    action: "keyboard_shortcut".into(),
+                    keys: step.split('+').map(|k| k.trim().to_owned()).collect(),
+                    ..Default::default()
+                };
+                if let Some(event) =
+                    timeline_action(&chord, observation, std::slice::from_ref(batch))
+                {
+                    timeline.push(event);
+                }
+            }
+        } else if let Some(event) = timeline_action(requested, observation, &outcome.native_batches)
+        {
+            timeline.push(event);
+        }
+    }
     Ok(ComputerUseToolResult {
         status: if delivered { ComputerUseToolStatus::Succeeded } else { ComputerUseToolStatus::Rejected },
         value: json!({"success":delivered,"route":"windows_exact_pixel_final_input",
@@ -562,3 +635,100 @@ fn pixel_presentation_error(error: crate::FenceError) -> ComputerUseError {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(windows)]
+fn timeline_action(
+    action: &ComputerUseAction,
+    observation: &ComputerUseObservation,
+    batches: &[(u64, Option<(i32, i32)>)],
+) -> Option<dcc_cua_showcase::RecordedAction> {
+    use dcc_cua_showcase::{InputKind, InputSample, RecordedAction};
+    let kind = match action.action.as_str() {
+        "click" | "toggle" | "right_click" => InputKind::Click,
+        "double_click" => InputKind::DoubleClick,
+        "drag" => InputKind::Drag,
+        "scroll" => InputKind::Scroll,
+        "keypress" | "keyboard_shortcut" => InputKind::Shortcut,
+        _ => return None,
+    };
+    let mut modifiers = Vec::new();
+    let mut key = None;
+    for name in action.modifiers.iter().chain(&action.keys) {
+        let upper = name.to_ascii_uppercase();
+        let modifier = match upper.as_str() {
+            "CTRL" | "CONTROL" => "ctrl",
+            "ALT" => "alt",
+            "SHIFT" => "shift",
+            _ if matches!(kind, InputKind::Shortcut) && key.is_none() => {
+                key = Some(upper);
+                continue;
+            }
+            _ => return None,
+        };
+        if !modifiers.contains(&modifier) {
+            modifiers.push(modifier);
+        }
+    }
+    if matches!(kind, InputKind::Shortcut) {
+        let name = key.as_deref()?;
+        // No plain printable keys or typed strings in the recording.
+        if !(matches!(
+            name,
+            "SPACE"
+                | "TAB"
+                | "ENTER"
+                | "ESC"
+                | "ESCAPE"
+                | "LEFT"
+                | "RIGHT"
+                | "UP"
+                | "DOWN"
+                | "HOME"
+                | "END"
+        ) || (modifiers.iter().any(|m| matches!(*m, "ctrl" | "alt"))
+            && name.len() == 1
+            && name.as_bytes()[0].is_ascii_uppercase()))
+        {
+            return None;
+        }
+    }
+    let button = match kind {
+        InputKind::Click | InputKind::DoubleClick | InputKind::Drag => {
+            Some(match action.button.as_deref() {
+                Some("middle") => "middle",
+                Some("right") => "right",
+                None if action.action == "right_click" => "right",
+                _ => "left",
+            })
+        }
+        _ => None,
+    };
+    let mut samples = Vec::new();
+    for &(unix_ms, point) in batches {
+        let position = if let Some((x, y)) = point {
+            let x = u32::try_from(x.checked_sub(observation.source_rect[0])?).ok()?;
+            let y = u32::try_from(y.checked_sub(observation.source_rect[1])?).ok()?;
+            if x >= observation.width || y >= observation.height {
+                return None;
+            }
+            Some([x, y])
+        } else {
+            None
+        };
+        samples.push(InputSample { unix_ms, position });
+    }
+    Some(RecordedAction {
+        kind,
+        process_id: observation.process_id,
+        window_handle: observation.window_handle,
+        source_size: [observation.width, observation.height],
+        button,
+        modifiers,
+        key,
+        lines: matches!(kind, InputKind::Scroll).then_some([
+            action.scroll_x.unwrap_or_default(),
+            action.scroll_y.unwrap_or_default(),
+        ]),
+        samples,
+    })
+}

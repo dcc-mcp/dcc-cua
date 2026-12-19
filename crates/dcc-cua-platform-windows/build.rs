@@ -12,6 +12,7 @@ use std::{
 fn main() {
     println!("cargo:rustc-check-cfg=cfg(uia_precompiled)");
     println!("cargo:rerun-if-changed=assets/windows_uia_native.cs");
+    println!("cargo:rerun-if-changed=assets/windows_uia_background.cs");
     println!("cargo:rerun-if-env-changed=DCC_CUA_PRECOMPILE_UIA");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -83,8 +84,14 @@ fn compile(out: &Path) -> bool {
         return false;
     }
     println!("cargo:rerun-if-changed={}", csc.display());
-    let status = Command::new(host)
-        .arg(csc)
+    let mut compile = Command::new(host);
+    compile.arg(csc);
+    if let Some(types) = background_interop(out, &system) {
+        compile
+            .arg(argument("/link:", &types))
+            .arg("assets/windows_uia_background.cs");
+    }
+    let status = compile
         .args([
             "/noconfig",
             "/nostdlib+",
@@ -104,4 +111,24 @@ fn compile(out: &Path) -> bool {
         .expect("run the installed .NET compiler");
     assert!(status.success(), "UIA helper compilation failed");
     true
+}
+
+// Embed only the SDK interface metadata actually used by the background
+// helper. No generated interop assembly or SDK is loaded at runtime.
+fn background_interop(out: &Path, system: &Path) -> Option<PathBuf> {
+    let sdk = root("ProgramFiles(x86)")?.join("Microsoft SDKs/Windows/v10.0A/bin");
+    let tool = ["NETFX 4.8.1 Tools", "NETFX 4.8 Tools"]
+        .into_iter()
+        .map(|dir| sdk.join(dir).join("x64/TlbImp.exe"))
+        .find(|p| p.is_file())?;
+    let input = system.join("System32/UIAutomationCore.dll");
+    let target = out.join("DccUiaTypes.dll");
+    println!("cargo:rerun-if-changed={}", input.display());
+    let status = Command::new(tool)
+        .arg(input)
+        .arg(argument("/out:", &target))
+        .args(["/namespace:DccUia", "/silent", "/machine:Agnostic"])
+        .status()
+        .ok()?;
+    status.success().then_some(target)
 }

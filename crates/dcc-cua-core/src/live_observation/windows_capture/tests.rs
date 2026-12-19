@@ -1,4 +1,5 @@
 use rstest::rstest;
+use std::sync::mpsc;
 
 use super::*;
 
@@ -57,10 +58,17 @@ fn wgc_source_clock_binding_retains_raw_time_and_phase_evidence() {
         publication_validation_us: 31,
     };
     let measurement = dcc_cua_platform_windows::WgcPublishedFrameMeasurement {
-        source_wait: Duration::ZERO,
-        readback_total: Duration::ZERO,
-        gpu_copy_map: Duration::ZERO,
-        cpu_copy: Duration::ZERO,
+        source_wait: Duration::from_micros(13),
+        readback_total: Duration::from_micros(9),
+        gpu_copy_map: Duration::from_micros(5),
+        gpu_event_wait: Duration::from_micros(2),
+        pool_stats: dcc_cua_showcase::NativeFramePoolStats {
+            timeout_probes: 4,
+            dequeued: 2,
+            recovered_on_timeout: true,
+            delivery: None,
+        },
+        cpu_copy: Duration::from_micros(3),
         compositor_system_relative_time_100ns: Some(10_000),
         published_qpc_100ns: Some(7_510_000),
         compositor: dcc_cua_platform_windows::WgcCompositorTiming::Available {
@@ -87,6 +95,20 @@ fn wgc_source_clock_binding_retains_raw_time_and_phase_evidence() {
     assert_eq!(timing.published_at_unix_ms, 100_000);
     assert_eq!(timing.calibration_bracket_ns, 50_000);
     assert_eq!(timing.pipeline, pipeline);
+    assert_eq!(timing.pool_stats, Some(measurement.pool_stats));
+    let source = timing.source_timing.unwrap();
+    assert_eq!((source.frame_wait_us, source.readback_us), (13, 9));
+    assert_eq!((source.gpu_copy_map_us, source.cpu_copy_us), (5, 3));
+    assert_eq!(source.gpu_event_wait_us, 2);
+    let mut legacy = serde_json::to_value(timing).unwrap();
+    legacy.as_object_mut().unwrap().remove("source_timing");
+    legacy.as_object_mut().unwrap().remove("pool_stats");
+    assert!(
+        serde_json::from_value::<dcc_cua_showcase::NativeWgcFrameTiming>(legacy)
+            .unwrap()
+            .source_timing
+            .is_none()
+    );
     let mut unavailable = measurement;
     unavailable.capture_clock = Err(
         dcc_cua_platform_windows::WgcCompositorTimingUnavailable::PerformanceCounterUnavailable,
@@ -249,7 +271,7 @@ fn prepared_frame_publication_revalidates_after_indicator_fence(
     assert_eq!(details.blind_retry, Some(false));
 }
 
-fn evidence() -> ExactWindowPixelEvidence {
+pub(super) fn evidence() -> ExactWindowPixelEvidence {
     ExactWindowPixelEvidence {
         process_id: 42,
         window_handle: 500,
@@ -463,26 +485,28 @@ fn frame_pacer_absorbs_minor_jitter_without_cumulative_drift() {
     let interval = Duration::from_millis(33);
     let mut pacer = FramePacer::new(interval, start);
 
-    // Frame 1 finishes at 10ms -> waits 23ms until 33ms; next deadline becomes 66ms.
+    pacer.published(start, None);
     assert_eq!(
-        pacer.next_wait(start + Duration::from_millis(10)),
+        pacer.remaining(start + Duration::from_millis(10)),
         Duration::from_millis(23)
     );
     // Frame 2 wakes 2ms late (35ms) and takes 10ms (finishes at 45ms).
     // Fixed deadline at 66ms absorbs the 2ms wake jitter (waits 21ms instead of 23ms).
+    pacer.published(start + Duration::from_millis(35), None);
     assert_eq!(
-        pacer.next_wait(start + Duration::from_millis(45)),
+        pacer.remaining(start + Duration::from_millis(45)),
         Duration::from_millis(21)
     );
-    // Frame 3 finishes 5ms past its 99ms deadline (still within 1 interval of 99ms):
-    // returns ZERO wait and advances deadline to 132ms.
+    // Frame 3 finishes 5ms past its 99ms deadline.
+    pacer.published(start + Duration::from_millis(66), None);
     assert_eq!(
-        pacer.next_wait(start + Duration::from_millis(104)),
+        pacer.remaining(start + Duration::from_millis(104)),
         Duration::ZERO
     );
     // Frame 4 finishes quickly at 112ms -> waits 20ms until 132ms.
+    pacer.published(start + Duration::from_millis(104), None);
     assert_eq!(
-        pacer.next_wait(start + Duration::from_millis(112)),
+        pacer.remaining(start + Duration::from_millis(112)),
         Duration::from_millis(20)
     );
 }
@@ -493,13 +517,198 @@ fn frame_pacer_resets_deadline_when_fallen_behind_by_more_than_one_interval() {
     let interval = Duration::from_millis(33);
     let mut pacer = FramePacer::new(interval, start);
 
-    // Stall for 120ms (more than 1 interval past the 33ms deadline -> >= 66ms).
+    pacer.published(start, None);
+    // A slow capture or a late wake can both miss several slots.
     let stalled_at = start + Duration::from_millis(120);
-    assert_eq!(pacer.next_wait(stalled_at), Duration::ZERO);
+    assert_eq!(pacer.remaining(stalled_at), Duration::ZERO);
+    pacer.published(stalled_at, None);
     // Next frame 10ms later should wait 23ms (deadline reset to 120 + 33 = 153ms),
     // not zero (which would happen if it tried to burst-catch-up missed ticks).
     assert_eq!(
-        pacer.next_wait(stalled_at + Duration::from_millis(10)),
+        pacer.remaining(stalled_at + Duration::from_millis(10)),
         Duration::from_millis(23)
     );
+}
+
+#[rstest]
+fn control_wakes_and_cooperative_yields_do_not_consume_capture_slots() {
+    let start = Instant::now();
+    let interval = frame_interval(30);
+    let mut pacer = FramePacer::new(interval, start);
+    assert_eq!(pacer.remaining(start), Duration::ZERO);
+    pacer.published(start, None);
+    for elapsed in [5, 12, 29, 34, 38].map(Duration::from_millis) {
+        assert_eq!(
+            pacer.remaining(start + elapsed),
+            interval.saturating_sub(elapsed)
+        );
+    }
+    let late_start = start + Duration::from_millis(38);
+    pacer.published(late_start, None);
+    assert_eq!(
+        late_start + pacer.remaining(late_start),
+        start + interval * 2
+    );
+}
+
+#[rstest]
+fn sustained_overload_never_adds_sleep_and_recovery_starts_immediately() {
+    let interval = frame_interval(30);
+    let mut now = Instant::now();
+    let mut pacer = FramePacer::new(interval, now);
+    for cost in [85, 64, 120, 38, 42].map(Duration::from_millis) {
+        pacer.published(now, None);
+        now += cost;
+        assert_eq!(pacer.remaining(now), Duration::ZERO);
+    }
+    pacer.reset(now);
+    assert_eq!(pacer.remaining(now), Duration::ZERO);
+    pacer.published(now, None);
+    assert_eq!(pacer.remaining(now), interval);
+}
+
+#[rstest]
+fn wgc_slow_frame_recovery_skips_one_slot_and_keeps_the_fraction() {
+    let start = Instant::now();
+    let interval = frame_interval(30);
+    let mut pacer = FramePacer::new(interval, start);
+    // Replay perfGZ samples 128..=131 with fixed pipeline costs (us)
+    // and compositor-to-publication ages (100 ns). Omit scheduler jitter.
+    let mut now = start;
+    for (cost_us, age_ticks) in [
+        (82_063, 3_921),
+        (31_046, 3_756),
+        (28_252, 1_118),
+        (13_574, 1_877),
+    ] {
+        assert_eq!(pacer.remaining(now), Duration::ZERO);
+        let published = now + Duration::from_micros(cost_us);
+        let source = published - Duration::from_nanos(age_ticks * 100);
+        pacer.published(now, Some(source));
+        now = published;
+    }
+    // One skipped slot, with the original post-source delay preserved.
+    let due = start + interval * 5 + Duration::from_nanos(392_100);
+    assert_eq!(now + pacer.remaining(now), due);
+    pacer.published(due, Some(due));
+    assert_eq!(pacer.remaining(due), interval);
+}
+
+#[rstest]
+#[case(89, 89, 15)] // At most half an interval, even near the next slot.
+#[case(70, 80, 20)] // The extra 10 ms after the source earn no credit.
+#[case(59, 80, 30)] // A late wake alone cannot accelerate capture.
+#[case(89, 90, 30)] // Two missed slots rebase immediately.
+#[case(2_000, 2_000, 30)]
+fn wgc_recovery_is_bounded_by_source_time_and_expires_after_silence(
+    #[case] source_ms: u64,
+    #[case] resumed_ms: u64,
+    #[case] expected_ms: u64,
+) {
+    let start = Instant::now();
+    let mut pacer = FramePacer::new(Duration::from_millis(30), start);
+    let resumed = start + Duration::from_millis(resumed_ms);
+    pacer.published(start, Some(start + Duration::from_millis(source_ms)));
+    pacer.published(resumed, Some(resumed));
+    assert_eq!(pacer.remaining(resumed), Duration::from_millis(expected_ms));
+}
+
+#[rstest]
+fn visible_capture_never_inherits_a_wgc_overrun() {
+    let start = Instant::now();
+    let interval = Duration::from_millis(30);
+    let mut pacer = FramePacer::new(interval, start);
+    let resumed = start + Duration::from_millis(80);
+    pacer.published(start, Some(resumed));
+    pacer.published(resumed, None);
+    assert_eq!(pacer.remaining(resumed), interval);
+}
+
+#[cfg(windows)]
+mod window_probe_tests {
+    use super::window_probe::WindowProbe;
+    use super::*;
+
+    #[rstest]
+    fn failed_desktop_probe_drains_the_same_reply() {
+        let mut generation = 0;
+        let mut probe = WindowProbe::spawn(move || {
+            generation += 1;
+            let mut proof = super::super::tests::evidence();
+            proof.instance.process_creation_time_100ns = generation;
+            Ok(proof)
+        })
+        .unwrap();
+        let rejected = probe.read(|| {
+            Err(ComputerUseError::new(
+                ComputerUseErrorCode::InteractiveDesktopUnavailable,
+                "desktop changed",
+            ))
+        });
+        assert_eq!(
+            rejected.unwrap_err().code,
+            ComputerUseErrorCode::InteractiveDesktopUnavailable
+        );
+        for generation in 2..=5 {
+            assert_eq!(
+                probe
+                    .read(|| Ok(()))
+                    .unwrap()
+                    .instance
+                    .process_creation_time_100ns,
+                generation
+            );
+        }
+    }
+
+    #[rstest]
+    fn expired_native_query_cannot_authorize_another_frame() {
+        let mut probe = WindowProbe::spawn(|| Ok(super::super::tests::evidence())).unwrap();
+        let error = probe.read_until(|| Ok(()), Instant::now()).unwrap_err();
+        assert_eq!(error.code, ComputerUseErrorCode::CaptureFailed);
+        assert!(probe.stopped());
+        assert!(
+            probe
+                .read(|| panic!("a retired probe cannot start another check"))
+                .is_err()
+        );
+    }
+
+    #[rstest]
+    fn stalled_native_query_releases_the_owner_without_waiting_for_a_late_result() {
+        let (release, pending) = mpsc::channel();
+        let mut probe = WindowProbe::spawn(move || {
+            let _ = pending.recv_timeout(Duration::from_secs(2));
+            Ok(super::super::tests::evidence())
+        })
+        .unwrap();
+        let result = probe.read_until(|| Ok(()), Instant::now() + Duration::from_millis(10));
+        let _ = release.send(());
+        assert_eq!(
+            result.unwrap_err().code,
+            ComputerUseErrorCode::CaptureFailed
+        );
+        assert!(probe.stopped());
+    }
+
+    #[rstest]
+    fn failed_native_query_never_reuses_previous_success() {
+        let mut first = true;
+        let mut probe = WindowProbe::spawn(move || {
+            if std::mem::take(&mut first) {
+                Ok(super::super::tests::evidence())
+            } else {
+                Err(ComputerUseError::new(
+                    ComputerUseErrorCode::InvalidTarget,
+                    "reused HWND",
+                ))
+            }
+        })
+        .unwrap();
+        assert!(probe.read(|| Ok(())).is_ok());
+        assert_eq!(
+            probe.read(|| Ok(())).unwrap_err().code,
+            ComputerUseErrorCode::InvalidTarget
+        );
+    }
 }

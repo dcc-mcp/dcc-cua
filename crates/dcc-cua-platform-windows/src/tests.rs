@@ -1,3 +1,4 @@
+mod cadence;
 use rstest::rstest;
 
 #[cfg(windows)]
@@ -1278,6 +1279,7 @@ fn assert_exact_capture_fail_closed(error: crate::visible_capture::VisibleWindow
         matches!(
             error.diagnostic.reason,
             VisibleWindowCaptureReason::RootOverlap
+                | VisibleWindowCaptureReason::TargetNotVisible
                 | VisibleWindowCaptureReason::RootEnumerationIncomplete
         ),
         "ambiguous pixels must fail closed: {error}"
@@ -1288,7 +1290,7 @@ fn assert_exact_capture_fail_closed(error: crate::visible_capture::VisibleWindow
 #[rstest]
 #[case(VisibleWindowCaptureReason::NativeReadFailed, false)]
 #[case(VisibleWindowCaptureReason::TargetUnavailable, false)]
-#[case(VisibleWindowCaptureReason::TargetNotVisible, false)]
+#[case(VisibleWindowCaptureReason::TargetNotVisible, true)]
 #[case(VisibleWindowCaptureReason::TargetMinimized, false)]
 #[case(VisibleWindowCaptureReason::TargetBoundsInvalid, false)]
 #[case(VisibleWindowCaptureReason::TargetOutsideDesktop, false)]
@@ -2184,4 +2186,15 @@ fn root_z_order_proves_unobscured(
     roots: &[(u64, [i32; 4], bool)],
 ) -> bool {
     root_z_order_proof(target_window_handle, target_bounds, roots).is_ok()
+}
+
+#[cfg(windows)]
+#[rstest]
+fn background_pointer_evidence_preserves_unknown_and_handles_secondary_displays() {
+    use super::windows::cursor_change;
+    let p = Some((-1373, 610));
+    assert_eq!(cursor_change(p, p), Some(false));
+    assert_eq!(cursor_change(p, Some((-1372, 610))), Some(true));
+    assert_eq!(cursor_change(None, p), None);
+    assert_eq!(cursor_change(p, None), None);
 }

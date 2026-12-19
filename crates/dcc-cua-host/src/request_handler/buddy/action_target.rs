@@ -1,8 +1,89 @@
 //! Map the admitted action's observed control to companion coordinates.
 
-use agent_buddy_protocol::{CoordSpace, ScreenRect, TargetRef};
+use agent_buddy_protocol::{CoordSpace, InteractionKind, ScreenPoint, ScreenRect, TargetRef};
 use dcc_cua_core::{ComputerUseAction, ComputerUseObservation};
 use serde_json::Value;
+
+fn matching_observation<'a>(
+    pid: u32,
+    hwnd: u64,
+    action: &ComputerUseAction,
+    observation: Option<&'a ComputerUseObservation>,
+) -> Option<&'a ComputerUseObservation> {
+    observation.filter(|observed| {
+        observed.process_id == pid
+            && observed.window_handle == hwnd
+            && action.observation_id.as_deref() == Some(observed.observation_id.as_str())
+            && observed.width > 0
+            && observed.height > 0
+            && observed.source_rect[2] > 0
+            && observed.source_rect[3] > 0
+    })
+}
+
+// A drag carries only its endpoints on the shared wire. Preserve the input
+// gesture separately, without sending arbitrary key names or control text.
+fn gesture_anchor(action: &ComputerUseAction) -> Option<&'static str> {
+    let button = action.button.as_deref().unwrap_or("left");
+    let modifier = match action.modifiers.as_slice() {
+        [] => "",
+        [value] if value.eq_ignore_ascii_case("alt") => "alt",
+        [value] if value.eq_ignore_ascii_case("shift") => "shift",
+        [value] if value.eq_ignore_ascii_case("ctrl") || value.eq_ignore_ascii_case("control") => {
+            "ctrl"
+        }
+        _ => return None,
+    };
+    match (action.action.as_str(), modifier, button) {
+        ("drag", "", "left") => Some("drag.left"),
+        ("drag", "", "middle") => Some("drag.middle"),
+        ("drag", "", "right") => Some("drag.right"),
+        ("drag", "alt", "left") => Some("drag.alt.left"),
+        ("drag", "alt", "middle") => Some("drag.alt.middle"),
+        ("drag", "alt", "right") => Some("drag.alt.right"),
+        ("drag", "shift", "middle") => Some("drag.shift.middle"),
+        ("drag", "ctrl", "middle") => Some("drag.ctrl.middle"),
+        ("double_click", "", "left") => Some("click.double"),
+        ("scroll", "", _) => Some("wheel"),
+        _ => None,
+    }
+}
+
+/// Only the feedback copy is projected. Native input keeps its observed path
+/// and must still pass the original authorization and visibility fences.
+pub(crate) fn observed_action_feedback(
+    pid: u32,
+    hwnd: u64,
+    action: &ComputerUseAction,
+    root: Option<&Value>,
+    observation: Option<&ComputerUseObservation>,
+) -> Option<(InteractionKind, TargetRef)> {
+    let mut kind = super::interaction_kind_from_action(action);
+    let mut target = observed_action_target(pid, hwnd, action, root, observation);
+    if let InteractionKind::Drag { from, to } = &mut kind {
+        let observed = matching_observation(pid, hwnd, action, observation)?;
+        let [left, top, w, h] = observed.source_rect;
+        for point in [from, to] {
+            let (width, height) = (f64::from(observed.width), f64::from(observed.height));
+            if !(0.0..width).contains(&point.x) || !(0.0..height).contains(&point.y) {
+                return None;
+            }
+            *point = ScreenPoint {
+                x: f64::from(left) + point.x * f64::from(w) / width,
+                y: f64::from(top) + point.y * f64::from(h) / height,
+            };
+        }
+        target.coord_space = Some(CoordSpace::ScreenPhysical);
+    }
+    if action.delivery_mode.as_deref() == Some("background") {
+        if action.action == "click" {
+            target.anchor = Some("activate.semantic".to_owned());
+        }
+    } else if matching_observation(pid, hwnd, action, observation).is_some() {
+        target.anchor = gesture_anchor(action).map(str::to_owned);
+    }
+    Some((kind, target))
+}
 
 pub(crate) fn observed_action_target(
     pid: u32,
@@ -16,15 +97,7 @@ pub(crate) fn observed_action_target(
         hwnd: Some(hwnd),
         ..Default::default()
     };
-    let Some(observation) = observation.filter(|observed| {
-        observed.process_id == pid
-            && observed.window_handle == hwnd
-            && action.observation_id.as_deref() == Some(observed.observation_id.as_str())
-            && observed.width > 0
-            && observed.height > 0
-            && observed.source_rect[2] > 0
-            && observed.source_rect[3] > 0
-    }) else {
+    let Some(observation) = matching_observation(pid, hwnd, action, observation) else {
         return target;
     };
     let element = root

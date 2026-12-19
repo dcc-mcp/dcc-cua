@@ -140,12 +140,8 @@ pub(super) async fn handle_execute_action_sequence(
             host.invalidate_observations();
             return Err(error);
         }
-        let interaction = InteractionGuard::begin_action(
-            buddy_client,
-            &params.session_id,
-            buddy::host_target_ref(host),
-            &action,
-        );
+        let interaction =
+            InteractionGuard::begin_window_action(buddy_client, &params.session_id, host, &action);
         let yield_guard = OverlayYieldGuard::yield_if_pixels_only(
             buddy_client,
             host.observation_mode,

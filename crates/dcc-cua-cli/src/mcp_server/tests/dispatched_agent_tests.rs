@@ -146,3 +146,56 @@ fn start_task_projects_dispatch_metadata_and_environment_to_both_host_routes() {
             }
         });
 }
+
+#[rstest]
+fn terminal_attribution_only_applies_to_start_and_preserves_arguments() {
+    let envelope = json!({"id":1,"name":"start_task","arguments":{},
+        "_meta":{"agent_context":{"session_id":"animation","role":"model"}}});
+    let params = Framing::Terminal.decode(envelope.clone()).unwrap();
+    assert_eq!(
+        params["params"]["_meta"]["agent_context"]["session_id"],
+        "animation"
+    );
+    assert_eq!(params["params"]["arguments"], json!({}));
+    let mut extra = envelope.clone();
+    extra["_meta"]["target_process_id"] = json!(9);
+    assert!(Framing::Terminal.decode(extra).is_err());
+    let mut wrong = envelope;
+    wrong["name"] = json!("dcc_cua_task_call");
+    assert!(Framing::Terminal.decode(wrong).is_err());
+}
+
+#[rstest]
+fn route_hint_requires_semantic_read_and_write_authority() {
+    let mut server = test_server();
+    let pixels = server.prepare_task(pixels_task()).unwrap();
+    assert!(pixels["interaction_routes"].get("preferred").is_none());
+    let mut input = pixels_task();
+    input["observation_mode"] = json!("semantic");
+    input["allowed_methods"] = json!([
+        "get_window_state",
+        "accessibility_snapshot",
+        "execute_action"
+    ]);
+    input["allowed_actions"] = json!([{"action":"click","input_kind":"semantic",
+        "authorization_category":"task_grant","secret_input":false}]);
+    let mut task = server.prepare_task(input).unwrap();
+    assert_eq!(
+        task["interaction_routes"]["preferred"]["actions"],
+        json!(["click"])
+    );
+    assert_eq!(
+        task["interaction_routes"]["preferred"]["delivery_mode"],
+        "background"
+    );
+    let id = task["task_id"].take();
+    let proposal = server.proposals.get_mut(id.as_str().unwrap()).unwrap();
+    proposal
+        .allowed_methods
+        .retain(|m| m != "accessibility_snapshot");
+    assert!(
+        task_payload::interaction_routes(proposal)
+            .get("preferred")
+            .is_none()
+    );
+}

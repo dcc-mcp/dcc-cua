@@ -124,11 +124,10 @@ pub(super) fn project_tool_result(
     let mut content = vec![json!({"type": "text", "text": text})];
     if projection == ResponseProjection::Full {
         content.extend(images.into_iter().map(|image| {
-            json!({
-                "type": "image",
-                "data": BASE64_STANDARD.encode(image.bytes),
-                "mimeType": image.mime_type,
-            })
+            // json! serializes expressions by reference, copying the entire base64 string.
+            let mut block = json!({"type": "image", "data": null, "mimeType": image.mime_type});
+            block["data"] = Value::String(BASE64_STANDARD.encode(image.bytes));
+            block
         }));
     }
     // Both values may contain large trees or encoded images. Move them
