@@ -502,6 +502,57 @@ fn bgra_rgb_digest_ignores_alpha_and_detects_single_pixel_change() {
 }
 
 #[rstest]
+fn rgb_digest_hasher_matches_streaming_and_chunked_paths() {
+    let pixels: Vec<[u8; 4]> = (0..137_u32)
+        .map(|i| [(i * 3) as u8, (i * 5) as u8, (i * 7) as u8, (i * 11) as u8])
+        .collect();
+    let flat: Vec<u8> = pixels.iter().copied().flatten().collect();
+    let chunked = visual_servo::bgra_rgb_digest(&flat);
+    let streamed = visual_servo::bgra_rgb_digest_pixels(&pixels);
+    let mut row_hasher = visual_servo::RgbDigestHasher::new();
+    row_hasher.push_pixels(&pixels[..3]);
+    row_hasher.push_pixels(&pixels[3..19]);
+    row_hasher.push_pixels(&pixels[19..]);
+    assert_eq!(chunked, streamed);
+    assert_eq!(chunked, row_hasher.finish());
+}
+
+#[rstest]
+fn cursor_speed_presets_follow_logarithmic_calibration() {
+    use action_chunk::{
+        CURSOR_REFERENCE_DISTANCE_PX, CursorSpeedPreset, interpolate_drag_waypoints,
+        logarithmic_move_duration_ms,
+    };
+    assert_eq!(
+        logarithmic_move_duration_ms(CURSOR_REFERENCE_DISTANCE_PX, CursorSpeedPreset::Fast),
+        0
+    );
+    assert_eq!(
+        logarithmic_move_duration_ms(0.0, CursorSpeedPreset::Balanced),
+        0
+    );
+    assert_eq!(
+        logarithmic_move_duration_ms(CURSOR_REFERENCE_DISTANCE_PX, CursorSpeedPreset::Balanced),
+        CursorSpeedPreset::Balanced.reference_duration_ms()
+    );
+    let short_ms = logarithmic_move_duration_ms(100.0, CursorSpeedPreset::Deliberate);
+    let long_ms = logarithmic_move_duration_ms(600.0, CursorSpeedPreset::Deliberate);
+    assert!(short_ms > 0 && short_ms < long_ms);
+    assert_eq!(
+        long_ms,
+        CursorSpeedPreset::Deliberate.reference_duration_ms()
+    );
+
+    let pts = interpolate_drag_waypoints((10.0, 20.0), (310.0, 170.0), CursorSpeedPreset::Balanced);
+    assert!(pts.len() >= 7);
+    assert_eq!(pts.first().copied(), Some((10.0, 20.0)));
+    assert_eq!(pts.last().copied(), Some((310.0, 170.0)));
+    let mid = pts[pts.len() / 2];
+    assert!((mid.0 - 160.0).abs() < 1e-6);
+    assert!((mid.1 - 95.0).abs() < 1e-6);
+}
+
+#[rstest]
 fn logical_coordinate_mapper_scales_reversibly_and_bounds_zoom() {
     let mapper =
         visual_servo::LogicalCoordinateMapper::for_max_dimension(2560, 1440, 1280).unwrap();

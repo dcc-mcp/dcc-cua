@@ -43,30 +43,126 @@ pub fn bgra_to_rgba(bgra: &[u8], rgba: &mut [u8]) {
     }
 }
 
-/// Fast 64-bit FNV-1a digest over RGB channels of a tightly packed BGRA frame.
+/// Incremental 4-lane RGB digest hasher over BGRA pixels.
+///
+/// Processes pixels with four independent accumulators to break the serial
+/// multiply dependency chain of byte-by-byte FNV-1a while remaining 100%
+/// deterministic across endianness and ignoring the alpha byte (`pixel[3]`).
+#[derive(Debug, Clone)]
+pub struct RgbDigestHasher {
+    lanes: [u64; 4],
+    lane_index: usize,
+    pixel_count: u64,
+}
+
+impl RgbDigestHasher {
+    const LANE_SEEDS: [u64; 4] = [
+        0xcbf2_9ce4_8422_2325,
+        0x9e37_79b9_7f4a_7c15,
+        0xd6e8_feb8_6659_fd93,
+        0xa5a3_564e_27f8_86a1,
+    ];
+    const MIX_PRIME: u64 = 0x0100_0000_01b3;
+    const FINAL_MIX: u64 = 0xff51_afd7_ed55_8ccd;
+
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            lanes: Self::LANE_SEEDS,
+            lane_index: 0,
+            pixel_count: 0,
+        }
+    }
+
+    #[inline]
+    pub fn push_pixel(&mut self, pixel: [u8; 4]) {
+        // Pack R, G, B deterministically while discarding alpha (pixel[3]).
+        let rgb = (u64::from(pixel[2]) << 16) | (u64::from(pixel[1]) << 8) | u64::from(pixel[0]);
+        let lane = &mut self.lanes[self.lane_index & 3];
+        *lane = (*lane ^ rgb).wrapping_mul(Self::MIX_PRIME);
+        self.lane_index = self.lane_index.wrapping_add(1);
+        self.pixel_count = self.pixel_count.wrapping_add(1);
+    }
+
+    /// Hash a contiguous slice of BGRA pixels using unrolled 4-pixel stripes.
+    #[inline]
+    pub fn push_pixels(&mut self, pixels: &[[u8; 4]]) {
+        let mut idx = 0;
+        // Align to lane 0 so chunked and single-pixel streaming produce the exact same digest.
+        while idx < pixels.len() && (self.lane_index & 3) != 0 {
+            self.push_pixel(pixels[idx]);
+            idx += 1;
+        }
+        let mut l0 = self.lanes[0];
+        let mut l1 = self.lanes[1];
+        let mut l2 = self.lanes[2];
+        let mut l3 = self.lanes[3];
+        let (chunks, remainder) = pixels[idx..].as_chunks::<4>();
+        for chunk in chunks {
+            let p0 = (u64::from(chunk[0][2]) << 16)
+                | (u64::from(chunk[0][1]) << 8)
+                | u64::from(chunk[0][0]);
+            let p1 = (u64::from(chunk[1][2]) << 16)
+                | (u64::from(chunk[1][1]) << 8)
+                | u64::from(chunk[1][0]);
+            let p2 = (u64::from(chunk[2][2]) << 16)
+                | (u64::from(chunk[2][1]) << 8)
+                | u64::from(chunk[2][0]);
+            let p3 = (u64::from(chunk[3][2]) << 16)
+                | (u64::from(chunk[3][1]) << 8)
+                | u64::from(chunk[3][0]);
+            l0 = (l0 ^ p0).wrapping_mul(Self::MIX_PRIME);
+            l1 = (l1 ^ p1).wrapping_mul(Self::MIX_PRIME);
+            l2 = (l2 ^ p2).wrapping_mul(Self::MIX_PRIME);
+            l3 = (l3 ^ p3).wrapping_mul(Self::MIX_PRIME);
+        }
+        self.lanes = [l0, l1, l2, l3];
+        let consumed = chunks.len() * 4;
+        self.lane_index = self.lane_index.wrapping_add(consumed);
+        self.pixel_count = self.pixel_count.wrapping_add(consumed as u64);
+        for &pixel in remainder {
+            self.push_pixel(pixel);
+        }
+    }
+
+    #[must_use]
+    pub fn finish(self) -> u64 {
+        let mut hash = self.lanes[0]
+            ^ self.lanes[1].rotate_left(17)
+            ^ self.lanes[2].rotate_left(31)
+            ^ self.lanes[3].rotate_left(47)
+            ^ self.pixel_count;
+        hash ^= hash >> 33;
+        hash = hash.wrapping_mul(Self::FINAL_MIX);
+        hash ^= hash >> 33;
+        hash
+    }
+}
+
+impl Default for RgbDigestHasher {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Fast 64-bit 4-lane RGB digest over RGB channels of a tightly packed BGRA frame.
 ///
 /// Used by `live_observation` / visual-servoing loops to detect unchanged frames
 /// and skip redundant PNG/JPEG encoding and VLM transmission. Ignores the 4th
 /// byte (high/alpha byte) to stay consistent with `frame_quality::assess_bgra`.
 pub fn bgra_rgb_digest(bgra: &[u8]) -> u64 {
-    bgra_rgb_digest_pixels(bgra.as_chunks::<4>().0)
+    let mut hasher = RgbDigestHasher::new();
+    hasher.push_pixels(bgra.as_chunks::<4>().0);
+    hasher.finish()
 }
 
 /// Digest sampled pixels in display order without allocating an intermediate image.
 pub fn bgra_rgb_digest_pixels<'a>(pixels: impl IntoIterator<Item = &'a [u8; 4]>) -> u64 {
-    const FNV_OFFSET_BASIS: u64 = 0xcbf2_9ce4_8422_2325;
-    const FNV_PRIME: u64 = 0x0100_0000_01b3;
-    let mut hash = FNV_OFFSET_BASIS;
-    for pixel in pixels {
-        // Feed R, G, B in order, skipping pixel[3].
-        hash ^= u64::from(pixel[2]);
-        hash = hash.wrapping_mul(FNV_PRIME);
-        hash ^= u64::from(pixel[1]);
-        hash = hash.wrapping_mul(FNV_PRIME);
-        hash ^= u64::from(pixel[0]);
-        hash = hash.wrapping_mul(FNV_PRIME);
+    let mut hasher = RgbDigestHasher::new();
+    for &pixel in pixels {
+        hasher.push_pixel(pixel);
     }
-    hash
+    hasher.finish()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

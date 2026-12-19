@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::{Duration, Instant};
 
 use crate::capture_geometry::{
@@ -107,12 +107,18 @@ fn create_d3d11_device_with_fallback<D, E>(
 pub struct WgcCaptureError {
     message: String,
     geometry_failure: Option<WgcGeometryError>,
+    timeout: bool,
 }
 
 impl WgcCaptureError {
     /// Geometry/proof failure is not backend unavailability and must not trigger fallback.
     pub const fn geometry_failure(&self) -> Option<WgcGeometryError> {
         self.geometry_failure
+    }
+
+    /// True when the capture session stayed healthy but no new frame arrived within timeout.
+    pub const fn is_timeout(&self) -> bool {
+        self.timeout
     }
 }
 
@@ -380,6 +386,7 @@ fn capture_error(context: &str, error: impl std::fmt::Display) -> WgcCaptureErro
     WgcCaptureError {
         message: format!("{context}: {error}"),
         geometry_failure: None,
+        timeout: false,
     }
 }
 
@@ -387,6 +394,15 @@ fn invalid_target(message: impl Into<String>) -> WgcCaptureError {
     WgcCaptureError {
         message: message.into(),
         geometry_failure: None,
+        timeout: false,
+    }
+}
+
+fn frame_timeout(timeout: Duration) -> WgcCaptureError {
+    WgcCaptureError {
+        message: format!("no WGC frame arrived within {} ms", timeout.as_millis()),
+        geometry_failure: None,
+        timeout: true,
     }
 }
 
@@ -394,6 +410,7 @@ fn geometry_error(reason: WgcGeometryError) -> WgcCaptureError {
     WgcCaptureError {
         message: reason.to_string(),
         geometry_failure: Some(reason),
+        timeout: false,
     }
 }
 
@@ -578,10 +595,7 @@ fn await_arrival<T>(
         }
         let remaining = timeout.saturating_sub(started.elapsed());
         if remaining.is_zero() {
-            return Err(invalid_target(format!(
-                "no WGC frame arrived within {} ms",
-                timeout.as_millis()
-            )));
+            return Err(frame_timeout(timeout));
         }
         wake = match arrivals.recv_timeout(remaining.min(backoff.interval())) {
             Ok(qpc) => Wake::Notified(qpc),
@@ -600,6 +614,7 @@ pub use snapshot_device::SnapshotDevice;
 struct WgcSubscription {
     closed: bool,
     pool: Direct3D11CaptureFramePool,
+    signal: SyncSender<Option<i64>>,
     arrivals: Receiver<Option<i64>>,
     latest_callback: Arc<AtomicI64>,
     arrival_token: EventRegistrationToken,
@@ -629,13 +644,14 @@ impl WgcSubscription {
         let (signal, arrivals) = sync_channel(1);
         let latest_callback = Arc::new(AtomicI64::new(0));
         let callback_clock = Arc::clone(&latest_callback);
+        let callback_signal = signal.clone();
         let handler =
             TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
                 let qpc = performance_counter_time_100ns();
                 if let Some(now) = qpc {
                     callback_clock.fetch_max(now, Ordering::Relaxed);
                 }
-                let _ = signal.try_send(qpc);
+                let _ = callback_signal.try_send(qpc);
                 Ok(())
             });
         let arrival_token = pool
@@ -649,6 +665,7 @@ impl WgcSubscription {
         }
         Ok(Self {
             pool,
+            signal,
             arrivals,
             latest_callback,
             arrival_token,
@@ -788,6 +805,12 @@ impl PersistentWgcCapture {
     /// because a hardware GPU adapter was unavailable.
     pub const fn is_software_renderer(&self) -> bool {
         self.software_renderer
+    }
+
+    /// Return a non-blocking wake handle that interrupts `await_arrival`
+    /// immediately (for example, when a demand refresh is requested).
+    pub fn wake_sender(&self) -> SyncSender<Option<i64>> {
+        self.subscription.signal.clone()
     }
 
     /// Ask the compositor for a new first delivery after a silent interval.
