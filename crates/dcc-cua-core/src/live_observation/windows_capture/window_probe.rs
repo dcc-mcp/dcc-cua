@@ -15,7 +15,7 @@ impl WindowProbe {
         Self::spawn(move || target.evidence(true))
     }
 
-    fn spawn(mut query: impl FnMut() -> Evidence + Send + 'static) -> Option<Self> {
+    pub(super) fn spawn(mut query: impl FnMut() -> Evidence + Send + 'static) -> Option<Self> {
         let (request, pending) = mpsc::sync_channel(1);
         let (finished, response) = mpsc::sync_channel(1);
         std::thread::Builder::new()
@@ -47,7 +47,7 @@ impl WindowProbe {
     // The deadline includes the owner's desktop check. Consume exactly one
     // matching reply, even when that check fails. A timed-out worker loses
     // its channel permanently so a late reply cannot validate a later frame.
-    fn read_until(
+    pub(super) fn read_until(
         &mut self,
         desktop: impl FnOnce() -> ComputerUseResult<()>,
         deadline: Instant,
@@ -76,90 +76,3 @@ impl WindowProbe {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn failed_desktop_probe_drains_the_same_reply() {
-        let mut generation = 0;
-        let mut probe = WindowProbe::spawn(move || {
-            generation += 1;
-            let mut proof = super::super::tests::evidence();
-            proof.instance.process_creation_time_100ns = generation;
-            Ok(proof)
-        })
-        .unwrap();
-        let rejected = probe.read(|| {
-            Err(ComputerUseError::new(
-                ComputerUseErrorCode::InteractiveDesktopUnavailable,
-                "desktop changed",
-            ))
-        });
-        assert_eq!(
-            rejected.unwrap_err().code,
-            ComputerUseErrorCode::InteractiveDesktopUnavailable
-        );
-        for generation in 2..=5 {
-            assert_eq!(
-                probe
-                    .read(|| Ok(()))
-                    .unwrap()
-                    .instance
-                    .process_creation_time_100ns,
-                generation
-            );
-        }
-    }
-
-    #[test]
-    fn expired_native_query_cannot_authorize_another_frame() {
-        let mut probe = WindowProbe::spawn(|| Ok(super::super::tests::evidence())).unwrap();
-        let error = probe.read_until(|| Ok(()), Instant::now()).unwrap_err();
-        assert_eq!(error.code, ComputerUseErrorCode::CaptureFailed);
-        assert!(probe.stopped());
-        assert!(
-            probe
-                .read(|| panic!("a retired probe cannot start another check"))
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn stalled_native_query_releases_the_owner_without_waiting_for_a_late_result() {
-        let (release, pending) = mpsc::channel();
-        let mut probe = WindowProbe::spawn(move || {
-            let _ = pending.recv_timeout(Duration::from_secs(2));
-            Ok(super::super::tests::evidence())
-        })
-        .unwrap();
-        let result = probe.read_until(|| Ok(()), Instant::now() + Duration::from_millis(10));
-        let _ = release.send(());
-        assert_eq!(
-            result.unwrap_err().code,
-            ComputerUseErrorCode::CaptureFailed
-        );
-        assert!(probe.stopped());
-    }
-
-    #[test]
-    fn failed_native_query_never_reuses_previous_success() {
-        let mut first = true;
-        let mut probe = WindowProbe::spawn(move || {
-            if std::mem::take(&mut first) {
-                Ok(super::super::tests::evidence())
-            } else {
-                Err(ComputerUseError::new(
-                    ComputerUseErrorCode::InvalidTarget,
-                    "reused HWND",
-                ))
-            }
-        })
-        .unwrap();
-        assert!(probe.read(|| Ok(())).is_ok());
-        assert_eq!(
-            probe.read(|| Ok(())).unwrap_err().code,
-            ComputerUseErrorCode::InvalidTarget
-        );
-    }
-}
