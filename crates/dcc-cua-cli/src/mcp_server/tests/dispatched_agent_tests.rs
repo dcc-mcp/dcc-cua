@@ -147,7 +147,7 @@ fn start_task_projects_dispatch_metadata_and_environment_to_both_host_routes() {
         });
 }
 
-#[test]
+#[rstest]
 fn terminal_attribution_only_applies_to_start_and_preserves_arguments() {
     let envelope = json!({"id":1,"name":"start_task","arguments":{},
         "_meta":{"agent_context":{"session_id":"animation","role":"model"}}});
@@ -165,7 +165,7 @@ fn terminal_attribution_only_applies_to_start_and_preserves_arguments() {
     assert!(Framing::Terminal.decode(wrong).is_err());
 }
 
-#[test]
+#[rstest]
 fn route_hint_requires_semantic_read_and_write_authority() {
     let mut server = test_server();
     let pixels = server.prepare_task(pixels_task()).unwrap();
