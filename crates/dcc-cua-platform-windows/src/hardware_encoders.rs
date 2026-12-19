@@ -390,6 +390,7 @@ pub fn enumerate_hardware_encoders() -> HardwareEncoderInventory {
         subtype: MF_VIDEO_FORMAT_NV12,
     };
     let mut encoders: Vec<HardwareEncoderInfo> = Vec::new();
+    let mut enumeration_error = None;
     for (codec, subtype) in [
         (HardwareVideoCodec::H264, MF_VIDEO_FORMAT_H264),
         (HardwareVideoCodec::Hevc, MF_VIDEO_FORMAT_HEVC),
@@ -410,7 +411,12 @@ pub fn enumerate_hardware_encoders() -> HardwareEncoderInventory {
                 &mut count,
             )
         };
-        if hr >= 0 && !activates.is_null() {
+        if hr < 0 {
+            enumeration_error = Some(format!(
+                "MFTEnumEx({codec:?}) failed (0x{:08x})",
+                hr as u32
+            ));
+        } else if !activates.is_null() {
             for index in 0..count as usize {
                 let item = unsafe { *activates.add(index) };
                 if !item.is_null() {
@@ -453,7 +459,7 @@ pub fn enumerate_hardware_encoders() -> HardwareEncoderInventory {
         encoders,
         preferred_h264,
         preferred_hevc,
-        error: None,
+        error: enumeration_error,
     }
 }
 

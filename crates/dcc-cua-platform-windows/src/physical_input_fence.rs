@@ -430,7 +430,7 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> NativeBackend<G, I>
         &mut self,
         fence: WindowsPhysicalInputFence,
         points: &[(i32, i32)],
-        force_full_proof: bool,
+        _force_full_proof: bool,
     ) -> Result<(), Reason> {
         // Point delivery requires fresh native recipient evidence. Full-window
         // keyboard visibility and capture redactions remain independent.
@@ -441,10 +441,10 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> NativeBackend<G, I>
         }) {
             return Err(Reason::PointOutsideTarget);
         }
-        let now = Instant::now();
-        let cached_keyboard = (!force_full_proof && points.is_empty())
-            .then(|| CachedKeyboardProof::lookup(self.keyboard_proof, fence, now))
-            .flatten();
+        // Keyboard injection must re-enumerate the target's full proof at the
+        // mutation boundary. A TTL cache cannot prove that a new inactive
+        // window has not covered the target between checks.
+        let cached_keyboard = None;
         let mut fresh_keyboard_proof: Option<(ExactWindowPixelEvidence, bool)> = None;
         let mut diagnostic = None;
         let result = check_physical_fence_with_pre_gate(
