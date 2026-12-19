@@ -386,7 +386,10 @@ async fn external_pixels_only_cli_covers_provider_free_capture_failure_and_clean
             "unexpected safe capture refusal: {actual}"
         );
         assert_eq!(
-            std::str::from_utf8(&blocked.stdout).unwrap().lines().count(),
+            std::str::from_utf8(&blocked.stdout)
+                .unwrap()
+                .lines()
+                .count(),
             1
         );
         assert!(!blocked_path.exists(), "failed capture published PNG bytes");
