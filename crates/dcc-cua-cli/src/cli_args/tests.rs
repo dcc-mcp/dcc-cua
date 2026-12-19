@@ -171,6 +171,13 @@ fn global_and_non_action_help_requests_return_global_overview_and_action_link(
 }
 
 #[rstest]
+fn global_help_explains_native_tool_route_compatibility() {
+    let help = super::help_text_for("tools", &strings(&["--help"]));
+    assert!(help.contains("unscoped CLI call compatibility"));
+    assert!(help.contains("mcp-server start_task"));
+}
+
+#[rstest]
 #[tokio::test]
 async fn dispatch_handles_action_help_without_driver_startup() {
     crate::dispatch(strings(&["click", "--help"]))

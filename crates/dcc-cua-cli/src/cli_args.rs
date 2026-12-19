@@ -711,8 +711,9 @@ pub(super) fn global_help_text() -> String {
   list [--app APP] [--pid PID] [--window-id ID] [--title TITLE] [--on-screen] [--workspace-tag TAG] [--via auto|host|local] [--endpoint PATH]
   wait-window --app APP|--pid PID|--window-id ID|--title TITLE [--on-screen] [--timeout-ms N] [--poll-ms N]
   apps [--via auto|host|local] [--endpoint PATH]
-  tools
+  tools                                      # list tools and their unscoped CLI call compatibility
   call --tool NAME [--json JSON|--json-file PATH] [--app APP|--pid PID --window-id ID] [--output FILE]
+                                   # browser/launch tools require mcp-server start_task or the launch subcommand
   ping [--endpoint PATH|--spawn BINARY] [--agent-name NAME]
   interrupt-all [--endpoint PATH]
   host-call --method NAME [--json JSON|--json-file PATH] [--endpoint PATH|--spawn BINARY] [--agent-name NAME] [--snapshot-transport binary_frame|shared_memory] [--output FILE]
