@@ -56,6 +56,8 @@ fn feedback_route<'a>(
 }
 
 pub(crate) mod action_target;
+mod delivered;
+pub(crate) use delivered::FeedbackIntent;
 mod startup;
 #[cfg(any(windows, test))]
 mod typing;
@@ -638,6 +640,7 @@ pub struct InteractionGuard<'a> {
     session_id: String,
     kind: InteractionKind,
     target: TargetRef,
+    pending: Option<delivered::Pending>,
     finished: bool,
     delivery: Delivery,
 }
@@ -661,6 +664,7 @@ impl<'a> InteractionGuard<'a> {
     ) -> Option<Self> {
         let (buddy, session_id, delivery) = feedback_route(buddy, session_id, delivery)?;
         if let InteractionKind::Type { text_len } = &kind
+            && *text_len > 0
             && target.rect.is_none()
         {
             target.rect = resolve_focused_typing_rect(target.hwnd, *text_len);
@@ -680,6 +684,7 @@ impl<'a> InteractionGuard<'a> {
             session_id,
             kind,
             target,
+            pending: None,
             finished: false,
             delivery,
         })
@@ -690,6 +695,7 @@ impl<'a> InteractionGuard<'a> {
         session_id: &str,
         host: &HostSession,
         action: &ComputerUseAction,
+        intent: Option<FeedbackIntent>,
     ) -> Option<Self> {
         if !feedback_connected(buddy) {
             return None;
@@ -701,7 +707,9 @@ impl<'a> InteractionGuard<'a> {
             host.latest_accessibility_root.as_ref(),
             host.session.latest_observation(),
         )?;
-        Self::begin_with(buddy, session_id, kind, target, Delivery::Queued)
+        let mut guard = Self::begin_with(buddy, session_id, kind, target, Delivery::Queued)?;
+        guard.pending = intent.and_then(|intent| delivered::Pending::bind(host, action, intent));
+        Some(guard)
     }
 
     pub(crate) fn begin_action(
@@ -904,9 +912,7 @@ fn interaction_kind_from_action(action: &ComputerUseAction) -> InteractionKind {
         "type" | "type_chars" | "set_text" | "set_value" => InteractionKind::Type {
             text_len: action.text.as_deref().map_or(0, |s| s.chars().count()),
         },
-        "keypress" | "keyboard_shortcut" | "key_sequence" => InteractionKind::Type {
-            text_len: action.keys.len().max(1),
-        },
+        "keypress" | "keyboard_shortcut" | "key_sequence" => InteractionKind::Type { text_len: 0 },
         "drag" => {
             let from = action
                 .path
@@ -937,7 +943,14 @@ fn interaction_kind_from_action(action: &ComputerUseAction) -> InteractionKind {
                 InteractionKind::LongPress { hold_ms }
             } else {
                 InteractionKind::Click {
-                    button: action.button.clone().unwrap_or_else(|| "left".to_owned()),
+                    button: action.button.clone().unwrap_or_else(|| {
+                        if action.action == "right_click" {
+                            "right"
+                        } else {
+                            "left"
+                        }
+                        .to_owned()
+                    }),
                 }
             }
         }

@@ -28,7 +28,7 @@ use crate::request_handler::buddy::{
     emit_window_session_start_detail, invocation_session_id, typing_rect_from_gui_info,
 };
 
-fn action_observation() -> dcc_cua_core::ComputerUseObservation {
+pub(crate) fn action_observation() -> dcc_cua_core::ComputerUseObservation {
     dcc_cua_core::ComputerUseObservation {
         observation_id: "control-observation".into(),
         window_handle: 42,
@@ -549,7 +549,7 @@ impl BuddyTransport for MockSyncTransport {
 
 type RecordedCommands = Arc<Mutex<Vec<BuddyCommand>>>;
 
-fn mock_buddy_pair() -> (BuddyClient, RecordedCommands, RecordedCommands) {
+pub(crate) fn mock_buddy_pair() -> (BuddyClient, RecordedCommands, RecordedCommands) {
     mock_buddy_pair_with_ownership(false)
 }
 

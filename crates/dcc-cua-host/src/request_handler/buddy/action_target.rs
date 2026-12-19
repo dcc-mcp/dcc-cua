@@ -4,7 +4,7 @@ use agent_buddy_protocol::{CoordSpace, InteractionKind, ScreenPoint, ScreenRect,
 use dcc_cua_core::{ComputerUseAction, ComputerUseObservation};
 use serde_json::Value;
 
-fn matching_observation<'a>(
+pub(super) fn matching_observation<'a>(
     pid: u32,
     hwnd: u64,
     action: &ComputerUseAction,
