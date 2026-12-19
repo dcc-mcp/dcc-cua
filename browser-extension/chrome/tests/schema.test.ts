@@ -38,6 +38,15 @@ test("protocol fixtures and schema remain fail-closed", () => {
   }
 });
 
+test("hello pairing rejects task scope reserved for native task commands", () => {
+  const schema = jsonFile("../protocol-v1.schema.json") as Record<string, unknown>;
+  const fixtures = jsonFile("../protocol-v1.fixtures.json") as { valid: Array<{ type?: string; pairing?: object }> };
+  const hello = fixtures.valid.find((fixture) => fixture.type === "hello")!;
+  const validate = new Ajv2020({ allErrors: true, strict: true }).compile(schema);
+  assert.equal(validate(hello), true);
+  assert.equal(validate({ ...hello, pairing: { ...hello.pairing, task_scope: "forged" } }), false);
+});
+
 test("runtime bounds stay synchronized with the published schema", () => {
   const schema = jsonFile("../protocol-v1.schema.json") as {
     $defs: {

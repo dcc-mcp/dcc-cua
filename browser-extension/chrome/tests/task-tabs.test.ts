@@ -51,17 +51,17 @@ test("only children with the authorized opener during a successful click are tra
   const { tracker } = setup();
   tracker.onCreated({ ...tab, openerTabId: 4 });
   assert.equal(tracker.openedBy(tab, owner), "user_or_unknown");
-  tracker.beginClick(owner, 4);
+  const first = tracker.beginClick(owner, 4);
   tracker.onCreated({ ...tab, id: 13, openerTabId: 99 });
   tracker.onCreated({ ...tab, openerTabId: 4 });
-  tracker.endClick(true);
+  tracker.endClick(first, true);
   assert.equal(tracker.openedBy(tab, owner), "page_from_task_tab");
   assert.equal(tracker.openedBy({ ...tab, id: 13 }, owner), "user_or_unknown");
   tracker.onCreated({ ...tab, id: 14, openerTabId: 4 });
   assert.equal(tracker.openedBy({ ...tab, id: 14 }, owner), "user_or_unknown");
-  tracker.beginClick(owner, 4);
+  const failed = tracker.beginClick(owner, 4);
   tracker.onCreated({ ...tab, id: 15, openerTabId: 4 });
-  tracker.endClick(false);
+  tracker.endClick(failed, false);
   assert.equal(tracker.openedBy({ ...tab, id: 15 }, owner), "user_or_unknown");
 });
 
@@ -80,13 +80,61 @@ test("initial pending navigation may commit exactly once; subsequent navigation 
 
 test("real user activity revokes ambiguous opener proof even during dispatch", () => {
   const { tracker } = setup();
-  tracker.beginClick(owner, 4);
+  const click = tracker.beginClick(owner, 4);
   tracker.onCreated({ ...tab, openerTabId: 4 });
   tracker.humanActivity();
   tracker.onCreated({ ...tab, id: 13, openerTabId: 4 });
-  tracker.endClick(true);
+  tracker.endClick(click, true);
   assert.equal(tracker.openedBy(tab, owner), "user_or_unknown");
   assert.equal(tracker.openedBy({ ...tab, id: 13 }, owner), "user_or_unknown");
+});
+
+test("late click completion cannot settle a replacement pairing's attribution interval", () => {
+  for (const succeeded of [true, false]) {
+    const { tracker } = setup();
+    const oldClick = tracker.beginClick(owner, 4);
+    tracker.onCreated({ ...tab, openerTabId: 4 });
+    tracker.clear();
+    const replacement = { session_nonce: "replacement", task_scope: "task-c" };
+    const currentClick = tracker.beginClick(replacement, 4);
+    tracker.onCreated({ ...tab, openerTabId: 4 });
+    tracker.endClick(oldClick, succeeded);
+    assert.equal(tracker.openedBy(tab, replacement), "page_from_task_tab");
+    tracker.onCreated({ ...tab, id: 13, openerTabId: 4 });
+    assert.equal(tracker.openedBy({ ...tab, id: 13 }, replacement), "page_from_task_tab");
+    tracker.endClick(currentClick, false);
+    assert.equal(tracker.openedBy(tab, replacement), "user_or_unknown");
+    assert.equal(tracker.openedBy({ ...tab, id: 13 }, replacement), "user_or_unknown");
+  }
+});
+
+test("close checks pause and tabs permission before ownership or browser access", async () => {
+  for (const code of ["paused_by_human", "tabs_permission_required"]) {
+    for (const provenance of ["unknown", "foreign", "owned"]) {
+      const { tracker } = setup();
+      if (provenance !== "unknown") tracker.recordCreated(tab, provenance === "owned" ? owner : foreign);
+      let accessed = false;
+      await assert.rejects(tracker.close({
+        owner, tabId: tab.id,
+        get: async () => { accessed = true; return tab; },
+        remove: async () => { accessed = true; },
+        assertAuthorized: async () => { throw Object.assign(new Error(code), { code }); },
+      }), { code });
+      assert.equal(accessed, false);
+    }
+  }
+});
+
+test("missing browser tab revokes identity without throwing or removing a tab", async () => {
+  const { tracker, removed } = setup();
+  tracker.recordCreated(tab, owner);
+  const receipt = await tracker.close({
+    owner, tabId: tab.id, get: async () => undefined,
+    remove: async (id) => { removed.push(id); }, assertAuthorized: authorized,
+  });
+  assert.equal(receipt.reason, "tab_identity_changed");
+  assert.equal(tracker.openedBy(tab, owner), "user_or_unknown");
+  assert.deepEqual(removed, []);
 });
 
 test("cleanup closes only the same task's created tab with a redacted receipt", async () => {

@@ -57,7 +57,6 @@
       "additionalProperties": false,
       "properties": {
         "session_nonce": { "$ref": "#/$defs/session_nonce" },
-        "task_scope": { "type": "string", "minLength": 1, "maxLength": 256 },
         "tab_id": { "$ref": "#/$defs/tab_id" },
         "window_id": { "type": "integer", "minimum": 1 },
         "origin": { "type": "string", "minLength": 1, "maxLength": 2048 },

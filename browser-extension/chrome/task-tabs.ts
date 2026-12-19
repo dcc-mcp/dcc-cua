@@ -39,9 +39,11 @@ export function createTaskTabs() {
     // Only an authorized dispatch may start an opener attribution interval.
     beginClick(owner: TabOwner, opener: number) {
       action = { owner, opener, children: [] };
+      return action;
     },
-    endClick(succeeded: boolean) {
-      if (!succeeded) for (const id of action?.children ?? []) records.delete(id);
+    endClick(token: NonNullable<typeof action>, succeeded: boolean) {
+      if (action !== token) return;
+      if (!succeeded) for (const id of token.children) records.delete(id);
       action = undefined;
     },
     humanActivity() {
@@ -72,7 +74,7 @@ export function createTaskTabs() {
     clear() { records.clear(); action = undefined; },
     async close(input: {
       owner: TabOwner; tabId: number;
-      get: (id: number) => Promise<OpenTabsBrowserTabLike>;
+      get: (id: number) => Promise<OpenTabsBrowserTabLike | undefined>;
       remove: (id: number) => Promise<void>;
       assertAuthorized: () => Promise<void>;
       isCurrent?: () => boolean;
@@ -82,13 +84,13 @@ export function createTaskTabs() {
         kept: reason === "closed" ? 0 : 1,
         refused: reason === "closed" ? 0 : 1, reason,
       });
+      await input.assertAuthorized();
       const entry = records.get(input.tabId);
       if (!entry || entry.owner !== ownerKey(input.owner)) return receipt("tab_not_owned");
-      await input.assertAuthorized();
-      let tab: OpenTabsBrowserTabLike;
+      let tab: OpenTabsBrowserTabLike | undefined;
       try { tab = await input.get(input.tabId); }
       catch { records.delete(input.tabId); return receipt("tab_identity_changed"); }
-      if (records.get(input.tabId) !== entry || tab.id !== input.tabId ||
+      if (!tab || records.get(input.tabId) !== entry || tab.id !== input.tabId ||
           input.isCurrent?.() === false || !matches(entry, tab)) {
         records.delete(input.tabId);
         return receipt("tab_identity_changed");

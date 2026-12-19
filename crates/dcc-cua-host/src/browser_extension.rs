@@ -303,6 +303,8 @@ impl ResidentBrowserExtensionState {
                 open_tabs::authorize_tab_control_scope(
                     Some(authorization_host),
                     Some(&self.lease),
+                    false,
+                    true,
                     &self.session_id,
                     &self.task_grant_id,
                     &self.window_capability,
@@ -856,6 +858,8 @@ pub(super) async fn route_host_request(
                         open_tabs::authorize_tab_control_scope(
                             services.task_authorization_host.as_deref(),
                             host.task_authorization.as_ref(),
+                            services.confirmation_host.is_some(),
+                            host.allow_browser_extension,
                             &session_id,
                             &task_grant_id,
                             &window_capability,

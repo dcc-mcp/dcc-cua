@@ -28,6 +28,8 @@ pub fn validate_browser_open_tab_command(method: &str, params: &Value) -> Result
 pub(super) async fn authorize_tab_control_scope(
     authorization_host: Option<&dyn crate::TrustedTaskAuthorizationHost>,
     lease: Option<&crate::task_authorization::TrustedTaskAuthorizationLease>,
+    confirmation_host_configured: bool,
+    allow_browser_extension: bool,
     session_id: &str,
     task_grant_id: &str,
     window_capability: &str,
@@ -36,8 +38,18 @@ pub(super) async fn authorize_tab_control_scope(
     expected_origin: &str,
     action: &str,
 ) -> Result<(), HostError> {
-    let Some(lease) = lease else {
+    let resident_preauthorized = lease.is_none()
+        && authorization_host.is_none()
+        && !confirmation_host_configured
+        && allow_browser_extension;
+    if resident_preauthorized {
         return Ok(());
+    }
+    let Some(lease) = lease else {
+        return Err(HostError::coded_protocol(
+            HostProtocolErrorCode::TaskAuthorizationDenied,
+            "browser tab control requires a task authorization lease",
+        ));
     };
     if !lease.allowed_actions.iter().any(|scope| {
         scope.action == action
@@ -52,7 +64,10 @@ pub(super) async fn authorize_tab_control_scope(
         ));
     }
     let Some(authorization_host) = authorization_host else {
-        return Ok(());
+        return Err(HostError::coded_protocol(
+            HostProtocolErrorCode::TaskAuthorizationDenied,
+            "browser tab control requires a task authorization host",
+        ));
     };
     let confirmation =
         crate::action_confirmation::TrustedActionConfirmationRequest::for_bound_window_action_value(
@@ -82,7 +97,7 @@ pub(super) async fn authorize_tab_control_scope(
     if outcome != crate::task_authorization::TaskAuthorizationOutcome::Allowed {
         return Err(HostError::coded_protocol(
             HostProtocolErrorCode::TaskAuthorizationDenied,
-            "browser tab activation is outside or revoked from the trusted task authorization",
+            "browser tab control is outside or revoked from the trusted task authorization",
         ));
     }
     Ok(())

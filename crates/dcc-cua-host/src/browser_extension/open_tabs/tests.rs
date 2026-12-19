@@ -1,6 +1,66 @@
 use super::*;
 use rstest::rstest;
 
+struct UnexpectedConfirmationHost;
+
+#[async_trait::async_trait]
+impl crate::TrustedActionConfirmationHost for UnexpectedConfirmationHost {
+    async fn confirm(
+        &self,
+        _request: crate::TrustedActionConfirmationRequest,
+    ) -> Result<crate::TrustedActionConfirmationDecision, crate::TrustedActionConfirmationHostError>
+    {
+        panic!("tab control without a lease must fail before confirmation")
+    }
+}
+
+#[rstest]
+#[case("browser_activate_tab")]
+#[case("browser_extension_close_tab")]
+#[tokio::test]
+async fn only_resident_preauthorized_tab_control_may_omit_a_lease(#[case] action: &str) {
+    let (_, authority) = crate::trusted_task_authorization_broker();
+    let empty = crate::HostSecurityServices::default();
+    let authorized = empty.clone().with_task_authorization_host(authority);
+    let confirmed = empty
+        .clone()
+        .with_confirmation_host(std::sync::Arc::new(UnexpectedConfirmationHost));
+    for (services, allow_browser_extension, allowed) in [
+        (&empty, true, true),
+        (&empty, false, false),
+        (&authorized, true, false),
+        (&authorized, false, false),
+        (&confirmed, true, false),
+        (&confirmed, false, false),
+    ] {
+        let result = authorize_tab_control_scope(
+            services.task_authorization_host.as_deref(),
+            None,
+            services.confirmation_host.is_some(),
+            allow_browser_extension,
+            "session",
+            "grant",
+            "window",
+            42,
+            77,
+            "https://example.com",
+            action,
+        )
+        .await;
+        if allowed {
+            result.unwrap();
+        } else {
+            assert!(matches!(
+                result,
+                Err(HostError::CodedProtocol {
+                    code: HostProtocolErrorCode::TaskAuthorizationDenied,
+                    ..
+                })
+            ));
+        }
+    }
+}
+
 async fn register_test_provider(registry: &BrowserExtensionRegistry) -> (String, String) {
     let hello = json!({
         "schema": "dcc-cua.browser-extension.v1",
@@ -190,6 +250,8 @@ async fn tab_control_requires_its_exact_origin_action_scope(#[case] action: &str
     let denied = authorize_tab_control_scope(
         Some(authority.as_ref()),
         Some(&empty_lease),
+        false,
+        true,
         "sess-1",
         "grant-empty",
         &empty_receipt.window_capability,
@@ -255,6 +317,8 @@ async fn tab_control_requires_its_exact_origin_action_scope(#[case] action: &str
     authorize_tab_control_scope(
         Some(authority.as_ref()),
         Some(&granted_lease),
+        false,
+        true,
         "sess-2",
         "grant-ok",
         &granted_receipt.window_capability,
@@ -265,6 +329,24 @@ async fn tab_control_requires_its_exact_origin_action_scope(#[case] action: &str
     )
     .await
     .unwrap();
+    assert!(
+        authorize_tab_control_scope(
+            None,
+            Some(&granted_lease),
+            false,
+            true,
+            "sess-2",
+            "grant-ok",
+            &granted_receipt.window_capability,
+            42,
+            77,
+            "https://example.com",
+            action,
+        )
+        .await
+        .is_err(),
+        "a lease without its authorization host must fail closed"
+    );
     let other_action = if action == "browser_activate_tab" {
         "browser_extension_close_tab"
     } else {
@@ -274,6 +356,8 @@ async fn tab_control_requires_its_exact_origin_action_scope(#[case] action: &str
         authorize_tab_control_scope(
             Some(authority.as_ref()),
             Some(&granted_lease),
+            false,
+            true,
             "sess-2",
             "grant-ok",
             &granted_receipt.window_capability,
@@ -289,6 +373,8 @@ async fn tab_control_requires_its_exact_origin_action_scope(#[case] action: &str
         authorize_tab_control_scope(
             Some(authority.as_ref()),
             Some(&granted_lease),
+            false,
+            true,
             "sess-2",
             "grant-ok",
             &granted_receipt.window_capability,
@@ -299,6 +385,25 @@ async fn tab_control_requires_its_exact_origin_action_scope(#[case] action: &str
         )
         .await
         .is_err()
+    );
+    issuer.revoke(&granted_receipt.authorization_id).unwrap();
+    assert!(
+        authorize_tab_control_scope(
+            Some(authority.as_ref()),
+            Some(&granted_lease),
+            false,
+            true,
+            "sess-2",
+            "grant-ok",
+            &granted_receipt.window_capability,
+            42,
+            77,
+            "https://example.com",
+            action,
+        )
+        .await
+        .is_err(),
+        "revoked leases must not authorize tab control"
     );
 }
 
