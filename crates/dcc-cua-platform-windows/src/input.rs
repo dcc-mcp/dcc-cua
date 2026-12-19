@@ -1001,6 +1001,20 @@ pub(crate) fn virtual_key(key: &str) -> Result<u16, WindowsHeldKeyError> {
         "comma" | "," => VK_OEM_COMMA,
         "." => VK_OEM_PERIOD,
         "-" => VK_OEM_MINUS,
+        "numpad0" | "num0" => VK_NUMPAD0,
+        "numpad1" | "num1" => VK_NUMPAD1,
+        "numpad2" | "num2" => VK_NUMPAD2,
+        "numpad3" | "num3" => VK_NUMPAD3,
+        "numpad4" | "num4" => VK_NUMPAD4,
+        "numpad5" | "num5" => VK_NUMPAD5,
+        "numpad6" | "num6" => VK_NUMPAD6,
+        "numpad7" | "num7" => VK_NUMPAD7,
+        "numpad8" | "num8" => VK_NUMPAD8,
+        "numpad9" | "num9" => VK_NUMPAD9,
+        "numpad." | "numpad_decimal" | "decimal" => VK_DECIMAL,
+        "numpad+" | "numpad_add" => VK_ADD,
+        "numpad-" | "numpad_subtract" => VK_SUBTRACT,
+        "numpad/" | "numpad_divide" => VK_DIVIDE,
         "f1" => VK_F1,
         "f2" => VK_F2,
         "f3" => VK_F3,
@@ -1040,6 +1054,7 @@ fn key_is_extended(key: u16) -> bool {
             | VK_RWIN
             | VK_NUMLOCK
             | VK_SNAPSHOT
+            | VK_DIVIDE
     )
 }
 

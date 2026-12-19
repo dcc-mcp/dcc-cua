@@ -781,7 +781,9 @@ pub(super) async fn handle_execute_batch(
             }
             return Ok((response, None));
         }
-        if safety_tier.requires_confirmation() {
+        if (host.task_authorization.is_none() || step.secret_handle.is_some())
+            && safety_tier.requires_confirmation()
+        {
             return Err(denied(
                 HostProtocolErrorCode::TaskAuthorizationDenied,
                 "execute_batch refuses actions requiring interactive confirmation; dispatch them individually",
