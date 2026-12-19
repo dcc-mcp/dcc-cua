@@ -28,7 +28,16 @@ impl Framing {
                 "Expected a string or integer id",
             ));
         }
-        if fields.len() != 2
+        // Only task creation may carry attribution. Other CLI envelopes
+        // remain closed, and context never extends the native grant.
+        let attributed = fields.get("name").and_then(Value::as_str) == Some("start_task")
+            && fields
+                .get("_meta")
+                .and_then(Value::as_object)
+                .is_some_and(|meta| {
+                    meta.len() == 1 && meta.get("agent_context").is_some_and(Value::is_object)
+                });
+        if fields.len() != 2 + usize::from(attributed)
             || !fields.get("name").is_some_and(Value::is_string)
             || !fields.get("arguments").is_some_and(Value::is_object)
         {

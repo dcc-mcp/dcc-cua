@@ -182,13 +182,16 @@ fn quiet_source_services_control_before_the_next_frame() {
         deadline,
         service: Some(&mut service),
     };
-    let frame = wait.poll(|| {
-        if !frame_waiting.replace(true) {
-            return None;
-        }
-        assert!(serviced.get(), "control was starved behind the next frame");
-        Some(42)
-    });
+    let frame = wait.poll(
+        || {
+            if !frame_waiting.replace(true) {
+                return None;
+            }
+            assert!(serviced.get(), "control was starved behind the next frame");
+            Some(42)
+        },
+        std::thread::sleep,
+    );
     assert_eq!(frame, Some(42));
 }
 
@@ -230,8 +233,21 @@ fn validation_consuming_the_remaining_budget_discards_the_buffered_frame() {
     wait.map_staging(
         |_| panic!("expired source wait cannot start GPU work"),
         || panic!("no copy to submit"),
+        None,
     )
     .unwrap_err();
+}
+
+#[rstest]
+fn gpu_retry_probes_after_flush_then_backs_off_within_the_frame_budget() {
+    let budget = Duration::from_secs(3);
+    assert_eq!(gpu_retry_delay(0, budget), Duration::ZERO);
+    assert_eq!(gpu_retry_delay(1, budget), Duration::from_millis(1));
+    assert_eq!(gpu_retry_delay(2, budget), Duration::from_millis(2));
+    assert_eq!(gpu_retry_delay(u32::MAX, budget), Duration::from_millis(2));
+    let tail = Duration::from_micros(300);
+    assert_eq!(gpu_retry_delay(3, tail), tail);
+    assert_eq!(gpu_retry_delay(3, Duration::ZERO), Duration::ZERO);
 }
 
 #[rstest]
@@ -269,6 +285,7 @@ fn busy_gpu_services_control_without_mapping_or_flushing_twice() {
             }
         },
         || flushes.set(flushes.get() + 1),
+        None,
     )
     .unwrap();
     assert_eq!((attempts, serviced.get(), flushes.get()), (3, 2, 1));
@@ -281,7 +298,7 @@ fn expired_wait_never_renews_its_budget_or_admits_another_frame() {
         deadline: Instant::now(),
         service: Some(&mut service),
     };
-    assert_eq!(wait.poll(|| Some(42)), None);
+    assert_eq!(wait.poll(|| Some(42), std::thread::sleep), None);
 }
 
 #[rstest]
@@ -298,6 +315,7 @@ fn permanent_gpu_errors_are_not_retried_as_busy() {
             ))
         },
         || panic!("no flush on device failure"),
+        None,
     );
     assert!(error.is_err());
 }
@@ -314,6 +332,7 @@ fn one_shot_readback_retains_its_original_map_flags() {
             Ok(())
         },
         || panic!("one-shot readback needs no explicit flush"),
+        None,
     )
     .unwrap();
 }
@@ -369,4 +388,123 @@ fn high_resolution_timer_guard_acquires_and_releases_cleanly() {
     let guard = HighResolutionTimerGuard::acquire();
     assert!(guard.is_active());
     drop(guard);
+}
+
+#[test]
+fn bounded_reprobe_handles_delayed_callbacks_and_backs_off_on_silence() {
+    let mut waits = ArrivalBackoff::default();
+    for (ms, probe) in [
+        (4, true),
+        (8, true),
+        (16, true),
+        (16, true),
+        (16, true),
+        (16, true),
+        (16, true),
+        (16, true),
+        (25, false),
+        (25, false),
+        (25, false),
+        (25, true),
+    ] {
+        assert_eq!(waits.interval(), Duration::from_millis(ms));
+        assert_eq!(waits.on_timeout(), probe);
+    }
+    assert_eq!((0..400).filter(|_| waits.on_timeout()).count(), 100);
+
+    // A real frame becomes available without its subscription callback.
+    let (_tx, rx) = sync_channel(1);
+    let mut probes = 0;
+    let found = await_arrival(
+        &rx,
+        Duration::from_secs(2),
+        |wake| {
+            if wake == Wake::Probe {
+                probes += 1;
+            }
+            (probes == 2).then_some(17)
+        },
+        || false,
+    )
+    .unwrap();
+    assert_eq!(found, Some(17));
+}
+
+#[test]
+fn arrival_reprobe_never_turns_a_wake_or_cancellation_into_a_frame() {
+    let (tx, rx) = sync_channel(1);
+    tx.send(Some(77)).unwrap();
+    let cancel = std::cell::Cell::new(false);
+    let frame = await_arrival(
+        &rx,
+        Duration::from_secs(1),
+        |_| {
+            cancel.set(true);
+            None::<u32>
+        },
+        || cancel.get(),
+    )
+    .unwrap();
+    assert_eq!(frame, None);
+    drop(tx);
+    assert!(await_arrival(&rx, Duration::from_millis(50), |_| None::<u32>, || false).is_err());
+}
+
+#[test]
+fn live_readback_reuses_only_exclusive_slots_and_skips_padding() {
+    let mut pool = SharedSlots::default();
+    let mut capture = |value: u8| {
+        let mut data = [
+            value, value, value, value, 255, 255, 255, 255, value, value, value, value,
+        ];
+        let mapped = D3D11_MAPPED_SUBRESOURCE {
+            pData: data.as_mut_ptr().cast(),
+            RowPitch: 8,
+            DepthPitch: 0,
+        };
+        // SAFETY: the two rows have four initialized pixel bytes each at stride 8.
+        let rows = unsafe { MappedBgra::new(&mapped, 4, 2) }.unwrap();
+        Arc::<[u8]>::copy_rows(&rows, &mut pool)
+    };
+    let first = capture(7);
+    let other = capture(8);
+    let staged = other.as_ptr();
+    assert_ne!(first.as_ptr(), staged);
+    drop(other);
+    let next = capture(9);
+    assert_eq!(next.as_ptr(), staged);
+    let held = [capture(10), capture(11), capture(12), capture(13)];
+    assert_eq!(first.as_ref(), &[7; 8]);
+    assert_eq!(next.as_ref(), &[9; 8]);
+    for (i, frame) in held.iter().enumerate() {
+        assert_eq!(frame.as_ref(), &[10 + i as u8; 8]);
+    }
+}
+
+#[test]
+fn notification_timestamp_is_a_hint_and_cannot_supply_pixels() {
+    let (tx, rx) = sync_channel(1);
+    tx.send(Some(155)).unwrap();
+    assert!(tx.try_send(Some(156)).is_err());
+    let mut probes = 0;
+    let result = await_arrival(
+        &rx,
+        Duration::from_secs(1),
+        |wake| {
+            probes += 1;
+            match wake {
+                Wake::Initial => None,
+                Wake::Notified(Some(t)) => {
+                    assert_eq!(t, 155);
+                    None
+                }
+                Wake::Probe => Some(17),
+                _ => panic!("unexpected wake"),
+            }
+        },
+        || false,
+    )
+    .unwrap();
+    assert_eq!(result, Some(17));
+    assert_eq!(probes, 3);
 }

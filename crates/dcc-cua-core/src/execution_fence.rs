@@ -310,11 +310,12 @@ impl InputSuppressionSource {
         &self,
         process_id: u32,
         window_handle: u64,
+        recording: bool,
     ) -> Result<InputCaptureGuard, FenceError> {
         Ok(InputCaptureGuard {
             _platform: self
                 .platform
-                .begin_with_capture(process_id, window_handle)?,
+                .begin_with_capture(process_id, window_handle, recording)?,
         })
     }
 

@@ -1,7 +1,7 @@
 """Build a local DCC-CUA recorder and check the actual OpenH264 build.
 
 Uses Cargo's native host target, a supplied output directory and explicit
-release profile. No downloads of build tools, global configuration or installation.
+profile. No downloads of build tools, global configuration or installation.
 """
 
 from __future__ import annotations
@@ -69,6 +69,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--target-dir", required=True, type=Path)
     parser.add_argument(
+        "--profile",
+        choices=("release", "dev"),
+        default="release",
+        help="Use dev for a local recording build with the native codec checks.",
+    )
+    parser.add_argument(
         "--nasm",
         type=Path,
         help="Optional explicit NASM executable for Intel/AMD builds",
@@ -89,6 +95,8 @@ def main():
                 "Set --nasm to an installed assembler and leave OPENH264_NO_ASM unset"
             )
         env["NASM"] = str(Path(exe).resolve(strict=True))
+        # Also cover toolchains which only look for nasm in PATH.
+        env["PATH"] = str(Path(env["NASM"]).parent) + os.pathsep + env.get("PATH", "")
         asm_version = subprocess.check_output(
             [env["NASM"], "-v"], text=True, timeout=10
         ).strip()
@@ -103,11 +111,16 @@ def main():
         "cargo",
         "build",
         "--locked",
-        "--release",
+        "--profile",
+        args.profile,
         "--target-dir",
         str(target),
         "--message-format=json-render-diagnostics",
     ]
+    if args.profile == "dev":
+        # Separate the accelerated objects from an ordinary dev build that
+        # might have cached the C++ fallback before NASM became available.
+        cmd.extend(["--config", "profile.dev.package.openh264-sys2.debug=0"])
     for package in packages:
         cmd.extend(["-p", package])
     result = subprocess.run(cmd, cwd=root, env=env, stdout=subprocess.PIPE, check=True)
@@ -115,7 +128,8 @@ def main():
     if not out.resolve().is_relative_to(target):
         raise ValueError("Unexpected codec output location")
     mode = verify_codec(out, arch)
-    binary = target / "release" / ("dcc-cua.exe" if system == "Windows" else "dcc-cua")
+    artifacts = "debug" if args.profile == "dev" else "release"
+    binary = target / artifacts / ("dcc-cua.exe" if system == "Windows" else "dcc-cua")
     with binary.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
     print(
@@ -124,6 +138,7 @@ def main():
                 "os": system,
                 "arch": arch,
                 "codec_build": mode,
+                "profile": args.profile,
                 "assembler": asm_version,
                 "runtime": str(binary),
                 "sha256": digest,

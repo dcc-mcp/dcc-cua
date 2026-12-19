@@ -1,11 +1,20 @@
 //! Constructor-owned admission fence shared by capture, encoder and issuer.
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+// Capture and encoding may overlap. The mutex protects the admission
+// decision only, never pixel conversion, H.264 encoding or disk I/O.
+#[derive(Default)]
+struct Gate {
+    revoked: bool,
+    in_flight: usize,
+}
 
 /// Serializes revocation with new frame admission. Finalizing an already
 /// admitted frame/file remains cleanup and does not require a live lease.
 pub struct RecordingAuthorization {
-    revoked: Mutex<bool>,
+    gate: Mutex<Gate>,
+    drained: Condvar,
     expires_at_unix_ms: u64,
     clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     monotonic_deadline: Option<Instant>,
@@ -13,20 +22,32 @@ pub struct RecordingAuthorization {
 }
 
 pub struct RecordingAdmission<'a> {
-    _revoked: MutexGuard<'a, bool>,
     authorization: &'a RecordingAuthorization,
-    _parent: Option<Box<RecordingAdmission<'a>>>,
+    parent: Option<Box<RecordingAdmission<'a>>>,
+}
+
+impl Drop for RecordingAdmission<'_> {
+    fn drop(&mut self) {
+        let mut gate = self
+            .authorization
+            .gate
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        gate.revoked |= std::thread::panicking();
+        gate.in_flight -= 1;
+        if gate.in_flight == 0 && gate.revoked {
+            self.authorization.drained.notify_all();
+        }
+    }
 }
 
 impl RecordingAdmission<'_> {
-    /// Recheck expiry after a bounded native preparation while retaining the
-    /// revocation fence; reacquiring the same mutex here would deadlock.
+    /// Recheck the entire lease chain after bounded native preparation.
     pub fn validate_current(&self) -> Result<(), &'static str> {
-        if *self._revoked || self.authorization.remaining_lifetime().is_zero() {
-            Err("recording task authorization expired or was revoked")
-        } else {
-            Ok(())
+        if let Some(parent) = &self.parent {
+            parent.validate_current()?;
         }
+        self.authorization.check_gate().map(drop)
     }
 }
 
@@ -35,7 +56,8 @@ impl RecordingAuthorization {
     /// Admission always holds both fences, so task revocation still wins.
     pub fn recording_local(parent: Arc<Self>) -> Arc<Self> {
         Arc::new(Self {
-            revoked: Mutex::new(false),
+            gate: Mutex::default(),
+            drained: Condvar::new(),
             expires_at_unix_ms: parent.expires_at_unix_ms,
             clock: parent.clock.clone(),
             monotonic_deadline: parent.monotonic_deadline,
@@ -91,7 +113,8 @@ impl RecordingAuthorization {
         clock: Arc<dyn Fn() -> u64 + Send + Sync>,
     ) -> Self {
         Self {
-            revoked: Mutex::new(false),
+            gate: Mutex::default(),
+            drained: Condvar::new(),
             expires_at_unix_ms,
             clock,
             monotonic_deadline: None,
@@ -102,8 +125,10 @@ impl RecordingAuthorization {
     /// On return no later admission can pass this fence. In-flight work that
     /// acquired the fence first finishes before revocation returns.
     pub fn revoke(&self) {
-        if let Ok(mut revoked) = self.revoked.lock() {
-            *revoked = true;
+        let mut gate = self.gate.lock().unwrap_or_else(|e| e.into_inner());
+        gate.revoked = true;
+        while gate.in_flight != 0 {
+            gate = self.drained.wait(gate).unwrap_or_else(|e| e.into_inner());
         }
     }
 
@@ -113,24 +138,29 @@ impl RecordingAuthorization {
             .as_ref()
             .map(|parent| parent.admit())
             .transpose()?;
-        let mut revoked = self
-            .revoked
+        let mut gate = self.check_gate()?;
+        gate.in_flight += 1;
+        Ok(RecordingAdmission {
+            authorization: self,
+            parent: parent.map(Box::new),
+        })
+    }
+
+    fn check_gate(&self) -> Result<std::sync::MutexGuard<'_, Gate>, &'static str> {
+        let mut gate = self
+            .gate
             .lock()
             .map_err(|_| "recording authorization poisoned")?;
-        if *revoked
+        if gate.revoked
             || (self.clock)() >= self.expires_at_unix_ms
             || self
                 .monotonic_deadline
                 .is_some_and(|deadline| Instant::now() >= deadline)
         {
-            *revoked = true;
+            gate.revoked = true;
             return Err("recording task authorization expired or was revoked");
         }
-        Ok(RecordingAdmission {
-            _revoked: revoked,
-            authorization: self,
-            _parent: parent.map(Box::new),
-        })
+        Ok(gate)
     }
 
     pub fn with_active<T>(&self, work: impl FnOnce() -> T) -> Result<T, &'static str> {

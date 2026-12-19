@@ -146,6 +146,24 @@ pub(crate) async fn handle_request_with_security_services(
             let host = authorized_session(&mut sessions.windows, id, grant, capability).await?;
             buddy::reattach_actor(host, &sessions.buddy, &sessions.agent_name).await;
         }
+        #[cfg(windows)]
+        if driver.requires_buddy_cursor()
+            && matches!(
+                &request,
+                Request::ExecuteAction { .. }
+                    | Request::ExecuteBatch(_)
+                    | Request::ExecuteActionSequence(_)
+            )
+            && !request
+                .window_method_scope()
+                .and_then(|(id, _, _, _)| sessions.windows.get(id))
+                .and_then(|h| h.agent_buddy.as_ref())
+                .is_some_and(|c| c.lease_alive())
+        {
+            return Err(HostError::Protocol(
+                "Companion disconnected before input. Reconnect and observe again".into(),
+            ));
+        }
         let actor = evidence_route
             .as_ref()
             .and_then(|route| sessions.windows.get(&route.session_id))

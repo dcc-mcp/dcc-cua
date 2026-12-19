@@ -70,6 +70,12 @@ const STATIONARY_BACKOFF_THRESHOLD: u8 = 3;
 pub(super) const WM_SUPPRESSION_WAKE: u32 = WM_APP + 1;
 const ESCAPE_HOOK_WATCHDOG_INTERVAL_MS: u32 = 1_000;
 pub(super) const FENCE_START_TIMEOUT: Duration = Duration::from_secs(8);
+
+fn startup_wait(base: Duration) -> Duration {
+    let extra = crate::window_start_budget_ms().saturating_sub(15_000);
+    // Leave part of the outer deadline for IPC, target checks and cleanup.
+    base + Duration::from_millis(extra * 2 / 5)
+}
 const TARGET_FRAME_ALPHA_MAX: u8 = theme_tokens::FRAME_ALPHA_MAX;
 
 const ACTION_COLOR: COLORREF = rgb(
@@ -166,7 +172,7 @@ impl PlatformCaptureExclusionSource {
 
     pub(super) fn begin_input_cursor(&self) -> Result<PlatformInputCursorGuard, FenceError> {
         self.validate_active()?;
-        capture_exclusion::begin_input_cursor(&self.active)
+        capture_exclusion::begin_input_cursor(&self.active, false)
     }
 }
 
@@ -200,9 +206,10 @@ impl PlatformInputSuppressionSource {
         &self,
         process_id: u32,
         window_handle: u64,
+        recording: bool,
     ) -> Result<cooperative_capture::OwnedEpoch, FenceError> {
         let presentation = self.begin(process_id, window_handle)?;
-        cooperative_capture::begin_input(&self.input_capture, &self.active, presentation)
+        cooperative_capture::begin_input(&self.input_capture, &self.active, presentation, recording)
     }
 
     pub(super) fn validate_active(&self) -> Result<(), FenceError> {
@@ -312,7 +319,7 @@ impl PlatformFence {
                 FenceError::Backend(format!("failed to start execution fence thread: {error}"))
             })?;
         drop(registration_gate);
-        let ready = ready_rx.recv_timeout(FENCE_START_TIMEOUT);
+        let ready = ready_rx.recv_timeout(startup_wait(FENCE_START_TIMEOUT));
         drop(cross_process_registration_gate);
 
         // The cross-process gate may be held for the full startup window. If
@@ -640,7 +647,7 @@ impl EscapeHub {
                 thread_active.store(false, Ordering::Release);
             })
             .map_err(|error| format!("failed to start Escape hub: {error}"))?;
-        match ready_rx.recv_timeout(Duration::from_secs(2)) {
+        match ready_rx.recv_timeout(startup_wait(Duration::from_secs(2))) {
             Ok(Ok(())) => Ok(Self {
                 active,
                 stop_requested,

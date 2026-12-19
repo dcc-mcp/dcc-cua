@@ -2,6 +2,7 @@
 use std::io::Write;
 
 use base64::Engine;
+pub(crate) use dcc_cua_protocol::visual_servo::bgra_to_rgba;
 use serde_json::{Value, json};
 
 use crate::contracts::*;
@@ -50,6 +51,32 @@ pub(crate) fn encode_live_decision(
 
 type SampledPng = (Vec<u8>, Option<Vec<usize>>);
 
+// Whole-image PNG uses the fast deflater. Limit scratch space to a single
+// 4 MP RGBA frame and keep the row-streaming fallback for larger sources.
+const MAX_EXACT_PNG_SCRATCH: usize = 16 * 1024 * 1024;
+
+fn exact_png_scratch(bytes: usize, exact_size: bool, rgb: bool) -> bool {
+    exact_size && !rgb && (256 * 1024..=MAX_EXACT_PNG_SCRATCH).contains(&bytes)
+}
+
+fn encode_exact_rgba(bgra: &[u8], width: u32, height: u32) -> ComputerUseResult<Vec<u8>> {
+    let mut pixels = vec![0; bgra.len()];
+    bgra_to_rgba(bgra, &mut pixels);
+    let mut output = Vec::with_capacity(bgra.len() / 8);
+    let mut encoder = png::Encoder::new(&mut output, width, height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    encoder.set_compression(png::Compression::Fast);
+    encoder.set_filter(png::FilterType::Paeth);
+    let error = |err: png::EncodingError| {
+        ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, err.to_string())
+    };
+    let mut writer = encoder.write_header().map_err(error)?;
+    writer.write_image_data(&pixels).map_err(error)?;
+    writer.finish().map_err(error)?;
+    Ok(output)
+}
+
 fn convert_row<const N: usize>(
     source: &[[u8; 4]],
     columns: Option<&[usize]>,
@@ -63,6 +90,22 @@ fn convert_row<const N: usize>(
     } else {
         for (pixel, &bgra) in output.iter_mut().zip(source) {
             *pixel = convert(bgra);
+        }
+    }
+}
+
+// UI panels often repeat only part of a row. The output still holds the row
+// immediately above in this frame. Skip conversion only on a full byte match,
+// including the raw high byte and any already-redacted pixels.
+fn convert_exact_row(row: &[u8], above: &[u8], rgba: &mut [u8]) {
+    const BLOCK: usize = 64 * 4;
+    for ((src, prev), dst) in row
+        .chunks(BLOCK)
+        .zip(above.chunks(BLOCK))
+        .zip(rgba.chunks_mut(BLOCK))
+    {
+        if src != prev {
+            bgra_to_rgba(src, dst);
         }
     }
 }
@@ -123,6 +166,9 @@ fn encode_sampled_png(
             "live observation returned an invalid BGRA frame",
         ));
     }
+    if exact_png_scratch(expected, source == output_size, rgb) {
+        return encode_exact_rgba(bgra, width, height).map(|png| (png, None));
+    }
     let mut output = Vec::new();
     let mut encoder = png::Encoder::new(&mut output, width, height);
     encoder.set_color(if rgb {
@@ -147,7 +193,8 @@ fn encode_sampled_png(
     let mut rgb_row = rgb.then(|| vec![[0_u8; 3]; width as usize]);
     let pixels = bgra.as_chunks::<4>().0;
     {
-        let mut stream = writer.stream_writer().map_err(|error| {
+        // Keep IDAT traffic bounded without flushing a chunk for every wide row.
+        let mut stream = writer.stream_writer_with_size(64 * 1024).map_err(|error| {
             ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
         })?;
         for y in 0..height {
@@ -159,7 +206,17 @@ fn encode_sampled_png(
                 rgb.as_flattened()
             } else {
                 let rgba = rgba_row.as_mut().expect("RGBA output has a row buffer");
-                convert_row(row, columns.as_deref(), rgba, |[b, g, r, a]| [r, g, b, a]);
+                if source == output_size {
+                    let dst = rgba.as_flattened_mut();
+                    if y == 0 {
+                        bgra_to_rgba(row.as_flattened(), dst);
+                    } else {
+                        let above = &pixels[start - row.len()..start];
+                        convert_exact_row(row.as_flattened(), above.as_flattened(), dst);
+                    }
+                } else {
+                    convert_row(row, columns.as_deref(), rgba, |[b, g, r, a]| [r, g, b, a]);
+                }
                 rgba.as_flattened()
             };
             stream.write_all(data).map_err(|error| {

@@ -20,6 +20,29 @@ pub enum VisualServoError {
     InvalidZoomRegion,
 }
 
+/// Swap red and blue four pixels at a time, including on unaligned odd-width rows.
+/// Little-endian loads keep each green and raw high byte in its original lane.
+///
+/// # Panics
+/// The buffers must contain the same whole number of four-byte pixels.
+pub fn bgra_to_rgba(bgra: &[u8], rgba: &mut [u8]) {
+    assert_eq!(bgra.len(), rgba.len());
+    assert_eq!(bgra.len() % 4, 0);
+    let (input, tail) = bgra.as_chunks::<16>();
+    let (output, rest) = rgba.as_chunks_mut::<16>();
+    const BLUE: u128 = 0x000000ff_000000ff_000000ff_000000ff;
+    const RED: u128 = BLUE << 16;
+    for (&src, dst) in input.iter().zip(output) {
+        let pixels = u128::from_le_bytes(src);
+        *dst = ((pixels & !(BLUE | RED)) | ((pixels & BLUE) << 16) | ((pixels & RED) >> 16))
+            .to_le_bytes();
+    }
+    let remainder = tail.as_chunks::<4>().0;
+    for (&[b, g, r, a], dst) in remainder.iter().zip(rest.as_chunks_mut::<4>().0) {
+        *dst = [r, g, b, a];
+    }
+}
+
 /// Fast 64-bit FNV-1a digest over RGB channels of a tightly packed BGRA frame.
 ///
 /// Used by `live_observation` / visual-servoing loops to detect unchanged frames

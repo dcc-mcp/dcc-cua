@@ -82,6 +82,48 @@ pub struct NativeWgcFrameTiming {
     /// Full calibration bracket; midpoint uncertainty is at most half this.
     pub calibration_bracket_ns: u64,
     pub pipeline: NativeCapturePipelineTiming,
+    /// Optional on recordings produced before source phase instrumentation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_timing: Option<NativeWgcSourceTiming>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pool_stats: Option<NativeFramePoolStats>,
+}
+
+/// Breakdown within pipeline.source_capture_us. The two copy phases
+/// belong to readback_us and must not be added to it a second time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeWgcSourceTiming {
+    pub frame_wait_us: u64,
+    pub readback_us: u64,
+    pub gpu_copy_map_us: u64,
+    /// Time spent waiting on D3D completion, already included in gpu_copy_map_us.
+    #[serde(default)]
+    pub gpu_event_wait_us: u64,
+    pub cpu_copy_us: u64,
+}
+
+/// Pool activity before one publication. Multiple dequeues indicate
+/// superseded frames, not additional recorded samples.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeFramePoolStats {
+    pub timeout_probes: u32,
+    pub dequeued: u32,
+    pub recovered_on_timeout: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delivery: Option<NativeFrameDelivery>,
+}
+
+/// Times are from the same raw QPC domain as the compositor. Notification
+/// timestamps identify wake hints only, never the contents of a surface.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NativeFrameDelivery {
+    pub wait_start_100ns: Option<i64>,
+    pub notification_100ns: Option<i64>,
+    pub latest_callback_100ns: Option<i64>,
+    pub owner_wake_100ns: Option<i64>,
+    pub dequeue_100ns: Option<i64>,
+    pub drain_end_100ns: Option<i64>,
+    pub empty_notifications: u32,
 }
 
 impl NativeWgcFrameTiming {

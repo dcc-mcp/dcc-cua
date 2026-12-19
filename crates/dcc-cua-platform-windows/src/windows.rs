@@ -247,6 +247,7 @@ pub fn snapshot_raw_pointer_input_after_down(
 }
 
 pub struct UiaSession {
+    buddy: Option<buddy_channel::Channel>,
     target: UiaTarget,
     worker: Option<UiaWorker>,
     snapshot: Option<SnapshotState>,
@@ -260,6 +261,7 @@ impl UiaSession {
     pub fn new(target: UiaTarget) -> Self {
         Self {
             target,
+            buddy: buddy_channel::Channel::configured(target),
             worker: None,
             snapshot: None,
             previous_snapshot: None,
@@ -289,6 +291,13 @@ impl UiaSession {
         snapshot_scope: crate::UiaSnapshotScope,
     ) -> Result<Value, UiaError> {
         self.root_activation_snapshot = None;
+        if let Some(channel) = self.buddy.as_mut() {
+            self.snapshot = None;
+            self.previous_snapshot = None;
+            let (view, state) = channel.snapshot(max_nodes, snapshot_scope)?;
+            self.snapshot = Some(state);
+            return Ok(view);
+        }
         let instance_before = crate::visible_capture::exact_window_instance_evidence(
             self.target.process_id,
             self.target.window_handle,
@@ -368,6 +377,16 @@ impl UiaSession {
             action.element_token.as_deref(),
         )?;
         let fence = state.fences[index].clone();
+        if let Some(channel) = self.buddy.as_mut() {
+            if preserve_snapshot {
+                return Err(UiaError::UnsupportedAction(
+                    "DCC Buddy navigation needs a fresh state for each action".into(),
+                ));
+            }
+            self.snapshot = None;
+            self.previous_snapshot = None;
+            return channel.invoke(action, &fence.automation_id);
+        }
         ensure_batch_target_identity_reusable(
             preserve_snapshot,
             state.batch_mutated,
@@ -391,6 +410,7 @@ impl UiaSession {
             "action": {
                 "control_id": fence.control_id,
                 "action": action_name,
+                "delivery_mode": delivery_mode,
                 "text": action.text.as_deref().unwrap_or(""),
                 "checked": action.checked.unwrap_or(false),
                 "expected_file_path": action.expected_file_path,
@@ -398,7 +418,22 @@ impl UiaSession {
                 "pattern_timeout_ms": action.pattern_timeout_ms,
             },
         });
+        let cursor_before = (delivery_mode == "background")
+            .then(physical_cursor_position)
+            .flatten();
         let raw = self.request(&payload);
+        // Provider implementations may activate their window even when the
+        // UIA client suppressed automatic focus. Observe this before restoration.
+        let target_took_focus = if delivery_mode == "background" {
+            let current = unsafe { GetForegroundWindow() };
+            let mut pid = 0;
+            if !current.is_null() {
+                unsafe { GetWindowThreadProcessId(current, &mut pid) };
+            }
+            Some(current as usize != foreground_before && pid == self.target.process_id)
+        } else {
+            None
+        };
         if !preserve_snapshot {
             self.snapshot = None;
             self.previous_snapshot = None;
@@ -437,6 +472,13 @@ impl UiaSession {
                 return Err(error);
             }
         };
+        if let Some(taken) = target_took_focus {
+            result["target_foreground_before_restore"] = json!(taken);
+            // This is an endpoint observation, distinct from the no-SendInput
+            // contract. Do not attribute another user's motion to this action.
+            result["cursor_position_changed"] =
+                json!(cursor_change(cursor_before, physical_cursor_position()));
+        }
         if foreground_restore_failed
             || result.get("success").and_then(Value::as_bool) == Some(false)
         {
@@ -717,6 +759,19 @@ pub(crate) fn redact_set_value_noop_result(result: &mut Value) {
     }
 }
 
+fn physical_cursor_position() -> Option<(i32, i32)> {
+    use windows_sys::Win32::Foundation::POINT;
+    use windows_sys::Win32::UI::WindowsAndMessaging::GetPhysicalCursorPos;
+    let mut point = POINT { x: 0, y: 0 };
+    // SAFETY: the API initializes this local POINT on success. The position
+    // never leaves this process. Only the comparison is exposed to callers.
+    (unsafe { GetPhysicalCursorPos(&mut point) } != 0).then_some((point.x, point.y))
+}
+
+pub(crate) fn cursor_change(before: Option<(i32, i32)>, after: Option<(i32, i32)>) -> Option<bool> {
+    before.zip(after).map(|(start, end)| start != end)
+}
+
 pub(crate) fn completed_action_result_with_evidence(
     raw: &Value,
     delivery_mode: &str,
@@ -754,6 +809,7 @@ pub(crate) fn completed_action_result_with_evidence(
         "action_executed": true,
         "delivery_mode": delivery_mode,
         "focus_mutation_attempted": focus_mutation_attempted,
+        "foreground_restore_attempted": restore_attempted,
         "foreground_changed": foreground_changed,
         "cursor_moved": false,
         "message": raw.get("message").cloned().unwrap_or(Value::Null),
@@ -1605,6 +1661,7 @@ pub(crate) struct UiaWorker {
     stderr: Vec<u8>,
 }
 
+mod buddy_channel;
 mod uia_shell;
 
 impl UiaWorker {

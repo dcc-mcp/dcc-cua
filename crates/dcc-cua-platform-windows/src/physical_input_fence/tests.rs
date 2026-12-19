@@ -85,6 +85,7 @@ struct FakeBackend {
     point_visible: bool,
     check_count: usize,
     fail_check: Option<usize>,
+    lose_identity_after_release: bool,
     dwm_change_at_check: Option<usize>,
     foreground_loss_at_check: Option<usize>,
     partial_mutation: Option<(usize, u32)>,
@@ -131,6 +132,7 @@ impl FakeBackend {
             point_visible: true,
             check_count: 0,
             fail_check: None,
+            lose_identity_after_release: false,
             dwm_change_at_check: None,
             foreground_loss_at_check: None,
             partial_mutation: None,
@@ -168,6 +170,14 @@ impl InputBackend for FakeBackend {
         }
         if self.locked {
             return Err(Reason::DesktopUnavailable);
+        }
+        if self.lose_identity_after_release
+            && self
+                .mutations
+                .last()
+                .is_some_and(|(_, events, _)| matches!(events.as_slice(), [Event::Mouse(_, true)]))
+        {
+            return Err(Reason::InstanceChanged);
         }
         if self.fail_check == Some(self.check_count) {
             return Err(Reason::InstanceChanged);
@@ -243,6 +253,25 @@ impl InputBackend for FakeBackend {
         self.trace.borrow_mut().push("pause");
         self.pause_calls += 1;
         self.clock += milliseconds;
+    }
+}
+
+#[rstest]
+fn scroll_is_bounded_signed_and_fenced_per_detent() {
+    let mut backend = FakeBackend::new();
+    let outcome = run_scroll(&mut backend, fence(), (100, 100), (0, -3)).unwrap();
+    assert!(outcome.delivery_completed && outcome.post_dispatch_validated);
+    assert_eq!(outcome.native_batches.len(), 3);
+    assert_eq!(backend.mutations.len(), 4);
+    assert!(
+        backend.mutations[1..]
+            .iter()
+            .all(|m| m.1 == [Event::Wheel(120, false)])
+    );
+    for axis in [(0, 0), (1, 1), (0, 13), (i32::MIN, 0)] {
+        let mut rejected = FakeBackend::new();
+        assert!(run_scroll(&mut rejected, fence(), (100, 100), axis).is_err());
+        assert!(rejected.mutations.is_empty());
     }
 }
 
@@ -382,7 +411,8 @@ fn physical_drag_failed_button_down_does_not_release_an_unowned_button() {
 #[rstest]
 fn physical_drag_final_identity_drift_is_not_reported_as_completed() {
     let mut backend = FakeBackend::new();
-    backend.fail_check = Some(8);
+    // Inject on release, regardless of how many wait slices were required.
+    backend.lose_identity_after_release = true;
     let error = run_drag(
         &mut backend,
         fence(),
@@ -1196,4 +1226,154 @@ fn physical_input_fence_unpaced_text_aborts_remaining_chunks_on_foreground_loss(
     assert_eq!(err.reason, Reason::TargetNotForeground);
     assert_eq!(backend.mutations.len(), 1);
     assert_eq!(err.outcome.inserted_events, 64);
+}
+
+#[test]
+fn drag_pacing_keeps_the_requested_end_and_damps_burst_recovery() {
+    let mut pace = DragPacer::new(100, 6300, 200);
+    assert_eq!(pace.deadline(1), 131);
+    pace.delivered(131, 147);
+    assert_eq!(pace.deadline(2), 159);
+    pace.delivered(159, 260);
+    assert_eq!(pace.deadline(3), 267);
+    assert!(pace.deadline(6) >= 279);
+    assert_eq!(pace.deadline(200), 6400);
+    pace.delivered(6350, 6510);
+    assert_eq!(pace.deadline(199), 6400);
+}
+
+#[test]
+fn drag_pacing_stays_bounded_under_repeated_slow_proofs() {
+    let mut pace = DragPacer::new(0, 6300, 200);
+    for i in 1..200 {
+        let nominal = 6300 * i as u64 / 200;
+        let due = pace.deadline(i);
+        assert!(due >= nominal - 10 && due <= 6300);
+        pace.delivered(due, due + 14);
+    }
+    assert_eq!(pace.deadline(200), 6300);
+    let mut short = DragPacer::new(5, 9, 5);
+    short.delivered(6, 9);
+    assert_eq!(short.deadline(2), 8);
+}
+
+#[test]
+fn brush_clock_uses_delayed_frames_without_a_replay_burst() {
+    let mut controller = Backpressure::default();
+    let mut clock = DragPacer::new(0, 6300, 200);
+    let mut prev = 0;
+    // Two 281ms periods without a new frame, interleaved with normal delivery.
+    let mut during = Vec::new();
+    for i in 1..=200 {
+        let stall = if (900..1181).contains(&prev) {
+            Some(900)
+        } else if (3000..3281).contains(&prev) {
+            Some(3000)
+        } else {
+            None
+        };
+        let frame = stall.unwrap_or(prev);
+        let age = prev - frame;
+        let extra = controller.adjust(Some((frame + 1, age)), 31, 200 - i as u64, prev);
+        assert!(extra <= 93);
+        let due = clock.deadline_with_offset(i, extra);
+        assert!(due >= prev + 26, "no catch-up burst");
+        if (900..1181).contains(&due) {
+            during.push(due);
+        }
+        clock.delivered(due, due);
+        prev = due;
+    }
+    assert!(during.len() <= 7);
+    assert!(controller.stats.delayed_moves > 0 && controller.stats.recovery_moves > 0);
+    assert_eq!(prev, 6300);
+}
+
+#[test]
+fn brush_pressure_preserves_all_waypoints_and_original_release() {
+    let mut backend = FakeBackend::new();
+    let points: Vec<_> = (100..=140).map(|x| (x, 110)).collect();
+    let mut n = 0;
+    let result = run_drag_with_feedback(
+        &mut backend,
+        fence(),
+        &points,
+        1260,
+        WindowsPointerButton::Left,
+        || {
+            n += 1;
+            if n <= 9 {
+                Some((1, n * 32))
+            } else {
+                Some((n, 4))
+            }
+        },
+    )
+    .unwrap();
+    let summary = result.drag_feedback.unwrap();
+    assert!(summary.delayed_moves > 0 && summary.max_offset_ms <= 93);
+    assert_eq!(backend.clock, 1260);
+    assert_eq!(result.inserted_events, 42);
+    for (i, &(x, y)) in points.iter().enumerate().skip(1) {
+        assert_eq!(backend.mutations[i + 1].1, vec![Event::Move(x, y)]);
+    }
+    assert_eq!(
+        backend.mutations.last().unwrap().1,
+        vec![Event::Mouse(WindowsPointerButton::Left, true)]
+    );
+}
+
+#[test]
+fn brush_pressure_does_not_change_middle_button_or_missing_feedback() {
+    let mut backend = FakeBackend::new();
+    let points: Vec<_> = (100..=140).map(|x| (x, 110)).collect();
+    let result = run_drag_with_feedback(
+        &mut backend,
+        fence(),
+        &points,
+        1260,
+        WindowsPointerButton::Middle,
+        || panic!("not a brush"),
+    )
+    .unwrap();
+    assert!(result.drag_feedback.is_none());
+    assert_eq!(backend.clock, 1260);
+    let mut feedback = Backpressure::default();
+    assert_eq!(feedback.adjust(None, 31, 4, 100), 0);
+    assert_eq!(feedback.adjust(Some((0, 90)), 31, 4, 100), 0);
+    assert_eq!(feedback.adjust(Some((3, 4000)), 31, 23, 2), 0);
+    assert_eq!(feedback.adjust(Some((2, 4000)), 31, 23, 200), 0);
+}
+
+#[test]
+fn steady_slow_source_gets_bounded_grace_without_masking_a_stall() {
+    let mut filter = Backpressure::default();
+    for seq in 1..=12 {
+        assert_eq!(filter.adjust(Some((seq, 7)), 31, 100, seq * 50 + 7), 0);
+    }
+    assert_eq!(filter.adjust(Some((12, 68)), 31, 100, 668), 0);
+    assert!(filter.adjust(Some((12, 82)), 31, 100, 682) > 0);
+    assert!(filter.adjust(Some((12, 312)), 31, 99, 912) <= 93);
+    let before = filter.stats.delayed_moves;
+    assert_eq!(filter.adjust(Some((12, 350)), 31, 0, 950), 0);
+    assert_eq!(filter.stats.delayed_moves, before);
+}
+
+#[test]
+fn skipped_clock_sequences_do_not_inflate_the_brush_period() {
+    let mut filter = Backpressure::default();
+    for i in 1..=8 {
+        filter.adjust(Some((i * 2, 5)), 31, 50, i * 62 + 5);
+    }
+    assert!(filter.adjust(Some((16, 66)), 31, 49, 562) > 0);
+}
+
+#[test]
+fn first_move_compensates_for_press_guard_but_keeps_the_timeline() {
+    for (begin, end, expected) in [(99, 100, 130), (87, 100, 121), (0, 100, 121)] {
+        let pacer = DragPacer::after_press(begin, end, 6300, 200);
+        assert_eq!(pacer.deadline(1), expected);
+        assert_eq!(pacer.deadline(200), 6400);
+    }
+    assert_eq!(DragPacer::after_press(1, 100, 200, 2).deadline(1), 200);
 }

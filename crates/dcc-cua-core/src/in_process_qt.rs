@@ -1220,7 +1220,9 @@ impl InProcessQtRegistry {
                     png_data: encoded.data,
                     width: result.width,
                     height: result.height,
-                    frame_digest: encoded.frame_digest,
+                    frame_digest: encoded
+                        .frame_digest
+                        .expect("publication includes RGB digest"),
                     receipt: receipt.clone(),
                     assessment,
                     widget: cmd.descriptor,

@@ -25,6 +25,7 @@ dcc-cua-workspace-hack = { version = "1", path = "../dcc-cua-workspace-hack" }
 [target.'cfg(windows)'.dependencies]
 dcc-cua-showcase = { path = "../dcc-cua-showcase" }
 wasapi = "=0.26.0"
+tokio = { version = "1", features = ["net", "time", "rt", "io-util"] }
 windows-audio = { package = "windows", version = "=0.62.2", features = ["Win32_Media_Audio", "Win32_Foundation", "Win32_System_Performance"] }
 cursor-overlay.workspace = true
 platform-windows.workspace = true

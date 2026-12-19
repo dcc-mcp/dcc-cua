@@ -215,6 +215,7 @@ fn failed_input_preserves_partial_cursor_and_event_delivery(
         visibility_failure: None,
         native_capture_popup: None,
         outcome: WindowsGuardedInputOutcome {
+            native_batches: vec![],
             operation: WindowsGuardedInputOperation::Click,
             mutation_attempted: attempted,
             cursor_move_attempted,
@@ -227,6 +228,7 @@ fn failed_input_preserves_partial_cursor_and_event_delivery(
             post_dispatch_validated: false,
             fresh_observation_required: true,
             key_sequence_timing: None,
+            drag_feedback: None,
         },
     });
     let details = error.details.unwrap();
@@ -255,6 +257,7 @@ fn rejected_fence_diagnostic_reaches_closed_error_details_with_original_refusal(
     let error = input_error(WindowsGuardedInputError {
         reason: WindowsPhysicalInputFailureReason::TargetOccluded,
         outcome: WindowsGuardedInputOutcome {
+            native_batches: vec![],
             operation: WindowsGuardedInputOperation::Click,
             mutation_attempted: false,
             cursor_move_attempted: false,
@@ -267,6 +270,7 @@ fn rejected_fence_diagnostic_reaches_closed_error_details_with_original_refusal(
             post_dispatch_validated: false,
             fresh_observation_required: true,
             key_sequence_timing: None,
+            drag_feedback: None,
         },
         native_input_fence: Some(sample),
         native_capture_popup: None,
@@ -312,6 +316,7 @@ fn popup_proof_refusal_uses_existing_capture_details_and_preserves_zero_input(
     let failure = WindowsGuardedInputError {
         reason: WindowsPhysicalInputFailureReason::TargetOccluded,
         outcome: WindowsGuardedInputOutcome {
+            native_batches: vec![],
             operation: WindowsGuardedInputOperation::Text,
             mutation_attempted: false,
             cursor_move_attempted: false,
@@ -324,6 +329,7 @@ fn popup_proof_refusal_uses_existing_capture_details_and_preserves_zero_input(
             post_dispatch_validated: false,
             fresh_observation_required: true,
             key_sequence_timing: None,
+            drag_feedback: None,
         },
         native_input_fence: None,
         visibility_failure: None,
@@ -367,6 +373,26 @@ fn popup_proof_refusal_uses_existing_capture_details_and_preserves_zero_input(
         expected["blocker_bounds"] = serde_json::json!([120, 120, 10, 10]);
     }
     assert_eq!(capture, expected);
+}
+
+#[rstest]
+fn pixel_scroll_requires_an_exact_point_and_a_single_bounded_axis() {
+    let mut action = ComputerUseAction {
+        action: "scroll".into(),
+        x: Some(5.),
+        y: Some(3.),
+        scroll_y: Some(-3),
+        ..Default::default()
+    };
+    assert!(validate_pixel_action(&action).is_ok());
+    action.scroll_x = Some(1);
+    assert!(validate_pixel_action(&action).is_err());
+    action.scroll_x = None;
+    action.scroll_by = Some("page".into());
+    assert!(validate_pixel_action(&action).is_err());
+    action.scroll_by = None;
+    action.y = None;
+    assert!(validate_pixel_action(&action).is_err());
 }
 
 #[rstest]
@@ -720,4 +746,34 @@ fn every_pixel_action_requires_trusted_unscaled_capture_geometry(#[case] name: &
             ComputerUseErrorCode::StaleObservation
         );
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn recording_timeline_keeps_observed_relative_points_and_excludes_plain_keys() {
+    let o = observed();
+    let click = ComputerUseAction {
+        action: "double_click".into(),
+        ..Default::default()
+    };
+    let pair = timeline_action(
+        &click,
+        &o,
+        &[(200, Some((-200, 130))), (284, Some((-200, 130)))],
+    )
+    .unwrap();
+    assert_eq!(pair.samples[0].position, Some([100, 50]));
+    assert_eq!(pair.samples[1].unix_ms, 284);
+    let mut action = ComputerUseAction {
+        action: "keyboard_shortcut".into(),
+        keys: vec!["A".into()],
+        ..Default::default()
+    };
+    assert!(timeline_action(&action, &o, &[(100, None)]).is_none());
+    action.modifiers.push("ALT".into());
+    let chord = timeline_action(&action, &o, &[(120, None)]).unwrap();
+    assert_eq!(chord.key.as_deref(), Some("A"));
+    assert_eq!(chord.modifiers, vec!["alt"]);
+    action.action = "type".into();
+    assert!(timeline_action(&action, &o, &[(100, None)]).is_none());
 }

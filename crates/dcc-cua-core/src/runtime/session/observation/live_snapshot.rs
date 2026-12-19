@@ -82,6 +82,25 @@ pub(super) struct EncodedLiveSnapshot {
     encoded_at: Instant,
 }
 
+// Only Arc handles and scalar metadata move under the lock. Pixel comparison,
+// PNG copies and freeing the previous frame must not block the change reader.
+fn cache_decision(cache: &EncodedPngCache, next: CachedLivePng) {
+    let previous = {
+        let Ok(mut slot) = cache.lock() else {
+            return;
+        };
+        // A cancelled spawn_blocking encoder may finish after a later snapshot.
+        if slot
+            .as_ref()
+            .is_some_and(|prior| prior.frame.sequence() > next.frame.sequence())
+        {
+            return;
+        }
+        slot.replace(next)
+    };
+    drop(previous);
+}
+
 impl EncodedLiveSnapshot {
     pub(super) async fn encode(
         frame: Arc<LiveObservationFrame>,
@@ -101,30 +120,31 @@ impl EncodedLiveSnapshot {
                 let digest = dcc_cua_protocol::visual_servo::bgra_rgb_digest(frame.bgra());
                 return Ok((Arc::clone(&frame), png.to_vec(), true, digest));
             }
-            if let Ok(mut cache) = encoded_cache.lock()
-                && let Some(entry) = cache.as_mut()
+            let cached = encoded_cache.lock().ok().and_then(|slot| slot.clone());
+            if let Some(mut entry) = cached
                 && entry.dimensions == dimensions
                 && entry.rgb == rgb
                 && entry.frame.dimensions() == source
                 && entry.frame.bgra() == frame.bgra()
             {
-                // Only bytes are reusable. Identity, sequence and freshness
-                // always come from the newly selected live frame.
-                // Associate the byte-identical baseline with the decision
-                // just returned, not the sequence of the original encoding.
+                // Reuse bytes only. All evidence comes from this new frame.
+                let data = entry.png.to_vec();
+                let digest = entry.digest;
                 entry.frame = Arc::clone(&frame);
-                return Ok((frame, entry.png.to_vec(), true, entry.digest));
+                cache_decision(&encoded_cache, entry);
+                return Ok((frame, data, true, digest));
             }
             let (png, digest) = encode_live_decision(frame.bgra(), source, dimensions, rgb)?;
-            if let Ok(mut cache) = encoded_cache.lock() {
-                *cache = Some(CachedLivePng {
+            cache_decision(
+                &encoded_cache,
+                CachedLivePng {
                     frame: Arc::clone(&frame),
                     dimensions,
                     rgb,
                     digest,
                     png: Arc::from(png.as_slice()),
-                });
-            }
+                },
+            );
             Ok::<_, ComputerUseError>((frame, png, false, digest))
         })
         .await
@@ -152,5 +172,51 @@ impl EncodedLiveSnapshot {
             "png": self.encoded_at.duration_since(self.selected_at).as_micros(),
             "publication": self.encoded_at.elapsed().as_micros(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(sequence: u64, alpha: u8) -> Arc<LiveObservationFrame> {
+        Arc::new(LiveObservationFrame::new(
+            sequence,
+            vec![8, 4, 2, alpha],
+            1,
+            1,
+            Instant::now(),
+        ))
+    }
+
+    #[tokio::test]
+    async fn live_snapshot_reuses_only_identical_pixels_and_advances_evidence() {
+        let cache = EncodedPngCache::default();
+        let encode =
+            |seq, alpha| EncodedLiveSnapshot::encode(frame(seq, alpha), 32, true, cache.clone());
+        let first = encode(1, 70).await.unwrap();
+        let second = encode(2, 70).await.unwrap();
+        assert!(!first.reused_png && second.reused_png);
+        assert_eq!(first.data, second.data);
+        assert_eq!(second.frame.sequence(), 2);
+        assert_eq!(cache.lock().unwrap().as_ref().unwrap().frame.sequence(), 2);
+        let third = encode(3, 71).await.unwrap();
+        assert_eq!(third.frame_digest, first.frame_digest);
+        assert!(
+            !third.reused_png,
+            "an alpha-only change invalidates the cache"
+        );
+    }
+
+    #[tokio::test]
+    async fn live_snapshot_late_encoder_cannot_rewind_the_change_baseline() {
+        let cache = EncodedPngCache::default();
+        let encode =
+            |seq, alpha| EncodedLiveSnapshot::encode(frame(seq, alpha), 32, true, cache.clone());
+        encode(4, 70).await.unwrap();
+        assert!(encode(3, 70).await.unwrap().reused_png);
+        assert!(!encode(2, 71).await.unwrap().reused_png);
+        assert_eq!(cache.lock().unwrap().as_ref().unwrap().frame.sequence(), 4);
+        assert!(encode(5, 70).await.unwrap().reused_png);
     }
 }

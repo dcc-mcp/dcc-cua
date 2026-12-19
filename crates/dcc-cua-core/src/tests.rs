@@ -2109,3 +2109,28 @@ fn map_windows_unicode_typing_error_maps_invalid_and_send_input_failures() {
 }
 
 mod sdk_action_contract;
+
+#[test]
+fn exact_live_png_preserves_odd_rows_alpha_and_rgb_digest() {
+    let size = (513_u32, 257_u32);
+    let mut source = Vec::new();
+    for y in 0..size.1 {
+        for x in 0..size.0 {
+            source.extend_from_slice(&[x as u8, y as u8, (x ^ y) as u8, (x + y) as u8]);
+        }
+    }
+    let (png, digest) = encode_live_decision(&source, size, size, false).unwrap();
+    assert_eq!(
+        digest,
+        dcc_cua_protocol::visual_servo::bgra_rgb_digest(&source)
+    );
+    let mut reader = png::Decoder::new(Cursor::new(png)).read_info().unwrap();
+    let mut rgba = vec![0; reader.output_buffer_size()];
+    let decoded = reader.next_frame(&mut rgba).unwrap();
+    assert_eq!((decoded.width, decoded.height), size);
+    assert_eq!(decoded.color_type, png::ColorType::Rgba);
+    for (pixel, actual) in source.chunks_exact(4).zip(rgba.chunks_exact(4)) {
+        assert_eq!(actual, [pixel[2], pixel[1], pixel[0], pixel[3]]);
+    }
+    assert!(encode_live_decision(&source[1..], size, size, false).is_err());
+}

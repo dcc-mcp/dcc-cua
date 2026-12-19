@@ -2,6 +2,7 @@ use std::borrow::Cow;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -9,13 +10,17 @@ use frame_converter::FrameConverter;
 use mp4::{AvcConfig, FourCC, Mp4Config, Mp4Sample, Mp4Writer};
 use openh264::OpenH264API;
 use openh264::encoder::{
-    BitRate, Encoder, EncoderConfig, FrameRate, FrameType, IntraFramePeriod, UsageType,
+    BitRate, Complexity, Encoder, EncoderConfig, FrameRate, FrameType, IntraFramePeriod,
+    RateControlMode, UsageType,
 };
 use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
 mod capture_manifest;
+mod input_timeline;
+mod stage_timer;
+pub use input_timeline::{InputKind, InputSample, InputTimeline, RecordedAction};
 mod frame_converter;
 mod master;
 use capture_manifest::CaptureManifest;
@@ -30,9 +35,9 @@ mod recording_authorization;
 pub use recording_authorization::{RecordingAdmission, RecordingAuthorization};
 mod provenance;
 pub use provenance::{
-    FrameCaptureProvenance, NativeCapturePipelineTiming, NativeFrameInstance,
-    NativeFrameProvenance, NativeFrameSource, NativeWgcFrameGeometry, NativeWgcFrameTiming,
-    PreparedCaptureFrameProvenance,
+    FrameCaptureProvenance, NativeCapturePipelineTiming, NativeFrameDelivery, NativeFrameInstance,
+    NativeFramePoolStats, NativeFrameProvenance, NativeFrameSource, NativeWgcFrameGeometry,
+    NativeWgcFrameTiming, NativeWgcSourceTiming, PreparedCaptureFrameProvenance,
 };
 
 #[derive(Debug)]
@@ -276,6 +281,7 @@ struct ShowcaseProducerStop {
 }
 
 struct ShowcaseProducer {
+    queue_full: Arc<AtomicU64>,
     frames: watch::Receiver<LiveObservationStatus>,
     sender: mpsc::Sender<ShowcaseProducerEvent>,
     last_forwarded_sequence: Option<u64>,
@@ -372,7 +378,12 @@ impl ShowcaseProducer {
                 send_latest_guaranteed(status, &self.sender, &mut self.last_forwarded_sequence)
                     .await
             } else {
-                send_latest(status, &self.sender, &mut self.last_forwarded_sequence);
+                send_latest(
+                    status,
+                    &self.sender,
+                    &mut self.last_forwarded_sequence,
+                    &self.queue_full,
+                );
                 GuaranteedFrameSend::NoNewFrame
             };
             if sent == GuaranteedFrameSend::ReceiverClosed {
@@ -469,6 +480,8 @@ struct ShowcaseSegment {
 
 #[derive(Clone, Default)]
 struct ShowcaseProgress {
+    queue_full: Arc<AtomicU64>,
+    input: Option<InputTimeline>,
     segments: Vec<ShowcaseSegment>,
     current_partial: Option<PathBuf>,
     audio: Option<Value>,
@@ -528,6 +541,11 @@ pub struct ShowcaseRecorder {
 }
 
 impl ShowcaseRecorder {
+    /// Only an operator-enabled, authorized recorder owns an input sink.
+    pub fn input_timeline(&self) -> Option<InputTimeline> {
+        lock_unpoisoned(&self.progress).input.clone()
+    }
+
     pub async fn start(
         frames: watch::Receiver<LiveObservationStatus>,
         output_dir: &str,
@@ -604,14 +622,27 @@ impl ShowcaseRecorder {
             }
         }
         let path = Path::new(output_dir).join("showcase.mp4");
-        let (frame_sender, frame_receiver) = mpsc::channel(2);
+        let queue_slots = frames
+            .borrow()
+            .latest()
+            .map_or(2, |frame| recording_queue_slots(frame.bgra().len(), fps));
+        let (frame_sender, frame_receiver) = mpsc::channel(queue_slots);
         let (ready_sender, ready_receiver) = oneshot::channel();
         let (stop_producer, stop_requested) = oneshot::channel::<ShowcaseProducerStop>();
         let pause_reason = Arc::new(Mutex::new(None));
         let terminal_reason = Arc::new(Mutex::new(None));
         let outcome = Arc::new(Mutex::new(None));
         let finalization = Arc::new(Notify::new());
-        let progress = Arc::new(Mutex::new(ShowcaseProgress::default()));
+        let input = (cfg!(windows)
+            && authorization.is_some()
+            && std::env::var("DCC_CUA_RECORD_INPUT_TIMELINE").as_deref() == Ok("1"))
+        .then(InputTimeline::default);
+        let queue_full = Arc::new(AtomicU64::new(0));
+        let progress = Arc::new(Mutex::new(ShowcaseProgress {
+            queue_full: Arc::clone(&queue_full),
+            input,
+            ..Default::default()
+        }));
         let encoder_path = path.clone();
         let encoder_terminal_reason = Arc::clone(&terminal_reason);
         let encoder_outcome = Arc::clone(&outcome);
@@ -673,6 +704,7 @@ impl ShowcaseRecorder {
         let producer_terminal_reason = Arc::clone(&terminal_reason);
         let producer = tokio::spawn(
             ShowcaseProducer {
+                queue_full,
                 frames,
                 sender: frame_sender,
                 last_forwarded_sequence: None,
@@ -926,10 +958,22 @@ impl Drop for ShowcaseRecorder {
     }
 }
 
+/// Absorb a short encoder stall without blocking capture or borrowing
+/// unbounded BGRA storage. The initial exact-window geometry sets the
+/// allocation budget. Preserve the existing two-frame floor on large images.
+fn recording_queue_slots(bytes: usize, fps: u32) -> usize {
+    let burst = (fps as usize).div_ceil(5).clamp(2, 6);
+    (48_usize * 1024 * 1024)
+        .checked_div(bytes)
+        .unwrap_or(2)
+        .clamp(2, burst)
+}
+
 fn send_latest(
     status: &LiveObservationStatus,
     sender: &mpsc::Sender<ShowcaseProducerEvent>,
     last_forwarded_sequence: &mut Option<u64>,
+    queue_full: &AtomicU64,
 ) -> bool {
     let Some(frame) = status.latest() else {
         return false;
@@ -937,11 +981,13 @@ fn send_latest(
     if last_forwarded_sequence.is_some_and(|sequence| frame.sequence() <= sequence) {
         return false;
     }
-    if sender
-        .try_send(ShowcaseProducerEvent::Frame(Arc::clone(&frame)))
-        .is_err()
-    {
-        return false;
+    match sender.try_send(ShowcaseProducerEvent::Frame(Arc::clone(&frame))) {
+        Ok(()) => {}
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            queue_full.fetch_add(1, Ordering::Relaxed);
+            return false;
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => return false,
     }
     *last_forwarded_sequence = Some(frame.sequence());
     true
@@ -1083,7 +1129,12 @@ fn encode_frames_with_audio_cancelled(
         .intra_frame_period(IntraFramePeriod::from_num_frames(fps.saturating_mul(2)))
         .adaptive_quantization(false)
         .background_detection(false)
-        .skip_frames(true);
+        // Viewport motion can exceed the bitrate target for several frames.
+        // Bound work at the producer queue, never drop admitted samples a
+        // second time in rate control. Keep real source timestamps throughout.
+        .rate_control_mode(RateControlMode::Bufferbased)
+        .complexity(Complexity::Low)
+        .skip_frames(false);
     let mut encoder =
         Encoder::with_api_config(OpenH264API::from_source(), config).map_err(capture_error)?;
     let mut converter = FrameConverter::new(width, height);
@@ -1151,6 +1202,12 @@ fn encode_frames_with_audio_cancelled(
     let _ = ready.send(Ok(EncodedFirstFrameEvidence::from_frame(&first)));
 
     let mut frame_count = 1_u64;
+    let mut source_sequence = first.sequence();
+    let mut source_gaps = 0_u64;
+    let mut age_at_encoder = stage_timer::StageTimer::default();
+    let mut encoding = stage_timer::StageTimer::default();
+    let mut mux = stage_timer::StageTimer::default();
+    let mut empty_samples = 0_u64;
     let mut next_segment_index = 1_u32;
     let mut capture_anchor = first.captured_at();
     let mut media_anchor_ms = 0_u64;
@@ -1230,6 +1287,8 @@ fn encode_frames_with_audio_cancelled(
                                 "showcase received a resume frame before finalizing its paused segment",
                             ));
                         }
+                        // A pause is an intentional gap in the recorded timeline.
+                        source_sequence = frame.sequence();
                         capture_anchor = frame.captured_at();
                         media_anchor_ms = media_duration_ms;
                         active_segment = Some(begin_resumed_segment(
@@ -1287,6 +1346,13 @@ fn encode_frames_with_audio_cancelled(
                             Some(json!({"code":"recording_audio_duration_ended"}));
                         break;
                     }
+                    source_gaps = source_gaps.saturating_add(
+                        frame
+                            .sequence()
+                            .saturating_sub(source_sequence)
+                            .saturating_sub(1),
+                    );
+                    source_sequence = frame.sequence();
                     let segment_start_ms = active_segment
                         .as_ref()
                         .expect("active segment checked above")
@@ -1340,13 +1406,18 @@ fn encode_frames_with_audio_cancelled(
                         continue;
                     }
 
+                    age_at_encoder.push(frame.captured_at().elapsed());
+                    let start = std::time::Instant::now();
                     let stream = encode_frame(&mut encoder, &mut converter, &frame)?;
+                    encoding.push(start.elapsed());
+                    let mux_start = std::time::Instant::now();
                     let segment = active_segment
                         .as_mut()
                         .expect("active segment checked above");
                     let Some(mut current) =
                         pending_sample(&stream, elapsed_ms.saturating_sub(segment.start_ms))?
                     else {
+                        empty_samples = empty_samples.saturating_add(1);
                         continue;
                     };
                     current.start_time = current
@@ -1366,6 +1437,7 @@ fn encode_frames_with_audio_cancelled(
                     )?;
                     let pending = std::mem::replace(&mut segment.pending, current);
                     write_sample(&mut segment.writer, pending, sample_duration)?;
+                    mux.push(mux_start.elapsed());
                     segment.final_duration = sample_duration;
                     segment.frame_count = segment.frame_count.saturating_add(1);
                     frame_count = frame_count.saturating_add(1);
@@ -1410,8 +1482,21 @@ fn encode_frames_with_audio_cancelled(
     }
     let current_progress = lock_unpoisoned(progress);
     let segments = current_progress.segments.clone();
+    let queue_full = current_progress.queue_full.load(Ordering::Relaxed);
     drop(current_progress);
-    let capture_provenance = capture_manifest.finish(frame_count)?;
+    let mut capture_provenance = capture_manifest.finish(frame_count)?;
+    capture_provenance["frame_delivery"] = json!({
+        "missing_source_sequences": source_gaps,
+        "empty_encoder_samples": empty_samples,
+        "queue_full_offers": queue_full,
+        "age_at_encoder": age_at_encoder.report(),
+        "convert_and_encode": encoding.report(),
+        "manifest_and_mux": mux.report(),
+    });
+    let timeline = lock_unpoisoned(progress).input.take();
+    if let Some(timeline) = timeline {
+        capture_provenance["input_timeline"] = timeline.finish(path)?;
+    }
     let manifest_path = manifest_output_path(path);
     let state = json!({
         "active": false,

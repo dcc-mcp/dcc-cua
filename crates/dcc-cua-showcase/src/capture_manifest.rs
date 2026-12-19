@@ -33,7 +33,9 @@ impl CaptureManifest {
             .map_err(capture_error)?;
         Ok(Self {
             master: None,
-            writer: BufWriter::new(file),
+            // Aggregate metadata writes only. The MP4 partial must still
+            // reflect muxed chunks immediately, including a pause boundary.
+            writer: BufWriter::with_capacity(128 * 1024, file),
             partial_path,
             path,
             digest: Sha256::new(),

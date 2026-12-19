@@ -589,6 +589,8 @@ pub struct ComputerUseDriver {
     driver: Arc<CuaDriver>,
     upstream_cursor_renderer_enabled: bool,
     read_only_pixels: bool,
+    #[cfg(windows)]
+    require_buddy_cursor: bool,
     // ponytail: cache the static tool registry for this driver; recreate the
     // driver if a future SDK supports runtime tool registration.
     tool_inventory: Arc<tokio::sync::OnceCell<Value>>,
@@ -600,6 +602,22 @@ impl ComputerUseDriver {
         crate::driver_factory::create_embedded()
             .map(Self::from_driver)
             .map_err(|error| map_driver_error("create CUA runtime", error))
+    }
+
+    /// A local, exact-window Host with one explicit companion as the sole
+    /// cursor renderer. The independent execution fence and Escape hub stay on.
+    #[cfg(windows)]
+    pub fn create_for_buddy_window() -> ComputerUseResult<Self> {
+        let mut runtime = crate::driver_factory::create_with_buddy_cursor()
+            .map(Self::from_driver)
+            .map_err(|e| map_driver_error("create DCC Buddy window runtime", e))?;
+        runtime.require_buddy_cursor = true;
+        Ok(runtime)
+    }
+
+    #[cfg(windows)]
+    pub fn requires_buddy_cursor(&self) -> bool {
+        self.require_buddy_cursor
     }
 
     /// Create a short-lived Linux pixels-only runtime without desktop
@@ -686,6 +704,8 @@ impl ComputerUseDriver {
             driver,
             upstream_cursor_renderer_enabled,
             read_only_pixels: false,
+            #[cfg(windows)]
+            require_buddy_cursor: false,
             tool_inventory: Arc::new(tokio::sync::OnceCell::new()),
         }
     }

@@ -1437,7 +1437,7 @@ fn pixel_raw_input_permission_is_derived_from_a_real_supported_scope(#[case] act
 }
 
 #[rstest]
-#[case("action", json!("scroll"))]
+#[case("action", json!("unsupported_input"))]
 #[case("action", json!("press"))]
 #[case("input_kind", json!("semantic"))]
 #[case("secret_input", json!(true))]
@@ -1613,6 +1613,8 @@ fn public_tool_schema_advertises_closed_pixel_actions_and_exact_window_only() {
         .expect("the original closed raw-input branch remains explicit")["properties"];
     let expected_actions = [
         "click",
+        #[cfg(windows)]
+        "scroll",
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         "move",
         "double_click",

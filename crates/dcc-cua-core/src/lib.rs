@@ -82,6 +82,13 @@ where
 }
 
 #[cfg(windows)]
+pub fn buddy_layer_is_already_excluded(hwnd: u64) -> bool {
+    with_current_task_trusted_buddy_overlay_pid(|| {
+        dcc_cua_platform_windows::verified_buddy_layer_for_target(hwnd)
+    })
+}
+
+#[cfg(windows)]
 pub(crate) async fn spawn_blocking_with_trusted_buddy_pid<F, R>(
     f: F,
 ) -> Result<R, tokio::task::JoinError>
@@ -131,3 +138,34 @@ pub use window_target::{windows_file_dialogs_for_owner, windows_owner_chain};
 
 #[cfg(test)]
 mod tests;
+
+/// A slow interactive desktop may need extra time to create the native
+/// indicator and Escape hook. This changes startup only, never input,
+/// observation freshness or the absolute authorization deadline.
+pub fn window_start_budget_ms() -> u64 {
+    let requested = std::env::var("DCC_CUA_WINDOW_START_BUDGET_MS").ok();
+    parse_window_budget(requested.as_deref())
+}
+
+fn parse_window_budget(value: Option<&str>) -> u64 {
+    value
+        .and_then(|v| v.parse::<u64>().ok())
+        .unwrap_or(15_000)
+        .clamp(15_000, 90_000)
+}
+
+#[cfg(test)]
+mod startup_budget_tests {
+    #[test]
+    fn only_bounded_extra_startup_time_is_accepted() {
+        for (v, expected) in [
+            (None, 15_000),
+            (Some("bad"), 15_000),
+            (Some("999"), 15_000),
+            (Some("60000"), 60_000),
+            (Some("999999"), 90_000),
+        ] {
+            assert_eq!(super::parse_window_budget(v), expected);
+        }
+    }
+}

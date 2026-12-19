@@ -20,7 +20,9 @@ desktop feed, microphone capture, network service or model dependency.
    alive and consumes no frame sequence. Native operations already in progress
    may take longer than that interval. On a silent window, a pending decision
    requests one new subscription after two frame periods or 75 ms, whichever
-   is longer. The request is cancelled when a frame arrives or the consumer
+   is longer. After input, the normal grace period is 12 ms. A WGC source
+   already quiet for three periods and at least 100 ms skips that grace
+   period. The request is cancelled when a frame arrives or the consumer
    leaves. The same WGC item and device deliver a real new frame.
 2. Copy the mapped BGRA rows directly into the shared immutable allocation.
    Skip GPU row padding. The single-shot API retains its owned vector.
@@ -56,6 +58,21 @@ The exact-HWND publication guard revalidates its execution fence before
 and after reading immutable compositor pixels. An owned exclusion lease
 remains alive while its visibility proof runs. Desktop crops still need a
 physical exclusion guard.
+
+## Latency isolation
+
+The metadata worker reads only the bound window. The capture owner checks
+its own desktop concurrently and waits at most the remaining native
+publication budget for the reply. A timeout retires that stream. A late
+reply cannot become evidence for another frame. A native call already in
+progress can outlive its receiver.
+
+The recorder takes a shared frame reference and releases the source read
+lock before updating its downstream subscription. Snapshot readers compare
+pixels and copy PNG bytes outside the cache lock. A completed encoder may
+advance the change baseline but may never move it to an older sequence.
+These rules keep recording, observation and action independent while
+preserving the original identity, authorization and freshness checks.
 
 ## Measurement
 

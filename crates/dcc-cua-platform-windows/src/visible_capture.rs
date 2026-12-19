@@ -22,6 +22,9 @@ use windows::Win32::{
     },
 };
 
+mod pointer_route;
+mod process_slot;
+
 pub(super) const MAX_ROOT_WINDOWS: usize = 4_096;
 
 pub(super) struct ThreadDpiAwarenessGuard(windows_sys::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT);
@@ -194,10 +197,8 @@ pub(super) fn exact_window_instance_evidence(
     process_id: u32,
     window_handle: u64,
 ) -> Result<ExactWindowPixelInstanceEvidence, VisibleWindowCaptureError> {
-    use windows_sys::Win32::Foundation::{CloseHandle, FILETIME};
-    use windows_sys::Win32::System::Threading::{
-        GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
-    };
+    use windows_sys::Win32::Foundation::FILETIME;
+    use windows_sys::Win32::System::Threading::GetProcessTimes;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         GW_OWNER, GetClassNameW, GetWindow, GetWindowThreadProcessId,
     };
@@ -210,18 +211,15 @@ pub(super) fn exact_window_instance_evidence(
             "the exact HWND thread/process identity is unavailable",
         ));
     }
-    let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
-    if process.is_null() {
-        return Err(capture_error("the exact process instance cannot be opened"));
-    }
     let mut creation = FILETIME::default();
     let mut exit = FILETIME::default();
     let mut kernel = FILETIME::default();
     let mut user = FILETIME::default();
-    let times_ok =
-        unsafe { GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) != 0 };
-    unsafe { CloseHandle(process) };
-    if !times_ok {
+    let times_ok = process_slot::query(process_slot::Owner::Target, process_id, |process| {
+        (unsafe { GetProcessTimes(process, &mut creation, &mut exit, &mut kernel, &mut user) } != 0)
+            .then_some(())
+    });
+    if times_ok.is_none() {
         return Err(capture_error(
             "the exact process creation time is unavailable",
         ));
@@ -526,15 +524,16 @@ pub(crate) fn occlusion_regions_excluding(
                 ))
             };
         }
+        if !visible {
+            continue;
+        }
         if excluded_handles.contains(&window_handle) {
-            if visible
-                && let Some(included_clip) = crate::occlusion::intersection(bounds, capture_bounds)
-            {
+            if let Some(included_clip) = crate::occlusion::intersection(bounds, capture_bounds) {
                 higher_included_bounds.push(included_clip);
             }
             continue;
         }
-        if visible && rectangles_intersect(bounds, capture_bounds) {
+        if rectangles_intersect(bounds, capture_bounds) {
             let foreign_rect =
                 crate::occlusion::intersection(bounds, capture_bounds).ok_or_else(|| {
                     proof_error(
@@ -542,16 +541,43 @@ pub(crate) fn occlusion_regions_excluding(
                         "invalid occluder rectangle",
                     )
                 })?;
-            regions.extend(crate::occlusion::subtract_rects(
-                foreign_rect,
-                &higher_included_bounds,
-            ));
+            if higher_included_bounds.is_empty() {
+                // The checked intersection is already the entire redaction.
+                regions.push(foreign_rect);
+            } else {
+                regions.extend(crate::occlusion::subtract_rects(
+                    foreign_rect,
+                    &higher_included_bounds,
+                ));
+            }
         }
     }
     Err(proof_error(
         VisibleWindowCaptureReason::TargetNotReached,
         "the exact target was not reached in the complete root-window z-order",
     ))
+}
+
+fn read_cloaking(window: HWND) -> Result<u32, i32> {
+    let mut cloaked = 0_u32;
+    unsafe {
+        DwmGetWindowAttribute(
+            window,
+            DWMWA_CLOAKED,
+            (&raw mut cloaked).cast(),
+            std::mem::size_of::<u32>() as u32,
+        )
+    }
+    .map(|()| cloaked)
+    .map_err(|error| error.code().0)
+}
+
+// WS_VISIBLE can remain set after a virtual-desktop switch. Check the
+// requested root itself as well as the other roots higher in z order.
+pub(crate) fn target_is_composited(window: HWND) -> Result<bool, VisibleWindowCaptureError> {
+    root_is_composited(unsafe { IsWindowVisible(window) }.as_bool(), || {
+        read_cloaking(window)
+    })
 }
 
 pub(crate) fn root_is_composited(
@@ -727,43 +753,92 @@ pub fn is_trusted_buddy_overlay_pid(pid: u32) -> bool {
     pid != 0 && current_trusted_buddy_overlay_pid() == Some(pid)
 }
 
-fn is_trusted_buddy_process_name(image_path: &str) -> bool {
-    let file_name = image_path.rsplit(['\\', '/']).next().unwrap_or(image_path);
-    // Both released daemon names speak the same verified overlay protocol.
+fn is_trusted_buddy_process_name(image_path: &[u16]) -> bool {
+    // Compare only the basename in the freshly queried Win32 buffer.
+    let file_name = image_path
+        .rsplit(|&unit| unit == u16::from(b'\\') || unit == u16::from(b'/'))
+        .next()
+        .unwrap_or(image_path);
+    let matches = |expected: &str| {
+        file_name.len() == expected.len()
+            && file_name.iter().zip(expected.bytes()).all(|(&unit, byte)| {
+                u8::try_from(unit).is_ok_and(|actual| actual.eq_ignore_ascii_case(&byte))
+            })
+    };
     // The connection's confirmed PID, class, styles and affinity are checked independently.
-    file_name.eq_ignore_ascii_case("agent-buddy-daemon.exe")
-        || file_name.eq_ignore_ascii_case("dcc-buddy-daemon.exe")
-        || file_name.eq_ignore_ascii_case("dcc-buddy.exe")
-        || file_name.eq_ignore_ascii_case("dcc-mcp-desktop.exe")
+    matches("agent-buddy-daemon.exe")
+        || matches("dcc-buddy-daemon.exe")
+        || matches("dcc-buddy.exe")
+        || matches("dcc-mcp-desktop.exe")
 }
 
 fn window_belongs_to_trusted_buddy(window: HWND) -> bool {
-    use windows_sys::Win32::Foundation::CloseHandle;
-    use windows_sys::Win32::System::Threading::{
-        OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
-        QueryFullProcessImageNameW,
-    };
+    use windows_sys::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
 
     let mut pid = 0_u32;
     unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
     if !is_trusted_buddy_overlay_pid(pid) {
         return false;
     }
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
-    if handle.is_null() {
-        return false;
-    }
     let mut buf = [0_u16; 1024];
     let mut len = buf.len() as u32;
-    let ok = unsafe {
-        QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
-    };
-    unsafe { CloseHandle(handle) };
-    if ok == 0 || len == 0 || (len as usize) > buf.len() {
+    let ok = process_slot::query(process_slot::Owner::Companion, pid, |handle| {
+        (unsafe {
+            QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
+        } != 0)
+            .then_some(())
+    });
+    if ok.is_none() || len == 0 || (len as usize) > buf.len() {
         return false;
     }
-    let path = String::from_utf16_lossy(&buf[..len as usize]);
-    is_trusted_buddy_process_name(&path)
+    is_trusted_buddy_process_name(&buf[..len as usize])
+}
+
+/// For effect diagnostics, reuse the same class, style, capture exclusion
+/// and connection-bound identity checks as the capture collector.
+pub fn verified_buddy_presenter(handle: u64) -> bool {
+    usize::try_from(handle)
+        .is_ok_and(|n| n != 0 && is_click_through_buddy_overlay(HWND(n as *mut _)))
+}
+
+/// Only skip the optional animation handoff when an actual presenter for
+/// this window already has capture exclusion and transparent input routing.
+/// All later pixel, hit-test and mutation fences still run independently.
+pub fn verified_buddy_layer_for_target(target: u64) -> bool {
+    struct Search {
+        target: u64,
+        found: bool,
+        invalid: bool,
+    }
+    unsafe extern "system" fn inspect(window: HWND, ctx: LPARAM) -> BOOL {
+        use windows::Win32::UI::WindowsAndMessaging::GetPropW;
+        use windows::core::w;
+        // SAFETY: EnumWindows invokes this synchronously for the stack value below.
+        let search = unsafe { &mut *(ctx.0 as *mut Search) };
+        if !unsafe { IsWindowVisible(window) }.as_bool() {
+            return BOOL(1);
+        }
+        let bound = unsafe { GetPropW(window, w!("DCC.Buddy.TargetHwnd")) }.0 as usize as u64;
+        if bound == search.target {
+            if !is_click_through_buddy_overlay(window) {
+                search.invalid = true;
+                return BOOL(0);
+            }
+            search.found = true;
+        }
+        BOOL(1)
+    }
+    if target == 0 || current_trusted_buddy_overlay_pid().is_none() {
+        return false;
+    }
+    let mut search = Search {
+        target,
+        found: false,
+        invalid: false,
+    };
+    // SAFETY: search lives through enumeration, and the callback never retains it.
+    let complete = unsafe { EnumWindows(Some(inspect), LPARAM(&raw mut search as isize)) }.is_ok();
+    complete && search.found && !search.invalid
 }
 
 fn is_click_through_buddy_overlay(window: HWND) -> bool {
@@ -771,6 +846,15 @@ fn is_click_through_buddy_overlay(window: HWND) -> bool {
         GWL_EXSTYLE, GetClassNameW, GetWindowDisplayAffinity, GetWindowLongPtrW,
         WDA_EXCLUDEFROMCAPTURE, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
     };
+    // Unrelated windows never need a display-affinity query. Still validate
+    // each candidate's owner, styles, affinity and class on every pass.
+    let Some(expected) = current_trusted_buddy_overlay_pid() else {
+        return false;
+    };
+    let mut pid = 0;
+    if unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) } == 0 || pid != expected {
+        return false;
+    }
     let ex_style = unsafe { GetWindowLongPtrW(window, GWL_EXSTYLE) } as u32;
     let required = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0;
     if (ex_style & required) != required {
@@ -787,7 +871,11 @@ fn is_click_through_buddy_overlay(window: HWND) -> bool {
     if len <= 0 || (len as usize) > buf.len() {
         return false;
     }
-    if String::from_utf16_lossy(&buf[..len as usize]) != DCC_BUDDY_OVERLAY_CLASS {
+    if !buf[..len as usize]
+        .iter()
+        .copied()
+        .eq(DCC_BUDDY_OVERLAY_CLASS.encode_utf16())
+    {
         return false;
     }
     window_belongs_to_trusted_buddy(window)
@@ -818,17 +906,7 @@ unsafe extern "system" fn collect_root_z_order(window: HWND, context: LPARAM) ->
     let measured: Result<_, VisibleWindowCaptureError> = (|| {
         let mut measured_cloaked = None;
         let composited = root_is_composited(visible, || {
-            let mut cloaked = 0_u32;
-            let result = unsafe {
-                DwmGetWindowAttribute(
-                    window,
-                    DWMWA_CLOAKED,
-                    (&raw mut cloaked).cast(),
-                    std::mem::size_of::<u32>() as u32,
-                )
-            }
-            .map(|()| cloaked)
-            .map_err(|error| error.code().0);
+            let result = read_cloaking(window);
             if let Ok(cloaked) = result {
                 measured_cloaked = Some(cloaked);
             }
@@ -1003,7 +1081,7 @@ unsafe fn enumerate_proof(
     target: HWND,
     rect: RECT,
     trace: bool,
-    regions: Option<&mut Vec<[i32; 4]>>,
+    input: Option<&mut InputOcclusion>,
 ) -> (
     Result<(), VisibleWindowCaptureError>,
     Vec<RootProofTraceEntry>,
@@ -1013,9 +1091,10 @@ unsafe fn enumerate_proof(
     let proof = roots
         .and_then(|roots| {
             let root = unsafe { root_or_self(target) }.0 as usize as u64;
-            if let Some(output) = regions {
-                *output = root_occlusion_regions(root, bounds, &roots)?;
-                check_root_regions(bounds, &roots, output)
+            if let Some(output) = input {
+                output.regions = root_occlusion_regions(root, bounds, &roots)?;
+                output.roots = roots;
+                check_root_regions(bounds, &output.roots, &output.regions)
             } else {
                 root_z_order_proof(root, bounds, &roots)
             }
@@ -1186,7 +1265,33 @@ pub fn exact_window_pixel_evidence(
     process_id: u32,
     window_handle: u64,
 ) -> Result<ExactWindowPixelEvidence, VisibleWindowCaptureError> {
-    exact_evidence_for_input(process_id, window_handle, None).map(|(evidence, _)| evidence)
+    exact_evidence_for_input(process_id, window_handle, &[]).map(|(evidence, _)| evidence)
+}
+
+#[derive(Default)]
+struct InputOcclusion {
+    regions: Vec<[i32; 4]>,
+    roots: CompositedRoots,
+}
+
+type RouteHit = ((i32, i32), ExactWindowPointEvidence);
+
+/// Return the first refused point, or the last proof if all points pass.
+/// No desktop evidence escapes this read-only preflight for use in a mutation.
+fn inspect_route<E>(
+    points: &[(i32, i32)],
+    mut regions: Vec<[i32; 4]>,
+    mut inspect: impl FnMut((i32, i32), Vec<[i32; 4]>) -> Result<ExactWindowPointEvidence, E>,
+) -> Result<Option<RouteHit>, E> {
+    for (index, &point) in points.iter().enumerate() {
+        let proof = inspect(point, regions)?;
+        if !proof.visible || index + 1 == points.len() {
+            return Ok(Some((point, proof)));
+        }
+        // Only the returned hit needs to keep this preflight's full map.
+        regions = proof.redacted_regions;
+    }
+    Ok(None)
 }
 
 /// Both facts refer to the very same fresh z-order traversal. Never share
@@ -1195,9 +1300,8 @@ pub fn exact_window_pixel_evidence(
 pub(crate) fn exact_evidence_for_input(
     process_id: u32,
     window_handle: u64,
-    point: Option<(i32, i32)>,
-) -> Result<(ExactWindowPixelEvidence, Option<ExactWindowPointEvidence>), VisibleWindowCaptureError>
-{
+    points: &[(i32, i32)],
+) -> Result<(ExactWindowPixelEvidence, Option<RouteHit>), VisibleWindowCaptureError> {
     let _dpi_scope = ThreadDpiAwarenessGuard::per_monitor_v2()?;
     validate_exact_window_owner(process_id, window_handle)
         .map_err(|error| capture_error(error.to_string()))?;
@@ -1228,11 +1332,16 @@ pub(crate) fn exact_evidence_for_input(
         return Err(capture_error("the exact HWND DPI is unavailable"));
     }
     let visible_rect = physical_capture_rect(physical_window_rect(hwnd)?)?;
-    let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+    let visible = target_is_composited(hwnd)?;
     let minimized = unsafe { IsIconic(hwnd) }.as_bool();
-    let mut regions = Vec::new();
-    let proof = if point.is_some() {
-        unsafe { enumerate_proof(hwnd, visible_rect, false, Some(&mut regions)) }.0
+    let mut occlusion = InputOcclusion::default();
+    let proof = if !visible || minimized {
+        Err(proof_error(
+            VisibleWindowCaptureReason::TargetNotVisible,
+            "the exact HWND is not on the visible desktop",
+        ))
+    } else if !points.is_empty() {
+        unsafe { enumerate_proof(hwnd, visible_rect, false, Some(&mut occlusion)) }.0
     } else {
         unsafe { prove_target_unobscured(hwnd, visible_rect) }
     };
@@ -1254,8 +1363,8 @@ pub(crate) fn exact_evidence_for_input(
         visibility_failure,
         instance: exact_window_instance_evidence(process_id, window_handle)?,
     };
-    let hit = match point {
-        Some(point)
+    let hit = match points {
+        [_, ..]
             if evidence.unobscured
                 || evidence
                     .visibility_failure
@@ -1270,15 +1379,19 @@ pub(crate) fn exact_evidence_for_input(
                     "physical bounds changed before the point hit test",
                 ));
             }
-            regions.sort_unstable();
-            regions.dedup();
-            Some(point_from_regions(
-                process_id,
-                window_handle,
-                point,
-                current,
-                regions,
-            )?)
+            occlusion.regions.sort_unstable();
+            occlusion.regions.dedup();
+            inspect_route(points, occlusion.regions, |point, regions| {
+                let mut proof =
+                    point_from_regions(process_id, window_handle, point, current, regions)?;
+                // Only the pointer delivery decision may use this additional
+                // evidence. Keep the full occlusion map for capture and diagnosis.
+                if !proof.visible && !evidence.unobscured {
+                    proof.visible =
+                        pointer_route::confirmed(&evidence, &proof, point, &occlusion.roots);
+                }
+                Ok::<_, VisibleWindowCaptureError>(proof)
+            })?
         }
         _ => None,
     };
@@ -1328,7 +1441,7 @@ fn capture_desktop_window(
             "the exact HWND is minimized",
         ));
     }
-    if !unsafe { IsWindowVisible(hwnd) }.as_bool() {
+    if !target_is_composited(hwnd)? {
         return Err(proof_error(
             VisibleWindowCaptureReason::TargetNotVisible,
             "the exact HWND is hidden",
@@ -1369,33 +1482,67 @@ fn capture_desktop_window(
     };
 
     let physical_rect = physical_capture_rect(rect)?;
-    let mut capture = bitblt_desktop_region(
-        process_id,
-        window_handle,
-        physical_rect,
-        redacted_regions.clone(),
-    )?;
+    let capture =
+        bitblt_desktop_region(process_id, window_handle, physical_rect, redacted_regions)?;
     if allow_partial {
-        if unsafe { target_redactions(hwnd, rect) }? != redacted_regions {
-            return Err(proof_error(
-                VisibleWindowCaptureReason::RootOverlap,
-                "root occlusion changed during capture; pixels were discarded",
-            ));
-        }
-        let visible = crate::occlusion::redact_bgra(&mut capture.bgra, bounds, &redacted_regions)
-            .map_err(capture_error)?;
-        if !visible {
-            return Err(unsafe { prove_target_unobscured(hwnd, rect) }
-                .err()
-                .unwrap_or_else(|| {
-                    proof_error(
-                        VisibleWindowCaptureReason::RootOverlap,
-                        "the target has no independently visible desktop pixels",
-                    )
-                }));
-        }
+        // Readback already masked these exact regions and rejected total coverage.
+        // Recheck even an initially clear window for newly arrived occluders.
+        let current = unsafe { target_redactions(hwnd, rect) }?;
+        return verify_capture_redactions(capture, &current);
     }
     Ok(capture)
+}
+
+fn verify_capture_redactions(
+    capture: VisibleWindowCapture,
+    current: &[[i32; 4]],
+) -> Result<VisibleWindowCapture, VisibleWindowCaptureError> {
+    if capture.redacted_regions != current {
+        return Err(proof_error(
+            VisibleWindowCaptureReason::RootOverlap,
+            "root occlusion changed during capture; pixels were discarded",
+        ));
+    }
+    Ok(capture)
+}
+
+// During a desktop transition the inventory can momentarily still report
+// the old HWND. Require an actual desktop hit in the original window before
+// and after readback. This is an additional rejection check, never a substitute
+// for z-order, redaction, physical identity or input-authority checks.
+fn verify_desktop_target(window: HWND) -> Result<(), VisibleWindowCaptureError> {
+    if !target_is_composited(window)? || unsafe { IsIconic(window) }.as_bool() {
+        return Err(proof_error(
+            VisibleWindowCaptureReason::TargetNotVisible,
+            "target left the composed desktop",
+        ));
+    }
+    let rect = physical_capture_rect(physical_window_rect(window)?)?;
+    let Some(bounds) = physical_root_bounds(rect) else {
+        return Err(proof_error(
+            VisibleWindowCaptureReason::TargetBoundsInvalid,
+            "invalid desktop target",
+        ));
+    };
+    if !any_target_hit(bounds, |x, y| {
+        let hit = unsafe { WindowFromPoint(POINT { x, y }) };
+        hit == window || (!hit.0.is_null() && unsafe { IsChild(window, hit) }.as_bool())
+    }) {
+        return Err(proof_error(
+            VisibleWindowCaptureReason::TargetNotVisible,
+            "no desktop hit belonged to the exact HWND",
+        ));
+    }
+    Ok(())
+}
+
+fn any_target_hit([x, y, w, h]: [i32; 4], mut owns: impl FnMut(i32, i32) -> bool) -> bool {
+    // Center first, then inset edges and corners for redacted windows.
+    [2, 1, 3].into_iter().any(|v| {
+        [2, 1, 3]
+            .into_iter()
+            .any(|u| owns(x.saturating_add(w / 4 * u), y.saturating_add(h / 4 * v)))
+    })
 }
 
 pub(super) fn bitblt_desktop_region(
@@ -1417,6 +1564,8 @@ pub(super) fn bitblt_desktop_region(
     unsafe {
         DwmFlush()
             .map_err(|error| capture_error(format!("synchronize desktop compositor: {error}")))?;
+        let target = HWND(window_handle as usize as *mut _);
+        verify_desktop_target(target)?;
         let screen_dc = GetDC(HWND(std::ptr::null_mut()));
         if screen_dc.0.is_null() {
             return Err(capture_error("acquire desktop device context"));
@@ -1490,6 +1639,7 @@ pub(super) fn bitblt_desktop_region(
             },
         );
         readback?;
+        verify_desktop_target(target)?;
         validate_exact_window_owner(process_id, window_handle)
             .map_err(|error| capture_error(error.to_string()))?;
         if !redacted_regions.is_empty() {

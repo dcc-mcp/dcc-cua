@@ -1,3 +1,6 @@
+mod window_probe;
+
+use self::window_probe::WindowProbe;
 use super::*;
 use crate::runtime::{
     capture_verified_visible_bgra, live_native_evidence, map_capture_identity_error,
@@ -333,6 +336,7 @@ fn bind_wgc_source_clock(
     if proof.source != NativeFrameSource::Wgc {
         return Err(fail("source_route_changed"));
     }
+    let us = |duration: Duration| u64::try_from(duration.as_micros()).unwrap_or(u64::MAX);
     proof.wgc_timing = Some(dcc_cua_showcase::NativeWgcFrameTiming {
         compositor_time_100ns: system_relative_time_100ns,
         published_qpc_100ns: clock.published_qpc_100ns,
@@ -340,6 +344,14 @@ fn bind_wgc_source_clock(
         calibration_bracket_ns: u64::try_from(clock.calibration_bracket.as_nanos())
             .unwrap_or(u64::MAX),
         pipeline,
+        pool_stats: Some(measurement.pool_stats),
+        source_timing: Some(dcc_cua_showcase::NativeWgcSourceTiming {
+            frame_wait_us: us(measurement.source_wait),
+            readback_us: us(measurement.readback_total),
+            gpu_copy_map_us: us(measurement.gpu_copy_map),
+            gpu_event_wait_us: us(measurement.gpu_event_wait),
+            cpu_copy_us: us(measurement.cpu_copy),
+        }),
     });
     Ok(clock.captured_at)
 }
@@ -384,13 +396,15 @@ impl WindowsLiveCapture {
     fn next_frame(
         &mut self,
         target: WindowsLiveTarget,
+        probe: &mut Option<WindowProbe>,
         refresh: &FrameRefresh,
         service: &mut dyn FnMut(Instant),
         yield_requested: &impl Fn() -> bool,
     ) -> ComputerUseResult<Option<WindowsCapturedFrame>> {
         let validation_started = Instant::now();
-        crate::interactive_desktop::require_exact_window_observation_available()?;
+        let desktop = crate::interactive_desktop::require_exact_window_observation_available;
         if let Self::Prepared(guard) = self {
+            desktop()?;
             let frame = guard.capture_frame().map_err(prepared_capture_error)?;
             validate_instance(target.instance, frame.evidence_after.instance)?;
             validate_live_native_evidence(&frame.evidence_before, &frame.evidence_after, true)?;
@@ -417,8 +431,9 @@ impl WindowsLiveCapture {
                 measurement: None,
             }));
         }
-        let before = target.evidence(!matches!(self, Self::VerifiedVisible))?;
         if matches!(self, Self::VerifiedVisible) {
+            desktop()?;
+            let before = target.evidence(false)?;
             let visible = capture_verified_visible_bgra(
                 target.process_id,
                 target.window_handle,
@@ -441,6 +456,15 @@ impl WindowsLiveCapture {
                 ),
             }));
         }
+        // Both sides read fresh native metadata and the owner's desktop.
+        // A worker creation failure retains the serial verification path.
+        let before = match probe {
+            Some(probe) => probe.read(desktop)?,
+            None => {
+                desktop()?;
+                target.evidence(true)?
+            }
+        };
         validate_live_native_evidence(&before, &before, false)?;
         let source_started = Instant::now();
         let result = match self {
@@ -493,7 +517,14 @@ impl WindowsLiveCapture {
             return Ok(None);
         };
         let source_capture_duration = source_started.elapsed();
-        let after = target.evidence(true)?;
+        let after = match probe {
+            Some(probe) => probe.read(desktop)?,
+            None => {
+                let after = target.evidence(true)?;
+                desktop()?;
+                after
+            }
+        };
         validate_live_native_evidence(&before, &after, false)?;
         let geometry = resolve_live_wgc_geometry(
             before,
@@ -503,7 +534,6 @@ impl WindowsLiveCapture {
             frame.width,
             frame.height,
         )?;
-        crate::interactive_desktop::require_exact_window_observation_available()?;
         Ok(Some(WindowsCapturedFrame {
             bgra: frame.bgra,
             width: frame.width,
@@ -547,32 +577,46 @@ impl WindowsLiveCapture {
 struct FramePacer {
     interval: Duration,
     next_deadline: Instant,
+    previous_wgc_capture: Option<Instant>,
 }
 
 impl FramePacer {
     fn new(interval: Duration, now: Instant) -> Self {
         Self {
             interval,
-            next_deadline: now + interval,
+            next_deadline: now,
+            previous_wgc_capture: None,
         }
     }
 
-    /// Returns how long to wait until the next frame deadline and advances the
-    /// deadline by one fixed interval. If `now` has fallen behind by more than
-    /// one full interval, resets the deadline relative to `now` to avoid
-    /// burst catch-up while preventing cumulative drift under normal pacing.
-    fn next_wait(&mut self, now: Instant) -> Duration {
-        let wait = self.next_deadline.saturating_duration_since(now);
-        if now >= self.next_deadline + self.interval {
-            self.next_deadline = now + self.interval;
-        } else {
-            self.next_deadline += self.interval;
+    fn remaining(&self, now: Instant) -> Duration {
+        self.next_deadline.saturating_duration_since(now)
+    }
+
+    /// Only a published frame consumes a slot. Keep the phase through small
+    /// overruns, but never repay a full missed interval with a burst.
+    fn published(&mut self, capture_started: Instant, wgc_capture: Option<Instant>) {
+        let missed_slot = self.next_deadline + self.interval;
+        if capture_started >= missed_slot {
+            // If the last compositor timestamp itself crossed one extra slot,
+            // skip that slot but keep the fractional overrun. Never credit
+            // time spent waiting for admission, control work or a late wake.
+            // Longer silences start a fresh cadence.
+            let overrun = match (self.previous_wgc_capture, wgc_capture) {
+                (Some(source), Some(_)) if capture_started < missed_slot + self.interval => source
+                    .saturating_duration_since(missed_slot)
+                    .min(self.interval / 2),
+                _ => Duration::ZERO,
+            };
+            self.next_deadline = capture_started - overrun;
         }
-        wait
+        self.next_deadline += self.interval;
+        self.previous_wgc_capture = wgc_capture;
     }
 
     fn reset(&mut self, now: Instant) {
-        self.next_deadline = now + self.interval;
+        self.next_deadline = now;
+        self.previous_wgc_capture = None;
     }
 }
 
@@ -614,6 +658,11 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
         );
         true
     };
+    let mut probe = if preparation.is_none() && fps >= 24 {
+        WindowProbe::for_target(target)
+    } else {
+        None
+    };
     let mut capture = preparation.as_ref().map_or_else(
         || WindowsLiveCapture::new(target),
         |guard| WindowsLiveCapture::Prepared(guard.clone()),
@@ -635,6 +684,15 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
         if service_pending(None, None) {
             continue;
         }
+        // A control wake may be early or its handler may run past the slot.
+        // Recheck the same deadline after servicing it on this owner.
+        let wait = pacer.remaining(Instant::now());
+        if !wait.is_zero() {
+            if shutdown.wait_timeout_or_work(wait, || publications.has_pending()) {
+                return;
+            }
+            continue;
+        }
         let capture_started = Instant::now();
         let captured = (|| {
             let exclusion = if capture.requires_capture_exclusion() {
@@ -654,6 +712,7 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
             let exclusion_acquire = capture_started.elapsed();
             let frame = capture.next_frame(
                 target,
+                &mut probe,
                 &refresh,
                 &mut |deadline| {
                     service_pending(exclusion.as_ref(), Some(deadline));
@@ -830,8 +889,16 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
                         ),
                     )
                 };
+                let wgc_capture =
+                    matches!(measurement.compositor, CompositorTiming::Available { .. })
+                        .then_some(captured_at);
                 sequence = sequence.saturating_add(1);
+                // Keep the previous buffer alive across watch notification.
+                // Releasing a multi-megabyte frame while holding the watch write
+                // lock can block both the recorder and the brush clock.
+                let mut retired = None;
                 sender.send_modify(|status| {
+                    retired = status.latest();
                     status.publish_measured_frame(
                         LiveObservationFrame::new(
                             sequence,
@@ -847,11 +914,19 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
                     )
                 });
                 drop(admission);
+                drop(retired);
+                pacer.published(capture_started, wgc_capture);
                 // A request queued during readback borrows this already owned
                 // guard. It never performs a nested exclusion acquisition.
                 service_pending(exclusion.as_ref(), None);
             }
             Err(error) => {
+                // Do not repeat a stalled native call on the capture owner.
+                // Retire the stream, including all previously eligible pixels.
+                if probe.as_ref().is_some_and(WindowProbe::stopped) {
+                    sender.send_modify(|status| status.record_terminal_error(&error));
+                    return;
+                }
                 let error = target.require_instance().err().unwrap_or(error);
                 // A failed native frame must revoke eligibility of the old latest frame.
                 // Exact identity/route failures are terminal; temporary proof failures pause.
@@ -866,12 +941,7 @@ pub(super) fn run_windows_capture_loop(context: super::NativeCaptureLoop) {
                     return;
                 }
                 pacer.reset(Instant::now());
-                continue;
             }
-        }
-        let wait = pacer.next_wait(Instant::now());
-        if !wait.is_zero() && shutdown.wait_timeout_or_work(wait, || publications.has_pending()) {
-            return;
         }
     }
 }

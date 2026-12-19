@@ -10,7 +10,7 @@ pub(super) struct ExactWindowCapture {
     pub(super) wgc_geometry: Option<dcc_cua_platform_windows::ResolvedWgcGeometry>,
     pub(super) data: Vec<u8>,
     #[cfg(windows)]
-    pub(super) frame_digest: u64,
+    pub(super) frame_digest: Option<u64>,
     pub(super) backend: &'static str,
     #[cfg(windows)]
     pub(super) source: dcc_cua_showcase::NativeFrameSource,

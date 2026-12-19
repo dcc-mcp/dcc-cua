@@ -45,6 +45,34 @@ impl TryFrom<DispatchContext> for AgentContext {
 }
 
 impl AgentContext {
+    /// An implicit CLI attachment has no dispatch id. Use a stable, opaque
+    /// per-thread/per-window presentation key instead of a fresh UUID per call.
+    /// Never send the host thread id to the daemon, or use it for authorization.
+    pub fn window_feedback(thread: &str, pid: u32, hwnd: u64) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+        let thread = thread.trim();
+        if thread.is_empty()
+            || thread.len() > 256
+            || thread.chars().any(char::is_control)
+            || pid == 0
+            || hwnd == 0
+        {
+            return None;
+        }
+        let digest = Sha256::new()
+            .chain_update(b"dcc-buddy/window/v1")
+            .chain_update(pid.to_le_bytes())
+            .chain_update(hwnd.to_le_bytes())
+            .chain_update(thread.as_bytes())
+            .finalize();
+        Some(Self {
+            session_id: format!("cua-{digest:x}"),
+            role: BuddyRole::Lead,
+            parent_session_id: None,
+            label: None,
+        })
+    }
+
     pub fn resolve(metadata: Option<&serde_json::Value>) -> Result<Option<Self>, String> {
         Self::resolve_with(metadata, |key| std::env::var(key).ok())
     }
@@ -89,5 +117,26 @@ impl AgentContext {
         serde_json::from_value(fields.into())
             .map(Some)
             .map_err(|error| format!("invalid agent context: {error}"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn feedback_follows_logical_thread_and_exact_window_only() {
+        let key = |thread, pid, hwnd| {
+            AgentContext::window_feedback(thread, pid, hwnd)
+                .unwrap()
+                .session_id
+        };
+        let owner = key("opaque-thread", 2, 3);
+        assert_eq!(owner, key(" opaque-thread ", 2, 3));
+        assert_ne!(owner, key("different", 2, 3));
+        assert_ne!(owner, key("opaque-thread", 4, 3));
+        assert_ne!(owner, key("opaque-thread", 2, 4));
+        assert!(!owner.contains("opaque-thread"));
+        assert!(AgentContext::window_feedback("", 2, 3).is_none());
+        assert!(AgentContext::window_feedback("x", 0, 3).is_none());
     }
 }

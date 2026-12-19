@@ -299,19 +299,8 @@ pub(super) async fn handle_execute_action(
         host.session.capture_window_list_snapshot()
     })
     .await;
-    let feedback_target = if buddy::feedback_connected(buddy_client) {
-        buddy::observed_action_target(
-            host.target_process_id,
-            host.target_window_handle,
-            &action,
-            host.latest_accessibility_root.as_ref(),
-            host.session.latest_observation(),
-        )
-    } else {
-        buddy::host_target_ref(host)
-    };
     let interaction =
-        buddy::InteractionGuard::begin_action(buddy_client, &session_id, feedback_target, &action);
+        buddy::InteractionGuard::begin_window_action(buddy_client, &session_id, host, &action);
     let yield_guard = buddy::OverlayYieldGuard::yield_if_pixels_only(
         buddy_client,
         host.observation_mode,
@@ -886,21 +875,10 @@ pub(super) async fn handle_execute_batch(
                 ));
             }
         };
-        let feedback_target = if buddy::feedback_connected(buddy_client) {
-            buddy::observed_action_target(
-                host.target_process_id,
-                host.target_window_handle,
-                &step_action,
-                host.latest_accessibility_root.as_ref(),
-                host.session.latest_observation(),
-            )
-        } else {
-            buddy::host_target_ref(host)
-        };
-        let interaction = InteractionGuard::begin_action(
+        let interaction = InteractionGuard::begin_window_action(
             buddy_client,
             &params.session_id,
-            feedback_target,
+            host,
             &step_action,
         );
         let yield_guard = OverlayYieldGuard::yield_if_pixels_only(

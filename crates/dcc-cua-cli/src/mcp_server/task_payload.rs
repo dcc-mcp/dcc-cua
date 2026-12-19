@@ -29,6 +29,7 @@ pub(super) fn proposal_payload(proposal_id: &str, proposal: &TaskProposal, statu
         "application_label": proposal.registration.application_label,
         "surface": proposal.surface.as_str(),
         "observation_mode": proposal.observation_mode,
+        "interaction_routes": interaction_routes(proposal),
         "target": target,
         "allowed_methods": proposal.allowed_methods,
         "allowed_actions": proposal.registration.allowed_actions,
@@ -42,4 +43,47 @@ pub(super) fn proposal_payload(proposal_id: &str, proposal: &TaskProposal, statu
         "recording_audio_grant": proposal.registration.recording_audio_grant,
         "cleanup": task_cleanup_payload(proposal.cleanup.as_ref()),
     })
+}
+
+/// Route discovery is bounded by the task, never a claim that a specific
+/// control supports invocation. That proof requires a fresh accessibility tree.
+pub(super) fn interaction_routes(proposal: &TaskProposal) -> Value {
+    let has = |method| proposal.allowed_methods.iter().any(|m| m == method);
+    let semantic = proposal.surface == TaskSurface::Window
+        && proposal.observation_mode == TaskObservationMode::Semantic
+        && has("accessibility_snapshot");
+    let actions: Vec<_> = proposal
+        .registration
+        .allowed_actions
+        .iter()
+        .filter(|a| {
+            semantic
+                && has("execute_action")
+                && a.input_kind == "semantic"
+                && !a.secret_input
+                && a.browser_origin.is_none()
+                && matches!(
+                    a.action.as_str(),
+                    "click" | "set_value" | "toggle" | "select"
+                )
+        })
+        .map(|a| a.action.as_str())
+        .collect();
+    let mut routes = json!({
+        "automatic_foreground_fallback": false,
+        "requires_fresh_observation": true,
+        "accessibility_snapshot": semantic,
+    });
+    if !actions.is_empty() {
+        routes["preferred"] = json!({
+            "method": "execute_action",
+            "input_kind": "semantic",
+            "delivery_mode": "background",
+            "actions": actions,
+            "requires_enabled_element_token": true,
+            "post_snapshot_mode": "semantic",
+            "control_support_verified": false,
+        });
+    }
+    routes
 }

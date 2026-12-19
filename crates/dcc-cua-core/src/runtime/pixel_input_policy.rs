@@ -25,20 +25,46 @@ pub(super) fn validate_pixel_interrupt(
 }
 
 pub(super) fn validate_pixel_action(action: &ComputerUseAction) -> ComputerUseResult<()> {
-    let supported = matches!(
-        action.action.as_str(),
-        "click"
-            | "double_click"
-            | "right_click"
-            | "toggle"
-            | "drag"
-            | "key_sequence"
-            | "keypress"
-            | "keyboard_shortcut"
-            | "type"
-            | "type_chars"
-    ) || cfg!(any(target_os = "linux", target_os = "macos"))
-        && action.action == "move";
+    let scroll = cfg!(windows) && action.action == "scroll";
+    if scroll {
+        let axes = (
+            action.scroll_x.unwrap_or_default(),
+            action.scroll_y.unwrap_or_default(),
+        );
+        let bounded = matches!(axes,(n,0)|(0,n) if (1..=12).contains(&n.unsigned_abs()));
+        if !bounded
+            || action.x.is_none()
+            || action.y.is_none()
+            || action.button.is_some()
+            || action.duration_ms.is_some()
+            || !action.modifiers.is_empty()
+            || !action.keys.is_empty()
+            || action
+                .scroll_by
+                .as_deref()
+                .is_some_and(|unit| unit != "line")
+        {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::InvalidAction,
+                "pixel scroll requires an observed point and 1..12 unmodified line steps on one axis",
+            ));
+        }
+    }
+    let supported = scroll
+        || matches!(
+            action.action.as_str(),
+            "click"
+                | "double_click"
+                | "right_click"
+                | "toggle"
+                | "drag"
+                | "key_sequence"
+                | "keypress"
+                | "keyboard_shortcut"
+                | "type"
+                | "type_chars"
+        )
+        || cfg!(any(target_os = "linux", target_os = "macos")) && action.action == "move";
     if !supported
         || action.element_index.is_some()
         || action.element_token.is_some()
@@ -48,9 +74,10 @@ pub(super) fn validate_pixel_action(action: &ComputerUseAction) -> ComputerUseRe
             .as_deref()
             .is_some_and(|mode| mode != "foreground")
         || (action.action != "drag" && !action.path.is_empty())
-        || action.scroll_x.is_some()
-        || action.scroll_y.is_some()
-        || action.scroll_by.is_some()
+        || (!scroll
+            && (action.scroll_x.is_some()
+                || action.scroll_y.is_some()
+                || action.scroll_by.is_some()))
         || (action.action != "drag" && action.steps.is_some())
         || (!(action.action == "key_sequence"
             || (cfg!(target_os = "windows")
@@ -72,7 +99,7 @@ pub(super) fn validate_pixel_action(action: &ComputerUseAction) -> ComputerUseRe
     let drag = action.action == "drag";
     if drag
         && (action.path.len() < 2
-            || action.path.len() > 201
+            || action.path.len() > MAX_DRAG_STEPS as usize + 1
             || action.x.is_some()
             || action.y.is_some()
             || !action.keys.is_empty()
@@ -93,7 +120,10 @@ pub(super) fn validate_pixel_action(action: &ComputerUseAction) -> ComputerUseRe
     {
         return Err(ComputerUseError::new(
             ComputerUseErrorCode::InvalidAction,
-            "pixels_only drag requires a bounded trajectory, a bounded duration, and no keyboard or semantic fields",
+            format!(
+                "pixels_only drag accepts 2..={} path points, duration 1..={MAX_DRAG_DURATION_MS} ms, and no keyboard or semantic fields; only two-point paths can specify steps",
+                MAX_DRAG_STEPS + 1
+            ),
         ));
     }
     if click && (action.duration_ms.is_some() || action.x.is_none() || action.y.is_none()) {
@@ -119,6 +149,7 @@ pub(super) fn validate_pixel_action(action: &ComputerUseAction) -> ComputerUseRe
     if !click
         && !drag
         && !movement
+        && !scroll
         && (action.x.is_some() || action.y.is_some() || action.button.is_some())
     {
         return Err(ComputerUseError::new(
@@ -164,7 +195,7 @@ pub(super) fn pointer_samples<T>(
             })
             .collect();
     }
-    if action.steps.is_some() || !(2..=201).contains(&action.path.len()) {
+    if action.steps.is_some() || !(2..=MAX_DRAG_STEPS as usize + 1).contains(&action.path.len()) {
         return Err(invalid("pixel drag requires a bounded path"));
     }
     action.path.iter().map(|p| point(p.x, p.y)).collect()

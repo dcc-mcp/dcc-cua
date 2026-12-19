@@ -639,6 +639,12 @@ async fn handle_request_inner(
                 indicator_motion,
             };
             let buddy_owns_cursor = buddy_client.is_connected();
+            #[cfg(windows)]
+            if driver.requires_buddy_cursor()
+                && (grant.agent_context.is_none() || activate_before || !buddy_owns_cursor)
+            {
+                return Err(HostError::Protocol("A dedicated DCC Buddy cursor requires a live companion and a nonactivating task open".into()));
+            }
             // Waiting for the foreground input turn can yield to a stop broadcast.
             // Capture the generation before the wait so a session started after a
             // stop never activates the window.
@@ -736,6 +742,13 @@ async fn handle_request_inner(
                 grant.agent_context.take(),
             )
             .await?;
+            #[cfg(windows)]
+            if driver.requires_buddy_cursor() && (!buddy_owns_cursor || agent_buddy.is_none()) {
+                let _ = session.stop().await;
+                return Err(HostError::Protocol(
+                    "DCC Buddy did not confirm cursor ownership".into(),
+                ));
+            }
             let status = session.status();
             let marker = status["marker"].clone();
             let banner = status["banner"].clone();

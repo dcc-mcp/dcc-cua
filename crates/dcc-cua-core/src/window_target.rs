@@ -557,7 +557,12 @@ unsafe extern "system" fn enum_window(
     }
     let dimensions = rect_ok.then_some((width, height));
     let class_name = window_class_name(hwnd);
-    if context.purpose.omit_presenter(pid, class_name.as_deref())
+    if (effect
+        && class_name.as_deref() == Some("DCC.Buddy.Overlay.v1")
+        && crate::with_current_task_trusted_buddy_overlay_pid(|| {
+            dcc_cua_platform_windows::verified_buddy_presenter(hwnd as usize as u64)
+        }))
+        || context.purpose.omit_presenter(pid, class_name.as_deref())
         || is_ghost_window(class_name.as_deref(), None, visible, minimized, dimensions)
     {
         return 1;

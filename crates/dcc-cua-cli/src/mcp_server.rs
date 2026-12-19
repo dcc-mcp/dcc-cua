@@ -657,6 +657,18 @@ impl TaskAuthorizationServer {
         agent_context: Option<dcc_cua_host::AgentContext>,
         admission: coordination::Admission,
     ) -> Result<Value, String> {
+        let agent_context = agent_context.or_else(|| {
+            // A shared MCP server's environment is not the identity of its
+            // callers. Only inherit the CLI caller's own logical thread.
+            if !matches!(self.source, coordination::Source::Jsonl) {
+                return None;
+            }
+            dcc_cua_host::AgentContext::window_feedback(
+                &std::env::var("CODEX_THREAD_ID").ok()?,
+                input.target_process_id?,
+                input.target_window_handle?,
+            )
+        });
         let trace = journal::Trace::new(self.source, &input, agent_context.as_ref(), &admission);
         if let Some(pid) = input.target_process_id {
             if let Some(workflow) = owned_workflow {
@@ -1025,6 +1037,7 @@ impl TaskAuthorizationServer {
             "task_id": proposal_id,
             "status": "started",
             "window_queue":proposal.admission.report(),
+            "interaction_routes": task_payload::interaction_routes(proposal),
             "target": target,
             "report_before_first_observation_or_input": true,
             "allow_native_capture_popup_keyboard": proposal.registration.allowed_actions.iter().any(TrustedTaskActionScope::is_native_capture_popup_keyboard),
@@ -1325,7 +1338,9 @@ async fn open_task_session(
         }
         let open_timeout_ms = match proposal.registration.target {
             TrustedTaskAuthorizationTarget::OwnedBrowser(_) => 45_000,
-            TrustedTaskAuthorizationTarget::ExactWindow { .. } => TASK_STARTUP_TIMEOUT_MS,
+            TrustedTaskAuthorizationTarget::ExactWindow { .. } => {
+                dcc_cua_core::window_start_budget_ms()
+            }
         };
         let session = tokio::time::timeout(
             Duration::from_millis(open_timeout_ms),
@@ -1374,6 +1389,14 @@ async fn open_task_session(
     let (client_stream, host_stream) = tokio::io::duplex(256 * 1024);
     let driver = match browser_prepare_authorization_host(proposal_id, proposal) {
         Some(host) => driver_with_browser_prepare_authorization(host)?,
+        #[cfg(windows)]
+        None if proposal.surface == TaskSurface::Window
+            && proposal.agent_context.is_some()
+            && std::env::var("DCC_CUA_WINDOW_CURSOR").as_deref() == Ok("buddy")
+            && std::env::var("AGENT_BUDDY_ENDPOINT").is_ok_and(|v| !v.trim().is_empty()) =>
+        {
+            ComputerUseDriver::create_for_buddy_window().map_err(|e| e.to_string())?
+        }
         None => ComputerUseDriver::create().map_err(|error| error.to_string())?,
     };
     let security_services = HostSecurityServices::default()
@@ -1421,7 +1444,9 @@ async fn open_task_session(
     // native window. Keep hello and existing-window opens on the short budget.
     let open_timeout_ms = match proposal.registration.target {
         TrustedTaskAuthorizationTarget::OwnedBrowser(_) => 45_000,
-        TrustedTaskAuthorizationTarget::ExactWindow { .. } => TASK_STARTUP_TIMEOUT_MS,
+        TrustedTaskAuthorizationTarget::ExactWindow { .. } => {
+            dcc_cua_core::window_start_budget_ms()
+        }
     };
     let session = tokio::time::timeout(
         Duration::from_millis(open_timeout_ms),
@@ -2100,7 +2125,10 @@ fn tool_error_with_hint(tool_name: &str, arguments: &Value, message: String) -> 
 }
 
 fn rpc_result(id: Value, result: Value) -> Value {
-    json!({"jsonrpc": "2.0", "id": id, "result": result})
+    // Move the projected image blocks into the envelope without reserializing them.
+    let mut response = json!({"jsonrpc": "2.0", "id": id});
+    response["result"] = result;
+    response
 }
 
 fn rpc_error(id: Value, code: i64, message: &str) -> Value {

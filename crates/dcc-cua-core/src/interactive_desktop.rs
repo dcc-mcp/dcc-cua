@@ -290,16 +290,31 @@ impl WindowsDesktopProbe {
         }
     }
 
+    // All probes still run on every side of each native fence. Avoid
+    // constructing the full diagnostic JSON for the common verified case.
+    // Nonstandard, failed and fallback probes retain the diagnostic path.
+    fn verified_default(&self) -> bool {
+        matches!(self.state, Ok(WINDOWS_SESSION_ACTIVE))
+            && matches!(self.receives_input, Ok(true))
+            && matches!(&self.input_desktop, Ok(Some(name)) if name.eq_ignore_ascii_case("Default"))
+            && matches!(&self.thread_desktop, Ok(Some(name)) if name.eq_ignore_ascii_case("Default"))
+            && matches!(&self.station, Ok(Some(name)) if name.eq_ignore_ascii_case("WinSta0"))
+    }
+
     fn desktop_ready(&self) -> bool {
-        self.diagnostic()["success"] == true
+        self.verified_default() || self.diagnostic()["success"] == true
     }
 
     fn observation_ready(&self) -> bool {
-        self.diagnostic()["observation_ready"] == true
+        self.verified_default() || self.diagnostic()["observation_ready"] == true
     }
 
     fn input_ready(&self) -> bool {
-        self.diagnostic()["input_ready"] == true
+        if self.verified_default() {
+            self.input_surface.is_ok()
+        } else {
+            self.diagnostic()["input_ready"] == true
+        }
     }
 
     fn diagnostic(&self) -> Value {

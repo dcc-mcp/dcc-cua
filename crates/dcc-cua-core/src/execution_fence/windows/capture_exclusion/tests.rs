@@ -148,6 +148,36 @@ fn hidden_and_vanished_windows_do_not_mask_visible_lookup_failures() {
 }
 
 #[rstest]
+fn cursor_class_requires_an_exact_match_after_both_visibility_checks() {
+    for (suffix, expected) in [
+        ("", Some(DccCuaOverlayKind::AgentCursor)),
+        ("X", None),
+        (".LongerClass", None),
+    ] {
+        let mut checks = 0;
+        let result = visible_overlay_kind(
+            || {
+                checks += 1;
+                true
+            },
+            |class| {
+                // Model GetClassNameW truncation, including the trailing NUL.
+                let name: Vec<_> = format!("{CURSOR_CLASS_NAME}{suffix}")
+                    .encode_utf16()
+                    .collect();
+                let copied = name.len().min(class.len() - 1);
+                class[..copied].copy_from_slice(&name[..copied]);
+                class[copied] = 0;
+                copied as i32
+            },
+        );
+        assert_eq!(result, Ok(expected));
+        assert_eq!(checks, 2);
+    }
+    assert!(visible_overlay_kind(|| true, |class| class.len() as i32).is_err());
+}
+
+#[rstest]
 fn publication_limit_is_not_restarted_after_cross_process_acquisition() {
     let limit = Instant::now();
     for timeout in [
@@ -203,4 +233,64 @@ fn cleanup_waits_for_the_watcher_handoff_even_when_restore_queues_are_empty() {
         .unwrap()
         .unwrap();
     worker.join().unwrap();
+}
+
+#[test]
+fn renderer_leases_follow_session_lifetime_instead_of_process_lifetime() {
+    let state = CaptureExclusionState::new();
+    let intent =
+        |peer: bool, input: bool| cursor_intent(state.acknowledgements().registered, peer, input);
+    assert_eq!(intent(false, false), CursorIntent::Park);
+    let a = Registration::begin(&state);
+    let b = Registration::begin(&state);
+    drop(a);
+    assert_eq!(intent(false, false), CursorIntent::Present);
+    assert_eq!(intent(true, false), CursorIntent::Suppress);
+    assert_eq!(intent(false, true), CursorIntent::Suppress);
+    drop(b);
+    assert_eq!(intent(true, false), CursorIntent::Park);
+    assert_eq!(intent(false, false), CursorIntent::Park);
+    let _next = Registration::begin(&state);
+    assert_eq!(intent(true, false), CursorIntent::Suppress);
+    assert_eq!(intent(false, false), CursorIntent::Present);
+}
+
+#[test]
+fn publication_rechecks_candidates_and_failures_but_not_unrelated_classes() {
+    for (name, expected_reads) in [
+        (Some("Other"), 1),
+        (Some("Cua.AgentCursorOverlaY"), 1),
+        (Some("Cua.AgentCursorOverlayX"), 1),
+        (Some(CURSOR_CLASS_NAME), 2),
+        (None, 2),
+    ] {
+        for still_visible in [false, true] {
+            let read_class = |buf: &mut [u16]| {
+                let Some(name) = name else { return 0 };
+                let count = name.len().min(buf.len() - 1);
+                for (slot, code) in buf.iter_mut().take(count).zip(name.encode_utf16()) {
+                    *slot = code;
+                }
+                count as i32
+            };
+            let mut reads = 0;
+            let fast = inspect_overlay(
+                OverlayPass::Verify,
+                || {
+                    reads += 1;
+                    reads == 1 || still_visible
+                },
+                read_class,
+            );
+            let mut states = [true, still_visible].into_iter();
+            let strict = visible_overlay_kind(|| states.next().unwrap(), read_class);
+            assert_eq!(fast, strict);
+            assert_eq!(reads, expected_reads);
+        }
+    }
+    assert!(inspect_overlay(OverlayPass::Verify, || true, |buf| buf.len() as i32).is_err());
+    assert_eq!(
+        inspect_overlay(OverlayPass::Verify, || false, |_| panic!()),
+        Ok(None)
+    );
 }

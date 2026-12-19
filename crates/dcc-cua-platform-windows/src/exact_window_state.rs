@@ -5,9 +5,7 @@ use windows::Win32::{
     Foundation::{HWND, RECT},
     UI::{
         HiDpi::GetDpiForWindow,
-        WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
-        },
+        WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, IsIconic, IsZoomed},
     },
 };
 
@@ -67,7 +65,9 @@ pub fn exact_window_native_state(
             .ok()
             .and_then(physical_root_bounds),
         dpi,
-        visible: unsafe { IsWindowVisible(hwnd) }.as_bool(),
+        visible: crate::visible_capture::target_is_composited(hwnd).map_err(|_| {
+            UiaError::OperationFailed("DWM target visibility is unavailable".into())
+        })?,
         minimized: unsafe { IsIconic(hwnd) }.as_bool(),
         maximized: unsafe { IsZoomed(hwnd) }.as_bool(),
         foreground: unsafe { GetForegroundWindow() } == hwnd,

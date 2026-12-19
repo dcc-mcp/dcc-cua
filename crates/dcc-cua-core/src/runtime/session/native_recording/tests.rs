@@ -71,6 +71,8 @@ fn wgc_clock_uncertainty_cannot_admit_pixels_that_may_predate_the_request() {
         published_qpc_100ns: 20_000,
         published_at_unix_ms: 100_000,
         calibration_bracket_ns: 2_000_000,
+        source_timing: None,
+        pool_stats: None,
         pipeline: Default::default(),
     });
     let provenance = FrameCaptureProvenance::NativeExactWindow(Box::new(native));

@@ -2185,3 +2185,14 @@ fn root_z_order_proves_unobscured(
 ) -> bool {
     root_z_order_proof(target_window_handle, target_bounds, roots).is_ok()
 }
+
+#[cfg(windows)]
+#[test]
+fn background_pointer_evidence_preserves_unknown_and_handles_secondary_displays() {
+    use super::windows::cursor_change;
+    let p = Some((-1373, 610));
+    assert_eq!(cursor_change(p, p), Some(false));
+    assert_eq!(cursor_change(p, Some((-1372, 610))), Some(true));
+    assert_eq!(cursor_change(None, p), None);
+    assert_eq!(cursor_change(p, None), None);
+}

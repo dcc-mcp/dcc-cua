@@ -57,7 +57,8 @@ fn feedback_route<'a>(
 
 mod action_target;
 mod startup;
-pub(crate) use action_target::observed_action_target;
+#[cfg(test)]
+pub(crate) use action_target::{observed_action_feedback, observed_action_target};
 pub(super) use startup::attach_open_window;
 
 /// Attach to either published v2 endpoint without starting a companion.
@@ -414,8 +415,8 @@ pub(crate) fn emit_launch_failed(
     emit_session_end(buddy, connection_id, session_id);
 }
 
-/// RAII capture-yield fence: hides companion overlays for up to 15 ms before a
-/// `pixels_only` screenshot and restores them immediately when dropped.
+/// Wait for the companion to acknowledge a bounded capture yield. Restore
+/// on drop. An acknowledgement never substitutes for the native pixel proof.
 pub struct OverlayYieldGuard<'a> {
     buddy: &'a BuddyClient,
     token: Option<u64>,
@@ -430,6 +431,10 @@ impl<'a> OverlayYieldGuard<'a> {
         if observation_mode != TaskObservationMode::PixelsOnly {
             return None;
         }
+        #[cfg(windows)]
+        if buddy.is_connected() && dcc_cua_core::buddy_layer_is_already_excluded(hwnd) {
+            return None;
+        }
         Self::yield_target(buddy, (hwnd != 0).then_some(hwnd))
     }
 
@@ -441,7 +446,10 @@ impl<'a> OverlayYieldGuard<'a> {
         if !buddy.is_connected() {
             return None;
         }
-        let ack = buddy.yield_overlay_default(hwnd);
+        // A busy multi-window presenter can take more than one vsync to
+        // hide its last patch. A timeout races the capture with restoration.
+        // This is an upper bound on the handshake, never a fixed sleep.
+        let ack = buddy.yield_overlay(hwnd, Duration::from_millis(160));
         ack.yielded.then_some(Self {
             buddy,
             token: Some(ack.token),
@@ -673,6 +681,25 @@ impl<'a> InteractionGuard<'a> {
             finished: false,
             delivery,
         })
+    }
+
+    pub(crate) fn begin_window_action(
+        buddy: &'a BuddyClient,
+        session_id: &str,
+        host: &HostSession,
+        action: &ComputerUseAction,
+    ) -> Option<Self> {
+        if !feedback_connected(buddy) {
+            return None;
+        }
+        let (kind, target) = action_target::observed_action_feedback(
+            host.target_process_id,
+            host.target_window_handle,
+            action,
+            host.latest_accessibility_root.as_ref(),
+            host.session.latest_observation(),
+        )?;
+        Self::begin_with(buddy, session_id, kind, target, Delivery::Queued)
     }
 
     pub(crate) fn begin_action(

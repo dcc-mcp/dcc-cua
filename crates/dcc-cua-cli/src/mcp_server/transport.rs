@@ -18,6 +18,29 @@ async fn read_frame<R: AsyncBufRead + Unpin>(
         .await
 }
 
+/// Reserve the image bytes plus room for the envelope. Otherwise appending
+/// the closing quote after a large base64 fragment can double the allocation.
+/// Keep serde_json responsible for escaping every field, including image data.
+pub(super) fn response_line(response: &Value) -> String {
+    use std::fmt::Write as _;
+
+    let image_bytes: usize = response["result"]["content"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|block| block["type"] == "image")
+        .filter_map(|block| block["data"].as_str())
+        .map(str::len)
+        .sum();
+    let mut line = String::with_capacity(if image_bytes == 0 {
+        0
+    } else {
+        image_bytes + 16 * 1024
+    });
+    writeln!(line, "{response}").expect("formatting JSON into a String cannot fail");
+    line
+}
+
 /// Writes one framed response. A stdout pipe with no reader can block forever;
 /// the owner-exit signal releases that block so ordered cleanup still runs.
 /// The write branch is polled first so a response that can be written right
@@ -177,7 +200,7 @@ pub(super) async fn run_transport<R: AsyncBufRead + Unpin, W: AsyncWrite + Unpin
         };
         *reason = CloseReason::OutputError;
         let response = framing.encode(response);
-        let encoded = format!("{response}\n");
+        let encoded = response_line(&response);
         if !write_response_tracked(server, output, &encoded, &response, owner_signal).await? {
             // The owner exited while the response was blocked on a readerless
             // stdout pipe. Stop the loop so ordered shutdown can still run.

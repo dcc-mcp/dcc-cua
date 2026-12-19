@@ -85,6 +85,13 @@ fn structured_only_preserves_image_summary_observation_and_malformed_attachment_
     assert_eq!(full["content"][0]["text"], "bound 7412572");
     assert_eq!(full["content"][1]["type"], "image");
     assert_eq!(full["content"][1]["data"], "cG5n");
+    let image_ptr = full["content"][1]["data"].as_str().unwrap().as_ptr();
+    let response = rpc_result(json!(42), full);
+    assert_eq!(response["id"], 42);
+    assert_eq!(response["result"]["structuredContent"], value);
+    let image = &response["result"]["content"][1];
+    assert_eq!(image["mimeType"], "image/png");
+    assert_eq!(image["data"].as_str().unwrap().as_ptr(), image_ptr);
 
     let structured = crate::mcp_output::project_tool_result(
         value.clone(),

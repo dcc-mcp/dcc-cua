@@ -170,26 +170,41 @@ pub(crate) fn create_authorized(
         .map(|driver| (driver, UPSTREAM_CURSOR_RENDERER_ENABLED))
 }
 
+#[cfg(windows)]
+pub(crate) fn create_with_buddy_cursor() -> Result<(Arc<CuaDriver>, bool), DriverError> {
+    require_general_runtime_mode()?;
+    prepare_platform_process();
+    CuaDriver::try_create_for_host(host_options_with_marker(false)).map(|driver| (driver, false))
+}
+
 pub(crate) fn driver_host_options() -> DriverHostOptions {
+    host_options_with_marker(UPSTREAM_CURSOR_RENDERER_ENABLED)
+}
+
+fn host_options_with_marker(enabled: bool) -> DriverHostOptions {
     // Upstream's native renderer is a process-lifetime singleton. Its opaque
     // title token lets our presenter adopt only this configured local instance.
     #[cfg(windows)]
     static CURSOR_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     #[cfg(windows)]
-    let cursor_id = CURSOR_ID.get_or_init(|| {
-        crate::execution_fence::register_cursor_renderer_id(format!(
-            "dcc-cua-{}",
-            uuid::Uuid::new_v4()
-        ))
+    let cursor_id = enabled.then(|| {
+        CURSOR_ID
+            .get_or_init(|| {
+                crate::execution_fence::register_cursor_renderer_id(format!(
+                    "dcc-cua-{}",
+                    uuid::Uuid::new_v4()
+                ))
+            })
+            .clone()
     });
     DriverHostOptions {
         cursor: CursorConfig {
             // Embedded Windows and Linux use CUA's native theme renderer;
             // packaged macOS uses the same renderer through a private worker.
-            enabled: UPSTREAM_CURSOR_RENDERER_ENABLED,
+            enabled,
             theme_id: MOUSE_CURSOR_THEME.into(),
             #[cfg(windows)]
-            cursor_id: cursor_id.clone(),
+            cursor_id: cursor_id.unwrap_or_default(),
             ..CursorConfig::default()
         },
         host_owns_permission_ux: true,
@@ -199,5 +214,25 @@ pub(crate) fn driver_host_options() -> DriverHostOptions {
         register_host_tools: None,
         authorization_host: None,
         activity_observer: None,
+    }
+}
+
+#[cfg(all(windows, test))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn buddy_cursor_does_not_claim_or_replace_the_default_marker() {
+        let default = driver_host_options();
+        assert!(default.cursor.enabled);
+        assert!(!default.cursor.cursor_id.is_empty());
+
+        let buddy = host_options_with_marker(false);
+        assert!(!buddy.cursor.enabled);
+        assert!(buddy.cursor.cursor_id.is_empty());
+        assert_eq!(
+            default.cursor.cursor_id,
+            driver_host_options().cursor.cursor_id
+        );
     }
 }

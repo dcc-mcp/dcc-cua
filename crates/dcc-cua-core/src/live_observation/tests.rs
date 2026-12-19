@@ -58,6 +58,8 @@ fn wgc_publication_requires_advancing_source_time_and_exposes_phase_costs(
                     published_qpc_100ns: qpc + 750,
                     published_at_unix_ms: 100_000,
                     calibration_bracket_ns: 50_000,
+                    source_timing: None,
+                    pool_stats: None,
                     pipeline: NativeCapturePipelineTiming {
                         recording_admission_us: 41,
                         publication_validation_us: 17,
@@ -668,4 +670,46 @@ fn revoked_preparation_is_terminal_without_retry_or_input_authority(
     assert_eq!(details.automatic_input, Some(false));
     assert_eq!(details.blind_retry, Some(false));
     assert_eq!(details.capture_preparation.as_ref().unwrap().reason, reason);
+}
+
+#[cfg(windows)]
+#[test]
+fn quiet_wgc_does_not_pay_a_second_frame_grace_period() {
+    let ms = Duration::from_millis;
+    for input in [true, false] {
+        assert_eq!(
+            FrameRefresh::grace(30, input, Some(ms(140))),
+            Duration::ZERO
+        );
+        assert_eq!(
+            FrameRefresh::grace(24, input, Some(ms(140))),
+            Duration::ZERO
+        );
+        for age in [None, Some(ms(30)), Some(ms(90))] {
+            assert_eq!(
+                FrameRefresh::grace(30, input, age),
+                ms(if input { 12 } else { 75 })
+            );
+        }
+    }
+    assert_eq!(FrameRefresh::grace(5, false, Some(ms(300))), ms(400));
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn ready_frame_wins_over_an_idle_refresh_and_cancellation_withdraws_demand() {
+    let request = FrameRefresh::default();
+    let frame = request.while_waiting(Duration::ZERO, async { 7 }).await;
+    assert_eq!(frame, 7);
+    assert!(!request.is_requested());
+    let never = std::future::pending::<()>();
+    let pending = request.while_waiting(Duration::ZERO, never);
+    {
+        let mut pending = Box::pin(pending);
+        tokio::select! {
+            () = &mut pending => panic!("pending decision resolved"),
+            () = async { while !request.is_requested() { tokio::task::yield_now().await; } } => {}
+        }
+    }
+    assert!(!request.is_requested());
 }
