@@ -15,13 +15,14 @@ use diagnostic::RejectedFenceDiagnostic;
 use serde::Serialize;
 use std::time::{Duration, Instant};
 use thiserror::Error;
+use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
     MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VK_RETURN, VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SetCursorPos,
+    ClipCursor, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+    SM_YVIRTUALSCREEN, SetCursorPos,
 };
 
 use crate::{
@@ -579,18 +580,29 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
     ) -> Result<MutationReceipt, Reason> {
         // A held drag emits standalone moves. Preserve them under UI thread
         // pressure; click batches still use their original move/down/up flags.
-        // Convert before the fence and avoid a heap allocation per waypoint.
-        let waypoint;
-        let batch;
+        // Convert before the fence and avoid heap allocations for all chords
+        // and click batches (<= 8 events) on the hot keystroke path.
+        let mut inline_buf: [INPUT; 8] = unsafe { std::mem::zeroed() };
+        let heap_buf: Vec<INPUT>;
         let inputs: &[INPUT] = match events {
             [Event::Move(x, y)] => {
-                waypoint = crate::input::drag_waypoint((*x, *y));
-                std::slice::from_ref(&waypoint)
+                inline_buf[0] = crate::input::drag_waypoint((*x, *y));
+                &inline_buf[..1]
+            }
+            _ if events.len() <= inline_buf.len() => {
+                for (slot, &event) in inline_buf.iter_mut().zip(events.iter()) {
+                    *slot = native_event(event);
+                }
+                &inline_buf[..events.len()]
             }
             _ => {
-                batch = events.iter().copied().map(native_event).collect::<Vec<_>>();
-                &batch
+                heap_buf = events.iter().copied().map(native_event).collect::<Vec<_>>();
+                &heap_buf
             }
+        };
+        let pin_click_point = match events {
+            [Event::Move(x, y), Event::Mouse(_, false), Event::Mouse(_, true)] => Some((*x, *y)),
+            _ => None,
         };
         let releases_only =
             cursor.is_none() && !events.is_empty() && events.iter().all(|event| event.is_release());
@@ -608,6 +620,27 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
                     cursor_succeeded: unsafe { SetCursorPos(x, y) } != 0,
                 },
                 None => {
+                    // RAII 1px cursor pin during a click SendInput batch prevents
+                    // micro-drift from moving the pointer off target mid-click.
+                    struct PointerPinGuard(bool);
+                    impl Drop for PointerPinGuard {
+                        fn drop(&mut self) {
+                            if self.0 {
+                                unsafe {
+                                    ClipCursor(std::ptr::null());
+                                }
+                            }
+                        }
+                    }
+                    let _pin = pin_click_point.map(|(x, y)| {
+                        let rect = RECT {
+                            left: x,
+                            top: y,
+                            right: x.saturating_add(1),
+                            bottom: y.saturating_add(1),
+                        };
+                        PointerPinGuard(unsafe { ClipCursor(&rect) } != 0)
+                    });
                     let requested = inputs.len() as u32;
                     let inserted = unsafe {
                         SendInput(
