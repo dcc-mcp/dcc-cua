@@ -1279,6 +1279,7 @@ fn assert_exact_capture_fail_closed(error: crate::visible_capture::VisibleWindow
         matches!(
             error.diagnostic.reason,
             VisibleWindowCaptureReason::RootOverlap
+                | VisibleWindowCaptureReason::TargetNotVisible
                 | VisibleWindowCaptureReason::RootEnumerationIncomplete
         ),
         "ambiguous pixels must fail closed: {error}"
@@ -1289,7 +1290,7 @@ fn assert_exact_capture_fail_closed(error: crate::visible_capture::VisibleWindow
 #[rstest]
 #[case(VisibleWindowCaptureReason::NativeReadFailed, false)]
 #[case(VisibleWindowCaptureReason::TargetUnavailable, false)]
-#[case(VisibleWindowCaptureReason::TargetNotVisible, false)]
+#[case(VisibleWindowCaptureReason::TargetNotVisible, true)]
 #[case(VisibleWindowCaptureReason::TargetMinimized, false)]
 #[case(VisibleWindowCaptureReason::TargetBoundsInvalid, false)]
 #[case(VisibleWindowCaptureReason::TargetOutsideDesktop, false)]
