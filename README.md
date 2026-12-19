@@ -555,6 +555,11 @@ extracting any bundle files.
 
 ## CLI
 
+For a new Linux application that needs pointer input, use the
+[private X11 and StageCut workflow](docs/private-x11-workflow.md) to keep
+the user's desktop free. Windows users can retain
+[background control delivery](docs/background-and-headless-automation.md).
+
 ```powershell
 cargo run -p dcc-cua-cli -- list --app chrome.exe --title "New Tab" --on-screen
 cargo run -p dcc-cua-cli -- wait-window --app UE5Editor.exe --title "PCG Fab" --on-screen

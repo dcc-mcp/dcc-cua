@@ -357,6 +357,9 @@ dcc-cua profile --id maya --pid $pid --window-id $hwnd --surface home --query ne
 
 ## 常用 CLI
 
+需要在新启动的 Linux 应用中使用鼠标时，可使用[独立 X11 桌面和 StageCut 窗口实录](docs/private-x11-workflow.md)。
+Windows 上已有的窗口可继续使用[后台控件操作](docs/background-and-headless-automation.md)，无需移动用户鼠标。
+
 开发环境可用 `cargo run -p dcc-cua-cli --` 替换下面命令中的 `dcc-cua`：
 
 ```powershell

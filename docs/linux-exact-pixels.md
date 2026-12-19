@@ -1,5 +1,9 @@
 # Exact window pixels and foreground input on Linux X11
 
+To run foreground input on an independent display, see the
+[private X11 workflow](private-x11-workflow.md). StageCut runs as a
+separate window recorder inside that session.
+
 The Linux route accepts `snapshot --pid PID --window-id XID --pixels-only`.
 It is deliberately limited to an authenticated local Unix X11 display without a
 compositor, a viewable unobscured rectangular window, and 24-bit TrueColor pixels.
