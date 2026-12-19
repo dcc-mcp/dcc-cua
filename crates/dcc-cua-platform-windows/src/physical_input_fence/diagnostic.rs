@@ -5,6 +5,7 @@ use dcc_cua_protocol::native_input_diagnostic::{
 
 #[derive(Clone)]
 pub(super) struct RejectedFenceDiagnostic {
+    pub overlap_refusal: Option<&'static str>,
     pub sample: NativeInputFenceDiagnostic,
     pub visibility_failure: Option<crate::VisibleWindowCaptureDiagnostic>,
 }
@@ -16,6 +17,7 @@ impl RejectedFenceDiagnostic {
         evidence: ExactWindowPixelEvidence,
     ) -> Self {
         Self {
+            overlap_refusal: None,
             sample: NativeInputFenceDiagnostic {
                 schema_version: 1,
                 authorizes_input: false,
@@ -42,6 +44,7 @@ impl RejectedFenceDiagnostic {
         mut point: crate::visible_capture::ExactWindowPointEvidence,
     ) {
         self.sample.point_proof_complete = true;
+        self.overlap_refusal = point.overlap_refusal;
         self.sample.point_visible = Some(point.visible);
         self.sample.hit_window_handle = point.hit_window_handle;
         self.sample.hit_process_id = point.hit_process_id;

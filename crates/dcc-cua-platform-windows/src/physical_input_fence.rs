@@ -136,6 +136,9 @@ pub struct WindowsGuardedInputError {
     pub visibility_failure: Option<Box<crate::VisibleWindowCaptureDiagnostic>>,
     #[serde(skip)]
     pub native_capture_popup: Option<Box<crate::NativeCapturePopupInputDiagnostic>>,
+    /// Fixed, content-free explanation from the failed physical check.
+    #[serde(skip)]
+    pub overlap_refusal: Option<&'static str>,
 }
 
 impl WindowsGuardedInputError {
@@ -647,6 +650,7 @@ impl<B: InputBackend> Transaction<'_, B> {
                 let diagnostic = self.backend.rejection_diagnostic();
                 Err(WindowsGuardedInputError {
                     reason,
+                    overlap_refusal: diagnostic.as_ref().and_then(|d| d.overlap_refusal),
                     outcome: self.outcome,
                     native_input_fence: diagnostic
                         .as_ref()
@@ -1211,6 +1215,7 @@ fn with_native_backend<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool>(
         native_input_fence: None,
         visibility_failure: None,
         native_capture_popup: None,
+        overlap_refusal: None,
     })?;
     let mut backend = NativeBackend {
         gate,
