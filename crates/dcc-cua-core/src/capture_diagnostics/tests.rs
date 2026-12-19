@@ -258,7 +258,7 @@ fn exact_png_preserves_partial_blocks_and_diagnostic_hashes(#[case] width: usize
         assert_eq!(info.color_type, png::ColorType::Rgba);
         assert_eq!(info.bit_depth, png::BitDepth::Eight);
         let mut expected = bgra.clone();
-        for pixel in expected.chunks_exact_mut(4) {
+        for pixel in expected.as_chunks_mut::<4>().0 {
             pixel.swap(0, 2);
         }
         assert_eq!(decoded, expected);
@@ -304,7 +304,7 @@ fn snapshot_encoding_latency() {
         if panels {
             // Synthetic opaque viewport with static side panels and a noisy center.
             for row in bgra.chunks_exact_mut(width as usize * 4) {
-                for (x, pixel) in row.chunks_exact_mut(4).enumerate() {
+                for (x, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
                     if !(400..1441).contains(&x) {
                         pixel.fill((x / 32) as u8);
                     }

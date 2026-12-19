@@ -10,7 +10,6 @@ use agent_buddy_protocol::ScreenRect;
 ///   onto the caret's Y line clamped horizontally inside the control.
 /// - When no native Win32 caret is exposed (e.g. Chromium / VS Code / custom
 ///   Qt widgets), falls back to the focused control's window rect.
-
 pub(crate) fn typing_rect_from_gui_info(
     caret_screen_rect: Option<[i32; 4]>,
     caret_window_rect: Option<[i32; 4]>,

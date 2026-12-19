@@ -49,6 +49,7 @@ pub use dcc_cua_platform_windows::{
     set_connection_trusted_buddy_overlay_pid, trusted_buddy_overlay_pid_for_connection,
     with_trusted_buddy_overlay_pid,
 };
+#[cfg(test)]
 pub(crate) use runtime::EncodedLiveSnapshot;
 #[cfg(windows)]
 tokio::task_local! {

@@ -93,7 +93,7 @@ fn user_object_name(
         if ok == 0 {
             return Err(std::io::Error::last_os_error());
         }
-        if *required_bytes > capacity || *required_bytes % 2 != 0 {
+        if *required_bytes > capacity || !required_bytes.is_multiple_of(2) {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidData,
                 "invalid user object name length",
