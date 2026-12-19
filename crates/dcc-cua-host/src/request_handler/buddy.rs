@@ -57,8 +57,10 @@ fn feedback_route<'a>(
 
 pub(crate) mod action_target;
 mod startup;
+#[cfg(any(windows, test))]
 mod typing;
 pub(super) use startup::attach_open_window;
+#[cfg(any(windows, test))]
 pub(crate) use typing::typing_rect_from_gui_info;
 
 /// Attach to either published v2 endpoint without starting a companion.
