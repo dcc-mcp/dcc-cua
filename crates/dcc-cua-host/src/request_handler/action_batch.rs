@@ -840,13 +840,16 @@ pub(super) async fn handle_execute_batch(
         host.target_window_handle,
     );
 
-    for (index, mut step_action) in prepared_actions.into_iter().enumerate() {
-        let batch_step_error = |completed_steps: usize,
+    let mut cursor = 0_usize;
+    while cursor < prepared_actions.len() {
+        let index = cursor;
+        let batch_step_error = |failed_index: usize,
+                                completed_steps: usize,
                                 step_results: &[Value],
                                 error: &HostError,
                                 step_dispatched: bool| {
             classify_batch_step_error_response(
-                index,
+                failed_index,
                 completed_steps,
                 step_results,
                 error,
@@ -854,25 +857,24 @@ pub(super) async fn handle_execute_batch(
                 params.settle_ms,
             )
         };
-        if let Err(error) = revalidate_queued_action(host, &mut step_action).await {
-            step_action.text.zeroize();
-            drop(input_turn);
-            drop(batch_yield_guard);
-            host.session.finish_batch_observations();
-            host.invalidate_observations();
-            if completed_steps == 0 {
-                return Err(error);
-            }
-            return Ok((
-                batch_step_error(completed_steps, &step_results, &error, false),
-                None,
-            ));
-        }
-        let deadline = match step_deadline(host, &params.session_id, "execute_batch", &step_action)
+
+        // Fast-path: coalesce contiguous Windows pixels_only `key_sequence` steps
+        // into one owned presentation/cursor suppression epoch and native backend.
+        let mut run_end = cursor;
+        while run_end < prepared_actions.len() && prepared_actions[run_end].action == "key_sequence"
         {
-            Ok(deadline) => deadline,
-            Err(error) => {
-                step_action.text.zeroize();
+            run_end += 1;
+        }
+        if run_end - cursor >= 2
+            && host
+                .session
+                .can_coalesce_batch_key_sequences(&prepared_actions[cursor..run_end])
+        {
+            if let Err(error) = revalidate_queued_action(host, &mut prepared_actions[cursor]).await
+            {
+                for action in &mut prepared_actions[cursor..] {
+                    action.text.zeroize();
+                }
                 drop(input_turn);
                 drop(batch_yield_guard);
                 host.session.finish_batch_observations();
@@ -881,7 +883,175 @@ pub(super) async fn handle_execute_batch(
                     return Err(error);
                 }
                 return Ok((
-                    batch_step_error(completed_steps, &step_results, &error, false),
+                    batch_step_error(index, completed_steps, &step_results, &error, false),
+                    None,
+                ));
+            }
+            let deadline = match step_deadline(
+                host,
+                &params.session_id,
+                "execute_batch",
+                &prepared_actions[cursor],
+            ) {
+                Ok(deadline) => deadline,
+                Err(error) => {
+                    for action in &mut prepared_actions[cursor..] {
+                        action.text.zeroize();
+                    }
+                    drop(input_turn);
+                    drop(batch_yield_guard);
+                    host.session.finish_batch_observations();
+                    host.invalidate_observations();
+                    if completed_steps == 0 {
+                        return Err(error);
+                    }
+                    return Ok((
+                        batch_step_error(index, completed_steps, &step_results, &error, false),
+                        None,
+                    ));
+                }
+            };
+            let interaction = InteractionGuard::begin_window_action(
+                buddy_client,
+                &params.session_id,
+                host,
+                &prepared_actions[cursor],
+            );
+            let run_result = timed(
+                Phase::NativeAction,
+                host.session.perform_batch_key_sequences_with_deadline(
+                    &prepared_actions[cursor..run_end],
+                    deadline,
+                ),
+            )
+            .await;
+            for action in &mut prepared_actions[cursor..run_end] {
+                action.text.zeroize();
+            }
+            let run_ok = run_result.is_ok();
+            if let Some(guard) = interaction {
+                guard.finish(run_ok);
+            }
+            match run_result {
+                Ok(results) => {
+                    for (offset, result) in results.into_iter().enumerate() {
+                        let step_index = cursor + offset;
+                        let succeeded =
+                            result.status == dcc_cua_core::ComputerUseToolStatus::Succeeded;
+                        step_results.push(json!({
+                            "step_index": step_index,
+                            "success": succeeded,
+                            "value": result.value,
+                            "text": result.text,
+                        }));
+                        if !succeeded {
+                            let (step_outcome, action_attempted, completion_unknown) =
+                                classify_unsuccessful_batch_step_result(&result);
+                            for action in &mut prepared_actions[run_end..] {
+                                action.text.zeroize();
+                            }
+                            drop(input_turn);
+                            drop(batch_yield_guard);
+                            host.session.finish_batch_observations();
+                            host.invalidate_observations();
+                            return Ok((
+                                json!({
+                                    "type": "action_batch_completed",
+                                    "success": false,
+                                    "completed_steps": completed_steps,
+                                    "failed_index": step_index,
+                                    "results": step_results,
+                                    "step_dispatched": true,
+                                    "step_outcome": step_outcome,
+                                    "action_attempted": action_attempted,
+                                    "completion_unknown": completion_unknown,
+                                    "settle_ms": params.settle_ms,
+                                    "observation_required": true,
+                                }),
+                                None,
+                            ));
+                        }
+                        completed_steps += 1;
+                        last_result = Some(result);
+                    }
+                    cursor = run_end;
+                    continue;
+                }
+                Err((done, error)) => {
+                    let done_len = done.len();
+                    for (offset, result) in done.into_iter().enumerate() {
+                        let step_index = cursor + offset;
+                        let succeeded =
+                            result.status == dcc_cua_core::ComputerUseToolStatus::Succeeded;
+                        step_results.push(json!({
+                            "step_index": step_index,
+                            "success": succeeded,
+                            "value": result.value,
+                            "text": result.text,
+                        }));
+                        if succeeded {
+                            completed_steps += 1;
+                        }
+                    }
+                    let failed_index = cursor + done_len;
+                    for action in &mut prepared_actions[run_end..] {
+                        action.text.zeroize();
+                    }
+                    drop(input_turn);
+                    drop(batch_yield_guard);
+                    host.session.finish_batch_observations();
+                    host.invalidate_observations();
+                    let host_error = HostError::ComputerUse(error);
+                    return Ok((
+                        batch_step_error(
+                            failed_index,
+                            completed_steps,
+                            &step_results,
+                            &host_error,
+                            true,
+                        ),
+                        None,
+                    ));
+                }
+            }
+        }
+
+        let mut step_action = std::mem::take(&mut prepared_actions[cursor]);
+        cursor += 1;
+        if let Err(error) = revalidate_queued_action(host, &mut step_action).await {
+            step_action.text.zeroize();
+            for action in &mut prepared_actions[cursor..] {
+                action.text.zeroize();
+            }
+            drop(input_turn);
+            drop(batch_yield_guard);
+            host.session.finish_batch_observations();
+            host.invalidate_observations();
+            if completed_steps == 0 {
+                return Err(error);
+            }
+            return Ok((
+                batch_step_error(index, completed_steps, &step_results, &error, false),
+                None,
+            ));
+        }
+        let deadline = match step_deadline(host, &params.session_id, "execute_batch", &step_action)
+        {
+            Ok(deadline) => deadline,
+            Err(error) => {
+                step_action.text.zeroize();
+                for action in &mut prepared_actions[cursor..] {
+                    action.text.zeroize();
+                }
+                drop(input_turn);
+                drop(batch_yield_guard);
+                host.session.finish_batch_observations();
+                host.invalidate_observations();
+                if completed_steps == 0 {
+                    return Err(error);
+                }
+                return Ok((
+                    batch_step_error(index, completed_steps, &step_results, &error, false),
                     None,
                 ));
             }
@@ -920,6 +1090,9 @@ pub(super) async fn handle_execute_batch(
                 if !succeeded {
                     let (step_outcome, action_attempted, completion_unknown) =
                         classify_unsuccessful_batch_step_result(&result);
+                    for action in &mut prepared_actions[cursor..] {
+                        action.text.zeroize();
+                    }
                     drop(input_turn);
                     drop(batch_yield_guard);
                     host.session.finish_batch_observations();
@@ -943,6 +1116,9 @@ pub(super) async fn handle_execute_batch(
                 }
                 completed_steps += 1;
                 if restore_failed {
+                    for action in &mut prepared_actions[cursor..] {
+                        action.text.zeroize();
+                    }
                     drop(input_turn);
                     drop(batch_yield_guard);
                     host.session.finish_batch_observations();
@@ -969,13 +1145,16 @@ pub(super) async fn handle_execute_batch(
                 last_result = Some(result);
             }
             Err(error) => {
+                for action in &mut prepared_actions[cursor..] {
+                    action.text.zeroize();
+                }
                 drop(input_turn);
                 drop(batch_yield_guard);
                 host.session.finish_batch_observations();
                 host.invalidate_observations();
                 let host_error = HostError::ComputerUse(error);
                 return Ok((
-                    batch_step_error(completed_steps, &step_results, &host_error, true),
+                    batch_step_error(index, completed_steps, &step_results, &host_error, true),
                     None,
                 ));
             }

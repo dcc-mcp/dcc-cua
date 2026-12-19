@@ -385,9 +385,33 @@ struct NativeBackend<G, I> {
     rejection: Option<RejectedFenceDiagnostic>,
 }
 
+#[cfg(test)]
 fn check_physical_fence(
     fence: WindowsPhysicalInputFence,
     point: Option<(i32, i32)>,
+    gate: impl FnMut() -> Result<(), UiaError>,
+    interrupted: impl FnMut() -> bool,
+    read_proof: impl FnOnce() -> Result<(ExactWindowPixelEvidence, bool, bool), Reason>,
+    read_desktop: impl FnOnce() -> [i32; 4],
+    read_final_state: impl FnOnce() -> Result<ExactWindowNativeState, Reason>,
+) -> Result<(), Reason> {
+    check_physical_fence_with_pre_gate(
+        fence,
+        point,
+        true,
+        gate,
+        interrupted,
+        read_proof,
+        read_desktop,
+        read_final_state,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn check_physical_fence_with_pre_gate(
+    fence: WindowsPhysicalInputFence,
+    point: Option<(i32, i32)>,
+    pre_proof_gate: bool,
     mut gate: impl FnMut() -> Result<(), UiaError>,
     mut interrupted: impl FnMut() -> bool,
     read_proof: impl FnOnce() -> Result<(ExactWindowPixelEvidence, bool, bool), Reason>,
@@ -397,7 +421,9 @@ fn check_physical_fence(
     if interrupted() {
         return Err(Reason::Interrupted);
     }
-    gate().map_err(|_| Reason::DesktopUnavailable)?;
+    if pre_proof_gate {
+        gate().map_err(|_| Reason::DesktopUnavailable)?;
+    }
     let (evidence, point_unobscured, keyboard_pass_through) = read_proof()?;
     gate().map_err(|_| Reason::DesktopUnavailable)?;
     let desktop = read_desktop();
@@ -439,9 +465,10 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> NativeBackend<G, I>
             .flatten();
         let mut fresh_keyboard_proof: Option<(ExactWindowPixelEvidence, bool)> = None;
         let mut diagnostic = None;
-        let result = check_physical_fence(
+        let result = check_physical_fence_with_pre_gate(
             fence,
             point,
+            cached_keyboard.is_none(),
             &mut self.gate,
             &mut self.interrupted,
             || {
@@ -1434,6 +1461,112 @@ pub fn send_guarded_keypress(
     )
 }
 
+fn run_key_sequence_batch<B: InputBackend>(
+    backend: &mut B,
+    fence: WindowsPhysicalInputFence,
+    sequences: &[(&[String], u64)],
+    mut frame_visible: impl FnMut() -> bool,
+) -> Result<
+    Vec<WindowsGuardedInputOutcome>,
+    (Vec<WindowsGuardedInputOutcome>, WindowsGuardedInputError),
+> {
+    if sequences.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut timelines = Vec::with_capacity(sequences.len());
+    for &(steps, delay_ms) in sequences {
+        if !(1..=64).contains(&steps.len()) || delay_ms > 200 {
+            return Err((
+                Vec::new(),
+                WindowsGuardedInputError {
+                    reason: Reason::InvalidRequest,
+                    outcome: WindowsGuardedInputOutcome::new(
+                        WindowsGuardedInputOperation::KeySequence,
+                    ),
+                    native_input_fence: None,
+                    visibility_failure: None,
+                    native_capture_popup: None,
+                },
+            ));
+        }
+        let timeline = match steps
+            .iter()
+            .map(|step| sequence_chord(step))
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(timeline) => timeline,
+            Err(reason) => {
+                return Err((
+                    Vec::new(),
+                    WindowsGuardedInputError {
+                        reason,
+                        outcome: WindowsGuardedInputOutcome::new(
+                            WindowsGuardedInputOperation::KeySequence,
+                        ),
+                        native_input_fence: None,
+                        visibility_failure: None,
+                        native_capture_popup: None,
+                    },
+                ));
+            }
+        };
+        timelines.push((timeline, delay_ms));
+    }
+
+    let mut completed = Vec::with_capacity(timelines.len());
+    for (seq_idx, (timeline, delay_ms)) in timelines.iter().enumerate() {
+        let is_last = seq_idx + 1 == timelines.len();
+        let mut transaction = Transaction {
+            backend,
+            fence,
+            point: None,
+            outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::KeySequence),
+            pending_releases: Vec::new(),
+        };
+        let step_result = (|| {
+            let started = transaction.backend.elapsed_ms();
+            let mut inter_step_wait_ms = 0;
+            for (index, chord) in timeline.iter().enumerate() {
+                if (index > 0 || seq_idx > 0) && *delay_ms != 0 {
+                    let before_pause = transaction.backend.elapsed_ms();
+                    transaction.backend.pause(*delay_ms);
+                    inter_step_wait_ms += transaction.backend.elapsed_ms() - before_pause;
+                }
+                if !frame_visible() {
+                    return Err(Reason::ExecutionFrameUnavailable);
+                }
+                transaction.mutate(chord, None)?;
+            }
+            transaction.outcome.key_sequence_timing = Some(KeySequenceTiming {
+                steps: timeline.len(),
+                dispatch_ms: transaction.backend.elapsed_ms() - started,
+                inter_step_wait_ms,
+            });
+            Ok(())
+        })();
+
+        // Always force a full fresh `check_final` on the final sequence or on
+        // any error; intermediate clean steps reuse the bounded 250ms proof
+        // window while keeping live kernel + execution-frame checks per key.
+        if is_last || step_result.is_err() {
+            match transaction.finish(step_result) {
+                Ok(outcome) => completed.push(outcome),
+                Err(error) => return Err((completed, error)),
+            }
+        } else {
+            let cleanup = transaction.cleanup();
+            if let Err(reason) = cleanup {
+                let err = transaction.finish(Err(reason)).unwrap_err();
+                return Err((completed, err));
+            }
+            transaction.outcome.delivery_completed = true;
+            transaction.outcome.post_dispatch_validated = true;
+            completed.push(transaction.outcome);
+        }
+    }
+    Ok(completed)
+}
+
 pub fn send_guarded_key_sequence(
     fence: WindowsPhysicalInputFence,
     steps: &[String],
@@ -1452,6 +1585,44 @@ pub fn send_guarded_key_sequence(
             })
         },
     )
+}
+
+/// Deliver a contiguous batch of key-sequence steps on one native backend and
+/// high-resolution timer, preserving per-key live kernel + execution-frame
+/// checks and a mandatory full `check_final` at batch end or on any error.
+pub fn send_guarded_key_sequence_batch(
+    fence: WindowsPhysicalInputFence,
+    sequences: &[(&[String], u64)],
+    frame_visible: impl FnMut() -> bool,
+    input_available: impl FnMut() -> Result<(), UiaError>,
+    interrupted: impl FnMut() -> bool,
+) -> Result<
+    Vec<WindowsGuardedInputOutcome>,
+    (Vec<WindowsGuardedInputOutcome>, WindowsGuardedInputError),
+> {
+    let _dpi = ThreadDpiAwarenessGuard::per_monitor_v2().map_err(|_| {
+        (
+            Vec::new(),
+            WindowsGuardedInputError {
+                reason: Reason::TargetUnavailable,
+                outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::KeySequence),
+                native_input_fence: None,
+                visibility_failure: None,
+                native_capture_popup: None,
+            },
+        )
+    })?;
+    let mut backend = NativeBackend {
+        gate: input_available,
+        interrupted,
+        started: Instant::now(),
+        timer: crate::cadence::HighResTimer::new(),
+        keyboard_proof: None,
+        rejection: None,
+    };
+    crate::cadence::with_capture_priority(|| {
+        run_key_sequence_batch(&mut backend, fence, sequences, frame_visible)
+    })
 }
 
 pub fn send_guarded_text(

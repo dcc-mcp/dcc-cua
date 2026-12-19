@@ -120,8 +120,8 @@ pub use physical_input_fence::{
     WindowsPhysicalInputFailureReason, WindowsPhysicalInputFence,
     send_guarded_capture_popup_keypress, send_guarded_capture_popup_text,
     send_guarded_capture_popup_text_with_delay, send_guarded_click, send_guarded_drag,
-    send_guarded_drag_with_feedback, send_guarded_key_sequence, send_guarded_keypress,
-    send_guarded_scroll, send_guarded_text, send_guarded_text_with_delay,
+    send_guarded_drag_with_feedback, send_guarded_key_sequence, send_guarded_key_sequence_batch,
+    send_guarded_keypress, send_guarded_scroll, send_guarded_text, send_guarded_text_with_delay,
 };
 #[cfg(windows)]
 pub use print_window::{PrintWindowCapture, PrintWindowCaptureError, capture_print_window};
