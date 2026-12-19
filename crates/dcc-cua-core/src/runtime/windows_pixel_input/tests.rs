@@ -376,6 +376,7 @@ fn popup_proof_refusal_uses_existing_capture_details_and_preserves_zero_input(
 }
 
 #[rstest]
+#[cfg(windows)]
 fn pixel_scroll_requires_an_exact_point_and_a_single_bounded_axis() {
     let mut action = ComputerUseAction {
         action: "scroll".into(),
