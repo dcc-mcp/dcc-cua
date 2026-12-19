@@ -13,11 +13,80 @@ pub(super) async fn list_apps(
 pub(super) async fn list_tools(
     driver: &ComputerUseDriver,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    stdoutln!(
-        "{}",
-        serde_json::to_string_pretty(&driver.list_tools().await?)?
-    );
+    let mut inventory = driver.list_tools().await?;
+    annotate_cli_routes(&mut inventory);
+    stdoutln!("{}", serde_json::to_string_pretty(&inventory)?);
     Ok(())
+}
+
+fn annotate_cli_routes(inventory: &mut serde_json::Value) {
+    let Some(tools) = inventory
+        .get_mut("tools")
+        .and_then(serde_json::Value::as_array_mut)
+    else {
+        return;
+    };
+    for tool in tools {
+        let Some(name) = tool.get("name").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        let route = match name {
+            "launch_app" => serde_json::json!({
+                "one_shot_call": false,
+                "recommended_entrypoint": "launch"
+            }),
+            "browser_prepare" | "get_browser_state" | "page" => serde_json::json!({
+                "one_shot_call": false,
+                "recommended_entrypoint": "mcp-server start_task + dcc_cua_task_call"
+            }),
+            "check_permissions"
+            | "health_report"
+            | "get_accessibility_tree"
+            | "get_config"
+            | "set_config"
+            | "replay_trajectory"
+            | "install_ffmpeg" => serde_json::json!({
+                "one_shot_call": true,
+                "recommended_entrypoint": "call --tool"
+            }),
+            _ => serde_json::json!({
+                "one_shot_call": false,
+                "recommended_entrypoint": "mcp-server start_task + dcc_cua_task_call"
+            }),
+        };
+        if let Some(object) = tool.as_object_mut() {
+            object.insert("cli_route".into(), route);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::annotate_cli_routes;
+    use serde_json::json;
+
+    #[test]
+    fn tool_inventory_describes_one_shot_compatibility() {
+        let mut inventory = json!({"tools": [
+            {"name": "browser_prepare"},
+            {"name": "launch_app"},
+            {"name": "health_report"}
+        ]});
+        annotate_cli_routes(&mut inventory);
+        assert_eq!(inventory["tools"][0]["cli_route"]["one_shot_call"], false);
+        assert_eq!(
+            inventory["tools"][0]["cli_route"]["recommended_entrypoint"],
+            "mcp-server start_task + dcc_cua_task_call"
+        );
+        assert_eq!(
+            inventory["tools"][1]["cli_route"]["recommended_entrypoint"],
+            "launch"
+        );
+        assert_eq!(inventory["tools"][2]["cli_route"]["one_shot_call"], true);
+        let mut restricted = json!({"tools": [{"name": "start_session"}]});
+        annotate_cli_routes(&mut restricted);
+        assert_eq!(restricted["tools"][0]["cli_route"]["one_shot_call"], false);
+    }
 }
 
 pub(super) async fn call_tool(

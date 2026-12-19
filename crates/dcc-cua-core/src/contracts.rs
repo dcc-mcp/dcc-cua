@@ -778,11 +778,45 @@ pub struct ComputerUseWindowInventoryDiagnostic {
     pub partial_candidates: Vec<ComputerUseWindowInventoryCandidate>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUseNativeToolRouteCategory {
+    TaskBound,
+    DedicatedCommand,
+    PersistentTask,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUseNativeToolRouteReason {
+    BrowserRequiresTaskBoundSession,
+    LaunchRequiresDedicatedCommand,
+    RequiresPersistentTaskSession,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUseNativeToolRouteEntrypoint {
+    McpServerStartTask,
+    LaunchSubcommand,
+    McpServerStartTaskOrHostSession,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputerUseNativeToolRouteDiagnostic {
+    pub category: ComputerUseNativeToolRouteCategory,
+    pub reason: ComputerUseNativeToolRouteReason,
+    pub recommended_entrypoint: ComputerUseNativeToolRouteEntrypoint,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ComputerUseErrorDetails {
     /// Incomplete discovery candidates are diagnostic only, never target authority.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_inventory: Option<ComputerUseWindowInventoryDiagnostic>,
+    /// Closed routing guidance for tools that cannot cross the one-shot CLI boundary.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_tool_route: Option<ComputerUseNativeToolRouteDiagnostic>,
     /// Runtime-owned acknowledgement for cleanup after a failed session start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_cleanup_confirmed: Option<bool>,

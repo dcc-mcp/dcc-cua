@@ -14,6 +14,8 @@ pub(super) const PUBLIC_FAILURE_MESSAGE: &str = "dcc-cua could not complete the 
 const HOST_NOT_RUNNING_MESSAGE: &str = "No resident Host is listening at the selected endpoint. Run dcc-cua host-ensure first; if --endpoint was supplied, use the same --endpoint for host-ensure.";
 const NO_ACCESSIBILITY_PROVIDER_MESSAGE: &str =
     "The exact window has no usable accessibility provider.";
+const NATIVE_TOOL_ROUTE_MESSAGE: &str =
+    "This tool is listed but cannot be called through one-shot call --tool.";
 pub(super) const OVERLAY_EXCLUSION_MESSAGE: &str =
     "Another DCC-CUA cursor overlay did not acknowledge capture exclusion.";
 pub(super) const CAPTURE_PROOF_MESSAGE: &str =
@@ -276,6 +278,20 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
         }
         if error.code == ComputerUseErrorCode::UnsupportedAction {
             return unsupported_action_failure(error.details.as_deref());
+        }
+        if let Some(route) = error
+            .details
+            .as_ref()
+            .and_then(|details| details.native_tool_route.as_ref())
+        {
+            return json!({
+                "success": false,
+                "error": {
+                    "code": "native_tool_route_rejected",
+                    "message": NATIVE_TOOL_ROUTE_MESSAGE,
+                    "details": {"route": route},
+                }
+            });
         }
         return json!({
             "success": false,
