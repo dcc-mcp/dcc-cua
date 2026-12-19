@@ -784,8 +784,6 @@ impl DragPacer {
         }
         pacer
     }
-
-    #[cfg(test)]
     fn deadline(&self, index: usize) -> u64 {
         self.deadline_with_offset(index, 0)
     }
@@ -816,7 +814,6 @@ impl DragPacer {
     }
 }
 
-#[cfg(test)]
 fn run_drag<B: InputBackend>(
     backend: &mut B,
     fence: WindowsPhysicalInputFence,
