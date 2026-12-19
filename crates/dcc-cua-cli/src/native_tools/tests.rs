@@ -24,3 +24,107 @@ fn tool_inventory_describes_unscoped_compatibility() {
     annotate_cli_routes(&mut restricted);
     assert_eq!(restricted["tools"][0]["cli_route"]["unscoped_call"], false);
 }
+
+#[rstest]
+#[tokio::test]
+async fn native_tool_route_inventory_matches_core_policy() {
+    let driver = dcc_cua_core::ComputerUseDriver::create().unwrap();
+    let mut inventory = driver.list_tools().await.unwrap();
+    annotate_cli_routes(&mut inventory);
+    let tools = inventory["tools"].as_array().unwrap();
+    assert!(!tools.is_empty());
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        let route = dcc_cua_core::native_tool_route(name);
+        assert_eq!(
+            tool["cli_route"]["unscoped_call"],
+            route.is_none(),
+            "{name}"
+        );
+        if let Some(route) = route {
+            let expected = match route.recommended_entrypoint {
+                dcc_cua_core::ComputerUseNativeToolRouteEntrypoint::LaunchSubcommand => "launch",
+                dcc_cua_core::ComputerUseNativeToolRouteEntrypoint::McpServerStartTask =>
+                    "mcp-server start_task + dcc_cua_task_call",
+                dcc_cua_core::ComputerUseNativeToolRouteEntrypoint::McpServerStartTaskOrHostSession =>
+                    "mcp-server start_task + dcc_cua_task_call or authorized Host session",
+            };
+            assert_eq!(
+                tool["cli_route"]["recommended_entrypoint"], expected,
+                "{name}"
+            );
+        } else {
+            assert_eq!(
+                tool["cli_route"]["recommended_entrypoint"], "call --tool",
+                "{name}"
+            );
+        }
+    }
+}
+
+#[rstest]
+#[tokio::test]
+async fn native_tool_route_call_failures_reach_terminal_output() {
+    use crate::failure_output::fatal_error_value;
+    use dcc_cua_core::{ComputerUseDriver, ComputerUseTargetScope};
+
+    let driver = ComputerUseDriver::create().unwrap();
+    // Rejected routes must not start a native session or touch this target.
+    let mut session = driver
+        .session(
+            ComputerUseTargetScope {
+                process_id: Some(42),
+                window_handle: Some(7),
+                ..Default::default()
+            },
+            "Route test",
+            "route-test",
+        )
+        .unwrap();
+    for name in [
+        "browser_prepare",
+        "browser_navigate",
+        "browser_click",
+        "browser_type",
+        "browser_dialog",
+        "browser_set_input_files",
+        "browser_download",
+        "browser_pointer",
+        "get_browser_state",
+        "page",
+        "launch_app",
+        "start_session",
+    ] {
+        for error in [
+            driver.call_global_tool(name, json!({})).await.unwrap_err(),
+            session.call_tool(name, json!({})).await.unwrap_err(),
+        ] {
+            let value = fatal_error_value(&error);
+            assert_eq!(
+                value["error"]["code"], "native_tool_route_rejected",
+                "{name}"
+            );
+            assert_eq!(
+                value["error"]["details"]["route"],
+                serde_json::to_value(dcc_cua_core::native_tool_route(name).unwrap()).unwrap(),
+                "{name}"
+            );
+            assert!(
+                !value.to_string().contains(name),
+                "tool names stay out of public errors"
+            );
+        }
+    }
+    let error = driver
+        .call_global_tool("unknown_tool", json!({}))
+        .await
+        .unwrap_err();
+    let value = fatal_error_value(&error);
+    assert_eq!(value["error"]["code"], "native_tool_route_rejected");
+    assert!(
+        !value["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("listed")
+    );
+}

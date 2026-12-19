@@ -15,7 +15,7 @@ const HOST_NOT_RUNNING_MESSAGE: &str = "No resident Host is listening at the sel
 const NO_ACCESSIBILITY_PROVIDER_MESSAGE: &str =
     "The exact window has no usable accessibility provider.";
 const NATIVE_TOOL_ROUTE_MESSAGE: &str =
-    "This tool is listed but cannot be called through one-shot call --tool.";
+    "This tool cannot be called through one-shot call --tool on the selected route.";
 pub(super) const OVERLAY_EXCLUSION_MESSAGE: &str =
     "Another DCC-CUA cursor overlay did not acknowledge capture exclusion.";
 pub(super) const CAPTURE_PROOF_MESSAGE: &str =

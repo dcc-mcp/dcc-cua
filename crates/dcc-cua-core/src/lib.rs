@@ -116,6 +116,7 @@ pub use observation_bounds::{
     map_rect_to_observation, observation_point_in_image, parse_element_bounds,
     read_element_observation_bounds, rect_center,
 };
+pub use policy::native_tool_route;
 pub use private_worker::run_private_worker;
 #[cfg(target_os = "macos")]
 pub use private_worker::run_private_worker_with_appkit;

@@ -4,8 +4,13 @@ use rstest::rstest;
 #[rstest]
 fn unscoped_driver_tools_return_actionable_task_bridge_guidance() {
     for (name, hint) in [
-        ("get_guide", "start_task"),
-        ("start_session", "start_task"),
+        (
+            "get_guide",
+            "driver tool discovery is not a Host IPC method",
+        ),
+        ("guide", "driver tool discovery is not a Host IPC method"),
+        ("start_session", "sessions belong to one Host connection"),
+        ("open_session", "sessions belong to one Host connection"),
         ("browser_prepare", "surface=browser"),
         ("unknown_tool", "start_task"),
     ] {

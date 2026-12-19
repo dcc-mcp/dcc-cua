@@ -487,10 +487,7 @@ impl ComputerUseSession {
     ) -> ComputerUseResult<ComputerUseToolResult> {
         validate_native_tool_request(name, &arguments)?;
         if !native_tool_allowed_in_window_session(name) {
-            return Err(ComputerUseError::new(
-                ComputerUseErrorCode::InvalidAction,
-                format!("CUA tool {name:?} must use its dedicated typed route"),
-            ));
+            return Err(native_tool_route_error(name));
         }
         self.ensure_active()?;
         self.require_current_upstream_session_for_evidence()?;

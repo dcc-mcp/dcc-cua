@@ -30,30 +30,25 @@ fn annotate_cli_routes(inventory: &mut serde_json::Value) {
         let Some(name) = tool.get("name").and_then(serde_json::Value::as_str) else {
             continue;
         };
-        let route = match name {
-            "launch_app" => serde_json::json!({
-                "unscoped_call": false,
-                "recommended_entrypoint": "launch"
-            }),
-            "browser_prepare" | "get_browser_state" | "page" => serde_json::json!({
-                "unscoped_call": false,
-                "recommended_entrypoint": "mcp-server start_task + dcc_cua_task_call"
-            }),
-            "check_permissions"
-            | "health_report"
-            | "get_accessibility_tree"
-            | "get_config"
-            | "set_config"
-            | "replay_trajectory"
-            | "install_ffmpeg" => serde_json::json!({
-                "unscoped_call": true,
-                "recommended_entrypoint": "call --tool"
-            }),
-            _ => serde_json::json!({
-                "unscoped_call": false,
-                "recommended_entrypoint": "mcp-server start_task + dcc_cua_task_call"
-            }),
+        use dcc_cua_core::ComputerUseNativeToolRouteEntrypoint;
+        let diagnostic = dcc_cua_core::native_tool_route(name);
+        let entrypoint = match diagnostic
+            .as_ref()
+            .map(|route| route.recommended_entrypoint)
+        {
+            None => "call --tool",
+            Some(ComputerUseNativeToolRouteEntrypoint::LaunchSubcommand) => "launch",
+            Some(ComputerUseNativeToolRouteEntrypoint::McpServerStartTask) => {
+                "mcp-server start_task + dcc_cua_task_call"
+            }
+            Some(ComputerUseNativeToolRouteEntrypoint::McpServerStartTaskOrHostSession) => {
+                "mcp-server start_task + dcc_cua_task_call or authorized Host session"
+            }
         };
+        let route = serde_json::json!({
+            "unscoped_call": diagnostic.is_none(),
+            "recommended_entrypoint": entrypoint,
+        });
         if let Some(object) = tool.as_object_mut() {
             object.insert("cli_route".into(), route);
         }

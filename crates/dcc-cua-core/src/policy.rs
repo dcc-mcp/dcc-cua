@@ -488,7 +488,12 @@ pub(crate) fn map_window_cursor_move(
 }
 
 pub(crate) fn native_tool_allowed_globally(name: &str) -> bool {
-    matches!(
+    native_tool_route(name).is_none()
+}
+
+/// Classify the route required by a native tool. `None` permits unscoped calls.
+pub fn native_tool_route(name: &str) -> Option<ComputerUseNativeToolRouteDiagnostic> {
+    if matches!(
         name,
         "check_permissions"
             | "health_report"
@@ -497,7 +502,29 @@ pub(crate) fn native_tool_allowed_globally(name: &str) -> bool {
             | "set_config"
             | "replay_trajectory"
             | "install_ffmpeg"
-    )
+    ) {
+        return None;
+    }
+    Some(match name {
+        name if name.starts_with("browser_") || matches!(name, "get_browser_state" | "page") => {
+            ComputerUseNativeToolRouteDiagnostic {
+                category: ComputerUseNativeToolRouteCategory::TaskBound,
+                reason: ComputerUseNativeToolRouteReason::BrowserRequiresTaskBoundSession,
+                recommended_entrypoint: ComputerUseNativeToolRouteEntrypoint::McpServerStartTask,
+            }
+        }
+        "launch_app" => ComputerUseNativeToolRouteDiagnostic {
+            category: ComputerUseNativeToolRouteCategory::DedicatedCommand,
+            reason: ComputerUseNativeToolRouteReason::LaunchRequiresDedicatedCommand,
+            recommended_entrypoint: ComputerUseNativeToolRouteEntrypoint::LaunchSubcommand,
+        },
+        _ => ComputerUseNativeToolRouteDiagnostic {
+            category: ComputerUseNativeToolRouteCategory::PersistentTask,
+            reason: ComputerUseNativeToolRouteReason::RequiresPersistentTaskSession,
+            recommended_entrypoint:
+                ComputerUseNativeToolRouteEntrypoint::McpServerStartTaskOrHostSession,
+        },
+    })
 }
 
 pub(crate) fn validate_unscoped_native_tool_route(name: &str) -> ComputerUseResult<()> {
@@ -507,41 +534,42 @@ pub(crate) fn validate_unscoped_native_tool_route(name: &str) -> ComputerUseResu
     // Driver tools that are not Host IPC methods commonly trip up callers of
     // `call --tool` / `host-call`. Point them at the persistent task bridge
     // instead of returning a generic InvalidAction with no next step.
-    let (hint, route) = match name {
-        "browser_prepare" | "get_browser_state" | "page" => (
-            "browser tools require a task-bound session; use start_task with surface=browser and call them through dcc_cua_task_call",
-            ComputerUseNativeToolRouteDiagnostic {
-                category: ComputerUseNativeToolRouteCategory::TaskBound,
-                reason: ComputerUseNativeToolRouteReason::BrowserRequiresTaskBoundSession,
-                recommended_entrypoint: ComputerUseNativeToolRouteEntrypoint::McpServerStartTask,
-            },
-        ),
-        "launch_app" => (
-            "launch_app has a dedicated CLI route; use dcc-cua launch or a persistent task session",
-            ComputerUseNativeToolRouteDiagnostic {
-                category: ComputerUseNativeToolRouteCategory::DedicatedCommand,
-                reason: ComputerUseNativeToolRouteReason::LaunchRequiresDedicatedCommand,
-                recommended_entrypoint: ComputerUseNativeToolRouteEntrypoint::LaunchSubcommand,
-            },
-        ),
-        _ => (
-            "use start_task and dcc_cua_task_call on one persistent mcp-server connection, or an authorized Host client session",
+    Err(native_tool_route_error(name))
+}
+
+pub(crate) fn native_tool_route_error(name: &str) -> ComputerUseError {
+    let hint = match name {
+        "get_guide" | "guide" => {
+            "driver tool discovery is not a Host IPC method; use the dcc-cua MCP start_task / dcc_cua_task_call tool schemas for the task and action contract"
+        }
+        "start_session" | "open_session" => {
+            "sessions belong to one Host connection; use start_task and dcc_cua_task_call on a single persistent mcp-server connection"
+        }
+        name if name.starts_with("browser_") || matches!(name, "get_browser_state" | "page") => {
+            "browser tools require a task-bound session; use start_task with surface=browser and call them through dcc_cua_task_call"
+        }
+        "launch_app" => {
+            "launch_app has a dedicated CLI route; use dcc-cua launch or a persistent task session"
+        }
+        _ => {
+            "use start_task and dcc_cua_task_call on one persistent mcp-server connection, or an authorized Host client session"
+        }
+    };
+    ComputerUseError::new(
+        ComputerUseErrorCode::InvalidAction,
+        format!("CUA tool {name:?} must use its dedicated or window-bound route; {hint}"),
+    )
+    .with_details(ComputerUseErrorDetails {
+        native_tool_route: Some(native_tool_route(name).unwrap_or(
             ComputerUseNativeToolRouteDiagnostic {
                 category: ComputerUseNativeToolRouteCategory::PersistentTask,
                 reason: ComputerUseNativeToolRouteReason::RequiresPersistentTaskSession,
                 recommended_entrypoint:
                     ComputerUseNativeToolRouteEntrypoint::McpServerStartTaskOrHostSession,
             },
-        ),
-    };
-    Err(ComputerUseError::new(
-        ComputerUseErrorCode::InvalidAction,
-        format!("CUA tool {name:?} must use its dedicated or window-bound route; {hint}"),
-    )
-    .with_details(ComputerUseErrorDetails {
-        native_tool_route: Some(route),
+        )),
         ..Default::default()
-    }))
+    })
 }
 
 pub(crate) fn native_tool_allowed_in_window_session(name: &str) -> bool {
