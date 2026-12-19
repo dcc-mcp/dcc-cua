@@ -1,4 +1,5 @@
-use std::sync::mpsc;`r`nuse rstest::rstest;
+use std::sync::mpsc;
+use rstest::rstest;
 
 use super::*;
 

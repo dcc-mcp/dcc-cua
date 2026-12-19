@@ -25,12 +25,14 @@ use crate::interactive_desktop::{
     require_window_activation_from, windows_diagnostic_base,
     windows_diagnostic_with_thread_fallback,
 };
-use crate::live_observation::EncodedPngCache;`r`nuse crate::live_observation::{
+use crate::live_observation::EncodedPngCache;
+use crate::live_observation::{
     CaptureFailureDisposition, LiveObservation, LiveObservationFence, LiveObservationFrame,
     LiveObservationStatus, decode_png_to_bgra, observation_sequence_fence, terminal_capture_error,
     wait_for_latest_frame,
 };
-use crate::policy::*;`r`nuse crate::runtime::session::observation::live_snapshot::EncodedLiveSnapshot;
+use crate::policy::*;
+use crate::runtime::session::observation::live_snapshot::EncodedLiveSnapshot;
 
 #[rstest]
 fn bounded_jsonl_reader_accepts_limit_and_resynchronizes_after_oversize() {

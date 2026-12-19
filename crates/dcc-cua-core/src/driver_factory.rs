@@ -216,4 +216,5 @@ pub(crate) fn host_options_with_marker(enabled: bool) -> DriverHostOptions {
         activity_observer: None,
     }
 }
-`r`n
+
+

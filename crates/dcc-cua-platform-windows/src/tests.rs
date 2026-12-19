@@ -1,4 +1,5 @@
-mod cadence;`r`nuse rstest::rstest;
+mod cadence;
+use rstest::rstest;
 
 #[cfg(windows)]
 mod coordinate_scope;
