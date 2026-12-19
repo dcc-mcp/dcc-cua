@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.31.2](https://github.com/dcc-mcp/dcc-cua/compare/v1.31.1...v1.31.2) (2026-12-18)
+
+
+### Bug Fixes
+
+* **windows:** classify Maya plug-in trust warnings contextually ([#599](https://github.com/dcc-mcp/dcc-cua/issues/599)) ([946a63d](https://github.com/dcc-mcp/dcc-cua/commit/946a63dc6aa399e3c78909bc687dad515a4309a7))
+
 ## [1.31.1](https://github.com/dcc-mcp/dcc-cua/compare/v1.31.0...v1.31.1) (2026-12-18)
 
 
