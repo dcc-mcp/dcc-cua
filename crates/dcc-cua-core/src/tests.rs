@@ -1179,6 +1179,7 @@ async fn every_unscoped_native_route_rejects_dedicated_tools() {
             let error = result.expect_err("dedicated tools must not reach an unscoped SDK call");
             assert_eq!(error.code, ComputerUseErrorCode::InvalidAction);
             assert!(error.message.contains("dedicated or window-bound route"));
+            assert!(error.details.as_ref().unwrap().native_tool_route.is_some());
         }
     }
 }

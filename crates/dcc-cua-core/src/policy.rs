@@ -540,8 +540,11 @@ pub(crate) fn validate_unscoped_native_tool_route(name: &str) -> ComputerUseResu
 pub(crate) fn native_tool_route_error(name: &str) -> ComputerUseError {
     let route = native_tool_route(name);
     let hint = match name {
-        _ if route.is_none() => {
+        "get_accessibility_tree" => {
             "this tool is globally callable; use call --tool without a window target or call_global_tool; use the accessibility command for an exact-window tree"
+        }
+        _ if route.is_none() => {
+            "this tool is globally callable; use call --tool without a window target or call_global_tool"
         }
         "get_guide" | "guide" => {
             "driver tool discovery is not a Host IPC method; use the dcc-cua MCP start_task / dcc_cua_task_call tool schemas for the task and action contract"
@@ -559,9 +562,14 @@ pub(crate) fn native_tool_route_error(name: &str) -> ComputerUseError {
             "use start_task and dcc_cua_task_call on one persistent mcp-server connection, or an authorized Host client session"
         }
     };
+    let requirement = if route.is_some() {
+        "must use its dedicated or window-bound route"
+    } else {
+        "cannot use this native tool route"
+    };
     ComputerUseError::new(
         ComputerUseErrorCode::InvalidAction,
-        format!("CUA tool {name:?} cannot use this native tool route; {hint}"),
+        format!("CUA tool {name:?} {requirement}; {hint}"),
     )
     .with_details(ComputerUseErrorDetails {
         native_tool_route: Some(route.unwrap_or(ComputerUseNativeToolRouteDiagnostic {

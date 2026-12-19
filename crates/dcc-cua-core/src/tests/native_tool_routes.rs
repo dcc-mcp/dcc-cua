@@ -2,6 +2,16 @@ use super::*;
 use rstest::rstest;
 
 #[rstest]
+fn global_tool_route_hints_keep_accessibility_specific_to_the_tree() {
+    let tree = native_tool_route_error("get_accessibility_tree");
+    assert!(tree.message.contains("accessibility command"));
+    assert!(!tree.message.contains("dedicated or window-bound route"));
+    let global = native_tool_route_error("health_report");
+    assert!(global.message.contains("call_global_tool"));
+    assert!(!global.message.contains("accessibility command"));
+}
+
+#[rstest]
 fn unscoped_driver_tools_return_actionable_task_bridge_guidance() {
     for (name, hint) in [
         (
