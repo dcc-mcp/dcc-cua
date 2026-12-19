@@ -434,12 +434,12 @@ impl UiaSession {
         let mut native_edit_sent = false;
         let raw = if let Some(gate) = edit_gate
             && native_edit::eligible(self.target, &fence, action)
-            && native_edit::shares_root(self.target, fence.native_window_handle as _)
+            && native_edit::preflight(self.target, fence.native_window_handle as _)
         {
             payload["mode"] = json!("prepare_native_edit");
             self.request(&payload).and_then(|proof| {
                 ensure_ok(&proof)?;
-                if proof["route"] == "value_pattern" {
+                if proof["route"] != "native_edit" {
                     payload["mode"] = json!("act");
                     payload["action"]["text"] = json!(action.text);
                     gate()?;

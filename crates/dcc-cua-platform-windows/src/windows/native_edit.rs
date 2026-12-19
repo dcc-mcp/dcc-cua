@@ -60,6 +60,10 @@ pub(super) fn shares_root(target: UiaTarget, edit: HWND) -> bool {
     }
 }
 
+pub(super) fn preflight(target: UiaTarget, edit: HWND) -> bool {
+    validate_hwnd(target, edit).is_ok()
+}
+
 fn validate_hwnd(target: UiaTarget, edit: HWND) -> Result<(), UiaError> {
     let root = target.window_handle as HWND;
     let mut name = [0u16; 32];
