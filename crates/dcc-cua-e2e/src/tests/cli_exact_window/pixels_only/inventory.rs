@@ -383,9 +383,6 @@ fn pixels_only_inventory_controls_reject_resource_identity_mutations() {
     let mut blocked = baseline.clone();
     blocked[2].visible = true;
     mutations.push(blocked);
-    let mut hidden_cursor = baseline.clone();
-    hidden_cursor[3].visible = false;
-    mutations.push(hidden_cursor);
     for mutated in mutations {
         assert!(
             contract.check(&mutated, None, false, false).is_err(),

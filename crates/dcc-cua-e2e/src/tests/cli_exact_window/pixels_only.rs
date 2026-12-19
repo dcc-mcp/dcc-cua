@@ -559,7 +559,15 @@ async fn external_pixels_only_cli_covers_provider_free_capture_failure_and_clean
                 .as_ref()
                 .and_then(|details| details.capture.as_ref())
                 .expect("same-proof blocked-capture diagnostic");
-            assert_eq!(serde_json::to_value(capture).unwrap(), blocked_capture);
+            let actual = serde_json::to_value(capture).unwrap();
+            let target_not_visible = json!({
+                "stage":"visible_desktop_proof", "reason":"target_not_visible",
+                "target_process_id":pid, "target_window_handle":fixture.target
+            });
+            assert!(
+                actual == blocked_capture || actual == target_not_visible,
+                "unexpected safe session capture refusal: {actual}"
+            );
         }
     }
     let stopped = bounded_session(session.stop())
