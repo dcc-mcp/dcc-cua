@@ -704,7 +704,7 @@ impl TaskAuthorizationServer {
                 }
                 if allowed_browser_origins.is_empty() {
                     return Err(
-                        "owned browser tasks require at least one exact authorized browser origin"
+                        "owned browser tasks require at least one exact authorized browser origin in allowed_browser_origins"
                             .into(),
                     );
                 }
