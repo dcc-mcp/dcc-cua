@@ -1164,6 +1164,8 @@ fn encode_frames_with_audio_cancelled(
     let (source_width, source_height) = first.dimensions();
     let (width, height) = fit_dimensions(source_width, source_height);
     let video_format = VideoFormat { width, height, fps };
+    let encoder_threads =
+        std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4)) as u16;
     let config = EncoderConfig::new()
         .bitrate(BitRate::from_bps(8_000_000))
         .max_frame_rate(FrameRate::from_hz(fps as f32))
@@ -1171,6 +1173,7 @@ fn encode_frames_with_audio_cancelled(
         .intra_frame_period(IntraFramePeriod::from_num_frames(fps.saturating_mul(2)))
         .adaptive_quantization(false)
         .background_detection(false)
+        .num_threads(encoder_threads)
         // Viewport motion can exceed the bitrate target for several frames.
         // Bound work at the producer queue, never drop admitted samples a
         // second time in rate control. Keep real source timestamps throughout.

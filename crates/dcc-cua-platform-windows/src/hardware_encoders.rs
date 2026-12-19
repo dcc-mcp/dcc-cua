@@ -385,7 +385,7 @@ pub fn enumerate_hardware_encoders() -> HardwareEncoderInventory {
         major_type: MF_MEDIA_TYPE_VIDEO,
         subtype: MF_VIDEO_FORMAT_NV12,
     };
-    let mut encoders = Vec::new();
+    let mut encoders: Vec<HardwareEncoderInfo> = Vec::new();
     for (codec, subtype) in [
         (HardwareVideoCodec::H264, MF_VIDEO_FORMAT_H264),
         (HardwareVideoCodec::Hevc, MF_VIDEO_FORMAT_HEVC),
@@ -414,13 +414,20 @@ pub fn enumerate_hardware_encoders() -> HardwareEncoderInventory {
                         .unwrap_or_else(|| "Unknown Hardware Video Encoder".into());
                     let clsid = unsafe { read_mft_clsid(item) };
                     let vendor = classify_encoder_vendor(&friendly_name);
-                    encoders.push(HardwareEncoderInfo {
+                    let info = HardwareEncoderInfo {
                         codec,
                         friendly_name,
                         clsid,
                         vendor,
                         accepts_nv12: true,
-                    });
+                    };
+                    if !encoders.iter().any(|existing| {
+                        existing.codec == info.codec
+                            && existing.clsid == info.clsid
+                            && existing.friendly_name == info.friendly_name
+                    }) {
+                        encoders.push(info);
+                    }
                     unsafe { release_com(item) };
                 }
             }

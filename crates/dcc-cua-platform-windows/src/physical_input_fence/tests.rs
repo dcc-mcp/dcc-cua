@@ -660,7 +660,7 @@ fn physical_input_fence_final_dwm_read_after_slow_proof_refuses_motion_or_missin
                 || false,
                 || {
                     trace.borrow_mut().push("slow occlusion proof");
-                    Ok((backend.evidence, true))
+                    Ok((backend.evidence, true, false))
                 },
                 || backend.desktop,
                 || {
@@ -1072,7 +1072,7 @@ fn physical_input_fence_actual_query_sequence_rechecks_lock_after_proof_before_d
                 },
                 || {
                     trace.borrow_mut().push("proof");
-                    Ok((backend.evidence, true))
+                    Ok((backend.evidence, true, false))
                 },
                 || {
                     trace.borrow_mut().push("desktop");
