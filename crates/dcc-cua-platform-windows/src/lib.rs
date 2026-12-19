@@ -26,6 +26,8 @@ mod exact_window_state;
 #[cfg(windows)]
 mod focused_popup;
 #[cfg(windows)]
+pub mod hardware_encoders;
+#[cfg(windows)]
 mod input;
 #[cfg(windows)]
 mod native_capture_popup;
@@ -143,6 +145,11 @@ pub fn desktop_state() -> WindowsDesktopState {
         has_foreground_window,
     }
 }
+#[cfg(windows)]
+pub use hardware_encoders::{
+    HardwareEncoderInfo, HardwareEncoderInventory, HardwareEncoderVendor, HardwareVideoCodec,
+    enumerate_hardware_encoders,
+};
 pub use related_popups::{
     RelatedPopupCandidate, RelatedPopupSnapshotRegion, compute_clamped_union_bounds,
     is_excluded_shell_class, is_related_popup,
@@ -169,8 +176,8 @@ pub use visible_capture::{
 };
 #[cfg(windows)]
 pub use wgc::{
-    HighResolutionTimerGuard, PersistentWgcCapture, PersistentWgcFrame, SharedWgcFrame,
-    SnapshotDevice, WgcCaptureClock, WgcCaptureError, WgcCompositorTiming,
+    FrameWakeHandle, HighResolutionTimerGuard, PersistentWgcCapture, PersistentWgcFrame,
+    SharedWgcFrame, SnapshotDevice, WgcCaptureClock, WgcCaptureError, WgcCompositorTiming,
     WgcCompositorTimingUnavailable, WgcFrameMeasurement, WgcPublishedFrameMeasurement,
 };
 #[cfg(windows)]

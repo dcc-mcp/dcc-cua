@@ -1,6 +1,6 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
+#[cfg(test)]
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
 
 use crate::capture_geometry::{
@@ -43,6 +43,9 @@ use windows::{
     core::{IInspectable, Interface},
 };
 
+mod frame_signal;
+pub use frame_signal::FrameWakeHandle;
+use frame_signal::{FrameSignal, acquire_next_frame};
 mod gpu_completion;
 use dcc_cua_showcase::NativeFramePoolStats as FramePoolStats;
 use gpu_completion::Completion;
@@ -577,6 +580,7 @@ enum Wake {
 
 /// A notification is a hint, never a frame or a new timestamp. Keep all
 /// geometry, readback and target checks on the capture owner.
+#[cfg(test)]
 fn await_arrival<T>(
     arrivals: &Receiver<Option<i64>>,
     timeout: Duration,
@@ -614,9 +618,8 @@ pub use snapshot_device::SnapshotDevice;
 struct WgcSubscription {
     closed: bool,
     pool: Direct3D11CaptureFramePool,
-    signal: SyncSender<Option<i64>>,
-    arrivals: Receiver<Option<i64>>,
-    latest_callback: Arc<AtomicI64>,
+    signal: FrameSignal,
+    wake: FrameWakeHandle,
     arrival_token: EventRegistrationToken,
     session: GraphicsCaptureSession,
 }
@@ -641,17 +644,12 @@ impl WgcSubscription {
         let _ = session.SetIsCursorCaptureEnabled(false);
         // Register before StartCapture, including for one-shot captures. The
         // callback owns no pool, device or frame and cannot stall the producer.
-        let (signal, arrivals) = sync_channel(1);
-        let latest_callback = Arc::new(AtomicI64::new(0));
-        let callback_clock = Arc::clone(&latest_callback);
-        let callback_signal = signal.clone();
+        let (wake, signal) = FrameSignal::new();
+        let callback_wake = wake.clone();
         let handler =
             TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
                 let qpc = performance_counter_time_100ns();
-                if let Some(now) = qpc {
-                    callback_clock.fetch_max(now, Ordering::Relaxed);
-                }
-                let _ = callback_signal.try_send(qpc);
+                callback_wake.notify_frame(qpc);
                 Ok(())
             });
         let arrival_token = pool
@@ -666,8 +664,7 @@ impl WgcSubscription {
         Ok(Self {
             pool,
             signal,
-            arrivals,
-            latest_callback,
+            wake,
             arrival_token,
             session,
             closed: false,
@@ -807,10 +804,10 @@ impl PersistentWgcCapture {
         self.software_renderer
     }
 
-    /// Return a non-blocking wake handle that interrupts `await_arrival`
+    /// Return a non-blocking wake handle that interrupts `acquire_next_frame`
     /// immediately (for example, when a demand refresh is requested).
-    pub fn wake_sender(&self) -> SyncSender<Option<i64>> {
-        self.subscription.signal.clone()
+    pub fn wake_sender(&self) -> FrameWakeHandle {
+        self.subscription.wake.clone()
     }
 
     /// Ask the compositor for a new first delivery after a silent interval.
@@ -898,8 +895,9 @@ impl PersistentWgcCapture {
             wait_start_100ns: performance_counter_time_100ns(),
             ..Default::default()
         };
-        let Some(frame) = await_arrival(
-            &self.subscription.arrivals,
+        let wake_handle = self.subscription.signal.wake_handle();
+        let Some(frame) = acquire_next_frame(
+            &mut self.subscription.signal,
             timeout,
             |wake| {
                 if wake == Wake::Control {
@@ -922,8 +920,7 @@ impl PersistentWgcCapture {
                         Wake::Notified(qpc) => qpc,
                         _ => None,
                     };
-                    let last = self.subscription.latest_callback.load(Ordering::Relaxed);
-                    delivery.latest_callback_100ns = (last > 0).then_some(last);
+                    delivery.latest_callback_100ns = wake_handle.latest_callback_qpc();
                     delivery.drain_end_100ns = performance_counter_time_100ns();
                     pool_stats.recovered_on_timeout = wake == Wake::Probe;
                     pool_stats.delivery = Some(delivery);
@@ -1113,6 +1110,7 @@ impl WgcSubscription {
             return false;
         }
         self.closed = true;
+        self.wake.close();
         let removed = self.pool.RemoveFrameArrived(self.arrival_token);
         let ended = self.session.Close();
         let released = self.pool.Close();
