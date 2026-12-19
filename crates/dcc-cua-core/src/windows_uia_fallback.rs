@@ -122,12 +122,22 @@ impl WindowsUiaFallback {
             delivery_mode: action.delivery_mode.clone(),
             pattern_timeout_ms: None,
         };
+        let generation = dcc_cua_interrupt::interrupt_generation();
         let value = tokio::task::spawn_blocking(move || {
             let mut session = session
                 .lock()
                 .map_err(|_| backend_error("Windows UIA session lock was poisoned"))?;
             if preserve_snapshot {
                 session.perform_batch_step(&action)
+            } else if std::env::var_os("DCC_CUA_UIA_NATIVE_EDIT").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+            {
+                session.perform_with_edit_gate(&action, &|| {
+                    if dcc_cua_interrupt::interrupt_generation() != generation {
+                        return Err(UiaError::UserInterrupted);
+                    }
+                    crate::runtime::windows_platform_input_gate("native_edit")
+                })
             } else {
                 session.perform(&action)
             }
@@ -339,11 +349,14 @@ pub(crate) fn map_error(error: UiaError) -> ComputerUseError {
     ComputerUseError::new(code, error.to_string())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn can_retain_readback(action: &ComputerUseAction, result: &ComputerUseToolResult) -> bool {
-    // Never retain a process that could have handled text or file paths.
-    matches!(action.action.as_str(), "click" | "toggle")
-        && action.text.is_none()
+    // Retain only a verifier that was never sent the input text or file paths.
+    let non_text = matches!(action.action.as_str(), "click" | "toggle") && action.text.is_none();
+    let native_edit = action.action == "set_text"
+        && action.delivery_mode.as_deref() == Some("background")
+        && result.value["windows_uia"]["native_edit_dispatched"] == true;
+    (non_text || native_edit)
         && action.expected_file_path.is_none()
         && action.expected_filter.is_none()
         && result.status == ComputerUseToolStatus::Succeeded
