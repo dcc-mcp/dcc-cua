@@ -21,9 +21,7 @@ mod error_contracts;
 mod native_recording;
 #[cfg(any(windows, test))]
 pub(crate) use capture_preparation::preparation_error as map_capture_preparation_error;
-mod observation;
-#[cfg(test)]
-pub(crate) use observation::live_snapshot::EncodedLiveSnapshot;
+pub(crate) mod observation;
 mod pixel_start;
 #[cfg(windows)]
 mod semantic_activation;

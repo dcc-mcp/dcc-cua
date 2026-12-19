@@ -65,9 +65,7 @@ pub(crate) use recording::{
     LocalSessionCleanup, RecordingHealth, RecordingKeepalive, RecordingVideoTerminalEvidence,
     aggregate_recording_state, call_recording_tool_without_refresh, probe_recording_state,
 };
-mod session;
-#[cfg(test)]
-pub(crate) use session::EncodedLiveSnapshot;
+pub(crate) mod session;
 #[cfg(any(windows, test))]
 pub(crate) use session::map_capture_preparation_error;
 mod session_status;

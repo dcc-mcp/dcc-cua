@@ -45,7 +45,7 @@ fn action_observation() -> dcc_cua_core::ComputerUseObservation {
 
 #[rstest]
 fn semantic_feedback_uses_the_observed_control_in_physical_screen_coordinates() {
-    use crate::request_handler::buddy::observed_action_target;
+    use crate::request_handler::buddy::action_target::observed_action_target;
     let action = ComputerUseAction {
         observation_id: Some("control-observation".into()),
         element_token: Some("current-control".into()),
@@ -93,7 +93,7 @@ fn feedback_does_not_reuse_another_observation_or_native_target(
         y: Some(20.0),
         ..Default::default()
     };
-    let target = crate::request_handler::buddy::observed_action_target(
+    let target = crate::request_handler::buddy::action_target::observed_action_target(
         pid,
         hwnd,
         &action,
@@ -110,7 +110,7 @@ fn drag_feedback_projects_both_endpoints_without_changing_input(
     #[case] left: i32,
     #[case] top: i32,
 ) {
-    use crate::request_handler::buddy::observed_action_feedback;
+    use crate::request_handler::buddy::action_target::observed_action_feedback;
     let mut observation = action_observation();
     observation.source_rect = [left, top, 800, 300];
     let action = ComputerUseAction {
@@ -164,7 +164,7 @@ fn feedback_carries_only_recognized_gestures(
         modifiers: modifiers.iter().map(|key| (*key).to_owned()).collect(),
         ..Default::default()
     };
-    let (_, target) = crate::request_handler::buddy::observed_action_feedback(
+    let (_, target) = crate::request_handler::buddy::action_target::observed_action_feedback(
         77,
         42,
         &action,
@@ -183,7 +183,7 @@ fn background_activation_is_not_a_physical_click() {
         ..Default::default()
     };
     let (_, target) =
-        crate::request_handler::buddy::observed_action_feedback(77, 42, &action, None, None)
+        crate::request_handler::buddy::action_target::observed_action_feedback(77, 42, &action, None, None)
             .unwrap();
     assert_eq!(target.anchor.as_deref(), Some("activate.semantic"));
 }
@@ -196,7 +196,7 @@ fn feedback_retains_raw_pointer_geometry_without_inventing_a_control() {
         y: Some(30.0),
         ..Default::default()
     };
-    let target = crate::request_handler::buddy::observed_action_target(
+    let target = crate::request_handler::buddy::action_target::observed_action_target(
         77,
         42,
         &action,

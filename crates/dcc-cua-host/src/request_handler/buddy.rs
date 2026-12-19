@@ -55,11 +55,9 @@ fn feedback_route<'a>(
         })
 }
 
-mod action_target;
+pub(crate) mod action_target;
 mod startup;
 mod typing;
-#[cfg(test)]
-pub(crate) use action_target::{observed_action_feedback, observed_action_target};
 pub(super) use startup::attach_open_window;
 pub(crate) use typing::typing_rect_from_gui_info;
 

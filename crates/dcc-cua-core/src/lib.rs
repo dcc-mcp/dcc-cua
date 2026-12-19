@@ -27,7 +27,7 @@ pub mod observation_bounds;
 mod platform_process;
 mod policy;
 mod private_worker;
-mod runtime;
+pub(crate) mod runtime;
 pub mod semantic_memory;
 #[cfg(any(windows, test))]
 mod semantic_root_activation;
@@ -49,8 +49,6 @@ pub use dcc_cua_platform_windows::{
     set_connection_trusted_buddy_overlay_pid, trusted_buddy_overlay_pid_for_connection,
     with_trusted_buddy_overlay_pid,
 };
-#[cfg(test)]
-pub(crate) use runtime::EncodedLiveSnapshot;
 #[cfg(windows)]
 tokio::task_local! {
     static TASK_TRUSTED_BUDDY_PID: Option<u32>;
