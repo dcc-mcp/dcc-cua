@@ -45,13 +45,13 @@ pub(crate) struct UiaReadback(WindowsUiaFallback);
 
 #[cfg(windows)]
 impl WindowsUiaFallback {
-    fn into_readback(self) -> Option<UiaReadback> {
+    fn into_readback(self, mode: ReadbackMode) -> Option<UiaReadback> {
         // Never race a pending action or a cancelled blocking worker.
-        let session = Arc::try_unwrap(self.session)
-            .ok()?
-            .into_inner()
-            .ok()?
-            .into_readback()?;
+        let session = Arc::try_unwrap(self.session).ok()?.into_inner().ok()?;
+        let session = match mode {
+            ReadbackMode::ReuseWorker => session.into_readback()?,
+            ReadbackMode::UnusedShell => session.into_clean_readback()?,
+        };
         Some(UiaReadback(Self {
             target: self.target,
             session: Arc::new(Mutex::new(session)),
@@ -203,10 +203,8 @@ impl ComputerUseSession {
         action: &ComputerUseAction,
         result: &ComputerUseToolResult,
     ) -> Option<UiaReadback> {
-        if !can_retain_readback(action, result) {
-            return None;
-        }
-        self.windows_uia.take()?.into_readback()
+        let mode = confirmed_readback_mode(action, result)?;
+        self.windows_uia.take()?.into_readback(mode)
     }
 
     pub(crate) async fn visual_fallback_accessibility(
@@ -339,16 +337,34 @@ pub(crate) fn map_error(error: UiaError) -> ComputerUseError {
     ComputerUseError::new(code, error.to_string())
 }
 
-#[cfg(windows)]
-fn can_retain_readback(action: &ComputerUseAction, result: &ComputerUseToolResult) -> bool {
+#[cfg(any(windows, test))]
+#[derive(Debug, PartialEq, Eq)]
+enum ReadbackMode {
+    ReuseWorker,
+    UnusedShell,
+}
+
+#[cfg(any(windows, test))]
+fn confirmed_readback_mode(
+    action: &ComputerUseAction,
+    result: &ComputerUseToolResult,
+) -> Option<ReadbackMode> {
+    if action.expected_file_path.is_some()
+        || action.expected_filter.is_some()
+        || result.status != ComputerUseToolStatus::Succeeded
+        || result.value["success"] != true
+        || result.value["status"] == "pending"
+    {
+        return None;
+    }
     // Never retain a process that could have handled text or file paths.
-    matches!(action.action.as_str(), "click" | "toggle")
-        && action.text.is_none()
-        && action.expected_file_path.is_none()
-        && action.expected_filter.is_none()
-        && result.status == ComputerUseToolStatus::Succeeded
-        && result.value["success"] == true
-        && result.value["status"] != "pending"
+    match action.action.as_str() {
+        "click" | "toggle" if action.text.is_none() => Some(ReadbackMode::ReuseWorker),
+        "set_text" | "set_value" if action.delivery_mode.as_deref() == Some("background") => {
+            Some(ReadbackMode::UnusedShell)
+        }
+        _ => None,
+    }
 }
 
 #[cfg(any(windows, test))]

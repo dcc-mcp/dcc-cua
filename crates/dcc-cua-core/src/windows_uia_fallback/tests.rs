@@ -4,7 +4,49 @@ use serde_json::json;
 use crate::window_target::WindowTarget;
 use crate::{ComputerUseAction, ComputerUseMarker, ComputerUseToolStatus};
 
-use super::{windows_uia_tool_result, wrap_windows_uia_action_result};
+use super::{ReadbackMode, windows_uia_tool_result, wrap_windows_uia_action_result};
+
+#[rstest]
+#[case("click", None, "background", Some(ReadbackMode::ReuseWorker))]
+#[case("toggle", None, "foreground", Some(ReadbackMode::ReuseWorker))]
+#[case("click", Some("value"), "background", None)]
+#[case("set_text", Some("value"), "foreground", None)]
+#[case(
+    "set_text",
+    Some("value"),
+    "background",
+    Some(ReadbackMode::UnusedShell)
+)]
+#[case(
+    "set_value",
+    Some("value"),
+    "background",
+    Some(ReadbackMode::UnusedShell)
+)]
+fn readback_never_keeps_a_text_worker(
+    #[case] action: &str,
+    #[case] text: Option<&str>,
+    #[case] delivery_mode: &str,
+    #[case] expected: Option<ReadbackMode>,
+) {
+    let mut action = ComputerUseAction {
+        action: action.into(),
+        text: text.map(str::to_owned),
+        delivery_mode: Some(delivery_mode.into()),
+        ..Default::default()
+    };
+    let success = windows_uia_tool_result(json!({"success":true}));
+    assert_eq!(super::confirmed_readback_mode(&action, &success), expected);
+    for value in [
+        json!({"success":false}),
+        json!({"success":true,"status":"pending"}),
+    ] {
+        let result = windows_uia_tool_result(value);
+        assert_eq!(super::confirmed_readback_mode(&action, &result), None);
+    }
+    action.expected_file_path = Some("fixture.txt".into());
+    assert_eq!(super::confirmed_readback_mode(&action, &success), None);
+}
 
 fn sample_target() -> WindowTarget {
     WindowTarget {
