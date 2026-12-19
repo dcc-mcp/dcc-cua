@@ -11,8 +11,9 @@ Consult `dcc-cua doctor` -> `execution_guidance` before selecting an automation 
 | 1 | `dcc_mcp_structured_tools` | No | Yes | Whenever a typed `dcc-mcp` tool exists (e.g., Blender/Maya/Houdini scene actions). |
 | 2 | `browser_background_dom` | No | Yes | Chromium/Firefox web workflows via `surface: "browser"`, `delivery_mode: "background"`, or `owned_browser`. |
 | 3 | `windows_uia_background_and_wgc` | No | No (`WinSta0\Default` needed for WGC/UIA) | Desktop controls supporting `InvokePattern`, `TogglePattern`, `ValuePattern`, `SelectionItemPattern`, or guarded Win32 `Edit` (`WM_SETTEXT`) / `Button` (`BM_CLICK`), paired with WGC capture without `--activate`. |
-| 4 | `deterministic_task_script` | No (defaults `delivery_mode` to `background`) | Depends on underlying steps | Repeatable multi-step UI sequences via `dcc-cua task-script --json ...` or `--json-file ...`. |
-| 5 | `foreground_physical_input` | **Yes** | No | Last resort only for custom OpenGL/Vulkan viewports, drag-and-drop gestures, or UI without accessibility/DOM bindings on an unlocked console. |
+| 4 | `private_x11_window` | No host cursor movement | Requires its own active X11 server | Start a new Linux app on a [private X11 display with StageCut](private-x11-workflow.md). |
+| 5 | `deterministic_task_script` | Depends on the steps | Depends on underlying steps | Check delivery modes before using coordinate or keyboard steps. |
+| 6 | `foreground_physical_input` | **Yes** | No | Last resort only for custom OpenGL/Vulkan viewports, drag-and-drop gestures, or UI without accessibility/DOM bindings on an unlocked console. |
 
 ## 2. Deterministic Macro Replay (`dcc-cua task-script`)
 
@@ -25,7 +26,7 @@ dcc-cua task-script --via auto --json-file ./workflow-steps.json
 Features:
 - Enforces closed schema validation (`version: 1`, `<= 64` steps, bounded `sleep_ms <= 30000`, bounded `retry`).
 - Routes all calls through `TaskAuthorizationServer` with full target binding, consent grants, and Resident Host routing (`--via auto|host|local`).
-- Automatically injects `"delivery_mode": "background"` on `execute_action` steps unless `"foreground"` is explicitly requested.
+- Auto selects background delivery for semantic controls and foreground delivery for raw pointer and keyboard steps. When shared input is forbidden, allow only supported background operations and stop on refusal.
 - Captures `"task_id"` from `start_task` and latest `"observation_id"` / `"snapshot_id"` from observations as `$task_id` and `$last_observation` for downstream steps.
 - Always revokes/cleans up active task sessions before exiting, even on step failure.
 

@@ -12,9 +12,20 @@ fn execution_guidance_classifies_interactive_ready_session() {
     }));
     assert_eq!(guidance["mode"], "interactive_ready");
     assert_eq!(guidance["non_mouse_stealing_preferred"], true);
+    let tiers = guidance["recommended_tiers"].as_array().unwrap();
+    let position = |route: &str| {
+        tiers
+            .iter()
+            .position(|tier| tier["route"] == route)
+            .unwrap()
+    };
+    let private = position("private_x11_window");
+    assert!(position("windows_uia_background_and_wgc") < private);
+    assert!(private < position("foreground_physical_input"));
+    assert_eq!(tiers[private]["steals_mouse"], false);
     assert_eq!(
-        guidance["recommended_tiers"].as_array().map(Vec::len),
-        Some(5)
+        tiers[position("deterministic_task_script")]["steals_mouse"],
+        true
     );
 }
 

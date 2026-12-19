@@ -278,13 +278,20 @@ pub(crate) fn build_execution_guidance(report: &Value) -> Value {
             },
             {
                 "tier": 4,
-                "route": "deterministic_task_script",
+                "route": "private_x11_window",
                 "steals_mouse": false,
                 "works_when_locked": false,
-                "when": "Repeatable multi-step UI flows executed via `dcc-cua task-script` without per-step LLM round-trips."
+                "when": "For a new Linux application, use scripts/cua_private_display.py with Xvfb and StageCut. Input stays on its own display. Requires a separately provisioned Linux environment."
             },
             {
                 "tier": 5,
+                "route": "deterministic_task_script",
+                "steals_mouse": true,
+                "works_when_locked": false,
+                "when": "Depends on the steps. Semantic controls prefer background delivery, but raw pointer actions can use the foreground desktop."
+            },
+            {
+                "tier": 6,
                 "route": "foreground_physical_input",
                 "steals_mouse": true,
                 "works_when_locked": false,

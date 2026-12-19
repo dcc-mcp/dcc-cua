@@ -72,8 +72,23 @@ def pixel_mapping(system, proof, source_rect, shape):
     }
 
 
+def require_x11_delivery(body, pid, hwnd):
+    result = body.get("result") or {}
+    check_binding(result.get("target"), pid, hwnd)
+    delivery = result.get("delivery") or {}
+    require(body.get("status") == "succeeded" and result.get("success") is True
+            and result.get("route") == "x11_exact_window_events"
+            and delivery.get("delivery_completed") is True
+            and delivery.get("post_dispatch_validated") is True,
+            "unverified_x11_delivery")
+
+
 def native_key(proof, system):
     key = proof.get("process_start" if system == "Darwin" else "native_instance")
+    if system == "Linux" and proof.get("backend") == "x11-get-image-exact":
+        key = proof.get("process_start_ticks")
+        require(type(key) is int and key > 0 and proof.get("window_lifecycle_subscription") is True
+                and proof.get("occlusion_checked") is True, "incomplete_x11_proof")
     if system in ("Windows", "Darwin"):
         require(key is not None and key != {}, "missing_native_identity")
     return hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
@@ -203,6 +218,7 @@ class WindowTask:
         decision_mode=None,
         diagnostics_dir=None,
         default_route=False,
+        local_environment=None,
     ):
         import psutil
 
@@ -230,6 +246,7 @@ class WindowTask:
         self.decision_mode = decision_mode
         self.diagnostics_dir = diagnostics_dir
         self.default_route = default_route
+        self.local_environment = local_environment
         self.window_queue = None
         self.scope = {
             "application_label": label,
@@ -246,14 +263,14 @@ class WindowTask:
             )
 
     def _connect(self):
-        cli = shutil.which("dccmcp")
-        require(cli, "dccmcp_unavailable")
         env = dict(
-            os.environ,
+            os.environ if self.local_environment is None else self.local_environment,
             DCC_CUA_NO_UPDATE_CHECK="1",
             DCC_MCP_DISABLE_UPDATE_CHECK="1",
             DCC_MCP_CLI_NO_UPDATE_MAINTENANCE="true",
         )
+        cli = shutil.which("dccmcp", path=env.get("PATH"))
+        require(cli, "dccmcp_unavailable")
         if self.default_route:
             installed = shutil.which("dcc-cua")
             require(
@@ -266,6 +283,8 @@ class WindowTask:
         else:
             env["DCC_MCP_CUA_BINARY"] = str(self.binary)
         command = [cli, "--no-auto-gateway", "--no-update-maintenance", "cua", "--", "mcp-server"]
+        if self.local_environment is not None:
+            command.extend(["--via", "local"])
         if self.diagnostics_dir is not None:
             require(Path(self.diagnostics_dir).is_absolute(), "absolute_diagnostics_required")
             command.extend(["--diagnostics-dir", str(self.diagnostics_dir)])
@@ -490,6 +509,8 @@ class WindowTask:
         rpc_ms = elapsed_ms(start)
         body = reply["structuredContent"]
         if action is not None:
+            if self.local_environment is not None:
+                require_x11_delivery(body, self.pid, self.hwnd)
             require(
                 body.get("success") is True
                 and body.get("status") != "pending"
@@ -535,7 +556,7 @@ class WindowTask:
             self.mapping = mapping
             instance = native_key(proof, platform.system())
             generation = proof.get("capture_generation")
-            if platform.system() == "Darwin":
+            if platform.system() == "Darwin" or proof.get("backend") == "x11-get-image-exact":
                 require(
                     type(generation) is int and generation > (self.last_generation or 0),
                     "stale_native_generation",
