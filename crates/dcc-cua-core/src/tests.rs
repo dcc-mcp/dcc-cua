@@ -25,12 +25,12 @@ use crate::interactive_desktop::{
     require_window_activation_from, windows_diagnostic_base,
     windows_diagnostic_with_thread_fallback,
 };
-use crate::live_observation::{
+use crate::live_observation::EncodedPngCache;`r`nuse crate::live_observation::{
     CaptureFailureDisposition, LiveObservation, LiveObservationFence, LiveObservationFrame,
     LiveObservationStatus, decode_png_to_bgra, observation_sequence_fence, terminal_capture_error,
     wait_for_latest_frame,
 };
-use crate::policy::*;
+use crate::policy::*;`r`nuse crate::runtime::session::observation::live_snapshot::EncodedLiveSnapshot;
 
 #[rstest]
 fn bounded_jsonl_reader_accepts_limit_and_resynchronizes_after_oversize() {
@@ -2136,6 +2136,7 @@ fn exact_live_png_preserves_odd_rows_alpha_and_rgb_digest() {
 }
 
 mod driver_factory;
+
 #[rstest]
 fn only_bounded_extra_startup_time_is_accepted() {
     for (value, expected) in [
@@ -2150,44 +2151,34 @@ fn only_bounded_extra_startup_time_is_accepted() {
 }
 
 fn frame(sequence: u64, alpha: u8) -> Arc<LiveObservationFrame> {
-        Arc::new(LiveObservationFrame::new(
-            sequence,
-            vec![8, 4, 2, alpha],
-            1,
-            1,
-            Instant::now(),
-        ))
-    }
+    Arc::new(LiveObservationFrame::new(sequence, vec![8, 4, 2, alpha], 1, 1, Instant::now()))
+}
 
-    #[tokio::test]
-    async fn live_snapshot_reuses_only_identical_pixels_and_advances_evidence() {
-        let cache = EncodedPngCache::default();
-        let encode =
-            |seq, alpha| EncodedLiveSnapshot::encode(frame(seq, alpha), 32, true, cache.clone());
-        let first = encode(1, 70).await.unwrap();
-        let second = encode(2, 70).await.unwrap();
-        assert!(!first.reused_png && second.reused_png);
-        assert_eq!(first.data, second.data);
-        assert_eq!(second.frame.sequence(), 2);
-        assert_eq!(cache.lock().unwrap().as_ref().unwrap().frame.sequence(), 2);
-        let third = encode(3, 71).await.unwrap();
-        assert_eq!(third.frame_digest, first.frame_digest);
-        assert!(
-            !third.reused_png,
-            "an alpha-only change invalidates the cache"
-        );
-    }
+#[rstest]
+#[tokio::test]
+async fn live_snapshot_reuses_only_identical_pixels_and_advances_evidence() {
+    let cache = EncodedPngCache::default();
+    let encode = |seq, alpha| EncodedLiveSnapshot::encode(frame(seq, alpha), 32, true, cache.clone());
+    let first = encode(1, 70).await.unwrap();
+    let second = encode(2, 70).await.unwrap();
+    assert!(!first.reused_png && second.reused_png);
+    assert_eq!(first.data, second.data);
+    assert_eq!(second.frame.sequence(), 2);
+    assert_eq!(cache.lock().unwrap().as_ref().unwrap().frame.sequence(), 2);
+    let third = encode(3, 71).await.unwrap();
+    assert_eq!(third.frame_digest, first.frame_digest);
+    assert!(!third.reused_png, "an alpha-only change invalidates the cache");
+}
 
-    #[tokio::test]
-    async fn live_snapshot_late_encoder_cannot_rewind_the_change_baseline() {
-        let cache = EncodedPngCache::default();
-        let encode =
-            |seq, alpha| EncodedLiveSnapshot::encode(frame(seq, alpha), 32, true, cache.clone());
-        encode(4, 70).await.unwrap();
-        assert!(encode(3, 70).await.unwrap().reused_png);
-        assert!(!encode(2, 71).await.unwrap().reused_png);
-        assert_eq!(cache.lock().unwrap().as_ref().unwrap().frame.sequence(), 4);
-        assert!(encode(5, 70).await.unwrap().reused_png);
-    }
+#[rstest]
+#[tokio::test]
+async fn live_snapshot_late_encoder_cannot_rewind_the_change_baseline() {
+    let cache = EncodedPngCache::default();
+    let encode = |seq, alpha| EncodedLiveSnapshot::encode(frame(seq, alpha), 32, true, cache.clone());
+    encode(4, 70).await.unwrap();
+    assert!(encode(3, 70).await.unwrap().reused_png);
+    assert!(!encode(2, 71).await.unwrap().reused_png);
+    assert_eq!(cache.lock().unwrap().as_ref().unwrap().frame.sequence(), 4);
+    assert!(encode(5, 70).await.unwrap().reused_png);
 }
 
