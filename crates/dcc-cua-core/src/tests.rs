@@ -2110,7 +2110,7 @@ fn map_windows_unicode_typing_error_maps_invalid_and_send_input_failures() {
 
 mod sdk_action_contract;
 
-#[test]
+#[rstest]
 fn exact_live_png_preserves_odd_rows_alpha_and_rgb_digest() {
     let size = (513_u32, 257_u32);
     let mut source = Vec::new();
@@ -2148,4 +2148,5 @@ fn only_bounded_extra_startup_time_is_accepted() {
         assert_eq!(crate::parse_window_budget(value), expected);
     }
 }
+
 
