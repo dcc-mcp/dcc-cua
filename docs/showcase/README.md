@@ -51,6 +51,21 @@ to discover canonical operations and adapter routes.
 | [3ds Max GIF](3ds-max-modeling.gif) | 221,914 | `16d902825b5d9ceb6b88aeca7b7308fb5d947b78d5faf555bcdcf355c3f3332a` |
 | [3ds Max MP4](3ds-max-modeling.mp4) | 154,398 | `3c369663f12867ba9c0aeee8e5404bd633a49e13347187a9cc1e31c2718deb66` |
 
+## Pure Computer-Use Architectural Modeling in Blender (Antigravity + Gemini Neon Extra High + DCC-CUA + StageCut)
+
+A standalone **100% pure Computer-Use** architectural modeling demonstration recorded in **Google Antigravity** with **Gemini Neon (Extra High)** invoking `dcc-cua` (`v1.33.0`, native Windows WGC capture + guarded physical input) and rendered with **StageCut** (`dusk` Studio Backdrop, camera pan/zoom, restrained spotlights, adaptive captions, 30 fps H.264).
+
+- **Zero plugin / zero `bpy` scripting**: Built directly inside a live **Blender 5.1.1** window purely via guarded keyboard chords, numpad viewports, Edit-Mode curved/beveled mesh modeling, Auto-Smooth normals, and pointer drags — no `dcc-mcp-blender` bridge and no Python script execution.
+- **Final verified geometry**: `126` architectural mesh objects, `157,330` vertices, `152,986` quad faces (`311,964` triangles), `0` runtime errors, verified with a 360° viewport orbit and wireframe/topology pass.
+- **Native WGC & performance telemetry**: Verified via `scripts/measure_wgc_input.py` and documented alongside full protocol, microbenchmark, and shared-memory benchmarks in [`benchmarks/results/README.md`](../../benchmarks/results/README.md).
+
+| Asset | Purpose | Bytes | SHA-256 |
+| --- | --- | ---: | --- |
+| [Animated highlight GIF](blender-architecture-pure-cua.gif) | 4× looping highlight of the 43 s StageCut showcase | 1,990,929 | `683f3201cec3bb06c9dc01b09c64dcfd67016ad5aa07e619b70c478949b6b229` |
+| [Full StageCut showcase MP4](blender-architecture-pure-cua.mp4) | 43 s 1280 × 720 H.264 showcase (full modeling + 360° & wireframe check) | 2,163,428 | `993c9bc9bb3043dacf7b517e8d7624421436514b621c0d0e128ba58939ccb7b9` |
+| [360° vs reference WebP](blender-architecture-pure-cua-360.webp) | Multi-angle render vs reference architectural silhouette | 162,746 | `ec34edcf81af8b6a03600ac83931c975be90780411cc98d7127aa3cd3ee55896` |
+| Source full-bitrate StageCut MP4 (local master) | 43 s 1280 × 720 30 fps master | 13,989,352 | `f7345e9c83b843e7f30c4c3e133f52a7b286b0fc591dd7e05be769514c9cd8e6` |
+
 ## ImageGen interface reconstruction: a headphone product-video edit
 
 - [Generated source PNG](kdenlive-headphones-workflow.png): 1672 × 941 pixels, 1,627,554 bytes; exact copy of the selected built-in ImageGen output.
