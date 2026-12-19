@@ -222,6 +222,7 @@ EXPECTED_POLICY_STEPS = (
     {"run": "python -B -m unittest scripts.test_sdk_dependency_contract scripts.test_rust_layout"},
     {"run": "python -B -m unittest scripts.test_maya_uv_verify"},
     {"run": "python -B -m unittest scripts.test_cua_latency"},
+    {"run": "python -B -m unittest scripts.test_cua_private_display"},
     {"run": EXPECTED_HAKARI_COMMAND},
     {"run": "cargo fmt --all -- --check"},
 )
