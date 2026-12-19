@@ -158,23 +158,4 @@ pub(super) fn validate_execute_batch_params(params: &Value) -> Result<(), String
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn invalid_action_scope_lists_supported_values() {
-        let error = validate_execute_action_params(&json!({
-            "observation_id": "obs-1",
-            "action": {
-                "action": "unsupported",
-                "input_kind": "semantic",
-                "intent": "inspect"
-            }
-        }))
-        .unwrap_err();
-
-        assert!(error.contains("one of:"));
-        assert!(error.contains("click"));
-    }
-}
+mod tests;

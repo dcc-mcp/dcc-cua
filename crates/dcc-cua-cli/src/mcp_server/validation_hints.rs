@@ -111,35 +111,4 @@ pub(super) fn attach_validation_hint(payload: &mut Value, tool_name: &str, argum
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn browser_start_example_is_self_contained() {
-        let example = expected_example_for_tool(
-            "start_task",
-            &json!({"surface": "browser", "owned_browser_launch": {}}),
-        )
-        .unwrap();
-
-        assert_eq!(example["surface"], "browser");
-        assert_eq!(
-            example["allowed_browser_origins"],
-            json!(["https://example.com"])
-        );
-        assert_eq!(
-            example["allowed_methods"],
-            json!(["browser_snapshot", "browser_navigate"])
-        );
-        assert!(example["owned_browser_launch"].is_object());
-    }
-
-    #[test]
-    fn browser_task_call_examples_use_the_request_envelope() {
-        for method in ["browser_snapshot", "browser_navigate"] {
-            let example =
-                expected_example_for_tool("dcc_cua_task_call", &json!({"method": method})).unwrap();
-            assert!(example.pointer("/params/request").is_some());
-        }
-    }
-}
+mod tests;
