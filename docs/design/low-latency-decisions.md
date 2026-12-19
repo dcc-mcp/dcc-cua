@@ -40,6 +40,11 @@ indices and tokens, the document header and a count of the unfiltered nodes
 observed within the requested bounds. A missing match may also mean the
 provider or node budget did not expose it.
 
+The reactive reader stops if the process or window differs from the task.
+It requests review when the unfiltered count reaches the requested node limit,
+even if each requested name appears once. A second match could lie outside the
+returned tree. A complete read verifies only the requested control predicates.
+
 ```json
 {
   "task_id": "<current-task>",
