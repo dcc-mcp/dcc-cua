@@ -45,13 +45,13 @@ pub(crate) struct UiaReadback(WindowsUiaFallback);
 
 #[cfg(windows)]
 impl WindowsUiaFallback {
-    fn into_readback(self, mode: ReadbackMode) -> Option<UiaReadback> {
+    fn into_readback(self) -> Option<UiaReadback> {
         // Never race a pending action or a cancelled blocking worker.
-        let session = Arc::try_unwrap(self.session).ok()?.into_inner().ok()?;
-        let session = match mode {
-            ReadbackMode::ReuseWorker => session.into_readback()?,
-            ReadbackMode::UnusedShell => session.into_clean_readback()?,
-        };
+        let session = Arc::try_unwrap(self.session)
+            .ok()?
+            .into_inner()
+            .ok()?
+            .into_readback()?;
         Some(UiaReadback(Self {
             target: self.target,
             session: Arc::new(Mutex::new(session)),
@@ -122,12 +122,22 @@ impl WindowsUiaFallback {
             delivery_mode: action.delivery_mode.clone(),
             pattern_timeout_ms: None,
         };
+        let generation = dcc_cua_interrupt::interrupt_generation();
         let value = tokio::task::spawn_blocking(move || {
             let mut session = session
                 .lock()
                 .map_err(|_| backend_error("Windows UIA session lock was poisoned"))?;
             if preserve_snapshot {
                 session.perform_batch_step(&action)
+            } else if std::env::var_os("DCC_CUA_UIA_NATIVE_EDIT").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+            {
+                session.perform_with_edit_gate(&action, &|| {
+                    if dcc_cua_interrupt::interrupt_generation() != generation {
+                        return Err(UiaError::UserInterrupted);
+                    }
+                    crate::runtime::windows_platform_input_gate("native_edit")
+                })
             } else {
                 session.perform(&action)
             }
@@ -203,8 +213,10 @@ impl ComputerUseSession {
         action: &ComputerUseAction,
         result: &ComputerUseToolResult,
     ) -> Option<UiaReadback> {
-        let mode = confirmed_readback_mode(action, result)?;
-        self.windows_uia.take()?.into_readback(mode)
+        if !can_retain_readback(action, result) {
+            return None;
+        }
+        self.windows_uia.take()?.into_readback()
     }
 
     pub(crate) async fn visual_fallback_accessibility(
@@ -338,33 +350,18 @@ pub(crate) fn map_error(error: UiaError) -> ComputerUseError {
 }
 
 #[cfg(any(windows, test))]
-#[derive(Debug, PartialEq, Eq)]
-enum ReadbackMode {
-    ReuseWorker,
-    UnusedShell,
-}
-
-#[cfg(any(windows, test))]
-fn confirmed_readback_mode(
-    action: &ComputerUseAction,
-    result: &ComputerUseToolResult,
-) -> Option<ReadbackMode> {
-    if action.expected_file_path.is_some()
-        || action.expected_filter.is_some()
-        || result.status != ComputerUseToolStatus::Succeeded
-        || result.value["success"] != true
-        || result.value["status"] == "pending"
-    {
-        return None;
-    }
-    // Never retain a process that could have handled text or file paths.
-    match action.action.as_str() {
-        "click" | "toggle" if action.text.is_none() => Some(ReadbackMode::ReuseWorker),
-        "set_text" | "set_value" if action.delivery_mode.as_deref() == Some("background") => {
-            Some(ReadbackMode::UnusedShell)
-        }
-        _ => None,
-    }
+fn can_retain_readback(action: &ComputerUseAction, result: &ComputerUseToolResult) -> bool {
+    // Retain only a verifier that was never sent the input text or file paths.
+    let non_text = matches!(action.action.as_str(), "click" | "toggle") && action.text.is_none();
+    let native_edit = action.action == "set_text"
+        && action.delivery_mode.as_deref() == Some("background")
+        && result.value["windows_uia"]["native_edit_dispatched"] == true;
+    (non_text || native_edit)
+        && action.expected_file_path.is_none()
+        && action.expected_filter.is_none()
+        && result.status == ComputerUseToolStatus::Succeeded
+        && result.value["success"] == true
+        && result.value["status"] != "pending"
 }
 
 #[cfg(any(windows, test))]

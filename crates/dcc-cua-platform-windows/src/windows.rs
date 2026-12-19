@@ -250,8 +250,6 @@ pub struct UiaSession {
     buddy: Option<buddy_channel::Channel>,
     target: UiaTarget,
     worker: Option<UiaWorker>,
-    initial_shell: Option<IdleShell>,
-    readback_shell: Option<IdleShell>,
     snapshot: Option<SnapshotState>,
     /// The immediately previous snapshot, retained so a token omitted from an
     /// incremental projection can still be rebound to its current element.
@@ -265,8 +263,6 @@ impl UiaSession {
             target,
             buddy: buddy_channel::Channel::configured(target),
             worker: None,
-            initial_shell: None,
-            readback_shell: None,
             snapshot: None,
             previous_snapshot: None,
             root_activation_snapshot: None,
@@ -314,14 +310,6 @@ impl UiaSession {
             "max_depth": max_depth.clamp(1, 64),
             "max_nodes": max_nodes.clamp(1, 5_000),
         });
-        // Only opt in for clients expecting background form edits. Overlap
-        // PowerShell startup with this read, never with a dispatched write.
-        if self.readback_shell.is_none()
-            && std::env::var_os("DCC_CUA_UIA_PREWARM_READBACK").as_deref()
-                == Some(std::ffi::OsStr::new("1"))
-        {
-            self.readback_shell = IdleShell::spawn().ok();
-        }
         let first = self.request(&payload);
         let raw = retry_read_only_after_backend_failure(first, || {
             self.worker = None;
@@ -355,17 +343,6 @@ impl UiaSession {
         let worker = self.worker?;
         Some(Self {
             worker: Some(worker),
-            readback_shell: self.readback_shell,
-            ..Self::new(self.target)
-        })
-    }
-
-    /// Discard the worker that handled input and all action evidence. Only
-    /// an unused child waiting for its bootstrap script can cross this fence.
-    #[must_use]
-    pub fn into_clean_readback(self) -> Option<Self> {
-        Some(Self {
-            initial_shell: Some(self.readback_shell?),
             ..Self::new(self.target)
         })
     }
@@ -377,17 +354,28 @@ impl UiaSession {
     }
 
     pub fn perform(&mut self, action: &UiaAction) -> Result<Value, UiaError> {
-        self.perform_inner(action, false)
+        self.perform_inner(action, false, None)
+    }
+
+    /// Opt-in split dispatch. The caller must recheck interruption and the
+    /// desktop immediately before the native Edit mutation.
+    pub fn perform_with_edit_gate(
+        &mut self,
+        action: &UiaAction,
+        gate: &dyn Fn() -> Result<(), UiaError>,
+    ) -> Result<Value, UiaError> {
+        self.perform_inner(action, false, Some(gate))
     }
 
     pub fn perform_batch_step(&mut self, action: &UiaAction) -> Result<Value, UiaError> {
-        self.perform_inner(action, true)
+        self.perform_inner(action, true, None)
     }
 
     fn perform_inner(
         &mut self,
         action: &UiaAction,
         preserve_snapshot: bool,
+        edit_gate: Option<&dyn Fn() -> Result<(), UiaError>>,
     ) -> Result<Value, UiaError> {
         let history = &self.previous_snapshot;
         let state = self.snapshot.as_ref().ok_or_else(|| {
@@ -419,7 +407,7 @@ impl UiaSession {
         let action_name = normalized_action(&action.action)?;
         let delivery_mode = action.delivery_mode.as_deref().unwrap_or("background");
         let foreground_before = unsafe { GetForegroundWindow() } as usize;
-        let payload = json!({
+        let mut payload = json!({
             "mode": "act",
             "scope": self.scope(true),
             // Action lookup walks from the window root, while document-scoped
@@ -434,7 +422,6 @@ impl UiaSession {
                 "control_id": fence.control_id,
                 "action": action_name,
                 "delivery_mode": delivery_mode,
-                "text": action.text.as_deref().unwrap_or(""),
                 "checked": action.checked.unwrap_or(false),
                 "expected_file_path": action.expected_file_path,
                 "expected_filter": action.expected_filter,
@@ -444,7 +431,33 @@ impl UiaSession {
         let cursor_before = (delivery_mode == "background")
             .then(physical_cursor_position)
             .flatten();
-        let raw = self.request(&payload);
+        let mut native_edit_sent = false;
+        let raw = if let Some(gate) = edit_gate
+            && native_edit::eligible(self.target, &fence, action)
+        {
+            payload["mode"] = json!("prepare_native_edit");
+            self.request(&payload).and_then(|proof| {
+                ensure_ok(&proof)?;
+                if proof["route"] == "value_pattern" {
+                    payload["mode"] = json!("act");
+                    payload["action"]["text"] = json!(action.text);
+                    gate()?;
+                    return self.request(&payload);
+                }
+                let response = native_edit::dispatch(
+                    self.target,
+                    &fence,
+                    action.text.as_deref().unwrap(),
+                    &proof,
+                    gate,
+                )?;
+                native_edit_sent = true;
+                Ok(response)
+            })
+        } else {
+            payload["action"]["text"] = json!(action.text.as_deref().unwrap_or(""));
+            self.request(&payload)
+        };
         // Provider implementations may activate their window even when the
         // UIA client suppressed automatic focus. Observe this before restoration.
         let target_took_focus = if delivery_mode == "background" {
@@ -495,6 +508,9 @@ impl UiaSession {
                 return Err(error);
             }
         };
+        if native_edit_sent {
+            result["native_edit_dispatched"] = json!(true);
+        }
         if let Some(taken) = target_took_focus {
             result["target_foreground_before_restore"] = json!(taken);
             // This is an endpoint observation, distinct from the no-SendInput
@@ -692,10 +708,7 @@ impl UiaSession {
 
     fn request(&mut self, payload: &Value) -> Result<Value, UiaError> {
         if self.worker.is_none() {
-            self.worker = Some(match self.initial_shell.take() {
-                Some(shell) => UiaWorker::initialize(shell)?,
-                None => UiaWorker::start()?,
-            });
+            self.worker = Some(UiaWorker::start()?);
         }
         self.worker
             .as_mut()
@@ -1688,18 +1701,21 @@ pub(crate) struct UiaWorker {
 }
 
 mod buddy_channel;
+mod native_edit;
 mod uia_shell;
 
-// No request API by design. This process has never received a target, a
-// snapshot, a token, or even the UIA script. Never pool it across sessions.
-struct IdleShell(Option<Child>);
+impl UiaWorker {
+    pub(crate) fn start() -> Result<Self, UiaError> {
+        let command = uia_shell::command()?;
+        Self::start_with(&command)
+    }
 
-impl IdleShell {
-    fn spawn() -> Result<Self, UiaError> {
+    fn start_with(command: &std::path::Path) -> Result<Self, UiaError> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        Command::new(uia_shell::command()?)
+        let script = worker_script();
+        let child = Command::new(command)
             .args([
                 "-NoLogo",
                 "-NoProfile",
@@ -1711,29 +1727,15 @@ impl IdleShell {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map(|child| Self(Some(child)))
-            .map_err(|error| UiaError::BackendUnavailable(format!("start UIA worker: {error}")))
-    }
-}
-
-impl Drop for IdleShell {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-    }
-}
-
-impl UiaWorker {
-    pub(crate) fn start() -> Result<Self, UiaError> {
-        Self::initialize(IdleShell::spawn()?)
-    }
-
-    fn initialize(mut shell: IdleShell) -> Result<Self, UiaError> {
-        let script = worker_script();
-        let mut child = shell.0.take().expect("uninitialized UIA shell");
+            .spawn();
+        let mut child = match child {
+            Ok(child) => child,
+            Err(error) => {
+                return Err(UiaError::BackendUnavailable(format!(
+                    "start UIA worker: {error}"
+                )));
+            }
+        };
         let process_id = child.id();
         let mut stdin = child.stdin.take().expect("piped UIA stdin");
         let encoded_script = base64::engine::general_purpose::STANDARD.encode(script.as_bytes());

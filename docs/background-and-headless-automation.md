@@ -15,28 +15,33 @@ Consult `dcc-cua doctor` -> `execution_guidance` before selecting an automation 
 | 5 | `deterministic_task_script` | Depends on the steps | Depends on underlying steps | Check delivery modes before using coordinate or keyboard steps. |
 | 6 | `foreground_physical_input` | **Yes** | No | Last resort only for custom OpenGL/Vulkan viewports, drag-and-drop gestures, or UI without accessibility/DOM bindings on an unlocked console. |
 
-### Windows UIA readback for repeated form edits
+### Background edits in native Windows controls
 
-For a process dedicated to repeated background form edits, set
-`DCC_CUA_UIA_PREWARM_READBACK=1` in the local task host environment before
-starting `task-jsonl --via local`. The default is off. This trades one extra
-idle PowerShell child per Windows UIA session for less startup work on the
-next verification. First observations can get slower, so leave this off for
-one-shot tasks, read-only work and hosts with many concurrent sessions.
+For repeated non-secret form edits, the local task host can opt in with
+`DCC_CUA_UIA_NATIVE_EDIT=1`. The default is off. This applies to individual
+background `set_text` actions on ordinary native Win32 Edit controls with a
+stable handle-backed UIA identity. The ValuePattern route stays in the UIA
+worker. Password fields, credentials, file assertions, batches and foreground
+input are ineligible for native dispatch.
 
-The spare process waits for its bootstrap script without receiving any
-target or input. After a successful background `set_text` or `set_value`, the
-worker that received the text is discarded. The next read can initialize the
-unused child through the usual PID and protocol handshake. A fresh exact-window
-observation remains mandatory. The option grants no input or retry authority.
+The UIA worker checks the current control, ancestors and authorization fence
+without receiving the requested text. For the native fallback, the platform
+adapter rechecks interruption, desktop availability, window ownership, class,
+visibility, enabled state and styles before one bounded `WM_SETTEXT`. A
+timeout or unconfirmed delivery must never trigger an automatic retry.
 
-To compare builds, alternate them on the same dedicated test window and use
-one connection per block. Locate one enabled ordinary editor with
-`accessibility_snapshot`, set a different known value with its current token,
-then verify that value and the target in an independent `accessibility_snapshot`.
-Check the background delivery, cursor and foreground receipts on every edit.
-Measure the first cycle separately from later cycles, and time through verified
-readback. Keep the full sample distribution and any refusals or unknown results.
+On successful native delivery the same task can keep its verifier for a fresh
+observation. Previous tokens are discarded. Normal observations can contain
+the visible value. No worker or token is shared across tasks.
+
+Measure through independent readback. On a dedicated test window, locate the
+enabled editor using `accessibility_snapshot`, change a known non-secret value
+using the current token, then verify the exact target and value in a new
+`accessibility_snapshot`. Check `result.windows_uia.native_edit_dispatched`,
+cursor and foreground evidence. Separate the first cycle from subsequent
+cycles on that connection. Use `dcc_cua_metrics` for method counts and
+`history --traffic benchmark --recent 0` with an isolated diagnostics directory
+for task totals. These aggregates cannot recover exact per-edit percentiles.
 
 ## 2. Deterministic Macro Replay (`dcc-cua task-script`)
 
