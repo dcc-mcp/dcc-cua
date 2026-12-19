@@ -43,7 +43,7 @@ impl Nv12FrameConverter {
     /// Create a reusable NV12 converter for even output dimensions `(width, height)`.
     pub fn new(width: u32, height: u32, matrix: Nv12ColorMatrix) -> ShowcaseResult<Self> {
         let (width, height) = (width as usize, height as usize);
-        if width == 0 || height == 0 || width % 2 != 0 || height % 2 != 0 {
+        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
             return Err(capture_error(
                 "NV12 converter requires non-zero even width and height",
             ));

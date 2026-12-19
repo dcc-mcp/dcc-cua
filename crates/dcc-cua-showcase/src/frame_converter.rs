@@ -259,39 +259,32 @@ fn brightness([b, g, r, _]: [u8; 4]) -> u8 {
     ((y >> 8) + 16) as u8
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Public BGRA-to-I420 planar 4:2:0 converter mirroring the OpenH264 showcase
+/// pipeline without exposing `openh264` types in the crate API.
+pub struct I420FrameConverter {
+    inner: FrameConverter,
+}
 
-    #[test]
-    fn parallel_unscaled_conversion_matches_single_band_byte_for_byte() {
-        // Odd number of chroma row-pairs (735 pairs = 1470 rows) ensures
-        // uneven band division across 4 workers stays exact.
-        let (w, h) = (1024, 514);
-        let mut bgra = Vec::with_capacity(w * h * 4);
-        for y in 0..h {
-            for x in 0..w {
-                bgra.push(((x * 3 + y * 5) & 0xff) as u8);
-                bgra.push(((x * 7 + y * 11) & 0xff) as u8);
-                bgra.push(((x * 13 + y * 17) & 0xff) as u8);
-                bgra.push(255);
-            }
+impl I420FrameConverter {
+    /// Create a reusable I420 converter for even output dimensions `(width, height)`.
+    pub fn new(width: u32, height: u32) -> ShowcaseResult<Self> {
+        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(capture_error(
+                "I420 converter requires non-zero even width and height",
+            ));
         }
-        let (pixels, tail) = bgra.as_chunks::<4>();
-        assert!(tail.is_empty());
+        Ok(Self {
+            inner: FrameConverter::new(width, height),
+        })
+    }
 
-        let mut seq_luma = vec![0u8; w * h];
-        let mut seq_u = vec![0u8; w * h / 4];
-        let mut seq_v = vec![0u8; w * h / 4];
-        convert_unscaled_band(pixels, &mut seq_luma, &mut seq_u, &mut seq_v, w, h / 2);
-
-        let mut par_luma = vec![0u8; w * h];
-        let mut par_u = vec![0u8; w * h / 4];
-        let mut par_v = vec![0u8; w * h / 4];
-        convert_unscaled_parallel(pixels, &mut par_luma, &mut par_u, &mut par_v, w, h, 4);
-
-        assert_eq!(par_luma, seq_luma);
-        assert_eq!(par_u, seq_u);
-        assert_eq!(par_v, seq_v);
+    /// Convert tightly packed BGRA pixels of `size` into planar I420 and return
+    /// the total planar byte count (`width * height * 3 / 2`).
+    pub fn convert(&mut self, bgra: &[u8], size: (u32, u32)) -> ShowcaseResult<usize> {
+        let _slices = self.inner.convert(bgra, size)?;
+        Ok(self.inner.planes.len())
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -30,7 +30,7 @@ pub(super) struct LayerUpdatePlan {
 }
 
 impl LayerUpdatePlan {
-    #[cfg(test)]
+    #[allow(dead_code)]
     #[must_use]
     pub(super) const fn is_noop(self) -> bool {
         !self.repaint_geometry && !self.repaint_content && self.update_compositor_alpha.is_none()
@@ -75,13 +75,13 @@ impl AnimationLayerState {
         }
     }
 
-    #[cfg(test)]
+    #[allow(dead_code)]
     #[must_use]
     pub(super) const fn stats(&self) -> AnimationLayerStats {
         self.stats
     }
 
-    #[cfg(test)]
+    #[allow(dead_code)]
     #[must_use]
     pub(super) const fn current_alpha(&self) -> u8 {
         self.current_alpha

@@ -6,8 +6,10 @@
 //! 5x–10x vs lossless PNG and encode in a few milliseconds without adding any
 //! third-party crate dependencies.
 
+use std::cell::RefCell;
 use std::ffi::c_void;
 use std::ptr;
+use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
@@ -135,7 +137,7 @@ impl Drop for ComPtr {
 }
 
 struct Ole32 {
-    module: HMODULE,
+    _module: HMODULE,
     co_init: CoInitializeExFn,
     co_uninit: CoUninitializeFn,
     co_create: CoCreateInstanceFn,
@@ -143,7 +145,17 @@ struct Ole32 {
     get_hglobal: GetHGlobalFromStreamFn,
 }
 
+// SAFETY: `Ole32` stores only an immutable process-lifetime DLL module handle
+// and immutable resolved Win32 function pointers.
+unsafe impl Send for Ole32 {}
+unsafe impl Sync for Ole32 {}
+
 impl Ole32 {
+    fn global() -> Result<&'static Self, String> {
+        static OLE32: OnceLock<Result<Ole32, String>> = OnceLock::new();
+        OLE32.get_or_init(Self::load).as_ref().map_err(Clone::clone)
+    }
+
     fn load() -> Result<Self, String> {
         let wide: Vec<u16> = "ole32.dll\0".encode_utf16().collect();
         let module = unsafe { LoadLibraryW(wide.as_ptr()) };
@@ -158,7 +170,7 @@ impl Ole32 {
             };
             let res = (|| {
                 Ok(Self {
-                    module,
+                    _module: module,
                     co_init: std::mem::transmute::<*const c_void, CoInitializeExFn>(get(
                         b"CoInitializeEx\0",
                     )?),
@@ -184,14 +196,114 @@ impl Ole32 {
     }
 }
 
-impl Drop for Ole32 {
+struct ThreadWicState {
+    factory: ComPtr,
+    scratch_bgr24: Vec<u8>,
+    ole: &'static Ole32,
+    owns_com: bool,
+}
+
+impl Drop for ThreadWicState {
     fn drop(&mut self) {
-        if !self.module.is_null() {
-            unsafe {
-                FreeLibrary(self.module);
-            }
+        // Release the COM factory BEFORE calling CoUninitialize on thread exit.
+        self.factory = ComPtr(ptr::null_mut());
+        if self.owns_com {
+            unsafe { (self.ole.co_uninit)() };
         }
     }
+}
+
+impl ThreadWicState {
+    fn init(ole: &'static Ole32) -> Result<Self, String> {
+        let hr_init = unsafe { (ole.co_init)(ptr::null(), COINIT_MULTITHREADED) };
+        let owns_com = if hr_init >= 0 {
+            true
+        } else if hr_init == RPC_E_CHANGED_MODE {
+            false
+        } else {
+            return Err(format!(
+                "wic_jpeg: CoInitializeEx failed (0x{:08x})",
+                hr_init as u32
+            ));
+        };
+        let mut factory_raw: *mut c_void = ptr::null_mut();
+        let hr_factory = unsafe {
+            (ole.co_create)(
+                &CLSID_WIC_IMAGING_FACTORY,
+                ptr::null_mut(),
+                CLSCTX_INPROC_SERVER,
+                &IID_IWIC_IMAGING_FACTORY,
+                &mut factory_raw,
+            )
+        };
+        if hr_factory < 0 {
+            if owns_com {
+                unsafe { (ole.co_uninit)() };
+            }
+            return Err(format!(
+                "wic_jpeg: CoCreateInstance(CLSID_WICImagingFactory) failed (HRESULT 0x{:08x})",
+                hr_factory as u32
+            ));
+        }
+        let Some(factory) = ComPtr::new(factory_raw) else {
+            if owns_com {
+                unsafe { (ole.co_uninit)() };
+            }
+            return Err("wic_jpeg: null imaging factory".into());
+        };
+        Ok(Self {
+            factory,
+            scratch_bgr24: Vec::new(),
+            ole,
+            owns_com,
+        })
+    }
+}
+
+thread_local! {
+    static THREAD_WIC: RefCell<Option<ThreadWicState>> = const { RefCell::new(None) };
+}
+
+fn pack_bgra_to_bgr24_into(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    src_stride_bytes: usize,
+    out: &mut Vec<u8>,
+) -> Option<u32> {
+    if width == 0 || height == 0 {
+        return None;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let min_src_row = w.checked_mul(4)?;
+    if src_stride_bytes < min_src_row {
+        return None;
+    }
+    let required = src_stride_bytes
+        .checked_mul(h - 1)?
+        .checked_add(min_src_row)?;
+    if bgra.len() < required {
+        return None;
+    }
+    let dst_stride = w.checked_mul(3)?.div_ceil(4).checked_mul(4)?;
+    let total = dst_stride.checked_mul(h)?;
+    out.resize(total, 0);
+    for y in 0..h {
+        let src_row = &bgra[y * src_stride_bytes..y * src_stride_bytes + min_src_row];
+        let dst_row = &mut out[y * dst_stride..y * dst_stride + w * 3];
+        for (src_px, dst_px) in src_row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst_row.as_chunks_mut::<3>().0)
+        {
+            dst_px[0] = src_px[0];
+            dst_px[1] = src_px[1];
+            dst_px[2] = src_px[2];
+        }
+    }
+    u32::try_from(dst_stride).ok()
 }
 
 /// Pack 32-bit BGRA rows into 24-bit BGR rows padded to a 4-byte stride for WIC.
@@ -211,7 +323,9 @@ pub fn bgra_to_bgr24_padded(
     if src_stride_bytes < min_src_row {
         return None;
     }
-    let required = src_stride_bytes.checked_mul(h - 1)?.checked_add(min_src_row)?;
+    let required = src_stride_bytes
+        .checked_mul(h - 1)?
+        .checked_add(min_src_row)?;
     if bgra.len() < required {
         return None;
     }
@@ -220,7 +334,12 @@ pub fn bgra_to_bgr24_padded(
     for y in 0..h {
         let src_row = &bgra[y * src_stride_bytes..y * src_stride_bytes + min_src_row];
         let dst_row = &mut out[y * dst_stride..y * dst_stride + w * 3];
-        for (src_px, dst_px) in src_row.chunks_exact(4).zip(dst_row.chunks_exact_mut(3)) {
+        for (src_px, dst_px) in src_row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(dst_row.as_chunks_mut::<3>().0)
+        {
             dst_px[0] = src_px[0];
             dst_px[1] = src_px[1];
             dst_px[2] = src_px[2];
@@ -231,7 +350,10 @@ pub fn bgra_to_bgr24_padded(
 
 fn check_hr(step: &str, hr: i32) -> Result<(), String> {
     if hr < 0 {
-        Err(format!("wic_jpeg: {step} failed (HRESULT 0x{:08x})", hr as u32))
+        Err(format!(
+            "wic_jpeg: {step} failed (HRESULT 0x{:08x})",
+            hr as u32
+        ))
     } else {
         Ok(())
     }
@@ -248,53 +370,50 @@ pub fn encode_bgra_to_wic_jpeg(
     src_stride_bytes: usize,
     quality: f32,
 ) -> Result<Vec<u8>, String> {
-    let (stride, bgr24) = bgra_to_bgr24_padded(bgra, width, height, src_stride_bytes)
-        .ok_or_else(|| "wic_jpeg: invalid BGRA dimensions or stride".to_owned())?;
     let clamped_quality = if quality.is_finite() {
         quality.clamp(0.10, 1.00)
     } else {
         DEFAULT_WIC_JPEG_QUALITY
     };
 
-    let ole = Ole32::load()?;
-    let hr_init = unsafe { (ole.co_init)(ptr::null(), COINIT_MULTITHREADED) };
-    let need_uninit = if hr_init >= 0 {
-        true
-    } else if hr_init == RPC_E_CHANGED_MODE {
-        false
-    } else {
-        return Err(format!(
-            "wic_jpeg: CoInitializeEx failed (0x{:08x})",
-            hr_init as u32
-        ));
-    };
-
-    struct ComGuard<'a>(&'a Ole32, bool);
-    impl Drop for ComGuard<'_> {
-        fn drop(&mut self) {
-            if self.1 {
-                unsafe { (self.0.co_uninit)() };
-            }
+    let ole = Ole32::global()?;
+    THREAD_WIC.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(ThreadWicState::init(ole)?);
         }
-    }
-    let _com_guard = ComGuard(&ole, need_uninit);
+        let state = slot.as_mut().expect("initialized thread WIC state");
+        let stride = pack_bgra_to_bgr24_into(
+            bgra,
+            width,
+            height,
+            src_stride_bytes,
+            &mut state.scratch_bgr24,
+        )
+        .ok_or_else(|| "wic_jpeg: invalid BGRA dimensions or stride".to_owned())?;
+        encode_bgr24_with_factory(
+            ole,
+            &state.factory,
+            &state.scratch_bgr24,
+            width,
+            height,
+            stride,
+            clamped_quality,
+        )
+    })
+}
 
+fn encode_bgr24_with_factory(
+    ole: &Ole32,
+    factory: &ComPtr,
+    bgr24: &[u8],
+    width: u32,
+    height: u32,
+    stride: u32,
+    clamped_quality: f32,
+) -> Result<Vec<u8>, String> {
     unsafe {
-        // 1. IWICImagingFactory
-        let mut factory_raw: *mut c_void = ptr::null_mut();
-        check_hr(
-            "CoCreateInstance(CLSID_WICImagingFactory)",
-            (ole.co_create)(
-                &CLSID_WIC_IMAGING_FACTORY,
-                ptr::null_mut(),
-                CLSCTX_INPROC_SERVER,
-                &IID_IWIC_IMAGING_FACTORY,
-                &mut factory_raw,
-            ),
-        )?;
-        let factory = ComPtr::new(factory_raw).ok_or("wic_jpeg: null imaging factory")?;
-
-        // 2. CreateStreamOnHGlobal(NULL, TRUE, &stream)
+        // 1. CreateStreamOnHGlobal(NULL, TRUE, &stream)
         let mut stream_raw: *mut c_void = ptr::null_mut();
         check_hr(
             "CreateStreamOnHGlobal",
@@ -303,8 +422,12 @@ pub fn encode_bgra_to_wic_jpeg(
         let stream = ComPtr::new(stream_raw).ok_or("wic_jpeg: null HGLOBAL stream")?;
 
         // 3. IWICImagingFactory::CreateEncoder (slot 8)
-        type CreateEncoderFn =
-            unsafe extern "system" fn(*mut c_void, *const Guid, *const Guid, *mut *mut c_void) -> i32;
+        type CreateEncoderFn = unsafe extern "system" fn(
+            *mut c_void,
+            *const Guid,
+            *const Guid,
+            *mut *mut c_void,
+        ) -> i32;
         let create_encoder: CreateEncoderFn = std::mem::transmute(factory.vtable_entry(8));
         let mut encoder_raw: *mut c_void = ptr::null_mut();
         check_hr(
@@ -323,7 +446,11 @@ pub fn encode_bgra_to_wic_jpeg(
         let encoder_init: EncoderInitFn = std::mem::transmute(encoder.vtable_entry(3));
         check_hr(
             "IWICBitmapEncoder::Initialize",
-            encoder_init(encoder.as_ptr(), stream.as_ptr(), WIC_BITMAP_ENCODER_NO_CACHE),
+            encoder_init(
+                encoder.as_ptr(),
+                stream.as_ptr(),
+                WIC_BITMAP_ENCODER_NO_CACHE,
+            ),
         )?;
 
         // 5. IWICBitmapEncoder::CreateNewFrame (slot 10)
@@ -413,9 +540,15 @@ pub fn encode_bgra_to_wic_jpeg(
         // 11. IWICBitmapFrameEncode::Commit (slot 12) + IWICBitmapEncoder::Commit (slot 11)
         type CommitFn = unsafe extern "system" fn(*mut c_void) -> i32;
         let frame_commit: CommitFn = std::mem::transmute(frame.vtable_entry(12));
-        check_hr("IWICBitmapFrameEncode::Commit", frame_commit(frame.as_ptr()))?;
+        check_hr(
+            "IWICBitmapFrameEncode::Commit",
+            frame_commit(frame.as_ptr()),
+        )?;
         let encoder_commit: CommitFn = std::mem::transmute(encoder.vtable_entry(11));
-        check_hr("IWICBitmapEncoder::Commit", encoder_commit(encoder.as_ptr()))?;
+        check_hr(
+            "IWICBitmapEncoder::Commit",
+            encoder_commit(encoder.as_ptr()),
+        )?;
 
         // 12. Extract encoded bytes from backing HGLOBAL
         let mut hglobal: *mut c_void = ptr::null_mut();
@@ -450,59 +583,4 @@ pub fn encode_bgra_to_wic_jpeg(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn wic_encodes_1920x1080_bgra_into_compact_valid_jpeg() {
-        let (w, h) = (1920u32, 1080u32);
-        let mut bgra = vec![0u8; (w * h * 4) as usize];
-        for y in 0..h {
-            for x in 0..w {
-                let i = ((y * w + x) * 4) as usize;
-                bgra[i] = ((x * 255) / w) as u8;
-                bgra[i + 1] = ((y * 255) / h) as u8;
-                bgra[i + 2] = (((x + y) * 127) / (w + h)) as u8;
-                bgra[i + 3] = 255;
-            }
-        }
-        let started = std::time::Instant::now();
-        let jpeg = encode_bgra_to_wic_jpeg(&bgra, w, h, (w * 4) as usize, 0.75)
-            .expect("WIC JPEG encode should succeed on Windows");
-        let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
-        assert!(jpeg.starts_with(&[0xFF, 0xD8]), "missing JPEG SOI");
-        assert!(jpeg.ends_with(&[0xFF, 0xD9]), "missing JPEG EOI");
-        // Smooth 1920x1080 frame compresses from 8.29 MB raw BGRA to well under 150 KB.
-        assert!(
-            jpeg.len() < 200_000,
-            "unexpectedly large JPEG: {} bytes (elapsed {:.2} ms)",
-            jpeg.len(),
-            elapsed_ms
-        );
-    }
-
-    #[test]
-    fn quality_parameter_controls_output_size() {
-        let (w, h) = (640u32, 360u32);
-        let mut bgra = vec![0u8; (w * h * 4) as usize];
-        // Textured checker + gradient pattern so quality differences clearly show up.
-        for y in 0..h {
-            for x in 0..w {
-                let i = ((y * w + x) * 4) as usize;
-                let hi = (((x / 4) ^ (y / 4)) & 1) as u8 * 180;
-                bgra[i] = hi.wrapping_add((x & 0x3F) as u8);
-                bgra[i + 1] = hi.wrapping_add((y & 0x3F) as u8);
-                bgra[i + 2] = 255u8.saturating_sub(hi);
-                bgra[i + 3] = 255;
-            }
-        }
-        let low = encode_bgra_to_wic_jpeg(&bgra, w, h, (w * 4) as usize, 0.35).unwrap();
-        let high = encode_bgra_to_wic_jpeg(&bgra, w, h, (w * 4) as usize, 0.95).unwrap();
-        assert!(
-            low.len() < high.len(),
-            "expected q=0.35 ({}) < q=0.95 ({})",
-            low.len(),
-            high.len()
-        );
-    }
-}
+mod tests;

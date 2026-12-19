@@ -389,28 +389,6 @@ struct NativeBackend<G, I> {
     rejection: Option<RejectedFenceDiagnostic>,
 }
 
-#[cfg(test)]
-fn check_physical_fence(
-    fence: WindowsPhysicalInputFence,
-    point: Option<(i32, i32)>,
-    gate: impl FnMut() -> Result<(), UiaError>,
-    interrupted: impl FnMut() -> bool,
-    read_proof: impl FnOnce() -> Result<(ExactWindowPixelEvidence, bool, bool), Reason>,
-    read_desktop: impl FnOnce() -> [i32; 4],
-    read_final_state: impl FnOnce() -> Result<ExactWindowNativeState, Reason>,
-) -> Result<(), Reason> {
-    check_physical_fence_with_pre_gate(
-        fence,
-        point,
-        true,
-        gate,
-        interrupted,
-        read_proof,
-        read_desktop,
-        read_final_state,
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 fn check_physical_fence_with_pre_gate(
     fence: WindowsPhysicalInputFence,
@@ -604,7 +582,11 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
             }
         };
         let pin_click_point = match events {
-            [Event::Move(x, y), Event::Mouse(_, false), Event::Mouse(_, true)] => Some((*x, *y)),
+            [
+                Event::Move(x, y),
+                Event::Mouse(_, false),
+                Event::Mouse(_, true),
+            ] => Some((*x, *y)),
             _ => None,
         };
         let releases_only =

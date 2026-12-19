@@ -28,6 +28,7 @@ mod input_timeline;
 mod stage_timer;
 pub use input_timeline::{InputKind, InputSample, InputTimeline, RecordedAction};
 mod frame_converter;
+pub use frame_converter::I420FrameConverter;
 mod master;
 use capture_manifest::CaptureManifest;
 pub mod audio_track;

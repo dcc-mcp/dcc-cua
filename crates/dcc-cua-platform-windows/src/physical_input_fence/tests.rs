@@ -22,6 +22,27 @@ fn fence() -> WindowsPhysicalInputFence {
 
 type RecordedMutation = (bool, Vec<Event>, Option<(i32, i32)>);
 
+fn check_physical_fence(
+    fence: WindowsPhysicalInputFence,
+    point: Option<(i32, i32)>,
+    gate: impl FnMut() -> Result<(), UiaError>,
+    interrupted: impl FnMut() -> bool,
+    read_proof: impl FnOnce() -> Result<(ExactWindowPixelEvidence, bool, bool), Reason>,
+    read_desktop: impl FnOnce() -> [i32; 4],
+    read_final_state: impl FnOnce() -> Result<ExactWindowNativeState, Reason>,
+) -> Result<(), Reason> {
+    check_physical_fence_with_pre_gate(
+        fence,
+        point,
+        true,
+        gate,
+        interrupted,
+        read_proof,
+        read_desktop,
+        read_final_state,
+    )
+}
+
 #[rstest]
 #[case("uncovered", true)]
 #[case("covered", false)]
@@ -1438,7 +1459,7 @@ fn first_move_compensates_for_press_guard_but_keeps_the_timeline() {
     assert_eq!(DragPacer::after_press(1, 100, 200, 2).deadline(1), 200);
 }
 
-#[test]
+#[rstest]
 fn cached_keyboard_proof_respects_ttl_fence_identity_and_live_kernel_checks() {
     let base_fence = fence();
     let backend = FakeBackend::new();
@@ -1505,7 +1526,7 @@ fn cached_keyboard_proof_respects_ttl_fence_identity_and_live_kernel_checks() {
     assert_eq!(err, Reason::BoundsChanged);
 }
 
-#[test]
+#[rstest]
 fn numpad_viewport_keys_are_accepted_in_guarded_key_sequences() {
     let mut backend = FakeBackend::new();
     let steps = [
@@ -1522,7 +1543,7 @@ fn numpad_viewport_keys_are_accepted_in_guarded_key_sequences() {
     assert_eq!(backend.mutations.len(), 6);
 }
 
-#[test]
+#[rstest]
 fn run_key_sequence_batch_coalesces_contiguous_steps_and_checks_final_once() {
     let mut backend = FakeBackend::new();
     let seq_a = ["A", "B"].map(String::from);
@@ -1541,7 +1562,7 @@ fn run_key_sequence_batch_coalesces_contiguous_steps_and_checks_final_once() {
     assert_eq!(backend.check_count, 6);
 }
 
-#[test]
+#[rstest]
 fn run_key_sequence_batch_preserves_completed_steps_on_mid_batch_frame_loss() {
     let mut backend = FakeBackend::new();
     let seq_a = ["A", "B"].map(String::from);

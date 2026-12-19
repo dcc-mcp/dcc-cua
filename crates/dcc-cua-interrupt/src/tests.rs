@@ -30,7 +30,7 @@ fn listener_is_deduplicated_and_woken_on_broadcast() {
     register_interrupt_listener(record_listener_call);
     let _ = broadcast_interrupt();
     let after = LISTENER_CALLS.load(Ordering::Acquire);
-    assert!(after >= before + 1);
+    assert!(after > before);
     assert!(after < before + 2, "duplicate listener must not fire twice");
 }
 

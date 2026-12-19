@@ -283,6 +283,7 @@ fn native_source_matches_target(source: NativeFrameSource, route: ExactWindowCap
     )
 }
 
+#[allow(clippy::large_enum_variant)]
 enum WindowsLiveCapture {
     Prepared(dcc_cua_platform_windows::capture_preparation::PreparedEvidenceGuard),
     Persistent(dcc_cua_platform_windows::PersistentWgcCapture),

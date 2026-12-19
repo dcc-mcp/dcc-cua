@@ -71,7 +71,7 @@ fn convert_row<const N: usize>(
     source: &[[u8; 4]],
     columns: Option<&[usize]>,
     output: &mut [[u8; N]],
-    mut hasher: Option<&mut dcc_cua_protocol::visual_servo::RgbDigestHasher>,
+    hasher: Option<&mut dcc_cua_protocol::visual_servo::RgbDigestHasher>,
     convert: impl Fn([u8; 4]) -> [u8; N],
 ) {
     if let Some(columns) = columns {
@@ -87,7 +87,7 @@ fn convert_row<const N: usize>(
             }
         }
     } else {
-        if let Some(hasher) = hasher.as_deref_mut() {
+        if let Some(hasher) = hasher {
             hasher.push_pixels(source);
         }
         for (pixel, &bgra) in output.iter_mut().zip(source) {
