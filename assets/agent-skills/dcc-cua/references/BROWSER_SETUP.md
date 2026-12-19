@@ -77,6 +77,53 @@ example as permission or expose a task's private credentials.
 
 ## Recover within the authorized task
 
+For an isolated browser task, grant the exact origins and browser methods in
+one start_task request. This complete read-only and navigation scope requires
+allowed_browser_origins for owned_browser_launch:
+
+~~~json
+{
+  "application_label": "ExampleBrowser",
+  "owned_browser_launch": {
+    "browser": "chromium",
+    "profile": "isolated_new"
+  },
+  "surface": "browser",
+  "observation_mode": "semantic",
+  "allowed_methods": ["browser_snapshot", "browser_navigate"],
+  "allowed_actions": [],
+  "allowed_browser_origins": ["https://example.com"]
+}
+~~~
+
+After start_task returns its task ID, browser methods use a request envelope
+inside params:
+
+~~~json
+{
+  "task_id": "<task_id>",
+  "method": "browser_snapshot",
+  "params": {
+    "request": {}
+  }
+}
+~~~
+
+Navigation uses the same envelope and an exact origin already present in
+allowed_browser_origins:
+
+~~~json
+{
+  "task_id": "<task_id>",
+  "method": "browser_navigate",
+  "params": {
+    "request": {
+      "url": "https://example.com"
+    }
+  }
+}
+~~~
+
 For `task_authorization_out_of_scope`, compare the refused target, method,
 action and origin with the task grant. If existing user authorization covers the
 missing step, create a correctly scoped replacement task and fresh observation;

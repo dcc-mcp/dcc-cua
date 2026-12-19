@@ -12,7 +12,10 @@ fn validate_action_object(
         .and_then(Value::as_str)
         .is_none_or(|value| !TrustedTaskActionScope::NATIVE_ACTIONS.contains(&value))
     {
-        return Err(format!("{prefix}.action must be a supported native action"));
+        return Err(format!(
+            "{prefix}.action must be one of: {}",
+            TrustedTaskActionScope::NATIVE_ACTIONS.join(", ")
+        ));
     }
     if !matches!(
         action.get("input_kind").and_then(Value::as_str),
@@ -152,4 +155,26 @@ pub(super) fn validate_execute_batch_params(params: &Value) -> Result<(), String
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn invalid_action_scope_lists_supported_values() {
+        let error = validate_execute_action_params(&json!({
+            "observation_id": "obs-1",
+            "action": {
+                "action": "unsupported",
+                "input_kind": "semantic",
+                "intent": "inspect"
+            }
+        }))
+        .unwrap_err();
+
+        assert!(error.contains("one of:"));
+        assert!(error.contains("click"));
+    }
 }
