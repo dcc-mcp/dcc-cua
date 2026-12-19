@@ -1,7 +1,7 @@
 #[cfg(any(not(windows), test))]
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dcc_cua_interrupt::{interrupt_generation, interrupt_generation_changed};
@@ -201,6 +201,7 @@ pub(crate) struct LiveObservationFrame {
     captured_at_ms: u128,
     captured_at: Instant,
     provenance: FrameCaptureProvenance,
+    rgb_digest: OnceLock<u64>,
 }
 
 impl LiveObservationFrame {
@@ -224,6 +225,7 @@ impl LiveObservationFrame {
                 }),
             captured_at,
             provenance: FrameCaptureProvenance::Portable,
+            rgb_digest: OnceLock::new(),
         }
     }
 
@@ -260,6 +262,20 @@ impl LiveObservationFrame {
 
     pub(crate) fn encoded_png(&self) -> Option<&[u8]> {
         self.encoded_png.as_deref()
+    }
+
+    pub(crate) fn cached_rgb_digest(&self) -> Option<u64> {
+        self.rgb_digest.get().copied()
+    }
+
+    pub(crate) fn rgb_digest(&self) -> u64 {
+        *self
+            .rgb_digest
+            .get_or_init(|| dcc_cua_protocol::visual_servo::bgra_rgb_digest(&self.bgra))
+    }
+
+    pub(crate) fn seed_rgb_digest(&self, digest: u64) {
+        let _ = self.rgb_digest.set(digest);
     }
 
     pub(crate) fn shared_bgra(&self) -> Arc<[u8]> {
@@ -788,6 +804,7 @@ pub(crate) struct CachedLivePng {
     pub(crate) frame: Arc<LiveObservationFrame>,
     pub(crate) dimensions: (u32, u32),
     pub(crate) rgb: bool,
+    pub(crate) source_digest: u64,
     pub(crate) digest: u64,
     pub(crate) png: Arc<[u8]>,
 }
@@ -798,7 +815,10 @@ pub(crate) type EncodedPngCache = Arc<Mutex<Option<CachedLivePng>>>;
 // withdraw an unconsumed request.
 #[cfg(windows)]
 #[derive(Default, Clone)]
-struct FrameRefresh(Arc<AtomicBool>);
+struct FrameRefresh {
+    requested: Arc<AtomicBool>,
+    wake: Arc<Mutex<Option<std::sync::mpsc::SyncSender<Option<i64>>>>>,
+}
 
 #[cfg(windows)]
 impl FrameRefresh {
@@ -812,16 +832,30 @@ impl FrameRefresh {
         } else if after_input {
             Duration::from_millis(12)
         } else {
-            (cadence * 2).max(Duration::from_millis(75))
+            (cadence + Duration::from_millis(12)).max(Duration::from_millis(40))
         }
     }
 
     fn is_requested(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.requested.load(Ordering::Acquire)
     }
 
     fn take(&self) -> bool {
-        self.0.swap(false, Ordering::AcqRel)
+        self.requested.swap(false, Ordering::AcqRel)
+    }
+
+    fn set_wake(&self, sender: Option<std::sync::mpsc::SyncSender<Option<i64>>>) {
+        if let Ok(mut guard) = self.wake.lock() {
+            *guard = sender;
+        }
+    }
+
+    fn notify_wake(&self) {
+        if let Ok(guard) = self.wake.lock()
+            && let Some(sender) = guard.as_ref()
+        {
+            let _ = sender.try_send(None);
+        }
     }
 
     async fn while_waiting<T>(
@@ -840,8 +874,9 @@ impl FrameRefresh {
             biased;
             result = &mut ready => result,
             _ = tokio::time::sleep(delay) => {
-                self.0.store(true, Ordering::Release);
-                let _guard = Pending(&self.0);
+                self.requested.store(true, Ordering::Release);
+                self.notify_wake();
+                let _guard = Pending(&self.requested);
                 ready.await
             }
         }
