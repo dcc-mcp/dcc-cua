@@ -274,6 +274,7 @@ pub(super) async fn handle_execute_action(
         }
     }
     require_keyboard_raw_input_grant(&action, host.allow_raw_input)?;
+    let feedback = buddy::FeedbackIntent::authorized(&action);
     if let Some(handle) = action.secret_handle.clone() {
         let secret = require_secret_vault(security_services)?
             .resolve(&handle)
@@ -299,8 +300,13 @@ pub(super) async fn handle_execute_action(
         host.session.capture_window_list_snapshot()
     })
     .await;
-    let interaction =
-        buddy::InteractionGuard::begin_window_action(buddy_client, &session_id, host, &action);
+    let interaction = buddy::InteractionGuard::begin_window_action(
+        buddy_client,
+        &session_id,
+        host,
+        &action,
+        feedback,
+    );
     let yield_guard = buddy::OverlayYieldGuard::yield_if_pixels_only(
         buddy_client,
         host.observation_mode,
@@ -320,7 +326,7 @@ pub(super) async fn handle_execute_action(
         result
     };
     if let Some(guard) = interaction {
-        guard.finish(result.is_ok());
+        guard.finish_window_action(host, result.as_ref().ok());
     }
     let mut result = result?;
     let action_id = format!("cua-action-{}", Uuid::new_v4());
@@ -808,6 +814,7 @@ pub(super) async fn handle_execute_batch(
                 return Ok(action_confirmation_refusal(outcome));
             }
         }
+        let feedback = buddy::FeedbackIntent::authorized(&step);
         if let Some(handle) = step.secret_handle.clone() {
             let secret = require_secret_vault(security_services)?
                 .resolve(&handle)
@@ -820,7 +827,7 @@ pub(super) async fn handle_execute_batch(
         let cua_action = step.into_computer_use(params.observation_id.clone())?;
         host.session
             .validate_batch_step_preflight(&cua_action, total_steps)?;
-        prepared_actions.push(cua_action);
+        prepared_actions.push((cua_action, feedback));
     }
 
     let input_turn =
@@ -831,7 +838,7 @@ pub(super) async fn handle_execute_batch(
     let mut step_results = Vec::with_capacity(prepared_actions.len());
     let mut last_result: Option<ComputerUseToolResult> = None;
 
-    for (index, mut step_action) in prepared_actions.into_iter().enumerate() {
+    for (index, (mut step_action, feedback)) in prepared_actions.into_iter().enumerate() {
         let batch_step_error = |completed_steps: usize,
                                 step_results: &[Value],
                                 error: &HostError,
@@ -880,6 +887,7 @@ pub(super) async fn handle_execute_batch(
             &params.session_id,
             host,
             &step_action,
+            feedback,
         );
         let yield_guard = OverlayYieldGuard::yield_if_pixels_only(
             buddy_client,
@@ -895,11 +903,8 @@ pub(super) async fn handle_execute_batch(
         drop(yield_guard);
         step_action.text.zeroize();
         let step_result = host.finish_observation_sensitive_attempt(step_result);
-        let step_succeeded = step_result
-            .as_ref()
-            .is_ok_and(|result| result.status == dcc_cua_core::ComputerUseToolStatus::Succeeded);
         if let Some(guard) = interaction {
-            guard.finish(step_succeeded);
+            guard.finish_window_action(host, step_result.as_ref().ok());
         }
         match step_result {
             Ok(result) => {

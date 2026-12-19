@@ -443,6 +443,19 @@ pub enum TrustedTaskAuthorizationHostError {
 
 #[async_trait]
 pub trait TrustedTaskAuthorizationHost: Send + Sync {
+    /// Optional, feedback-only tool context from a trusted application adapter.
+    /// Return a non-reused epoch only while this exact observation and bound
+    /// window are known to be in a non-editing tool. Invalidate it on focus,
+    /// mode, grant or sensitivity changes. Never infer this from action labels,
+    /// window titles or input. No IPC override, additional UI reads or grants.
+    fn non_text_tool_epoch(
+        &self,
+        _lease: &TrustedTaskAuthorizationLease,
+        _observation_id: &str,
+    ) -> Option<std::num::NonZeroU64> {
+        None
+    }
+
     /// Optional constructor-owned permission for a normal login application.
     /// It never authorizes protected system processes or widens action scope.
     fn native_target_authorization(
