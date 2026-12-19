@@ -199,3 +199,4 @@ fn route_hint_requires_semantic_read_and_write_authority() {
             .is_none()
     );
 }
+
