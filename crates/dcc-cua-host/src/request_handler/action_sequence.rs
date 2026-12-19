@@ -140,8 +140,13 @@ pub(super) async fn handle_execute_action_sequence(
             host.invalidate_observations();
             return Err(error);
         }
-        let interaction =
-            InteractionGuard::begin_window_action(buddy_client, &params.session_id, host, &action);
+        let interaction = InteractionGuard::begin_window_action(
+            buddy_client,
+            &params.session_id,
+            host,
+            &action,
+            None,
+        );
         let yield_guard = OverlayYieldGuard::yield_if_pixels_only(
             buddy_client,
             host.observation_mode,
@@ -161,7 +166,7 @@ pub(super) async fn handle_execute_action_sequence(
             step_result
         };
         if let Some(guard) = interaction {
-            guard.finish(step_result.is_ok());
+            guard.finish_window_action(host, step_result.as_ref().ok());
         }
         match step_result {
             Ok(result) => {
