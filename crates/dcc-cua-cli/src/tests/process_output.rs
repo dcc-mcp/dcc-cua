@@ -34,6 +34,65 @@ fn incomplete_window_discovery_has_a_structured_non_absence_failure() {
     assert!(!value.to_string().contains("private arbitrary error"));
 }
 
+#[rstest]
+#[case(
+    "browser_prepare",
+    dcc_cua_core::ComputerUseNativeToolRouteCategory::TaskBound,
+    dcc_cua_core::ComputerUseNativeToolRouteReason::BrowserRequiresTaskBoundSession,
+    dcc_cua_core::ComputerUseNativeToolRouteEntrypoint::McpServerStartTask
+)]
+#[case(
+    "launch_app",
+    dcc_cua_core::ComputerUseNativeToolRouteCategory::DedicatedCommand,
+    dcc_cua_core::ComputerUseNativeToolRouteReason::LaunchRequiresDedicatedCommand,
+    dcc_cua_core::ComputerUseNativeToolRouteEntrypoint::LaunchSubcommand
+)]
+fn native_tool_route_rejections_project_closed_diagnostics(
+    #[case] tool: &str,
+    #[case] category: dcc_cua_core::ComputerUseNativeToolRouteCategory,
+    #[case] reason: dcc_cua_core::ComputerUseNativeToolRouteReason,
+    #[case] recommended_entrypoint: dcc_cua_core::ComputerUseNativeToolRouteEntrypoint,
+) {
+    let error = dcc_cua_core::ComputerUseError::new(
+        dcc_cua_core::ComputerUseErrorCode::InvalidAction,
+        format!("private details for {tool}"),
+    )
+    .with_details(dcc_cua_core::ComputerUseErrorDetails {
+        native_tool_route: Some(dcc_cua_core::ComputerUseNativeToolRouteDiagnostic {
+            category,
+            reason,
+            recommended_entrypoint,
+        }),
+        ..Default::default()
+    });
+    let value = fatal_error_value(&error);
+    assert_eq!(value["error"]["code"], "native_tool_route_rejected");
+    assert_eq!(
+        value["error"]["details"]["route"]["category"],
+        serde_json::json!(category)
+    );
+    assert_eq!(
+        value["error"]["details"]["route"]["reason"],
+        serde_json::json!(reason)
+    );
+    assert_eq!(
+        value["error"]["details"]["route"]["recommended_entrypoint"],
+        serde_json::json!(recommended_entrypoint)
+    );
+    assert!(!value.to_string().contains("private details"));
+}
+
+#[rstest]
+fn ordinary_invalid_action_still_uses_the_public_failure_message() {
+    let error = dcc_cua_core::ComputerUseError::new(
+        dcc_cua_core::ComputerUseErrorCode::InvalidAction,
+        "private arbitrary error",
+    );
+    let value = fatal_error_value(&error);
+    assert_eq!(value["error"]["message"], PUBLIC_FAILURE_MESSAGE);
+    assert!(!value.to_string().contains("private arbitrary error"));
+}
+
 use super::*;
 
 #[rstest]
