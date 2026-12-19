@@ -1506,6 +1506,7 @@ fn run_key_sequence_batch<B: InputBackend>(
                     native_input_fence: None,
                     visibility_failure: None,
                     native_capture_popup: None,
+                    overlap_refusal: None,
                 },
             ));
         }
@@ -1526,6 +1527,7 @@ fn run_key_sequence_batch<B: InputBackend>(
                         native_input_fence: None,
                         visibility_failure: None,
                         native_capture_popup: None,
+                        overlap_refusal: None,
                     },
                 ));
             }
@@ -1629,6 +1631,7 @@ pub fn send_guarded_key_sequence_batch(
                 native_input_fence: None,
                 visibility_failure: None,
                 native_capture_popup: None,
+                overlap_refusal: None,
             },
         )
     })?;
