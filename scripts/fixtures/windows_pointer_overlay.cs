@@ -3,7 +3,7 @@
 // /define:PATCH for a cross-application overlay, or launch the target with
 // "sibling" to check the separate same-executable redacted-capture contract.
 // Launch via DCC-CUA. Only the button marked Target increments the counter.
-// A separate process owns the translucent patch. Both modes cover the same
+// A separate process owns the patch. All modes cover the same
 // coordinates and neither takes focus. The patch exits with its parent.
 using System;
 using System.Diagnostics;
@@ -43,11 +43,11 @@ internal static class OverlayFixture
             var parent = Process.GetProcessById(int.Parse(args[0]));
             var stop = System.Threading.EventWaitHandle.OpenExisting(args[4]);
             var patch = new Patch {
-                PassThrough = args[1] == "pass",
+                PassThrough = args[1] == "pass" || args[1] == "tinted",
                 FormBorderStyle = FormBorderStyle.None, StartPosition = FormStartPosition.Manual,
                 Location = new Point(int.Parse(args[2]), int.Parse(args[3])),
                 Size = new Size(226, 90), ShowInTaskbar = false, TopMost = true,
-                BackColor = Color.FromArgb(33, 90, 196), Opacity = 0.22,
+                BackColor = Color.FromArgb(33, 90, 196), Opacity = args[1] == "pass" ? 0.0 : 0.22,
                 Text = "DCC-CUA test patch"
             };
             var watch = new Timer { Interval = 100 };
@@ -93,16 +93,20 @@ internal static class OverlayFixture
                 clear();
                 if (value=="finish") {target.Close(); return;}
                 var point = target.PointToScreen(button.Location);
-                var patchProgram = args.Length == 1 && args[0] == "sibling"
+                var patchProgram = Array.IndexOf(args, "sibling") >= 0
                     ? Application.ExecutablePath
                     : System.IO.Path.Combine(Application.StartupPath, "DccPointerPatch.exe");
+                var kind = value == "pass" && Array.IndexOf(args, "tinted") >= 0 ? "tinted" : value;
                 layer = Process.Start(patchProgram,
-                    string.Format("{0} {1} {2} {3} {4}", Process.GetCurrentProcess().Id, value, point.X, point.Y, name));
-                mode.Text = value == "pass" ? "Pass through" : "Interactive";
+                    string.Format("{0} {1} {2} {3} {4}", Process.GetCurrentProcess().Id, kind, point.X, point.Y, name));
+                mode.Text = kind == "pass" ? "Transparent" : kind == "tinted" ? "Tinted" : "Interactive";
             };
             target.Controls.Add(b);
         }
         target.FormClosed += delegate { clear(); stopPatch.Dispose(); };
+        var lifetime = new Timer { Interval = 900000 };
+        lifetime.Tick += delegate { target.Close(); };
+        lifetime.Start();
         Application.Run(target);
     }
 }

@@ -48,8 +48,13 @@ fn rejected_point_retains_hit_and_bounds_without_granting_authority(#[case] coun
         hit_process_id: Some(456),
         hit_root_window_handle: Some(789),
         hit_is_target_or_child: false,
+        overlap_refusal: Some("The pointer recipient changed."),
         redacted_regions: vec![[1211, 260, 1778, 1039]; count],
     });
+    assert_eq!(
+        diagnostic.overlap_refusal,
+        Some("The pointer recipient changed.")
+    );
     let diagnostic = diagnostic.sample;
     assert!(!diagnostic.authorizes_input);
     assert_eq!(diagnostic.point, Some([1461, 1060]));

@@ -648,6 +648,7 @@ struct ExactWgcCaptureRequest {
     diagnostics_enabled: bool,
     purpose: crate::capture_diagnostics::FramePurpose,
     allow_same_executable_route: bool,
+    overlay_mask: Option<dcc_cua_platform_windows::WgcOverlayMask>,
     fallback: &'static str,
 }
 
@@ -664,9 +665,10 @@ fn capture_exact_wgc_content(
         diagnostics_enabled,
         purpose,
         allow_same_executable_route,
+        overlay_mask,
         fallback,
     } = request;
-    let frame = device
+    let mut frame = device
         .capture(process_id, window_id, Duration::from_secs(5))
         .map_err(|error| {
             if let Some(reason) = error.geometry_failure() {
@@ -726,6 +728,13 @@ fn capture_exact_wgc_content(
             "the WGC raw frame dimensions differ from its actual content proof",
         ));
     }
+    let redacted_regions = if let Some(mask) = overlay_mask {
+        interactive_desktop::require_exact_window_observation_available()?;
+        mask.finish(&after, geometry.source_rect, &mut frame.bgra)
+            .map_err(|reason| ComputerUseError::new(ComputerUseErrorCode::StaleObservation, reason))?
+    } else {
+        Vec::new()
+    };
     let encoded = crate::capture_diagnostics::prepare_exact_frame(
         &frame.bgra,
         frame.width,
@@ -749,7 +758,7 @@ fn capture_exact_wgc_content(
         source_rect: geometry.source_rect,
         native_evidence: after,
         clear_before_capture: before.unobscured,
-        redacted_regions: Vec::new(),
+        redacted_regions,
         popup_union_bounds: None,
     })
 }
@@ -855,6 +864,7 @@ fn capture_exact_print_window_content(
             ExactWindowCapture::require_recapture_foreground(&before)?;
         }
         let strict = strict_visible_after.is_some();
+        let mut masked_wgc_failed = false;
         if !strict {
             let related =
                 dcc_cua_platform_windows::enumerate_related_popups(process_id, window_id).map_err(
@@ -935,6 +945,31 @@ fn capture_exact_print_window_content(
                         ));
                     }
                 }
+            } else if route == dcc_cua_platform_windows::ExactWindowCaptureRoute::VerifiedVisible
+                && let Some(mask) = dcc_cua_platform_windows::WgcOverlayMask::sample(&before)
+            {
+                // Partial desktop crops otherwise succeed even with almost every
+                // pixel masked. Never remove a mask from a desktop readback.
+                interactive_desktop::require_exact_window_observation_available()?;
+                match capture_exact_wgc_content(ExactWgcCaptureRequest {
+                    device: snapshot_device.clone(),
+                    process_id,
+                    window_id,
+                    before,
+                    generation,
+                    capture_started,
+                    diagnostics_enabled,
+                    purpose,
+                    allow_same_executable_route: true,
+                    overlay_mask: Some(mask),
+                    fallback: "exact_window_wgc_passive_overlay",
+                }) {
+                    Ok(capture) => return Ok(capture),
+                    // If WGC is unavailable, keep the original desktop masks.
+                    Err(error) if matches!(error.code, ComputerUseErrorCode::CaptureFailed
+                        | ComputerUseErrorCode::BlankCapture) => masked_wgc_failed = true,
+                    Err(error) => return Err(error),
+                }
             }
         }
         if strict || route == dcc_cua_platform_windows::ExactWindowCaptureRoute::VerifiedVisible {
@@ -942,7 +977,8 @@ fn capture_exact_print_window_content(
                 Ok(visible) => visible,
                 Err(error) if strict => return Err(error),
                 Err(mut visible_error) => {
-                    let can_try_wgc = visible_error.code == ComputerUseErrorCode::CaptureFailed
+                    let can_try_wgc = !masked_wgc_failed
+                        && visible_error.code == ComputerUseErrorCode::CaptureFailed
                         && visible_error
                             .details
                             .as_ref()
@@ -969,6 +1005,7 @@ fn capture_exact_print_window_content(
                                 // evidence, so this narrowly-scoped fallback is safe even when
                                 // the conservative route classifier sees another same-image root.
                                 allow_same_executable_route: true,
+                                overlay_mask: None,
                                 fallback: "exact_window_wgc_after_visible_overlap",
                         }) {
                             Ok(capture) => return Ok(capture),
@@ -1058,6 +1095,7 @@ fn capture_exact_print_window_content(
             diagnostics_enabled,
             purpose,
             allow_same_executable_route: false,
+            overlay_mask: None,
             fallback: "exact_window_wgc",
         }) {
             Ok(capture) => return Ok(capture),

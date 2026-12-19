@@ -371,6 +371,7 @@ fn with_capture_popup_backend<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> 
         native_input_fence: None,
         visibility_failure: None,
         native_capture_popup: None,
+        overlap_refusal: None,
     })?;
     run(&mut CapturePopupBackend {
         proof,

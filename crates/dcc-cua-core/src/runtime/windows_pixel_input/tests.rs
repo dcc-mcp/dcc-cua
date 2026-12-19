@@ -211,6 +211,7 @@ fn failed_input_preserves_partial_cursor_and_event_delivery(
     let attempted = cursor_move_attempted || inserted_events > 0;
     let error = input_error(WindowsGuardedInputError {
         reason: WindowsPhysicalInputFailureReason::Interrupted,
+        overlap_refusal: None,
         native_input_fence: None,
         visibility_failure: None,
         native_capture_popup: None,
@@ -256,6 +257,7 @@ fn rejected_fence_diagnostic_reaches_closed_error_details_with_original_refusal(
     .unwrap();
     let error = input_error(WindowsGuardedInputError {
         reason: WindowsPhysicalInputFailureReason::TargetOccluded,
+        overlap_refusal: Some("An overlapping layer has nonzero opacity."),
         outcome: WindowsGuardedInputOutcome {
             native_batches: vec![],
             operation: WindowsGuardedInputOperation::Click,
@@ -288,6 +290,7 @@ fn rejected_fence_diagnostic_reaches_closed_error_details_with_original_refusal(
         )),
     });
     assert_eq!(error.code, ComputerUseErrorCode::TargetUnavailable);
+    assert!(error.message.contains("nonzero opacity"));
     let details = error.details.unwrap();
     assert_eq!(details.phase, Some(ComputerUseErrorPhase::PreDispatch));
     assert_eq!(details.input_sent, Some(ComputerUseInputState::NotSent));
@@ -315,6 +318,7 @@ fn popup_proof_refusal_uses_existing_capture_details_and_preserves_zero_input(
     };
     let failure = WindowsGuardedInputError {
         reason: WindowsPhysicalInputFailureReason::TargetOccluded,
+        overlap_refusal: None,
         outcome: WindowsGuardedInputOutcome {
             native_batches: vec![],
             operation: WindowsGuardedInputOperation::Text,

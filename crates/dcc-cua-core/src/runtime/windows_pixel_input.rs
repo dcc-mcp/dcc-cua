@@ -266,7 +266,7 @@ fn input_error(failure: dcc_cua_platform_windows::WindowsGuardedInputError) -> C
             })
         });
     let message = if failure.reason == Reason::TargetOccluded {
-        let hint = match failure.native_input_fence.as_deref() {
+        let hint = failure.overlap_refusal.unwrap_or_else(|| match failure.native_input_fence.as_deref() {
             Some(p) if p.hit_is_target_or_child == Some(false) => {
                 "Another window may receive the pointer. Clear the obstruction and observe the target again."
             }
@@ -276,7 +276,7 @@ fn input_error(failure: dcc_cua_platform_windows::WindowsGuardedInputError) -> C
             _ => {
                 "The target requires full visibility. Clear overlapping windows and take a fresh observation."
             }
-        };
+        });
         format!("{failure}. {hint}")
     } else {
         failure.to_string()

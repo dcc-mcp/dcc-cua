@@ -12,6 +12,9 @@ use std::time::Duration;
 enum Backend {
     Wgc,
     Visible,
+    Overlay,
+    OverlayChanged,
+    OverlayUnavailable,
     WgcFailure,
     ContentThenVisible,
     VisibleThenContent,
@@ -1103,6 +1106,46 @@ fn redacted_desktop_frames_require_known_coverage_and_unchanged_native_identity(
             .code,
         ComputerUseErrorCode::StaleObservation
     );
+}
+
+#[rstest]
+fn passive_overlap_only_replaces_desktop_pixels_with_a_fenced_hwnd_frame() {
+    use dcc_cua_platform_windows::VisibleWindowCaptureReason::RootOverlap;
+    let mut covered = retained_visibility_failure(RootOverlap);
+    covered.dpi = 192;
+    for backend in [Backend::Overlay, Backend::OverlayChanged, Backend::OverlayUnavailable] {
+        for path in paths() {
+            OS.set(Native { backend, evidence: [covered; 4].into(), trace: vec![] });
+            let (mut session, target) = session();
+            let result = publish(&mut session, &target, path);
+            if backend == Backend::OverlayChanged {
+                assert_eq!(result.err().unwrap().code, ComputerUseErrorCode::StaleObservation);
+                assert_eq!(session.publications, 0);
+                OS.with_borrow(|os| {
+                    assert!(!os.trace.contains(&"encode"));
+                    assert!(!os.trace.contains(&"visible pixels"));
+                });
+                continue;
+            }
+            let capture = result.unwrap();
+            assert_eq!(session.publications, 1);
+            assert!(!capture.native_evidence.unobscured);
+            assert_eq!(capture.dpi, 192);
+            if backend == Backend::Overlay {
+                assert_eq!(capture.mode, ExactWindowPixelCaptureMode::WindowContent);
+                assert_eq!(capture.fallback, "exact_window_wgc_passive_overlay");
+                assert!(capture.wgc_geometry.is_some());
+                assert_eq!(capture.redacted_regions, [[12, 20, 1, 1]]);
+                OS.with_borrow(|os| {
+                    assert_eq!(os.trace.iter().filter(|s| **s == "verify overlay").count(), 2);
+                    assert!(!os.trace.contains(&"visible pixels"));
+                });
+            } else {
+                assert_eq!(capture.mode, ExactWindowPixelCaptureMode::RedactedDesktopCrop);
+                assert_eq!(capture.redacted_regions, [[100, 100, 20, 20]]);
+            }
+        }
+    }
 }
 
 #[rstest]

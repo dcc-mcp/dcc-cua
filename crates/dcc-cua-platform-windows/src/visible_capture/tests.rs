@@ -190,6 +190,7 @@ fn drag_preflight_checks_every_hit_and_stops_on_the_first_blocker() {
                 hit_root_window_handle: None,
                 hit_window_handle: None,
                 hit_is_target_or_child: visible,
+                overlap_refusal: None,
                 redacted_regions: regions,
             })
         })
