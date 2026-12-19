@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.33.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.32.0...v1.33.0) (2026-12-19)
+
+
+### Features
+
+* distinguish delivery and verified completion in task history ([1a8b612](https://github.com/dcc-mcp/dcc-cua/commit/1a8b612a505f38aaa66f0a89270aa378deb82a21))
+* distinguish delivery and verified completion in task history ([20f3bb2](https://github.com/dcc-mcp/dcc-cua/commit/20f3bb2bfc7684794f39360998a7e580a36f9060))
+
 ## [1.32.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.31.2...v1.32.0) (2026-12-19)
 
 
