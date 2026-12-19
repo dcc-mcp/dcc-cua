@@ -26,6 +26,7 @@ type RecordedMutation = (bool, Vec<Event>, Option<(i32, i32)>);
 #[case("uncovered", true)]
 #[case("covered", false)]
 #[case("unknown_proof", false)]
+#[case("incomplete_enumeration", false)]
 #[case("changed_instance", false)]
 #[case("changed_bounds", false)]
 fn partial_occlusion_click_requires_an_observed_and_current_native_target(
@@ -47,6 +48,10 @@ fn partial_occlusion_click_requires_an_observed_and_current_native_target(
     match scenario {
         "covered" => backend.point_visible = false,
         "unknown_proof" => backend.evidence.visibility_failure = None,
+        "incomplete_enumeration" => {
+            backend.evidence.visibility_failure.as_mut().unwrap().reason =
+                crate::VisibleWindowCaptureReason::RootEnumerationIncomplete;
+        }
         "changed_instance" => backend.evidence.instance.process_creation_time_100ns += 1,
         "changed_bounds" => backend.state.bounds.as_mut().unwrap()[0] += 1,
         _ => {}
@@ -76,6 +81,54 @@ fn partial_occlusion_click_requires_an_observed_and_current_native_target(
     );
 }
 
+#[rstest]
+#[case::pass_through(true, true)]
+#[case::intercepts_immediately(false, false)]
+#[case::intercepts_on_hover(true, false)]
+fn overlapping_root_requires_fresh_point_proof_for_the_click_batch(
+    #[case] before_move: bool,
+    #[case] after_move: bool,
+) {
+    let mut backend = FakeBackend::new();
+    let bounds = fence().native_visible_bounds;
+    let roots = [
+        (456, bounds, true),
+        (fence().target.window_handle, bounds, true),
+    ];
+    let overlap =
+        crate::visible_capture::root_z_order_proof(fence().target.window_handle, bounds, &roots)
+            .unwrap_err();
+    backend.evidence.unobscured = false;
+    backend.evidence.visibility_failure = Some(*overlap.diagnostic);
+    backend.point_visible = before_move;
+    backend.point_visible_after_cursor = Some(after_move);
+
+    let point = (100, 100);
+    let result = run_click(
+        &mut backend,
+        fence(),
+        point,
+        1,
+        WindowsPointerButton::Left,
+        &[],
+    );
+    if before_move && after_move {
+        let outcome = result.unwrap();
+        assert!(outcome.delivery_completed && outcome.post_dispatch_validated);
+        assert_eq!(outcome.inserted_events, 3);
+    } else {
+        let error = result.unwrap_err();
+        assert_eq!(error.reason, Reason::TargetOccluded);
+        assert_eq!(error.is_pre_dispatch(), !before_move);
+        assert_eq!(error.outcome.inserted_events, 0);
+        if before_move {
+            assert_eq!(backend.mutations, [(false, vec![], Some(point))]);
+        } else {
+            assert!(backend.mutations.is_empty());
+        }
+    }
+}
+
 struct FakeBackend {
     rejection: Option<RejectedFenceDiagnostic>,
     evidence: ExactWindowPixelEvidence,
@@ -83,6 +136,7 @@ struct FakeBackend {
     desktop: [i32; 4],
     locked: bool,
     point_visible: bool,
+    point_visible_after_cursor: Option<bool>,
     check_count: usize,
     fail_check: Option<usize>,
     lose_identity_after_release: bool,
@@ -130,6 +184,7 @@ impl FakeBackend {
             desktop: [0, 0, 3840, 2400],
             locked: false,
             point_visible: true,
+            point_visible_after_cursor: None,
             check_count: 0,
             fail_check: None,
             lose_identity_after_release: false,
@@ -234,6 +289,11 @@ impl InputBackend for FakeBackend {
         );
         if result.is_ok() {
             self.mutations.push((cleanup_only, events.to_vec(), cursor));
+            if cursor.is_some()
+                && let Some(visible) = self.point_visible_after_cursor
+            {
+                self.point_visible = visible;
+            }
         }
         result
     }

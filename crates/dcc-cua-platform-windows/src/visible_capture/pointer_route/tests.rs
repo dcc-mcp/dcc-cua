@@ -3,6 +3,28 @@ use rstest::rstest;
 use super::*;
 
 #[rstest]
+#[case::over_panel((-1, 20), false)]
+#[case::past_right_edge((0, 20), true)]
+#[case::past_bottom_edge((-1, 21), true)]
+fn passive_overlay_cannot_hide_a_one_pixel_interactive_root(
+    #[case] point: (i32, i32),
+    #[case] pass_through: bool,
+) {
+    let bounds = [-100, 0, 200, 100];
+    let roots = vec![
+        (11, bounds, true),
+        (12, [-1, 20, 1, 1], true),
+        (33, bounds, true),
+    ];
+    let passive = all_pass_through(33, point, &roots, |id| id == 11);
+    assert_eq!(passive, pass_through);
+
+    // Pointer transparency never makes the underlying pixels publishable.
+    let regions = crate::visible_capture::root_occlusion_regions(33, bounds, &roots).unwrap();
+    assert!(!crate::occlusion::point_visible(point, bounds, &regions));
+}
+
+#[rstest]
 fn rejects_incomplete_or_interactive_covering_stacks() {
     let r = [-100, 20, 300, 200];
     let roots = vec![(11, r, true), (12, r, true), (33, r, true)];
