@@ -1,5 +1,7 @@
 //! Final physical mutation boundaries for an immutable, actually captured HWND.
 //! No activation, upstream input delegation, semantic provider or fallback.
+#![allow(clippy::result_large_err)]
+
 mod capture_popup;
 mod drag_pacing;
 use drag_pacing::Backpressure;
@@ -784,6 +786,7 @@ impl DragPacer {
         }
         pacer
     }
+    #[allow(dead_code)]
     fn deadline(&self, index: usize) -> u64 {
         self.deadline_with_offset(index, 0)
     }
@@ -814,6 +817,7 @@ impl DragPacer {
     }
 }
 
+#[allow(dead_code)]
 fn run_drag<B: InputBackend>(
     backend: &mut B,
     fence: WindowsPhysicalInputFence,

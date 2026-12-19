@@ -1,5 +1,6 @@
 use rstest::rstest;
 
+#[cfg(windows)]
 #[rstest]
 fn worker_priority_restores_on_success_denial_and_unwind() {
     use crate::cadence::scoped_priority;
