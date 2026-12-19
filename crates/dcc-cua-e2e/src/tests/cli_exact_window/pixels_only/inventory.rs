@@ -185,7 +185,9 @@ impl Contract {
         match (&self.cursor, candidate) {
             (Some(bound), Some(actual))
                 if bound.identity == actual.identity
-                    && (active_label.is_some() || bound.visible == actual.visible) => {}
+                    && (active_label.is_some()
+                        || !actual.visible
+                        || bound.visible == actual.visible) => {}
             (Some(_), _) => return Err("bound driver cursor missing, replaced or not restored"),
             (None, Some(actual)) if bind_cursor => {
                 if self
