@@ -91,6 +91,7 @@ test("list_open_tabs returns bounded window-scoped metadata and normalizes group
       url: "https://example.test/1",
       active: true,
       group_id: null,
+      opened_by: "user_or_unknown",
     },
     {
       tab_id: 10,
@@ -99,6 +100,7 @@ test("list_open_tabs returns bounded window-scoped metadata and normalizes group
       url: "https://example.test/2",
       active: false,
       group_id: 4,
+      opened_by: "user_or_unknown",
     },
   ]);
 });

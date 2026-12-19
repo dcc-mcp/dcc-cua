@@ -422,6 +422,7 @@ export type TabGroupsController = {
     title_hint?: string;
     create_if_missing?: boolean;
     color?: TabGroupColor;
+    onCreated?: (tab: BrowserTabLike) => void;
     assertAuthorized?: () => Promise<void>;
   }): Promise<TabGroupResolution>;
   removeTabFromVirtualGroups(tabId: number): Promise<void>;
@@ -977,6 +978,7 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
     title_hint?: string;
     create_if_missing?: boolean;
     color?: TabGroupColor;
+    onCreated?: (tab: BrowserTabLike) => void;
     assertAuthorized?: () => Promise<void>;
   }): Promise<TabGroupResolution> {
     const groupTitle = input.group.trim();
@@ -1145,6 +1147,7 @@ export function createTabGroupsController(api: TabGroupsBrowserApi): TabGroupsCo
         });
       }
       const createdTabId = createdTab.id as number;
+      input.onCreated?.(createdTab);
       let groupedInBrowser = false;
       try {
         const assigned = await assignTabToGroupInternal({

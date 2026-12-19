@@ -300,7 +300,7 @@ impl ResidentBrowserExtensionState {
                 ));
             }
             if command.requires_browser_input() {
-                open_tabs::authorize_tab_activation_scope(
+                open_tabs::authorize_tab_control_scope(
                     Some(authorization_host),
                     Some(&self.lease),
                     &self.session_id,
@@ -309,6 +309,7 @@ impl ResidentBrowserExtensionState {
                     self.target_process_id,
                     self.target_window_handle,
                     expected_origin,
+                    command.authorization_action(),
                 )
                 .await?;
                 self.observation = None;
@@ -852,7 +853,7 @@ pub(super) async fn route_host_request(
                         ));
                     }
                     if command.requires_browser_input() {
-                        open_tabs::authorize_tab_activation_scope(
+                        open_tabs::authorize_tab_control_scope(
                             services.task_authorization_host.as_deref(),
                             host.task_authorization.as_ref(),
                             &session_id,
@@ -861,6 +862,7 @@ pub(super) async fn route_host_request(
                             host.target_process_id,
                             host.target_window_handle,
                             &expected_origin,
+                            command.authorization_action(),
                         )
                         .await?;
                     }
@@ -1631,6 +1633,7 @@ impl BrowserExtensionRegistry {
             "tab_id",
             "upload_id",
             "_dcc_task_owner",
+            "task_scope",
             "_dcc_deadline_unix_ms",
             "_dcc_upload_files",
             "deadline_unix_ms",

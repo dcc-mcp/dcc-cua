@@ -39,7 +39,7 @@ and an optional `browser_origin`. Unknown fields are rejected.
 | :--- | :--- | :--- | :--- |
 | `semantic` | one of `task_grant`, `account_access`, `account_security`, `content_change`, `credential`, `destructive`, `destructive_write`, `external_effect`, `payment`, `publishing` | `move`, `click`, `double_click`, `right_click`, `toggle`, `drag`, `type`, `type_chars`, `set_text`, `set_value`, `set_checked`, `keypress`, `press`, `press_key`, `keyboard_shortcut`, `hotkey` | Exact-window UIA dispatch; effective tier comes from element evidence |
 | `raw_input` | `raw_input` or `credential` | the native actions above plus `key_sequence` (where supported) | Foreground pixel input from exact-window snapshots |
-| `browser` | `external_effect` | `browser_extension_navigate`, `browser_extension_set_input_files`, `browser_extension_pair`, `browser_activate_tab` | Exact-origin paired browser operations; requires `browser_origin` |
+| `browser` | `external_effect` | `browser_extension_navigate`, `browser_extension_set_input_files`, `browser_extension_pair`, `browser_activate_tab`, `browser_extension_close_tab` | Exact-origin paired browser operations; requires `browser_origin`. Close additionally requires same-task creation proof. |
 | `browser` | `credential` | `browser_type` | Secret-handle browser typing; requires `browser_origin` |
 | `window_state` | `window_state` | `minimize_window`, `set_window_frame`, `dismiss_menu`, `capture_preparation_begin` | Closed native window control; `secret_input` is always false |
 | `playback_audio` | `recording_audio` | `recording_audio` | Independent target playback audio permission |

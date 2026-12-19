@@ -72,6 +72,7 @@ type ForwardedNativeRequest = Exclude<
       | "list_open_tabs"
       | "claim_tab"
       | "activate_tab"
+      | "close_tab"
       | "cdp_set_focus_emulation"
       | "cdp_set_file_input_files"
       | "cdp_ax_snapshot";

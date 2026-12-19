@@ -17,6 +17,7 @@ import { PairingLifecycle } from "../pairing.ts";
 import { navigatePairedTab } from "../navigation.ts";
 import { createTabGroupsController, type TabGroupsBrowserApi } from "../tab-groups.ts";
 import { createOpenTabsController, type OpenTabsBrowserApi } from "../open-tabs.ts";
+import { createTaskTabs } from "../task-tabs.ts";
 import {
   createCdpEnhancedController,
   normalizeHttpOrigin,
@@ -189,7 +190,8 @@ export default defineBackground(() => {
     });
   });
   const tabGroups = createTabGroupsController(browser as unknown as TabGroupsBrowserApi);
-  const openTabs = createOpenTabsController(browser as unknown as OpenTabsBrowserApi);
+  const taskTabs = createTaskTabs();
+  const openTabs = createOpenTabsController(browser as unknown as OpenTabsBrowserApi, taskTabs.openedBy);
   const cdpEnhanced = createCdpEnhancedController(browser as unknown as CdpBrowserApi);
   void cdpEnhanced.loadLease().catch(() => {});
 
@@ -542,6 +544,7 @@ export default defineBackground(() => {
           url_hint: request.url_hint,
           title_hint: request.title_hint,
           create_if_missing: request.create_if_missing,
+          onCreated: (tab) => taskTabs.recordCreated(tab, request),
           color: request.color,
           assertAuthorized: assertTabGroupAuthorized,
         });
@@ -551,9 +554,28 @@ export default defineBackground(() => {
         return;
       }
       if (request.method === "list_open_tabs") {
-        const result = await openTabs.listOpenTabs(pairing.window_id);
+        const result = await openTabs.listOpenTabs(pairing.window_id, request);
         await assertTabGroupAuthorized();
         recordAction("list_open_tabs", pairing.origin, `tabs:${result.tabs.length}`, "ok");
+        port.postMessage(successResponse(request.request_id, result));
+        return;
+      }
+      if (request.method === "close_tab") {
+        const result = await taskTabs.close({
+          owner: request, tabId: request.target_tab_id,
+          isCurrent: () => nativePort === port && nativeHandshakeComplete &&
+            nativePortGeneration === dispatchGeneration && !humanPaused,
+          get: (id) => browser.tabs.get(id),
+          remove: (id) => browser.tabs.remove(id),
+          assertAuthorized: async () => {
+            await assertTabGroupAuthorized();
+            if (humanPaused) throw Object.assign(new Error("automation paused by human"), { code: "paused_by_human" });
+            if (!await browser.permissions.contains({ permissions: ["tabs"] })) {
+              throw Object.assign(new Error("optional tabs permission required"), { code: "tabs_permission_required" });
+            }
+            await assertTabGroupAuthorized();
+          },
+        });
         port.postMessage(successResponse(request.request_id, result));
         return;
       }
@@ -687,7 +709,15 @@ export default defineBackground(() => {
       }
       if (nativePort !== port) throw new Error("pairing replaced before dispatch");
       const cmd = contentCommandFromNative(request);
-      const result = await sendTabCommand(pairing.tab_id, cmd);
+      if (request.method === "click") taskTabs.beginClick(request, pairing.tab_id);
+      let result: unknown;
+      let succeeded = false;
+      try {
+        result = await sendTabCommand(pairing.tab_id, cmd);
+        succeeded = true;
+      } finally {
+        if (request.method === "click") taskTabs.endClick(succeeded && !humanPaused);
+      }
       if (request.method !== "upload_chunk") {
         const targetHint =
           request.method === "click" || request.method === "type" || request.method === "set_input_files"
@@ -761,6 +791,7 @@ export default defineBackground(() => {
 
   browser.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     openTabs.onTabUpdated(tabId, changeInfo);
+    taskTabs.onUpdated(tabId, changeInfo);
     if (changeInfo.status === "complete") {
       const pending = pendingSessionRebindTabs.get(tabId);
       if (pending && tabId === nativePortTabId) {
@@ -808,7 +839,17 @@ export default defineBackground(() => {
     clearTabPairing(tabId);
   });
 
+  browser.tabs.onCreated.addListener((tab) => {
+    if (humanPaused) taskTabs.invalidate(tab.id!);
+    else taskTabs.onCreated(tab);
+  });
+  browser.tabs.onDetached.addListener((tabId) => taskTabs.invalidate(tabId));
+  browser.tabs.onReplaced.addListener((addedTabId, removedTabId) => {
+    taskTabs.invalidate(addedTabId);
+    taskTabs.invalidate(removedTabId);
+  });
   browser.tabs.onRemoved.addListener((tabId) => {
+    taskTabs.invalidate(tabId);
     openTabs.invalidateTab(tabId);
     contentScripts.remove(tabId);
     clearTabPairing(tabId);
@@ -865,6 +906,11 @@ export default defineBackground(() => {
           recordAction("unpair", "", "user disconnected", "ok");
           void browser.tabs.sendMessage(targetTabId, { type: "dcc_cua_session_unpaired" }).catch(() => {});
         }
+        sendResponse({ ok: true });
+        return false;
+      }
+      if (message.type === "dcc_cua_tab_human_activity") {
+        if (sender.tab?.id === nativePortTabId) taskTabs.humanActivity();
         sendResponse({ ok: true });
         return false;
       }

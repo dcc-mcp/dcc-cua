@@ -389,6 +389,18 @@ params `{group, url_hint}`. Verify the window, provider and actual URL.
 A different tab requires explicit pairing. Lookup never creates a tab.
 On other routes inspect existing tabs first. Recheck every created URL.
 
+For extension cleanup, inspect read-only `list_open_tabs.opened_by`: `task` or
+`page_from_task_tab` indicates creation proof for this task and pairing session;
+`user_or_unknown` never authorizes closing. Use explicit `browser_extension_call`
+method `close_tab`, params `{tab_id}`, only with its separate exact-origin
+`browser_extension_close_tab` browser/external_effect action grant. The native
+relay supplies the owner scope; never supply or borrow `task_scope`. Claiming or
+pairing a user tab grants no cleanup ownership. Stop/unpair never auto-close.
+Treat `tab_not_owned`, `tab_identity_changed`, and `tab_close_failed` receipts as
+refusals; keep uncertain tabs and do not retry by URL/title. Restart, navigation,
+replacement, human activity during opener attribution, or a new pairing may lose
+proof. See [the cleanup contract](../../docs/design/task-tab-cleanup.md).
+
 Check required controls in one `accessibility_snapshot`. Use advertised
 `control_names` without diff and `compact_text` when consuming structuredContent.
 Send the planner only the verdict. For live pixels, use a supported

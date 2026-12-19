@@ -64,7 +64,7 @@ fn action_schema_exposes_required_fields_and_coordinate_contract() {
 fn task_action_schema_matches_the_closed_runtime_contract() {
     let schema = schema::task_action_scope_schema();
     let variants = schema["oneOf"].as_array().unwrap();
-    assert_eq!(variants.len(), 13);
+    assert_eq!(variants.len(), 14);
     let audio = variants
         .iter()
         .filter(|scope| scope["properties"]["input_kind"]["const"] == "playback_audio")
@@ -234,6 +234,15 @@ fn task_action_schema_matches_the_closed_runtime_contract() {
             "browser_origin":{"type":"string", "minLength":1, "maxLength":2048, "pattern":"^https?://[^/?#@]+$"}
         })
     );
+    let cleanup = variants
+        .iter()
+        .find(|scope| scope["properties"]["action"]["const"] == "browser_extension_close_tab")
+        .unwrap();
+    assert_eq!(cleanup["additionalProperties"], false);
+    assert_eq!(cleanup["required"], navigation["required"]);
+    let mut expected_cleanup = activation["properties"].clone();
+    expected_cleanup["action"]["const"] = json!("browser_extension_close_tab");
+    assert_eq!(cleanup["properties"], expected_cleanup);
     let browser = variants
         .iter()
         .find(|variant| variant["properties"]["action"]["const"] == "browser_type")

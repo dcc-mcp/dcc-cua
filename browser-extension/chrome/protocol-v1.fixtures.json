@@ -2,6 +2,15 @@
   "valid": [
     {
       "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "close-task-tab",
+      "method": "close_tab",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "task_scope": "owner-a",
+      "target_tab_id": 43
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
       "type": "hello",
       "protocol": { "min": 1, "max": 1 },
       "extension": { "id": "abcdefghijklmnop", "version": "0.1.0" },
@@ -208,6 +217,23 @@
     }
   ],
   "invalid": [
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "close-task-tab",
+      "method": "close_tab",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "target_tab_id": 43
+    },
+    {
+      "schema": "dcc-cua.browser-extension.v1",
+      "request_id": "close-task-tab",
+      "method": "close_tab",
+      "session_nonce": "nonce-1",
+      "tab_id": 42,
+      "task_scope": "owner-a",
+      "target_tab_id": 0
+    },
     {
       "schema": "dcc-cua.browser-extension.v1",
       "request_id": "expired-navigation",
