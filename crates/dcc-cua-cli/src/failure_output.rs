@@ -233,14 +233,6 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
         });
     }
     if let Some(error) = error.downcast_ref::<ComputerUseError>() {
-        if let Some(category) = error
-            .details
-            .as_ref()
-            .and_then(|details| details.launch.as_ref())
-            .map(|diagnostic| diagnostic.category)
-        {
-            return launch_failure(error, category);
-        }
         if let Some(inventory) = error
             .details
             .as_ref()
@@ -322,6 +314,15 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
             return crate::lifetime_diagnostics::one_shot_failure("stale_observation")
                 .expect("stale observation has fixed guidance");
         }
+        if error.code != ComputerUseErrorCode::UserInterrupted
+            && let Some(category) = error
+                .details
+                .as_ref()
+                .and_then(|details| details.launch.as_ref())
+                .map(|diagnostic| diagnostic.category)
+        {
+            return launch_failure(error, category);
+        }
         if error.code == ComputerUseErrorCode::UnsupportedAction {
             return unsupported_action_failure(error.details.as_deref());
         }
@@ -363,6 +364,7 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
             });
         }
         if let HostClientError::Remote { code, response, .. } = error
+            && code != "user_interrupted"
             && (code == "invalid_request"
                 || crate::lifetime_diagnostics::one_shot_failure(code).is_none())
             && let Some(launch) = response

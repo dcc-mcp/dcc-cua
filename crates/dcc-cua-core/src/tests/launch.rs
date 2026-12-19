@@ -322,7 +322,7 @@ fn launch_session_and_timeout_errors_use_desktop_readiness(
     }
 }
 
-#[test]
+#[rstest]
 fn unsupported_about_url_is_a_launch_request_error() {
     let error = validate_launch_request(&ComputerUseLaunchRequest {
         name: Some("Microsoft Edge".into()),
@@ -340,7 +340,7 @@ fn unsupported_about_url_is_a_launch_request_error() {
     );
 }
 
-#[test]
+#[rstest]
 fn launch_sdk_configuration_and_argument_errors_remain_request_errors() {
     for driver_error in [
         cua_driver_sdk::DriverError::Configuration {
@@ -364,6 +364,7 @@ fn launch_sdk_configuration_and_argument_errors_remain_request_errors() {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn launch_timeout_diagnostic_preserves_the_timeout_fact() {
     let error = crate::runtime::await_input_call(
@@ -382,5 +383,82 @@ async fn launch_timeout_diagnostic_preserves_the_timeout_fact() {
     assert_eq!(
         details.launch.unwrap().category,
         crate::ComputerUseLaunchFailureCategory::NonInteractiveDesktop
+    );
+}
+
+#[rstest]
+#[case("completion_unknown", crate::ComputerUseErrorCode::CompletionUnknown)]
+#[case("stale_observation", crate::ComputerUseErrorCode::StaleObservation)]
+#[case("user_interrupted", crate::ComputerUseErrorCode::UserInterrupted)]
+fn launch_lifecycle_errors_keep_their_original_contract(
+    #[case] marker: &str,
+    #[case] expected: crate::ComputerUseErrorCode,
+) {
+    let result = cua_driver_sdk::ToolResult {
+        is_error: true,
+        error_code: Some(marker.into()),
+        raw_json: "{}".into(),
+        text: "private lifecycle error".into(),
+        structured_json: None,
+        images: Vec::new(),
+        degraded: false,
+        action: None,
+        verification: None,
+    };
+    let tool_error = crate::policy::ensure_tool_ok("call CUA launch_app", &result).unwrap_err();
+    let driver_error = crate::policy::map_driver_error(
+        "call CUA launch_app",
+        cua_driver_sdk::DriverError::Tool {
+            tool: "launch_app".into(),
+            message: result.text.clone(),
+            error_code: marker.into(),
+        },
+    );
+    for error in [tool_error, driver_error] {
+        assert_eq!(error.code, expected);
+        assert!(
+            error
+                .details
+                .as_ref()
+                .and_then(|details| details.launch)
+                .is_none()
+        );
+        let error = error.with_details(crate::ComputerUseErrorDetails {
+            timed_out: Some(true),
+            action_attempted: Some(true),
+            ..Default::default()
+        });
+        let error = crate::runtime::application::diagnose_launch_error(
+            error,
+            &serde_json::json!({"input_ready": false}),
+        );
+        assert_eq!(error.code, expected);
+        let details = error.details.unwrap();
+        assert!(details.launch.is_none());
+        assert_eq!(details.timed_out, Some(true));
+        assert_eq!(details.action_attempted, Some(true));
+    }
+}
+
+#[rstest]
+fn interrupted_launch_with_unknown_completion_has_no_launch_diagnostic() {
+    let error = crate::policy::map_driver_error(
+        "call CUA launch_app",
+        cua_driver_sdk::DriverError::ActionInterrupted {
+            completion: cua_driver_sdk::worker::ActionCompletion::Unknown,
+            reason: "private interruption".into(),
+        },
+    );
+    let error = crate::runtime::application::diagnose_launch_error(
+        error,
+        &serde_json::json!({"input_ready": false}),
+    );
+    assert_eq!(error.code, crate::ComputerUseErrorCode::CompletionUnknown);
+    assert!(
+        error
+            .details
+            .as_ref()
+            .and_then(|details| details.launch)
+            .is_none()
     );
 }

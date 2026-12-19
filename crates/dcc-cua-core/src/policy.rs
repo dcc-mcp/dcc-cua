@@ -1538,7 +1538,7 @@ pub(crate) fn map_driver_error(
     if observation_timed_out {
         details.timed_out = Some(true);
     }
-    if context.contains("launch_app") {
+    if context.contains("launch_app") && launch_diagnostic_allowed(code) {
         let source_code = match &error {
             cua_driver_sdk::DriverError::Tool { error_code, .. } => Some(error_code.as_str()),
             _ => None,
@@ -1591,12 +1591,21 @@ pub(crate) fn launch_failure_category(
     }
 }
 
+pub(crate) fn launch_diagnostic_allowed(code: ComputerUseErrorCode) -> bool {
+    !matches!(
+        code,
+        ComputerUseErrorCode::CompletionUnknown
+            | ComputerUseErrorCode::StaleObservation
+            | ComputerUseErrorCode::UserInterrupted
+    )
+}
+
 fn with_launch_diagnostic_if_needed(
     context: &str,
     mut error: ComputerUseError,
     category: ComputerUseLaunchFailureCategory,
 ) -> ComputerUseError {
-    if !context.contains("launch_app") {
+    if !context.contains("launch_app") || !launch_diagnostic_allowed(error.code) {
         return error;
     }
     let mut details = error

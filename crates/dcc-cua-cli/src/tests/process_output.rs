@@ -516,7 +516,7 @@ fn remote_launch_diagnostics_publish_only_closed_facts(
     assert!(!value.to_string().contains("PRIVATE_"));
 }
 
-#[test]
+#[rstest]
 fn unknown_remote_launch_category_is_not_projected() {
     let error = HostClientError::Remote {
         code: "input_failed".into(),
@@ -528,7 +528,7 @@ fn unknown_remote_launch_category_is_not_projected() {
     assert!(!value.to_string().contains("PRIVATE_"));
 }
 
-#[test]
+#[rstest]
 fn host_invalid_request_with_launch_details_retains_the_launch_diagnostic() {
     let error = HostClientError::Remote {
         code: "invalid_request".into(),
@@ -594,6 +594,9 @@ fn completion_unknown_preserves_only_closed_typed_facts(
     )
     .with_details(ComputerUseErrorDetails {
         phase: Some(ComputerUseErrorPhase::ActionDispatch),
+        launch: Some(dcc_cua_core::ComputerUseLaunchDiagnostic {
+            category: dcc_cua_core::ComputerUseLaunchFailureCategory::ProcessStartFailed,
+        }),
         action_attempted: Some(true),
         focus_mutation_attempted: Some(false),
         input_sent: Some(input),
@@ -661,6 +664,56 @@ fn completion_unknown_without_facts_matches_remote_guidance_without_invented_sta
     assert_eq!(value["error"].as_object().unwrap().len(), 2);
     assert!(value["error"].get("details").is_none());
     assert!(!value.to_string().contains("PRIVATE_"));
+}
+
+#[rstest]
+#[case(ComputerUseErrorCode::CompletionUnknown, "completion_unknown")]
+#[case(ComputerUseErrorCode::StaleObservation, "stale_observation")]
+fn launch_metadata_cannot_override_local_or_remote_lifecycle_guidance(
+    #[case] code: ComputerUseErrorCode,
+    #[case] wire_code: &str,
+) {
+    let local = ComputerUseError::new(code, "PRIVATE_LOCAL").with_details(
+        dcc_cua_core::ComputerUseErrorDetails {
+            launch: Some(dcc_cua_core::ComputerUseLaunchDiagnostic {
+                category: dcc_cua_core::ComputerUseLaunchFailureCategory::ProcessStartFailed,
+            }),
+            ..Default::default()
+        },
+    );
+    let remote = HostClientError::Remote {
+        code: wire_code.into(),
+        message: "PRIVATE_REMOTE".into(),
+        response: json!({"details":{"launch":{"category":"process_start_failed"}}}),
+    };
+    let value = fatal_error_value(&local);
+    assert_eq!(value["error"]["code"], wire_code);
+    assert_eq!(value, fatal_error_value(&remote));
+    assert!(value["error"].get("details").is_none());
+    assert!(!value.to_string().contains("PRIVATE_"));
+}
+
+#[rstest]
+fn interrupted_launch_never_advises_retrying_the_process_start() {
+    let local = ComputerUseError::new(ComputerUseErrorCode::UserInterrupted, "PRIVATE_LOCAL")
+        .with_details(dcc_cua_core::ComputerUseErrorDetails {
+            launch: Some(dcc_cua_core::ComputerUseLaunchDiagnostic {
+                category: dcc_cua_core::ComputerUseLaunchFailureCategory::ProcessStartFailed,
+            }),
+            ..Default::default()
+        });
+    let remote = HostClientError::Remote {
+        code: "user_interrupted".into(),
+        message: "PRIVATE_REMOTE".into(),
+        response: json!({"details":{"launch":{"category":"process_start_failed"}}}),
+    };
+    let local_value = fatal_error_value(&local);
+    assert_eq!(local_value["error"]["code"], "user_interrupted");
+    for value in [local_value, fatal_error_value(&remote)] {
+        assert_eq!(value["error"]["message"], PUBLIC_FAILURE_MESSAGE);
+        assert!(value["error"].get("details").is_none());
+        assert!(!value.to_string().contains("PRIVATE_"));
+    }
 }
 
 #[rstest]

@@ -31,6 +31,9 @@ fn mark_launch_error(
 }
 
 pub(crate) fn diagnose_launch_error(error: ComputerUseError, desktop: &Value) -> ComputerUseError {
+    if !crate::policy::launch_diagnostic_allowed(error.code) {
+        return error;
+    }
     let existing = error.details.as_ref().and_then(|details| details.launch);
     let category = existing
         .map(|diagnostic| diagnostic.category)
