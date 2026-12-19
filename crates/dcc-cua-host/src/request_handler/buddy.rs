@@ -56,8 +56,8 @@ fn feedback_route<'a>(
 }
 
 mod action_target;
-mod typing;
 mod startup;
+mod typing;
 pub(crate) use action_target::{observed_action_feedback, observed_action_target};
 pub(super) use startup::attach_open_window;
 pub(crate) use typing::typing_rect_from_gui_info;
@@ -1382,4 +1382,3 @@ fn target_ref_from_value(target: &Value) -> TargetRef {
     let (pid, hwnd) = target_pid_hwnd(Some(target));
     target_ref_from_window(pid, hwnd, Some(target))
 }
-

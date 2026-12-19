@@ -2015,4 +2015,3 @@ fn capture_diagnostics_remain_explicit_pixels_only(
         allowed
     );
 }
-

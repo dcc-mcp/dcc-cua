@@ -84,4 +84,5 @@ pub(super) fn query<R>(
     })
 }
 
-
+#[cfg(test)]
+mod tests;

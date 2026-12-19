@@ -49,6 +49,7 @@ pub use dcc_cua_platform_windows::{
     set_connection_trusted_buddy_overlay_pid, trusted_buddy_overlay_pid_for_connection,
     with_trusted_buddy_overlay_pid,
 };
+pub(crate) use runtime::EncodedLiveSnapshot;
 #[cfg(windows)]
 tokio::task_local! {
     static TASK_TRUSTED_BUDDY_PID: Option<u32>;
@@ -153,5 +154,3 @@ fn parse_window_budget(value: Option<&str>) -> u64 {
         .unwrap_or(15_000)
         .clamp(15_000, 90_000)
 }
-
-

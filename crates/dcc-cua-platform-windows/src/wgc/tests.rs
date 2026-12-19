@@ -508,4 +508,3 @@ fn notification_timestamp_is_a_hint_and_cannot_supply_pixels() {
     assert_eq!(result, Some(17));
     assert_eq!(probes, 3);
 }
-

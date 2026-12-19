@@ -146,4 +146,3 @@ fn fast_active_probe_agrees_with_full_authority_report() {
         }
     }
 }
-

@@ -22,7 +22,7 @@ use windows::Win32::{
     },
 };
 
-pub(crate) mod pointer_route;
+mod pointer_route;
 mod process_slot;
 
 pub(super) const MAX_ROOT_WINDOWS: usize = 4_096;
@@ -1665,4 +1665,3 @@ pub(super) fn bitblt_desktop_region(
 
 #[cfg(test)]
 mod tests;
-

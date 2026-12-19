@@ -1,5 +1,6 @@
-use super::*;
 use rstest::rstest;
+
+use super::*;
 
 #[rstest]
 fn rapid_viewport_changes_keep_admitted_samples_and_source_times() {
@@ -47,7 +48,6 @@ fn rapid_viewport_changes_keep_admitted_samples_and_source_times() {
     }
 }
 
-
 #[rstest]
 fn recording_queue_bounds_short_stalls_by_time_and_bytes() {
     assert_eq!(recording_queue_slots(1684 * 1097 * 4, 30), 6);
@@ -57,7 +57,6 @@ fn recording_queue_bounds_short_stalls_by_time_and_bytes() {
     assert_eq!(recording_queue_slots(0, 30), 2);
     assert_eq!(recording_queue_slots(1, u32::MAX), 6);
 }
-
 
 #[rstest]
 fn full_queue_counts_a_refusal_without_acknowledging_the_frame() {
@@ -80,5 +79,3 @@ fn full_queue_counts_a_refusal_without_acknowledging_the_frame() {
     assert!(!send_latest(&status, &tx, &mut last, &full));
     assert_eq!(full.load(Ordering::Relaxed), 1);
 }
-
-

@@ -777,4 +777,3 @@ fn recording_timeline_keeps_observed_relative_points_and_excludes_plain_keys() {
     action.action = "type".into();
     assert!(timeline_action(&action, &o, &[(100, None)]).is_none());
 }
-

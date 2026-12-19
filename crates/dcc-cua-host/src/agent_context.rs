@@ -119,4 +119,3 @@ impl AgentContext {
             .map_err(|error| format!("invalid agent context: {error}"))
     }
 }
-

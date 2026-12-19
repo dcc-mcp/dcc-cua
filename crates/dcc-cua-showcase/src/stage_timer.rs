@@ -47,3 +47,5 @@ impl StageTimer {
     }
 }
 
+#[cfg(test)]
+mod tests;

@@ -1,5 +1,3 @@
-mod stage_timer;
-mod input_timeline;
 use openh264::formats::YUVSource;
 use rstest::rstest;
 
@@ -7,6 +5,8 @@ use std::io::BufReader;
 use std::sync::Arc;
 
 use super::*;
+
+mod recording;
 
 #[rstest]
 fn recording_authorization_expired_before_first_frame_creates_no_video() {

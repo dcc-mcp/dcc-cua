@@ -203,4 +203,3 @@ fn observed_expiry_stays_closed_after_rollback_even_with_an_inflight_frame() {
     drop(current);
     assert!(stream.admit().is_err());
 }
-

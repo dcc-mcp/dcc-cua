@@ -10,5 +10,8 @@ fn buddy_cursor_does_not_claim_or_replace_the_default_marker() {
     let buddy = host_options_with_marker(false);
     assert!(!buddy.cursor.enabled);
     assert!(buddy.cursor.cursor_id.is_empty());
-    assert_eq!(default.cursor.cursor_id, driver_host_options().cursor.cursor_id);
+    assert_eq!(
+        default.cursor.cursor_id,
+        driver_host_options().cursor.cursor_id
+    );
 }

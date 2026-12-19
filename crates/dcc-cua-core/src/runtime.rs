@@ -66,6 +66,7 @@ pub(crate) use recording::{
     aggregate_recording_state, call_recording_tool_without_refresh, probe_recording_state,
 };
 mod session;
+pub(crate) use session::EncodedLiveSnapshot;
 #[cfg(any(windows, test))]
 pub(crate) use session::map_capture_preparation_error;
 mod session_status;

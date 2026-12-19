@@ -1377,4 +1377,3 @@ fn first_move_compensates_for_press_guard_but_keeps_the_timeline() {
     }
     assert_eq!(DragPacer::after_press(1, 100, 200, 2).deadline(1), 200);
 }
-

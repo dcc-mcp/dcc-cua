@@ -10,6 +10,7 @@ use rstest::rstest;
 use serde_json::{Value, json};
 
 use super::*;
+use crate::EncodedLiveSnapshot;
 use crate::contracts::{
     DEFAULT_SNAPSHOT_MAX_DEPTH, DEFAULT_SNAPSHOT_MAX_ELEMENTS, MAX_SNAPSHOT_DEPTH,
     MAX_SNAPSHOT_ELEMENTS, MAX_TEXT_UTF16_UNITS, MOUSE_CURSOR_THEME,
@@ -32,7 +33,6 @@ use crate::live_observation::{
     wait_for_latest_frame,
 };
 use crate::policy::*;
-use crate::runtime::session::observation::live_snapshot::EncodedLiveSnapshot;
 
 #[rstest]
 fn bounded_jsonl_reader_accepts_limit_and_resynchronizes_after_oversize() {
@@ -2153,14 +2153,21 @@ fn only_bounded_extra_startup_time_is_accepted() {
 }
 
 fn frame(sequence: u64, alpha: u8) -> Arc<LiveObservationFrame> {
-    Arc::new(LiveObservationFrame::new(sequence, vec![8, 4, 2, alpha], 1, 1, Instant::now()))
+    Arc::new(LiveObservationFrame::new(
+        sequence,
+        vec![8, 4, 2, alpha],
+        1,
+        1,
+        Instant::now(),
+    ))
 }
 
 #[rstest]
 #[tokio::test]
 async fn live_snapshot_reuses_only_identical_pixels_and_advances_evidence() {
     let cache = EncodedPngCache::default();
-    let encode = |seq, alpha| EncodedLiveSnapshot::encode(frame(seq, alpha), 32, true, cache.clone());
+    let encode =
+        |seq, alpha| EncodedLiveSnapshot::encode(frame(seq, alpha), 32, true, cache.clone());
     let first = encode(1, 70).await.unwrap();
     let second = encode(2, 70).await.unwrap();
     assert!(!first.reused_png && second.reused_png);
@@ -2169,18 +2176,21 @@ async fn live_snapshot_reuses_only_identical_pixels_and_advances_evidence() {
     assert_eq!(cache.lock().unwrap().as_ref().unwrap().frame.sequence(), 2);
     let third = encode(3, 71).await.unwrap();
     assert_eq!(third.frame_digest, first.frame_digest);
-    assert!(!third.reused_png, "an alpha-only change invalidates the cache");
+    assert!(
+        !third.reused_png,
+        "an alpha-only change invalidates the cache"
+    );
 }
 
 #[rstest]
 #[tokio::test]
 async fn live_snapshot_late_encoder_cannot_rewind_the_change_baseline() {
     let cache = EncodedPngCache::default();
-    let encode = |seq, alpha| EncodedLiveSnapshot::encode(frame(seq, alpha), 32, true, cache.clone());
+    let encode =
+        |seq, alpha| EncodedLiveSnapshot::encode(frame(seq, alpha), 32, true, cache.clone());
     encode(4, 70).await.unwrap();
     assert!(encode(3, 70).await.unwrap().reused_png);
     assert!(!encode(2, 71).await.unwrap().reused_png);
     assert_eq!(cache.lock().unwrap().as_ref().unwrap().frame.sequence(), 4);
     assert!(encode(5, 70).await.unwrap().reused_png);
 }
-

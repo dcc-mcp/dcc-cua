@@ -94,3 +94,5 @@ impl InputTimeline {
     }
 }
 
+#[cfg(test)]
+mod tests;

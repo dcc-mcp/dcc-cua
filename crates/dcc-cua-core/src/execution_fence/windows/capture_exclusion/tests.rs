@@ -294,4 +294,3 @@ fn publication_rechecks_candidates_and_failures_but_not_unrelated_classes() {
         Ok(None)
     );
 }
-

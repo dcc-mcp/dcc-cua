@@ -1,5 +1,5 @@
-use std::sync::mpsc;
 use rstest::rstest;
+use std::sync::mpsc;
 
 use super::*;
 
@@ -626,8 +626,8 @@ fn visible_capture_never_inherits_a_wgc_overrun() {
 
 #[cfg(windows)]
 mod window_probe_tests {
-    use super::*;
     use super::window_probe::WindowProbe;
+    use super::*;
 
     #[rstest]
     fn failed_desktop_probe_drains_the_same_reply() {
@@ -712,5 +712,3 @@ mod window_probe_tests {
         );
     }
 }
-}
-

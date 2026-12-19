@@ -714,4 +714,3 @@ async fn ready_frame_wins_over_an_idle_refresh_and_cancellation_withdraws_demand
     }
     assert!(!request.is_requested());
 }
-

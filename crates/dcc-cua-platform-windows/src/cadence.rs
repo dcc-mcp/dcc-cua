@@ -30,4 +30,3 @@ pub(crate) fn scoped_priority<T>(
         .then(|| Restore(set));
     work()
 }
-

@@ -160,3 +160,5 @@ pub(super) fn confirmed(
     }
 }
 
+#[cfg(test)]
+mod tests;
