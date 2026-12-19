@@ -89,7 +89,10 @@ impl Exposure {
         }
         let mut exposed = self.bands.map(|b| b.left < b.right && b.top < b.bottom);
         let mut next = unsafe { GetTopWindow(None) };
-        for _ in 0..512 {
+        // Match visible_capture::MAX_ROOT_WINDOWS (4_096): real Windows
+        // workstations routinely hold 500+ hidden/IME/tool top-level HWNDs
+        // ahead of a normal foreground window in GetTopWindow z-order.
+        for _ in 0..4_096 {
             let Ok(root) = next else { return false };
             if root == window {
                 return exposed.iter().any(|value| *value);
