@@ -1107,7 +1107,6 @@ impl TaskAuthorizationServer {
             .filter(|value| value.is_object())
             .cloned()
             .ok_or_else(|| "task call params must be an object".to_owned())?;
-        validate_task_method_params(&method, &params)?;
         self.validate_workflow_process(&proposal_id).await?;
         let proposal = self
             .proposals
@@ -1166,6 +1165,10 @@ impl TaskAuthorizationServer {
                     .into(),
             );
         }
+        // Validate the typed browser request only after task lifetime, method scope,
+        // and start attestation checks. Those checks define the authorization and
+        // lifecycle boundary and must not be hidden by malformed input.
+        validate_task_method_params(&method, &params)?;
         if method == "recording_start" {
             recording_audio::bind(
                 &mut params,
