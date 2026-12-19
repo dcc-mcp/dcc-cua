@@ -447,19 +447,10 @@ async fn published_bundle_version() -> Option<String> {
         return Some(version);
     }
 
-    let release = update::fallback_release(&version, self_update::get_target());
-    let [archive, checksum] = release.assets.as_slice() else {
-        return None;
-    };
-    let client = reqwest::Client::builder()
-        .timeout(CHECK_TIMEOUT)
-        .build()
+    update::fallback_release(&version, self_update::get_target(), CHECK_TIMEOUT)
+        .await
         .ok()?;
-    let (archive, checksum) = tokio::join!(
-        client.head(&archive.download_url).send(),
-        client.head(&checksum.download_url).send()
-    );
-    (archive.ok()?.status().is_success() && checksum.ok()?.status().is_success()).then_some(version)
+    Some(version)
 }
 
 #[cfg(test)]

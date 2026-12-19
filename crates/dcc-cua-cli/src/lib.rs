@@ -442,7 +442,7 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         tokio::task::spawn_blocking(move || update::run(&flags))
             .await
             .map_err(|_| std::io::Error::other("update worker failed"))?
-            .map_err(|error| -> Box<dyn std::error::Error> { error.to_string().into() })?;
+            .map_err(|error| -> Box<dyn std::error::Error> { error })?;
         return Ok(());
     }
     if command == "capture-proof" {

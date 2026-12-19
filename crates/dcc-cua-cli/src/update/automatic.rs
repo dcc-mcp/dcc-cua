@@ -5,7 +5,7 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 use super::{
-    backup, bounded_executable, companion_binary_names, fallback_release, install_release, policy,
+    backup, bounded_executable, companion_binary_names, install_release, policy, release_candidate,
     sha256_file, sku, update_entry_name,
 };
 
@@ -138,7 +138,7 @@ pub(crate) fn apply(home: &Path, latest: &str) -> Option<Outcome> {
         target: latest,
         original_sha256,
     };
-    let release = fallback_release(latest, self_update::get_target());
+    let release = release_candidate(latest, self_update::get_target());
     let [archive, checksum] = release.assets.as_slice() else {
         return Some(Outcome::Failed);
     };
