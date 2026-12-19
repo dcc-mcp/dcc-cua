@@ -1,5 +1,18 @@
 # Changelog
 
+## [1.34.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.33.0...v1.34.0) (2026-12-19)
+
+
+### Features
+
+* run CUA and StageCut on a private X11 display ([b17da6a](https://github.com/dcc-mcp/dcc-cua/commit/b17da6a227732792500d4476bbfd516ee0365608))
+* run CUA and StageCut on a private X11 display ([#612](https://github.com/dcc-mcp/dcc-cua/issues/612)) ([b17da6a](https://github.com/dcc-mcp/dcc-cua/commit/b17da6a227732792500d4476bbfd516ee0365608))
+
+
+### Bug Fixes
+
+* include private display tests in the policy step list ([53941c0](https://github.com/dcc-mcp/dcc-cua/commit/53941c01751eb95580b41ef317748ed2fa5bb327))
+
 ## [1.33.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.32.0...v1.33.0) (2026-12-19)
 
 
