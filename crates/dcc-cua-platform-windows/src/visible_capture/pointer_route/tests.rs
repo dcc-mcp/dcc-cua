@@ -3,6 +3,27 @@ use rstest::rstest;
 use super::*;
 
 #[rstest]
+#[case::transparent(Some((LWA_ALPHA, 0)), Some(WDA_NONE), true)]
+#[case::barely_visible(Some((LWA_ALPHA, 1)), Some(WDA_NONE), false)]
+#[case::tinted(Some((LWA_ALPHA, 56)), Some(WDA_NONE), false)]
+#[case::opaque(Some((LWA_ALPHA, 255)), Some(WDA_NONE), false)]
+#[case::color_key_only(Some((1, 0)), Some(WDA_NONE), false)]
+#[case::unknown_flags(Some((0, 0)), Some(WDA_NONE), false)]
+#[case::unknown_alpha(None, Some(WDA_NONE), false)]
+#[case::unknown_affinity(Some((LWA_ALPHA, 0)), None, false)]
+#[case::protected(Some((LWA_ALPHA, 0)), Some(0x11), false)]
+fn pass_through_style_requires_separate_visual_and_privacy_proof(
+    #[case] attributes: Option<(u32, u8)>,
+    #[case] affinity: Option<u32>,
+    #[case] accepted: bool,
+) {
+    assert_eq!(
+        require_transparent_layer(attributes, affinity).is_ok(),
+        accepted
+    );
+}
+
+#[rstest]
 #[case::over_panel((-1, 20), false)]
 #[case::past_right_edge((0, 20), true)]
 #[case::past_bottom_edge((-1, 21), true)]

@@ -24,6 +24,8 @@ use windows::Win32::{
 
 mod pointer_route;
 mod process_slot;
+mod wgc_overlay;
+pub use wgc_overlay::WgcOverlayMask;
 
 pub(super) const MAX_ROOT_WINDOWS: usize = 4_096;
 
@@ -1143,6 +1145,7 @@ pub(crate) struct ExactWindowPointEvidence {
     pub hit_process_id: Option<u32>,
     pub hit_root_window_handle: Option<u64>,
     pub hit_is_target_or_child: bool,
+    pub overlap_refusal: Option<&'static str>,
     pub redacted_regions: Vec<[i32; 4]>,
 }
 
@@ -1196,6 +1199,7 @@ fn point_from_regions(
         hit_process_id: (hit_pid != 0).then_some(hit_pid),
         hit_root_window_handle: (!hit_root.0.is_null()).then_some(hit_root.0 as usize as u64),
         hit_is_target_or_child: target_hit,
+        overlap_refusal: None,
         redacted_regions: regions,
     })
 }
@@ -1387,8 +1391,10 @@ pub(crate) fn exact_evidence_for_input(
                 // Only the pointer delivery decision may use this additional
                 // evidence. Keep the full occlusion map for capture and diagnosis.
                 if !proof.visible && !evidence.unobscured {
-                    proof.visible =
-                        pointer_route::confirmed(&evidence, &proof, point, &occlusion.roots);
+                    match pointer_route::confirmed(&evidence, &proof, point, &occlusion.roots) {
+                        Ok(()) => proof.visible = true,
+                        Err(reason) => proof.overlap_refusal = Some(reason),
+                    }
                 }
                 Ok::<_, VisibleWindowCaptureError>(proof)
             })?

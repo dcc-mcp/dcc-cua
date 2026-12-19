@@ -1,6 +1,5 @@
-//! Input-only proof for layered, mouse-transparent overlays. Window styles
-//! alone never prove delivery. Capture, keyboard input and redaction keep
-//! their original full-visibility checks.
+//! Additional input proof for layered, mouse-transparent overlays. The shared
+//! root check never establishes a pointer recipient or desktop pixel ownership.
 use super::{
     CompositedRoots, ExactWindowPixelEvidence, ExactWindowPointEvidence, VisibleWindowCaptureReason,
 };
@@ -8,9 +7,9 @@ use windows_sys::Win32::{
     Foundation::{HWND, POINT},
     UI::WindowsAndMessaging::{
         GA_ROOT, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetForegroundWindow,
-        GetGUIThreadInfo, GetWindowLongPtrW, GetWindowThreadProcessId, IsChild, IsWindow,
-        IsWindowVisible, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT,
-        WindowFromPoint,
+        GetGUIThreadInfo, GetLayeredWindowAttributes, GetWindowDisplayAffinity, GetWindowLongPtrW,
+        GetWindowThreadProcessId, IsChild, IsWindow, IsWindowVisible, LWA_ALPHA, WDA_NONE,
+        WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WindowFromPoint,
     },
 };
 
@@ -47,7 +46,24 @@ fn all_pass_through(
     false
 }
 
-fn passive_root(handle: u64, target_pid: u32) -> bool {
+fn require_transparent_layer(
+    attributes: Option<(u32, u8)>,
+    affinity: Option<u32>,
+) -> Result<(), &'static str> {
+    // An unset alpha output can be zero even for an opaque color-keyed window.
+    // Per-pixel UpdateLayeredWindow content cannot be proven here.
+    match attributes {
+        Some((LWA_ALPHA, 0)) => {}
+        Some((LWA_ALPHA, _)) => return Err("An overlapping layer has nonzero opacity."),
+        _ => return Err("Whole-window alpha is unavailable for an overlapping layer."),
+    }
+    if affinity != Some(WDA_NONE) {
+        return Err("An overlapping layer has restricted or unknown display affinity.");
+    }
+    Ok(())
+}
+
+pub(super) fn passive_root(handle: u64, target_pid: u32) -> Result<(u32, u32), &'static str> {
     let hwnd = handle as usize as HWND;
     let mut pid = 0;
     unsafe {
@@ -58,26 +74,46 @@ fn passive_root(handle: u64, target_pid: u32) -> bool {
             || IsWindowVisible(hwnd) == 0
             || GetAncestor(hwnd, GA_ROOT) != hwnd
         {
-            return false;
+            return Err("An overlapping root lacks a stable foreign window identity.");
         }
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         let extended = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
         if !passive_style(style, extended) {
-            return false;
+            return Err("An overlapping root lacks enabled, nonactivating mouse pass-through.");
         }
+        let (mut flags, mut alpha, mut affinity) = (0, u8::MAX, u32::MAX);
+        let attributes =
+            GetLayeredWindowAttributes(hwnd, std::ptr::null_mut(), &mut alpha, &mut flags);
+        require_transparent_layer(
+            (attributes != 0).then_some((flags, alpha)),
+            (GetWindowDisplayAffinity(hwnd, &mut affinity) != 0).then_some(affinity),
+        )?;
         let mut gui = GUITHREADINFO {
             cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
             ..Default::default()
         };
         // An inactive GUI thread can retain its own active and focus HWND.
         // Only the foreground queue below identifies the live recipient.
-        GetGUIThreadInfo(thread, &mut gui) != 0
-            && gui.hwndCapture.is_null()
-            && gui.hwndMenuOwner.is_null()
-            && gui.hwndMoveSize.is_null()
-            && GetForegroundWindow() != hwnd
-            && IsWindow(hwnd) != 0
-            && GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 == extended
+        if GetGUIThreadInfo(thread, &mut gui) == 0
+            || !gui.hwndCapture.is_null()
+            || !gui.hwndMenuOwner.is_null()
+            || !gui.hwndMoveSize.is_null()
+            || GetForegroundWindow() == hwnd
+        {
+            return Err("An overlapping root has active or unverified mouse, menu or focus state.");
+        }
+        let mut current_pid = 0;
+        if IsWindow(hwnd) == 0
+            || IsWindowVisible(hwnd) == 0
+            || GetWindowLongPtrW(hwnd, GWL_STYLE) as u32 != style
+            || GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 != extended
+            || GetWindowThreadProcessId(hwnd, &mut current_pid) != thread
+            || current_pid != pid
+            || GetAncestor(hwnd, GA_ROOT) != hwnd
+        {
+            return Err("An overlapping root changed during validation.");
+        }
+        Ok((pid, thread))
     }
 }
 
@@ -100,7 +136,7 @@ pub(super) fn confirmed(
     hit: &ExactWindowPointEvidence,
     point: (i32, i32),
     roots: &CompositedRoots,
-) -> bool {
+) -> Result<(), &'static str> {
     if !target
         .visibility_failure
         .is_some_and(|failure| failure.reason == VisibleWindowCaptureReason::RootOverlap)
@@ -112,11 +148,21 @@ pub(super) fn confirmed(
             hit.hit_root_window_handle,
             hit.hit_is_target_or_child,
         )
-        || !all_pass_through(target.window_handle, point, roots, |id| {
-            passive_root(id, target.process_id)
-        })
     {
-        return false;
+        return Err("The physical hit does not identify the exact target or its own child.");
+    }
+    let mut refusal = "The complete covering window stack could not be verified.";
+    if !all_pass_through(target.window_handle, point, roots, |id| match passive_root(
+        id,
+        target.process_id,
+    ) {
+        Ok(_) => true,
+        Err(reason) => {
+            refusal = reason;
+            false
+        }
+    }) {
+        return Err(refusal);
     }
     let hwnd = target.window_handle as usize as HWND;
     let mut gui = GUITHREADINFO {
@@ -130,7 +176,7 @@ pub(super) fn confirmed(
             || !gui.hwndMenuOwner.is_null()
             || !gui.hwndMoveSize.is_null()
         {
-            return false;
+            return Err("The active foreground window or menu state could not be verified.");
         }
         for recipient in [gui.hwndCapture, gui.hwndFocus] {
             if recipient.is_null() {
@@ -141,7 +187,7 @@ pub(super) fn confirmed(
                 || pid != target.process_id
                 || (recipient != hwnd && IsChild(hwnd, recipient) == 0)
             {
-                return false;
+                return Err("Focus or mouse capture is outside the bound target.");
             }
         }
         // A transient panel may have become interactive during inspection.
@@ -150,13 +196,15 @@ pub(super) fn confirmed(
             y: point.1,
         });
         let mut pid = 0;
-        !current.is_null()
+        (!current.is_null()
             && (gui.hwndCapture.is_null() || gui.hwndCapture == current)
             && Some(current as usize as u64) == hit.hit_window_handle
             && GetWindowThreadProcessId(current, &mut pid) != 0
             && pid == target.process_id
             && GetAncestor(current, GA_ROOT) == hwnd
-            && (current == hwnd || IsChild(hwnd, current) != 0)
+            && (current == hwnd || IsChild(hwnd, current) != 0))
+            .then_some(())
+            .ok_or("The pointer recipient or mouse capture changed during validation.")
     }
 }
 

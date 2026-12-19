@@ -45,12 +45,42 @@ pub fn exact_window_native_state(pid: u32, hwnd: u64) -> Result<ExactWindowNativ
 pub fn exact_window_capture_route(pid: u32, hwnd: u64) -> Result<ExactWindowCaptureRoute, String> {
     assert_eq!((pid, hwnd), (42, 77));
     Ok(OS.with_borrow(|os| {
-        if os.backend == Backend::Visible {
+        if matches!(os.backend, Backend::Visible | Backend::Overlay | Backend::OverlayChanged | Backend::OverlayUnavailable) {
             ExactWindowCaptureRoute::VerifiedVisible
         } else {
             ExactWindowCaptureRoute::Wgc
         }
     }))
+}
+pub struct WgcOverlayMask;
+impl WgcOverlayMask {
+    pub fn sample(before: &ExactWindowPixelEvidence) -> Option<Self> {
+        OS.with_borrow(|os| {
+            matches!(os.backend, Backend::Overlay | Backend::OverlayChanged | Backend::OverlayUnavailable)
+                .then(|| {
+                    assert_eq!((before.process_id, before.window_handle), (42, 77));
+                    Self
+                })
+        })
+    }
+    pub fn finish(
+        self,
+        after: &ExactWindowPixelEvidence,
+        source: [i32; 4],
+        pixels: &mut [u8],
+    ) -> Result<Vec<[i32; 4]>, &'static str> {
+        assert_eq!((after.process_id, after.window_handle), (42, 77));
+        assert_eq!(source, after.visible_bounds);
+        assert_eq!(pixels.len(), 800 * 600 * 4);
+        OS.with_borrow_mut(|os| {
+            assert!(os.trace.contains(&"WGC pixels"));
+            os.trace.push("verify overlay");
+            if os.backend == Backend::OverlayChanged {
+                return Err("overlay changed");
+            }
+            Ok(vec![[12, 20, 1, 1]])
+        })
+    }
 }
 pub struct VisibleWindowCapture {
     pub bgra: Vec<u8>,
@@ -145,7 +175,7 @@ impl PersistentWgcCapture {
     pub fn new(pid: u32, hwnd: u64) -> Result<Self, WgcCaptureError> {
         assert_eq!((pid, hwnd), (42, 77));
         match OS.with_borrow(|os| os.backend) {
-            Backend::WgcFailure => Err(WgcCaptureError(None)),
+            Backend::WgcFailure | Backend::OverlayUnavailable => Err(WgcCaptureError(None)),
             Backend::ContentThenVisible
                 if OS.with_borrow(|os| os.trace.contains(&"WGC pixels")) =>
             {
