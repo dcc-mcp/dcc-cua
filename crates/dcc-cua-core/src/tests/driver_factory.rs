@@ -1,3 +1,4 @@
+#[cfg(windows)]
 use crate::driver_factory::{driver_host_options, host_options_with_marker};
 #[cfg(windows)]
 use rstest::rstest;
