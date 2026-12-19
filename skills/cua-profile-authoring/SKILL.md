@@ -17,6 +17,15 @@ metadata:
 
 # dcc-cua semantic profiles
 
+This skill provides profile instructions and does **not** include the
+`dcc-cua` runtime binary. Install the runtime before using the profile CLI and
+make the `dcc-cua` executable resolvable from `PATH` (or another supported
+runtime location). Bootstrap it with `dcc-cua update --apply`, or with
+`dcc-mcp-cli components ensure dcc-cua`. The `dcc-mcp-cli` executable is
+distributed with `dcc-mcp-core` releases; the `dcc-cua` runtime and its
+per-target `dcc-cua-install-manifest-<target>.json` come from the
+[dcc-cua GitHub releases](https://github.com/dcc-mcp/dcc-cua/releases).
+
 Profiles are application vocabulary and route hints. They do not replace the
 CUA Host's exact-window identity, fresh-observation fence, authorization, input
 owner, or independent application state authority.
