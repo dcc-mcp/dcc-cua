@@ -15,6 +15,29 @@ Consult `dcc-cua doctor` -> `execution_guidance` before selecting an automation 
 | 5 | `deterministic_task_script` | Depends on the steps | Depends on underlying steps | Check delivery modes before using coordinate or keyboard steps. |
 | 6 | `foreground_physical_input` | **Yes** | No | Last resort only for custom OpenGL/Vulkan viewports, drag-and-drop gestures, or UI without accessibility/DOM bindings on an unlocked console. |
 
+### Windows UIA readback for repeated form edits
+
+For a process dedicated to repeated background form edits, set
+`DCC_CUA_UIA_PREWARM_READBACK=1` in the local task host environment before
+starting `task-jsonl --via local`. The default is off. This trades one extra
+idle PowerShell child per Windows UIA session for less startup work on the
+next verification. First observations can get slower, so leave this off for
+one-shot tasks, read-only work and hosts with many concurrent sessions.
+
+The spare process waits for its bootstrap script without receiving any
+target or input. After a successful background `set_text` or `set_value`, the
+worker that received the text is discarded. The next read can initialize the
+unused child through the usual PID and protocol handshake. A fresh exact-window
+observation remains mandatory. The option grants no input or retry authority.
+
+To compare builds, alternate them on the same dedicated test window and use
+one connection per block. Locate one enabled ordinary editor with
+`accessibility_snapshot`, set a different known value with its current token,
+then verify that value and the target in an independent `accessibility_snapshot`.
+Check the background delivery, cursor and foreground receipts on every edit.
+Measure the first cycle separately from later cycles, and time through verified
+readback. Keep the full sample distribution and any refusals or unknown results.
+
 ## 2. Deterministic Macro Replay (`dcc-cua task-script`)
 
 Instead of spending an LLM turn per click or writing throwaway driver scripts, package repeatable sequences into one bounded `task-script` invocation:

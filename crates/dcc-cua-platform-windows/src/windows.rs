@@ -250,6 +250,8 @@ pub struct UiaSession {
     buddy: Option<buddy_channel::Channel>,
     target: UiaTarget,
     worker: Option<UiaWorker>,
+    initial_shell: Option<IdleShell>,
+    readback_shell: Option<IdleShell>,
     snapshot: Option<SnapshotState>,
     /// The immediately previous snapshot, retained so a token omitted from an
     /// incremental projection can still be rebound to its current element.
@@ -263,6 +265,8 @@ impl UiaSession {
             target,
             buddy: buddy_channel::Channel::configured(target),
             worker: None,
+            initial_shell: None,
+            readback_shell: None,
             snapshot: None,
             previous_snapshot: None,
             root_activation_snapshot: None,
@@ -310,6 +314,14 @@ impl UiaSession {
             "max_depth": max_depth.clamp(1, 64),
             "max_nodes": max_nodes.clamp(1, 5_000),
         });
+        // Only opt in for clients expecting background form edits. Overlap
+        // PowerShell startup with this read, never with a dispatched write.
+        if self.readback_shell.is_none()
+            && std::env::var_os("DCC_CUA_UIA_PREWARM_READBACK").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+        {
+            self.readback_shell = IdleShell::spawn().ok();
+        }
         let first = self.request(&payload);
         let raw = retry_read_only_after_backend_failure(first, || {
             self.worker = None;
@@ -343,6 +355,17 @@ impl UiaSession {
         let worker = self.worker?;
         Some(Self {
             worker: Some(worker),
+            readback_shell: self.readback_shell,
+            ..Self::new(self.target)
+        })
+    }
+
+    /// Discard the worker that handled input and all action evidence. Only
+    /// an unused child waiting for its bootstrap script can cross this fence.
+    #[must_use]
+    pub fn into_clean_readback(self) -> Option<Self> {
+        Some(Self {
+            initial_shell: Some(self.readback_shell?),
             ..Self::new(self.target)
         })
     }
@@ -669,7 +692,10 @@ impl UiaSession {
 
     fn request(&mut self, payload: &Value) -> Result<Value, UiaError> {
         if self.worker.is_none() {
-            self.worker = Some(UiaWorker::start()?);
+            self.worker = Some(match self.initial_shell.take() {
+                Some(shell) => UiaWorker::initialize(shell)?,
+                None => UiaWorker::start()?,
+            });
         }
         self.worker
             .as_mut()
@@ -1664,18 +1690,16 @@ pub(crate) struct UiaWorker {
 mod buddy_channel;
 mod uia_shell;
 
-impl UiaWorker {
-    pub(crate) fn start() -> Result<Self, UiaError> {
-        let command = uia_shell::command()?;
-        Self::start_with(&command)
-    }
+// No request API by design. This process has never received a target, a
+// snapshot, a token, or even the UIA script. Never pool it across sessions.
+struct IdleShell(Option<Child>);
 
-    fn start_with(command: &std::path::Path) -> Result<Self, UiaError> {
+impl IdleShell {
+    fn spawn() -> Result<Self, UiaError> {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        let script = worker_script();
-        let child = Command::new(command)
+        Command::new(uia_shell::command()?)
             .args([
                 "-NoLogo",
                 "-NoProfile",
@@ -1687,15 +1711,29 @@ impl UiaWorker {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .creation_flags(CREATE_NO_WINDOW)
-            .spawn();
-        let mut child = match child {
-            Ok(child) => child,
-            Err(error) => {
-                return Err(UiaError::BackendUnavailable(format!(
-                    "start UIA worker: {error}"
-                )));
-            }
-        };
+            .spawn()
+            .map(|child| Self(Some(child)))
+            .map_err(|error| UiaError::BackendUnavailable(format!("start UIA worker: {error}")))
+    }
+}
+
+impl Drop for IdleShell {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+impl UiaWorker {
+    pub(crate) fn start() -> Result<Self, UiaError> {
+        Self::initialize(IdleShell::spawn()?)
+    }
+
+    fn initialize(mut shell: IdleShell) -> Result<Self, UiaError> {
+        let script = worker_script();
+        let mut child = shell.0.take().expect("uninitialized UIA shell");
         let process_id = child.id();
         let mut stdin = child.stdin.take().expect("piped UIA stdin");
         let encoded_script = base64::engine::general_purpose::STANDARD.encode(script.as_bytes());
