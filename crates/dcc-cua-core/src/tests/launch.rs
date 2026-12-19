@@ -194,3 +194,18 @@ fn launch_never_discards_an_explicit_unsupported_option(
         assert!(error.message.contains(key));
     }
 }
+
+#[rstest]
+fn launch_request_validation_carries_a_closed_diagnostic_category() {
+    let error = validate_launch_request(&ComputerUseLaunchRequest::default())
+        .expect_err("an empty launch request must be rejected");
+
+    assert_eq!(
+        error
+            .details
+            .as_ref()
+            .and_then(|details| details.launch)
+            .map(|diagnostic| diagnostic.category),
+        Some(crate::ComputerUseLaunchFailureCategory::RequestInvalid)
+    );
+}

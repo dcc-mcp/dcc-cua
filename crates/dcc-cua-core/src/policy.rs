@@ -1490,9 +1490,14 @@ pub(crate) fn ensure_tool_ok(
             result.text.clone()
         };
         let mapped = classify_driver_failure(code, ComputerUseErrorCode::InputFailed);
-        return Err(ComputerUseError::new(
+        let error = ComputerUseError::new(
             mapped,
             format!("{context}: {message}"),
+        );
+        return Err(with_launch_diagnostic_if_needed(
+            context,
+            error,
+            launch_failure_category(code, mapped),
         ));
     }
     Ok(())
@@ -1532,15 +1537,61 @@ pub(crate) fn map_driver_error(
         | cua_driver_sdk::DriverError::Worker { .. }
         | cua_driver_sdk::DriverError::Remote { .. } => ComputerUseErrorCode::BackendUnavailable,
     };
-    let error = ComputerUseError::new(code, format!("{context}: {message}"));
+    let mut details = ComputerUseErrorDetails::default();
     if observation_timed_out {
-        error.with_details(ComputerUseErrorDetails {
-            timed_out: Some(true),
-            ..Default::default()
-        })
+        details.timed_out = Some(true);
+    }
+    if context.contains("launch_app") {
+        let source_code = match &error {
+            cua_driver_sdk::DriverError::Tool { error_code, .. } => Some(error_code.as_str()),
+            _ => None,
+        };
+        details.launch = Some(ComputerUseLaunchDiagnostic {
+            category: launch_failure_category(source_code.unwrap_or_default(), code),
+        });
+    }
+    let error = ComputerUseError::new(code, format!("{context}: {message}"));
+    if details != ComputerUseErrorDetails::default() {
+        error.with_details(details)
     } else {
         error
     }
+}
+
+fn launch_failure_category(
+    source_code: &str,
+    mapped_code: ComputerUseErrorCode,
+) -> ComputerUseLaunchFailureCategory {
+    match source_code.trim().to_ascii_lowercase().as_str() {
+        "application_not_found" | "app_not_found" | "missing_application" | "application_unavailable"
+        | "target_unavailable" | "missing_window" | "invalid_target" => {
+            ComputerUseLaunchFailureCategory::ApplicationResolutionFailed
+        }
+        "interactive_desktop_unavailable" | "interactive_input_surface_unavailable"
+        | "input_gate_stage=foreground_dispatch" | "activation_gate_stage=foreground_dispatch" => {
+            ComputerUseLaunchFailureCategory::NonInteractiveDesktop
+        }
+        "invalid_action" | "invalid_arguments" => {
+            ComputerUseLaunchFailureCategory::RequestInvalid
+        }
+        _ if mapped_code == ComputerUseErrorCode::InteractiveDesktopUnavailable => {
+            ComputerUseLaunchFailureCategory::NonInteractiveDesktop
+        }
+        _ => ComputerUseLaunchFailureCategory::ProcessStartFailed,
+    }
+}
+
+fn with_launch_diagnostic_if_needed(
+    context: &str,
+    error: ComputerUseError,
+    category: ComputerUseLaunchFailureCategory,
+) -> ComputerUseError {
+    if !context.contains("launch_app") {
+        return error;
+    }
+    let mut details = error.details.map(|details| *details).unwrap_or_default();
+    details.launch = Some(ComputerUseLaunchDiagnostic { category });
+    error.with_details(details)
 }
 
 fn classify_driver_failure(code: &str, fallback: ComputerUseErrorCode) -> ComputerUseErrorCode {

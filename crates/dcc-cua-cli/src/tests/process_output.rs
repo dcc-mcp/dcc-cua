@@ -93,6 +93,67 @@ fn ordinary_invalid_action_still_uses_the_public_failure_message() {
     assert!(!value.to_string().contains("private arbitrary error"));
 }
 
+#[rstest]
+#[case(
+    dcc_cua_core::ComputerUseLaunchFailureCategory::RequestInvalid,
+    "launch_request_invalid",
+    "supported application selector"
+)]
+#[case(
+    dcc_cua_core::ComputerUseLaunchFailureCategory::ApplicationResolutionFailed,
+    "launch_application_not_found",
+    "dcc-cua apps"
+)]
+#[case(
+    dcc_cua_core::ComputerUseLaunchFailureCategory::ProcessStartFailed,
+    "launch_process_start_failed",
+    "permissions"
+)]
+#[case(
+    dcc_cua_core::ComputerUseLaunchFailureCategory::NonInteractiveDesktop,
+    "launch_non_interactive_desktop",
+    "owned-browser"
+)]
+fn launch_failures_project_safe_classification_and_recovery_hint(
+    #[case] category: dcc_cua_core::ComputerUseLaunchFailureCategory,
+    #[case] expected_code: &str,
+    #[case] expected_hint: &str,
+) {
+    let error = dcc_cua_core::ComputerUseError::new(
+        dcc_cua_core::ComputerUseErrorCode::InvalidAction,
+        "PRIVATE_LAUNCH_BACKEND_MESSAGE",
+    )
+    .with_details(dcc_cua_core::ComputerUseErrorDetails {
+        launch: Some(dcc_cua_core::ComputerUseLaunchDiagnostic { category }),
+        ..Default::default()
+    });
+    let value = fatal_error_value(&error);
+
+    assert_eq!(value["error"]["code"], expected_code);
+    assert!(value["error"]["details"]["recovery_hint"]
+        .as_str()
+        .unwrap()
+        .contains(expected_hint));
+    assert!(!value.to_string().contains("PRIVATE_LAUNCH_BACKEND_MESSAGE"));
+}
+
+#[rstest]
+fn host_launch_route_failures_have_actionable_guidance() {
+    let error = HostClientError::Remote {
+        code: "app_launch_not_granted".into(),
+        message: "PRIVATE_HOST_MESSAGE".into(),
+        response: json!({"code":"app_launch_not_granted","details":{"private":"value"}}),
+    };
+    let value = fatal_error_value(&error);
+
+    assert_eq!(value["error"]["code"], "launch_host_route_failed");
+    assert!(value["error"]["details"]["recovery_hint"]
+        .as_str()
+        .unwrap()
+        .contains("authorized Host"));
+    assert!(!value.to_string().contains("PRIVATE_HOST_MESSAGE"));
+}
+
 use super::*;
 
 #[rstest]
