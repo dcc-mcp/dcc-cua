@@ -1228,7 +1228,7 @@ fn physical_input_fence_unpaced_text_aborts_remaining_chunks_on_foreground_loss(
     assert_eq!(err.outcome.inserted_events, 64);
 }
 
-#[test]
+#[rstest]
 fn drag_pacing_keeps_the_requested_end_and_damps_burst_recovery() {
     let mut pace = DragPacer::new(100, 6300, 200);
     assert_eq!(pace.deadline(1), 131);
@@ -1242,7 +1242,7 @@ fn drag_pacing_keeps_the_requested_end_and_damps_burst_recovery() {
     assert_eq!(pace.deadline(199), 6400);
 }
 
-#[test]
+#[rstest]
 fn drag_pacing_stays_bounded_under_repeated_slow_proofs() {
     let mut pace = DragPacer::new(0, 6300, 200);
     for i in 1..200 {
@@ -1257,7 +1257,7 @@ fn drag_pacing_stays_bounded_under_repeated_slow_proofs() {
     assert_eq!(short.deadline(2), 8);
 }
 
-#[test]
+#[rstest]
 fn brush_clock_uses_delayed_frames_without_a_replay_burst() {
     let mut controller = Backpressure::default();
     let mut clock = DragPacer::new(0, 6300, 200);
@@ -1289,7 +1289,7 @@ fn brush_clock_uses_delayed_frames_without_a_replay_burst() {
     assert_eq!(prev, 6300);
 }
 
-#[test]
+#[rstest]
 fn brush_pressure_preserves_all_waypoints_and_original_release() {
     let mut backend = FakeBackend::new();
     let points: Vec<_> = (100..=140).map(|x| (x, 110)).collect();
@@ -1323,7 +1323,7 @@ fn brush_pressure_preserves_all_waypoints_and_original_release() {
     );
 }
 
-#[test]
+#[rstest]
 fn brush_pressure_does_not_change_middle_button_or_missing_feedback() {
     let mut backend = FakeBackend::new();
     let points: Vec<_> = (100..=140).map(|x| (x, 110)).collect();
@@ -1345,7 +1345,7 @@ fn brush_pressure_does_not_change_middle_button_or_missing_feedback() {
     assert_eq!(feedback.adjust(Some((2, 4000)), 31, 23, 200), 0);
 }
 
-#[test]
+#[rstest]
 fn steady_slow_source_gets_bounded_grace_without_masking_a_stall() {
     let mut filter = Backpressure::default();
     for seq in 1..=12 {
@@ -1359,7 +1359,7 @@ fn steady_slow_source_gets_bounded_grace_without_masking_a_stall() {
     assert_eq!(filter.stats.delayed_moves, before);
 }
 
-#[test]
+#[rstest]
 fn skipped_clock_sequences_do_not_inflate_the_brush_period() {
     let mut filter = Backpressure::default();
     for i in 1..=8 {
@@ -1368,7 +1368,7 @@ fn skipped_clock_sequences_do_not_inflate_the_brush_period() {
     assert!(filter.adjust(Some((16, 66)), 31, 49, 562) > 0);
 }
 
-#[test]
+#[rstest]
 fn first_move_compensates_for_press_guard_but_keeps_the_timeline() {
     for (begin, end, expected) in [(99, 100, 130), (87, 100, 121), (0, 100, 121)] {
         let pacer = DragPacer::after_press(begin, end, 6300, 200);
@@ -1377,3 +1377,4 @@ fn first_move_compensates_for_press_guard_but_keeps_the_timeline() {
     }
     assert_eq!(DragPacer::after_press(1, 100, 200, 2).deadline(1), 200);
 }
+

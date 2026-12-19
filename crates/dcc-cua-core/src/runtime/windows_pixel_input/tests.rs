@@ -749,7 +749,7 @@ fn every_pixel_action_requires_trusted_unscaled_capture_geometry(#[case] name: &
 }
 
 #[cfg(windows)]
-#[test]
+#[rstest]
 fn recording_timeline_keeps_observed_relative_points_and_excludes_plain_keys() {
     let o = observed();
     let click = ComputerUseAction {
@@ -777,3 +777,4 @@ fn recording_timeline_keeps_observed_relative_points_and_excludes_plain_keys() {
     action.action = "type".into();
     assert!(timeline_action(&action, &o, &[(100, None)]).is_none());
 }
+

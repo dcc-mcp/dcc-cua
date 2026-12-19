@@ -152,7 +152,7 @@ fn retained_deadline_cannot_extend_a_shorter_epoch_lease() {
     assert!(authority.with_active(|| ()).is_err());
 }
 
-#[test]
+#[rstest]
 fn concurrent_capture_and_encoder_drain_before_revocation_returns() {
     let task = Arc::new(RecordingAuthorization::with_clock(100, Arc::new(|| 1)));
     let stream = RecordingAuthorization::recording_local(task.clone());
@@ -189,7 +189,7 @@ fn concurrent_capture_and_encoder_drain_before_revocation_returns() {
     });
 }
 
-#[test]
+#[rstest]
 fn observed_expiry_stays_closed_after_rollback_even_with_an_inflight_frame() {
     let clock = Arc::new(AtomicU64::new(1));
     let read = clock.clone();
@@ -203,3 +203,4 @@ fn observed_expiry_stays_closed_after_rollback_even_with_an_inflight_frame() {
     drop(current);
     assert!(stream.admit().is_err());
 }
+

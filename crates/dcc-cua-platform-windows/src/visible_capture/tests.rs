@@ -149,7 +149,7 @@ fn occlusion_regions_excluding_preserves_higher_included_popups() {
     assert_eq!(regions, vec![[10, 10, 50, 50]]);
 }
 
-#[test]
+#[rstest]
 fn uncut_redactions_keep_every_clipped_root_and_reject_invalid_overlaps() {
     let target = [-10, 0, 20, 20];
     let roots = [
@@ -170,7 +170,7 @@ fn uncut_redactions_keep_every_clipped_root_and_reject_invalid_overlaps() {
     );
 }
 
-#[test]
+#[rstest]
 fn drag_preflight_checks_every_hit_and_stops_on_the_first_blocker() {
     let points = [(3, 2), (8, 9), (10, 15)];
     let redactions = [[-8, 4, 1, 2], [11, 12, 30, 40]];
@@ -203,7 +203,7 @@ fn drag_preflight_checks_every_hit_and_stops_on_the_first_blocker() {
     }
 }
 
-#[test]
+#[rstest]
 fn a_visible_style_cannot_authorize_an_absent_desktop_surface() {
     assert!(!super::root_is_composited(true, || Ok(2)).unwrap());
     assert!(super::root_is_composited(true, || Err(-1)).is_err());
@@ -216,3 +216,4 @@ fn a_visible_style_cannot_authorize_an_absent_desktop_surface() {
     }));
     assert_eq!(calls, 1);
 }
+

@@ -1,4 +1,4 @@
-use super::*;
+mod agent_context;`r`nuse super::*;
 use crate::endpoint::endpoint_singleton_name;
 #[cfg(unix)]
 use crate::endpoint::{prepare_unix_endpoint_parent, stale_unix_socket_error};
@@ -2014,3 +2014,4 @@ fn capture_diagnostics_remain_explicit_pixels_only(
         allowed
     );
 }
+

@@ -390,7 +390,7 @@ fn high_resolution_timer_guard_acquires_and_releases_cleanly() {
     drop(guard);
 }
 
-#[test]
+#[rstest]
 fn bounded_reprobe_handles_delayed_callbacks_and_backs_off_on_silence() {
     let mut waits = ArrivalBackoff::default();
     for (ms, probe) in [
@@ -430,7 +430,7 @@ fn bounded_reprobe_handles_delayed_callbacks_and_backs_off_on_silence() {
     assert_eq!(found, Some(17));
 }
 
-#[test]
+#[rstest]
 fn arrival_reprobe_never_turns_a_wake_or_cancellation_into_a_frame() {
     let (tx, rx) = sync_channel(1);
     tx.send(Some(77)).unwrap();
@@ -450,7 +450,7 @@ fn arrival_reprobe_never_turns_a_wake_or_cancellation_into_a_frame() {
     assert!(await_arrival(&rx, Duration::from_millis(50), |_| None::<u32>, || false).is_err());
 }
 
-#[test]
+#[rstest]
 fn live_readback_reuses_only_exclusive_slots_and_skips_padding() {
     let mut pool = SharedSlots::default();
     let mut capture = |value: u8| {
@@ -481,7 +481,7 @@ fn live_readback_reuses_only_exclusive_slots_and_skips_padding() {
     }
 }
 
-#[test]
+#[rstest]
 fn notification_timestamp_is_a_hint_and_cannot_supply_pixels() {
     let (tx, rx) = sync_channel(1);
     tx.send(Some(155)).unwrap();
@@ -508,3 +508,4 @@ fn notification_timestamp_is_a_hint_and_cannot_supply_pixels() {
     assert_eq!(result, Some(17));
     assert_eq!(probes, 3);
 }
+

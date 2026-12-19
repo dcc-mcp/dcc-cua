@@ -2193,7 +2193,7 @@ fn rapid_viewport_changes_keep_admitted_samples_and_source_times() {
     }
 }
 
-#[test]
+#[rstest]
 fn recording_queue_bounds_short_stalls_by_time_and_bytes() {
     assert_eq!(recording_queue_slots(1684 * 1097 * 4, 30), 6);
     assert_eq!(recording_queue_slots(1841 * 1361 * 4, 30), 5);
@@ -2203,7 +2203,7 @@ fn recording_queue_bounds_short_stalls_by_time_and_bytes() {
     assert_eq!(recording_queue_slots(1, u32::MAX), 6);
 }
 
-#[test]
+#[rstest]
 fn full_queue_counts_a_refusal_without_acknowledging_the_frame() {
     let mut status = LiveObservationStatus::default();
     status.publish_frame(
@@ -2224,3 +2224,4 @@ fn full_queue_counts_a_refusal_without_acknowledging_the_frame() {
     assert!(!send_latest(&status, &tx, &mut last, &full));
     assert_eq!(full.load(Ordering::Relaxed), 1);
 }
+
