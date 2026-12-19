@@ -42,5 +42,3 @@ mod pointer_route_tests {
     }
 }
 
-
-
