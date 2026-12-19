@@ -72,12 +72,12 @@ impl PublicationGuard {
     }
 }
 
-pub(super) struct EncodedLiveSnapshot {
-    pub(super) frame: Arc<LiveObservationFrame>,
-    pub(super) data: Vec<u8>,
-    pub(super) dimensions: (u32, u32),
-    pub(super) reused_png: bool,
-    pub(super) frame_digest: u64,
+pub(crate) struct EncodedLiveSnapshot {
+    pub(crate) frame: Arc<LiveObservationFrame>,
+    pub(crate) data: Vec<u8>,
+    pub(crate) dimensions: (u32, u32),
+    pub(crate) reused_png: bool,
+    pub(crate) frame_digest: u64,
     selected_at: Instant,
     encoded_at: Instant,
 }
@@ -102,7 +102,7 @@ fn cache_decision(cache: &EncodedPngCache, next: CachedLivePng) {
 }
 
 impl EncodedLiveSnapshot {
-    pub(super) async fn encode(
+    pub(crate) async fn encode(
         frame: Arc<LiveObservationFrame>,
         max_dimension: u32,
         physical: bool,
@@ -175,48 +175,3 @@ impl EncodedLiveSnapshot {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn frame(sequence: u64, alpha: u8) -> Arc<LiveObservationFrame> {
-        Arc::new(LiveObservationFrame::new(
-            sequence,
-            vec![8, 4, 2, alpha],
-            1,
-            1,
-            Instant::now(),
-        ))
-    }
-
-    #[tokio::test]
-    async fn live_snapshot_reuses_only_identical_pixels_and_advances_evidence() {
-        let cache = EncodedPngCache::default();
-        let encode =
-            |seq, alpha| EncodedLiveSnapshot::encode(frame(seq, alpha), 32, true, cache.clone());
-        let first = encode(1, 70).await.unwrap();
-        let second = encode(2, 70).await.unwrap();
-        assert!(!first.reused_png && second.reused_png);
-        assert_eq!(first.data, second.data);
-        assert_eq!(second.frame.sequence(), 2);
-        assert_eq!(cache.lock().unwrap().as_ref().unwrap().frame.sequence(), 2);
-        let third = encode(3, 71).await.unwrap();
-        assert_eq!(third.frame_digest, first.frame_digest);
-        assert!(
-            !third.reused_png,
-            "an alpha-only change invalidates the cache"
-        );
-    }
-
-    #[tokio::test]
-    async fn live_snapshot_late_encoder_cannot_rewind_the_change_baseline() {
-        let cache = EncodedPngCache::default();
-        let encode =
-            |seq, alpha| EncodedLiveSnapshot::encode(frame(seq, alpha), 32, true, cache.clone());
-        encode(4, 70).await.unwrap();
-        assert!(encode(3, 70).await.unwrap().reused_png);
-        assert!(!encode(2, 71).await.unwrap().reused_png);
-        assert_eq!(cache.lock().unwrap().as_ref().unwrap().frame.sequence(), 4);
-        assert!(encode(5, 70).await.unwrap().reused_png);
-    }
-}

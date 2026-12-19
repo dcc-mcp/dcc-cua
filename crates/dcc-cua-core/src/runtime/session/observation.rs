@@ -1,6 +1,6 @@
 use super::*;
 
-mod live_snapshot;
+pub(crate) mod live_snapshot;
 use live_snapshot::EncodedLiveSnapshot;
 
 fn live_snapshot_dimensions(
@@ -1419,3 +1419,4 @@ impl ComputerUseSession {
 
 #[cfg(test)]
 mod tests;
+

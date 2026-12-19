@@ -628,7 +628,7 @@ mod window_probe_tests {
     use super::*;
     use super::window_probe::WindowProbe;
 
-    #[test]
+    #[rstest]
     fn failed_desktop_probe_drains_the_same_reply() {
         let mut generation = 0;
         let mut probe = WindowProbe::spawn(move || {
@@ -660,7 +660,7 @@ mod window_probe_tests {
         }
     }
 
-    #[test]
+    #[rstest]
     fn expired_native_query_cannot_authorize_another_frame() {
         let mut probe = WindowProbe::spawn(|| Ok(super::super::tests::evidence())).unwrap();
         let error = probe.read_until(|| Ok(()), Instant::now()).unwrap_err();
@@ -673,7 +673,7 @@ mod window_probe_tests {
         );
     }
 
-    #[test]
+    #[rstest]
     fn stalled_native_query_releases_the_owner_without_waiting_for_a_late_result() {
         let (release, pending) = mpsc::channel();
         let mut probe = WindowProbe::spawn(move || {
@@ -690,7 +690,7 @@ mod window_probe_tests {
         assert!(probe.stopped());
     }
 
-    #[test]
+    #[rstest]
     fn failed_native_query_never_reuses_previous_success() {
         let mut first = true;
         let mut probe = WindowProbe::spawn(move || {
