@@ -32,11 +32,11 @@ fn annotate_cli_routes(inventory: &mut serde_json::Value) {
         };
         let route = match name {
             "launch_app" => serde_json::json!({
-                "one_shot_call": false,
+                "unscoped_call": false,
                 "recommended_entrypoint": "launch"
             }),
             "browser_prepare" | "get_browser_state" | "page" => serde_json::json!({
-                "one_shot_call": false,
+                "unscoped_call": false,
                 "recommended_entrypoint": "mcp-server start_task + dcc_cua_task_call"
             }),
             "check_permissions"
@@ -46,11 +46,11 @@ fn annotate_cli_routes(inventory: &mut serde_json::Value) {
             | "set_config"
             | "replay_trajectory"
             | "install_ffmpeg" => serde_json::json!({
-                "one_shot_call": true,
+                "unscoped_call": true,
                 "recommended_entrypoint": "call --tool"
             }),
             _ => serde_json::json!({
-                "one_shot_call": false,
+                "unscoped_call": false,
                 "recommended_entrypoint": "mcp-server start_task + dcc_cua_task_call"
             }),
         };
