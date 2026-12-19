@@ -135,8 +135,10 @@ fn claim_tab_and_activate_tab_reject_bad_origins_and_parameters() {
 }
 
 #[rstest]
+#[case("browser_activate_tab")]
+#[case("browser_extension_close_tab")]
 #[tokio::test]
-async fn activate_tab_requires_exact_origin_browser_activate_tab_scope() {
+async fn tab_control_requires_its_exact_origin_action_scope(#[case] action: &str) {
     use crate::action_confirmation::ConfirmationWindowIdentity;
     use crate::task_authorization::{TaskAuthorizationBinding, issue_task_authorization};
     use crate::{
@@ -185,7 +187,7 @@ async fn activate_tab_requires_exact_origin_browser_activate_tab_scope() {
     )
     .await
     .unwrap();
-    let denied = authorize_tab_activation_scope(
+    let denied = authorize_tab_control_scope(
         Some(authority.as_ref()),
         Some(&empty_lease),
         "sess-1",
@@ -194,6 +196,7 @@ async fn activate_tab_requires_exact_origin_browser_activate_tab_scope() {
         42,
         77,
         "https://example.com",
+        action,
     )
     .await
     .unwrap_err();
@@ -218,7 +221,7 @@ async fn activate_tab_requires_exact_origin_browser_activate_tab_scope() {
             },
             allowed_host_methods: vec!["browser_extension_call".into()],
             allowed_actions: vec![TrustedTaskActionScope {
-                action: "browser_activate_tab".into(),
+                action: action.into(),
                 input_kind: "browser".into(),
                 secret_input: false,
                 authorization_category: "external_effect".into(),
@@ -249,7 +252,7 @@ async fn activate_tab_requires_exact_origin_browser_activate_tab_scope() {
     )
     .await
     .unwrap();
-    authorize_tab_activation_scope(
+    authorize_tab_control_scope(
         Some(authority.as_ref()),
         Some(&granted_lease),
         "sess-2",
@@ -258,11 +261,32 @@ async fn activate_tab_requires_exact_origin_browser_activate_tab_scope() {
         42,
         77,
         "https://example.com",
+        action,
     )
     .await
     .unwrap();
+    let other_action = if action == "browser_activate_tab" {
+        "browser_extension_close_tab"
+    } else {
+        "browser_activate_tab"
+    };
     assert!(
-        authorize_tab_activation_scope(
+        authorize_tab_control_scope(
+            Some(authority.as_ref()),
+            Some(&granted_lease),
+            "sess-2",
+            "grant-ok",
+            &granted_receipt.window_capability,
+            42,
+            77,
+            "https://example.com",
+            other_action
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        authorize_tab_control_scope(
             Some(authority.as_ref()),
             Some(&granted_lease),
             "sess-2",
@@ -271,8 +295,97 @@ async fn activate_tab_requires_exact_origin_browser_activate_tab_scope() {
             42,
             77,
             "https://other.test",
+            action,
         )
         .await
         .is_err()
+    );
+}
+
+#[rstest]
+fn close_tab_parser_and_projection_are_fail_closed_and_redacted() {
+    let close = TaskOpenTabCommand::parse("close_tab", &json!({"tab_id": 12})).unwrap();
+    assert!(close.requires_browser_input());
+    assert_eq!(close.authorization_action(), "browser_extension_close_tab");
+    let (method, params) = close.wire_request();
+    assert_eq!(method, "close_tab");
+    assert_eq!(params, json!({"target_tab_id": 12}));
+    for invalid in [
+        json!({}),
+        json!({"tab_id": 0}),
+        json!({"tab_id": -1}),
+        json!({"tab_id": 12, "task_scope": "forged"}),
+        json!({"tab_id": 12, "opened_by": "task"}),
+    ] {
+        assert!(TaskOpenTabCommand::parse("close_tab", &invalid).is_err());
+    }
+    let receipt = close
+        .project(
+            &json!({"closed": 0, "kept": 1, "refused": 1,
+        "reason": "tab_not_owned", "url": "private", "task_scope": "private"}),
+            9,
+        )
+        .unwrap();
+    assert!(receipt.get("url").is_none());
+    assert!(receipt.get("task_scope").is_none());
+    assert!(
+        close
+            .project(
+                &json!({"closed": 1, "kept": 0, "refused": 0,
+        "reason": "tab_not_owned"}),
+                9
+            )
+            .is_err()
+    );
+    assert!(
+        close
+            .project(
+                &json!({"closed": 0, "kept": 1, "refused": 1,
+        "reason": "unexpected"}),
+                9
+            )
+            .is_err()
+    );
+}
+
+#[rstest]
+fn listing_preserves_known_origin_and_defaults_legacy_origins_to_unknown() {
+    let listing = TaskOpenTabCommand::List;
+    let raw = json!({"window_id": 9, "truncated": false, "tabs": [
+        {"tab_id": 12, "window_id": 9, "title": "Page", "url": "https://example.com/",
+            "active": false, "group_id": null, "opened_by": "task"},
+        {"tab_id": 13, "window_id": 9, "title": "User", "url": "https://example.com/",
+            "active": true, "group_id": null}
+    ]});
+    let result = listing.project(&raw, 9).unwrap();
+    assert_eq!(result["tabs"][0]["opened_by"], "task");
+    assert_eq!(result["tabs"][1]["opened_by"], "user_or_unknown");
+    let mut invalid = raw;
+    invalid["tabs"][0]["opened_by"] = json!("forged");
+    assert!(listing.project(&invalid, 9).is_err());
+}
+
+#[rstest]
+#[tokio::test]
+async fn close_requires_the_new_extension_capability_before_dispatch() {
+    let registry = BrowserExtensionRegistry::new();
+    let (provider, _secret) = register_test_provider(&registry).await;
+    let command = TaskOpenTabCommand::parse("close_tab", &json!({"tab_id": 12})).unwrap();
+    assert!(
+        registry
+            .execute_task_open_tab_command(
+                &provider,
+                42,
+                77,
+                "https://example.com",
+                "task",
+                "close_tab",
+                &command,
+                1000
+            )
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("cleanup unsupported")
     );
 }

@@ -14,7 +14,10 @@ const MAX_OPEN_TABS: usize = 128;
 const MAX_TAB_TITLE_CHARS: usize = 256;
 
 pub fn is_browser_open_tab_command(method: &str) -> bool {
-    matches!(method, "list_open_tabs" | "claim_tab" | "activate_tab")
+    matches!(
+        method,
+        "list_open_tabs" | "claim_tab" | "activate_tab" | "close_tab"
+    )
 }
 
 pub fn validate_browser_open_tab_command(method: &str, params: &Value) -> Result<(), HostError> {
@@ -22,7 +25,7 @@ pub fn validate_browser_open_tab_command(method: &str, params: &Value) -> Result
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) async fn authorize_tab_activation_scope(
+pub(super) async fn authorize_tab_control_scope(
     authorization_host: Option<&dyn crate::TrustedTaskAuthorizationHost>,
     lease: Option<&crate::task_authorization::TrustedTaskAuthorizationLease>,
     session_id: &str,
@@ -31,18 +34,21 @@ pub(super) async fn authorize_tab_activation_scope(
     target_process_id: u32,
     target_window_handle: u64,
     expected_origin: &str,
+    action: &str,
 ) -> Result<(), HostError> {
     let Some(lease) = lease else {
         return Ok(());
     };
-    if !lease
-        .allowed_actions
-        .iter()
-        .any(|scope| scope.allows_browser_tab_activation(Some(expected_origin)))
-    {
+    if !lease.allowed_actions.iter().any(|scope| {
+        scope.action == action
+            && scope.input_kind == "browser"
+            && !scope.secret_input
+            && scope.authorization_category == "external_effect"
+            && scope.browser_origin.as_deref() == Some(expected_origin)
+    }) {
         return Err(HostError::coded_protocol(
             HostProtocolErrorCode::TaskAuthorizationDenied,
-            "browser tab activation requires its exact-origin task action scope",
+            "browser tab control requires its exact-origin task action scope",
         ));
     }
     let Some(authorization_host) = authorization_host else {
@@ -58,12 +64,12 @@ pub(super) async fn authorize_tab_activation_scope(
                     process_id: target_process_id,
                     window_handle: target_window_handle,
                 },
-                "browser-extension-activate-tab",
+                "browser-extension-tab-control",
                 None,
             ),
             "browser_extension_input",
             json!({
-                "action": "browser_activate_tab",
+                "action": action,
                 "browser_origin": expected_origin,
             }),
         )?;
@@ -93,6 +99,9 @@ pub(super) enum TaskOpenTabCommand {
     Activate {
         tab_id: Option<u64>,
     },
+    Close {
+        tab_id: u64,
+    },
 }
 
 impl TaskOpenTabCommand {
@@ -101,6 +110,15 @@ impl TaskOpenTabCommand {
             HostError::Protocol("open-tab control params must be a JSON object".into())
         })?;
         match method {
+            "close_tab" if object.len() == 1 && object.contains_key("tab_id") => {
+                let tab_id = object["tab_id"]
+                    .as_u64()
+                    .filter(|id| valid_extension_tab_id(*id))
+                    .ok_or_else(|| {
+                        HostError::Protocol("close_tab requires a positive tab_id".into())
+                    })?;
+                Ok(Self::Close { tab_id })
+            }
             "list_open_tabs" if object.is_empty() => Ok(Self::List),
             "list_open_tabs" => Err(HostError::Protocol(
                 "list_open_tabs accepts only an empty params object".into(),
@@ -167,7 +185,15 @@ impl TaskOpenTabCommand {
     }
 
     pub(super) fn requires_browser_input(&self) -> bool {
-        matches!(self, Self::Activate { .. })
+        matches!(self, Self::Activate { .. } | Self::Close { .. })
+    }
+
+    pub(super) fn authorization_action(&self) -> &'static str {
+        if matches!(self, Self::Close { .. }) {
+            "browser_extension_close_tab"
+        } else {
+            "browser_activate_tab"
+        }
     }
 
     pub(super) fn require_origin(
@@ -187,6 +213,7 @@ impl TaskOpenTabCommand {
 
     fn wire_request(&self) -> (&'static str, Value) {
         match self {
+            Self::Close { tab_id } => ("close_tab", json!({"target_tab_id": tab_id})),
             Self::List => ("list_open_tabs", json!({})),
             Self::Claim {
                 tab_id, title, url, ..
@@ -210,6 +237,18 @@ impl TaskOpenTabCommand {
 
     fn project(&self, result: &Value, window_id: u64) -> Result<Value, HostError> {
         match self {
+            Self::Close { .. } => {
+                let receipt: CloseTabReceipt =
+                    serde_json::from_value(result.clone()).map_err(|_| invalid_response())?;
+                let closed = receipt.reason == CloseTabReason::Closed;
+                if receipt.closed != u8::from(closed)
+                    || receipt.kept != u8::from(!closed)
+                    || receipt.refused != u8::from(!closed)
+                {
+                    return Err(invalid_response());
+                }
+                Ok(serde_json::to_value(receipt).map_err(|_| invalid_response())?)
+            }
             Self::List => {
                 let listing: OpenTabList =
                     serde_json::from_value(result.clone()).map_err(|_| invalid_response())?;
@@ -266,6 +305,34 @@ struct OpenTabSummary {
     url: String,
     active: bool,
     group_id: Option<u64>,
+    #[serde(default)]
+    opened_by: TabOrigin,
+}
+
+#[derive(Default, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TabOrigin {
+    Task,
+    PageFromTaskTab,
+    #[default]
+    UserOrUnknown,
+}
+
+#[derive(PartialEq, Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CloseTabReason {
+    Closed,
+    TabNotOwned,
+    TabIdentityChanged,
+    TabCloseFailed,
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct CloseTabReceipt {
+    closed: u8,
+    kept: u8,
+    refused: u8,
+    reason: CloseTabReason,
 }
 
 #[derive(Deserialize, serde::Serialize)]
@@ -325,6 +392,16 @@ impl BrowserExtensionRegistry {
         )
         .await?;
         let provider = self.provider(provider_id).await?;
+        if matches!(command, TaskOpenTabCommand::Close { .. })
+            && !provider
+                .capabilities
+                .iter()
+                .any(|capability| capability == "task_tab_cleanup_v1")
+        {
+            return Err(HostError::Protocol(
+                "task tab cleanup unsupported; update and re-pair".into(),
+            ));
+        }
         if !provider
             .capabilities
             .iter()

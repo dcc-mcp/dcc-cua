@@ -161,6 +161,9 @@ async fn worker(
     commands: mpsc::Sender<Command>,
     mut stopped: watch::Receiver<bool>,
 ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let supports_task_tabs = hello["capabilities"]
+        .as_array()
+        .is_some_and(|items| items.iter().any(|item| item == "task_tab_cleanup_v1"));
     let registered = client
         .request(
             "register_browser_extension",
@@ -200,6 +203,11 @@ async fn worker(
             .and_then(|value| value.as_u64())
             .ok_or("missing command deadline")?;
         let owner = format!("{}:{task_owner}", target.owner_prefix());
+        if supports_task_tabs {
+            body.as_object_mut()
+                .ok_or("missing native command object")?
+                .insert("task_scope".into(), Value::String(task_owner));
+        }
         let (reply, receive) = oneshot::channel();
         commands
             .send(Command {
