@@ -709,14 +709,14 @@ export default defineBackground(() => {
       }
       if (nativePort !== port) throw new Error("pairing replaced before dispatch");
       const cmd = contentCommandFromNative(request);
-      if (request.method === "click") taskTabs.beginClick(request, pairing.tab_id);
+      const clickToken = request.method === "click" ? taskTabs.beginClick(request, pairing.tab_id) : undefined;
       let result: unknown;
       let succeeded = false;
       try {
         result = await sendTabCommand(pairing.tab_id, cmd);
         succeeded = true;
       } finally {
-        if (request.method === "click") taskTabs.endClick(succeeded && !humanPaused);
+        if (clickToken) taskTabs.endClick(clickToken, succeeded && !humanPaused);
       }
       if (request.method !== "upload_chunk") {
         const targetHint =

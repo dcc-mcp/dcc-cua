@@ -525,3 +525,52 @@ test("native task cleanup tracks creation and click children while keeping claim
   assert.ok(liveTabs.has(13), "unpair must not auto-close a task child");
   assert.ok(liveTabs.has(14));
 });
+
+test("replaced port's in-flight click cannot clear the current click interval", async () => {
+  for (const oldSucceeded of [true, false]) {
+    const f = fixture();
+    await flush(); await f.pair();
+    const oldPort = f.ports[0];
+    const acknowledge = (port: any) => port.onMessage.fire({ schema: protocol.PROTOCOL_SCHEMA,
+      type: "hello_ack", protocol: 1, capabilities: ["task_owned_pairing_v1"] });
+    acknowledge(oldPort); await flush();
+    const oldPairing = f.stored() as protocol.Pairing;
+    const api = f.browser as any;
+    const child = { id: 12, windowId: 2, openerTabId: 1, url: "https://example.com/child" };
+    api.permissions = { contains: async () => true };
+    api.tabs.query = async () => [child];
+    const completions: Array<() => void> = [];
+    const send = api.tabs.sendMessage;
+    api.tabs.sendMessage = async (id: number, message: any) => {
+      if (message.command.method === "click") {
+        await new Promise<void>((resolve, reject) => {
+          const old = completions.length === 0;
+          completions.push(() => old && !oldSucceeded ? reject(new Error("old click failed")) : resolve());
+        });
+      }
+      return send(id, message);
+    };
+    const click = (port: any, pairing: protocol.Pairing, request_id: string) => port.onMessage.fire({
+      schema: protocol.PROTOCOL_SCHEMA, method: "click", request_id,
+      session_nonce: pairing.session_nonce, tab_id: 1, task_scope: "owner-a", snapshot_id: "fresh", ref: "link",
+    });
+    click(oldPort, oldPairing, "old-click"); await flush();
+    assert.equal(completions.length, 1);
+    await f.pair();
+    const port = f.ports[1];
+    acknowledge(port); await flush();
+    const pairing = f.stored() as protocol.Pairing;
+    click(port, pairing, "current-click"); await flush();
+    assert.equal(completions.length, 2);
+    completions[0]!(); await flush();
+    api.tabs.onCreated.fire(child);
+    completions[1]!(); await flush();
+    port.onMessage.fire({ schema: protocol.PROTOCOL_SCHEMA, method: "list_open_tabs", request_id: "list",
+      session_nonce: pairing.session_nonce, tab_id: 1, task_scope: "owner-a" });
+    await flush();
+    const reply = f.responses.at(-1);
+    assert.equal(reply.request_id, "list");
+    assert.equal(reply.ok, true);
+    assert.equal(reply.result.tabs[0].opened_by, "page_from_task_tab");
+  }
+});
