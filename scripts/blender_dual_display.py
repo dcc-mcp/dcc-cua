@@ -1,12 +1,14 @@
 """Reproducible Linux X11 Blender worker benchmark and fail-closed receipts."""
 
 import argparse
+import builtins
 from collections import defaultdict, deque
 from contextlib import ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -107,9 +109,49 @@ def validate_phase(record, bindings, round_index):
 def wait_file(path, processes, timeout=90):
     deadline = time.monotonic() + timeout
     while not path.is_file():
-        if any(p.poll() is not None for p in processes) or time.monotonic() >= deadline:
-            raise RuntimeError("A native worker stopped or timed out before " + path.name)
+        for process in processes:
+            code = process.poll()
+            if code is not None:
+                raise RuntimeError(
+                    f"A native worker exited with code {code} before {path.name}")
+        if time.monotonic() >= deadline:
+            raise RuntimeError("Timed out waiting for " + path.name)
         time.sleep(0.02)
+
+
+def traceback_summary(log):
+    """Export bounded frame locations and exception types, never arbitrary log text."""
+    try:
+        with log.open("rb") as stream:
+            stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, stream.tell() - 16384))
+            tail = stream.read(16384).decode("utf-8", errors="replace")
+    except OSError:
+        return {"status": "unavailable", "lines": []}
+    lines = []
+    # Only repository script names are public; paths, source lines, exception
+    # messages, MCP responses, environment data and application logs are omitted.
+    scripts = {path.name for path in (ROOT / "scripts").glob("*.py")}
+    for line in tail.splitlines():
+        frame = re.fullmatch(r'  File "([^"]+)", line ([0-9]+), in ([\w<>]+)', line)
+        if frame:
+            name = frame[1].replace("\\", "/").rsplit("/", 1)[-1]
+            if name in scripts:
+                lines.append(f"{name}:{frame[2]}")
+        elif re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*(Error|Exception)(:.*)?", line):
+            name = line.split(":", 1)[0]
+            exception = getattr(builtins, name, None)
+            if isinstance(exception, type) and issubclass(exception, BaseException):
+                lines.append(name)
+    return {"status": "available", "lines": lines[-40:]}
+
+
+def phase_diagnostics(root, phase, workers, observed):
+    return {"phase": phase, "workers": {
+        worker: {"observed_exit_code": observed.get(worker),
+                 "final_exit_code": process.poll(),
+                 "log": traceback_summary(root / worker / (phase + ".log"))}
+        for worker, process in workers.items()}}
 
 
 def launch_blender(stack, lane, env, blender, version):
@@ -139,42 +181,58 @@ def launch_blender(stack, lane, env, blender, version):
     raise RuntimeError("Blender has no unique native window")
 
 
-def run_phase(root, binary, bindings, phase, mode, round_index):
+def run_phase(root, binary, bindings, phase, mode, round_index, diagnostics=None):
+    workers, observed = {}, {}
+    try:
+        with ExitStack() as stack:
+            try:
+                return execute_phase(stack, root, binary, bindings, phase, mode,
+                                     round_index, workers)
+            finally:
+                # Snapshot before ExitStack terminates still-running peers.
+                observed.update((worker, process.poll())
+                                for worker, process in workers.items())
+    finally:
+        if diagnostics is not None:
+            diagnostics.mkdir(parents=True, exist_ok=True)
+            write_json(diagnostics / (phase + ".json"),
+                       phase_diagnostics(root, phase, workers, observed))
+
+
+def execute_phase(stack, root, binary, bindings, phase, mode, round_index, workers):
     started = time.monotonic_ns()
-    with ExitStack() as stack:
-        workers = {}
-        for worker in WORKERS:
-            lane = root / worker
-            env = dict(os.environ, **read_json(lane / "environment.json"),
-                       DCC_CUA_DUAL_LANE=str(lane), DCC_CUA_BINARY=str(binary),
-                       DCC_CUA_PHASE=phase)
-            env.pop("WAYLAND_DISPLAY", None)
-            workers[worker] = owned_process(stack,
-                [sys.executable, "-B", str(ROOT / "scripts/blender_dual_display_worker.py")],
-                env, lane / (phase + ".log"))
-        for worker in WORKERS:
-            wait_file(root / f"{phase}-{worker}.ready", list(workers.values()))
-        ready = time.monotonic_ns()
-        dispatch_workers(WORKERS, bindings, mode,
-            lambda worker: (root / f"{phase}-{worker}.go").touch(exist_ok=False),
-            lambda worker: wait_file(root / f"{phase}-{worker}.done", [workers[worker]]))
-        for worker in WORKERS:
-            wait_file(root / f"{phase}-{worker}.result", [workers[worker]])
-        for process in workers.values():
-            if process.wait(timeout=30) != 0:
-                raise RuntimeError("Worker connection cleanup failed")
-        closed = time.monotonic_ns()
-        rows = [read_json(root / f"{phase}-{worker}.result") for worker in WORKERS]
-        action_start = min(row["started"] for row in rows)
-        action_end = max(row["ended"] for row in rows)
-        record = dict(phase=phase, mode=mode, workers=rows,
-                      connection_setup_seconds=(ready - started) / 1e9,
-                      post_barrier_preparation_seconds=(action_start - ready) / 1e9,
-                      action_window_seconds=(action_end - action_start) / 1e9,
-                      connection_cleanup_seconds=(closed - action_end) / 1e9)
-        record["overlap_seconds"] = validate_phase(record, bindings, round_index)
-        print(json.dumps({key: value for key, value in record.items() if key != "workers"}), flush=True)
-        return record
+    for worker in WORKERS:
+        lane = root / worker
+        env = dict(os.environ, **read_json(lane / "environment.json"),
+                   DCC_CUA_DUAL_LANE=str(lane), DCC_CUA_BINARY=str(binary),
+                   DCC_CUA_PHASE=phase)
+        env.pop("WAYLAND_DISPLAY", None)
+        workers[worker] = owned_process(stack,
+            [sys.executable, "-B", str(ROOT / "scripts/blender_dual_display_worker.py")],
+            env, lane / (phase + ".log"))
+    for worker in WORKERS:
+        wait_file(root / f"{phase}-{worker}.ready", list(workers.values()))
+    ready = time.monotonic_ns()
+    dispatch_workers(WORKERS, bindings, mode,
+        lambda worker: (root / f"{phase}-{worker}.go").touch(exist_ok=False),
+        lambda worker: wait_file(root / f"{phase}-{worker}.done", [workers[worker]]))
+    for worker in WORKERS:
+        wait_file(root / f"{phase}-{worker}.result", [workers[worker]])
+    for process in workers.values():
+        if process.wait(timeout=30) != 0:
+            raise RuntimeError("Worker connection cleanup failed")
+    closed = time.monotonic_ns()
+    rows = [read_json(root / f"{phase}-{worker}.result") for worker in WORKERS]
+    action_start = min(row["started"] for row in rows)
+    action_end = max(row["ended"] for row in rows)
+    record = dict(phase=phase, mode=mode, workers=rows,
+                  connection_setup_seconds=(ready - started) / 1e9,
+                  post_barrier_preparation_seconds=(action_start - ready) / 1e9,
+                  action_window_seconds=(action_end - action_start) / 1e9,
+                  connection_cleanup_seconds=(closed - action_end) / 1e9)
+    record["overlap_seconds"] = validate_phase(record, bindings, round_index)
+    print(json.dumps({key: value for key, value in record.items() if key != "workers"}), flush=True)
+    return record
 
 
 def independent_reopen(blender, lane):
@@ -243,11 +301,15 @@ def main():
                 wait_file(args.confirmation_file, [], timeout=180)
             summary["confirmation_wait_seconds"] = (time.monotonic_ns() - confirmation_start) / 1e9
             for index, mode in enumerate(SCHEDULE):
-                summary["phases"].append(run_phase(root, binary, bindings, mode + str(index), mode, index))
+                summary["phases"].append(run_phase(
+                    root, binary, bindings, mode + str(index), mode, index,
+                    args.output.with_suffix(".diagnostics")))
                 write_json(args.output, summary)
             for worker in WORKERS:
                 shutil.copy2(root / worker / "manual.blend", root / worker / "baseline.blend")
-            summary["pointer"] = run_phase(root, binary, bindings, "pointer", "parallel", None)
+            summary["pointer"] = run_phase(
+                root, binary, bindings, "pointer", "parallel", None,
+                args.output.with_suffix(".diagnostics"))
             holds = []
             for row in summary["pointer"]["workers"]:
                 drag = next(event for event in row["pointer"]["native_events"] if event["action"] == "drag")

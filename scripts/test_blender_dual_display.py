@@ -3,6 +3,7 @@
 import copy
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import threading
@@ -12,6 +13,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blender_dual_display as dual
+from private_x11 import stop_owned
 import test_blender_workflows as workflows
 from blender_dual_display_worker import verify_events, wait_pointer_events
 
@@ -83,6 +85,100 @@ class SceneReadbackTests(unittest.TestCase):
 
 
 class ContractTests(unittest.TestCase):
+    def test_worker_exit_and_deadline_have_distinct_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "serial3-alpha.done"
+            process = mock.Mock()
+            process.poll.return_value = 7
+            with self.assertRaisesRegex(RuntimeError, "exited with code 7"):
+                dual.wait_file(path, [process])
+            process.poll.return_value = None
+            with self.assertRaisesRegex(RuntimeError, "Timed out waiting"):
+                dual.wait_file(path, [process], timeout=0)
+            path.touch()
+            process.poll.return_value = 7
+            dual.wait_file(path, [process])
+
+    def test_phase_failure_retains_pre_cleanup_codes_and_safe_traceback(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            diagnostics = root / "export"
+            processes = {worker: mock.Mock() for worker in dual.WORKERS}
+            processes["alpha"].poll.return_value = 7
+            processes["bravo"].poll.return_value = None
+
+            def fail(stack, root, binary, bindings, phase, mode, index, workers):
+                workers.update(processes)
+                for worker in workers:
+                    lane = root / worker
+                    lane.mkdir()
+                    (lane / (phase + ".log")).write_text(
+                        'private payload and arbitrary credentials\n'
+                        '  File "/private/checkout/scripts/blender_dual_display_worker.py", '
+                        'line 165, in modeling\n'
+                        '    raise RuntimeError(private_payload)\n'
+                        'RuntimeError: private payload and credentials\n')
+                    stack.callback(lambda p=workers[worker]:
+                                   setattr(p.poll, "return_value", -15))
+                raise RuntimeError("original failure")
+
+            with mock.patch.object(dual, "execute_phase", side_effect=fail):
+                with self.assertRaisesRegex(RuntimeError, "original failure"):
+                    dual.run_phase(root, None, BINDINGS, "serial3", "serial", 3,
+                                   diagnostics)
+            receipt = dual.read_json(diagnostics / "serial3.json")
+            alpha = receipt["workers"]["alpha"]
+            self.assertEqual(alpha["observed_exit_code"], 7)
+            self.assertIsNone(receipt["workers"]["bravo"]["observed_exit_code"])
+            self.assertEqual(alpha["final_exit_code"], -15)
+            self.assertEqual(alpha["log"]["lines"], [
+                "blender_dual_display_worker.py:165", "RuntimeError"])
+            self.assertNotIn("private", (diagnostics / "serial3.json").read_text())
+            self.assertNotIn("credentials", (diagnostics / "serial3.json").read_text())
+
+    def test_diagnostics_are_bounded_and_missing_logs_are_explicit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "worker.log"
+            self.assertEqual(dual.traceback_summary(log)["status"], "unavailable")
+            log.write_text("RuntimeError: ignored payload\n" * 2000)
+            report = dual.traceback_summary(log)
+            self.assertEqual(report["status"], "available")
+            self.assertEqual(report["lines"], ["RuntimeError"] * 40)
+
+    def test_real_child_exit_exports_diagnostics_and_stops_waiting_peer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            children = []
+            for worker in dual.WORKERS:
+                (root / worker).mkdir()
+                dual.write_json(root / worker / "environment.json", {})
+
+            def child(stack, command, env, log):
+                lane = Path(env["DCC_CUA_DUAL_LANE"])
+                script = (
+                    "import pathlib,sys,time; "
+                    "signal=pathlib.Path(sys.argv[1]); "
+                    "signal.with_suffix('.ready').touch(); "
+                    "exec(\"while not signal.with_suffix('.go').exists(): time.sleep(.01)\"); "
+                    "sys.exit(7)"
+                )
+                process = dual.subprocess.Popen(
+                    [sys.executable, "-c", script, str(root / ("serial3-" + lane.name))],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                children.append(process)
+                stack.callback(stop_owned, process)
+                return process
+
+            with mock.patch.object(dual, "owned_process", side_effect=child):
+                with self.assertRaisesRegex(RuntimeError, "code 7 before serial3-alpha.done"):
+                    dual.run_phase(root, None, BINDINGS, "serial3", "serial", 3,
+                                   root / "export")
+            self.assertTrue(all(process.poll() is not None for process in children))
+            receipt = dual.read_json(root / "export/serial3.json")["workers"]
+            self.assertEqual(receipt["alpha"]["observed_exit_code"], 7)
+            self.assertIsNone(receipt["bravo"]["observed_exit_code"])
+            self.assertIsNotNone(receipt["bravo"]["final_exit_code"])
+
     def test_displayfd_reader_consumes_fragmented_number_and_newline(self):
         chunks = iter([b"1", b"2", b"\n"])
         number = dual.read_displayfd_line(
