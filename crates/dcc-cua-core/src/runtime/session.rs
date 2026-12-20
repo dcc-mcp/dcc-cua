@@ -1499,7 +1499,12 @@ impl ComputerUseSession {
                 "native_instance": state.instance,
                 "backend": "windows-exact-native-state",
             });
-            attach_window_occlusion(&mut result, state.process_id, state.window_handle);
+            attach_window_occlusion(
+                &mut result,
+                state.process_id,
+                state.window_handle,
+                self.execution_fence.as_ref(),
+            )?;
             return Ok(result);
         }
         if let Some(target) = self.target.as_ref() {
@@ -1595,7 +1600,17 @@ impl ComputerUseSession {
                 "visible_bounds":state.visible_bounds,
                 "native_instance":state.instance,"backend":"windows-exact-native-state",
             });
-            attach_window_occlusion(&mut result, state.process_id, state.window_handle);
+            if attach_window_occlusion(
+                &mut result,
+                state.process_id,
+                state.window_handle,
+                self.execution_fence.as_ref(),
+            )
+            .is_err()
+            {
+                result["occlusion"] = json!("unknown");
+                result["root_overlap"] = Value::Null;
+            }
             if let Some(id) = metadata_id {
                 result["window_state_id"] = json!(id);
             }
@@ -1938,11 +1953,43 @@ impl ComputerUseSession {
 }
 
 #[cfg(windows)]
-fn attach_window_occlusion(result: &mut Value, process_id: u32, window_handle: u64) {
-    let evidence = crate::with_current_task_trusted_buddy_overlay_pid(|| {
-        dcc_cua_platform_windows::exact_window_pixel_evidence(process_id, window_handle)
-    });
-    match evidence {
+fn attach_window_occlusion(
+    result: &mut Value,
+    process_id: u32,
+    window_handle: u64,
+    execution_fence: Option<&SessionExecutionFence>,
+) -> ComputerUseResult<()> {
+    attach_window_occlusion_with(
+        result,
+        execution_fence,
+        |fence| {
+            fence.begin_capture_exclusion().map_err(|error| {
+                map_indicator_error(
+                    "exclude the execution fence from exact-window occlusion check",
+                    error,
+                )
+            })
+        },
+        || {
+            crate::with_current_task_trusted_buddy_overlay_pid(|| {
+                dcc_cua_platform_windows::exact_window_pixel_evidence(process_id, window_handle)
+            })
+        },
+    )
+}
+
+#[cfg(windows)]
+fn attach_window_occlusion_with<F, G>(
+    result: &mut Value,
+    execution_fence: Option<&F>,
+    begin_exclusion: impl FnOnce(&F) -> ComputerUseResult<G>,
+    read_evidence: impl FnOnce() -> Result<
+        dcc_cua_platform_windows::ExactWindowPixelEvidence,
+        dcc_cua_platform_windows::VisibleWindowCaptureError,
+    >,
+) -> ComputerUseResult<()> {
+    let _capture_exclusion = execution_fence.map(begin_exclusion).transpose()?;
+    match read_evidence() {
         Ok(evidence) => {
             if evidence.unobscured {
                 result["occlusion"] = json!("clear");
@@ -1971,4 +2018,5 @@ fn attach_window_occlusion(result: &mut Value, process_id: u32, window_handle: u
             result["root_overlap"] = Value::Null;
         }
     }
+    Ok(())
 }

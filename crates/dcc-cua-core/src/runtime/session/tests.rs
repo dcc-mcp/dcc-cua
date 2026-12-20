@@ -80,6 +80,8 @@ mod linux_pixels;
 mod modal_takeover;
 #[cfg(not(windows))]
 mod native_tool_boundaries;
+#[cfg(windows)]
+mod occlusion;
 mod recording;
 mod sdk_capture_errors;
 mod sdk_snapshot_fixture;
