@@ -590,7 +590,7 @@ pub(crate) async fn handle_accessibility_snapshot(
         .latest_full_accessibility_root()
         .cloned()
         .or_else(|| Some(root.clone()));
-    host.renew_remote_lease(&observation, &root);
+    host.renew_remote_lease(&observation, &root).await;
     let target = host
         .session
         .target()

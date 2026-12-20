@@ -250,7 +250,8 @@ pub(super) async fn handle_execute_action_sequence(
         );
         let observation_id = screenshot.observation.observation_id.clone();
         host.record_snapshot_observation(observation_id, &screenshot.accessibility);
-        host.renew_remote_lease(&screenshot.observation, &screenshot.accessibility);
+        host.renew_remote_lease(&screenshot.observation, &screenshot.accessibility)
+            .await;
         let (mut response, attachment) = action_completed_with_snapshot_response(
             &params.session_id,
             sequence_id,

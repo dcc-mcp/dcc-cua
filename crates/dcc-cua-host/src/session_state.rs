@@ -150,7 +150,7 @@ impl HostSession {
         let Some(lease) = self.remote_lease.as_ref() else {
             return Ok(());
         };
-        let state = match self.session.remote_lease_window_state() {
+        let state = match self.session.remote_lease_window_state().await {
             Ok(state) => state,
             Err(error)
                 if matches!(
@@ -173,13 +173,13 @@ impl HostSession {
             .map_err(crate::HostError::ComputerUse)
     }
 
-    pub(super) fn renew_remote_lease(
+    pub(super) async fn renew_remote_lease(
         &mut self,
         observation: &dcc_cua_core::ComputerUseObservation,
         state: &Value,
     ) {
         let probe = dcc_cua_core::interactive_desktop_diagnostic();
-        let live_window_state = self.session.remote_lease_window_state().ok();
+        let live_window_state = self.session.remote_lease_window_state().await.ok();
         self.renew_remote_lease_with_state(observation, state, &probe, live_window_state.as_ref());
     }
 

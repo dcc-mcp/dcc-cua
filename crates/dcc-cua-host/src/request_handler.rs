@@ -1200,7 +1200,8 @@ async fn handle_request_inner(
             let observation_id = screenshot.observation.observation_id.clone();
             let accessibility = screenshot.accessibility;
             host.record_snapshot_observation(observation_id.clone(), &accessibility);
-            host.renew_remote_lease(&screenshot.observation, &accessibility);
+            host.renew_remote_lease(&screenshot.observation, &accessibility)
+                .await;
             let node_count = accessibility["elements"].as_array().map_or(0, Vec::len);
             let target = json!({
                 "process_id": screenshot.observation.process_id,

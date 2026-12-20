@@ -1466,7 +1466,7 @@ impl ComputerUseSession {
     /// Read-only exact-window state used for remote desktop lease renewal and
     /// preflight without clearing native frame/menu metadata or invalidating
     /// observations.
-    pub fn remote_lease_window_state(&self) -> ComputerUseResult<Value> {
+    pub async fn remote_lease_window_state(&self) -> ComputerUseResult<Value> {
         #[cfg(feature = "test-support")]
         if let Some(state) = self.synthetic_remote_lease_window_state.as_ref() {
             return Ok(state.clone());
@@ -1477,38 +1477,84 @@ impl ComputerUseSession {
         #[cfg(all(windows, not(feature = "test-support")))]
         let use_native_state = true;
         #[cfg(windows)]
-        if use_native_state
-            && let (Some(pid), Some(window_handle)) =
-                (self.scope.process_id, self.scope.window_handle)
         {
-            let state = dcc_cua_platform_windows::exact_window_native_state(pid, window_handle)
-                .map_err(|error| {
-                    map_windows_window_mutation_error("read exact native window state", error)
-                })?;
-            let mut result = json!({
-                "process_id": state.process_id,
-                "window_handle": state.window_handle,
-                "exists": true,
-                "visible": state.visible && !state.minimized,
-                "minimized": state.minimized,
-                "maximized": state.maximized,
-                "foreground": state.foreground,
-                "bounds": state.bounds,
-                "dpi": state.dpi,
-                "visible_bounds": state.visible_bounds,
-                "native_instance": state.instance,
-                "backend": "windows-exact-native-state",
-            });
-            attach_window_occlusion(
-                &mut result,
-                state.process_id,
-                state.window_handle,
-                self.execution_fence.as_ref(),
-            )?;
-            return Ok(result);
+            if use_native_state
+                && let (Some(pid), Some(window_handle)) =
+                    (self.scope.process_id, self.scope.window_handle)
+            {
+                let state = dcc_cua_platform_windows::exact_window_native_state(pid, window_handle)
+                    .map_err(|error| {
+                        map_windows_window_mutation_error("read exact native window state", error)
+                    })?;
+                let mut result = json!({
+                    "process_id": state.process_id,
+                    "window_handle": state.window_handle,
+                    "exists": true,
+                    "visible": state.visible && !state.minimized,
+                    "minimized": state.minimized,
+                    "maximized": state.maximized,
+                    "foreground": state.foreground,
+                    "bounds": state.bounds,
+                    "dpi": state.dpi,
+                    "visible_bounds": state.visible_bounds,
+                    "native_instance": state.instance,
+                    "backend": "windows-exact-native-state",
+                });
+                attach_window_occlusion(
+                    &mut result,
+                    state.process_id,
+                    state.window_handle,
+                    self.execution_fence.as_ref(),
+                )?;
+                return Ok(result);
+            }
+            if let Some(target) = self.target.as_ref() {
+                return Ok(json!({
+                    "process_id": target.pid,
+                    "window_handle": target.window_id,
+                    "exists": true,
+                    "visible": target.is_on_screen,
+                    "minimized": target.is_minimized,
+                    "foreground": target.is_foreground,
+                    "bounds": target.bounds,
+                }));
+            }
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::TargetUnavailable,
+                "no exact window target is bound for lease inspection",
+            ));
         }
-        if let Some(target) = self.target.as_ref() {
-            return Ok(json!({
+        #[cfg(not(windows))]
+        {
+            #[cfg(feature = "test-support")]
+            if self.synthetic_test_session
+                && let Some(target) = self.target.as_ref()
+            {
+                return Ok(json!({
+                    "process_id": target.pid,
+                    "window_handle": target.window_id,
+                    "exists": true,
+                    "visible": target.is_on_screen,
+                    "minimized": target.is_minimized,
+                    "foreground": target.is_foreground,
+                    "bounds": target.bounds,
+                }));
+            }
+            let target = if self.unix_pixels.is_some() {
+                self.revalidate_target().await?
+            } else {
+                let original = self.target.as_ref().ok_or_else(|| {
+                    ComputerUseError::new(
+                        ComputerUseErrorCode::TargetUnavailable,
+                        "no exact window target is bound for lease inspection",
+                    )
+                })?;
+                let rows = list_windows_with_driver(&self.driver.driver, None, false).await?;
+                let target = select_bound_target_for_lease(original, rows)?;
+                self.validate_target_policy(&target)?;
+                target
+            };
+            Ok(json!({
                 "process_id": target.pid,
                 "window_handle": target.window_id,
                 "exists": true,
@@ -1516,12 +1562,8 @@ impl ComputerUseSession {
                 "minimized": target.is_minimized,
                 "foreground": target.is_foreground,
                 "bounds": target.bounds,
-            }));
+            }))
         }
-        Err(ComputerUseError::new(
-            ComputerUseErrorCode::TargetUnavailable,
-            "no exact window target is bound for lease inspection",
-        ))
     }
 
     /// Explicit metadata-only observation. Internal mutation readbacks use
@@ -2019,4 +2061,44 @@ fn attach_window_occlusion_with<F, G>(
         }
     }
     Ok(())
+}
+
+#[cfg(any(not(windows), test))]
+fn select_bound_target_for_lease(
+    original: &WindowTarget,
+    rows: Vec<Value>,
+) -> ComputerUseResult<WindowTarget> {
+    let query = crate::ComputerUseWindowQuery {
+        process_id: Some(original.pid),
+        window_handle: Some(original.window_id),
+        ..Default::default()
+    };
+    let filtered = query.filter_inventory(rows.clone())?;
+    if filtered.len() != 1 {
+        return Err(ComputerUseError::new(
+            ComputerUseErrorCode::TargetUnavailable,
+            format!(
+                "expected exactly one bound window during lease inspection, found {}",
+                filtered.len()
+            ),
+        ));
+    }
+    let mut all_windows = rows
+        .into_iter()
+        .filter_map(|value| WindowTarget::from_value(&value))
+        .collect::<Vec<_>>();
+    // Mark foreground across the full inventory before selecting the bound
+    // window so z-index fallback cannot report a background target as active.
+    if !all_windows.iter().any(|window| window.is_foreground) {
+        mark_foreground_by_z_index(&mut all_windows);
+    }
+    all_windows
+        .into_iter()
+        .find(|row| row.pid == original.pid && row.window_id == original.window_id)
+        .ok_or_else(|| {
+            ComputerUseError::new(
+                ComputerUseErrorCode::TargetUnavailable,
+                "bound window is missing from lease inspection inventory",
+            )
+        })
 }

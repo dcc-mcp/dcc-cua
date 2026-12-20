@@ -410,7 +410,7 @@ pub(super) async fn handle_execute_action(
                     host.latest_observation_id = Some(observation_id.clone());
                     host.latest_accessibility_state_id = Some(observation_id);
                     host.latest_accessibility_root = Some(accessibility.clone());
-                    host.renew_remote_lease(&observation, &accessibility);
+                    host.renew_remote_lease(&observation, &accessibility).await;
                     let (mut response, attachment) = action_completed_with_accessibility_response(
                         &session_id,
                         action_id,
@@ -491,7 +491,8 @@ pub(super) async fn handle_execute_action(
             Ok(screenshot) => {
                 let observation_id = screenshot.observation.observation_id.clone();
                 host.record_snapshot_observation(observation_id, &screenshot.accessibility);
-                host.renew_remote_lease(&screenshot.observation, &screenshot.accessibility);
+                host.renew_remote_lease(&screenshot.observation, &screenshot.accessibility)
+                    .await;
                 let (mut response, attachment) = action_completed_with_snapshot_response(
                     &session_id,
                     action_id,
@@ -1114,7 +1115,7 @@ pub(super) async fn handle_execute_batch(
                             .latest_full_accessibility_root()
                             .cloned()
                             .or_else(|| Some(accessibility.clone()));
-                        host.renew_remote_lease(&observation, &accessibility);
+                        host.renew_remote_lease(&observation, &accessibility).await;
                         response["type"] = Value::String("action_batch_completed".into());
                         response["completed_steps"] = json!(completed_steps);
                         response["results"] = json!(step_results);
@@ -1218,7 +1219,7 @@ pub(super) async fn handle_execute_batch(
             ) {
                 Ok((mut response, attachment)) => {
                     host.record_snapshot_observation(observation_id, &accessibility);
-                    host.renew_remote_lease(&observation, &accessibility);
+                    host.renew_remote_lease(&observation, &accessibility).await;
                     response["type"] = Value::String("action_batch_completed".into());
                     response["completed_steps"] = json!(completed_steps);
                     response["results"] = json!(step_results);
