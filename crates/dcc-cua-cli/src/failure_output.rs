@@ -161,6 +161,9 @@ pub(super) fn internal_failure_line() -> String {
 }
 
 pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Value {
+    if let Some(error) = error.downcast_ref::<crate::update::UpdateFailure>() {
+        return error.public_value();
+    }
     if let Some(error) = error.downcast_ref::<HostEnsureError>() {
         return json!({
             "success": false,
