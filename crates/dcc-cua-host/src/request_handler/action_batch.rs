@@ -1018,13 +1018,13 @@ pub(super) async fn handle_execute_batch(
                     drop(batch_yield_guard);
                     host.session.finish_batch_observations();
                     host.invalidate_observations();
-                    let host_error = HostError::ComputerUse(error);
-                    let host_error = match host
-                        .finish_observation_sensitive_attempt::<()>(Err(host_error))
+                    let computer_use_error = match host
+                        .finish_observation_sensitive_attempt::<()>(Err(error))
                     {
                         Ok(()) => unreachable!(),
                         Err(error) => error,
                     };
+                    let host_error = HostError::ComputerUse(computer_use_error);
                     return Ok((
                         batch_step_error(
                             failed_index,
