@@ -179,7 +179,6 @@ pub fn host_method_traits(method: &str) -> HostMethodTraits {
         "snapshot"
             | "desktop_snapshot"
             | "desktop_session_snapshot"
-            | "desktop_session_preflight"
             | "rebind_desktop_session"
             | "browser_snapshot"
     );

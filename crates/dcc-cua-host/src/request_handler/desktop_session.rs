@@ -242,10 +242,7 @@ pub(super) async fn handle_execute_desktop_action(
     }
     if let Some(lease) = host.remote_lease.as_ref() {
         lease
-            .preflight(
-                &dcc_cua_core::interactive_desktop_diagnostic(),
-                &Value::Null,
-            )
+            .preflight_desktop(&dcc_cua_core::interactive_desktop_diagnostic())
             .map_err(HostError::ComputerUse)?;
     }
     action.validate_secret_source()?;
@@ -443,10 +440,7 @@ pub(super) async fn handle_desktop_session_preflight(
             None,
         ));
     };
-    let result = lease.preflight(
-        &dcc_cua_core::interactive_desktop_diagnostic(),
-        &Value::Null,
-    )?;
+    let result = lease.preflight_desktop(&dcc_cua_core::interactive_desktop_diagnostic())?;
     Ok((
         json!({
             "type": "desktop_session_preflight",

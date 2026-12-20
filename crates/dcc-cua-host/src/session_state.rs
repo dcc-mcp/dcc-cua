@@ -147,7 +147,7 @@ impl HostSession {
         let Some(lease) = self.remote_lease.as_ref() else {
             return Ok(());
         };
-        let state = self.session.window_state().await?;
+        let state = self.session.remote_lease_window_state()?;
         lease
             .preflight(&dcc_cua_core::interactive_desktop_diagnostic(), &state)
             .map(|_| ())
@@ -159,11 +159,25 @@ impl HostSession {
         observation: &dcc_cua_core::ComputerUseObservation,
         state: &Value,
     ) {
-        let Ok(observation_state) = serde_json::to_value(observation) else {
-            return;
-        };
-        let mut state = state.clone();
-        if let (Some(target), Some(object)) = (observation_state.as_object(), state.as_object_mut())
+        let probe = dcc_cua_core::interactive_desktop_diagnostic();
+        let live_window_state = self.session.remote_lease_window_state().ok();
+        self.renew_remote_lease_with_state(observation, state, &probe, live_window_state.as_ref());
+    }
+
+    pub(super) fn renew_remote_lease_with_state(
+        &mut self,
+        observation: &dcc_cua_core::ComputerUseObservation,
+        state: &Value,
+        probe: &Value,
+        live_window_state: Option<&Value>,
+    ) {
+        let mut merged = state.clone();
+        if !merged.is_object() {
+            merged = serde_json::json!({});
+        }
+        if let Ok(observation_state) = serde_json::to_value(observation)
+            && let (Some(target), Some(object)) =
+                (observation_state.as_object(), merged.as_object_mut())
         {
             object.extend(
                 target
@@ -171,13 +185,24 @@ impl HostSession {
                     .map(|(key, value)| (key.clone(), value.clone())),
             );
         }
-        let probe = dcc_cua_core::interactive_desktop_diagnostic();
+        // Live exact-window state wins over accessibility/observation metadata so
+        // snapshot renewal and preflight read the same foreground, instance and
+        // occlusion schema.
+        if let Some(window_state) = live_window_state
+            && let (Some(target), Some(object)) = (window_state.as_object(), merged.as_object_mut())
+        {
+            object.extend(
+                target
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+        }
         if let Some(lease) = self.remote_lease.as_mut() {
-            lease.rebind(&probe, &state, observation.observation_id.clone());
+            lease.rebind(probe, &merged, observation.observation_id.clone());
         } else {
             self.remote_lease = Some(crate::remote_lease::DesktopLease::new(
-                &probe,
-                &state,
+                probe,
+                &merged,
                 observation.observation_id.clone(),
             ));
         }
@@ -710,6 +735,7 @@ impl HostSession {
         self.latest_observation_id = None;
         self.latest_accessibility_state_id = None;
         self.latest_accessibility_root = None;
+        self.remote_lease = None;
     }
 
     pub(super) fn discard_browser_evidence(&mut self) {

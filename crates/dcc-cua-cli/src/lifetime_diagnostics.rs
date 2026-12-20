@@ -34,6 +34,10 @@ pub(crate) fn one_shot_failure(code: &str) -> Option<Value> {
             "stale_observation",
             "The observation or reference is no longer valid for this session. In a persistent MCP task, take a fresh snapshot in the same live task before acting. For one-shot CLI use, reassess the action without reusing the old opaque token; a separate snapshot invocation cannot renew it. Opaque element tokens cannot be reused across CLI invocations or reconnected MCP sessions; do not blindly retry input.",
         ),
+        "fresh_observation_required" => (
+            "fresh_observation_required",
+            "Desktop or target ownership changed since the last observation. No input was sent for this rejected step. Take a fresh observation and explicitly rebind on the same live session before retrying; do not replay unconfirmed input.",
+        ),
         "session_not_found" => (
             "session_not_found",
             "No session with this ID exists on this Host connection. Sessions and capabilities belong to the connection that opened them. Keep one mcp-server connection open for start_task and dcc_cua_task_call, or keep an authorized Host client connection open for open_session and subsequent calls. A running resident Host does not preserve sessions across host-call invocations.",

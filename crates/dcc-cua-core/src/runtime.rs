@@ -1742,6 +1742,8 @@ pub struct ComputerUseSession {
     unix_pixels: Option<unix_pixels::Handle>,
     #[cfg(feature = "test-support")]
     pub(crate) synthetic_test_session: bool,
+    #[cfg(feature = "test-support")]
+    pub(crate) synthetic_remote_lease_window_state: Option<Value>,
 }
 
 impl ComputerUseSession {

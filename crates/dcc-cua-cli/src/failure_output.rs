@@ -279,6 +279,10 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
             return crate::lifetime_diagnostics::one_shot_failure("stale_observation")
                 .expect("stale observation has fixed guidance");
         }
+        if error.code == ComputerUseErrorCode::FreshObservationRequired {
+            return crate::lifetime_diagnostics::one_shot_failure("fresh_observation_required")
+                .expect("fresh observation required has fixed guidance");
+        }
         if error.code == ComputerUseErrorCode::UnsupportedAction {
             return unsupported_action_failure(error.details.as_deref());
         }

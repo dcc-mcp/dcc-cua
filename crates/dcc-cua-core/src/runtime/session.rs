@@ -203,6 +203,8 @@ impl ComputerUseSession {
             unix_pixels: None,
             #[cfg(feature = "test-support")]
             synthetic_test_session: false,
+            #[cfg(feature = "test-support")]
+            synthetic_remote_lease_window_state: None,
         })
     }
 
@@ -1452,6 +1454,71 @@ impl ComputerUseSession {
         self.window_state_with_frame_metadata(false).await
     }
 
+    /// Test-only helper allowing Host request-path tests to supply a captured
+    /// exact-window state payload without opening a native window.
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn set_synthetic_remote_lease_window_state(&mut self, state: Value) {
+        self.synthetic_test_session = true;
+        self.synthetic_remote_lease_window_state = Some(state);
+    }
+
+    /// Read-only exact-window state used for remote desktop lease renewal and
+    /// preflight without clearing native frame/menu metadata or invalidating
+    /// observations.
+    pub fn remote_lease_window_state(&self) -> ComputerUseResult<Value> {
+        #[cfg(feature = "test-support")]
+        if let Some(state) = self.synthetic_remote_lease_window_state.as_ref() {
+            return Ok(state.clone());
+        }
+        self.ensure_active()?;
+        #[cfg(all(windows, feature = "test-support"))]
+        let use_native_state = !self.synthetic_test_session;
+        #[cfg(all(windows, not(feature = "test-support")))]
+        let use_native_state = true;
+        #[cfg(windows)]
+        if use_native_state
+            && let (Some(pid), Some(window_handle)) =
+                (self.scope.process_id, self.scope.window_handle)
+        {
+            let state = dcc_cua_platform_windows::exact_window_native_state(pid, window_handle)
+                .map_err(|error| {
+                    map_windows_window_mutation_error("read exact native window state", error)
+                })?;
+            let mut result = json!({
+                "process_id": state.process_id,
+                "window_handle": state.window_handle,
+                "exists": true,
+                "visible": state.visible && !state.minimized,
+                "minimized": state.minimized,
+                "maximized": state.maximized,
+                "foreground": state.foreground,
+                "bounds": state.bounds,
+                "dpi": state.dpi,
+                "visible_bounds": state.visible_bounds,
+                "native_instance": state.instance,
+                "backend": "windows-exact-native-state",
+            });
+            attach_window_occlusion(&mut result, state.process_id, state.window_handle);
+            return Ok(result);
+        }
+        if let Some(target) = self.target.as_ref() {
+            return Ok(json!({
+                "process_id": target.pid,
+                "window_handle": target.window_id,
+                "exists": true,
+                "visible": target.is_on_screen,
+                "minimized": target.is_minimized,
+                "foreground": target.is_foreground,
+                "bounds": target.bounds,
+            }));
+        }
+        Err(ComputerUseError::new(
+            ComputerUseErrorCode::TargetUnavailable,
+            "no exact window target is bound for lease inspection",
+        ))
+    }
+
     /// Explicit metadata-only observation. Internal mutation readbacks use
     /// window_state instead and never mint a subsequent movement authority.
     pub async fn native_window_state_for_frame(&mut self) -> ComputerUseResult<Value> {
@@ -1528,6 +1595,7 @@ impl ComputerUseSession {
                 "visible_bounds":state.visible_bounds,
                 "native_instance":state.instance,"backend":"windows-exact-native-state",
             });
+            attach_window_occlusion(&mut result, state.process_id, state.window_handle);
             if let Some(id) = metadata_id {
                 result["window_state_id"] = json!(id);
             }
@@ -1866,5 +1934,41 @@ impl ComputerUseSession {
             .collect::<Vec<_>>();
         mark_foreground_window(&mut windows);
         Ok(windows)
+    }
+}
+
+#[cfg(windows)]
+fn attach_window_occlusion(result: &mut Value, process_id: u32, window_handle: u64) {
+    let evidence = crate::with_current_task_trusted_buddy_overlay_pid(|| {
+        dcc_cua_platform_windows::exact_window_pixel_evidence(process_id, window_handle)
+    });
+    match evidence {
+        Ok(evidence) => {
+            if evidence.unobscured {
+                result["occlusion"] = json!("clear");
+                result["root_overlap"] = json!(false);
+            } else if let Some(failure) = evidence.visibility_failure {
+                let is_root_overlap = failure.reason
+                    == dcc_cua_platform_windows::VisibleWindowCaptureReason::RootOverlap;
+                result["occlusion"] = json!(if is_root_overlap {
+                    "root_overlap"
+                } else {
+                    "obstructed"
+                });
+                result["root_overlap"] = json!(is_root_overlap);
+                if is_root_overlap {
+                    result["occlusion_blocker_process_id"] = json!(failure.blocker_process_id);
+                    result["occlusion_blocker_window_handle"] =
+                        json!(failure.blocker_window_handle);
+                }
+            } else {
+                result["occlusion"] = json!("unknown");
+                result["root_overlap"] = Value::Null;
+            }
+        }
+        Err(_) => {
+            result["occlusion"] = json!("unknown");
+            result["root_overlap"] = Value::Null;
+        }
     }
 }

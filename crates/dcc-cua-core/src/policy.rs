@@ -1543,7 +1543,10 @@ pub(crate) fn map_driver_error(
     }
 }
 
-fn classify_driver_failure(code: &str, fallback: ComputerUseErrorCode) -> ComputerUseErrorCode {
+pub(crate) fn classify_driver_failure(
+    code: &str,
+    fallback: ComputerUseErrorCode,
+) -> ComputerUseErrorCode {
     match code.trim().to_ascii_lowercase().as_str() {
         "user_interrupted" | "interrupted" | "cancelled" => ComputerUseErrorCode::UserInterrupted,
         "interactive_desktop_unavailable"
@@ -1569,6 +1572,7 @@ fn classify_driver_failure(code: &str, fallback: ComputerUseErrorCode) -> Comput
         }
         "capture_failed" => ComputerUseErrorCode::CaptureFailed,
         "stale_observation" => ComputerUseErrorCode::StaleObservation,
+        "fresh_observation_required" => ComputerUseErrorCode::FreshObservationRequired,
         "completion_unknown" => ComputerUseErrorCode::CompletionUnknown,
         "invalid_action" | "invalid_arguments" => ComputerUseErrorCode::InvalidAction,
         "input_failed" | "" => fallback,

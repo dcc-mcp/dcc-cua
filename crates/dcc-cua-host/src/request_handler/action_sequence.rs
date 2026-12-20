@@ -69,6 +69,7 @@ pub(super) async fn handle_execute_action_sequence(
         &params.window_capability,
     )
     .await?;
+    host.preflight_remote_lease().await?;
     host.require_latest_observation(&params.observation_id)?;
 
     // Fail-closed pre-flight validation of every step before acquiring the queue or dispatching.
@@ -238,6 +239,7 @@ pub(super) async fn handle_execute_action_sequence(
         );
         let observation_id = screenshot.observation.observation_id.clone();
         host.record_snapshot_observation(observation_id, &screenshot.accessibility);
+        host.renew_remote_lease(&screenshot.observation, &screenshot.accessibility);
         let (mut response, attachment) = action_completed_with_snapshot_response(
             &params.session_id,
             sequence_id,
@@ -248,6 +250,7 @@ pub(super) async fn handle_execute_action_sequence(
         )?;
         response["type"] = Value::String("action_sequence_completed".into());
         response["completed_steps"] = json!(completed_steps);
+        response["post_snapshot"]["desktop_lease"] = json!(host.remote_lease);
         return Ok((response, attachment));
     }
 

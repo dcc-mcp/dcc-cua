@@ -186,6 +186,22 @@ fn typed_one_shot_failures_keep_only_allowlisted_identity() {
 }
 
 #[rstest]
+fn fresh_observation_required_one_shot_failure_has_fixed_recovery_guidance() {
+    let error = ComputerUseError::new(
+        ComputerUseErrorCode::FreshObservationRequired,
+        "REVIEW_PRIVATE_LEASE_MESSAGE",
+    );
+    let line = fatal_error_line(&error);
+    let value: serde_json::Value = serde_json::from_str(&line).expect("valid JSON error line");
+    assert_eq!(value["success"], false);
+    assert_eq!(value["error"]["code"], "fresh_observation_required");
+    let guidance = value["error"]["message"].as_str().unwrap();
+    assert!(guidance.contains("No input was sent"));
+    assert!(guidance.contains("explicitly rebind"));
+    assert!(!line.contains("REVIEW_PRIVATE_"));
+}
+
+#[rstest]
 fn missing_provider_failure_publishes_only_fixed_fallback_guidance() {
     let error = ComputerUseError::new(
         ComputerUseErrorCode::NoAccessibilityProvider,

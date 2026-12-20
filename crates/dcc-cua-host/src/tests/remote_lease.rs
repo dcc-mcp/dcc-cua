@@ -1,74 +1,355 @@
+use super::*;
 use crate::remote_lease::DesktopLease;
-use dcc_cua_core::ComputerUseErrorCode;
+use dcc_cua_core::{ComputerUseErrorCode, ComputerUseInputState, ComputerUseObservation};
 use rstest::rstest;
-use serde_json::json;
+use serde_json::{Value, json};
 
-fn probe() -> serde_json::Value {
+fn windows_probe() -> Value {
     json!({
+        "success": true,
+        "code": "interactive_desktop_ready",
+        "session_state": "active",
+        "session_state_code": 0,
         "interactive_session_id": 42,
-        "execution_context": {
-            "window_station": {"name": "WinSta0"},
-            "thread_desktop": {"name": "Default", "receives_input": true}
-        },
         "input_desktop": "Default",
-        "input_surface_ready": true
+        "foreground_present": true,
+        "observation_ready": true,
+        "input_ready": true,
+        "input_surface_ready": true,
+        "local_inventory_ready": true,
+        "execution_context": {
+            "source": "current_process_and_thread",
+            "window_station": {"name": "WinSta0", "error": null},
+            "thread_desktop": {
+                "name": "Default",
+                "error": null,
+                "receives_input": true,
+                "receives_input_error": null
+            },
+            "input_desktop": {"name": "Default", "error": null},
+            "process_id": 1000,
+            "thread_id": 2000
+        }
     })
 }
 
-fn state() -> serde_json::Value {
+fn windows_window_state(foreground: bool, creation_time: u64, root_overlap: bool) -> Value {
     json!({
-        "pid": 7,
-        "window_id": 11,
-        "process_creation_time_100ns": 99,
-        "is_foreground": true
+        "process_id": 42,
+        "window_handle": 77,
+        "exists": true,
+        "visible": true,
+        "minimized": false,
+        "maximized": false,
+        "foreground": foreground,
+        "bounds": [0, 0, 800, 600],
+        "visible_bounds": [0, 0, 800, 600],
+        "dpi": 96,
+        "native_instance": {
+            "process_creation_time_100ns": creation_time,
+            "window_thread_id": 3001,
+            "window_class_hash": 12345,
+            "owner_window_handle": 0
+        },
+        "occlusion": if root_overlap { "root_overlap" } else { "clear" },
+        "root_overlap": root_overlap,
+        "backend": "windows-exact-native-state"
     })
 }
 
-#[rstest]
-fn lease_renews_and_advances_transition_sequence() {
-    let mut lease = DesktopLease::new(&probe(), &state(), "obs-1".into());
-    assert_eq!(lease.transition_sequence, 1);
-    lease.rebind(&probe(), &state(), "obs-2".into());
-    assert_eq!(lease.transition_sequence, 2);
-    assert_eq!(lease.observation_id, "obs-2");
-}
-
-#[rstest]
-fn desktop_drift_requires_fresh_observation_and_reports_reason() {
-    let lease = DesktopLease::new(&probe(), &state(), "obs-1".into());
-    let mut changed = probe();
-    changed["input_desktop"] = json!("Other");
-    let error = lease.preflight(&changed, &state()).unwrap_err();
-    assert_eq!(error.code, ComputerUseErrorCode::FreshObservationRequired);
-    assert_eq!(
-        error.details.unwrap().recovery_reason.as_deref(),
-        Some("desktop_ownership_mismatch")
-    );
-}
-
-#[rstest]
-fn five_step_remote_sequence_keeps_one_lease_until_rebind() {
-    let mut lease = DesktopLease::new(&probe(), &state(), "observe-1".into());
-    for observation in ["click-1", "observe-2", "type-1", "observe-3"] {
-        assert!(lease.preflight(&probe(), &state()).is_ok());
-        lease.rebind(&probe(), &state(), observation.into());
+fn observation(id: &str) -> ComputerUseObservation {
+    ComputerUseObservation {
+        observation_id: id.into(),
+        window_handle: 77,
+        process_id: 42,
+        window_title: "Maya".into(),
+        width: 800,
+        height: 600,
+        source_rect: [0, 0, 800, 600],
+        capture_backend: "dcc-cua-wgc-exact-window".into(),
+        capture_provenance: json!({
+            "process_id": 42,
+            "window_handle": 77,
+            "native_instance": {
+                "process_creation_time_100ns": 99
+            }
+        }),
+        session_id: "session-1".into(),
     }
-    assert_eq!(lease.transition_sequence, 5);
+}
+
+fn assert_drift_error(error: dcc_cua_core::ComputerUseError, expected_reason: &str) {
+    assert_eq!(error.code, ComputerUseErrorCode::FreshObservationRequired);
+    let details = error.details.expect("drift error must include details");
+    assert_eq!(details.recovery_reason.as_deref(), Some(expected_reason));
+    assert_eq!(details.action_attempted, Some(false));
+    assert_eq!(details.input_sent, Some(ComputerUseInputState::NotSent));
+    assert_eq!(details.fresh_observation_required, Some(true));
+    assert_eq!(details.automatic_rebind, Some(false));
+    assert_eq!(details.explicit_rebind_required, Some(true));
 }
 
 #[rstest]
-#[case(json!({"session_state": "refresh"}), "session_refresh")]
-#[case(json!({"root_overlap": true}), "root_overlap")]
-#[case(json!({"is_foreground": false}), "target_not_foreground")]
-#[case(json!({"pid": 8}), "stale_hwnd")]
-fn drift_classification_is_recoverable_and_does_not_send_input(
-    #[case] changed_state: serde_json::Value,
-    #[case] expected_reason: &str,
-) {
-    let lease = DesktopLease::new(&probe(), &state(), "obs-1".into());
-    let error = lease.preflight(&probe(), &changed_state).unwrap_err();
-    assert_eq!(
-        error.details.unwrap().recovery_reason.as_deref(),
-        Some(expected_reason)
+fn background_window_does_not_inherit_desktop_foreground_present() {
+    let driver = ComputerUseDriver::create().unwrap();
+    let mut host = cached_host_session(&driver);
+    let probe = windows_probe();
+    assert_eq!(probe["foreground_present"], true);
+    let background = windows_window_state(false, 99, false);
+
+    // Snapshot renewal with accessibility lacking foreground must still capture
+    // real target foreground=false from window state, never foreground_present=true.
+    host.renew_remote_lease_with_state(
+        &observation("obs-1"),
+        &json!({"elements": []}),
+        &probe,
+        Some(&background),
     );
+    let lease = host.remote_lease.as_ref().expect("lease created");
+    assert_eq!(lease.fingerprint.foreground, Some(Value::Bool(false)));
+    assert_eq!(
+        lease.fingerprint.process_creation_time_100ns,
+        Some(json!(99))
+    );
+    assert!(lease.preflight(&probe, &background).is_ok());
+
+    // Even when no live window_state is merged, desktop foreground_present must
+    // not be treated as target foreground.
+    let obs_only = DesktopLease::new(&probe, &json!({"elements": []}), "obs-only".into());
+    assert_eq!(obs_only.fingerprint.foreground, None);
+}
+
+#[rstest]
+fn five_step_remote_sequence_keeps_one_lease_across_renews() {
+    let driver = ComputerUseDriver::create().unwrap();
+    let mut host = cached_host_session(&driver);
+    let probe = windows_probe();
+    let state = windows_window_state(false, 99, false);
+
+    let steps = ["observe-1", "click-1", "observe-2", "type-1", "observe-3"];
+    host.renew_remote_lease_with_state(
+        &observation(steps[0]),
+        &json!({"elements": []}),
+        &probe,
+        Some(&state),
+    );
+    for step in &steps[1..] {
+        assert!(
+            host.remote_lease
+                .as_ref()
+                .unwrap()
+                .preflight(&probe, &state)
+                .is_ok()
+        );
+        host.renew_remote_lease_with_state(
+            &observation(step),
+            &json!({"elements": []}),
+            &probe,
+            Some(&state),
+        );
+    }
+    let lease = host.remote_lease.as_ref().unwrap();
+    assert_eq!(lease.transition_sequence, 5);
+    assert_eq!(lease.observation_id, "observe-3");
+}
+
+#[rstest]
+fn nested_native_instance_pid_reuse_and_missing_identity_fail_closed() {
+    let probe = windows_probe();
+    let initial = windows_window_state(true, 99, false);
+    let lease = DesktopLease::new(&probe, &initial, "obs-1".into());
+
+    // PID reuse changes nested native_instance.process_creation_time_100ns.
+    let reused = windows_window_state(true, 100, false);
+    assert_drift_error(lease.preflight(&probe, &reused).unwrap_err(), "stale_hwnd");
+
+    // Missing nested identity must never silently backfill from the old lease.
+    let mut missing = initial;
+    missing["native_instance"]
+        .as_object_mut()
+        .unwrap()
+        .remove("process_creation_time_100ns");
+    assert_drift_error(lease.preflight(&probe, &missing).unwrap_err(), "stale_hwnd");
+}
+
+#[rstest]
+fn execution_context_mismatch_with_input_surface_ready_is_rejected() {
+    let probe = windows_probe();
+    let state = windows_window_state(true, 99, false);
+    let lease = DesktopLease::new(&probe, &state, "obs-1".into());
+
+    // Mirrors Windows apply_execution_context(): success/input_ready/receives_input
+    // become false while input_surface_ready remains true.
+    let mut mismatched = probe;
+    mismatched["success"] = json!(false);
+    mismatched["code"] = json!("interactive_desktop_context_mismatch");
+    mismatched["input_ready"] = json!(false);
+    mismatched["observation_ready"] = json!(false);
+    mismatched["input_surface_ready"] = json!(true);
+    mismatched["execution_context"]["thread_desktop"]["receives_input"] = json!(false);
+    mismatched["execution_context"]["thread_desktop"]["name"] = json!("ScreenSaver");
+
+    assert_drift_error(
+        lease.preflight(&mismatched, &state).unwrap_err(),
+        "desktop_ownership_mismatch",
+    );
+    assert_drift_error(
+        lease.preflight_desktop(&mismatched).unwrap_err(),
+        "desktop_ownership_mismatch",
+    );
+}
+
+#[rstest]
+fn background_and_occluded_stale_hwnd_are_not_misclassified() {
+    let probe = windows_probe();
+
+    // Background target PID change classifies as stale_hwnd, not target_not_foreground.
+    let bg_state = windows_window_state(false, 99, false);
+    let bg_lease = DesktopLease::new(&probe, &bg_state, "obs-1".into());
+    let mut bg_changed_pid = bg_state;
+    bg_changed_pid["process_id"] = json!(43);
+    assert_drift_error(
+        bg_lease.preflight(&probe, &bg_changed_pid).unwrap_err(),
+        "stale_hwnd",
+    );
+
+    // Already-occluded target PID change classifies as stale_hwnd, not root_overlap.
+    let occ_state = windows_window_state(false, 99, true);
+    let occ_lease = DesktopLease::new(&probe, &occ_state, "obs-1".into());
+    let mut occ_changed_pid = occ_state;
+    occ_changed_pid["process_id"] = json!(43);
+    assert_drift_error(
+        occ_lease.preflight(&probe, &occ_changed_pid).unwrap_err(),
+        "stale_hwnd",
+    );
+}
+
+#[rstest]
+fn foreground_loss_and_unrelated_root_overlap_classify_accurately() {
+    let probe = windows_probe();
+    let initial = windows_window_state(true, 99, false);
+    let lease = DesktopLease::new(&probe, &initial, "obs-1".into());
+
+    // Trusted buddy overlay exclusion reports root_overlap=false -> ready.
+    let with_buddy_overlay = windows_window_state(true, 99, false);
+    assert!(lease.preflight(&probe, &with_buddy_overlay).is_ok());
+
+    // Unrelated occluding root reports root_overlap=true -> root_overlap.
+    let unrelated_overlap = windows_window_state(true, 99, true);
+    assert_drift_error(
+        lease.preflight(&probe, &unrelated_overlap).unwrap_err(),
+        "root_overlap",
+    );
+
+    // Foreground window losing focus -> target_not_foreground.
+    let lost_focus = windows_window_state(false, 99, false);
+    assert_drift_error(
+        lease.preflight(&probe, &lost_focus).unwrap_err(),
+        "target_not_foreground",
+    );
+
+    // Session state transition -> session_refresh.
+    let mut disconnected = probe.clone();
+    disconnected["session_state"] = json!("disconnected");
+    disconnected["success"] = json!(false);
+    assert_drift_error(
+        lease.preflight(&disconnected, &initial).unwrap_err(),
+        "session_refresh",
+    );
+}
+
+#[rstest]
+#[case("execute_action")]
+#[case("execute_batch")]
+#[case("execute_action_sequence")]
+#[tokio::test]
+async fn window_action_entrypoints_reject_drifted_lease_before_dispatch(#[case] method: &str) {
+    let payload = match method {
+        "execute_action" => json!({
+            "method": "execute_action",
+            "params": {
+                "session_id": "session-1",
+                "task_grant_id": "grant-1",
+                "window_capability": "capability-1",
+                "observation_id": "obs-1",
+                "accessibility_state_id": "obs-1",
+                "action": {
+                    "action": "click",
+                    "input_kind": "semantic",
+                    "intent": "ordinary_edit",
+                    "element_token": "tok-1"
+                }
+            }
+        }),
+        _ => json!({
+            "method": method,
+            "params": {
+                "session_id": "session-1",
+                "task_grant_id": "grant-1",
+                "window_capability": "capability-1",
+                "observation_id": "obs-1",
+                "actions": [{
+                    "action": "click",
+                    "input_kind": "semantic",
+                    "intent": "ordinary_edit",
+                    "element_token": "tok-1"
+                }]
+            }
+        }),
+    };
+    let driver = ComputerUseDriver::create().unwrap();
+    let mut sessions = ConnectionSessions::default();
+    let mut host = cached_host_session(&driver);
+    host.latest_observation_id = Some("obs-1".into());
+    host.latest_accessibility_state_id = Some("obs-1".into());
+
+    let probe = dcc_cua_core::interactive_desktop_diagnostic();
+    let initial = windows_window_state(true, 99, false);
+    let overlapped = windows_window_state(true, 99, true);
+    let expected_reason = if probe["success"] == false
+        || probe["input_ready"] == false
+        || probe["input_surface_ready"] == false
+        || probe.pointer("/execution_context/thread_desktop/receives_input")
+            == Some(&Value::Bool(false))
+    {
+        "desktop_ownership_mismatch"
+    } else {
+        "root_overlap"
+    };
+    host.remote_lease = Some(DesktopLease::new(&probe, &initial, "obs-1".into()));
+    host.session
+        .set_synthetic_remote_lease_window_state(overlapped);
+    sessions.windows.insert("session-1".into(), host);
+
+    let mut snapshot_transport = Some(SnapshotTransport::BinaryFrame);
+    let mut desktop_shared_image = None;
+    let cancellation_registry = Arc::new(Mutex::new(HashMap::new()));
+
+    let error = handle_request(
+        &driver,
+        &mut sessions,
+        &mut snapshot_transport,
+        &mut desktop_shared_image,
+        &cancellation_registry,
+        serde_json::from_value(payload).unwrap(),
+    )
+    .await
+    .unwrap_err();
+
+    let HostError::ComputerUse(error) = error else {
+        panic!("expected ComputerUse error, got {error:?}");
+    };
+    assert_drift_error(error, expected_reason);
+}
+
+#[rstest]
+fn invalidate_observations_clears_remote_lease() {
+    let driver = ComputerUseDriver::create().unwrap();
+    let mut host = cached_host_session(&driver);
+    let probe = windows_probe();
+    let state = windows_window_state(false, 99, false);
+    host.remote_lease = Some(DesktopLease::new(&probe, &state, "obs-1".into()));
+
+    host.invalidate_observations();
+    assert!(host.remote_lease.is_none());
 }

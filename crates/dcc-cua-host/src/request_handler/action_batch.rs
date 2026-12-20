@@ -404,7 +404,7 @@ pub(super) async fn handle_execute_action(
                     host.latest_accessibility_state_id = Some(observation_id);
                     host.latest_accessibility_root = Some(accessibility.clone());
                     host.renew_remote_lease(&observation, &accessibility);
-                    action_completed_with_accessibility_response(
+                    let (mut response, attachment) = action_completed_with_accessibility_response(
                         &session_id,
                         action_id,
                         result,
@@ -412,7 +412,9 @@ pub(super) async fn handle_execute_action(
                         accessibility,
                         mode,
                         &mut host.latest_shared_image,
-                    )
+                    )?;
+                    response["post_snapshot"]["desktop_lease"] = json!(host.remote_lease);
+                    Ok((response, attachment))
                 }
                 Err(error) => {
                     host.invalidate_observations();
@@ -726,6 +728,7 @@ pub(super) async fn handle_execute_batch(
         &params.window_capability,
     )
     .await?;
+    host.preflight_remote_lease().await?;
     if host.observation_mode == TaskObservationMode::PixelsOnly
         && post_cfg.mode == BatchPostSnapshotMode::Semantic
     {
@@ -1075,7 +1078,7 @@ pub(super) async fn handle_execute_batch(
                     &params.session_id,
                     batch_id.clone(),
                     last_result,
-                    observation,
+                    observation.clone(),
                     accessibility.clone(),
                     mode,
                     &mut host.latest_shared_image,
@@ -1087,11 +1090,13 @@ pub(super) async fn handle_execute_batch(
                             .session
                             .latest_full_accessibility_root()
                             .cloned()
-                            .or(Some(accessibility));
+                            .or_else(|| Some(accessibility.clone()));
+                        host.renew_remote_lease(&observation, &accessibility);
                         response["type"] = Value::String("action_batch_completed".into());
                         response["completed_steps"] = json!(completed_steps);
                         response["results"] = json!(step_results);
                         response["settle_ms"] = json!(params.settle_ms);
+                        response["post_snapshot"]["desktop_lease"] = json!(host.remote_lease);
                         Ok((response, attachment))
                     }
                     Err(error) => batch_post_snapshot_packaging_failed_response(
@@ -1175,7 +1180,8 @@ pub(super) async fn handle_execute_batch(
     );
     match screenshot {
         Ok(screenshot) => {
-            let observation_id = screenshot.observation.observation_id.clone();
+            let observation = screenshot.observation.clone();
+            let observation_id = observation.observation_id.clone();
             let accessibility = screenshot.accessibility.clone();
             let mut fallback_result = last_result.clone();
             fallback_result.images.clear();
@@ -1189,6 +1195,7 @@ pub(super) async fn handle_execute_batch(
             ) {
                 Ok((mut response, attachment)) => {
                     host.record_snapshot_observation(observation_id, &accessibility);
+                    host.renew_remote_lease(&observation, &accessibility);
                     response["type"] = Value::String("action_batch_completed".into());
                     response["completed_steps"] = json!(completed_steps);
                     response["results"] = json!(step_results);
@@ -1196,6 +1203,7 @@ pub(super) async fn handle_execute_batch(
                     response["post_snapshot"]["accessibility_state_id"] =
                         json!(host.latest_accessibility_state_id);
                     response["post_snapshot"]["observation_mode"] = json!(host.observation_mode);
+                    response["post_snapshot"]["desktop_lease"] = json!(host.remote_lease);
                     Ok((response, attachment))
                 }
                 Err(error) => batch_post_snapshot_packaging_failed_response(
