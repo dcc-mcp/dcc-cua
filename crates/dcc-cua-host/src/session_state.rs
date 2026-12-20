@@ -143,13 +143,20 @@ pub(super) fn native_frame_lease_matches_binding(
 }
 
 impl HostSession {
-    pub(super) async fn preflight_remote_lease(&mut self) -> Result<(), crate::HostError> {
+    pub(super) async fn preflight_remote_lease(
+        &mut self,
+        require_foreground_and_pixels: bool,
+    ) -> Result<(), crate::HostError> {
         let Some(lease) = self.remote_lease.as_ref() else {
             return Ok(());
         };
         let state = self.session.remote_lease_window_state()?;
         lease
-            .preflight(&dcc_cua_core::interactive_desktop_diagnostic(), &state)
+            .preflight_for_action(
+                &dcc_cua_core::interactive_desktop_diagnostic(),
+                &state,
+                require_foreground_and_pixels,
+            )
             .map(|_| ())
             .map_err(crate::HostError::ComputerUse)
     }

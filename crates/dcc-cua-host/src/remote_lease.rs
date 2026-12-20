@@ -123,29 +123,40 @@ impl DesktopLeaseFingerprint {
             && self.receives_input == current.receives_input
     }
 
-    fn reason_for_change(&self, current: &Self) -> DesktopLeaseReason {
+    fn is_root_overlap(&self) -> bool {
+        self.root_overlap == Some(Value::Bool(true))
+            || self.occlusion == Some(Value::String("root_overlap".into()))
+    }
+
+    fn drift_reason(
+        &self,
+        current: &Self,
+        require_foreground_and_pixels: bool,
+    ) -> Option<DesktopLeaseReason> {
         if self.session_state != current.session_state {
-            return DesktopLeaseReason::SessionRefresh;
+            return Some(DesktopLeaseReason::SessionRefresh);
         }
         if !self.desktop_matches(current) || current.probe_ownership_unready() {
-            return DesktopLeaseReason::DesktopOwnershipMismatch;
-        }
-        if (self.root_overlap != current.root_overlap || self.occlusion != current.occlusion)
-            && (current.root_overlap == Some(Value::Bool(true))
-                || current.occlusion == Some(Value::String("root_overlap".into())))
-        {
-            return DesktopLeaseReason::RootOverlap;
-        }
-        if self.foreground != current.foreground && current.foreground == Some(Value::Bool(false)) {
-            return DesktopLeaseReason::TargetNotForeground;
+            return Some(DesktopLeaseReason::DesktopOwnershipMismatch);
         }
         if self.process_id != current.process_id
             || self.process_creation_time_100ns != current.process_creation_time_100ns
             || self.window_handle != current.window_handle
         {
-            return DesktopLeaseReason::StaleHwnd;
+            return Some(DesktopLeaseReason::StaleHwnd);
         }
-        DesktopLeaseReason::SessionRefresh
+        if !require_foreground_and_pixels {
+            return None;
+        }
+        if !self.is_root_overlap() && current.is_root_overlap() {
+            return Some(DesktopLeaseReason::RootOverlap);
+        }
+        if self.foreground == Some(Value::Bool(true))
+            && current.foreground == Some(Value::Bool(false))
+        {
+            return Some(DesktopLeaseReason::TargetNotForeground);
+        }
+        None
     }
 }
 
@@ -164,16 +175,20 @@ impl DesktopLease {
         self.observation_id = observation_id;
     }
 
-    pub(crate) fn preflight(
+    pub(crate) fn preflight_for_action(
         &self,
         probe: &Value,
         state: &Value,
+        require_foreground_and_pixels: bool,
     ) -> Result<Value, ComputerUseError> {
         let current = DesktopLeaseFingerprint::from_probe(probe, state);
-        if self.fingerprint == current && !current.probe_ownership_unready() {
-            return Ok(self.ready_response());
+        if let Some(reason) = self
+            .fingerprint
+            .drift_reason(&current, require_foreground_and_pixels)
+        {
+            return Err(self.drift_error(reason));
         }
-        Err(self.drift_error(self.fingerprint.reason_for_change(&current)))
+        Ok(self.ready_response())
     }
 
     pub(crate) fn preflight_desktop(&self, probe: &Value) -> Result<Value, ComputerUseError> {

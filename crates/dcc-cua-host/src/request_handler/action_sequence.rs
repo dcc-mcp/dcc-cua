@@ -69,7 +69,13 @@ pub(super) async fn handle_execute_action_sequence(
         &params.window_capability,
     )
     .await?;
-    host.preflight_remote_lease().await?;
+    host.preflight_remote_lease(
+        params
+            .actions
+            .iter()
+            .any(HostAction::requires_foreground_lease),
+    )
+    .await?;
     host.require_latest_observation(&params.observation_id)?;
 
     // Fail-closed pre-flight validation of every step before acquiring the queue or dispatching.

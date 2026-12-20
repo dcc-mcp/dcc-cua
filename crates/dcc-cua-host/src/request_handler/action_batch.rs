@@ -163,7 +163,8 @@ pub(super) async fn handle_execute_action(
     let host =
         authorized_session(sessions, &session_id, &task_grant_id, &window_capability).await?;
     require_raw_input_grant(&action, host.allow_raw_input)?;
-    host.preflight_remote_lease().await?;
+    host.preflight_remote_lease(action.requires_foreground_lease())
+        .await?;
     action.validate_secret_source()?;
     if host.observation_mode == TaskObservationMode::PixelsOnly {
         host.require_pixels_input_grant(&session_id, &action)?;
@@ -728,7 +729,13 @@ pub(super) async fn handle_execute_batch(
         &params.window_capability,
     )
     .await?;
-    host.preflight_remote_lease().await?;
+    host.preflight_remote_lease(
+        params
+            .actions
+            .iter()
+            .any(HostAction::requires_foreground_lease),
+    )
+    .await?;
     if host.observation_mode == TaskObservationMode::PixelsOnly
         && post_cfg.mode == BatchPostSnapshotMode::Semantic
     {
