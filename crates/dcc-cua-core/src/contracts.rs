@@ -752,6 +752,7 @@ pub enum ComputerUseErrorCode {
     /// window; the runtime never widens the target implicitly.
     TargetModalChanged,
     StaleObservation,
+    FreshObservationRequired,
     UserInterrupted,
     InvalidAction,
     UnsupportedAction,

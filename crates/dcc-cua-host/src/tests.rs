@@ -20,6 +20,7 @@ mod action_batch;
 pub(crate) mod buddy;
 mod extension_input;
 mod policy_confirmation;
+mod remote_lease;
 mod request_timing;
 use serde_json::Value;
 
@@ -256,6 +257,7 @@ pub(crate) fn cached_host_session(driver: &ComputerUseDriver) -> HostSession {
         latest_accessibility_state_id: Some("accessibility-before-transition".into()),
         latest_accessibility_root: Some(json!({"elements": [{"element_token": "old-token"}]})),
         latest_shared_image: Some(SharedImage::from_bytes(b"old", "image/png").unwrap()),
+        remote_lease: None,
         latest_preparation_image: None,
         input_events: SessionInputEventQueue::new_with_restore_capability(
             dcc_cua_core::ComputerUseInputTarget {

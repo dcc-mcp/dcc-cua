@@ -79,6 +79,7 @@ pub(super) struct HostSession {
     pub(super) latest_accessibility_state_id: Option<String>,
     pub(super) latest_accessibility_root: Option<Value>,
     pub(super) latest_shared_image: Option<SharedImage>,
+    pub(super) remote_lease: Option<crate::remote_lease::DesktopLease>,
     /// Passive prepared pixels are never bound to actionable observations.
     pub(super) latest_preparation_image: Option<SharedImage>,
     pub(super) input_events: SessionInputEventQueue,
@@ -142,6 +143,46 @@ pub(super) fn native_frame_lease_matches_binding(
 }
 
 impl HostSession {
+    pub(super) async fn preflight_remote_lease(&mut self) -> Result<(), crate::HostError> {
+        let Some(lease) = self.remote_lease.as_ref() else {
+            return Ok(());
+        };
+        let state = self.session.window_state().await?;
+        lease
+            .preflight(&dcc_cua_core::interactive_desktop_diagnostic(), &state)
+            .map(|_| ())
+            .map_err(crate::HostError::ComputerUse)
+    }
+
+    pub(super) fn renew_remote_lease(
+        &mut self,
+        observation: &dcc_cua_core::ComputerUseObservation,
+        state: &Value,
+    ) {
+        let Ok(observation_state) = serde_json::to_value(observation) else {
+            return;
+        };
+        let mut state = state.clone();
+        if let (Some(target), Some(object)) = (observation_state.as_object(), state.as_object_mut())
+        {
+            object.extend(
+                target
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+        }
+        let probe = dcc_cua_core::interactive_desktop_diagnostic();
+        if let Some(lease) = self.remote_lease.as_mut() {
+            lease.rebind(&probe, &state, observation.observation_id.clone());
+        } else {
+            self.remote_lease = Some(crate::remote_lease::DesktopLease::new(
+                &probe,
+                &state,
+                observation.observation_id.clone(),
+            ));
+        }
+    }
+
     pub(super) fn require_native_capture_popup_keyboard_grant(
         &self,
         session_id: &str,

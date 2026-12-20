@@ -28,6 +28,7 @@ impl DesktopLeaseReason {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DesktopLeaseFingerprint {
+    pub(crate) session_state: Option<Value>,
     pub(crate) interactive_session: Option<Value>,
     pub(crate) window_station: Option<Value>,
     pub(crate) desktop: Option<Value>,
@@ -50,26 +51,42 @@ pub(crate) struct DesktopLease {
 
 impl DesktopLeaseFingerprint {
     pub(crate) fn from_probe(probe: &Value, state: &Value) -> Self {
-        let value = |key: &str| probe.get(key).or_else(|| state.get(key)).cloned();
+        let probe_path = |path: &[&str]| {
+            path.iter()
+                .try_fold(probe, |value, key| value.get(*key))
+                .cloned()
+        };
+        let value = |key: &str| probe.get(key).cloned();
         let state_value = |key: &str| state.get(key).cloned();
+        let provenance = state.get("capture_provenance").unwrap_or(&Value::Null);
+        let provenance_value = |key: &str| provenance.get(key).cloned();
         Self {
-            interactive_session: value("session_id").or_else(|| value("interactive_session")),
-            window_station: value("window_station"),
-            desktop: value("desktop").or_else(|| value("desktop_name")),
+            session_state: value("session_state")
+                .or_else(|| value("code"))
+                .or_else(|| state_value("session_state")),
+            interactive_session: value("interactive_session_id")
+                .or_else(|| value("session_state_code")),
+            window_station: probe_path(&["execution_context", "window_station", "name"]),
+            desktop: probe_path(&["execution_context", "thread_desktop", "name"]),
             input_desktop: value("input_desktop"),
-            input_surface_ready: value("input_surface_ready"),
+            input_surface_ready: value("input_surface_ready").or_else(|| value("input_ready")),
             process_id: state_value("process_id").or_else(|| state_value("pid")),
-            process_creation_time_100ns: state_value("process_creation_time_100ns"),
+            process_creation_time_100ns: state_value("process_creation_time_100ns")
+                .or_else(|| provenance_value("process_creation_time_100ns")),
             window_handle: state_value("window_handle").or_else(|| state_value("window_id")),
             foreground: state_value("foreground")
                 .or_else(|| state_value("is_foreground"))
+                .or_else(|| provenance_value("actual_foreground"))
                 .or_else(|| probe.get("foreground_present").cloned()),
-            occlusion: state_value("occlusion"),
-            root_overlap: state_value("root_overlap"),
+            occlusion: state_value("occlusion").or_else(|| provenance_value("occlusion")),
+            root_overlap: state_value("root_overlap").or_else(|| provenance_value("root_overlap")),
         }
     }
 
     fn reason_for_change(&self, current: &Self) -> DesktopLeaseReason {
+        if self.session_state != current.session_state {
+            return DesktopLeaseReason::SessionRefresh;
+        }
         if self.interactive_session != current.interactive_session
             || self.window_station != current.window_station
             || self.desktop != current.desktop
@@ -111,21 +128,21 @@ impl DesktopLease {
         self.observation_id = observation_id;
     }
 
-    pub(crate) fn preflight(&self, probe: &Value) -> Result<Value, ComputerUseError> {
-        let mut current = self.fingerprint.clone();
-        for (slot, key) in [
-            (&mut current.interactive_session, "session_id"),
-            (&mut current.window_station, "window_station"),
-            (&mut current.desktop, "desktop"),
-            (&mut current.input_desktop, "input_desktop"),
-            (&mut current.input_surface_ready, "input_surface_ready"),
-        ] {
-            if let Some(value) = probe.get(key) {
-                *slot = Some(value.clone());
-            }
+    pub(crate) fn preflight(
+        &self,
+        probe: &Value,
+        state: &Value,
+    ) -> Result<Value, ComputerUseError> {
+        let mut current = DesktopLeaseFingerprint::from_probe(probe, state);
+        if current.process_id.is_none() {
+            current.process_id = self.fingerprint.process_id.clone();
         }
-        if let Some(value) = probe.get("desktop_name") {
-            current.desktop = Some(value.clone());
+        if current.process_creation_time_100ns.is_none() {
+            current.process_creation_time_100ns =
+                self.fingerprint.process_creation_time_100ns.clone();
+        }
+        if current.window_handle.is_none() {
+            current.window_handle = self.fingerprint.window_handle.clone();
         }
         if self.fingerprint == current {
             return Ok(json!({
@@ -137,7 +154,7 @@ impl DesktopLease {
         }
         let reason = self.fingerprint.reason_for_change(&current);
         Err(ComputerUseError::new(
-            ComputerUseErrorCode::StaleObservation,
+            ComputerUseErrorCode::FreshObservationRequired,
             format!("fresh-observation-required: {}", reason.as_str()),
         )
         .with_details(dcc_cua_core::ComputerUseErrorDetails {
@@ -150,61 +167,5 @@ impl DesktopLease {
             session_remains_active: Some(true),
             ..Default::default()
         }))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn probe() -> Value {
-        json!({
-            "session_id": "42",
-            "window_station": "WinSta0",
-            "desktop": "Default",
-            "input_desktop": "Default",
-            "input_surface_ready": true
-        })
-    }
-
-    fn state() -> Value {
-        json!({
-            "pid": 7,
-            "window_id": 11,
-            "process_creation_time_100ns": 99,
-            "is_foreground": true
-        })
-    }
-
-    #[test]
-    fn lease_renews_and_advances_transition_sequence() {
-        let mut lease = DesktopLease::new(&probe(), &state(), "obs-1".into());
-        assert_eq!(lease.transition_sequence, 1);
-        lease.rebind(&probe(), &state(), "obs-2".into());
-        assert_eq!(lease.transition_sequence, 2);
-        assert_eq!(lease.observation_id, "obs-2");
-    }
-
-    #[test]
-    fn desktop_drift_requires_fresh_observation_and_reports_reason() {
-        let lease = DesktopLease::new(&probe(), &state(), "obs-1".into());
-        let mut changed = probe();
-        changed["input_desktop"] = json!("Other");
-        let error = lease.preflight(&changed).unwrap_err();
-        assert_eq!(error.code, ComputerUseErrorCode::StaleObservation);
-        assert_eq!(
-            error.details.unwrap().recovery_reason.as_deref(),
-            Some("desktop_ownership_mismatch")
-        );
-    }
-
-    #[test]
-    fn five_step_remote_sequence_keeps_one_lease_until_rebind() {
-        let mut lease = DesktopLease::new(&probe(), &state(), "observe-1".into());
-        for observation in ["click-1", "observe-2", "type-1", "observe-3"] {
-            assert!(lease.preflight(&probe()).is_ok());
-            lease.rebind(&probe(), &state(), observation.into());
-        }
-        assert_eq!(lease.transition_sequence, 5);
     }
 }

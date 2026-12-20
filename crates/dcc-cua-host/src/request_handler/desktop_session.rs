@@ -6,6 +6,21 @@ use agent_buddy_protocol::TargetRef;
 use super::buddy::{self, InteractionGuard, ObserveGuard, OverlayYieldGuard};
 use super::*;
 
+async fn wait_for_desktop_post_snapshot_delay(
+    session: &mut HostDesktopSession,
+    delay: Duration,
+) -> Result<(), HostError> {
+    let deadline = tokio::time::Instant::now() + delay;
+    loop {
+        ensure_desktop_session_not_interrupted(session).await?;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        tokio::time::sleep(remaining.min(Duration::from_millis(50))).await;
+    }
+}
+
 pub(super) async fn handle_desktop_snapshot(
     driver: &ComputerUseDriver,
     mode: SnapshotTransport,
@@ -227,7 +242,10 @@ pub(super) async fn handle_execute_desktop_action(
     }
     if let Some(lease) = host.remote_lease.as_ref() {
         lease
-            .preflight(&dcc_cua_core::interactive_desktop_diagnostic())
+            .preflight(
+                &dcc_cua_core::interactive_desktop_diagnostic(),
+                &Value::Null,
+            )
             .map_err(HostError::ComputerUse)?;
     }
     action.validate_secret_source()?;
@@ -326,14 +344,26 @@ pub(super) async fn handle_execute_desktop_action(
                 if let Some(guard) = observe {
                     guard.finish(true);
                 }
-                desktop_action_completed_with_snapshot_response(
+                let probe = dcc_cua_core::interactive_desktop_diagnostic();
+                if let Some(lease) = host.remote_lease.as_mut() {
+                    lease.rebind(&probe, &snapshot.state, snapshot.observation_id.clone());
+                } else {
+                    host.remote_lease = Some(crate::remote_lease::DesktopLease::new(
+                        &probe,
+                        &snapshot.state,
+                        snapshot.observation_id.clone(),
+                    ));
+                }
+                let (mut response, attachment) = desktop_action_completed_with_snapshot_response(
                     &session_id,
                     action_id,
                     result,
                     snapshot,
                     mode,
                     &mut host.latest_shared_image,
-                )
+                )?;
+                response["desktop_lease"] = json!(host.remote_lease);
+                Ok((response, attachment))
             }
             Err(error) => {
                 if let Some(guard) = observe {
@@ -413,7 +443,10 @@ pub(super) async fn handle_desktop_session_preflight(
             None,
         ));
     };
-    let result = lease.preflight(&dcc_cua_core::interactive_desktop_diagnostic())?;
+    let result = lease.preflight(
+        &dcc_cua_core::interactive_desktop_diagnostic(),
+        &Value::Null,
+    )?;
     Ok((
         json!({
             "type": "desktop_session_preflight",

@@ -2190,20 +2190,5 @@ async fn ensure_desktop_session_not_interrupted(
     Ok(())
 }
 
-async fn wait_for_desktop_post_snapshot_delay(
-    session: &mut HostDesktopSession,
-    delay: Duration,
-) -> Result<(), HostError> {
-    let deadline = tokio::time::Instant::now() + delay;
-    loop {
-        ensure_desktop_session_not_interrupted(session).await?;
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return Ok(());
-        }
-        tokio::time::sleep(interrupt_poll_slice(remaining)).await;
-    }
-}
-
 #[cfg(test)]
 mod tests;

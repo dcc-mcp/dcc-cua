@@ -855,6 +855,7 @@ async fn handle_request_inner(
                     latest_accessibility_state_id: None,
                     latest_accessibility_root: None,
                     latest_shared_image: None,
+                    remote_lease: None,
                     latest_preparation_image: None,
                     input_events,
                     idle_timeout: Duration::from_millis(idle_timeout_ms),
@@ -1199,6 +1200,7 @@ async fn handle_request_inner(
             let observation_id = screenshot.observation.observation_id.clone();
             let accessibility = screenshot.accessibility;
             host.record_snapshot_observation(observation_id.clone(), &accessibility);
+            host.renew_remote_lease(&screenshot.observation, &accessibility);
             let node_count = accessibility["elements"].as_array().map_or(0, Vec::len);
             let target = json!({
                 "process_id": screenshot.observation.process_id,
@@ -1231,6 +1233,7 @@ async fn handle_request_inner(
                 "node_count": node_count,
                 "image": prepared.primary,
                 "activation": activation,
+                "desktop_lease": host.remote_lease,
             });
             if !prepared.attachments.is_empty() {
                 response["attachments"] = json!(prepared.attachments);

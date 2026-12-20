@@ -163,6 +163,7 @@ pub(super) async fn handle_execute_action(
     let host =
         authorized_session(sessions, &session_id, &task_grant_id, &window_capability).await?;
     require_raw_input_grant(&action, host.allow_raw_input)?;
+    host.preflight_remote_lease().await?;
     action.validate_secret_source()?;
     if host.observation_mode == TaskObservationMode::PixelsOnly {
         host.require_pixels_input_grant(&session_id, &action)?;
@@ -402,6 +403,7 @@ pub(super) async fn handle_execute_action(
                     host.latest_observation_id = Some(observation_id.clone());
                     host.latest_accessibility_state_id = Some(observation_id);
                     host.latest_accessibility_root = Some(accessibility.clone());
+                    host.renew_remote_lease(&observation, &accessibility);
                     action_completed_with_accessibility_response(
                         &session_id,
                         action_id,
@@ -480,6 +482,7 @@ pub(super) async fn handle_execute_action(
             Ok(screenshot) => {
                 let observation_id = screenshot.observation.observation_id.clone();
                 host.record_snapshot_observation(observation_id, &screenshot.accessibility);
+                host.renew_remote_lease(&screenshot.observation, &screenshot.accessibility);
                 let (mut response, attachment) = action_completed_with_snapshot_response(
                     &session_id,
                     action_id,
@@ -491,6 +494,7 @@ pub(super) async fn handle_execute_action(
                 response["post_snapshot"]["accessibility_state_id"] =
                     json!(host.latest_accessibility_state_id);
                 response["post_snapshot"]["observation_mode"] = json!(host.observation_mode);
+                response["post_snapshot"]["desktop_lease"] = json!(host.remote_lease);
                 Ok((response, attachment))
             }
             Err(error) => {
