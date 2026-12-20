@@ -588,6 +588,53 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
     })
 }
 
+#[cfg(windows)]
+fn build_key_sequence_batch_tool_result(
+    requested: &ComputerUseAction,
+    outcome: dcc_cua_platform_windows::WindowsGuardedInputOutcome,
+    observation: &ComputerUseObservation,
+    target: &WindowTarget,
+    native_instance: dcc_cua_platform_windows::ExactWindowPixelInstanceEvidence,
+    timeline: Option<&dcc_cua_showcase::InputTimeline>,
+) -> ComputerUseToolResult {
+    let delivered = outcome.delivery_completed && outcome.post_dispatch_validated;
+    if delivered
+        && let Some(tl) = timeline
+        && requested.keys.len() == outcome.native_batches.len()
+    {
+        for (step, batch) in requested.keys.iter().zip(&outcome.native_batches) {
+            let chord = ComputerUseAction {
+                action: "keyboard_shortcut".into(),
+                keys: step.split('+').map(|k| k.trim().to_owned()).collect(),
+                ..Default::default()
+            };
+            if let Some(event) = timeline_action(&chord, observation, std::slice::from_ref(batch)) {
+                tl.push(event);
+            }
+        }
+    }
+    ComputerUseToolResult {
+        status: if delivered {
+            ComputerUseToolStatus::Succeeded
+        } else {
+            ComputerUseToolStatus::Rejected
+        },
+        value: json!({
+            "success": delivered,
+            "route": "windows_exact_pixel_final_input",
+            "target": {"process_id": target.pid, "window_handle": target.window_id},
+            "native_instance": native_instance,
+            "delivery": outcome,
+            "effect": "unverifiable",
+            "verification_required": true,
+            "fresh_observation_required": true,
+        }),
+        text: "Submitted guarded exact-window input; verify the application's actual state separately.".into(),
+        images: Vec::new(),
+        degraded: false,
+    }
+}
+
 /// Dispatch a contiguous batch of `key_sequence` steps inside a single owned
 /// presentation/cursor suppression epoch and native backend, eliminating
 /// per-step thread-spawn, overlay-yield, and `EnumWindows` churn while keeping
@@ -675,60 +722,35 @@ pub(super) async fn perform_exact_pixel_key_sequence_batch(
     })
     .await;
 
-    let build_tool_result =
-        |requested: &ComputerUseAction,
-         outcome: dcc_cua_platform_windows::WindowsGuardedInputOutcome| {
-            let delivered = outcome.delivery_completed && outcome.post_dispatch_validated;
-            if delivered
-                && let Some(tl) = timeline.as_ref()
-                && requested.keys.len() == outcome.native_batches.len()
-            {
-                for (step, batch) in requested.keys.iter().zip(&outcome.native_batches) {
-                    let chord = ComputerUseAction {
-                        action: "keyboard_shortcut".into(),
-                        keys: step.split('+').map(|k| k.trim().to_owned()).collect(),
-                        ..Default::default()
-                    };
-                    if let Some(event) =
-                        timeline_action(&chord, observation, std::slice::from_ref(batch))
-                    {
-                        tl.push(event);
-                    }
-                }
-            }
-            ComputerUseToolResult {
-                status: if delivered {
-                    ComputerUseToolStatus::Succeeded
-                } else {
-                    ComputerUseToolStatus::Rejected
-                },
-                value: json!({
-                    "success": delivered,
-                    "route": "windows_exact_pixel_final_input",
-                    "target": {"process_id": target.pid, "window_handle": target.window_id},
-                    "native_instance": native_instance,
-                    "delivery": outcome,
-                    "effect": "unverifiable",
-                    "verification_required": true,
-                    "fresh_observation_required": true,
-                }),
-                text: "Submitted guarded exact-window input; verify the application's actual state separately.".into(),
-                images: Vec::new(),
-                degraded: false,
-            }
-        };
-
     match worker_res {
         Ok(Ok(outcomes)) => Ok(actions
             .iter()
             .zip(outcomes)
-            .map(|(a, o)| build_tool_result(a, o))
+            .map(|(a, o)| {
+                build_key_sequence_batch_tool_result(
+                    a,
+                    o,
+                    observation,
+                    target,
+                    native_instance,
+                    timeline.as_ref(),
+                )
+            })
             .collect()),
         Ok(Err((done, err))) => {
             let results = actions
                 .iter()
                 .zip(done)
-                .map(|(a, o)| build_tool_result(a, o))
+                .map(|(a, o)| {
+                    build_key_sequence_batch_tool_result(
+                        a,
+                        o,
+                        observation,
+                        target,
+                        native_instance,
+                        timeline.as_ref(),
+                    )
+                })
                 .collect();
             Err((results, err))
         }

@@ -1511,7 +1511,7 @@ fn numpad_viewport_keys_are_accepted_in_guarded_key_sequences() {
 }
 
 #[rstest]
-fn run_key_sequence_batch_coalesces_contiguous_steps_and_checks_final_once() {
+fn run_key_sequence_batch_coalesces_contiguous_steps_and_validates_every_step() {
     let mut backend = FakeBackend::new();
     let seq_a = ["A", "B"].map(String::from);
     let seq_b = ["C", "D", "E"].map(String::from);
@@ -1519,16 +1519,12 @@ fn run_key_sequence_batch_coalesces_contiguous_steps_and_checks_final_once() {
     let outcomes = run_key_sequence_batch(&mut backend, fence(), batch, || true).unwrap();
     assert_eq!(outcomes.len(), 2);
     assert!(outcomes.iter().all(|o| o.delivery_completed));
-    assert!(
-        outcomes[..outcomes.len() - 1]
-            .iter()
-            .all(|o| !o.post_dispatch_validated)
-    );
-    assert!(outcomes.last().is_some_and(|o| o.post_dispatch_validated));
+    assert!(outcomes.iter().all(|o| o.post_dispatch_validated));
     assert_eq!(outcomes[0].key_sequence_timing.as_ref().unwrap().steps, 2);
     assert_eq!(outcomes[1].key_sequence_timing.as_ref().unwrap().steps, 3);
     assert_eq!(backend.mutations.len(), 5);
-    assert_eq!(backend.check_count, 6);
+    // 2 keys + check_final for seq_a, plus 3 keys + check_final for seq_b.
+    assert_eq!(backend.check_count, 7);
 }
 
 #[rstest]
@@ -1545,7 +1541,9 @@ fn run_key_sequence_batch_preserves_completed_steps_on_mid_batch_frame_loss() {
     .unwrap_err();
     assert_eq!(err.0.len(), 1);
     assert!(err.0[0].delivery_completed);
+    assert!(err.0[0].post_dispatch_validated);
     assert_eq!(err.1.reason, Reason::ExecutionFrameUnavailable);
     assert_eq!(backend.mutations.len(), 3);
-    assert_eq!(backend.check_count, 3);
+    // 2 keys + check_final for seq_a, plus 1 key for seq_b before frame loss.
+    assert_eq!(backend.check_count, 4);
 }

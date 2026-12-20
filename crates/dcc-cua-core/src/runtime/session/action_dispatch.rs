@@ -164,13 +164,14 @@ impl ComputerUseSession {
         #[cfg(windows)]
         {
             if self.pixel_observation_route != Some(PixelObservationRoute::ExplicitPixelsOnly)
+                || self.capture_popup_metadata.is_some()
                 || actions.iter().any(|action| action.action != "key_sequence")
             {
                 return Err((
                     Vec::new(),
                     ComputerUseError::new(
                         ComputerUseErrorCode::InvalidAction,
-                        "coalesced batch requires explicit-pixels key_sequence actions",
+                        "coalesced batch requires explicit-pixels key_sequence actions without pending capture popup metadata",
                     ),
                 ));
             }
@@ -200,7 +201,8 @@ impl ComputerUseSession {
                 }
             };
             for action in actions {
-                if let Err(err) = validate_action_route(action, true)
+                if let Err(err) = validate_action(action)
+                    .and_then(|()| validate_action_route(action, true))
                     .and_then(|()| validate_window_action_coordinates(action))
                 {
                     return Err((Vec::new(), err));

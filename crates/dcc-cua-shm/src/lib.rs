@@ -3,6 +3,7 @@
 //! The header is owned by this project and versioned independently from the
 //! host control protocol.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use ipckit::SharedMemory;
@@ -175,12 +176,17 @@ fn read_u32(source: &[u8]) -> u32 {
 }
 
 const MAILBOX_MAGIC: u64 = 0x4355_414D_4258_3031;
-const MAILBOX_VERSION: u64 = 1;
+const MAILBOX_VERSION: u64 = 2;
 const MAILBOX_HEADER_SIZE: usize = 64;
 const MAILBOX_SLOT_HEADER_SIZE: usize = 48;
 const MAILBOX_SLOT_COUNT: usize = 3;
 const MAILBOX_PREFIX: &str = "cua_mbx_";
-const MAILBOX_EMPTY_SLOT: u64 = u64::MAX;
+const MAILBOX_LATEST_OFFSET: usize = 32;
+const MAILBOX_CONSUMED_OFFSET: usize = 40;
+const MAILBOX_SLOT_WRITING: u64 = 1;
+const MAILBOX_SLOT_READER_INC: u64 = 2;
+const MAILBOX_MAX_SEQUENCE: u64 = (1_u64 << 62) - 1;
+const MAILBOX_PUBLISH_MAX_SPINS: usize = 10_000;
 
 /// Descriptor for a fixed-slot `latest`-replacing shared-memory frame mailbox.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,10 +208,10 @@ pub struct MailboxFrame {
 
 /// Persistent triple-slot `latest`-replacing pull mailbox (Skydive-inspired).
 ///
-/// Allocates one named shared-memory region up front and overwrites the oldest
-/// non-latest slot on every `publish`, eliminating per-frame OS segment
-/// creation and teardown while keeping torn reads detectable via per-slot
-/// `gen_before`/`gen_after` sequence fences.
+/// Allocates one named shared-memory region up front and publishes into an
+/// unpinned non-latest slot. Per-slot atomic writer/reader ownership prevents
+/// data races and torn reads across handles and processes without per-frame OS
+/// segment creation or teardown.
 pub struct SharedFrameMailbox {
     memory: SharedMemory,
     descriptor: SharedMailboxDescriptor,
@@ -219,6 +225,78 @@ pub struct SharedFrameMailboxReader {
     descriptor: SharedMailboxDescriptor,
 }
 
+struct SlotReadGuard<'a> {
+    control: &'a AtomicU64,
+}
+
+impl Drop for SlotReadGuard<'_> {
+    fn drop(&mut self) {
+        self.control
+            .fetch_sub(MAILBOX_SLOT_READER_INC, Ordering::Release);
+    }
+}
+
+fn ensure_mailbox_alignment(memory: &SharedMemory) -> Result<(), SharedImageError> {
+    if !(memory.as_ptr() as usize).is_multiple_of(std::mem::align_of::<AtomicU64>()) {
+        return Err(SharedImageError::Invalid(
+            "shared mailbox mapping is not 8-byte aligned".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Borrow an aligned `AtomicU64` stored inside a shared-memory mapping.
+///
+/// Callers guarantee the mapping is initialized, live, and only accessed
+/// atomically at `offset` (no concurrent non-atomic reads or writes).
+fn atomic_u64_at(memory: &SharedMemory, offset: usize) -> &AtomicU64 {
+    assert!(
+        offset.is_multiple_of(std::mem::align_of::<AtomicU64>())
+            && offset
+                .checked_add(8)
+                .is_some_and(|end| end <= memory.size()),
+        "mailbox atomic field offset out of bounds or misaligned"
+    );
+    // SAFETY: `memory` is a valid, mapped, page-aligned read/write region and
+    // callers guarantee exclusive atomic access to the word at `offset`.
+    unsafe { AtomicU64::from_ptr(memory.as_ptr().add(offset).cast_mut().cast::<u64>()) }
+}
+
+fn pack_latest(slot: usize, sequence: u64) -> u64 {
+    debug_assert!(slot < MAILBOX_SLOT_COUNT);
+    debug_assert!((1..=MAILBOX_MAX_SEQUENCE).contains(&sequence));
+    (sequence << 2) | (slot as u64 & 0b11)
+}
+
+fn unpack_latest(packed: u64) -> Option<(usize, u64)> {
+    if packed == 0 {
+        return None;
+    }
+    let slot = (packed & 0b11) as usize;
+    let sequence = packed >> 2;
+    (slot < MAILBOX_SLOT_COUNT && sequence >= 1).then_some((slot, sequence))
+}
+
+fn mailbox_slot_stride(slot_capacity: usize) -> Result<usize, SharedImageError> {
+    let raw = MAILBOX_SLOT_HEADER_SIZE
+        .checked_add(slot_capacity)
+        .ok_or(SharedImageError::TooLarge)?;
+    raw.checked_add(7)
+        .map(|n| n & !7)
+        .ok_or(SharedImageError::TooLarge)
+}
+
+fn mailbox_total_size(slot_capacity: usize) -> Result<usize, SharedImageError> {
+    let stride = mailbox_slot_stride(slot_capacity)?;
+    MAILBOX_HEADER_SIZE
+        .checked_add(
+            stride
+                .checked_mul(MAILBOX_SLOT_COUNT)
+                .ok_or(SharedImageError::TooLarge)?,
+        )
+        .ok_or(SharedImageError::TooLarge)
+}
+
 impl SharedFrameMailbox {
     pub fn create(slot_capacity: usize) -> Result<Self, SharedImageError> {
         if slot_capacity == 0 {
@@ -229,29 +307,27 @@ impl SharedFrameMailbox {
         }
         let id = Uuid::new_v4().simple().to_string()[..16].to_owned();
         let name = format!("{MAILBOX_PREFIX}{id}");
-        let slot_stride = MAILBOX_SLOT_HEADER_SIZE
-            .checked_add(slot_capacity)
-            .ok_or(SharedImageError::TooLarge)?;
-        let total_size = MAILBOX_HEADER_SIZE
-            .checked_add(
-                slot_stride
-                    .checked_mul(MAILBOX_SLOT_COUNT)
-                    .ok_or(SharedImageError::TooLarge)?,
-            )
-            .ok_or(SharedImageError::TooLarge)?;
+        let total_size = mailbox_total_size(slot_capacity)?;
         let mut memory = SharedMemory::create(&name, total_size)
             .map_err(|error| SharedImageError::Ipc(error.to_string()))?;
+        ensure_mailbox_alignment(&memory)?;
         let mut header = [0_u8; MAILBOX_HEADER_SIZE];
         write_u64(&mut header[0..8], MAILBOX_MAGIC);
         write_u64(&mut header[8..16], MAILBOX_VERSION);
         write_u64(&mut header[16..24], MAILBOX_SLOT_COUNT as u64);
         write_u64(&mut header[24..32], slot_capacity as u64);
-        write_u64(&mut header[32..40], MAILBOX_EMPTY_SLOT);
-        write_u64(&mut header[40..48], 0);
-        write_u64(&mut header[48..56], 0);
         memory
             .write(0, &header)
             .map_err(|error| SharedImageError::Ipc(error.to_string()))?;
+        // Zero-initialize every slot header (including `control = 0`) before the
+        // descriptor is exposed to readers.
+        let empty_slot_header = [0_u8; MAILBOX_SLOT_HEADER_SIZE];
+        for slot in 0..MAILBOX_SLOT_COUNT {
+            let slot_offset = mailbox_slot_offset(slot, slot_capacity)?;
+            memory
+                .write(slot_offset, &empty_slot_header)
+                .map_err(|error| SharedImageError::Ipc(error.to_string()))?;
+        }
         Ok(Self {
             memory,
             descriptor: SharedMailboxDescriptor {
@@ -269,7 +345,38 @@ impl SharedFrameMailbox {
         &self.descriptor
     }
 
-    /// Publish a new latest frame into the next non-active ring slot.
+    fn acquire_writable_slot(&self) -> Result<(usize, usize), SharedImageError> {
+        let start = match self.latest_slot {
+            Some(current) => (current + 1) % self.descriptor.slot_count,
+            None => 0,
+        };
+        for spin in 0..MAILBOX_PUBLISH_MAX_SPINS {
+            for offset in 0..self.descriptor.slot_count {
+                let candidate = (start + offset) % self.descriptor.slot_count;
+                if self.latest_slot == Some(candidate) {
+                    continue;
+                }
+                let slot_offset = mailbox_slot_offset(candidate, self.descriptor.slot_capacity)?;
+                let control = atomic_u64_at(&self.memory, slot_offset);
+                if control
+                    .compare_exchange(0, MAILBOX_SLOT_WRITING, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    return Ok((candidate, slot_offset));
+                }
+            }
+            if spin < 64 {
+                std::hint::spin_loop();
+            } else {
+                std::thread::yield_now();
+            }
+        }
+        Err(SharedImageError::Ipc(
+            "all mailbox slots are busy with active readers".into(),
+        ))
+    }
+
+    /// Publish a new latest frame into an unpinned non-latest ring slot.
     ///
     /// Returns the monotonic sequence number assigned to the frame.
     pub fn publish(
@@ -285,61 +392,41 @@ impl SharedFrameMailbox {
         if bytes.len() > self.descriptor.slot_capacity {
             return Err(SharedImageError::TooLarge);
         }
-        let slot = match self.latest_slot {
-            Some(current) => (current + 1) % self.descriptor.slot_count,
-            None => 0,
-        };
+        let (slot, slot_offset) = self.acquire_writable_slot()?;
         let sequence = self.next_sequence;
-        let odd_gen = sequence.saturating_mul(2).saturating_sub(1);
-        let even_gen = sequence.saturating_mul(2);
-        let slot_offset = mailbox_slot_offset(slot, self.descriptor.slot_capacity)?;
 
-        // Mark slot in-progress with an odd generation before writing payload.
-        let mut begin = [0_u8; 8];
-        write_u64(&mut begin, odd_gen);
-        self.memory
-            .write(slot_offset, &begin)
-            .map_err(|error| SharedImageError::Ipc(error.to_string()))?;
-        std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+        // Write metadata (bytes 8..48; offset 0..8 holds the atomic control word)
+        // and payload while holding exclusive writer ownership.
+        let mut meta = [0_u8; MAILBOX_SLOT_HEADER_SIZE - 8];
+        write_u64(&mut meta[0..8], sequence);
+        write_u64(&mut meta[8..16], timestamp_ns);
+        write_u32(&mut meta[16..20], width);
+        write_u32(&mut meta[20..24], height);
+        write_u64(&mut meta[24..32], bytes.len() as u64);
+        write_u64(&mut meta[32..40], 0);
+        let write_result = self.memory.write(slot_offset + 8, &meta).and_then(|_| {
+            self.memory
+                .write(slot_offset + MAILBOX_SLOT_HEADER_SIZE, bytes)
+        });
+        if let Err(error) = write_result {
+            atomic_u64_at(&self.memory, slot_offset).store(0, Ordering::Release);
+            return Err(SharedImageError::Ipc(error.to_string()));
+        }
 
-        // Write metadata and payload.
-        let mut meta = [0_u8; MAILBOX_SLOT_HEADER_SIZE];
-        write_u64(&mut meta[0..8], odd_gen);
-        write_u64(&mut meta[8..16], sequence);
-        write_u64(&mut meta[16..24], timestamp_ns);
-        write_u32(&mut meta[24..28], width);
-        write_u32(&mut meta[28..32], height);
-        write_u64(&mut meta[32..40], bytes.len() as u64);
-        write_u64(&mut meta[40..48], odd_gen);
-        self.memory
-            .write(slot_offset, &meta)
-            .and_then(|_| {
-                self.memory
-                    .write(slot_offset + MAILBOX_SLOT_HEADER_SIZE, bytes)
-            })
-            .map_err(|error| SharedImageError::Ipc(error.to_string()))?;
-        std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
+        // Release slot ownership so readers can pin it with happens-before
+        // visibility of the metadata and payload writes above.
+        atomic_u64_at(&self.memory, slot_offset).store(0, Ordering::Release);
 
-        // Seal slot with matching even generation markers.
-        let mut done = [0_u8; 8];
-        write_u64(&mut done, even_gen);
-        self.memory
-            .write(slot_offset + 40, &done)
-            .and_then(|_| self.memory.write(slot_offset, &done))
-            .map_err(|error| SharedImageError::Ipc(error.to_string()))?;
-        std::sync::atomic::fence(std::sync::atomic::Ordering::Release);
-
-        // Atomically expose the newest slot and mark the mailbox dirty.
-        let mut publish_tail = [0_u8; 24];
-        write_u64(&mut publish_tail[0..8], slot as u64);
-        write_u64(&mut publish_tail[8..16], sequence);
-        write_u64(&mut publish_tail[16..24], 1);
-        self.memory
-            .write(32, &publish_tail)
-            .map_err(|error| SharedImageError::Ipc(error.to_string()))?;
+        // Publish `(slot, sequence)` in a single aligned atomic word.
+        atomic_u64_at(&self.memory, MAILBOX_LATEST_OFFSET)
+            .store(pack_latest(slot, sequence), Ordering::Release);
 
         self.latest_slot = Some(slot);
-        self.next_sequence = sequence.wrapping_add(1).max(1);
+        self.next_sequence = if sequence >= MAILBOX_MAX_SEQUENCE {
+            1
+        } else {
+            sequence + 1
+        };
         Ok(sequence)
     }
 }
@@ -357,20 +444,18 @@ impl SharedFrameMailboxReader {
         if descriptor.slot_capacity > MAX_IMAGE_BYTES {
             return Err(SharedImageError::TooLarge);
         }
-        let expected_size = MAILBOX_HEADER_SIZE
-            .checked_add(
-                (MAILBOX_SLOT_HEADER_SIZE + descriptor.slot_capacity) * descriptor.slot_count,
-            )
-            .ok_or(SharedImageError::TooLarge)?;
+        let expected_size = mailbox_total_size(descriptor.slot_capacity)?;
         let memory = SharedMemory::open(&descriptor.name)
             .map_err(|error| SharedImageError::Ipc(error.to_string()))?;
+        ensure_mailbox_alignment(&memory)?;
         if memory.size() < expected_size {
             return Err(SharedImageError::Invalid(
                 "shared mailbox region is smaller than its descriptor".into(),
             ));
         }
+        // Only immutable header fields (0..32) are read non-atomically.
         let header = memory
-            .read(0, MAILBOX_HEADER_SIZE)
+            .read(0, 32)
             .map_err(|error| SharedImageError::Ipc(error.to_string()))?;
         if read_u64(&header[0..8]) != MAILBOX_MAGIC
             || read_u64(&header[8..16]) != MAILBOX_VERSION
@@ -396,60 +481,62 @@ impl SharedFrameMailboxReader {
         &self,
         last_seen_sequence: u64,
     ) -> Result<Option<MailboxFrame>, SharedImageError> {
-        for _ in 0..3 {
-            let header = self
-                .memory
-                .read(0, MAILBOX_HEADER_SIZE)
-                .map_err(|error| SharedImageError::Ipc(error.to_string()))?;
-            std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
-            if read_u64(&header[0..8]) != MAILBOX_MAGIC {
-                return Err(SharedImageError::Invalid("mailbox magic corrupted".into()));
-            }
-            let latest_slot = read_u64(&header[32..40]);
-            let latest_sequence = read_u64(&header[40..48]);
-            if latest_slot == MAILBOX_EMPTY_SLOT || latest_sequence <= last_seen_sequence {
+        let latest_word = atomic_u64_at(&self.memory, MAILBOX_LATEST_OFFSET);
+        let consumed_word = atomic_u64_at(&self.memory, MAILBOX_CONSUMED_OFFSET);
+        for _ in 0..8 {
+            let packed = latest_word.load(Ordering::Acquire);
+            let Some((slot, latest_sequence)) = unpack_latest(packed) else {
+                return Ok(None);
+            };
+            if latest_sequence <= last_seen_sequence {
                 return Ok(None);
             }
-            let slot = usize::try_from(latest_slot)
-                .ok()
-                .filter(|&index| index < self.descriptor.slot_count)
-                .ok_or_else(|| {
-                    SharedImageError::Invalid("mailbox slot index out of range".into())
-                })?;
             let slot_offset = mailbox_slot_offset(slot, self.descriptor.slot_capacity)?;
+            let control = atomic_u64_at(&self.memory, slot_offset);
+            let guard = loop {
+                let current = control.load(Ordering::Acquire);
+                if (current & MAILBOX_SLOT_WRITING) != 0 {
+                    break None;
+                }
+                let next = current
+                    .checked_add(MAILBOX_SLOT_READER_INC)
+                    .ok_or_else(|| {
+                        SharedImageError::Invalid("mailbox reader count overflow".into())
+                    })?;
+                if control
+                    .compare_exchange(current, next, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+                {
+                    break Some(SlotReadGuard { control });
+                }
+            };
+            let Some(_guard) = guard else {
+                continue;
+            };
             let meta = self
                 .memory
-                .read(slot_offset, MAILBOX_SLOT_HEADER_SIZE)
+                .read(slot_offset + 8, MAILBOX_SLOT_HEADER_SIZE - 8)
                 .map_err(|error| SharedImageError::Ipc(error.to_string()))?;
-            std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
-            let gen_before = read_u64(&meta[0..8]);
-            let sequence = read_u64(&meta[8..16]);
-            let timestamp_ns = read_u64(&meta[16..24]);
-            let width = read_u32(&meta[24..28]);
-            let height = read_u32(&meta[28..32]);
-            let payload_len = usize::try_from(read_u64(&meta[32..40]))
+            let sequence = read_u64(&meta[0..8]);
+            let timestamp_ns = read_u64(&meta[8..16]);
+            let width = read_u32(&meta[16..20]);
+            let height = read_u32(&meta[20..24]);
+            let payload_len = usize::try_from(read_u64(&meta[24..32]))
                 .map_err(|_| SharedImageError::Invalid("mailbox payload length overflow".into()))?;
-            let gen_after = read_u64(&meta[40..48]);
-            if gen_before != gen_after
-                || (gen_before & 1) == 1
-                || sequence != latest_sequence
+            if sequence != latest_sequence
                 || payload_len == 0
                 || payload_len > self.descriptor.slot_capacity
             {
+                // Slot was completely recycled between loading `latest_word` and
+                // pinning `control`; retry to read the current latest frame.
                 continue;
             }
             let data = self
                 .memory
                 .read(slot_offset + MAILBOX_SLOT_HEADER_SIZE, payload_len)
                 .map_err(|error| SharedImageError::Ipc(error.to_string()))?;
-            std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
-            let recheck = self
-                .memory
-                .read(slot_offset, 8)
-                .map_err(|error| SharedImageError::Ipc(error.to_string()))?;
-            if read_u64(&recheck[0..8]) != gen_before {
-                continue;
-            }
+            drop(_guard);
+            consumed_word.fetch_max(sequence, Ordering::Release);
             return Ok(Some(MailboxFrame {
                 sequence,
                 timestamp_ns,
@@ -461,20 +548,21 @@ impl SharedFrameMailboxReader {
         Ok(None)
     }
 
-    /// Return whether the producer has flagged an unread update in the header.
+    /// Return whether a published frame has not yet been consumed by any reader.
     pub fn is_dirty(&self) -> Result<bool, SharedImageError> {
-        let flag = self
-            .memory
-            .read(48, 8)
-            .map_err(|error| SharedImageError::Ipc(error.to_string()))?;
-        Ok(read_u64(&flag[0..8]) != 0)
+        let Some((_, latest_sequence)) = unpack_latest(
+            atomic_u64_at(&self.memory, MAILBOX_LATEST_OFFSET).load(Ordering::Acquire),
+        ) else {
+            return Ok(false);
+        };
+        let last_consumed =
+            atomic_u64_at(&self.memory, MAILBOX_CONSUMED_OFFSET).load(Ordering::Acquire);
+        Ok(latest_sequence > last_consumed)
     }
 }
 
 fn mailbox_slot_offset(slot: usize, slot_capacity: usize) -> Result<usize, SharedImageError> {
-    let stride = MAILBOX_SLOT_HEADER_SIZE
-        .checked_add(slot_capacity)
-        .ok_or(SharedImageError::TooLarge)?;
+    let stride = mailbox_slot_stride(slot_capacity)?;
     MAILBOX_HEADER_SIZE
         .checked_add(slot.checked_mul(stride).ok_or(SharedImageError::TooLarge)?)
         .ok_or(SharedImageError::TooLarge)

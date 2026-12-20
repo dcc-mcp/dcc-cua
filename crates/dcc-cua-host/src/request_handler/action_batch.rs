@@ -867,12 +867,15 @@ pub(super) async fn handle_execute_batch(
 
         // Fast-path: coalesce contiguous Windows pixels_only `key_sequence` steps
         // into one owned presentation/cursor suppression epoch and native backend.
+        // Skip coalescing when a task authorization lease is attached because
+        // live revocation checks are async and must run between sequences.
         let mut run_end = cursor;
         while run_end < prepared_actions.len() && prepared_actions[run_end].action == "key_sequence"
         {
             run_end += 1;
         }
         if run_end - cursor >= 2
+            && host.task_authorization.is_none()
             && host
                 .session
                 .can_coalesce_batch_key_sequences(&prepared_actions[cursor..run_end])

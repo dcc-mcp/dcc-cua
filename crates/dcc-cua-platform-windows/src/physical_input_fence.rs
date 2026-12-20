@@ -1494,7 +1494,6 @@ fn run_key_sequence_batch<B: InputBackend>(
 
     let mut completed = Vec::with_capacity(timelines.len());
     for (seq_idx, (timeline, delay_ms)) in timelines.iter().enumerate() {
-        let is_last = seq_idx + 1 == timelines.len();
         let mut transaction = Transaction {
             backend,
             fence,
@@ -1524,26 +1523,12 @@ fn run_key_sequence_batch<B: InputBackend>(
             Ok(())
         })();
 
-        // Always force a full fresh `check_final` on the final sequence or on
-        // any error; intermediate clean steps reuse the bounded 250ms proof
-        // window while keeping live kernel + execution-frame checks per key.
-        if is_last || step_result.is_err() {
-            match transaction.finish(step_result) {
-                Ok(outcome) => completed.push(outcome),
-                Err(error) => return Err((completed, error)),
-            }
-        } else {
-            let cleanup = transaction.cleanup();
-            if let Err(reason) = cleanup {
-                let err = transaction.finish(Err(reason)).unwrap_err();
-                return Err((completed, err));
-            }
-            transaction.outcome.delivery_completed = true;
-            // The bounded cleanup keeps the next sequence eligible for the
-            // fast path, but it does not prove that this intermediate step
-            // remained focused and visible after dispatch.
-            transaction.outcome.post_dispatch_validated = false;
-            completed.push(transaction.outcome);
+        // Run a full `cleanup + check_final` after every sequence so each step
+        // carries a validated post-dispatch outcome and mid-batch focus or
+        // visibility loss halts subsequent sequences immediately.
+        match transaction.finish(step_result) {
+            Ok(outcome) => completed.push(outcome),
+            Err(error) => return Err((completed, error)),
         }
     }
     Ok(completed)
@@ -1571,7 +1556,7 @@ pub fn send_guarded_key_sequence(
 
 /// Deliver a contiguous batch of key-sequence steps on one native backend and
 /// high-resolution timer, preserving per-key live kernel + execution-frame
-/// checks and a mandatory full `check_final` at batch end or on any error.
+/// checks and a full `check_final` after every sequence.
 pub fn send_guarded_key_sequence_batch(
     fence: WindowsPhysicalInputFence,
     sequences: &[(&[String], u64)],
