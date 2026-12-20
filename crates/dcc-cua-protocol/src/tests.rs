@@ -506,6 +506,145 @@ fn bgra_rgb_digest_ignores_alpha_and_detects_single_pixel_change() {
 }
 
 #[rstest]
+fn rgb_digest_hasher_matches_streaming_and_chunked_paths() {
+    let pixels: Vec<[u8; 4]> = (0..137_u32)
+        .map(|i| [(i * 3) as u8, (i * 5) as u8, (i * 7) as u8, (i * 11) as u8])
+        .collect();
+    let flat: Vec<u8> = pixels.iter().copied().flatten().collect();
+    let chunked = visual_servo::bgra_rgb_digest(&flat);
+    let streamed = visual_servo::bgra_rgb_digest_pixels(&pixels);
+    let mut row_hasher = visual_servo::RgbDigestHasher::new();
+    row_hasher.push_pixels(&pixels[..3]);
+    row_hasher.push_pixels(&pixels[3..19]);
+    row_hasher.push_pixels(&pixels[19..]);
+    assert_eq!(chunked, streamed);
+    assert_eq!(chunked, row_hasher.finish());
+}
+
+#[rstest]
+fn cursor_speed_presets_follow_logarithmic_calibration() {
+    use action_chunk::{
+        CURSOR_REFERENCE_DISTANCE_PX, CursorSpeedPreset, interpolate_drag_waypoints,
+        logarithmic_move_duration_ms,
+    };
+    assert_eq!(
+        logarithmic_move_duration_ms(CURSOR_REFERENCE_DISTANCE_PX, CursorSpeedPreset::Fast),
+        0
+    );
+    assert_eq!(
+        logarithmic_move_duration_ms(0.0, CursorSpeedPreset::Balanced),
+        0
+    );
+    assert_eq!(
+        logarithmic_move_duration_ms(CURSOR_REFERENCE_DISTANCE_PX, CursorSpeedPreset::Balanced),
+        CursorSpeedPreset::Balanced.reference_duration_ms()
+    );
+    let short_ms = logarithmic_move_duration_ms(100.0, CursorSpeedPreset::Deliberate);
+    let long_ms = logarithmic_move_duration_ms(600.0, CursorSpeedPreset::Deliberate);
+    assert!(short_ms > 0 && short_ms < long_ms);
+    assert_eq!(
+        long_ms,
+        CursorSpeedPreset::Deliberate.reference_duration_ms()
+    );
+
+    let pts = interpolate_drag_waypoints((10.0, 20.0), (310.0, 170.0), CursorSpeedPreset::Balanced);
+    assert!(pts.len() >= 7);
+    assert_eq!(pts.first().copied(), Some((10.0, 20.0)));
+    assert_eq!(pts.last().copied(), Some((310.0, 170.0)));
+    let mid = pts[pts.len() / 2];
+    assert!((mid.0 - 160.0).abs() < 1e-6);
+    assert!((mid.1 - 95.0).abs() < 1e-6);
+}
+
+#[rstest]
+fn display_frame_fence_enforces_sequence_compositor_uncertainty_and_pixel_change() {
+    use display_fence::{
+        DisplayFenceEvaluation, DisplayFenceInvalidation, DisplayFenceWaitReason,
+        DisplayFrameCandidate, DisplayFrameFence,
+    };
+    let fence = DisplayFrameFence::new(7, 10, Some(100_000), 1_700_000_000_000, 500)
+        .unwrap()
+        .with_pixel_change(0x1111_2222);
+
+    // Wrong stream invalidates the fence immediately.
+    assert_eq!(
+        fence.evaluate(DisplayFrameCandidate {
+            stream_id: 8,
+            sequence: 11,
+            compositor_time_100ns: Some(120_000),
+            calibration_uncertainty_100ns: 100,
+            fallback_captured_after_input: true,
+            rgb_digest: Some(0x9999_0000),
+        }),
+        DisplayFenceEvaluation::Invalidated {
+            reason: DisplayFenceInvalidation::StreamReplaced,
+        }
+    );
+
+    // Sequence not advanced keeps waiting.
+    assert_eq!(
+        fence.evaluate(DisplayFrameCandidate {
+            stream_id: 7,
+            sequence: 10,
+            compositor_time_100ns: Some(120_000),
+            calibration_uncertainty_100ns: 100,
+            fallback_captured_after_input: true,
+            rgb_digest: Some(0x9999_0000),
+        }),
+        DisplayFenceEvaluation::Waiting {
+            reason: DisplayFenceWaitReason::SequenceNotAdvanced,
+        }
+    );
+
+    // Compositor time within uncertainty bracket of input is rejected.
+    assert_eq!(
+        fence.evaluate(DisplayFrameCandidate {
+            stream_id: 7,
+            sequence: 11,
+            compositor_time_100ns: Some(100_500),
+            calibration_uncertainty_100ns: 1_000,
+            fallback_captured_after_input: true,
+            rgb_digest: Some(0x9999_0000),
+        }),
+        DisplayFenceEvaluation::Waiting {
+            reason: DisplayFenceWaitReason::CompositorBeforeInput,
+        }
+    );
+
+    // Post-input frame with identical RGB digest waits when require_pixel_change=true.
+    assert_eq!(
+        fence.evaluate(DisplayFrameCandidate {
+            stream_id: 7,
+            sequence: 11,
+            compositor_time_100ns: Some(115_000),
+            calibration_uncertainty_100ns: 500,
+            fallback_captured_after_input: true,
+            rgb_digest: Some(0x1111_2222),
+        }),
+        DisplayFenceEvaluation::Waiting {
+            reason: DisplayFenceWaitReason::PixelsUnchanged,
+        }
+    );
+
+    // Post-input frame with distinct RGB digest satisfies the fence with exact latency.
+    match fence.evaluate(DisplayFrameCandidate {
+        stream_id: 7,
+        sequence: 12,
+        compositor_time_100ns: Some(125_000),
+        calibration_uncertainty_100ns: 500,
+        fallback_captured_after_input: true,
+        rgb_digest: Some(0xdead_beef),
+    }) {
+        DisplayFenceEvaluation::Satisfied(receipt) => {
+            assert_eq!(receipt.sequence, 12);
+            assert_eq!(receipt.compositor_latency_us, Some(2_500));
+            assert_eq!(receipt.pixel_changed, Some(true));
+        }
+        other => panic!("expected Satisfied, got {other:?}"),
+    }
+}
+
+#[rstest]
 fn logical_coordinate_mapper_scales_reversibly_and_bounds_zoom() {
     let mapper =
         visual_servo::LogicalCoordinateMapper::for_max_dimension(2560, 1440, 1280).unwrap();

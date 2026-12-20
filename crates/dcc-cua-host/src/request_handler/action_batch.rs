@@ -776,6 +776,7 @@ pub(super) async fn handle_execute_batch(
     let total_steps = params.actions.len();
     let mut requires_raw_input = false;
     let mut prepared_actions = Vec::with_capacity(total_steps);
+    let mut prepared_feedback = Vec::with_capacity(total_steps);
     for (index, mut step) in params.actions.into_iter().enumerate() {
         require_raw_input_grant(&step, host.allow_raw_input)?;
         require_keyboard_raw_input_grant(&step, host.allow_raw_input)?;
@@ -851,18 +852,19 @@ pub(super) async fn handle_execute_batch(
         let cua_action = step.into_computer_use(params.observation_id.clone())?;
         host.session
             .validate_batch_step_preflight(&cua_action, total_steps)?;
-        prepared_actions.push((cua_action, feedback));
+        prepared_actions.push(cua_action);
+        prepared_feedback.push(Some(feedback));
     }
 
     let input_turn = acquire_raw_input_turn_with_policy(requires_raw_input, params.conflict_policy)
         .await
         .inspect_err(|_| {
-            for (action, _) in &mut prepared_actions {
+            for action in &mut prepared_actions {
                 action.text.zeroize();
             }
         })?;
     if let Err(error) = host.preflight_remote_lease(lease_policy).await {
-        for (action, _) in &mut prepared_actions {
+        for action in &mut prepared_actions {
             action.text.zeroize();
         }
         drop(input_turn);
@@ -873,14 +875,24 @@ pub(super) async fn handle_execute_batch(
     let mut completed_steps = 0_usize;
     let mut step_results = Vec::with_capacity(prepared_actions.len());
     let mut last_result: Option<ComputerUseToolResult> = None;
+    // Hold one overlay yield guard across the whole pixels_only batch instead of
+    // paying a Buddy hide/restore IPC round-trip (up to 160ms) on every step.
+    let batch_yield_guard = OverlayYieldGuard::yield_if_pixels_only(
+        buddy_client,
+        host.observation_mode,
+        host.target_window_handle,
+    );
 
-    for (index, (mut step_action, feedback)) in prepared_actions.into_iter().enumerate() {
-        let batch_step_error = |completed_steps: usize,
+    let mut cursor = 0_usize;
+    while cursor < prepared_actions.len() {
+        let index = cursor;
+        let batch_step_error = |failed_index: usize,
+                                completed_steps: usize,
                                 step_results: &[Value],
                                 error: &HostError,
                                 step_dispatched: bool| {
             classify_batch_step_error_response(
-                index,
+                failed_index,
                 completed_steps,
                 step_results,
                 error,
@@ -888,16 +900,30 @@ pub(super) async fn handle_execute_batch(
                 params.settle_ms,
             )
         };
+
+        // Execute steps sequentially under the hoisted `batch_yield_guard` so
+        // async task-authorization revocation checks run between every step.
+        // (`perform_batch_key_sequences_with_deadline` remains in `dcc-cua-core`
+        // for callers that manage their own synchronization boundary.)
+        let mut step_action = std::mem::take(&mut prepared_actions[cursor]);
+        let feedback = prepared_feedback[cursor]
+            .take()
+            .expect("prepared batch feedback");
+        cursor += 1;
         if let Err(error) = revalidate_queued_action(host, &mut step_action).await {
             step_action.text.zeroize();
+            for action in &mut prepared_actions[cursor..] {
+                action.text.zeroize();
+            }
             drop(input_turn);
+            drop(batch_yield_guard);
             host.session.finish_batch_observations();
             host.invalidate_observations();
             if completed_steps == 0 {
                 return Err(error);
             }
             return Ok((
-                batch_step_error(completed_steps, &step_results, &error, false),
+                batch_step_error(index, completed_steps, &step_results, &error, false),
                 None,
             ));
         }
@@ -906,14 +932,18 @@ pub(super) async fn handle_execute_batch(
             Ok(deadline) => deadline,
             Err(error) => {
                 step_action.text.zeroize();
+                for action in &mut prepared_actions[cursor..] {
+                    action.text.zeroize();
+                }
                 drop(input_turn);
+                drop(batch_yield_guard);
                 host.session.finish_batch_observations();
                 host.invalidate_observations();
                 if completed_steps == 0 {
                     return Err(error);
                 }
                 return Ok((
-                    batch_step_error(completed_steps, &step_results, &error, false),
+                    batch_step_error(index, completed_steps, &step_results, &error, false),
                     None,
                 ));
             }
@@ -925,18 +955,12 @@ pub(super) async fn handle_execute_batch(
             &step_action,
             feedback,
         );
-        let yield_guard = OverlayYieldGuard::yield_if_pixels_only(
-            buddy_client,
-            host.observation_mode,
-            host.target_window_handle,
-        );
         let step_result = timed(
             Phase::NativeAction,
             host.session
                 .perform_batch_step_with_deadline(&step_action, deadline),
         )
         .await;
-        drop(yield_guard);
         step_action.text.zeroize();
         let step_result = host.finish_observation_sensitive_attempt(step_result);
         if let Some(guard) = interaction {
@@ -956,7 +980,11 @@ pub(super) async fn handle_execute_batch(
                 if !succeeded {
                     let (step_outcome, action_attempted, completion_unknown) =
                         classify_unsuccessful_batch_step_result(&result);
+                    for action in &mut prepared_actions[cursor..] {
+                        action.text.zeroize();
+                    }
                     drop(input_turn);
+                    drop(batch_yield_guard);
                     host.session.finish_batch_observations();
                     host.invalidate_observations();
                     return Ok((
@@ -978,7 +1006,11 @@ pub(super) async fn handle_execute_batch(
                 }
                 completed_steps += 1;
                 if restore_failed {
+                    for action in &mut prepared_actions[cursor..] {
+                        action.text.zeroize();
+                    }
                     drop(input_turn);
+                    drop(batch_yield_guard);
                     host.session.finish_batch_observations();
                     host.invalidate_observations();
                     return Ok((
@@ -1003,18 +1035,23 @@ pub(super) async fn handle_execute_batch(
                 last_result = Some(result);
             }
             Err(error) => {
+                for action in &mut prepared_actions[cursor..] {
+                    action.text.zeroize();
+                }
                 drop(input_turn);
+                drop(batch_yield_guard);
                 host.session.finish_batch_observations();
                 host.invalidate_observations();
                 let host_error = HostError::ComputerUse(error);
                 return Ok((
-                    batch_step_error(completed_steps, &step_results, &host_error, true),
+                    batch_step_error(index, completed_steps, &step_results, &host_error, true),
                     None,
                 ));
             }
         }
     }
 
+    drop(batch_yield_guard);
     host.session.finish_batch_observations();
     let mut last_result = last_result.ok_or_else(|| {
         HostError::Protocol("execute_batch completed without a tool result".into())

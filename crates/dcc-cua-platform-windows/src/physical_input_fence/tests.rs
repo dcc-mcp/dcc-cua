@@ -22,6 +22,27 @@ fn fence() -> WindowsPhysicalInputFence {
 
 type RecordedMutation = (bool, Vec<Event>, Option<(i32, i32)>);
 
+fn check_physical_fence(
+    fence: WindowsPhysicalInputFence,
+    point: Option<(i32, i32)>,
+    gate: impl FnMut() -> Result<(), UiaError>,
+    interrupted: impl FnMut() -> bool,
+    read_proof: impl FnOnce() -> Result<(ExactWindowPixelEvidence, bool, bool), Reason>,
+    read_desktop: impl FnOnce() -> [i32; 4],
+    read_final_state: impl FnOnce() -> Result<ExactWindowNativeState, Reason>,
+) -> Result<(), Reason> {
+    check_physical_fence_with_pre_gate(
+        fence,
+        point,
+        true,
+        gate,
+        interrupted,
+        read_proof,
+        read_desktop,
+        read_final_state,
+    )
+}
+
 #[rstest]
 #[case("uncovered", true)]
 #[case("covered", false)]
@@ -660,7 +681,7 @@ fn physical_input_fence_final_dwm_read_after_slow_proof_refuses_motion_or_missin
                 || false,
                 || {
                     trace.borrow_mut().push("slow occlusion proof");
-                    Ok((backend.evidence, true))
+                    Ok((backend.evidence, true, false))
                 },
                 || backend.desktop,
                 || {
@@ -1072,7 +1093,7 @@ fn physical_input_fence_actual_query_sequence_rechecks_lock_after_proof_before_d
                 },
                 || {
                     trace.borrow_mut().push("proof");
-                    Ok((backend.evidence, true))
+                    Ok((backend.evidence, true, false))
                 },
                 || {
                     trace.borrow_mut().push("desktop");
@@ -1436,4 +1457,93 @@ fn first_move_compensates_for_press_guard_but_keeps_the_timeline() {
         assert_eq!(pacer.deadline(200), 6400);
     }
     assert_eq!(DragPacer::after_press(1, 100, 200, 2).deadline(1), 200);
+}
+
+#[rstest]
+fn live_kernel_checks_fail_closed_after_keyboard_proof() {
+    let base_fence = fence();
+    let backend = FakeBackend::new();
+    // Live kernel state loss (foreground loss or bounds shift) fails closed.
+    let mut lost_focus = backend.state;
+    lost_focus.foreground = false;
+    let err = check_physical_fence(
+        base_fence,
+        None,
+        || Ok(()),
+        || false,
+        || Ok((backend.evidence, false, false)),
+        || backend.desktop,
+        || Ok(lost_focus),
+    )
+    .unwrap_err();
+    assert_eq!(err, Reason::TargetNotForeground);
+
+    let mut moved_state = backend.state;
+    moved_state.bounds.as_mut().unwrap()[0] += 4;
+    let err = check_physical_fence(
+        base_fence,
+        None,
+        || Ok(()),
+        || false,
+        || Ok((backend.evidence, false, false)),
+        || backend.desktop,
+        || Ok(moved_state),
+    )
+    .unwrap_err();
+    assert_eq!(err, Reason::BoundsChanged);
+}
+
+#[rstest]
+fn numpad_viewport_keys_are_accepted_in_guarded_key_sequences() {
+    let mut backend = FakeBackend::new();
+    let steps = [
+        "NUMPAD1",
+        "NUMPAD5",
+        "NUMPAD6",
+        "NUMPAD8",
+        "CTRL+NUMPAD1",
+        "NUMPAD.",
+    ]
+    .map(String::from);
+    let outcome = run_key_sequence(&mut backend, fence(), &steps, 0, || true).unwrap();
+    assert!(outcome.delivery_completed);
+    assert_eq!(backend.mutations.len(), 6);
+}
+
+#[rstest]
+fn run_key_sequence_batch_coalesces_contiguous_steps_and_validates_every_step() {
+    let mut backend = FakeBackend::new();
+    let seq_a = ["A", "B"].map(String::from);
+    let seq_b = ["C", "D", "E"].map(String::from);
+    let batch: &[(&[String], u64)] = &[(&seq_a, 4), (&seq_b, 4)];
+    let outcomes = run_key_sequence_batch(&mut backend, fence(), batch, || true).unwrap();
+    assert_eq!(outcomes.len(), 2);
+    assert!(outcomes.iter().all(|o| o.delivery_completed));
+    assert!(outcomes.iter().all(|o| o.post_dispatch_validated));
+    assert_eq!(outcomes[0].key_sequence_timing.as_ref().unwrap().steps, 2);
+    assert_eq!(outcomes[1].key_sequence_timing.as_ref().unwrap().steps, 3);
+    assert_eq!(backend.mutations.len(), 5);
+    // 2 keys + check_final for seq_a, plus 3 keys + check_final for seq_b.
+    assert_eq!(backend.check_count, 7);
+}
+
+#[rstest]
+fn run_key_sequence_batch_preserves_completed_steps_on_mid_batch_frame_loss() {
+    let mut backend = FakeBackend::new();
+    let seq_a = ["A", "B"].map(String::from);
+    let seq_b = ["C", "D"].map(String::from);
+    let batch: &[(&[String], u64)] = &[(&seq_a, 0), (&seq_b, 0)];
+    let mut checks = 0usize;
+    let err = run_key_sequence_batch(&mut backend, fence(), batch, || {
+        checks += 1;
+        checks <= 3
+    })
+    .unwrap_err();
+    assert_eq!(err.0.len(), 1);
+    assert!(err.0[0].delivery_completed);
+    assert!(err.0[0].post_dispatch_validated);
+    assert_eq!(err.1.reason, Reason::ExecutionFrameUnavailable);
+    assert_eq!(backend.mutations.len(), 3);
+    // 2 keys + check_final for seq_a, plus 1 key for seq_b before frame loss.
+    assert_eq!(backend.check_count, 4);
 }

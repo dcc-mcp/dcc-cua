@@ -283,6 +283,7 @@ fn native_source_matches_target(source: NativeFrameSource, route: ExactWindowCap
     )
 }
 
+#[allow(clippy::large_enum_variant)]
 enum WindowsLiveCapture {
     Prepared(dcc_cua_platform_windows::capture_preparation::PreparedEvidenceGuard),
     Persistent(dcc_cua_platform_windows::PersistentWgcCapture),
@@ -469,11 +470,13 @@ impl WindowsLiveCapture {
         let source_started = Instant::now();
         let result = match self {
             Self::Persistent(capture) => {
+                refresh.set_wake(Some(capture.wake_sender()));
                 match capture.next_shared_frame_until(FIRST_FRAME_TIMEOUT, service, || {
                     yield_requested() || refresh.is_requested()
                 }) {
                     Ok(None) if !yield_requested() && refresh.take() => {
                         capture.refresh_subscription().map_err(map_live_wgc_error)?;
+                        refresh.set_wake(Some(capture.wake_sender()));
                         capture
                             .next_shared_frame_until(FIRST_FRAME_TIMEOUT, service, yield_requested)
                             .map(|frame| frame.map(|frame| (frame, "demand_refreshed_wgc")))
@@ -484,24 +487,80 @@ impl WindowsLiveCapture {
                         return Err(map_live_wgc_error(error));
                     }
                     Err(_) if yield_requested() => return Ok(None),
-                    Err(_) => self.reinitialize(
-                        target,
-                        "reinitialized_wgc_recovery",
-                        service,
-                        yield_requested,
-                    ),
+                    Err(error) if error.is_timeout() => {
+                        // A static window need not tear down the D3D11 device and
+                        // capture item: rotate only the subscription first, then
+                        // fall back to full reinitialization if refresh fails.
+                        if capture.refresh_subscription().is_ok() {
+                            refresh.set_wake(Some(capture.wake_sender()));
+                            match capture.next_shared_frame_until(
+                                FIRST_FRAME_TIMEOUT,
+                                service,
+                                yield_requested,
+                            ) {
+                                Ok(frame) => {
+                                    Ok(frame.map(|frame| (frame, "timeout_refreshed_wgc")))
+                                }
+                                Err(err) if err.geometry_failure().is_some() => {
+                                    return Err(map_live_wgc_error(err));
+                                }
+                                Err(_) if yield_requested() => return Ok(None),
+                                Err(_) => {
+                                    let res = self.reinitialize(
+                                        target,
+                                        "reinitialized_wgc_recovery",
+                                        service,
+                                        yield_requested,
+                                    );
+                                    if let Self::Persistent(c) = self {
+                                        refresh.set_wake(Some(c.wake_sender()));
+                                    }
+                                    res
+                                }
+                            }
+                        } else {
+                            let res = self.reinitialize(
+                                target,
+                                "reinitialized_wgc_recovery",
+                                service,
+                                yield_requested,
+                            );
+                            if let Self::Persistent(c) = self {
+                                refresh.set_wake(Some(c.wake_sender()));
+                            }
+                            res
+                        }
+                    }
+                    Err(_) => {
+                        let res = self.reinitialize(
+                            target,
+                            "reinitialized_wgc_recovery",
+                            service,
+                            yield_requested,
+                        );
+                        if let Self::Persistent(c) = self {
+                            refresh.set_wake(Some(c.wake_sender()));
+                        }
+                        res
+                    }
                 }
             }
-            Self::Uninitialized => self.reinitialize(
-                target,
-                if target.route == ExactWindowCaptureRoute::VerifiedVisible {
-                    "persistent_wgc_exact_hwnd"
-                } else {
-                    "persistent_wgc"
-                },
-                service,
-                yield_requested,
-            ),
+            Self::Uninitialized => {
+                let res = self.reinitialize(
+                    target,
+                    if target.route == ExactWindowCaptureRoute::VerifiedVisible {
+                        "persistent_wgc_exact_hwnd"
+                    } else {
+                        "persistent_wgc"
+                    },
+                    service,
+                    yield_requested,
+                );
+                if let Self::Persistent(c) = self {
+                    refresh.set_wake(Some(c.wake_sender()));
+                }
+                res
+            }
             Self::VerifiedVisible => unreachable!("visible producer returned above"),
             Self::Prepared(_) => unreachable!("prepared producer returned above"),
         };

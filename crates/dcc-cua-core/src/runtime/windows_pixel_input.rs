@@ -588,6 +588,192 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
     })
 }
 
+#[cfg(windows)]
+fn build_key_sequence_batch_tool_result(
+    requested: &ComputerUseAction,
+    outcome: dcc_cua_platform_windows::WindowsGuardedInputOutcome,
+    observation: &ComputerUseObservation,
+    target: &WindowTarget,
+    native_instance: dcc_cua_platform_windows::ExactWindowPixelInstanceEvidence,
+    timeline: Option<&dcc_cua_showcase::InputTimeline>,
+) -> ComputerUseToolResult {
+    let delivered = outcome.delivery_completed && outcome.post_dispatch_validated;
+    if delivered
+        && let Some(tl) = timeline
+        && requested.keys.len() == outcome.native_batches.len()
+    {
+        for (step, batch) in requested.keys.iter().zip(&outcome.native_batches) {
+            let chord = ComputerUseAction {
+                action: "keyboard_shortcut".into(),
+                keys: step.split('+').map(|k| k.trim().to_owned()).collect(),
+                ..Default::default()
+            };
+            if let Some(event) = timeline_action(&chord, observation, std::slice::from_ref(batch)) {
+                tl.push(event);
+            }
+        }
+    }
+    ComputerUseToolResult {
+        status: if delivered {
+            ComputerUseToolStatus::Succeeded
+        } else {
+            ComputerUseToolStatus::Rejected
+        },
+        value: json!({
+            "success": delivered,
+            "route": "windows_exact_pixel_final_input",
+            "target": {"process_id": target.pid, "window_handle": target.window_id},
+            "native_instance": native_instance,
+            "delivery": outcome,
+            "effect": "unverifiable",
+            "verification_required": true,
+            "fresh_observation_required": true,
+        }),
+        text: "Submitted guarded exact-window input; verify the application's actual state separately.".into(),
+        images: Vec::new(),
+        degraded: false,
+    }
+}
+
+/// Dispatch a contiguous batch of `key_sequence` steps inside a single owned
+/// presentation/cursor suppression epoch and native backend, eliminating
+/// per-step thread-spawn, overlay-yield, and `EnumWindows` churn while keeping
+/// live per-key kernel, deadline, interrupt, and exterior-frame checks.
+#[cfg(windows)]
+pub(super) async fn perform_exact_pixel_key_sequence_batch(
+    actions: &[ComputerUseAction],
+    observation: &ComputerUseObservation,
+    scope: &ComputerUseTargetScope,
+    session_id: &str,
+    target: &WindowTarget,
+    owner: PixelInputOwner,
+) -> Result<Vec<ComputerUseToolResult>, (Vec<ComputerUseToolResult>, ComputerUseError)> {
+    let PixelInputOwner {
+        authorization_deadline,
+        started_generation,
+        session_interrupted,
+        presentation,
+        recording,
+        timeline,
+        frames: _,
+    } = owner;
+    if let Err(err) = validate_pixel_interrupt(
+        started_generation,
+        dcc_cua_interrupt::interrupt_generation(),
+        session_interrupted,
+    ) {
+        return Err((Vec::new(), err));
+    }
+    if actions.is_empty() {
+        return Ok(Vec::new());
+    }
+    for action in actions {
+        if let Err(err) = validate_pixel_action(action) {
+            return Err((Vec::new(), err));
+        }
+    }
+    let fence = match input_fence(&actions[0], observation, scope, session_id, target) {
+        Ok(fence) => fence,
+        Err(err) => return Err((Vec::new(), err)),
+    };
+    let native_instance = fence.native_instance;
+    let specs: Vec<(Vec<String>, u64)> = actions
+        .iter()
+        .map(|a| (a.keys.clone(), a.delay_ms.unwrap_or(40)))
+        .collect();
+    let input_presentation = presentation.clone();
+    let worker_res = crate::spawn_blocking_with_trusted_buddy_pid(move || {
+        let _owned_presentation_and_cursor = presentation
+            .begin_with_capture(fence.target.process_id, fence.target.window_handle, recording)
+            .map_err(|err| (Vec::new(), pixel_presentation_error(err)))?;
+        if !presentation.execution_frame_visible() {
+            return Err((
+                Vec::new(),
+                pixel_presentation_error(crate::FenceError::Rendering(
+                    "the agent execution frame is unavailable; the foreground target needs a visible exterior edge for a key sequence".into(),
+                )),
+            ));
+        }
+        let gate = || {
+            if authorization_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                return Err(dcc_cua_platform_windows::UiaError::PermissionDenied(
+                    "task lease expired during native input".into(),
+                ));
+            }
+            windows_platform_input_gate("explicit_pixel_final_input")
+        };
+        let interrupted = || {
+            input_presentation.validate_active().is_err()
+                || dcc_cua_interrupt::interrupt_generation_changed(
+                    started_generation,
+                    dcc_cua_interrupt::interrupt_generation(),
+                )
+        };
+        let borrowed: Vec<(&[String], u64)> =
+            specs.iter().map(|(k, d)| (k.as_slice(), *d)).collect();
+        dcc_cua_platform_windows::send_guarded_key_sequence_batch(
+            fence,
+            &borrowed,
+            || input_presentation.execution_frame_visible(),
+            gate,
+            interrupted,
+        )
+        .map_err(|(done, err)| (done, input_error(err)))
+    })
+    .await;
+
+    match worker_res {
+        Ok(Ok(outcomes)) => Ok(actions
+            .iter()
+            .zip(outcomes)
+            .map(|(a, o)| {
+                build_key_sequence_batch_tool_result(
+                    a,
+                    o,
+                    observation,
+                    target,
+                    native_instance,
+                    timeline.as_ref(),
+                )
+            })
+            .collect()),
+        Ok(Err((done, err))) => {
+            let results = actions
+                .iter()
+                .zip(done)
+                .map(|(a, o)| {
+                    build_key_sequence_batch_tool_result(
+                        a,
+                        o,
+                        observation,
+                        target,
+                        native_instance,
+                        timeline.as_ref(),
+                    )
+                })
+                .collect();
+            Err((results, err))
+        }
+        Err(_) => Err((
+            Vec::new(),
+            ComputerUseError::new(
+                ComputerUseErrorCode::CompletionUnknown,
+                "the guarded native input worker did not return; take a fresh observation before any further input",
+            )
+            .with_details(ComputerUseErrorDetails {
+                phase: Some(ComputerUseErrorPhase::LocalMutationDispatch),
+                action_attempted: Some(true),
+                input_sent: Some(ComputerUseInputState::Unknown),
+                completion: Some(ComputerUseCompletionState::Unknown),
+                effect_unknown: Some(true),
+                blind_retry: Some(false),
+                fresh_observation_required: Some(true),
+                ..Default::default()
+            }),
+        )),
+    }
+}
+
 #[cfg(any(windows, test))]
 async fn run_owned_pixel_worker<Lease, Outcome>(
     acquire: impl FnOnce() -> ComputerUseResult<Lease> + Send + 'static,

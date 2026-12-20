@@ -285,6 +285,7 @@ pub(crate) fn is_task_authorizable_host_method(method: &str) -> bool {
             | "find"
             | "wait_for"
             | "execute_action"
+            | "execute_batch"
             | "resume_session"
             | "get_session_state"
             | "get_input_state"

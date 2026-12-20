@@ -34,3 +34,118 @@ fn image_size_is_bounded() {
         Err(SharedImageError::TooLarge)
     ));
 }
+
+#[rstest]
+fn mailbox_reuses_slots_and_returns_latest_frame() {
+    let mut mailbox = SharedFrameMailbox::create(1024).unwrap();
+    let reader = SharedFrameMailboxReader::open(mailbox.descriptor().clone()).unwrap();
+    assert!(reader.poll_latest(0).unwrap().is_none());
+    assert!(!reader.is_dirty().unwrap());
+
+    for seq in 1..=10_u64 {
+        let payload = vec![seq as u8; 16 + seq as usize];
+        let assigned = mailbox
+            .publish(&payload, 100 + seq as u32, 200, seq * 1_000)
+            .unwrap();
+        assert_eq!(assigned, seq);
+    }
+    assert!(reader.is_dirty().unwrap());
+    let latest = reader
+        .poll_latest(0)
+        .unwrap()
+        .expect("latest frame present");
+    assert_eq!(latest.sequence, 10);
+    assert_eq!(latest.width, 110);
+    assert_eq!(latest.height, 200);
+    assert_eq!(latest.timestamp_ns, 10_000);
+    assert_eq!(latest.data, vec![10_u8; 26]);
+    assert!(!reader.is_dirty().unwrap());
+    assert!(reader.poll_latest(10).unwrap().is_none());
+
+    // A subsequent publish marks the mailbox dirty again.
+    let seq11 = mailbox.publish(&[11_u8; 16], 111, 200, 11_000).unwrap();
+    assert_eq!(seq11, 11);
+    assert!(reader.is_dirty().unwrap());
+    let frame11 = reader.poll_latest(10).unwrap().expect("frame 11 present");
+    assert_eq!(frame11.sequence, 11);
+    assert!(!reader.is_dirty().unwrap());
+}
+
+#[rstest]
+fn mailbox_rejects_oversized_and_empty_frames() {
+    let mut mailbox = SharedFrameMailbox::create(8).unwrap();
+    assert!(matches!(
+        mailbox.publish(&[], 1, 1, 0),
+        Err(SharedImageError::Empty)
+    ));
+    assert!(matches!(
+        mailbox.publish(&[0; 9], 1, 1, 0),
+        Err(SharedImageError::TooLarge)
+    ));
+}
+
+#[rstest]
+fn mailbox_detects_in_flight_torn_write() {
+    let mut mailbox = SharedFrameMailbox::create(64).unwrap();
+    let reader = SharedFrameMailboxReader::open(mailbox.descriptor().clone()).unwrap();
+    let _ = mailbox.publish(b"complete-frame", 4, 4, 42).unwrap();
+    // Simulate an interrupted producer holding slot 0 write ownership.
+    let slot0 = mailbox_slot_offset(0, 64).unwrap();
+    atomic_u64_at(&mailbox.memory, slot0).store(MAILBOX_SLOT_WRITING, Ordering::Release);
+    assert!(reader.poll_latest(0).unwrap().is_none());
+}
+
+#[rstest]
+fn mailbox_handles_unaligned_capacity_and_concurrent_readers() {
+    let mut mailbox = SharedFrameMailbox::create(37).unwrap();
+    let descriptor = mailbox.descriptor().clone();
+    let readers: Vec<_> = (0..2)
+        .map(|_| {
+            let desc = descriptor.clone();
+            std::thread::spawn(move || {
+                let reader = SharedFrameMailboxReader::open(desc).unwrap();
+                let mut last_seq = 0_u64;
+                let mut seen = 0_usize;
+                while last_seq < 500 {
+                    if let Some(frame) = reader.poll_latest(last_seq).unwrap() {
+                        assert!(frame.sequence > last_seq);
+                        assert_eq!(frame.data, vec![(frame.sequence & 0xff) as u8; 37]);
+                        assert_eq!(frame.width, frame.sequence as u32);
+                        assert_eq!(frame.height, 37);
+                        assert_eq!(frame.timestamp_ns, frame.sequence * 10);
+                        last_seq = frame.sequence;
+                        seen += 1;
+                    } else {
+                        std::thread::yield_now();
+                    }
+                }
+                assert!(seen > 0);
+            })
+        })
+        .collect();
+
+    for seq in 1..=500_u64 {
+        let payload = vec![(seq & 0xff) as u8; 37];
+        // Retry briefly if both concurrent readers happen to pin the two non-latest slots.
+        loop {
+            match mailbox.publish(&payload, seq as u32, 37, seq * 10) {
+                Ok(assigned) => {
+                    assert_eq!(assigned, seq);
+                    break;
+                }
+                Err(SharedImageError::Ipc(_)) => std::thread::yield_now(),
+                Err(other) => panic!("unexpected publish error: {other}"),
+            }
+        }
+    }
+
+    for reader in readers {
+        reader.join().unwrap();
+    }
+    assert!(
+        !SharedFrameMailboxReader::open(descriptor)
+            .unwrap()
+            .is_dirty()
+            .unwrap()
+    );
+}
