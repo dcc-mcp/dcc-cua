@@ -280,3 +280,41 @@ fn batch_move_foreground_loss_between_checks_also_refuses_activation() {
     .unwrap_err();
     assert_eq!(err.code, ComputerUseErrorCode::ForegroundActivationRefused);
 }
+
+#[cfg(windows)]
+#[rstest]
+#[tokio::test]
+async fn perform_batch_key_sequences_validates_action_contract_before_dispatch() {
+    let (mut session, calls) = counting_session();
+    session.pixel_observation_route = Some(PixelObservationRoute::ExplicitPixelsOnly);
+    let observation_id = session.observation.as_ref().unwrap().observation_id.clone();
+    let deadline = Some(Instant::now() + Duration::from_secs(5));
+    let invalid_modifiers = vec![ComputerUseAction {
+        action: "key_sequence".into(),
+        keys: vec!["S".into()],
+        modifiers: vec!["Ctrl".into()],
+        observation_id: Some(observation_id.clone()),
+        ..Default::default()
+    }];
+    let (done, err) = session
+        .perform_batch_key_sequences_with_deadline(&invalid_modifiers, deadline)
+        .await
+        .unwrap_err();
+    assert!(done.is_empty());
+    assert_eq!(err.code, ComputerUseErrorCode::InvalidAction);
+    assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
+
+    let empty_keys = vec![ComputerUseAction {
+        action: "key_sequence".into(),
+        keys: Vec::new(),
+        observation_id: Some(observation_id),
+        ..Default::default()
+    }];
+    let (done, err) = session
+        .perform_batch_key_sequences_with_deadline(&empty_keys, deadline)
+        .await
+        .unwrap_err();
+    assert!(done.is_empty());
+    assert_eq!(err.code, ComputerUseErrorCode::InvalidAction);
+    assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
+}

@@ -1,8 +1,41 @@
+use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
+
 use rstest::rstest;
 
 use super::WgcCompositorTimingUnavailable::{
     CalibrationBracketTooWide, PerformanceCounterUnavailable, TimestampAfterPublish,
 };
+
+fn await_arrival<T>(
+    arrivals: &Receiver<Option<i64>>,
+    timeout: Duration,
+    mut service: impl FnMut(Wake) -> Option<T>,
+    mut yield_requested: impl FnMut() -> bool,
+) -> Result<Option<T>, WgcCaptureError> {
+    let started = Instant::now();
+    let mut wake = Wake::Initial;
+    let mut backoff = ArrivalBackoff::default();
+    loop {
+        if yield_requested() {
+            return Ok(None);
+        }
+        if let Some(frame) = service(wake) {
+            return Ok(Some(frame));
+        }
+        let remaining = timeout.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(frame_timeout(timeout));
+        }
+        wake = match arrivals.recv_timeout(remaining.min(backoff.interval())) {
+            Ok(qpc) => Wake::Notified(qpc),
+            Err(RecvTimeoutError::Timeout) if backoff.on_timeout() => Wake::Probe,
+            Err(RecvTimeoutError::Timeout) => Wake::Control,
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(invalid_target("WGC frame arrival subscription closed"));
+            }
+        };
+    }
+}
 
 #[rstest]
 #[case(Some(20_000), 1, 2, None)]

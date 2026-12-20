@@ -26,6 +26,11 @@ pub(crate) fn document() -> Value {
             "ready_for_uiaccess": readiness.as_ref().is_some_and(|item| item.ready_for_uiaccess),
             "authenticode_required_by_os": true,
         });
+        #[cfg(windows)]
+        {
+            document["runtime"]["windows_hardware_encoders"] =
+                json!(dcc_cua_platform_windows::enumerate_hardware_encoders());
+        }
     }
     if cfg!(target_os = "linux") {
         document["runtime"]["exact_window_pixels"] = linux_exact_window_pixels();

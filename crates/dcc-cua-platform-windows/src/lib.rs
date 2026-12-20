@@ -26,6 +26,8 @@ mod exact_window_state;
 #[cfg(windows)]
 mod focused_popup;
 #[cfg(windows)]
+pub mod hardware_encoders;
+#[cfg(windows)]
 mod input;
 #[cfg(windows)]
 mod native_capture_popup;
@@ -51,11 +53,15 @@ pub mod unicode_input;
 #[cfg(windows)]
 mod cadence;
 #[cfg(windows)]
+pub mod virtual_desktop;
+#[cfg(windows)]
 mod visible_capture;
 #[cfg(windows)]
 pub use cadence::with_capture_priority;
 #[cfg(windows)]
 mod wgc;
+#[cfg(windows)]
+pub mod wic_jpeg;
 #[cfg(windows)]
 mod windows;
 
@@ -118,11 +124,18 @@ pub use physical_input_fence::{
     WindowsPhysicalInputFailureReason, WindowsPhysicalInputFence,
     send_guarded_capture_popup_keypress, send_guarded_capture_popup_text,
     send_guarded_capture_popup_text_with_delay, send_guarded_click, send_guarded_drag,
-    send_guarded_drag_with_feedback, send_guarded_key_sequence, send_guarded_keypress,
-    send_guarded_scroll, send_guarded_text, send_guarded_text_with_delay,
+    send_guarded_drag_with_feedback, send_guarded_key_sequence, send_guarded_key_sequence_batch,
+    send_guarded_keypress, send_guarded_scroll, send_guarded_text, send_guarded_text_with_delay,
 };
 #[cfg(windows)]
 pub use print_window::{PrintWindowCapture, PrintWindowCaptureError, capture_print_window};
+#[cfg(windows)]
+pub use virtual_desktop::{
+    BackgroundExecutionNotice, BackgroundExecutionRoute, BackgroundRouteDecision,
+    BackgroundRouteRequirements, DisplayKeepAwakeGuard, ExecutionBackgroundPolicy,
+    IsolatedWin32Desktop, VirtualSessionHostCapabilities, plan_background_first_route,
+    probe_virtual_session_capabilities,
+};
 
 #[cfg(windows)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +156,11 @@ pub fn desktop_state() -> WindowsDesktopState {
         has_foreground_window,
     }
 }
+#[cfg(windows)]
+pub use hardware_encoders::{
+    HardwareEncoderInfo, HardwareEncoderInventory, HardwareEncoderVendor, HardwareVideoCodec,
+    enumerate_hardware_encoders,
+};
 pub use related_popups::{
     RelatedPopupCandidate, RelatedPopupSnapshotRegion, compute_clamped_union_bounds,
     is_excluded_shell_class, is_related_popup,
@@ -169,8 +187,8 @@ pub use visible_capture::{
 };
 #[cfg(windows)]
 pub use wgc::{
-    HighResolutionTimerGuard, PersistentWgcCapture, PersistentWgcFrame, SharedWgcFrame,
-    SnapshotDevice, WgcCaptureClock, WgcCaptureError, WgcCompositorTiming,
+    FrameWakeHandle, HighResolutionTimerGuard, PersistentWgcCapture, PersistentWgcFrame,
+    SharedWgcFrame, SnapshotDevice, WgcCaptureClock, WgcCaptureError, WgcCompositorTiming,
     WgcCompositorTimingUnavailable, WgcFrameMeasurement, WgcPublishedFrameMeasurement,
 };
 #[cfg(windows)]

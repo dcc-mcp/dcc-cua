@@ -40,3 +40,17 @@ fn worker_priority_restores_on_success_denial_and_unwind() {
     assert!(result.is_err());
     assert_eq!(calls.into_inner(), [1, 0]);
 }
+
+#[cfg(windows)]
+#[rstest]
+fn high_res_timer_sleeps_accurately_and_handles_zero() {
+    use crate::cadence::HighResTimer;
+    use std::time::Duration;
+    let timer = HighResTimer::new();
+    timer.sleep_ms(0);
+    let started = std::time::Instant::now();
+    timer.sleep_ms(4);
+    let elapsed = started.elapsed();
+    assert!(elapsed >= Duration::from_millis(3));
+    assert!(elapsed < Duration::from_millis(60));
+}

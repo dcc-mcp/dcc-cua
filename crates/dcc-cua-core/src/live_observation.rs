@@ -1,7 +1,7 @@
 #[cfg(any(not(windows), test))]
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dcc_cua_interrupt::{interrupt_generation, interrupt_generation_changed};
@@ -201,6 +201,7 @@ pub(crate) struct LiveObservationFrame {
     captured_at_ms: u128,
     captured_at: Instant,
     provenance: FrameCaptureProvenance,
+    rgb_digest: OnceLock<u64>,
 }
 
 impl LiveObservationFrame {
@@ -224,6 +225,7 @@ impl LiveObservationFrame {
                 }),
             captured_at,
             provenance: FrameCaptureProvenance::Portable,
+            rgb_digest: OnceLock::new(),
         }
     }
 
@@ -260,6 +262,20 @@ impl LiveObservationFrame {
 
     pub(crate) fn encoded_png(&self) -> Option<&[u8]> {
         self.encoded_png.as_deref()
+    }
+
+    pub(crate) fn cached_rgb_digest(&self) -> Option<u64> {
+        self.rgb_digest.get().copied()
+    }
+
+    pub(crate) fn rgb_digest(&self) -> u64 {
+        *self
+            .rgb_digest
+            .get_or_init(|| dcc_cua_protocol::visual_servo::bgra_rgb_digest(&self.bgra))
+    }
+
+    pub(crate) fn seed_rgb_digest(&self, digest: u64) {
+        let _ = self.rgb_digest.set(digest);
     }
 
     pub(crate) fn shared_bgra(&self) -> Arc<[u8]> {
@@ -788,6 +804,7 @@ pub(crate) struct CachedLivePng {
     pub(crate) frame: Arc<LiveObservationFrame>,
     pub(crate) dimensions: (u32, u32),
     pub(crate) rgb: bool,
+    pub(crate) source_digest: u64,
     pub(crate) digest: u64,
     pub(crate) png: Arc<[u8]>,
 }
@@ -798,7 +815,10 @@ pub(crate) type EncodedPngCache = Arc<Mutex<Option<CachedLivePng>>>;
 // withdraw an unconsumed request.
 #[cfg(windows)]
 #[derive(Default, Clone)]
-struct FrameRefresh(Arc<AtomicBool>);
+struct FrameRefresh {
+    requested: Arc<AtomicBool>,
+    wake: Arc<Mutex<Option<dcc_cua_platform_windows::FrameWakeHandle>>>,
+}
 
 #[cfg(windows)]
 impl FrameRefresh {
@@ -817,11 +837,25 @@ impl FrameRefresh {
     }
 
     fn is_requested(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.requested.load(Ordering::Acquire)
     }
 
     fn take(&self) -> bool {
-        self.0.swap(false, Ordering::AcqRel)
+        self.requested.swap(false, Ordering::AcqRel)
+    }
+
+    fn set_wake(&self, sender: Option<dcc_cua_platform_windows::FrameWakeHandle>) {
+        if let Ok(mut guard) = self.wake.lock() {
+            *guard = sender;
+        }
+    }
+
+    fn notify_wake(&self) {
+        if let Ok(guard) = self.wake.lock()
+            && let Some(sender) = guard.as_ref()
+        {
+            sender.notify_wake();
+        }
     }
 
     async fn while_waiting<T>(
@@ -840,8 +874,9 @@ impl FrameRefresh {
             biased;
             result = &mut ready => result,
             _ = tokio::time::sleep(delay) => {
-                self.0.store(true, Ordering::Release);
-                let _guard = Pending(&self.0);
+                self.requested.store(true, Ordering::Release);
+                self.notify_wake();
+                let _guard = Pending(&self.requested);
                 ready.await
             }
         }
@@ -1091,6 +1126,123 @@ impl LiveObservation {
         requested_at: Option<Instant>,
     ) -> ComputerUseResult<Arc<LiveObservationFrame>> {
         self.select_fresh(sequence, requested_at, false).await
+    }
+
+    /// Synchronize a completed input mutation against the first post-input
+    /// compositor frame matching `fence` (`DisplayFrameFence`).
+    #[allow(dead_code)]
+    pub(crate) async fn wait_for_display_fence(
+        &mut self,
+        fence: dcc_cua_protocol::display_fence::DisplayFrameFence,
+        input_completed_at: Instant,
+    ) -> ComputerUseResult<dcc_cua_protocol::display_fence::DisplayFenceOutcome> {
+        use dcc_cua_protocol::display_fence::{
+            DisplayFenceEvaluation, DisplayFenceInvalidation, DisplayFenceOutcome,
+            DisplayFenceWaitReason, DisplayFrameCandidate,
+        };
+        fence.validate().map_err(|error| {
+            ComputerUseError::new(ComputerUseErrorCode::InvalidAction, error.to_string())
+        })?;
+        let started = Instant::now();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(fence.max_wait_ms);
+        let started_interrupt = interrupt_generation();
+        let mut saw_post_input_unchanged = false;
+        let mut last_sequence = fence.min_sequence;
+
+        loop {
+            if interrupt_generation_changed(started_interrupt, interrupt_generation()) {
+                return Ok(DisplayFenceOutcome::Invalidated {
+                    reason: DisplayFenceInvalidation::UserInterrupted,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                });
+            }
+            let (candidate, invalidated) = {
+                let status = self.receiver.borrow_and_update();
+                if status.terminal_reason.is_some() {
+                    (None, Some(DisplayFenceInvalidation::SourceStopped))
+                } else if status.pause_reason.is_some() {
+                    (None, Some(DisplayFenceInvalidation::SourcePaused))
+                } else if self.stream_id != fence.stream_id {
+                    (None, Some(DisplayFenceInvalidation::StreamReplaced))
+                } else if let Some(frame) = status.latest.as_ref() {
+                    last_sequence = frame.sequence();
+                    let wgc_timing = frame.wgc_timing();
+                    let compositor_time_100ns = wgc_timing.map(|t| t.compositor_time_100ns);
+                    let calibration_uncertainty_100ns =
+                        wgc_timing.map_or(0, |t| (t.capture_uncertainty().as_nanos() / 100) as i64);
+                    let rgb_digest =
+                        if fence.require_pixel_change || fence.baseline_rgb_digest.is_some() {
+                            Some(frame.rgb_digest())
+                        } else {
+                            frame.cached_rgb_digest()
+                        };
+                    (
+                        Some(DisplayFrameCandidate {
+                            stream_id: self.stream_id,
+                            sequence: frame.sequence(),
+                            compositor_time_100ns,
+                            calibration_uncertainty_100ns,
+                            fallback_captured_after_input: frame.captured_after(input_completed_at),
+                            rgb_digest,
+                        }),
+                        None,
+                    )
+                } else {
+                    (None, None)
+                }
+            };
+
+            if let Some(reason) = invalidated {
+                return Ok(DisplayFenceOutcome::Invalidated {
+                    reason,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                });
+            }
+            if let Some(candidate) = candidate {
+                match fence.evaluate(candidate) {
+                    DisplayFenceEvaluation::Satisfied(receipt) => {
+                        return Ok(DisplayFenceOutcome::Satisfied {
+                            receipt,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                        });
+                    }
+                    DisplayFenceEvaluation::Invalidated { reason } => {
+                        return Ok(DisplayFenceOutcome::Invalidated {
+                            reason,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                        });
+                    }
+                    DisplayFenceEvaluation::Waiting { reason } => {
+                        if reason == DisplayFenceWaitReason::PixelsUnchanged {
+                            saw_post_input_unchanged = true;
+                        }
+                    }
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(DisplayFenceOutcome::TimedOut {
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    last_sequence,
+                    saw_post_input_frame_without_change: saw_post_input_unchanged,
+                });
+            }
+            match tokio::time::timeout_at(deadline, self.receiver.changed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => {
+                    return Ok(DisplayFenceOutcome::Invalidated {
+                        reason: DisplayFenceInvalidation::SourceStopped,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    });
+                }
+                Err(_) => {
+                    return Ok(DisplayFenceOutcome::TimedOut {
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        last_sequence,
+                        saw_post_input_frame_without_change: saw_post_input_unchanged,
+                    });
+                }
+            }
+        }
     }
 
     async fn select_fresh(

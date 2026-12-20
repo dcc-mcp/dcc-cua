@@ -110,6 +110,15 @@ The installed Blender recipe builds the 230-part design. Maya and Max batch
 use the same 41-part design for comparison.
 [Run the batch recipes](plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/references/rebuild.md) · [Recording intervals and provenance](docs/showcase/README.md#modeling-recordings).
 
+### Pure Computer-Use Architecture Demo (Antigravity + Gemini Neon Extra High + DCC-CUA + StageCut)
+
+Recorded inside **Google Antigravity** with **Gemini Neon (Extra High)** driving **Blender 5.1.1** purely through `dcc-cua` native WGC capture and guarded keyboard/pointer input (zero `bpy` / zero `dcc-mcp-blender` plugin calls), then framed and rendered with **[StageCut](https://github.com/dcc-mcp/stagecut)** (`dusk` Studio Backdrop, camera pan/zoom, restrained spotlights, adaptive captions):
+
+| Pure Computer-Use Modeling & 360° Verification | Multi-Angle Architecture Comparison |
+| --- | --- |
+| ![Pure Computer-Use Blender 5.1.1 architectural modeling recorded with Antigravity, Gemini Neon Extra High, DCC-CUA and StageCut](docs/showcase/blender-architecture-pure-cua.gif) | ![360-degree viewport comparison against architectural reference](docs/showcase/blender-architecture-pure-cua-360.webp) |
+| **126 beveled curved Edit-Mode meshes** (`157,330` verts / `311,964` tris, `0` errors) · [Full StageCut MP4 (43 s)](docs/showcase/blender-architecture-pure-cua.mp4) | Pure GUI modeling + 360° orbit + wireframe topology review · [Benchmarks & CI Report](benchmarks/results/README.md) · [Provenance](docs/showcase/README.md#pure-computer-use-architectural-modeling-in-blender-antigravity--gemini-neon-extra-high--dcc-cua--stagecut) |
+
 ## Voxy Swarm Cursors & Custom Skins
 
 `dcc-cua` ships with **Voxy** (the DCC-MCP 2.5D Subdivision Default Cube companion)

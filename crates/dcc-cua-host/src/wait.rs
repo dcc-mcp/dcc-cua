@@ -1,6 +1,36 @@
 //! Bounded semantic waits that share one absolute request deadline.
 
+use std::sync::OnceLock;
+
 use super::*;
+
+static INTERRUPT_NOTIFY: OnceLock<tokio::sync::Notify> = OnceLock::new();
+
+fn notify_interrupt_waiters() {
+    if let Some(notify) = INTERRUPT_NOTIFY.get() {
+        notify.notify_waiters();
+    }
+}
+
+fn interrupt_notify() -> &'static tokio::sync::Notify {
+    let notify = INTERRUPT_NOTIFY.get_or_init(tokio::sync::Notify::new);
+    register_interrupt_listener(notify_interrupt_waiters);
+    notify
+}
+
+pub(super) async fn wait_for_interrupt_change(observed_generation: u64) -> u64 {
+    let notify = interrupt_notify();
+    loop {
+        let notified = notify.notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+        let current = interrupt_generation();
+        if interrupt_generation_changed(observed_generation, current) {
+            return current;
+        }
+        notified.await;
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum WaitProbeOutcome<T> {

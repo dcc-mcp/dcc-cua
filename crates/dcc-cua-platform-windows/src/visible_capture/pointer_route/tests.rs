@@ -56,6 +56,11 @@ fn rejects_incomplete_or_interactive_covering_stacks() {
     assert!(!all_pass_through(33, (3, 88), &vec![(33, r, true)], |_| {
         true
     }));
+    assert!(all_overlapping_pass_through(33, r, &roots, |_| true));
+    assert!(!all_overlapping_pass_through(33, r, &roots, |id| id == 11));
+    let disjoint = [500, 20, 100, 100];
+    let mixed = vec![(11, disjoint, true), (12, r, true), (33, r, true)];
+    assert!(all_overlapping_pass_through(33, r, &mixed, |id| id == 12));
 }
 
 #[rstest]
@@ -75,6 +80,17 @@ fn style_and_actual_recipient_are_independent_requirements() {
         ));
     }
     assert!(!passive_style(0, PASS_THROUGH));
+    // Disabled topmost click-through overlay (NVIDIA Overlay) is allowed,
+    // while enabled topmost overlays lacking WS_EX_NOACTIVATE stay rejected.
+    assert!(passive_style(0x9C00_0000, 0x0008_00A8));
+    assert!(!passive_style(0x0400_0000, 0x0028_00A8));
+    assert!(!passive_style(0x14CB_0000, 0x000C_0138));
+    // Interactive topmost overlay lacking WS_EX_TRANSPARENT MUST be rejected:
+    assert!(!passive_style(
+        visible,
+        WS_EX_TOPMOST | WS_EX_LAYERED | WS_EX_NOACTIVATE
+    ));
+    assert!(!passive_style(visible, 0x0004_0118));
     assert!(recipient_is_bound_window(
         5,
         7,

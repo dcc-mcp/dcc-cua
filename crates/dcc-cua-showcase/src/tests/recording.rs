@@ -69,13 +69,13 @@ fn full_queue_counts_a_refusal_without_acknowledging_the_frame() {
     let (tx, mut rx) = mpsc::channel(1);
     tx.try_send(ShowcaseProducerEvent::AudioEnded).unwrap();
     let mut last = Some(7);
-    let full = AtomicU64::default();
-    assert!(!send_latest(&status, &tx, &mut last, &full));
+    let backpressure = RecordingBackpressureTracker::new(1, 30, BackpressurePolicy::default());
+    assert!(!send_latest(&status, &tx, &mut last, &backpressure).unwrap());
     assert_eq!(last, Some(7));
-    assert_eq!(full.load(Ordering::Relaxed), 1);
+    assert_eq!(backpressure.queue_full_drops(), 1);
     rx.try_recv().unwrap();
-    assert!(send_latest(&status, &tx, &mut last, &full));
+    assert!(send_latest(&status, &tx, &mut last, &backpressure).unwrap());
     assert_eq!(last, Some(8));
-    assert!(!send_latest(&status, &tx, &mut last, &full));
-    assert_eq!(full.load(Ordering::Relaxed), 1);
+    assert!(!send_latest(&status, &tx, &mut last, &backpressure).unwrap());
+    assert_eq!(backpressure.queue_full_drops(), 1);
 }

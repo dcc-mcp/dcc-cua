@@ -1,6 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicI64, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, sync_channel};
 use std::time::{Duration, Instant};
 
 use crate::capture_geometry::{
@@ -43,6 +41,9 @@ use windows::{
     core::{IInspectable, Interface},
 };
 
+mod frame_signal;
+pub use frame_signal::FrameWakeHandle;
+use frame_signal::{FrameSignal, acquire_next_frame};
 mod gpu_completion;
 use dcc_cua_showcase::NativeFramePoolStats as FramePoolStats;
 use gpu_completion::Completion;
@@ -107,12 +108,18 @@ fn create_d3d11_device_with_fallback<D, E>(
 pub struct WgcCaptureError {
     message: String,
     geometry_failure: Option<WgcGeometryError>,
+    timeout: bool,
 }
 
 impl WgcCaptureError {
     /// Geometry/proof failure is not backend unavailability and must not trigger fallback.
     pub const fn geometry_failure(&self) -> Option<WgcGeometryError> {
         self.geometry_failure
+    }
+
+    /// True when the capture session stayed healthy but no new frame arrived within timeout.
+    pub const fn is_timeout(&self) -> bool {
+        self.timeout
     }
 }
 
@@ -380,6 +387,7 @@ fn capture_error(context: &str, error: impl std::fmt::Display) -> WgcCaptureErro
     WgcCaptureError {
         message: format!("{context}: {error}"),
         geometry_failure: None,
+        timeout: false,
     }
 }
 
@@ -387,6 +395,15 @@ fn invalid_target(message: impl Into<String>) -> WgcCaptureError {
     WgcCaptureError {
         message: message.into(),
         geometry_failure: None,
+        timeout: false,
+    }
+}
+
+fn frame_timeout(timeout: Duration) -> WgcCaptureError {
+    WgcCaptureError {
+        message: format!("no WGC frame arrived within {} ms", timeout.as_millis()),
+        geometry_failure: None,
+        timeout: true,
     }
 }
 
@@ -394,6 +411,7 @@ fn geometry_error(reason: WgcGeometryError) -> WgcCaptureError {
     WgcCaptureError {
         message: reason.to_string(),
         geometry_failure: Some(reason),
+        timeout: false,
     }
 }
 
@@ -558,50 +576,14 @@ enum Wake {
     Control,
 }
 
-/// A notification is a hint, never a frame or a new timestamp. Keep all
-/// geometry, readback and target checks on the capture owner.
-fn await_arrival<T>(
-    arrivals: &Receiver<Option<i64>>,
-    timeout: Duration,
-    mut service: impl FnMut(Wake) -> Option<T>,
-    mut yield_requested: impl FnMut() -> bool,
-) -> Result<Option<T>, WgcCaptureError> {
-    let started = Instant::now();
-    let mut wake = Wake::Initial;
-    let mut backoff = ArrivalBackoff::default();
-    loop {
-        if yield_requested() {
-            return Ok(None);
-        }
-        if let Some(frame) = service(wake) {
-            return Ok(Some(frame));
-        }
-        let remaining = timeout.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            return Err(invalid_target(format!(
-                "no WGC frame arrived within {} ms",
-                timeout.as_millis()
-            )));
-        }
-        wake = match arrivals.recv_timeout(remaining.min(backoff.interval())) {
-            Ok(qpc) => Wake::Notified(qpc),
-            Err(RecvTimeoutError::Timeout) if backoff.on_timeout() => Wake::Probe,
-            Err(RecvTimeoutError::Timeout) => Wake::Control,
-            Err(RecvTimeoutError::Disconnected) => {
-                return Err(invalid_target("WGC frame arrival subscription closed"));
-            }
-        };
-    }
-}
-
 mod snapshot_device;
 pub use snapshot_device::SnapshotDevice;
 
 struct WgcSubscription {
     closed: bool,
     pool: Direct3D11CaptureFramePool,
-    arrivals: Receiver<Option<i64>>,
-    latest_callback: Arc<AtomicI64>,
+    signal: FrameSignal,
+    wake: FrameWakeHandle,
     arrival_token: EventRegistrationToken,
     session: GraphicsCaptureSession,
 }
@@ -626,16 +608,12 @@ impl WgcSubscription {
         let _ = session.SetIsCursorCaptureEnabled(false);
         // Register before StartCapture, including for one-shot captures. The
         // callback owns no pool, device or frame and cannot stall the producer.
-        let (signal, arrivals) = sync_channel(1);
-        let latest_callback = Arc::new(AtomicI64::new(0));
-        let callback_clock = Arc::clone(&latest_callback);
+        let (wake, signal) = FrameSignal::new();
+        let callback_wake = wake.clone();
         let handler =
             TypedEventHandler::<Direct3D11CaptureFramePool, IInspectable>::new(move |_, _| {
                 let qpc = performance_counter_time_100ns();
-                if let Some(now) = qpc {
-                    callback_clock.fetch_max(now, Ordering::Relaxed);
-                }
-                let _ = signal.try_send(qpc);
+                callback_wake.notify_frame(qpc);
                 Ok(())
             });
         let arrival_token = pool
@@ -649,8 +627,8 @@ impl WgcSubscription {
         }
         Ok(Self {
             pool,
-            arrivals,
-            latest_callback,
+            signal,
+            wake,
             arrival_token,
             session,
             closed: false,
@@ -790,6 +768,12 @@ impl PersistentWgcCapture {
         self.software_renderer
     }
 
+    /// Return a non-blocking wake handle that interrupts `acquire_next_frame`
+    /// immediately (for example, when a demand refresh is requested).
+    pub fn wake_sender(&self) -> FrameWakeHandle {
+        self.subscription.wake.clone()
+    }
+
     /// Ask the compositor for a new first delivery after a silent interval.
     /// An outstanding request can rotate the subscription once. Keep the same
     /// exact item, device and staging texture. No previous pixels are republished.
@@ -875,8 +859,9 @@ impl PersistentWgcCapture {
             wait_start_100ns: performance_counter_time_100ns(),
             ..Default::default()
         };
-        let Some(frame) = await_arrival(
-            &self.subscription.arrivals,
+        let wake_handle = self.subscription.signal.wake_handle();
+        let Some(frame) = acquire_next_frame(
+            &mut self.subscription.signal,
             timeout,
             |wake| {
                 if wake == Wake::Control {
@@ -899,8 +884,7 @@ impl PersistentWgcCapture {
                         Wake::Notified(qpc) => qpc,
                         _ => None,
                     };
-                    let last = self.subscription.latest_callback.load(Ordering::Relaxed);
-                    delivery.latest_callback_100ns = (last > 0).then_some(last);
+                    delivery.latest_callback_100ns = wake_handle.latest_callback_qpc();
                     delivery.drain_end_100ns = performance_counter_time_100ns();
                     pool_stats.recovered_on_timeout = wake == Wake::Probe;
                     pool_stats.delivery = Some(delivery);
@@ -1090,6 +1074,7 @@ impl WgcSubscription {
             return false;
         }
         self.closed = true;
+        self.wake.close();
         let removed = self.pool.RemoveFrameArrived(self.arrival_token);
         let ended = self.session.Close();
         let released = self.pool.Close();

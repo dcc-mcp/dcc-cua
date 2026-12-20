@@ -1,0 +1,177 @@
+{
+  "schema": "dcc-cua.protocol_ab.v1",
+  "generated_at_utc": "2026-12-19T16:28:35Z",
+  "host": {
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor (32 threads)",
+    "ram_gb": 189.7,
+    "gpu": "NVIDIA GeForce RTX 5080",
+    "os": "Windows 11 Pro Build 26100",
+    "conditions": "Uncontended sequential runs, zero background builds, 100 cold trials x 10 warm pings each (n=100 cold, n=1000 warm, tail_sample_warning=false)"
+  },
+  "baseline": {
+    "label": "origin/main (v1.33.0)",
+    "git_revision": "59805376",
+    "version": "1.33.0",
+    "binary_sha256": "b204fd2fb3e921d823e01bd2db5bc24f0fa2cc963d0b1476d50d56abc5037e12",
+    "trials": 100,
+    "warm_samples_per_trial": 10,
+    "summary": {
+      "schema": "dcc-cua.latency.v1",
+      "boundary": "mcp_protocol",
+      "percentile_method": "nearest_rank",
+      "groups": [
+        {
+          "phase": "cold",
+          "stage": "cleanup",
+          "scenario": "protocol",
+          "binding": {},
+          "attempts": 100,
+          "successes": 100,
+          "errors": 0,
+          "timeouts": 0,
+          "p50_ms": 106.5164,
+          "p95_ms": 239.3475,
+          "max_ms": 268.9999,
+          "tail_sample_warning": false
+        },
+        {
+          "phase": "cold",
+          "stage": "startup",
+          "scenario": "protocol",
+          "binding": {},
+          "attempts": 100,
+          "successes": 100,
+          "errors": 0,
+          "timeouts": 0,
+          "p50_ms": 631.1905,
+          "p95_ms": 869.4546,
+          "max_ms": 1236.2414,
+          "tail_sample_warning": false
+        },
+        {
+          "phase": "warm",
+          "stage": "end_to_end",
+          "scenario": "protocol",
+          "binding": {},
+          "attempts": 1000,
+          "successes": 1000,
+          "errors": 0,
+          "timeouts": 0,
+          "p50_ms": 10.8655,
+          "p95_ms": 27.3169,
+          "max_ms": 87.654,
+          "tail_sample_warning": false
+        }
+      ],
+      "unmeasured_stages": [
+        "queue",
+        "capture",
+        "uia",
+        "action",
+        "verification"
+      ],
+      "notes": [
+        "Percentiles include successful attempts only; inspect errors and timeouts separately.",
+        "Stage percentiles must not be summed or subtracted to infer end-to-end percentiles.",
+        "Cold means a fresh process/task, not a cold OS file cache.",
+        "Fewer than 100 successes provides sparse tail evidence."
+      ]
+    }
+  },
+  "candidate": {
+    "label": "sketchup_architecture_analysis_dccca (v1.33.0 + optimizations)",
+    "git_revision": "691942670f1d207c711129113a88cb4e35169457",
+    "version": "1.33.0",
+    "binary_sha256": "801274b405b7bb6b62dbd6f95139fa1f1ead69bdd20041f4f4598a0bd310567f",
+    "trials": 100,
+    "warm_samples_per_trial": 10,
+    "summary": {
+      "schema": "dcc-cua.latency.v1",
+      "boundary": "mcp_protocol",
+      "percentile_method": "nearest_rank",
+      "groups": [
+        {
+          "phase": "cold",
+          "stage": "cleanup",
+          "scenario": "protocol",
+          "binding": {},
+          "attempts": 100,
+          "successes": 100,
+          "errors": 0,
+          "timeouts": 0,
+          "p50_ms": 134.443,
+          "p95_ms": 246.9362,
+          "max_ms": 279.8419,
+          "tail_sample_warning": false
+        },
+        {
+          "phase": "cold",
+          "stage": "startup",
+          "scenario": "protocol",
+          "binding": {},
+          "attempts": 100,
+          "successes": 100,
+          "errors": 0,
+          "timeouts": 0,
+          "p50_ms": 591.4174,
+          "p95_ms": 913.0013,
+          "max_ms": 1543.4946,
+          "tail_sample_warning": false
+        },
+        {
+          "phase": "warm",
+          "stage": "end_to_end",
+          "scenario": "protocol",
+          "binding": {},
+          "attempts": 1000,
+          "successes": 1000,
+          "errors": 0,
+          "timeouts": 0,
+          "p50_ms": 7.3795,
+          "p95_ms": 19.6478,
+          "max_ms": 88.0374,
+          "tail_sample_warning": false
+        }
+      ],
+      "unmeasured_stages": [
+        "queue",
+        "capture",
+        "uia",
+        "action",
+        "verification"
+      ],
+      "notes": [
+        "Percentiles include successful attempts only; inspect errors and timeouts separately.",
+        "Stage percentiles must not be summed or subtracted to infer end-to-end percentiles.",
+        "Cold means a fresh process/task, not a cold OS file cache.",
+        "Fewer than 100 successes provides sparse tail evidence."
+      ]
+    }
+  },
+  "deltas": {
+    "cold/startup": {
+      "baseline_p50_ms": 631.1905,
+      "candidate_p50_ms": 591.4174,
+      "delta_p50_pct": -6.3,
+      "baseline_p95_ms": 869.4546,
+      "candidate_p95_ms": 913.0013,
+      "delta_p95_pct": 5.01
+    },
+    "warm/end_to_end": {
+      "baseline_p50_ms": 10.8655,
+      "candidate_p50_ms": 7.3795,
+      "delta_p50_pct": -32.08,
+      "baseline_p95_ms": 27.3169,
+      "candidate_p95_ms": 19.6478,
+      "delta_p95_pct": -28.07
+    },
+    "cold/cleanup": {
+      "baseline_p50_ms": 106.5164,
+      "candidate_p50_ms": 134.443,
+      "delta_p50_pct": 26.22,
+      "baseline_p95_ms": 239.3475,
+      "candidate_p95_ms": 246.9362,
+      "delta_p95_pct": 3.17
+    }
+  }
+}

@@ -1,0 +1,241 @@
+{
+  "schema": "dcc-cua.wgc_blender_evidence.v1",
+  "generated_at_utc": "2026-12-19T16:28:35Z",
+  "host": {
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor (32 threads)",
+    "gpu": "NVIDIA GeForce RTX 5080",
+    "os": "Windows 11 Pro Build 26100",
+    "blender_version": "5.1.1",
+    "dcc_cua_runtime": "1.33.0"
+  },
+  "wgc_verified_takes": {
+    "v1_baseline_153_cubes": {
+      "encoded_resolution": [
+        854,
+        900
+      ],
+      "target_fps": 30,
+      "encoder_backend": "embedded-openh264",
+      "frames": 2314,
+      "duration_ms": 96499,
+      "achieved_fps": 23.98,
+      "clock_max_error_ms": 2,
+      "admission_p95_us": 3,
+      "publication_p95_ms": 16,
+      "delivery": {
+        "age_at_encoder": {
+          "max_us": 620927,
+          "n": 2313,
+          "over_one_second": 0,
+          "p50_upper_us": 156750,
+          "p95_upper_us": 312250
+        },
+        "convert_and_encode": {
+          "max_us": 134459,
+          "n": 2313,
+          "over_one_second": 0,
+          "p50_upper_us": 33250,
+          "p95_upper_us": 74250
+        },
+        "empty_encoder_samples": 0,
+        "manifest_and_mux": {
+          "max_us": 20327,
+          "n": 2313,
+          "over_one_second": 0,
+          "p50_upper_us": 250,
+          "p95_upper_us": 250
+        },
+        "missing_source_sequences": 310,
+        "queue_full_offers": 249
+      },
+      "action_count": 497,
+      "actions_by_kind": {
+        "click": 2,
+        "shortcut": 493,
+        "drag": 2
+      },
+      "action_next_frame_p50_median_ms": 17,
+      "action_next_frame_p95_of_p95_ms": 62,
+      "modeling_outcome": {
+        "build_wall_s": 87.81,
+        "objects_created": 153,
+        "geometry_summary": "153 primitive cubes (V1 baseline)"
+      }
+    },
+    "v2_speed_opt_512_objs": {
+      "encoded_resolution": [
+        1262,
+        900
+      ],
+      "target_fps": 10,
+      "encoder_backend": "embedded-openh264",
+      "frames": 137,
+      "duration_ms": 17937,
+      "achieved_fps": 7.64,
+      "clock_max_error_ms": 1,
+      "admission_p95_us": 3,
+      "publication_p95_ms": 45,
+      "delivery": {
+        "age_at_encoder": {
+          "max_us": 1115717,
+          "n": 136,
+          "over_one_second": 1,
+          "p50_upper_us": 84750,
+          "p95_upper_us": 555250
+        },
+        "convert_and_encode": {
+          "max_us": 540191,
+          "n": 136,
+          "over_one_second": 0,
+          "p50_upper_us": 91000,
+          "p95_upper_us": 301500
+        },
+        "empty_encoder_samples": 0,
+        "manifest_and_mux": {
+          "max_us": 3960,
+          "n": 136,
+          "over_one_second": 0,
+          "p50_upper_us": 250,
+          "p95_upper_us": 250
+        },
+        "missing_source_sequences": 33,
+        "queue_full_offers": 35
+      },
+      "action_count": 466,
+      "actions_by_kind": {
+        "shortcut": 465,
+        "click": 1
+      },
+      "action_next_frame_p50_median_ms": 58,
+      "action_next_frame_p95_of_p95_ms": 184,
+      "modeling_outcome": {
+        "build_wall_s": 14.74,
+        "objects_created": 512,
+        "throughput_keys_per_sec": "201.0-231.7",
+        "speedup_vs_v1": 5.96,
+        "geometry_summary": "512 objects via coalesced execute_batch key_sequence + high-res fence"
+      }
+    },
+    "v3_artisan_curved_126_objs": {
+      "encoded_resolution": [
+        1262,
+        900
+      ],
+      "target_fps": 10,
+      "encoder_backend": "embedded-openh264",
+      "frames": 568,
+      "duration_ms": 116844,
+      "achieved_fps": 4.86,
+      "clock_max_error_ms": 2,
+      "admission_p95_us": 7,
+      "publication_p95_ms": 80,
+      "delivery": {
+        "age_at_encoder": {
+          "max_us": 1434824,
+          "n": 567,
+          "over_one_second": 12,
+          "p50_upper_us": 274000,
+          "p95_upper_us": 840750
+        },
+        "convert_and_encode": {
+          "max_us": 964635,
+          "n": 567,
+          "over_one_second": 0,
+          "p50_upper_us": 157250,
+          "p95_upper_us": 468250
+        },
+        "empty_encoder_samples": 0,
+        "manifest_and_mux": {
+          "max_us": 9913,
+          "n": 567,
+          "over_one_second": 0,
+          "p50_upper_us": 250,
+          "p95_upper_us": 500
+        },
+        "missing_source_sequences": 350,
+        "queue_full_offers": 359
+      },
+      "action_count": 933,
+      "actions_by_kind": {
+        "click": 53,
+        "shortcut": 828,
+        "scroll": 52
+      },
+      "action_next_frame_p50_median_ms": 80,
+      "action_next_frame_p95_of_p95_ms": 476,
+      "modeling_outcome": {
+        "objects_created": 126,
+        "vertices": 157330,
+        "quad_faces": 152986,
+        "triangles": 311964,
+        "errors": 0,
+        "geometry_summary": "126 Edit-Mode curved/beveled/Auto-Smooth architectural elements, 100% pure DCC-CUA"
+      }
+    },
+    "v3_360_orbit_verify": {
+      "encoded_resolution": [
+        1262,
+        900
+      ],
+      "target_fps": 10,
+      "encoder_backend": "embedded-openh264",
+      "frames": 53,
+      "duration_ms": 13625,
+      "achieved_fps": 3.89,
+      "clock_max_error_ms": 1,
+      "admission_p95_us": 5,
+      "publication_p95_ms": 65,
+      "delivery": {
+        "age_at_encoder": {
+          "max_us": 1231514,
+          "n": 52,
+          "over_one_second": 4,
+          "p50_upper_us": 383750,
+          "p95_upper_us": null
+        },
+        "convert_and_encode": {
+          "max_us": 735441,
+          "n": 52,
+          "over_one_second": 0,
+          "p50_upper_us": 249000,
+          "p95_upper_us": 620000
+        },
+        "empty_encoder_samples": 0,
+        "manifest_and_mux": {
+          "max_us": 26216,
+          "n": 52,
+          "over_one_second": 0,
+          "p50_upper_us": 250,
+          "p95_upper_us": 500
+        },
+        "missing_source_sequences": 56,
+        "queue_full_offers": 60
+      },
+      "action_count": 9,
+      "actions_by_kind": {
+        "click": 1,
+        "scroll": 3,
+        "shortcut": 3,
+        "drag": 2
+      },
+      "action_next_frame_p50_median_ms": 172,
+      "action_next_frame_p95_of_p95_ms": 689,
+      "modeling_outcome": {
+        "geometry_summary": "360-degree viewport orbit + topology/wireframe visual inspection"
+      }
+    }
+  },
+  "disposable_ci_pointer_workflow": {
+    "script": "scripts/test_blender_workflows.py --pointer-sequence",
+    "success": true,
+    "runtime": "1.33.0",
+    "response_projection": "full",
+    "workflow_wall_ms": 18054,
+    "start_task_ms": 82,
+    "snapshot_roundtrip_ms": 3506,
+    "output_native_images_total": 3,
+    "output_image_base64_bytes_total": 966524,
+    "output_bytes_total": 987933,
+    "note": "Disposable pointer workflow passed on shared RTX 5080 desktop; model/rig/projection CI fixtures require an unoccluded desktop session and run automatically on clean runners in .github/workflows/blender-workflows.yml."
+  }
+}

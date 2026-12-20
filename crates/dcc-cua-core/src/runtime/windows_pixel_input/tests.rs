@@ -782,3 +782,77 @@ fn recording_timeline_keeps_observed_relative_points_and_excludes_plain_keys() {
     action.action = "type".into();
     assert!(timeline_action(&action, &o, &[(100, None)]).is_none());
 }
+
+#[cfg(windows)]
+#[rstest]
+fn batch_key_sequence_result_requires_post_dispatch_validation_for_success() {
+    use dcc_cua_platform_windows::{
+        ExactWindowPixelInstanceEvidence, WindowsGuardedInputOperation, WindowsGuardedInputOutcome,
+    };
+    let observation = observed();
+    let target = WindowTarget {
+        pid: 42,
+        window_id: 99,
+        title: String::new(),
+        app_name: String::new(),
+        bounds: [-310, 70, 420, 220],
+        is_on_screen: true,
+        is_minimized: false,
+        z_index: None,
+        is_foreground: true,
+    };
+    let instance = ExactWindowPixelInstanceEvidence {
+        process_creation_time_100ns: 7,
+        window_thread_id: 8,
+        window_class_hash: 9,
+        owner_window_handle: 0,
+    };
+    let action = ComputerUseAction {
+        action: "key_sequence".into(),
+        keys: vec!["A".into(), "CTRL+S".into()],
+        observation_id: Some("pixel-1".into()),
+        ..Default::default()
+    };
+    let validated = WindowsGuardedInputOutcome {
+        native_batches: vec![(100, None), (140, None)],
+        operation: WindowsGuardedInputOperation::KeySequence,
+        mutation_attempted: true,
+        cursor_move_attempted: false,
+        cursor_move_succeeded: false,
+        requested_events: 6,
+        inserted_events: 6,
+        cleanup_requested_events: 0,
+        cleanup_inserted_events: 0,
+        delivery_completed: true,
+        post_dispatch_validated: true,
+        fresh_observation_required: true,
+        key_sequence_timing: None,
+        drag_feedback: None,
+    };
+    let unvalidated = WindowsGuardedInputOutcome {
+        post_dispatch_validated: false,
+        ..validated.clone()
+    };
+
+    let ok_res = build_key_sequence_batch_tool_result(
+        &action,
+        validated,
+        &observation,
+        &target,
+        instance,
+        None,
+    );
+    assert_eq!(ok_res.status, ComputerUseToolStatus::Succeeded);
+    assert_eq!(ok_res.value["success"], json!(true));
+
+    let rejected_res = build_key_sequence_batch_tool_result(
+        &action,
+        unvalidated,
+        &observation,
+        &target,
+        instance,
+        None,
+    );
+    assert_eq!(rejected_res.status, ComputerUseToolStatus::Rejected);
+    assert_eq!(rejected_res.value["success"], json!(false));
+}

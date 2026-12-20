@@ -1,8 +1,9 @@
+use std::collections::HashMap;
 use std::os::windows::ffi::OsStringExt;
 
 use thiserror::Error;
 use windows_sys::Win32::{
-    Foundation::{CloseHandle, HWND, LPARAM},
+    Foundation::{CloseHandle, ERROR_INSUFFICIENT_BUFFER, GetLastError, HWND, LPARAM},
     System::Threading::{
         OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
         QueryFullProcessImageNameW,
@@ -36,6 +37,9 @@ struct RootEnumeration {
     target_process_id: u32,
     target_image: String,
     same_executable_root_count: usize,
+    stopped_early: bool,
+    pid_matches: HashMap<u32, bool>,
+    scratch: Vec<u16>,
 }
 
 /// Decide whether WGC pixels can be attributed solely from one exact HWND.
@@ -52,11 +56,15 @@ pub fn exact_window_capture_route(
 ) -> Result<ExactWindowCaptureRoute, ExactWindowCaptureIdentityError> {
     validate_exact_window_owner(process_id, window_handle)?;
 
-    let target_image = process_image_identity(process_id)?;
+    let mut scratch = vec![0_u16; 512];
+    let target_image = process_image_identity_with_scratch(process_id, &mut scratch)?;
     let mut enumeration = RootEnumeration {
         target_process_id: process_id,
         target_image,
         same_executable_root_count: 0,
+        stopped_early: false,
+        pid_matches: HashMap::with_capacity(32),
+        scratch,
     };
     let enumerated = unsafe {
         EnumWindows(
@@ -64,7 +72,7 @@ pub fn exact_window_capture_route(
             &mut enumeration as *mut RootEnumeration as LPARAM,
         )
     };
-    if enumerated == 0 {
+    if enumerated == 0 && !enumeration.stopped_early {
         return Err(identity_error(
             "Windows could not enumerate top-level windows",
         ));
@@ -115,36 +123,64 @@ unsafe extern "system" fn count_same_executable_root(hwnd: HWND, lparam: LPARAM)
     if process_id == 0 {
         return 1;
     }
-    if process_id == enumeration.target_process_id
-        || process_image_identity(process_id).is_ok_and(|image| image == enumeration.target_image)
-    {
+    let is_same = if process_id == enumeration.target_process_id {
+        true
+    } else if let Some(&cached) = enumeration.pid_matches.get(&process_id) {
+        cached
+    } else {
+        let matched = process_image_identity_with_scratch(process_id, &mut enumeration.scratch)
+            .is_ok_and(|image| image == enumeration.target_image);
+        enumeration.pid_matches.insert(process_id, matched);
+        matched
+    };
+    if is_same {
         enumeration.same_executable_root_count =
             enumeration.same_executable_root_count.saturating_add(1);
+        if enumeration.same_executable_root_count > 1 {
+            enumeration.stopped_early = true;
+            return 0;
+        }
     }
     1
 }
 
-fn process_image_identity(process_id: u32) -> Result<String, ExactWindowCaptureIdentityError> {
+fn process_image_identity_with_scratch(
+    process_id: u32,
+    buffer: &mut Vec<u16>,
+) -> Result<String, ExactWindowCaptureIdentityError> {
     let process = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, process_id) };
     if process.is_null() {
         return Err(identity_error("the target process image is unavailable"));
     }
-    let mut buffer = vec![0_u16; 32_768];
-    let mut length = buffer.len() as u32;
-    let queried = unsafe {
-        QueryFullProcessImageNameW(
-            process,
-            PROCESS_NAME_WIN32,
-            buffer.as_mut_ptr(),
-            &mut length,
-        )
+    let (queried, length) = loop {
+        if buffer.is_empty() {
+            buffer.resize(512, 0);
+        }
+        let mut length = buffer.len() as u32;
+        let queried = unsafe {
+            QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_WIN32,
+                buffer.as_mut_ptr(),
+                &mut length,
+            )
+        };
+        if queried != 0 {
+            break (queried, length);
+        }
+        let err = unsafe { GetLastError() };
+        if err == ERROR_INSUFFICIENT_BUFFER && buffer.len() < 32_768 {
+            let next_len = (buffer.len() * 2).min(32_768);
+            buffer.resize(next_len, 0);
+            continue;
+        }
+        break (queried, length);
     };
     unsafe { CloseHandle(process) };
     if queried == 0 || length == 0 {
         return Err(identity_error("the target process image is unavailable"));
     }
-    buffer.truncate(length as usize);
-    let image = std::ffi::OsString::from_wide(&buffer)
+    let image = std::ffi::OsString::from_wide(&buffer[..length as usize])
         .to_string_lossy()
         .to_lowercase();
     if image.is_empty() {

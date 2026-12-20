@@ -35,43 +35,222 @@ impl FrameConverter {
             return Err(capture_error("recording frame has invalid BGRA dimensions"));
         }
         let (w, h) = (self.width, self.height);
+        let (luma, chroma) = self.planes.split_at_mut(w * h);
+        let (u, v) = chroma.split_at_mut(w * h / 4);
+        if sw == w && sh == h {
+            // Unscaled 1:1 fast path: iterate contiguous 2-pixel chunks directly
+            // without column-table indirection or per-pixel bounds checks. Split
+            // large frames into disjoint even-aligned row bands across scoped
+            // threads so high-DPI showcase capture stays ahead of 30 fps.
+            let workers = if w.saturating_mul(h) >= 512_000 && h >= 8 {
+                std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4))
+            } else {
+                1
+            };
+            if workers > 1 {
+                convert_unscaled_parallel(pixels, luma, u, v, w, h, workers);
+            } else {
+                convert_unscaled_band(pixels, luma, u, v, w, h / 2);
+            }
+            return Ok(YUVSlices::new((luma, u, v), (w, h), (w, w / 2, w / 2)));
+        }
         if sw != self.source_width {
             for (x, column) in self.columns.iter_mut().enumerate() {
                 *column = x * sw / w;
             }
             self.source_width = sw;
         }
-
-        let (luma, chroma) = self.planes.split_at_mut(w * h);
-        let (u, v) = chroma.split_at_mut(w * h / 4);
-        for y in (0..h).step_by(2) {
-            let top = (y * sh / h) * sw;
-            let bottom = ((y + 1) * sh / h) * sw;
-            let row0 = &pixels[top..top + sw];
-            let row1 = &pixels[bottom..bottom + sw];
-            let (y0, y1) = luma[y * w..(y + 2) * w].split_at_mut(w);
-            for (i, pair) in self.columns.as_chunks::<2>().0.iter().enumerate() {
-                let a = row0[pair[0]];
-                let b = row0[pair[1]];
-                let c = row1[pair[0]];
-                let d = row1[pair[1]];
-                let x = i * 2;
-                y0[x] = brightness(a);
-                y0[x + 1] = brightness(b);
-                y1[x] = brightness(c);
-                y1[x + 1] = brightness(d);
-                // Divide by four only after applying the matrix. Premature
-                // rounding of the average changes fine foliage and text edges.
-                let sum = |n: usize| {
-                    i32::from(a[n]) + i32::from(b[n]) + i32::from(c[n]) + i32::from(d[n])
-                };
-                let (red, green, blue) = (sum(2), sum(1), sum(0));
-                let dst = y * w / 4 + i;
-                u[dst] = (128 + ((112 * blue - 38 * red - 74 * green) >> 10)) as u8;
-                v[dst] = (128 + ((112 * red - 94 * green - 18 * blue) >> 10)) as u8;
-            }
+        let workers = if w.saturating_mul(h) >= 512_000 && h >= 8 {
+            std::thread::available_parallelism().map_or(1, |n| n.get().clamp(1, 4))
+        } else {
+            1
+        };
+        if workers > 1 {
+            convert_scaled_parallel(pixels, luma, u, v, &self.columns, sw, sh, w, h, workers);
+        } else {
+            convert_scaled_band(pixels, luma, u, v, &self.columns, sw, sh, w, h, 0, h / 2);
         }
         Ok(YUVSlices::new((luma, u, v), (w, h), (w, w / 2, w / 2)))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convert_scaled_parallel(
+    pixels: &[[u8; 4]],
+    luma: &mut [u8],
+    u: &mut [u8],
+    v: &mut [u8],
+    columns: &[usize],
+    sw: usize,
+    sh: usize,
+    w: usize,
+    h: usize,
+    workers: usize,
+) {
+    let total_pairs = h / 2;
+    let pairs_per_worker = total_pairs.div_ceil(workers).max(1);
+    let chroma_row = w / 2;
+    std::thread::scope(|scope| {
+        let mut rem_luma = luma;
+        let mut rem_u = u;
+        let mut rem_v = v;
+        let mut pair_start = 0usize;
+        let mut rem_pairs = total_pairs;
+        while rem_pairs > 0 {
+            let take_pairs = pairs_per_worker.min(rem_pairs);
+            let px_count = take_pairs * 2 * w;
+            let uv_count = take_pairs * chroma_row;
+            let (luma_band, next_luma) = rem_luma.split_at_mut(px_count);
+            let (u_band, next_u) = rem_u.split_at_mut(uv_count);
+            let (v_band, next_v) = rem_v.split_at_mut(uv_count);
+            rem_luma = next_luma;
+            rem_u = next_u;
+            rem_v = next_v;
+            let start = pair_start;
+            pair_start += take_pairs;
+            rem_pairs -= take_pairs;
+            if rem_pairs == 0 {
+                convert_scaled_band(
+                    pixels, luma_band, u_band, v_band, columns, sw, sh, w, h, start, take_pairs,
+                );
+            } else {
+                scope.spawn(move || {
+                    convert_scaled_band(
+                        pixels, luma_band, u_band, v_band, columns, sw, sh, w, h, start, take_pairs,
+                    );
+                });
+            }
+        }
+    });
+}
+
+#[allow(clippy::too_many_arguments)]
+fn convert_scaled_band(
+    pixels: &[[u8; 4]],
+    luma: &mut [u8],
+    u: &mut [u8],
+    v: &mut [u8],
+    columns: &[usize],
+    sw: usize,
+    sh: usize,
+    w: usize,
+    h: usize,
+    pair_start: usize,
+    row_pairs: usize,
+) {
+    let chroma_row = w / 2;
+    let col_pairs = columns.as_chunks::<2>().0;
+    for local_pair in 0..row_pairs {
+        let y = (pair_start + local_pair) * 2;
+        let top = (y * sh / h) * sw;
+        let bottom = ((y + 1) * sh / h) * sw;
+        let row0 = &pixels[top..top + sw];
+        let row1 = &pixels[bottom..bottom + sw];
+        let (y0, y1) = luma[local_pair * 2 * w..(local_pair + 1) * 2 * w].split_at_mut(w);
+        let uv_base = local_pair * chroma_row;
+        let u_row = &mut u[uv_base..uv_base + chroma_row];
+        let v_row = &mut v[uv_base..uv_base + chroma_row];
+        for (i, pair) in col_pairs.iter().enumerate() {
+            let a = row0[pair[0]];
+            let b = row0[pair[1]];
+            let c = row1[pair[0]];
+            let d = row1[pair[1]];
+            let x = i * 2;
+            y0[x] = brightness(a);
+            y0[x + 1] = brightness(b);
+            y1[x] = brightness(c);
+            y1[x + 1] = brightness(d);
+            let sum =
+                |n: usize| i32::from(a[n]) + i32::from(b[n]) + i32::from(c[n]) + i32::from(d[n]);
+            let (red, green, blue) = (sum(2), sum(1), sum(0));
+            u_row[i] = (128 + ((112 * blue - 38 * red - 74 * green) >> 10)) as u8;
+            v_row[i] = (128 + ((112 * red - 94 * green - 18 * blue) >> 10)) as u8;
+        }
+    }
+}
+
+fn convert_unscaled_parallel(
+    pixels: &[[u8; 4]],
+    luma: &mut [u8],
+    u: &mut [u8],
+    v: &mut [u8],
+    w: usize,
+    h: usize,
+    workers: usize,
+) {
+    let total_pairs = h / 2;
+    let pairs_per_worker = total_pairs.div_ceil(workers).max(1);
+    let chroma_row = w / 2;
+    std::thread::scope(|scope| {
+        let mut rem_pixels = pixels;
+        let mut rem_luma = luma;
+        let mut rem_u = u;
+        let mut rem_v = v;
+        let mut rem_pairs = total_pairs;
+        while rem_pairs > 0 {
+            let take_pairs = pairs_per_worker.min(rem_pairs);
+            let px_count = take_pairs * 2 * w;
+            let uv_count = take_pairs * chroma_row;
+            let (px_band, next_px) = rem_pixels.split_at(px_count);
+            let (luma_band, next_luma) = rem_luma.split_at_mut(px_count);
+            let (u_band, next_u) = rem_u.split_at_mut(uv_count);
+            let (v_band, next_v) = rem_v.split_at_mut(uv_count);
+            rem_pixels = next_px;
+            rem_luma = next_luma;
+            rem_u = next_u;
+            rem_v = next_v;
+            rem_pairs -= take_pairs;
+            if rem_pairs == 0 {
+                // Run final band on the calling thread to avoid spawning an extra worker.
+                convert_unscaled_band(px_band, luma_band, u_band, v_band, w, take_pairs);
+            } else {
+                scope.spawn(move || {
+                    convert_unscaled_band(px_band, luma_band, u_band, v_band, w, take_pairs);
+                });
+            }
+        }
+    });
+}
+
+fn convert_unscaled_band(
+    pixels: &[[u8; 4]],
+    luma: &mut [u8],
+    u: &mut [u8],
+    v: &mut [u8],
+    w: usize,
+    row_pairs: usize,
+) {
+    let chroma_row = w / 2;
+    for pair_idx in 0..row_pairs {
+        let y = pair_idx * 2;
+        let row0 = &pixels[y * w..(y + 1) * w];
+        let row1 = &pixels[(y + 1) * w..(y + 2) * w];
+        let (y0, y1) = luma[y * w..(y + 2) * w].split_at_mut(w);
+        let uv_base = pair_idx * chroma_row;
+        let u_row = &mut u[uv_base..uv_base + chroma_row];
+        let v_row = &mut v[uv_base..uv_base + chroma_row];
+        let (r0_pairs, _) = row0.as_chunks::<2>();
+        let (r1_pairs, _) = row1.as_chunks::<2>();
+        let (y0_pairs, _) = y0.as_chunks_mut::<2>();
+        let (y1_pairs, _) = y1.as_chunks_mut::<2>();
+        for (((((&[a, b], &[c, d]), dst_y0), dst_y1), dst_u), dst_v) in r0_pairs
+            .iter()
+            .zip(r1_pairs.iter())
+            .zip(y0_pairs.iter_mut())
+            .zip(y1_pairs.iter_mut())
+            .zip(u_row.iter_mut())
+            .zip(v_row.iter_mut())
+        {
+            dst_y0[0] = brightness(a);
+            dst_y0[1] = brightness(b);
+            dst_y1[0] = brightness(c);
+            dst_y1[1] = brightness(d);
+            let blue = i32::from(a[0]) + i32::from(b[0]) + i32::from(c[0]) + i32::from(d[0]);
+            let green = i32::from(a[1]) + i32::from(b[1]) + i32::from(c[1]) + i32::from(d[1]);
+            let red = i32::from(a[2]) + i32::from(b[2]) + i32::from(c[2]) + i32::from(d[2]);
+            *dst_u = (128 + ((112 * blue - 38 * red - 74 * green) >> 10)) as u8;
+            *dst_v = (128 + ((112 * red - 94 * green - 18 * blue) >> 10)) as u8;
+        }
     }
 }
 
@@ -79,3 +258,33 @@ fn brightness([b, g, r, _]: [u8; 4]) -> u8 {
     let y = 66 * u16::from(r) + 129 * u16::from(g) + 25 * u16::from(b);
     ((y >> 8) + 16) as u8
 }
+
+/// Public BGRA-to-I420 planar 4:2:0 converter mirroring the OpenH264 showcase
+/// pipeline without exposing `openh264` types in the crate API.
+pub struct I420FrameConverter {
+    inner: FrameConverter,
+}
+
+impl I420FrameConverter {
+    /// Create a reusable I420 converter for even output dimensions `(width, height)`.
+    pub fn new(width: u32, height: u32) -> ShowcaseResult<Self> {
+        if width == 0 || height == 0 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+            return Err(capture_error(
+                "I420 converter requires non-zero even width and height",
+            ));
+        }
+        Ok(Self {
+            inner: FrameConverter::new(width, height),
+        })
+    }
+
+    /// Convert tightly packed BGRA pixels of `size` into planar I420 and return
+    /// the total planar byte count (`width * height * 3 / 2`).
+    pub fn convert(&mut self, bgra: &[u8], size: (u32, u32)) -> ShowcaseResult<usize> {
+        let _slices = self.inner.convert(bgra, size)?;
+        Ok(self.inner.planes.len())
+    }
+}
+
+#[cfg(test)]
+mod tests;

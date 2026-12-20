@@ -901,6 +901,24 @@ unsafe extern "system" fn collect_root_z_order(window: HWND, context: LPARAM) ->
         enumeration.roots.push((window_handle, [0; 4], false));
         return BOOL(1);
     }
+    // Fast zero-IPC rejection for foreign windows during non-traced live proofs:
+    // 1. Minimized foreign windows cannot occlude a foreground target.
+    // 2. Non-empty Win32 bounds strictly disjoint from target_bounds cannot
+    //    produce overlapping DWM extended bounds (which lie inside GetWindowRect).
+    if visible && enumeration.trace.is_none() && window_handle != enumeration.target_window_handle {
+        if unsafe { IsIconic(window) }.as_bool() {
+            enumeration.roots.push((window_handle, [0; 4], false));
+            return BOOL(1);
+        }
+        let mut win32 = RECT::default();
+        if unsafe { GetWindowRect(window, &mut win32) }.is_ok()
+            && let Some(raw_bounds) = physical_root_bounds(win32)
+            && !rectangles_intersect(raw_bounds, enumeration.target_bounds)
+        {
+            enumeration.roots.push((window_handle, raw_bounds, true));
+            return BOOL(1);
+        }
+    }
     let mut trace = enumeration
         .trace
         .as_ref()
@@ -1269,7 +1287,7 @@ pub fn exact_window_pixel_evidence(
     process_id: u32,
     window_handle: u64,
 ) -> Result<ExactWindowPixelEvidence, VisibleWindowCaptureError> {
-    exact_evidence_for_input(process_id, window_handle, &[]).map(|(evidence, _)| evidence)
+    exact_evidence_for_input(process_id, window_handle, &[]).map(|(evidence, _, _)| evidence)
 }
 
 #[derive(Default)]
@@ -1305,7 +1323,7 @@ pub(crate) fn exact_evidence_for_input(
     process_id: u32,
     window_handle: u64,
     points: &[(i32, i32)],
-) -> Result<(ExactWindowPixelEvidence, Option<RouteHit>), VisibleWindowCaptureError> {
+) -> Result<(ExactWindowPixelEvidence, Option<RouteHit>, bool), VisibleWindowCaptureError> {
     let _dpi_scope = ThreadDpiAwarenessGuard::per_monitor_v2()?;
     validate_exact_window_owner(process_id, window_handle)
         .map_err(|error| capture_error(error.to_string()))?;
@@ -1344,10 +1362,8 @@ pub(crate) fn exact_evidence_for_input(
             VisibleWindowCaptureReason::TargetNotVisible,
             "the exact HWND is not on the visible desktop",
         ))
-    } else if !points.is_empty() {
-        unsafe { enumerate_proof(hwnd, visible_rect, false, Some(&mut occlusion)) }.0
     } else {
-        unsafe { prove_target_unobscured(hwnd, visible_rect) }
+        unsafe { enumerate_proof(hwnd, visible_rect, false, Some(&mut occlusion)) }.0
     };
     let visibility_failure = proof.err().map(|error| *error.diagnostic);
     let evidence = ExactWindowPixelEvidence {
@@ -1401,7 +1417,12 @@ pub(crate) fn exact_evidence_for_input(
         }
         _ => None,
     };
-    Ok((evidence, hit))
+    let keyboard_pass_through = if points.is_empty() && !evidence.unobscured {
+        pointer_route::confirmed_keyboard(&evidence, &occlusion.roots)
+    } else {
+        false
+    };
+    Ok((evidence, hit, keyboard_pass_through))
 }
 
 /// Capture only an exact HWND's currently visible screen rectangle.

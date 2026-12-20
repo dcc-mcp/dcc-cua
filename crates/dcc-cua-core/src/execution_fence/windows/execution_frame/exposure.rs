@@ -1,5 +1,6 @@
 use super::*;
-use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetTopWindow, GetWindow};
+use windows::Win32::Graphics::Dwm::DWMWA_CLOAKED;
+use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetTopWindow, GetWindow, IsIconic};
 
 // Retain only the presenter's instance and sample bands. Every input fence
 // checks them against the current native z-order, including cached placements.
@@ -86,13 +87,49 @@ impl Exposure {
         }
         let mut exposed = self.bands.map(|b| b.left < b.right && b.top < b.bottom);
         let mut next = unsafe { GetTopWindow(None) };
-        for _ in 0..512 {
+        // Match visible_capture::MAX_ROOT_WINDOWS (4_096): real Windows
+        // workstations routinely hold 500+ hidden/IME/tool top-level HWNDs
+        // ahead of a normal foreground window in GetTopWindow z-order.
+        for _ in 0..4_096 {
             let Ok(root) = next else { return false };
             if root == window {
                 return exposed.iter().any(|value| *value);
             }
-            if unsafe { IsWindowVisible(root) }.as_bool() {
-                let mut above = RECT::default();
+            if unsafe { IsWindowVisible(root) }.as_bool() && !unsafe { IsIconic(root) }.as_bool() {
+                // Fast zero-IPC bounding-box rejection: DWM extended frame
+                // bounds are contained within GetWindowRect. Skip synchronous
+                // dwm.exe ALPC calls (DWMWA_CLOAKED / DWMWA_EXTENDED_FRAME_BOUNDS)
+                // for unrelated desktop windows that cannot intersect any
+                // remaining exposed exterior band.
+                let mut raw_rect = RECT::default();
+                let have_raw = unsafe { GetWindowRect(root, &mut raw_rect) }.is_ok();
+                if have_raw
+                    && !exposed.iter().zip(self.bands).any(|(&vis, band)| {
+                        vis && raw_rect.left < band.right
+                            && raw_rect.right > band.left
+                            && raw_rect.top < band.bottom
+                            && raw_rect.bottom > band.top
+                    })
+                {
+                    next = unsafe { GetWindow(root, GW_HWNDNEXT) };
+                    continue;
+                }
+                let mut cloaked = 0_u32;
+                if unsafe {
+                    DwmGetWindowAttribute(
+                        root,
+                        DWMWA_CLOAKED,
+                        (&raw mut cloaked).cast(),
+                        std::mem::size_of::<u32>() as u32,
+                    )
+                }
+                .is_ok()
+                    && cloaked != 0
+                {
+                    next = unsafe { GetWindow(root, GW_HWNDNEXT) };
+                    continue;
+                }
+                let mut above = raw_rect;
                 if unsafe {
                     DwmGetWindowAttribute(
                         root,
@@ -102,7 +139,7 @@ impl Exposure {
                     )
                 }
                 .is_err()
-                    && unsafe { GetWindowRect(root, &mut above) }.is_err()
+                    && !have_raw
                 {
                     return false;
                 }

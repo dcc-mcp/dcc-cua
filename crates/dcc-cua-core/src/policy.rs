@@ -23,7 +23,7 @@ pub(crate) fn encode_bgra_to_png_at_size(
     source: (u32, u32),
     output_size: (u32, u32),
 ) -> ComputerUseResult<Vec<u8>> {
-    encode_sampled_png(bgra, source, output_size, false).map(|(bytes, _)| bytes)
+    encode_sampled_png(bgra, source, output_size, false, false).map(|(bytes, _)| bytes)
 }
 
 pub(crate) fn encode_live_decision(
@@ -32,24 +32,9 @@ pub(crate) fn encode_live_decision(
     output_size: (u32, u32),
     rgb: bool,
 ) -> ComputerUseResult<(Vec<u8>, u64)> {
-    let (bytes, columns) = encode_sampled_png(bgra, source, output_size, rgb)?;
-    let (width, height) = output_size;
-    let digest = if source == output_size {
-        dcc_cua_protocol::visual_servo::bgra_rgb_digest(bgra)
-    } else {
-        let pixels = bgra.as_chunks::<4>().0;
-        let sampled = (0..height).flat_map(|y| {
-            let start = (u64::from(y) * u64::from(source.1) / u64::from(height)) as usize
-                * source.0 as usize;
-            let columns = columns.as_ref();
-            (0..width as usize).map(move |x| &pixels[start + columns.map_or(x, |c| c[x])])
-        });
-        dcc_cua_protocol::visual_servo::bgra_rgb_digest_pixels(sampled)
-    };
-    Ok((bytes, digest))
+    let (bytes, digest) = encode_sampled_png(bgra, source, output_size, rgb, true)?;
+    Ok((bytes, digest.expect("digest was requested")))
 }
-
-type SampledPng = (Vec<u8>, Option<Vec<usize>>);
 
 // Whole-image PNG uses the fast deflater. Limit scratch space to a single
 // 4 MP RGBA frame and keep the row-streaming fallback for larger sources.
@@ -59,9 +44,15 @@ fn exact_png_scratch(bytes: usize, exact_size: bool, rgb: bool) -> bool {
     exact_size && !rgb && (256 * 1024..=MAX_EXACT_PNG_SCRATCH).contains(&bytes)
 }
 
-fn encode_exact_rgba(bgra: &[u8], width: u32, height: u32) -> ComputerUseResult<Vec<u8>> {
+fn encode_exact_rgba(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    compute_digest: bool,
+) -> ComputerUseResult<(Vec<u8>, Option<u64>)> {
     let mut pixels = vec![0; bgra.len()];
     bgra_to_rgba(bgra, &mut pixels);
+    let digest = compute_digest.then(|| dcc_cua_protocol::visual_servo::bgra_rgb_digest(bgra));
     let mut output = Vec::with_capacity(bgra.len() / 8);
     let mut encoder = png::Encoder::new(&mut output, width, height);
     encoder.set_color(png::ColorType::Rgba);
@@ -74,20 +65,31 @@ fn encode_exact_rgba(bgra: &[u8], width: u32, height: u32) -> ComputerUseResult<
     let mut writer = encoder.write_header().map_err(error)?;
     writer.write_image_data(&pixels).map_err(error)?;
     writer.finish().map_err(error)?;
-    Ok(output)
+    Ok((output, digest))
 }
-
 fn convert_row<const N: usize>(
     source: &[[u8; 4]],
     columns: Option<&[usize]>,
     output: &mut [[u8; N]],
+    hasher: Option<&mut dcc_cua_protocol::visual_servo::RgbDigestHasher>,
     convert: impl Fn([u8; 4]) -> [u8; N],
 ) {
     if let Some(columns) = columns {
-        for (pixel, &x) in output.iter_mut().zip(columns) {
-            *pixel = convert(source[x]);
+        if let Some(hasher) = hasher {
+            for (pixel, &x) in output.iter_mut().zip(columns) {
+                let bgra = source[x];
+                hasher.push_pixel(bgra);
+                *pixel = convert(bgra);
+            }
+        } else {
+            for (pixel, &x) in output.iter_mut().zip(columns) {
+                *pixel = convert(source[x]);
+            }
         }
     } else {
+        if let Some(hasher) = hasher {
+            hasher.push_pixels(source);
+        }
         for (pixel, &bgra) in output.iter_mut().zip(source) {
             *pixel = convert(bgra);
         }
@@ -136,7 +138,8 @@ fn encode_sampled_png(
     source: (u32, u32),
     output_size: (u32, u32),
     rgb: bool,
-) -> ComputerUseResult<SampledPng> {
+    compute_digest: bool,
+) -> ComputerUseResult<(Vec<u8>, Option<u64>)> {
     let (source_width, source_height) = source;
     let (width, height) = output_size;
     if source_width == 0
@@ -167,9 +170,14 @@ fn encode_sampled_png(
         ));
     }
     if exact_png_scratch(expected, source == output_size, rgb) {
-        return encode_exact_rgba(bgra, width, height).map(|png| (png, None));
+        return encode_exact_rgba(bgra, width, height, compute_digest);
     }
-    let mut output = Vec::new();
+    // Pre-reserve an estimated buffer so zlib streaming avoids repeated reallocations.
+    let estimated_capacity = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_div(4)
+        .clamp(4_096, 1024 * 1024);
+    let mut output = Vec::with_capacity(estimated_capacity);
     let mut encoder = png::Encoder::new(&mut output, width, height);
     encoder.set_color(if rgb {
         png::ColorType::Rgb
@@ -191,6 +199,7 @@ fn encode_sampled_png(
     });
     let mut rgba_row = (!rgb).then(|| vec![[0_u8; 4]; width as usize]);
     let mut rgb_row = rgb.then(|| vec![[0_u8; 3]; width as usize]);
+    let mut hasher = compute_digest.then(dcc_cua_protocol::visual_servo::RgbDigestHasher::new);
     let pixels = bgra.as_chunks::<4>().0;
     {
         // Keep IDAT traffic bounded without flushing a chunk for every wide row.
@@ -202,11 +211,20 @@ fn encode_sampled_png(
             let start = source_y as usize * source_width as usize;
             let row = &pixels[start..start + source_width as usize];
             let data = if let Some(rgb) = &mut rgb_row {
-                convert_row(row, columns.as_deref(), rgb, |[b, g, r, _]| [r, g, b]);
+                convert_row(
+                    row,
+                    columns.as_deref(),
+                    rgb,
+                    hasher.as_mut(),
+                    |[b, g, r, _]| [r, g, b],
+                );
                 rgb.as_flattened()
             } else {
                 let rgba = rgba_row.as_mut().expect("RGBA output has a row buffer");
                 if source == output_size {
+                    if let Some(hasher) = hasher.as_mut() {
+                        hasher.push_pixels(row);
+                    }
                     let dst = rgba.as_flattened_mut();
                     if y == 0 {
                         bgra_to_rgba(row.as_flattened(), dst);
@@ -215,7 +233,13 @@ fn encode_sampled_png(
                         convert_exact_row(row.as_flattened(), above.as_flattened(), dst);
                     }
                 } else {
-                    convert_row(row, columns.as_deref(), rgba, |[b, g, r, a]| [r, g, b, a]);
+                    convert_row(
+                        row,
+                        columns.as_deref(),
+                        rgba,
+                        hasher.as_mut(),
+                        |[b, g, r, a]| [r, g, b, a],
+                    );
                 }
                 rgba.as_flattened()
             };
@@ -230,7 +254,8 @@ fn encode_sampled_png(
     writer.finish().map_err(|error| {
         ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
     })?;
-    Ok((output, columns))
+    let digest = hasher.map(dcc_cua_protocol::visual_servo::RgbDigestHasher::finish);
+    Ok((output, digest))
 }
 
 pub(crate) fn bounded_snapshot_elements(value: u32) -> u32 {

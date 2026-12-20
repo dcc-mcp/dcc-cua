@@ -301,3 +301,116 @@ pub fn compact_action_grammar_schema() -> Value {
 const fn default_true() -> bool {
     true
 }
+
+/// Cursor motion speed presets modeled after Skydive's logarithmic timing
+/// calibration (anchored at a 600 px nominal travel distance).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CursorSpeedPreset {
+    /// Slower, deliberate movement for precision gizmos and visual demos.
+    Deliberate,
+    /// Balanced natural timing between speed and readability.
+    #[default]
+    Balanced,
+    /// Instantaneous move (0 ms travel duration).
+    Fast,
+}
+
+impl CursorSpeedPreset {
+    /// Nominal travel duration (ms) at `CURSOR_REFERENCE_DISTANCE_PX`.
+    #[must_use]
+    pub const fn reference_duration_ms(self) -> u32 {
+        match self {
+            Self::Deliberate => 420,
+            Self::Balanced => 220,
+            Self::Fast => 0,
+        }
+    }
+
+    /// Suggested waypoint count for smooth eased drag interpolation.
+    #[must_use]
+    pub const fn drag_step_count(self, distance_px: f64) -> usize {
+        match self {
+            Self::Fast => 2,
+            Self::Balanced => {
+                let scaled = (distance_px / 60.0) as usize;
+                if scaled < 6 {
+                    6
+                } else if scaled > 24 {
+                    24
+                } else {
+                    scaled
+                }
+            }
+            Self::Deliberate => {
+                let scaled = (distance_px / 35.0) as usize;
+                if scaled < 10 {
+                    10
+                } else if scaled > 36 {
+                    36
+                } else {
+                    scaled
+                }
+            }
+        }
+    }
+}
+
+/// Reference distance (pixels) where `logarithmic_move_duration_ms` equals the
+/// preset's nominal duration.
+pub const CURSOR_REFERENCE_DISTANCE_PX: f64 = 600.0;
+
+/// Compute a Fitts-style logarithmic pointer duration (ms) for `distance_px`.
+///
+/// `CursorSpeedPreset::Fast` always returns `0`. Non-finite or non-positive
+/// distances return `0`. Results are clamped to `MAX_TRAJECTORY_DURATION_MS`.
+#[must_use]
+pub fn logarithmic_move_duration_ms(distance_px: f64, preset: CursorSpeedPreset) -> u32 {
+    if preset == CursorSpeedPreset::Fast || !distance_px.is_finite() || distance_px <= 0.0 {
+        return 0;
+    }
+    let reference_ms = f64::from(preset.reference_duration_ms());
+    let ratio = (1.0 + distance_px / 24.0).ln() / (1.0 + CURSOR_REFERENCE_DISTANCE_PX / 24.0).ln();
+    let duration = (reference_ms * ratio).round();
+    if duration <= 16.0 {
+        16
+    } else if duration >= f64::from(MAX_TRAJECTORY_DURATION_MS) {
+        MAX_TRAJECTORY_DURATION_MS
+    } else {
+        duration as u32
+    }
+}
+
+/// Generate smooth ease-in-out drag waypoints from `from` to `to` for `preset`.
+///
+/// Always starts at `from` and ends exactly at `to`.
+#[must_use]
+pub fn interpolate_drag_waypoints(
+    from: (f64, f64),
+    to: (f64, f64),
+    preset: CursorSpeedPreset,
+) -> Vec<(f64, f64)> {
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let distance = (dx * dx + dy * dy).sqrt();
+    if !distance.is_finite() || distance == 0.0 {
+        return vec![from, to];
+    }
+    let steps = preset.drag_step_count(distance);
+    let mut points = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let t = i as f64 / steps as f64;
+        // Cubic smoothstep ease-in-out: zero velocity at endpoints.
+        let eased = if preset == CursorSpeedPreset::Fast {
+            t
+        } else {
+            t * t * (3.0 - 2.0 * t)
+        };
+        points.push((from.0 + dx * eased, from.1 + dy * eased));
+    }
+    points[0] = from;
+    if let Some(last) = points.last_mut() {
+        *last = to;
+    }
+    points
+}

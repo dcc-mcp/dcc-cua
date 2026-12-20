@@ -41,9 +41,56 @@ pub(super) fn check_publication_deadline(limit: Option<Instant>) -> Result<(), F
     Ok(())
 }
 
+/// Sub-15ms thread-local waitable timer for short capture-exclusion retry sleeps
+/// without altering the global Windows system timer period (`timeBeginPeriod`).
+fn sleep_short_retry(duration: Duration) {
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows_sys::Win32::System::Threading::{
+        CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, INFINITE, SetWaitableTimer,
+        WaitForSingleObject,
+    };
+    const TIMER_MODIFY_STATE_AND_SYNCHRONIZE: u32 = 0x0010_0002;
+
+    struct ThreadRetryTimer(HANDLE);
+    impl Drop for ThreadRetryTimer {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                unsafe { CloseHandle(self.0) };
+            }
+        }
+    }
+    thread_local! {
+        static RETRY_TIMER: ThreadRetryTimer = ThreadRetryTimer(unsafe {
+            CreateWaitableTimerExW(
+                std::ptr::null(),
+                std::ptr::null(),
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_MODIFY_STATE_AND_SYNCHRONIZE,
+            )
+        });
+    }
+
+    if duration.is_zero() {
+        return;
+    }
+    let ticks_100ns = (duration.as_nanos() / 100).max(1).min(i64::MAX as u128) as i64;
+    let due_time = -ticks_100ns;
+    let slept = RETRY_TIMER.with(|timer| {
+        if timer.0.is_null() {
+            return false;
+        }
+        let armed =
+            unsafe { SetWaitableTimer(timer.0, &due_time, 0, None, std::ptr::null(), 0) != 0 };
+        armed && unsafe { WaitForSingleObject(timer.0, INFINITE) } == 0
+    });
+    if !slept {
+        thread::sleep(duration);
+    }
+}
+
 pub(super) fn wait_for_retry(deadline: Instant) {
     let remaining = deadline.saturating_duration_since(Instant::now());
-    thread::sleep(remaining.min(Duration::from_millis(1)));
+    sleep_short_retry(remaining.min(Duration::from_millis(1)));
 }
 
 /// The gate file is opened with `share_mode(0)`, so a live holder surfaces as
@@ -113,7 +160,7 @@ impl CrossProcessGate {
             {
                 Ok(file) => return Ok(Self { _file: file }),
                 Err(error) if is_retryable_gate_open_error(&error) && Instant::now() < deadline => {
-                    thread::sleep(Duration::from_millis(1));
+                    sleep_short_retry(Duration::from_millis(1));
                 }
                 Err(error) => {
                     let kind = error.kind();
@@ -722,7 +769,7 @@ pub(super) fn begin_input_cursor(
                 "registered cursor input exclusion was not acknowledged".into(),
             ));
         }
-        thread::sleep(Duration::from_millis(1));
+        sleep_short_retry(Duration::from_millis(1));
     }
     Ok(guard)
 }
@@ -785,7 +832,7 @@ pub(crate) fn wait_for_cursor_restorations(timeout: Duration) -> Result<(), Fenc
                 "owned cursor restoration was not acknowledged before cleanup".into(),
             ));
         }
-        thread::sleep(Duration::from_millis(1));
+        sleep_short_retry(Duration::from_millis(1));
     }
 }
 
