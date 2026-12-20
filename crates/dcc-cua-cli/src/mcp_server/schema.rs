@@ -126,6 +126,17 @@ pub(super) fn task_action_scope_schema() -> Value {
                 }
             },
             {
+                "title": "Exact-origin task-created tab cleanup",
+                "type": "object", "additionalProperties": false,
+                "required": ["action", "input_kind", "secret_input", "authorization_category", "browser_origin"],
+                "properties": {
+                    "action": {"const": "browser_extension_close_tab"},
+                    "input_kind": {"const": "browser"}, "secret_input": {"const": false},
+                    "authorization_category": {"const": "external_effect"},
+                    "browser_origin": {"type":"string", "minLength":1, "maxLength":2048, "pattern":"^https?://[^/?#@]+$"}
+                }
+            },
+            {
                 "title": "Semantic exact-window input",
                 "type": "object",
                 "additionalProperties": false,
@@ -344,7 +355,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         "description":"Explicit bounded passive exact-root preparation. Requires pixels_only, get_window_state, begin/state/stop, its closed action, and operator-owned DCC_CUA_CAPTURE_PREPARATION_JOURNAL_ROOT. Does not grant input or caller-selected journal/target; prepared snapshots mint no observation/input token."},
                     "allowed_methods": {
                         "type": "array",
-                        "description": "Closed Host methods. Extension calls require an exact task-authorized expected_origin. Read-only list_tab_groups, resolve_tab_in_group, and optional-tabs-permission list_open_tabs/claim_tab/activate_tab are scoped to the paired browser window. Resolve requires group and an exact url_hint; claim_tab requires exact tab_id, title, and url. Use expected_tab_id with browser_extension_pair after selecting an existing tab that needs pairing. Click requires semantic/external_effect scope; non-secret type requires semantic/content_change scope; paired navigation, file upload, and exact-origin auto-pairing require independent exact-origin browser_extension_navigate / browser_extension_set_input_files / browser_extension_pair external_effect scopes. All mutations require a fresh task-owned snapshot and foreground ready target.",
+                        "description": "Closed Host methods. Extension calls require an exact task-authorized expected_origin. Read-only list_tab_groups, resolve_tab_in_group, and optional-tabs-permission list_open_tabs/claim_tab/activate_tab are scoped to the paired browser window. Resolve requires group and an exact url_hint; claim_tab requires exact tab_id, title, and url. list_open_tabs includes read-only task-scoped opened_by; explicit close_tab requires tab_id, creation proof and a separate exact-origin browser_extension_close_tab browser/external_effect scope. Task stop never closes tabs automatically. Use expected_tab_id with browser_extension_pair after selecting an existing tab that needs pairing. Click requires semantic/external_effect scope; non-secret type requires semantic/content_change scope; paired navigation, file upload, and exact-origin auto-pairing require independent exact-origin browser_extension_navigate / browser_extension_set_input_files / browser_extension_pair external_effect scopes. Content mutations require a fresh task-owned snapshot and foreground ready target; tab cleanup revalidates recorded live tab identity.",
                         "minItems": 1,
                         "maxItems": MAX_ALLOWED_METHODS,
                         "uniqueItems": true,

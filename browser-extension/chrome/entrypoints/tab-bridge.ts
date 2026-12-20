@@ -173,7 +173,9 @@ export default defineUnlistedScript(() => {
   // Human-yield: gracefully soften Dango & retract paws on real user input (never intercepts events).
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     const onHumanActivity = (ev: Event) => {
-      if (!uxPrefs.humanYield || !ev.isTrusted || !state.sessionNonce) return;
+      if (!ev.isTrusted || !state.sessionNonce) return;
+      notifyBackground({ type: "dcc_cua_tab_human_activity" });
+      if (!uxPrefs.humanYield) return;
       const target = ev.target as { getAttribute?: (k: string) => string | null } | null;
       if (target?.getAttribute?.("data-dcc-cua-overlay") === "true") {
         return;
