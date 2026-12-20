@@ -153,6 +153,9 @@ impl<T: Transport> Bound<'_, T> {
             || root["projection"] != "control_names"
             || root["accessibility_available"] != true
             || root["degraded"] == true
+            // A checked click requires Windows UIA. Older Hosts did not
+            // report missing subtrees before filtering by control name.
+            || root["truncated"] != false
             || root.get("diff").is_some()
             || root["full_node_count"]
                 .as_u64()

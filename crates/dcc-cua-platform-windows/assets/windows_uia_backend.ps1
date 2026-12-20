@@ -454,17 +454,26 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     }
   }
   $children = [Collections.Generic.List[object]]::new()
-  if ($depth -lt $payload.max_depth -and $script:nodeCount -lt $payload.max_nodes) {
+  if ($depth -lt (Snapshot-Max-Depth) -and $script:nodeCount -lt $payload.max_nodes) {
     try {
       $items = $element.FindAll($ChildScope, $TrueCondition)
       for ($i = 0; $i -lt $items.Count; $i++) {
-        if ($script:nodeCount -ge $payload.max_nodes) { break }
+        if ($script:nodeCount -ge $payload.max_nodes) {
+          $script:snapshotTruncated = $true
+          break
+        }
         $child = $items.Item($i)
         # Chrome scope intentionally omits web Document content.
         if ($script:snapshotScope -eq "chrome" -and (Is-Document-Element $child)) { continue }
         $children.Add((Element-Raw $child ($depth + 1) "$path.$i" $effectivePolicyContext))
       }
-    } catch {}
+    } catch {
+      $script:snapshotTruncated = $true
+    }
+  } else {
+    # Do not query children past the budget, even to check for a leaf.
+    # A skipped subtree can contain a duplicate of a projected control.
+    $script:snapshotTruncated = $true
   }
   $policyCategory = Control-Policy-Category-From-Facts $policyFacts
   return [ordered]@{
@@ -851,27 +860,70 @@ function Should-Include-Related-Popup-From-Facts($facts) {
 
 function Find-Related-Popup-Roots([System.Windows.Automation.AutomationElement]$root) {
   $popups = @()
-  if ($null -eq $root) { return $popups }
+  if ($null -eq $root) {
+    $script:snapshotTruncated = $true
+    return $popups
+  }
   try {
     $rootHandle = [IntPtr]::new([long]$root.Current.NativeWindowHandle)
-    if ($rootHandle -eq [IntPtr]::Zero) { return $popups }
+    if ($rootHandle -eq [IntPtr]::Zero) {
+      $script:snapshotTruncated = $true
+      return $popups
+    }
     $expectedPid = [DccMcpNativeUi]::ResolveRealWindowProcessId($rootHandle)
     if ($expectedPid -eq 0) { $expectedPid = [uint32]$root.Current.ProcessId }
-    if ($expectedPid -eq 0) { return $popups }
-    $handles = [DccMcpNativeUi]::EnumRelatedPopupHandles($rootHandle, $expectedPid)
+    if ($expectedPid -eq 0) {
+      $script:snapshotTruncated = $true
+      return $popups
+    }
+    $enumeration = [DccMcpNativeUi]::EnumRelatedPopupHandles($rootHandle, $expectedPid)
+    if ($enumeration.Truncated) { $script:snapshotTruncated = $true }
+    $handles = $enumeration.Handles
     foreach ($popupHandle in $handles) {
       if ($popupHandle -eq [IntPtr]::Zero -or $popupHandle -eq $rootHandle) { continue }
       try {
         $popupEl = [System.Windows.Automation.AutomationElement]::FromHandle($popupHandle)
-        if ($null -eq $popupEl) { continue }
+        if ($null -eq $popupEl) {
+          $script:snapshotTruncated = $true
+          continue
+        }
         $popupRealPid = [DccMcpNativeUi]::ResolveRealWindowProcessId($popupHandle)
+        if ($popupRealPid -eq 0) {
+          $script:snapshotTruncated = $true
+          continue
+        }
         if ($popupRealPid -ne $expectedPid) { continue }
         if ($null -ne (Denied-Target-Reason $popupEl)) { continue }
         $popups += $popupEl
-      } catch {}
+      } catch {
+        $script:snapshotTruncated = $true
+      }
     }
-  } catch {}
+  } catch {
+    $script:snapshotTruncated = $true
+  }
   return $popups
+}
+
+function Get-Raw-Tree-Depth($node) {
+  if ($null -eq $node) { return 0 }
+  $children = @($node.children)
+  if ($children.Count -eq 0) { return 1 }
+  $maxChildDepth = 0
+  foreach ($child in $children) {
+    $maxChildDepth = [Math]::Max($maxChildDepth, (Get-Raw-Tree-Depth $child))
+  }
+  return 1 + $maxChildDepth
+}
+
+function Snapshot-Max-Depth() {
+  if ($null -ne $script:effectiveMaxDepth) { return $script:effectiveMaxDepth }
+  return [int]$payload.max_depth
+}
+
+function Test-Raw-Tree-Serialization-Risk($rawRoot, [int]$rootCount) {
+  $serializationDepth = (2 * (Get-Raw-Tree-Depth $rawRoot)) + $(if ($rootCount -gt 1) { 1 } else { 0 })
+  return $serializationDepth -ge 99
 }
 
 function Find-Scoped-Root() {
@@ -2090,6 +2142,12 @@ function Invoke-UiaRequest($requestPayload) {
     $script:scopeError = $null
     $script:rootTraversalStarted = $false
     $script:nodeCount = 0
+    $script:snapshotTruncated = $false
+    $requestedMaxDepth = [int]$requestPayload.max_depth
+    $script:effectiveMaxDepth = [Math]::Min($requestedMaxDepth, 40)
+    if ($requestedMaxDepth -gt $script:effectiveMaxDepth) {
+      $script:snapshotTruncated = $true
+    }
     $script:snapshotCached = $false
     $root = Find-Scoped-Root
     if ($null -eq $root) {
@@ -2207,6 +2265,7 @@ function Invoke-UiaRequest($requestPayload) {
           $cachedPopup = $relatedPopupRoots[$pIdx].GetUpdatedCache($SnapshotCacheRequest)
           $rawRoots += Element-Raw $cachedPopup 0 ("popup-$pIdx") (Get-Maya-Plugin-Warning-Context $relatedPopupRoots[$pIdx])
         } catch {
+          $script:snapshotTruncated = $true
           continue
         }
       }
@@ -2228,11 +2287,19 @@ function Invoke-UiaRequest($requestPayload) {
         children = $rawRoots
       }
     }
+    # ConvertTo-Json uses two nesting levels per UIA node.  At this boundary a
+    # deep tree can be silently replaced by a string before Rust sees it, so
+    # mark the snapshot incomplete before serialization rather than allowing a
+    # missing duplicate control to pass the fail-closed checks.
+    if (Test-Raw-Tree-Serialization-Risk $rawRoot $rawRoots.Count) {
+      $script:snapshotTruncated = $true
+    }
     $response = @{
       ok = $true
       root = $rawRoot
       focus_runtime_id = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
       node_count = $script:nodeCount
+      truncated = $script:snapshotTruncated
       related_popup_count = $relatedPopupRoots.Count
     }
     foreach ($key in @("document_title", "document_url", "focused_element", "selected_elements")) {
@@ -2284,6 +2351,6 @@ while ($true) {
     $response = @{ok = $false; error = "backend_error"; message = $_.Exception.Message}
   }
   $response.protocol_version = $ProtocolVersion
-  [Console]::Out.WriteLine(($response | ConvertTo-Json -Depth 64 -Compress))
+  [Console]::Out.WriteLine(($response | ConvertTo-Json -Depth 100 -Compress))
   [Console]::Out.Flush()
 }

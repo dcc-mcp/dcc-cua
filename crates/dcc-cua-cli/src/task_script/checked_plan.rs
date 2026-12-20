@@ -14,6 +14,8 @@ use super::MAX_SCRIPT_STEPS;
 use crate::{cli_args::HostRouteConfig, mcp_server::ScriptServerSession};
 
 mod execute;
+#[cfg(test)]
+mod tests;
 
 #[cfg(windows)]
 use crate::window_turn as turn;
