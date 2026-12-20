@@ -77,6 +77,78 @@ example as permission or expose a task's private credentials.
 
 ## Recover within the authorized task
 
+For an isolated browser task, grant the exact origins and browser methods in
+one start_task request. This complete read-only and navigation scope requires
+allowed_browser_origins for owned_browser_launch:
+
+~~~json
+{
+  "application_label": "ExampleBrowser",
+  "owned_browser_launch": {
+    "browser": "chromium",
+    "profile": "isolated_new"
+  },
+  "surface": "browser",
+  "observation_mode": "semantic",
+  "allowed_methods": ["browser_snapshot", "browser_navigate"],
+  "allowed_actions": [],
+  "allowed_browser_origins": ["https://example.com"]
+}
+~~~
+
+After start_task returns its task ID, browser methods use a request envelope
+inside params:
+
+~~~json
+{
+  "task_id": "<task_id>",
+  "method": "browser_snapshot",
+  "params": {
+    "request": {}
+  }
+}
+~~~
+
+Navigation uses the same envelope and an exact origin already present in
+allowed_browser_origins. Copy `target_id` and `tab_id` from the preceding
+successful `browser_snapshot` response:
+
+~~~json
+{
+  "task_id": "<task_id>",
+  "method": "browser_navigate",
+  "params": {
+    "request": {
+      "target_id": "<target_id>",
+      "tab_id": "<tab_id>",
+      "url": "https://example.com"
+    }
+  }
+}
+~~~
+
+For `session_refresh_required` with `phase=pre_dispatch` and
+`input_sent=not_sent`, refresh the upstream session with a `browser_snapshot`
+on the same task. For an owned-browser binding, `params: {"request": {}}` is
+the binding refresh form; browser tasks do not need or expose `refresh_session`.
+For an exact browser authorization, include the current identifiers instead:
+
+~~~json
+{
+  "request": {
+    "target_id": "<target_id>",
+    "tab_id": "<tab_id>"
+  }
+}
+~~~
+
+The exact-identifier form rebuilds the latest snapshot evidence, including the
+`snapshot_id` and element refs needed by `browser_click`, `browser_type`,
+`browser_download`, or `browser_activate_tab`. Wait for a successful fresh
+snapshot, revalidate its exact target, tab and authorized origin, then rebuild
+the refused request and explicitly retry it. If the snapshot fails, stop
+without replaying the mutation; the runtime does not retry input automatically.
+
 For `task_authorization_out_of_scope`, compare the refused target, method,
 action and origin with the task grant. If existing user authorization covers the
 missing step, create a correctly scoped replacement task and fresh observation;

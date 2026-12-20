@@ -704,7 +704,7 @@ impl TaskAuthorizationServer {
                 }
                 if allowed_browser_origins.is_empty() {
                     return Err(
-                        "owned browser tasks require at least one exact authorized browser origin"
+                        "owned browser tasks require at least one exact authorized browser origin in allowed_browser_origins"
                             .into(),
                     );
                 }
@@ -1107,6 +1107,8 @@ impl TaskAuthorizationServer {
             .filter(|value| value.is_object())
             .cloned()
             .ok_or_else(|| "task call params must be an object".to_owned())?;
+        // Preserve the established pre-dispatch validation order for all existing
+        // methods. Browser request typing is handled after task authorization.
         validate_task_method_params(&method, &params)?;
         self.validate_workflow_process(&proposal_id).await?;
         let proposal = self
@@ -1166,6 +1168,9 @@ impl TaskAuthorizationServer {
                     .into(),
             );
         }
+        // Browser request typing follows task lifetime, method scope, and start
+        // attestation checks so malformed input cannot hide authorization failures.
+        validate_browser_task_method_params(&method, &params)?;
         if method == "recording_start" {
             recording_audio::bind(
                 &mut params,
@@ -1609,6 +1614,25 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
                     | "browser_dialog"
             )
         )
+}
+
+fn validate_browser_task_method_params(method: &str, params: &Value) -> Result<(), String> {
+    if matches!(method, "browser_snapshot" | "browser_navigate") {
+        let request = params
+            .get("request")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| format!("{method} requires params.request object"))?;
+        match method {
+            "browser_snapshot" => {
+                serde_json::from_value::<dcc_cua_browser::BrowserSnapshotRequest>(request.clone())
+                    .map(|_| ())
+            }
+            _ => serde_json::from_value::<dcc_cua_browser::BrowserNavigateRequest>(request.clone())
+                .map(|_| ()),
+        }
+        .map_err(|error| format!("{method} params.request: {error}"))?;
+    }
+    Ok(())
 }
 
 fn validate_task_method_params(method: &str, params: &Value) -> Result<(), String> {
