@@ -1,4 +1,5 @@
 use super::{execute, parse};
+use rstest::rstest;
 use serde_json::{Value, json};
 
 struct Fixture {
@@ -29,11 +30,12 @@ impl execute::Transport for Fixture {
                         {"name":state,"role":"Text","offscreen":false}
                     ]
                 });
-                if let Some(cut) = if self.clicked {
+                let truncated = if self.clicked {
                     Some(self.last)
                 } else {
                     self.first
-                } {
+                };
+                if let Some(cut) = truncated {
                     root["truncated"] = json!(cut);
                 }
                 json!({"task_context":context,"type":"accessibility_snapshot",
@@ -50,8 +52,18 @@ impl execute::Transport for Fixture {
     }
 }
 
+#[rstest]
+#[case::legacy_host(None, false, 0, false)]
+#[case::partial_before(Some(true), false, 0, false)]
+#[case::partial_after(Some(false), true, 1, false)]
+#[case::complete(Some(false), false, 1, true)]
 #[tokio::test]
-async fn incomplete_trees_neither_authorize_a_click_nor_confirm_its_effect() {
+async fn incomplete_trees_neither_authorize_a_click_nor_confirm_its_effect(
+    #[case] first: Option<bool>,
+    #[case] last: bool,
+    #[case] actions: usize,
+    #[case] confirmed: bool,
+) {
     let button = json!({"name":"Next","role":"Button"});
     let plan = parse(
         &json!({
@@ -64,23 +76,16 @@ async fn incomplete_trees_neither_authorize_a_click_nor_confirm_its_effect() {
         .to_string(),
     )
     .unwrap();
-    for (first, last, actions, confirmed) in [
-        (None, false, 0, false),
-        (Some(true), false, 0, false),
-        (Some(false), true, 1, false),
-        (Some(false), false, 1, true),
-    ] {
-        let mut fixture = Fixture {
-            first,
-            last,
-            clicked: false,
-        };
-        let outcome = execute::drive(&plan, &mut fixture).await;
-        assert_eq!(outcome["ok"], confirmed);
-        assert_eq!(outcome["actions_requested"], actions);
-        assert_eq!(outcome["unconfirmed_action"], actions == 1 && !confirmed);
-        if !confirmed {
-            assert_eq!(outcome["reason"], "incomplete_observation");
-        }
+    let mut fixture = Fixture {
+        first,
+        last,
+        clicked: false,
+    };
+    let outcome = execute::drive(&plan, &mut fixture).await;
+    assert_eq!(outcome["ok"], confirmed);
+    assert_eq!(outcome["actions_requested"], actions);
+    assert_eq!(outcome["unconfirmed_action"], actions == 1 && !confirmed);
+    if !confirmed {
+        assert_eq!(outcome["reason"], "incomplete_observation");
     }
 }
