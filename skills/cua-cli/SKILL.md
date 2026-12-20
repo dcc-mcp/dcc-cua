@@ -21,6 +21,19 @@ metadata:
 
 # Standalone dcc-cua CLI
 
+## Runtime installation prerequisite
+
+Installing this skill only installs instructions; it does **not** include the
+`dcc-cua` runtime binary. Before using the skill, install the runtime and make
+the `dcc-cua` executable resolvable from `PATH` (or another supported runtime
+location). On a fresh machine, download the runtime from the releases below or
+install it with `dcc-mcp-cli components ensure dcc-cua` (also available as
+`dccmcp components ensure dcc-cua`). If it is already installed, use
+`dcc-cua update --apply` for an in-place update. The `dcc-mcp-cli` executable is
+distributed with `dcc-mcp-core` releases, while the `dcc-cua` runtime and its
+per-target `dcc-cua-install-manifest-<target>.json` are published in the
+[dcc-cua GitHub releases](https://github.com/dcc-mcp/dcc-cua/releases).
+
 Use the [decision-driven program interface](references/decision-programs.md) by
 default for complex application work. This includes long dependent sequences,
 browser DOM and form workflows, and coordination across independent windows or

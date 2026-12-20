@@ -1,7 +1,7 @@
 {
   "name": "dcc-cua-computer-use",
   "version": "0.11.1",
-  "description": "Default general exact-window DCC-CUA routing for complex DCC, browser, form, and background UI work, with editable modeling recipes.",
+  "description": "Default general exact-window DCC-CUA routing for complex DCC, browser, form, and background UI work, with editable modeling recipes. The plugin provides instructions and integration metadata; install the separately released dcc-cua runtime before use.",
   "author": {
     "name": "loonghao",
     "email": "hal.long@outlook.com",
