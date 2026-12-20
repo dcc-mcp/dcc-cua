@@ -66,11 +66,14 @@ fn style_and_actual_recipient_are_independent_requirements() {
         assert!(!passive_style(visible, PASS_THROUGH & !flag));
     }
     assert!(!passive_style(visible | WS_DISABLED, PASS_THROUGH));
-    assert!(passive_style(
-        visible | WS_DISABLED,
-        TOPMOST_PASS_THROUGH
-    ));
-    assert!(!passive_style(visible | WS_DISABLED, TOPMOST_PASS_THROUGH & !WS_EX_TRANSPARENT));
+    assert!(passive_style(visible | WS_DISABLED, TOPMOST_PASS_THROUGH));
+    assert!(!passive_style(visible, TOPMOST_PASS_THROUGH));
+    for flag in [WS_EX_LAYERED, WS_EX_TRANSPARENT, WS_EX_TOPMOST] {
+        assert!(!passive_style(
+            visible | WS_DISABLED,
+            TOPMOST_PASS_THROUGH & !flag
+        ));
+    }
     assert!(!passive_style(0, PASS_THROUGH));
     assert!(recipient_is_bound_window(
         5,

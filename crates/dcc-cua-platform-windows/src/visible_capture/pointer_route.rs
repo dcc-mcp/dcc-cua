@@ -28,7 +28,7 @@ fn passive_style(style: u32, extended: u32) -> bool {
     // Some system overlays, including the closed NVIDIA overlay surface, are
     // disabled topmost windows. They cannot activate or receive input, while
     // WS_EX_TRANSPARENT keeps the hit-test routed to the window underneath.
-    if extended & TOPMOST_PASS_THROUGH == TOPMOST_PASS_THROUGH {
+    if style & WS_DISABLED != 0 && extended & TOPMOST_PASS_THROUGH == TOPMOST_PASS_THROUGH {
         return true;
     }
     style & WS_DISABLED == 0 && extended & PASS_THROUGH == PASS_THROUGH
