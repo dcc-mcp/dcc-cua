@@ -6,6 +6,31 @@ use crate::{ComputerUseAction, ComputerUseMarker, ComputerUseToolStatus};
 
 use super::{windows_uia_tool_result, wrap_windows_uia_action_result};
 
+#[rstest]
+fn native_edit_readback_requires_platform_dispatch_proof() {
+    let mut action = ComputerUseAction {
+        action: "set_text".into(),
+        text: Some("fixture".into()),
+        delivery_mode: Some("background".into()),
+        ..Default::default()
+    };
+    let mut result = windows_uia_tool_result(json!({"success":true}));
+    assert!(!super::can_retain_readback(&action, &result));
+    result.value["windows_uia"] = json!({"native_edit_dispatched":true});
+    assert!(super::can_retain_readback(&action, &result));
+    result.value["status"] = json!("pending");
+    assert!(!super::can_retain_readback(&action, &result));
+    result.value["status"] = json!("succeeded");
+    action.expected_file_path = Some("fixture.txt".into());
+    assert!(!super::can_retain_readback(&action, &result));
+    action.expected_file_path = None;
+    action.delivery_mode = Some("foreground".into());
+    assert!(!super::can_retain_readback(&action, &result));
+    action.delivery_mode = Some("background".into());
+    result.value["success"] = json!(false);
+    assert!(!super::can_retain_readback(&action, &result));
+}
+
 fn sample_target() -> WindowTarget {
     WindowTarget {
         window_id: 77,

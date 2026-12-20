@@ -107,7 +107,7 @@ pub(crate) fn activation_completion_unknown(error: ComputerUseError) -> Computer
 }
 
 #[cfg(windows)]
-fn windows_platform_input_gate(
+pub(crate) fn windows_platform_input_gate(
     stage: &'static str,
 ) -> Result<(), dcc_cua_platform_windows::UiaError> {
     interactive_desktop::require_input_available().map_err(|error| {

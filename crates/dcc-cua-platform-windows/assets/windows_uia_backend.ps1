@@ -1165,6 +1165,41 @@ function Check-ElementEnabled($element) {
   return @{ ok = $true }
 }
 
+function Get-Native-Edit-Preparation-Route($info, $rootInfo, [long]$expectedHandle, [bool]$valuePatternAvailable, [bool]$canSetNativeEditText) {
+  # Identity drift invalidates the confirmed target. Properties that only make
+  # the fast path unsuitable continue through ordinary UIA.
+  if ([bool]$info.IsPassword -or [string]$info.ClassName -cne "Edit" -or
+      [int]$info.ProcessId -ne [int]$rootInfo.ProcessId -or
+      [long]$info.NativeWindowHandle -ne $expectedHandle) {
+    return @{ok = $false; error = "stale_observation"; message = "Native Edit identity changed."}
+  }
+  if (-not [bool]$info.IsEnabled -or -not [bool]$rootInfo.IsEnabled -or
+      [bool]$info.IsOffscreen -or
+      ($info.ControlType -ne [System.Windows.Automation.ControlType]::Edit -and
+       $info.ControlType -ne [System.Windows.Automation.ControlType]::Pane) -or
+      -not $canSetNativeEditText) {
+    return @{ok = $true; route = "uia_act"}
+  }
+  if ($valuePatternAvailable) {
+    return @{ok = $true; route = "value_pattern"}
+  }
+  return @{ok = $true; route = "native_edit"; handle = [long]$info.NativeWindowHandle; pid = [int]$info.ProcessId}
+}
+
+function Get-Native-Edit-Preparation-Route-From-Facts($facts) {
+  $info = [pscustomobject]@{
+    IsPassword = [bool]$facts.is_password; ClassName = [string]$facts.class_name
+    ProcessId = [int]$facts.process_id; NativeWindowHandle = [long]$facts.native_window_handle
+    IsEnabled = [bool]$facts.enabled; IsOffscreen = [bool]$facts.offscreen
+    ControlType = [string]$facts.control_type
+  }
+  $root = [pscustomobject]@{ ProcessId = [int]$facts.root_process_id; IsEnabled = [bool]$facts.root_enabled }
+  if ($info.ControlType -eq "ControlType.Edit") { $info.ControlType = [System.Windows.Automation.ControlType]::Edit }
+  elseif ($info.ControlType -eq "ControlType.Pane") { $info.ControlType = [System.Windows.Automation.ControlType]::Pane }
+  else { $info.ControlType = [System.Windows.Automation.ControlType]::Document }
+  return Get-Native-Edit-Preparation-Route $info $root ([long]$facts.expected_handle) ([bool]$facts.value_pattern) ([bool]$facts.can_set)
+}
+
 function Format-ActActionResponse($actionResult, $beforeFocus, $target) {
   if (-not [bool]$actionResult.ok) {
     $failedResponse = @{
@@ -2015,6 +2050,9 @@ function Invoke-UiaRequest($requestPayload) {
         "native_edit_set_text_allowed" {
           return @{ok = $true; result = Native-Edit-SetText-Allowed-From-Facts $requestPayload.facts}
         }
+        "native_edit_prepare_route" {
+          return @{ok = $true; result = Get-Native-Edit-Preparation-Route-From-Facts $requestPayload.facts}
+        }
         "evaluate_set_text_readback" {
           return @{ok = $true; result = Evaluate-SetText-Readback-From-Facts $requestPayload.facts}
         }
@@ -2067,7 +2105,7 @@ function Invoke-UiaRequest($requestPayload) {
     if ($null -ne $deniedTargetReason) {
       return @{ok = $false; error = "permission_denied"; message = $deniedTargetReason}
     }
-    if ($payload.mode -eq "act") {
+    if ($payload.mode -eq "act" -or $payload.mode -eq "prepare_native_edit") {
       $controlId = [string]$payload.action.control_id
       $cacheKey = Control-Cache-Key $controlId
       $cachedPath = $script:controlPathCache[$cacheKey]
@@ -2117,6 +2155,18 @@ function Invoke-UiaRequest($requestPayload) {
       $deniedActionTargetReason = Denied-Action-Target-Reason $actionRoot $target
       if ($null -ne $deniedActionTargetReason) {
         return @{ok = $false; error = "permission_denied"; message = $deniedActionTargetReason}
+      }
+      # No input on this path. Apply all normal live UIA policy checks above,
+      # then authorize only the direct native Edit fallback for this request.
+      if ($payload.mode -eq "prepare_native_edit") {
+        $info = $target.Current
+        $handle = [IntPtr]::new([long]$info.NativeWindowHandle)
+        if ($payload.action.action -ne "set_text" -or $payload.action.delivery_mode -ne "background") {
+          return @{ok = $true; route = "uia_act"}
+        }
+        $pattern = $null
+        $hasValuePattern = $target.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)
+        return Get-Native-Edit-Preparation-Route $info $root.Current ([long]$payload.expected_fence.native_window_handle) $hasValuePattern ([DccMcpNativeUi]::CanSetNativeEditText($handle, [uint32]$info.ProcessId))
       }
       $actionResult = Invoke-Action -element $target -scopedRoot $root
       return Format-ActActionResponse $actionResult $beforeFocus $target

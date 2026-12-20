@@ -214,6 +214,57 @@ fn native_edit_set_text_policy_requires_visible_enabled_non_password_edit_handle
 }
 
 #[rstest]
+fn native_edit_prepare_routes_only_identity_drift_to_stale() {
+    let _guard = policy_fixture_test_guard();
+    let mut worker = UiaWorker::start().expect("start native edit route fixture worker");
+    for (name, change, expected) in [
+        ("readonly", json!({"can_set": false}), "uia_act"),
+        ("disabled", json!({"enabled": false}), "uia_act"),
+        ("offscreen", json!({"offscreen": true}), "uia_act"),
+        (
+            "document",
+            json!({"control_type": "ControlType.Document"}),
+            "uia_act",
+        ),
+        (
+            "value_pattern",
+            json!({"value_pattern": true}),
+            "value_pattern",
+        ),
+        ("native", json!({}), "native_edit"),
+    ] {
+        let mut facts = json!({
+            "is_password": false, "class_name": "Edit", "process_id": 42,
+            "native_window_handle": 71, "enabled": true, "offscreen": false,
+            "control_type": "ControlType.Edit", "root_process_id": 42,
+            "root_enabled": true, "expected_handle": 71,
+            "value_pattern": false, "can_set": true
+        });
+        for (key, value) in change.as_object().expect("fixture change object") {
+            facts[key] = value.clone();
+        }
+        let response = evaluate_policy_fixture(
+            &mut worker,
+            json!({"operation": "native_edit_prepare_route", "facts": facts}),
+        )
+        .expect("native edit route fixture response");
+        assert_eq!(response["result"]["route"], expected, "case {name}");
+    }
+    let response = evaluate_policy_fixture(
+        &mut worker,
+        json!({"operation": "native_edit_prepare_route", "facts": {
+            "is_password": false, "class_name": "Edit", "process_id": 43,
+            "native_window_handle": 71, "enabled": true, "offscreen": false,
+            "control_type": "ControlType.Edit", "root_process_id": 42,
+            "root_enabled": true, "expected_handle": 71,
+            "value_pattern": false, "can_set": true
+        }}),
+    )
+    .expect("native edit stale route fixture response");
+    assert_eq!(response["result"]["error"], "stale_observation");
+}
+
+#[rstest]
 fn file_dialog_live_tree_uses_the_scoped_native_edit_and_full_combo_name() {
     use std::os::windows::process::CommandExt;
     use std::process::Command;

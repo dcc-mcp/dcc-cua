@@ -354,17 +354,28 @@ impl UiaSession {
     }
 
     pub fn perform(&mut self, action: &UiaAction) -> Result<Value, UiaError> {
-        self.perform_inner(action, false)
+        self.perform_inner(action, false, None)
+    }
+
+    /// Opt-in split dispatch. The caller must recheck interruption and the
+    /// desktop immediately before the native Edit mutation.
+    pub fn perform_with_edit_gate(
+        &mut self,
+        action: &UiaAction,
+        gate: &dyn Fn() -> Result<(), UiaError>,
+    ) -> Result<Value, UiaError> {
+        self.perform_inner(action, false, Some(gate))
     }
 
     pub fn perform_batch_step(&mut self, action: &UiaAction) -> Result<Value, UiaError> {
-        self.perform_inner(action, true)
+        self.perform_inner(action, true, None)
     }
 
     fn perform_inner(
         &mut self,
         action: &UiaAction,
         preserve_snapshot: bool,
+        edit_gate: Option<&dyn Fn() -> Result<(), UiaError>>,
     ) -> Result<Value, UiaError> {
         let history = &self.previous_snapshot;
         let state = self.snapshot.as_ref().ok_or_else(|| {
@@ -396,7 +407,7 @@ impl UiaSession {
         let action_name = normalized_action(&action.action)?;
         let delivery_mode = action.delivery_mode.as_deref().unwrap_or("background");
         let foreground_before = unsafe { GetForegroundWindow() } as usize;
-        let payload = json!({
+        let mut payload = json!({
             "mode": "act",
             "scope": self.scope(true),
             // Action lookup walks from the window root, while document-scoped
@@ -411,7 +422,6 @@ impl UiaSession {
                 "control_id": fence.control_id,
                 "action": action_name,
                 "delivery_mode": delivery_mode,
-                "text": action.text.as_deref().unwrap_or(""),
                 "checked": action.checked.unwrap_or(false),
                 "expected_file_path": action.expected_file_path,
                 "expected_filter": action.expected_filter,
@@ -421,7 +431,34 @@ impl UiaSession {
         let cursor_before = (delivery_mode == "background")
             .then(physical_cursor_position)
             .flatten();
-        let raw = self.request(&payload);
+        let mut native_edit_sent = false;
+        let raw = if let Some(gate) = edit_gate
+            && native_edit::eligible(self.target, &fence, action)
+            && native_edit::preflight(self.target, fence.native_window_handle as _)
+        {
+            payload["mode"] = json!("prepare_native_edit");
+            self.request(&payload).and_then(|proof| {
+                ensure_ok(&proof)?;
+                if proof["route"] != "native_edit" {
+                    payload["mode"] = json!("act");
+                    payload["action"]["text"] = json!(action.text);
+                    gate()?;
+                    return self.request(&payload);
+                }
+                let response = native_edit::dispatch(
+                    self.target,
+                    &fence,
+                    action.text.as_deref().unwrap(),
+                    &proof,
+                    gate,
+                )?;
+                native_edit_sent = true;
+                Ok(response)
+            })
+        } else {
+            payload["action"]["text"] = json!(action.text.as_deref().unwrap_or(""));
+            self.request(&payload)
+        };
         // Provider implementations may activate their window even when the
         // UIA client suppressed automatic focus. Observe this before restoration.
         let target_took_focus = if delivery_mode == "background" {
@@ -472,6 +509,9 @@ impl UiaSession {
                 return Err(error);
             }
         };
+        if native_edit_sent {
+            result["native_edit_dispatched"] = json!(true);
+        }
         if let Some(taken) = target_took_focus {
             result["target_foreground_before_restore"] = json!(taken);
             // This is an endpoint observation, distinct from the no-SendInput
@@ -1662,6 +1702,7 @@ pub(crate) struct UiaWorker {
 }
 
 mod buddy_channel;
+mod native_edit;
 mod uia_shell;
 
 impl UiaWorker {
