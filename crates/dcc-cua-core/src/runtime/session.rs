@@ -1519,10 +1519,10 @@ impl ComputerUseSession {
                     "bounds": target.bounds,
                 }));
             }
-            return Err(ComputerUseError::new(
+            Err(ComputerUseError::new(
                 ComputerUseErrorCode::TargetUnavailable,
                 "no exact window target is bound for lease inspection",
-            ));
+            ))
         }
         #[cfg(not(windows))]
         {
