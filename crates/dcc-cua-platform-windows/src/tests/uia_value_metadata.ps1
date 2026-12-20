@@ -16,7 +16,7 @@ $functions = @(
   "Maya-Plugin-Warning-Allow-Name", "Looks-Like-Maya-Warning-QDialog",
   "Maya-Plugin-Warning-Context-From-Facts", "Get-Maya-Plugin-Warning-Context",
   "Control-Policy-Category-From-Facts", "Control-Policy-Tier-From-Facts", "Control-Policy-Tier-From-Category",
-  "Get-Raw-Tree-Depth", "Test-Raw-Tree-Serialization-Risk"
+  "Get-Raw-Tree-Depth", "Test-Raw-Tree-Serialization-Risk", "Snapshot-Max-Depth"
 )
 foreach ($function in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
   if ($function.Name -in $functions) {
@@ -189,14 +189,22 @@ function New-Depth-Fixture([int]$levels) {
   }
   return $node
 }
-$singleDepth32 = New-Depth-Fixture 32
-if (-not (Test-Raw-Tree-Serialization-Risk $singleDepth32 1)) {
-  throw "Single-root depth 32 must be marked incomplete before JSON serialization"
+$singleDepth50 = New-Depth-Fixture 50
+if (-not (Test-Raw-Tree-Serialization-Risk $singleDepth50 1)) {
+  throw "Single-root depth 50 must be marked incomplete before JSON serialization"
 }
-$multiRoot = [pscustomobject]@{ children = @( (New-Depth-Fixture 30), (New-Depth-Fixture 30) ) }
+$multiRoot = [pscustomobject]@{ children = @( (New-Depth-Fixture 49), (New-Depth-Fixture 49) ) }
 if (-not (Test-Raw-Tree-Serialization-Risk $multiRoot 2)) {
-  throw "Multi-root depth 31 must be marked incomplete before JSON serialization"
+  throw "Multi-root depth 50 must be marked incomplete before JSON serialization"
 }
 if (Test-Raw-Tree-Serialization-Risk (New-Depth-Fixture 4) 1) {
   throw "Shallow trees must not be marked incomplete"
+}
+$serializedDeepTree = (New-Depth-Fixture 32) | ConvertTo-Json -Depth 100 -Compress | ConvertFrom-Json
+$cursor = $serializedDeepTree
+for ($index = 1; $index -lt 32; $index++) {
+  if ($cursor -is [string] -or $null -eq $cursor.children) {
+    throw "Depth-32 tree was stringified during JSON serialization"
+  }
+  $cursor = @($cursor.children)[0]
 }

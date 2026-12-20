@@ -454,7 +454,7 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     }
   }
   $children = [Collections.Generic.List[object]]::new()
-  if ($depth -lt $payload.max_depth -and $script:nodeCount -lt $payload.max_nodes) {
+  if ($depth -lt (Snapshot-Max-Depth) -and $script:nodeCount -lt $payload.max_nodes) {
     try {
       $items = $element.FindAll($ChildScope, $TrueCondition)
       for ($i = 0; $i -lt $items.Count; $i++) {
@@ -916,9 +916,14 @@ function Get-Raw-Tree-Depth($node) {
   return 1 + $maxChildDepth
 }
 
+function Snapshot-Max-Depth() {
+  if ($null -ne $script:effectiveMaxDepth) { return $script:effectiveMaxDepth }
+  return [int]$payload.max_depth
+}
+
 function Test-Raw-Tree-Serialization-Risk($rawRoot, [int]$rootCount) {
   $serializationDepth = (2 * (Get-Raw-Tree-Depth $rawRoot)) + $(if ($rootCount -gt 1) { 1 } else { 0 })
-  return $serializationDepth -ge 63
+  return $serializationDepth -ge 99
 }
 
 function Find-Scoped-Root() {
@@ -2100,6 +2105,11 @@ function Invoke-UiaRequest($requestPayload) {
     $script:rootTraversalStarted = $false
     $script:nodeCount = 0
     $script:snapshotTruncated = $false
+    $requestedMaxDepth = [int]$requestPayload.max_depth
+    $script:effectiveMaxDepth = [Math]::Min($requestedMaxDepth, 40)
+    if ($requestedMaxDepth -gt $script:effectiveMaxDepth) {
+      $script:snapshotTruncated = $true
+    }
     $script:snapshotCached = $false
     $root = Find-Scoped-Root
     if ($null -eq $root) {
@@ -2291,6 +2301,6 @@ while ($true) {
     $response = @{ok = $false; error = "backend_error"; message = $_.Exception.Message}
   }
   $response.protocol_version = $ProtocolVersion
-  [Console]::Out.WriteLine(($response | ConvertTo-Json -Depth 64 -Compress))
+  [Console]::Out.WriteLine(($response | ConvertTo-Json -Depth 100 -Compress))
   [Console]::Out.Flush()
 }

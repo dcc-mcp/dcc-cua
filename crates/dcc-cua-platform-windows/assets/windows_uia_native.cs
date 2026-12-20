@@ -168,8 +168,8 @@ public static class DccMcpNativeUi {
   }
 
   public sealed class RelatedPopupEnumeration {
-    public IntPtr[] Handles { get; }
-    public bool Truncated { get; }
+    public readonly IntPtr[] Handles;
+    public readonly bool Truncated;
 
     public RelatedPopupEnumeration(IntPtr[] handles, bool truncated) {
       Handles = handles;
@@ -203,14 +203,20 @@ public static class DccMcpNativeUi {
       if (IsExcludedShellClass(className)) {
         return true;
       }
-      NativeRect rect;
-      if (!GetWindowRect(hwnd, out rect) || rect.Right <= rect.Left || rect.Bottom <= rect.Top) {
-        truncated = true;
-        return true;
-      }
       IntPtr owner = GetWindow(hwnd, GetWindowOwner);
       bool isOwned = owner == targetHwnd;
       bool isStandardMenu = String.Equals(className, "#32768", StringComparison.Ordinal);
+      if (!isOwned && !isStandardMenu) {
+        return true;
+      }
+      NativeRect rect;
+      if (!GetWindowRect(hwnd, out rect)) {
+        truncated = true;
+        return true;
+      }
+      if (rect.Right <= rect.Left || rect.Bottom <= rect.Top) {
+        return true;
+      }
       if (isOwned || (isStandardMenu && RectsIntersect(targetRect, rect))) {
         if (results.Count >= MaxRelatedPopups) {
           truncated = true;
