@@ -71,3 +71,10 @@ fn normalize_exposes_roles_and_native_edit_value() {
     assert_eq!(element["role"], "Edit");
     assert_eq!(element["value"], "C:/pic.png");
 }
+
+#[rstest]
+#[case(json!("System.Collections.Specialized.OrderedDictionary"))]
+#[case(json!({"children": "truncated"}))]
+fn normalize_rejects_malformed_tree_nodes(#[case] root: serde_json::Value) {
+    assert!(normalize(&json!({"root": root})).is_err());
+}

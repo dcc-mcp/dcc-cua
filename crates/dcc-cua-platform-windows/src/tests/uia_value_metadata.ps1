@@ -15,7 +15,8 @@ $functions = @(
   "Element-Raw", "Is-Common-Save-Label",
   "Maya-Plugin-Warning-Allow-Name", "Looks-Like-Maya-Warning-QDialog",
   "Maya-Plugin-Warning-Context-From-Facts", "Get-Maya-Plugin-Warning-Context",
-  "Control-Policy-Category-From-Facts", "Control-Policy-Tier-From-Facts", "Control-Policy-Tier-From-Category"
+  "Control-Policy-Category-From-Facts", "Control-Policy-Tier-From-Facts", "Control-Policy-Tier-From-Category",
+  "Get-Raw-Tree-Depth", "Test-Raw-Tree-Serialization-Risk"
 )
 foreach ($function in $ast.FindAll({ param($node) $node -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $false)) {
   if ($function.Name -in $functions) {
@@ -180,3 +181,22 @@ $script:nodeCount = 0
 $script:snapshotTruncated = $false
 $null = Element-Raw $root 0 "0"
 if (-not $script:snapshotTruncated) { throw "Missing provider failure signal" }
+
+function New-Depth-Fixture([int]$levels) {
+  $node = [pscustomobject]@{}
+  for ($index = 1; $index -lt $levels; $index++) {
+    $node = [pscustomobject]@{ children = @($node) }
+  }
+  return $node
+}
+$singleDepth32 = New-Depth-Fixture 32
+if (-not (Test-Raw-Tree-Serialization-Risk $singleDepth32 1)) {
+  throw "Single-root depth 32 must be marked incomplete before JSON serialization"
+}
+$multiRoot = [pscustomobject]@{ children = @( (New-Depth-Fixture 30), (New-Depth-Fixture 30) ) }
+if (-not (Test-Raw-Tree-Serialization-Risk $multiRoot 2)) {
+  throw "Multi-root depth 31 must be marked incomplete before JSON serialization"
+}
+if (Test-Raw-Tree-Serialization-Risk (New-Depth-Fixture 4) 1) {
+  throw "Shallow trees must not be marked incomplete"
+}

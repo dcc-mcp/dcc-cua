@@ -860,27 +860,65 @@ function Should-Include-Related-Popup-From-Facts($facts) {
 
 function Find-Related-Popup-Roots([System.Windows.Automation.AutomationElement]$root) {
   $popups = @()
-  if ($null -eq $root) { return $popups }
+  if ($null -eq $root) {
+    $script:snapshotTruncated = $true
+    return $popups
+  }
   try {
     $rootHandle = [IntPtr]::new([long]$root.Current.NativeWindowHandle)
-    if ($rootHandle -eq [IntPtr]::Zero) { return $popups }
+    if ($rootHandle -eq [IntPtr]::Zero) {
+      $script:snapshotTruncated = $true
+      return $popups
+    }
     $expectedPid = [DccMcpNativeUi]::ResolveRealWindowProcessId($rootHandle)
     if ($expectedPid -eq 0) { $expectedPid = [uint32]$root.Current.ProcessId }
-    if ($expectedPid -eq 0) { return $popups }
-    $handles = [DccMcpNativeUi]::EnumRelatedPopupHandles($rootHandle, $expectedPid)
+    if ($expectedPid -eq 0) {
+      $script:snapshotTruncated = $true
+      return $popups
+    }
+    $enumeration = [DccMcpNativeUi]::EnumRelatedPopupHandles($rootHandle, $expectedPid)
+    if ($enumeration.Truncated) { $script:snapshotTruncated = $true }
+    $handles = $enumeration.Handles
     foreach ($popupHandle in $handles) {
       if ($popupHandle -eq [IntPtr]::Zero -or $popupHandle -eq $rootHandle) { continue }
       try {
         $popupEl = [System.Windows.Automation.AutomationElement]::FromHandle($popupHandle)
-        if ($null -eq $popupEl) { continue }
+        if ($null -eq $popupEl) {
+          $script:snapshotTruncated = $true
+          continue
+        }
         $popupRealPid = [DccMcpNativeUi]::ResolveRealWindowProcessId($popupHandle)
+        if ($popupRealPid -eq 0) {
+          $script:snapshotTruncated = $true
+          continue
+        }
         if ($popupRealPid -ne $expectedPid) { continue }
         if ($null -ne (Denied-Target-Reason $popupEl)) { continue }
         $popups += $popupEl
-      } catch {}
+      } catch {
+        $script:snapshotTruncated = $true
+      }
     }
-  } catch {}
+  } catch {
+    $script:snapshotTruncated = $true
+  }
   return $popups
+}
+
+function Get-Raw-Tree-Depth($node) {
+  if ($null -eq $node) { return 0 }
+  $children = @($node.children)
+  if ($children.Count -eq 0) { return 1 }
+  $maxChildDepth = 0
+  foreach ($child in $children) {
+    $maxChildDepth = [Math]::Max($maxChildDepth, (Get-Raw-Tree-Depth $child))
+  }
+  return 1 + $maxChildDepth
+}
+
+function Test-Raw-Tree-Serialization-Risk($rawRoot, [int]$rootCount) {
+  $serializationDepth = (2 * (Get-Raw-Tree-Depth $rawRoot)) + $(if ($rootCount -gt 1) { 1 } else { 0 })
+  return $serializationDepth -ge 63
 }
 
 function Find-Scoped-Root() {
@@ -2188,6 +2226,13 @@ function Invoke-UiaRequest($requestPayload) {
         control_type = [string][System.Windows.Automation.ControlType]::Group.ProgrammaticName
         children = $rawRoots
       }
+    }
+    # ConvertTo-Json uses two nesting levels per UIA node.  At this boundary a
+    # deep tree can be silently replaced by a string before Rust sees it, so
+    # mark the snapshot incomplete before serialization rather than allowing a
+    # missing duplicate control to pass the fail-closed checks.
+    if (Test-Raw-Tree-Serialization-Risk $rawRoot $rawRoots.Count) {
+      $script:snapshotTruncated = $true
     }
     $response = @{
       ok = $true

@@ -48,7 +48,7 @@ pub(crate) fn normalize(raw: &Value) -> Result<(Value, SnapshotState), UiaError>
     let snapshot_id = Uuid::new_v4().simple().to_string();
     let mut elements = Vec::new();
     let mut fences = Vec::new();
-    flatten(root, 0, &snapshot_id, &mut elements, &mut fences);
+    flatten(root, 0, &snapshot_id, &mut elements, &mut fences)?;
     let node_count = elements.len();
     let mut value = json!({
         "accessibility_available": true,
@@ -87,7 +87,12 @@ fn flatten(
     snapshot_id: &str,
     elements: &mut Vec<Value>,
     fences: &mut Vec<ElementFence>,
-) {
+) -> Result<(), UiaError> {
+    if !node.is_object() {
+        return Err(UiaError::OperationFailed(
+            "snapshot contains a non-object UIA node".into(),
+        ));
+    }
     let index = elements.len() as u32;
     let runtime_id = string(node, "runtime_id");
     let fallback_path = string(node, "fallback_path");
@@ -171,7 +176,10 @@ fn flatten(
     element.insert("backend".into(), json!("windows_uia"));
     elements.push(Value::Object(element));
 
-    if let Some(children) = node.get("children").and_then(Value::as_array) {
+    if let Some(children_value) = node.get("children") {
+        let children = children_value.as_array().ok_or_else(|| {
+            UiaError::OperationFailed("snapshot node children must be an array".into())
+        })?;
         for child in children {
             flatten(
                 child,
@@ -179,9 +187,10 @@ fn flatten(
                 snapshot_id,
                 elements,
                 fences,
-            );
+            )?;
         }
     }
+    Ok(())
 }
 
 /// Resolve an element token to an index in `state` (the current snapshot).

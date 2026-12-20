@@ -125,6 +125,7 @@ fn snapshot_normalization_carries_document_metadata_and_selection() {
 #[rstest]
 fn powershell_backend_supports_document_scope_and_summary_metadata() {
     let backend = include_str!("../../assets/windows_uia_backend.ps1");
+    let native = include_str!("../../assets/windows_uia_native.cs");
     assert!(backend.contains("function Snapshot-Scope-Roots"));
     assert!(backend.contains("function Document-Metadata"));
     assert!(backend.contains("function Find-Documents"));
@@ -149,6 +150,11 @@ fn powershell_backend_supports_document_scope_and_summary_metadata() {
     let windows_source = include_str!("../../src/windows.rs");
     assert!(windows_source.contains("\"max_depth\": 256"));
     assert!(backend.contains("if ($depth -ge $payload.max_depth) { return $null }"));
+    assert!(backend.contains("Get-Raw-Tree-Depth"));
+    assert!(backend.contains("Test-Raw-Tree-Serialization-Risk"));
+    assert!(backend.contains("$enumeration.Truncated"));
+    assert!(native.contains("class RelatedPopupEnumeration"));
+    assert!(native.contains("truncated = true"));
 }
 
 #[rstest]
