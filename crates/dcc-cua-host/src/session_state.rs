@@ -688,6 +688,7 @@ pub(super) struct HostDesktopSession {
     pub(super) interrupted: bool,
     pub(super) session: ComputerUseDesktopSession,
     pub(super) latest_shared_image: Option<SharedImage>,
+    pub(super) remote_lease: Option<crate::remote_lease::DesktopLease>,
 }
 
 #[derive(Clone)]

@@ -18,6 +18,7 @@ mod extension_input;
 mod in_process_qt;
 mod policy_confirmation;
 mod recording_audio;
+mod remote_lease;
 mod request_contract;
 mod request_handler;
 mod secret_vault;
@@ -406,6 +407,16 @@ enum Request {
         grant: TaskGrant,
     },
     DesktopSessionSnapshot {
+        session_id: String,
+        task_grant_id: String,
+        desktop_capability: String,
+    },
+    DesktopSessionPreflight {
+        session_id: String,
+        task_grant_id: String,
+        desktop_capability: String,
+    },
+    RebindDesktopSession {
         session_id: String,
         task_grant_id: String,
         desktop_capability: String,

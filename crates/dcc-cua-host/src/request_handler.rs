@@ -231,6 +231,34 @@ async fn handle_request_inner(
             )
             .await
         }
+        Request::DesktopSessionPreflight {
+            session_id,
+            task_grant_id,
+            desktop_capability,
+        } => {
+            desktop_session::handle_desktop_session_preflight(
+                desktop_sessions,
+                session_id,
+                task_grant_id,
+                desktop_capability,
+            )
+            .await
+        }
+        Request::RebindDesktopSession {
+            session_id,
+            task_grant_id,
+            desktop_capability,
+        } => {
+            desktop_session::handle_rebind_desktop_session(
+                desktop_sessions,
+                mode,
+                session_id,
+                task_grant_id,
+                desktop_capability,
+                buddy_client,
+            )
+            .await
+        }
         Request::ExecuteDesktopAction {
             session_id,
             task_grant_id,

@@ -26,6 +26,13 @@ pub(crate) fn diagnostic() -> Value {
     platform_managed_diagnostic()
 }
 
+/// Return the read-only interactive desktop probe used by remote session
+/// continuity checks. Callers must treat this as diagnostic evidence only;
+/// it never grants foreground or input authority.
+pub fn interactive_desktop_diagnostic() -> Value {
+    diagnostic()
+}
+
 #[cfg(any(not(windows), test))]
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

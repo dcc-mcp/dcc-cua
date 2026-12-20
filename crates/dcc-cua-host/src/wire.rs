@@ -23,32 +23,46 @@ pub(super) fn target_wire(target: &Value) -> Value {
 
 pub(super) fn error_code(error: &HostError) -> &'static str {
     match error {
-        HostError::ComputerUse(error) => match error.code {
-            ComputerUseErrorCode::StaleObservation => "stale_observation",
-            ComputerUseErrorCode::UserInterrupted => "user_interrupted",
-            ComputerUseErrorCode::InvalidTarget => "invalid_target",
-            ComputerUseErrorCode::TargetMinimized => "target_minimized",
-            ComputerUseErrorCode::TargetUnavailable => "target_unavailable",
-            ComputerUseErrorCode::TargetModalChanged => "target_modal_changed",
-            ComputerUseErrorCode::BrowserRefused => "browser_refused",
-            ComputerUseErrorCode::ClipboardRefused => "clipboard_refused",
-            ComputerUseErrorCode::RecordingRefused => "recording_refused",
-            ComputerUseErrorCode::CaptureFailed => "capture_failed",
-            ComputerUseErrorCode::BlankCapture => "blank_capture",
-            ComputerUseErrorCode::InteractiveDesktopUnavailable => {
-                "interactive_desktop_unavailable"
+        HostError::ComputerUse(error) => {
+            if error
+                .details
+                .as_ref()
+                .and_then(|details| details.recovery_reason.as_ref())
+                .is_some()
+            {
+                return "fresh_observation_required";
             }
-            ComputerUseErrorCode::InputFailed => "input_failed",
-            ComputerUseErrorCode::SessionRefreshRequired => "session_refresh_required",
-            ComputerUseErrorCode::CompletionUnknown => "completion_unknown",
-            ComputerUseErrorCode::InvalidAction => "invalid_request",
-            ComputerUseErrorCode::UnsupportedAction => "unsupported_action",
-            ComputerUseErrorCode::MissingWindow => "target_unavailable",
-            ComputerUseErrorCode::BackendUnavailable => "backend_unavailable",
-            ComputerUseErrorCode::OverlayExclusionUnavailable => "overlay_exclusion_unavailable",
-            ComputerUseErrorCode::NoAccessibilityProvider => "no_accessibility_provider",
-            ComputerUseErrorCode::ForegroundActivationRefused => "foreground_activation_refused",
-        },
+            match error.code {
+                ComputerUseErrorCode::StaleObservation => "stale_observation",
+                ComputerUseErrorCode::UserInterrupted => "user_interrupted",
+                ComputerUseErrorCode::InvalidTarget => "invalid_target",
+                ComputerUseErrorCode::TargetMinimized => "target_minimized",
+                ComputerUseErrorCode::TargetUnavailable => "target_unavailable",
+                ComputerUseErrorCode::TargetModalChanged => "target_modal_changed",
+                ComputerUseErrorCode::BrowserRefused => "browser_refused",
+                ComputerUseErrorCode::ClipboardRefused => "clipboard_refused",
+                ComputerUseErrorCode::RecordingRefused => "recording_refused",
+                ComputerUseErrorCode::CaptureFailed => "capture_failed",
+                ComputerUseErrorCode::BlankCapture => "blank_capture",
+                ComputerUseErrorCode::InteractiveDesktopUnavailable => {
+                    "interactive_desktop_unavailable"
+                }
+                ComputerUseErrorCode::InputFailed => "input_failed",
+                ComputerUseErrorCode::SessionRefreshRequired => "session_refresh_required",
+                ComputerUseErrorCode::CompletionUnknown => "completion_unknown",
+                ComputerUseErrorCode::InvalidAction => "invalid_request",
+                ComputerUseErrorCode::UnsupportedAction => "unsupported_action",
+                ComputerUseErrorCode::MissingWindow => "target_unavailable",
+                ComputerUseErrorCode::BackendUnavailable => "backend_unavailable",
+                ComputerUseErrorCode::OverlayExclusionUnavailable => {
+                    "overlay_exclusion_unavailable"
+                }
+                ComputerUseErrorCode::NoAccessibilityProvider => "no_accessibility_provider",
+                ComputerUseErrorCode::ForegroundActivationRefused => {
+                    "foreground_activation_refused"
+                }
+            }
+        }
         HostError::Io(_) | HostError::EndpointHijacked { .. } => "backend_unavailable",
         HostError::CodedProtocol { code, .. } => code.as_wire_code(),
         HostError::Protocol(_) => "invalid_request",

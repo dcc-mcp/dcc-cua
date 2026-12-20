@@ -104,6 +104,7 @@ pub(super) async fn handle_open_desktop_session(
             interrupted: false,
             session,
             latest_shared_image: None,
+            remote_lease: None,
         },
     );
     Ok((
@@ -151,6 +152,16 @@ pub(super) async fn handle_desktop_session_snapshot(
         }
     };
     let current_observation_id = snapshot.observation_id.clone();
+    let probe = dcc_cua_core::interactive_desktop_diagnostic();
+    if let Some(lease) = host.remote_lease.as_mut() {
+        lease.rebind(&probe, &snapshot.state, current_observation_id.clone());
+    } else {
+        host.remote_lease = Some(crate::remote_lease::DesktopLease::new(
+            &probe,
+            &snapshot.state,
+            current_observation_id.clone(),
+        ));
+    }
     let (image, attachment) = match mode {
         SnapshotTransport::SharedMemory => {
             let shared = SharedImage::from_bytes(&snapshot.data, "image/png")
@@ -179,6 +190,7 @@ pub(super) async fn handle_desktop_session_snapshot(
             "observation_id":snapshot.observation_id,
             "state":snapshot.state,
             "image":image,
+            "desktop_lease":host.remote_lease,
         }),
         attachment,
     ))
@@ -212,6 +224,11 @@ pub(super) async fn handle_execute_desktop_action(
             HostProtocolErrorCode::RawInputNotGranted,
             "raw input",
         ));
+    }
+    if let Some(lease) = host.remote_lease.as_ref() {
+        lease
+            .preflight(&dcc_cua_core::interactive_desktop_diagnostic())
+            .map_err(HostError::ComputerUse)?;
     }
     action.validate_secret_source()?;
     let safety_tier = action.safety_tier(None);
@@ -370,4 +387,60 @@ pub(super) async fn handle_stop_desktop_session(
         json!({"type":"desktop_session_stopped", "session_id":session_id, "result":result}),
         None,
     ))
+}
+
+pub(super) async fn handle_desktop_session_preflight(
+    desktop_sessions: &mut HashMap<String, HostDesktopSession>,
+    session_id: String,
+    task_grant_id: String,
+    desktop_capability: String,
+) -> Result<(Value, Option<Vec<u8>>), HostError> {
+    let host = authorized_desktop_session(
+        desktop_sessions,
+        &session_id,
+        &task_grant_id,
+        &desktop_capability,
+    )
+    .await?;
+    let Some(lease) = host.remote_lease.as_ref() else {
+        return Ok((
+            json!({
+                "type": "desktop_session_preflight",
+                "session_id": session_id,
+                "status": "observation_required",
+                "fresh_observation_required": true,
+            }),
+            None,
+        ));
+    };
+    let result = lease.preflight(&dcc_cua_core::interactive_desktop_diagnostic())?;
+    Ok((
+        json!({
+            "type": "desktop_session_preflight",
+            "session_id": session_id,
+            "lease": result,
+        }),
+        None,
+    ))
+}
+
+pub(super) async fn handle_rebind_desktop_session(
+    desktop_sessions: &mut HashMap<String, HostDesktopSession>,
+    mode: SnapshotTransport,
+    session_id: String,
+    task_grant_id: String,
+    desktop_capability: String,
+    buddy_client: &BuddyClient,
+) -> Result<(Value, Option<Vec<u8>>), HostError> {
+    let (mut response, attachment) = handle_desktop_session_snapshot(
+        desktop_sessions,
+        mode,
+        session_id,
+        task_grant_id,
+        desktop_capability,
+        buddy_client,
+    )
+    .await?;
+    response["rebound"] = Value::Bool(true);
+    Ok((response, attachment))
 }

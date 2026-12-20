@@ -83,6 +83,8 @@ pub(crate) fn window_evidence_epoch_route(request: &Request) -> Option<WindowEvi
         | Request::CursorPosition {}
         | Request::OpenDesktopSession { .. }
         | Request::DesktopSessionSnapshot { .. }
+        | Request::DesktopSessionPreflight { .. }
+        | Request::RebindDesktopSession { .. }
         | Request::ExecuteDesktopAction { .. }
         | Request::StopDesktopSession { .. }
         | Request::LaunchApp { .. }

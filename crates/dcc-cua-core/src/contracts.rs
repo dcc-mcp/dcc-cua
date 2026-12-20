@@ -895,6 +895,9 @@ pub struct ComputerUseErrorDetails {
     pub bounds_estimated_scale: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggested_fallback: Option<String>,
+    /// Stable recovery classification for remote lease preflight failures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recovery_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

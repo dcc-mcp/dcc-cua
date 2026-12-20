@@ -454,6 +454,8 @@ fn enforce_task_authorized_browser_scope(
         | Request::CursorPosition {}
         | Request::OpenDesktopSession { .. }
         | Request::DesktopSessionSnapshot { .. }
+        | Request::DesktopSessionPreflight { .. }
+        | Request::RebindDesktopSession { .. }
         | Request::ExecuteDesktopAction { .. }
         | Request::StopDesktopSession { .. }
         | Request::LaunchApp { .. }
@@ -959,6 +961,8 @@ impl Request {
             | Self::CursorPosition {}
             | Self::OpenDesktopSession { .. }
             | Self::DesktopSessionSnapshot { .. }
+            | Self::DesktopSessionPreflight { .. }
+            | Self::RebindDesktopSession { .. }
             | Self::ExecuteDesktopAction { .. }
             | Self::StopDesktopSession { .. }
             | Self::LaunchApp { .. }
