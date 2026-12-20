@@ -45,7 +45,9 @@ It requests review when the unfiltered count reaches the requested node limit,
 even if each requested name appears once. A second match could lie outside the
 returned tree. Windows UIA also marks a snapshot as `truncated` if it reaches
 the depth or node limit or cannot enumerate a subtree. This is conservative
-even for a leaf at the limit. No extra provider calls probe beyond the budget.
+even for a leaf at the limit. A failed popup lookup or more than 16 eligible
+related popups also makes the snapshot incomplete. Deliberately excluded
+windows stay out of scope. No extra UIA calls probe beyond the budget.
 The Windows reader and checked plan require an explicit `truncated: false`
 before trusting projected names. An older Windows Host without this evidence
 cannot confirm the check. A complete read verifies only the requested

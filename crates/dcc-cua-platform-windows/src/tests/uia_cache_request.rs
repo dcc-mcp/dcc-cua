@@ -219,21 +219,23 @@ fn positional_token_cannot_rebind_even_when_replaced_at_the_same_path() {
 
 #[cfg(windows)]
 #[rstest]
-fn powershell_value_metadata_redacts_secrets_without_provider_reads() {
+#[case::value_metadata("uia_value_metadata.ps1")]
+#[case::popup_discovery("uia_popup_discovery.ps1")]
+fn powershell_snapshot_evidence_without_provider_reads(#[case] script: &str) {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let output = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-File"])
-        .arg(root.join("src/tests/uia_value_metadata.ps1"))
+        .arg(root.join("src/tests").join(script))
         .arg(root.join("assets/windows_uia_backend.ps1"))
         .creation_flags(0x0800_0000)
         .output()
-        .expect("run metadata-only PowerShell regression");
+        .expect("run isolated PowerShell regression");
     assert!(
         output.status.success(),
-        "metadata-only fixture failed: {} {}",
+        "snapshot fixture {script} failed: {} {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );
