@@ -9,18 +9,29 @@ use windows_sys::Win32::{
         GA_ROOT, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetForegroundWindow,
         GetGUIThreadInfo, GetLayeredWindowAttributes, GetWindowDisplayAffinity, GetWindowLongPtrW,
         GetWindowThreadProcessId, IsChild, IsWindow, IsWindowVisible, LWA_ALPHA, WDA_NONE,
-        WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WindowFromPoint,
+        WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        WindowFromPoint,
     },
 };
 
 const PASS_THROUGH: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+const TOPMOST_PASS_THROUGH: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST;
 
 fn covers(rect: [i32; 4], (x, y): (i32, i32)) -> bool {
     crate::occlusion::point_visible((x, y), rect, &[])
 }
 
 fn passive_style(style: u32, extended: u32) -> bool {
-    style != 0 && style & WS_DISABLED == 0 && extended & PASS_THROUGH == PASS_THROUGH
+    if style == 0 {
+        return false;
+    }
+    // Some system overlays, including the closed NVIDIA overlay surface, are
+    // disabled topmost windows. They cannot activate or receive input, while
+    // WS_EX_TRANSPARENT keeps the hit-test routed to the window underneath.
+    if style & WS_DISABLED != 0 && extended & TOPMOST_PASS_THROUGH == TOPMOST_PASS_THROUGH {
+        return true;
+    }
+    style & WS_DISABLED == 0 && extended & PASS_THROUGH == PASS_THROUGH
 }
 
 /// Require a complete traversal to the owner and independent evidence for
