@@ -550,13 +550,15 @@ impl SharedFrameMailboxReader {
 
     /// Return whether a published frame has not yet been consumed by any reader.
     pub fn is_dirty(&self) -> Result<bool, SharedImageError> {
+        // Load consumed before latest so a concurrent publish + consume cannot
+        // pair an older latest value with a newer consumed sequence.
+        let last_consumed =
+            atomic_u64_at(&self.memory, MAILBOX_CONSUMED_OFFSET).load(Ordering::Acquire);
         let Some((_, latest_sequence)) = unpack_latest(
             atomic_u64_at(&self.memory, MAILBOX_LATEST_OFFSET).load(Ordering::Acquire),
         ) else {
             return Ok(false);
         };
-        let last_consumed =
-            atomic_u64_at(&self.memory, MAILBOX_CONSUMED_OFFSET).load(Ordering::Acquire);
         Ok(latest_sequence > last_consumed)
     }
 }
