@@ -201,7 +201,7 @@ dcc-buddy status --json
 
 Built-in animated skin packs (`voxy`, `mint`, `ember`, `violet`, `blueprint`,
 `orb`, `prism`, `hexie`, `nody`, and the starter `custom-agent-sprite` PNG
-mascot) are bundled with [`dcc-buddy`](https://github.com/dcc-mcp/dcc-buddy):
+mascot) are bundled with [`agent-buddy`](https://github.com/dcc-mcp/agent-buddy):
 
 | Preset alias | Shape / Style |
 | --- | --- |
