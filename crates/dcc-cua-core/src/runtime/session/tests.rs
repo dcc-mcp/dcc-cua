@@ -59,6 +59,112 @@ fn foreground_activation_attempt_wrapper_retains_typed_diagnostics_and_overrides
     assert_eq!(details.blind_retry, Some(false));
 }
 
+#[rstest]
+#[case(false)]
+#[case(true)]
+#[tokio::test]
+async fn observed_input_gate_derives_session_status_from_session_state(#[case] active: bool) {
+    let (mut session, _calls) = counting_session();
+    session.active = active;
+    let error = session
+        .finish_observed_input_gate(Err(ComputerUseError::new(
+            ComputerUseErrorCode::InteractiveDesktopUnavailable,
+            "interactive desktop unavailable",
+        )
+        .with_details(ComputerUseErrorDetails {
+            phase: Some(ComputerUseErrorPhase::PreDispatch),
+            action_attempted: Some(false),
+            input_sent: Some(ComputerUseInputState::NotSent),
+            completion: Some(ComputerUseCompletionState::Known),
+            automatic_input: Some(false),
+            blind_retry: Some(false),
+            fresh_observation_required: Some(true),
+            ..Default::default()
+        })))
+        .unwrap_err();
+    let details = error.details.expect("desktop preflight details");
+    assert_eq!(details.session_remains_active, Some(active));
+    assert_eq!(details.local_session_invalidated, Some(false));
+    assert_eq!(details.input_sent, Some(ComputerUseInputState::NotSent));
+}
+
+#[rstest]
+fn local_mutation_attempt_preserves_pre_dispatch_and_post_alt_tap_desktop_details() {
+    let pre_dispatch = local_mutation_attempt_failure(
+        ComputerUseError::new(
+            ComputerUseErrorCode::InteractiveDesktopUnavailable,
+            "drag desktop gate refused",
+        )
+        .with_details(ComputerUseErrorDetails {
+            phase: Some(ComputerUseErrorPhase::PreDispatch),
+            action_attempted: Some(false),
+            input_sent: Some(ComputerUseInputState::NotSent),
+            completion: Some(ComputerUseCompletionState::Known),
+            automatic_input: Some(false),
+            blind_retry: Some(false),
+            fresh_observation_required: Some(true),
+            ..Default::default()
+        }),
+    );
+    let pre_details = pre_dispatch.details.expect("pre-dispatch details");
+    assert_eq!(pre_details.phase, Some(ComputerUseErrorPhase::PreDispatch));
+    assert_eq!(pre_details.action_attempted, Some(false));
+    assert_eq!(pre_details.input_sent, Some(ComputerUseInputState::NotSent));
+    assert_eq!(pre_details.blind_retry, Some(false));
+    assert_eq!(pre_details.fresh_observation_required, Some(true));
+
+    let post_alt_tap = local_mutation_attempt_failure(
+        ComputerUseError::new(
+            ComputerUseErrorCode::InteractiveDesktopUnavailable,
+            "desktop lost after alt tap",
+        )
+        .with_details(ComputerUseErrorDetails {
+            phase: Some(ComputerUseErrorPhase::ActivationDispatch),
+            action_attempted: Some(false),
+            focus_mutation_attempted: Some(true),
+            input_sent: Some(ComputerUseInputState::Sent),
+            completion: Some(ComputerUseCompletionState::Unknown),
+            effect_unknown: Some(true),
+            automatic_input: Some(false),
+            blind_retry: Some(false),
+            fresh_observation_required: Some(true),
+            ..Default::default()
+        }),
+    );
+    let post_details = post_alt_tap.details.expect("post-alt-tap details");
+    assert_eq!(
+        post_details.phase,
+        Some(ComputerUseErrorPhase::ActivationDispatch)
+    );
+    assert_eq!(post_details.input_sent, Some(ComputerUseInputState::Sent));
+    assert_eq!(
+        post_details.completion,
+        Some(ComputerUseCompletionState::Unknown)
+    );
+    assert_eq!(post_details.effect_unknown, Some(true));
+
+    let activation_post_alt_tap = local_activation_attempt_failure(
+        ComputerUseError::new(
+            ComputerUseErrorCode::InteractiveDesktopUnavailable,
+            "desktop lost after alt tap",
+        )
+        .with_details(ComputerUseErrorDetails {
+            phase: Some(ComputerUseErrorPhase::ActivationDispatch),
+            input_sent: Some(ComputerUseInputState::Sent),
+            ..Default::default()
+        }),
+    );
+    let act_details = activation_post_alt_tap
+        .details
+        .expect("activation post-alt-tap details");
+    assert_eq!(act_details.input_sent, Some(ComputerUseInputState::Sent));
+    assert_eq!(
+        act_details.completion,
+        Some(ComputerUseCompletionState::Unknown)
+    );
+    assert_eq!(act_details.effect_unknown, Some(true));
+}
+
 use cua_driver_sdk::{CuaDriver, DriverError, TrustedSessionOptions};
 use rstest::rstest;
 use std::cell::Cell;

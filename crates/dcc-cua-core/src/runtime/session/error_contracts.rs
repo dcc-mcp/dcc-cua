@@ -56,6 +56,46 @@ pub(super) fn mutation_known_failure(
 #[cfg(any(windows, test))]
 pub(super) fn local_mutation_attempt_failure(error: ComputerUseError) -> ComputerUseError {
     let original_details = error.details.map(|details| *details).unwrap_or_default();
+    if error.code == ComputerUseErrorCode::InteractiveDesktopUnavailable
+        && original_details.action_attempted == Some(false)
+        && ((original_details.input_sent == Some(ComputerUseInputState::NotSent)
+            && matches!(
+                original_details.phase,
+                Some(
+                    ComputerUseErrorPhase::PreDispatch | ComputerUseErrorPhase::ActivationDispatch
+                )
+            ))
+            || (original_details.phase == Some(ComputerUseErrorPhase::ActivationDispatch)
+                && matches!(
+                    original_details.input_sent,
+                    Some(ComputerUseInputState::Sent | ComputerUseInputState::Unknown)
+                )))
+    {
+        let input_may_have_been_sent = matches!(
+            original_details.input_sent,
+            Some(ComputerUseInputState::Sent | ComputerUseInputState::Unknown)
+        );
+        return ComputerUseError::new(error.code, error.message).with_details(
+            ComputerUseErrorDetails {
+                completion: Some(if input_may_have_been_sent {
+                    ComputerUseCompletionState::Unknown
+                } else {
+                    original_details
+                        .completion
+                        .unwrap_or(ComputerUseCompletionState::Known)
+                }),
+                effect_unknown: if input_may_have_been_sent {
+                    Some(true)
+                } else {
+                    original_details.effect_unknown
+                },
+                automatic_input: Some(false),
+                blind_retry: Some(false),
+                fresh_observation_required: Some(true),
+                ..original_details
+            },
+        );
+    }
     ComputerUseError::new(error.code, error.message).with_details(ComputerUseErrorDetails {
         phase: Some(ComputerUseErrorPhase::LocalMutationDispatch),
         action_attempted: Some(true),
@@ -74,13 +114,29 @@ pub(super) fn local_mutation_attempt_failure(error: ComputerUseError) -> Compute
 #[cfg(any(windows, test))]
 pub(super) fn local_activation_attempt_failure(error: ComputerUseError) -> ComputerUseError {
     let original_details = error.details.map(|details| *details).unwrap_or_default();
+    let preserve_post_input_desktop_state = error.code
+        == ComputerUseErrorCode::InteractiveDesktopUnavailable
+        && matches!(
+            original_details.input_sent,
+            Some(ComputerUseInputState::Sent | ComputerUseInputState::Unknown)
+        );
+    let input_sent = if preserve_post_input_desktop_state {
+        original_details.input_sent
+    } else {
+        Some(ComputerUseInputState::NotSent)
+    };
+    let (completion, effect_unknown) = if preserve_post_input_desktop_state {
+        (Some(ComputerUseCompletionState::Unknown), Some(true))
+    } else {
+        (Some(ComputerUseCompletionState::Known), Some(false))
+    };
     ComputerUseError::new(error.code, error.message).with_details(ComputerUseErrorDetails {
         phase: Some(ComputerUseErrorPhase::ActivationDispatch),
         focus_mutation_attempted: Some(true),
         action_attempted: Some(false),
-        input_sent: Some(ComputerUseInputState::NotSent),
-        completion: Some(ComputerUseCompletionState::Known),
-        effect_unknown: Some(false),
+        input_sent,
+        completion,
+        effect_unknown,
         local_session_invalidated: Some(false),
         session_remains_active: Some(true),
         automatic_input: Some(false),

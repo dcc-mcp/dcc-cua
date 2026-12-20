@@ -111,9 +111,14 @@ pub(crate) fn windows_platform_input_gate(
     stage: &'static str,
 ) -> Result<(), dcc_cua_platform_windows::UiaError> {
     interactive_desktop::require_input_available().map_err(|error| {
+        let recovery = error
+            .details
+            .as_deref()
+            .map(interactive_desktop::to_windows_recovery_details);
         dcc_cua_platform_windows::UiaError::InteractiveDesktopUnavailable {
             stage: stage.into(),
             reason: error.to_string(),
+            recovery,
         }
     })
 }
@@ -123,9 +128,14 @@ pub(crate) fn windows_platform_window_activation_gate(
     stage: &'static str,
 ) -> Result<(), dcc_cua_platform_windows::UiaError> {
     interactive_desktop::require_window_activation_available().map_err(|error| {
+        let recovery = error
+            .details
+            .as_deref()
+            .map(interactive_desktop::to_windows_recovery_details);
         dcc_cua_platform_windows::UiaError::InteractiveDesktopUnavailable {
             stage: stage.into(),
             reason: error.to_string(),
+            recovery,
         }
     })
 }
@@ -223,6 +233,10 @@ pub(crate) fn map_windows_window_mutation_error(
                 .map(map_foreground_activation_diagnostic),
             ..Default::default()
         }),
+        dcc_cua_platform_windows::UiaError::InteractiveDesktopUnavailable {
+            recovery: Some(recovery),
+            ..
+        } => Some(interactive_desktop::from_windows_recovery_details(recovery)),
         _ => None,
     };
     let code = match &error {
@@ -1115,7 +1129,13 @@ impl ComputerUseDriver {
         &self,
         session: Option<&str>,
     ) -> ComputerUseResult<ComputerUseDesktopSnapshot> {
-        interactive_desktop::require_desktop_observation_available()?;
+        interactive_desktop::require_desktop_observation_available().map_err(|error| {
+            if session.is_some() {
+                interactive_desktop::with_session_status(error, true)
+            } else {
+                error
+            }
+        })?;
         let mut arguments = json!({});
         if let Some(session) = session {
             arguments["session"] = Value::String(session.to_owned());
@@ -1960,7 +1980,8 @@ impl ComputerUseDesktopSession {
                 "desktop session is already active",
             ));
         }
-        interactive_desktop::require_desktop_observation_available()?;
+        interactive_desktop::require_desktop_observation_available()
+            .map_err(|error| interactive_desktop::with_session_status(error, self.active))?;
         let result = call_driver_tool(
             &self.driver.driver,
             "start_session",
@@ -2046,7 +2067,8 @@ impl ComputerUseDesktopSession {
                 "take a fresh desktop snapshot before acting",
             ));
         }
-        interactive_desktop::require_input_available()?;
+        interactive_desktop::require_input_available()
+            .map_err(|error| interactive_desktop::with_session_status(error, self.active))?;
         let command = desktop_action_arguments(action, &self.session_id)?;
         let tool = command.tool;
         let result = call_driver_tool(

@@ -78,8 +78,15 @@ impl ComputerUseSession {
 
     pub(crate) fn finish_observation_sensitive_attempt<T>(
         &mut self,
-        result: ComputerUseResult<T>,
+        mut result: ComputerUseResult<T>,
     ) -> ComputerUseResult<T> {
+        if let Err(error) = &mut result
+            && error.code == ComputerUseErrorCode::InteractiveDesktopUnavailable
+        {
+            let details = error.details.get_or_insert_default();
+            details.local_session_invalidated.get_or_insert(false);
+            details.session_remains_active.get_or_insert(self.active);
+        }
         if result
             .as_ref()
             .is_err_and(|error| error.code == ComputerUseErrorCode::MissingWindow)

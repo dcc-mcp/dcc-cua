@@ -186,6 +186,48 @@ fn windows_uia_completion_unknown_maps_with_action_attempted_details() {
         crate::ComputerUseErrorCode::BackendUnavailable
     );
     assert!(unavailable.details.is_none());
+
+    let desktop_unavailable = super::map_error(
+        dcc_cua_platform_windows::UiaError::InteractiveDesktopUnavailable {
+            stage: "native_edit".into(),
+            reason: "secure desktop".into(),
+            recovery: Some(
+                dcc_cua_platform_windows::InteractiveDesktopRecoveryDetails {
+                    phase: Some(
+                        dcc_cua_platform_windows::InteractiveDesktopErrorPhase::PreDispatch,
+                    ),
+                    action_attempted: Some(false),
+                    input_sent: Some(
+                        dcc_cua_platform_windows::InteractiveDesktopInputState::NotSent,
+                    ),
+                    completion: Some(
+                        dcc_cua_platform_windows::InteractiveDesktopCompletionState::Known,
+                    ),
+                    automatic_input: Some(false),
+                    blind_retry: Some(false),
+                    fresh_observation_required: Some(true),
+                    ..Default::default()
+                },
+            ),
+        },
+    );
+    assert_eq!(
+        desktop_unavailable.code,
+        crate::ComputerUseErrorCode::InteractiveDesktopUnavailable
+    );
+    let desktop_details = desktop_unavailable
+        .details
+        .expect("UIA fallback must preserve desktop recovery details");
+    assert_eq!(
+        desktop_details.phase,
+        Some(crate::ComputerUseErrorPhase::PreDispatch)
+    );
+    assert_eq!(
+        desktop_details.input_sent,
+        Some(crate::ComputerUseInputState::NotSent)
+    );
+    assert_eq!(desktop_details.blind_retry, Some(false));
+    assert_eq!(desktop_details.fresh_observation_required, Some(true));
 }
 
 #[rstest]

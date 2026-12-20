@@ -324,13 +324,22 @@ pub(crate) fn map_error(error: UiaError) -> ComputerUseError {
                 ..Default::default()
             });
     }
-    let code = match error {
+    let code = match &error {
         UiaError::UserInterrupted => ComputerUseErrorCode::UserInterrupted,
         UiaError::InvalidTarget(_) => ComputerUseErrorCode::InvalidTarget,
         UiaError::TargetMinimized(_) => ComputerUseErrorCode::TargetMinimized,
         UiaError::StaleSnapshot(_) => ComputerUseErrorCode::StaleObservation,
-        UiaError::InteractiveDesktopUnavailable { .. } => {
-            ComputerUseErrorCode::InteractiveDesktopUnavailable
+        UiaError::InteractiveDesktopUnavailable { recovery, .. } => {
+            let mapped = ComputerUseError::new(
+                ComputerUseErrorCode::InteractiveDesktopUnavailable,
+                error.to_string(),
+            );
+            return match recovery {
+                Some(recovery) => mapped.with_details(
+                    crate::interactive_desktop::from_windows_recovery_details(recovery),
+                ),
+                None => mapped,
+            };
         }
         UiaError::PermissionDenied(_) | UiaError::InvalidAction(_) => {
             ComputerUseErrorCode::InvalidAction

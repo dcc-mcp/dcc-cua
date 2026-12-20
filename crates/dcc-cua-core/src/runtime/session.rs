@@ -271,6 +271,7 @@ impl ComputerUseSession {
         self.finish_observation_sensitive_attempt(availability)?;
         #[cfg(windows)]
         let activation = {
+            let session_active = self.active;
             let activation = activate_windows_with_interrupt_gate(
                 dcc_cua_platform_windows::UiaTarget {
                     process_id: expected.pid,
@@ -279,7 +280,15 @@ impl ComputerUseSession {
                 || windows_platform_window_activation_gate("bootstrap_activation"),
             )
             .map_err(|error| {
-                map_windows_window_mutation_error("bootstrap exact CUA window activation", error)
+                let mapped = map_windows_window_mutation_error(
+                    "bootstrap exact CUA window activation",
+                    error,
+                );
+                if mapped.code == ComputerUseErrorCode::InteractiveDesktopUnavailable {
+                    interactive_desktop::with_session_status(mapped, session_active)
+                } else {
+                    mapped
+                }
             });
             self.finish_observation_sensitive_attempt(activation)?;
             ComputerUseToolResult {
@@ -833,7 +842,20 @@ impl ComputerUseSession {
             Ok(value) => Ok(value),
             Err(error) => {
                 self.invalidate_action_observations();
-                Err(local_mutation_attempt_failure(error))
+                let error = local_mutation_attempt_failure(error);
+                Err(
+                    if error.code == ComputerUseErrorCode::InteractiveDesktopUnavailable
+                        && error
+                            .details
+                            .as_ref()
+                            .and_then(|details| details.session_remains_active)
+                            .is_none()
+                    {
+                        interactive_desktop::with_session_status(error, self.active)
+                    } else {
+                        error
+                    },
+                )
             }
         }
     }
@@ -1024,6 +1046,14 @@ impl ComputerUseSession {
         &mut self,
         result: ComputerUseResult<()>,
     ) -> ComputerUseResult<()> {
+        let session_active = self.active;
+        let result = result.map_err(|error| {
+            if error.code == ComputerUseErrorCode::InteractiveDesktopUnavailable {
+                interactive_desktop::with_session_status(error, session_active)
+            } else {
+                error
+            }
+        });
         self.finish_observed_input_attempt(result)
     }
 

@@ -957,12 +957,21 @@ pub(crate) fn map_windows_foreground_click_error(
                 source,
             );
             let mut details = mapped.details.unwrap_or_default();
+            let input_may_have_been_sent = matches!(
+                details.input_sent,
+                Some(ComputerUseInputState::Sent | ComputerUseInputState::Unknown)
+            );
             details.phase = Some(ComputerUseErrorPhase::ActivationDispatch);
             details.action_attempted = Some(false);
             details.focus_mutation_attempted = Some(true);
-            details.input_sent = Some(ComputerUseInputState::NotSent);
-            details.completion = Some(ComputerUseCompletionState::Known);
-            details.effect_unknown = Some(false);
+            if !input_may_have_been_sent {
+                details.input_sent = Some(ComputerUseInputState::NotSent);
+                details.completion = Some(ComputerUseCompletionState::Known);
+                details.effect_unknown = Some(false);
+            } else {
+                details.completion = Some(ComputerUseCompletionState::Unknown);
+                details.effect_unknown = Some(true);
+            }
             details.local_session_invalidated = Some(false);
             details.session_remains_active = Some(true);
             details.automatic_input = Some(false);

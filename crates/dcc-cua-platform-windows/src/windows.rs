@@ -1138,11 +1138,37 @@ fn synchronize_activated_input_queue(
     Ok(())
 }
 
+fn mark_post_input_desktop_unavailable(error: UiaError) -> UiaError {
+    match error {
+        UiaError::InteractiveDesktopUnavailable {
+            stage,
+            reason,
+            recovery,
+        } => {
+            let mut recovery = recovery.unwrap_or_default();
+            recovery.phase = Some(crate::InteractiveDesktopErrorPhase::ActivationDispatch);
+            recovery.focus_mutation_attempted = Some(true);
+            recovery.input_sent = Some(crate::InteractiveDesktopInputState::Sent);
+            recovery.completion = Some(crate::InteractiveDesktopCompletionState::Unknown);
+            recovery.effect_unknown = Some(true);
+            recovery.automatic_input = Some(false);
+            recovery.blind_retry = Some(false);
+            recovery.fresh_observation_required = Some(true);
+            UiaError::InteractiveDesktopUnavailable {
+                stage,
+                reason,
+                recovery: Some(recovery),
+            }
+        }
+        other => other,
+    }
+}
+
 fn unlock_foreground_lock_with_bare_alt_tap(
     expected_hwnd: windows_sys::Win32::Foundation::HWND,
     diagnostic: &mut WindowsForegroundActivationDiagnostic,
     activation_available: &mut impl FnMut() -> Result<(), UiaError>,
-) -> Result<(), UiaError> {
+) -> Result<bool, UiaError> {
     activation_available()?;
     let mut alt_tap = [
         INPUT {
@@ -1191,7 +1217,7 @@ fn unlock_foreground_lock_with_bare_alt_tap(
             None,
             os_error,
         ));
-    Ok(())
+    Ok(inserted > 0)
 }
 
 fn activate_window_after_gate(
@@ -1257,14 +1283,23 @@ fn activate_window_after_gate(
         expected as usize,
         api_return,
     ) {
-        unlock_foreground_lock_with_bare_alt_tap(expected, diagnostic, activation_available)?;
+        let alt_tap_sent =
+            unlock_foreground_lock_with_bare_alt_tap(expected, diagnostic, activation_available)?;
         if unsafe { GetForegroundWindow() } != expected {
+            let mut attached_gate = || {
+                let result = activation_available();
+                if alt_tap_sent {
+                    result.map_err(mark_post_input_desktop_unavailable)
+                } else {
+                    result
+                }
+            };
             activate_with_attached_input(
                 target,
                 instance,
                 expected,
                 diagnostic,
-                activation_available,
+                &mut attached_gate,
             )?;
         }
     }

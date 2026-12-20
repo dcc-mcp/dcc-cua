@@ -251,6 +251,50 @@ pub struct UiaAction {
     pub pattern_timeout_ms: Option<u64>,
 }
 
+/// Phase carried across the Windows platform error boundary for desktop
+/// preflight failures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InteractiveDesktopErrorPhase {
+    PreDispatch,
+    ActionDispatch,
+    LocalMutationDispatch,
+    ActivationDispatch,
+    UpstreamSessionRefresh,
+    EvidenceDispatch,
+}
+
+/// Input dispatch status carried across the Windows platform error boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InteractiveDesktopInputState {
+    NotSent,
+    Sent,
+    Unknown,
+}
+
+/// Completion status carried across the Windows platform error boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InteractiveDesktopCompletionState {
+    Known,
+    Unknown,
+}
+
+/// Typed recovery details preserved across `UiaError::InteractiveDesktopUnavailable`
+/// instead of relying on formatted error strings.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct InteractiveDesktopRecoveryDetails {
+    pub phase: Option<InteractiveDesktopErrorPhase>,
+    pub action_attempted: Option<bool>,
+    pub focus_mutation_attempted: Option<bool>,
+    pub input_sent: Option<InteractiveDesktopInputState>,
+    pub completion: Option<InteractiveDesktopCompletionState>,
+    pub effect_unknown: Option<bool>,
+    pub local_session_invalidated: Option<bool>,
+    pub session_remains_active: Option<bool>,
+    pub automatic_input: Option<bool>,
+    pub blind_retry: Option<bool>,
+    pub fresh_observation_required: Option<bool>,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum UiaError {
     #[error("Windows window activation was interrupted")]
@@ -266,7 +310,11 @@ pub enum UiaError {
     #[error("Windows UI Automation denied the request: {0}")]
     PermissionDenied(String),
     #[error("Windows interactive desktop is unavailable during {stage}: {reason}")]
-    InteractiveDesktopUnavailable { stage: String, reason: String },
+    InteractiveDesktopUnavailable {
+        stage: String,
+        reason: String,
+        recovery: Option<InteractiveDesktopRecoveryDetails>,
+    },
     #[error("Windows UI Automation action is invalid: {0}")]
     InvalidAction(String),
     #[error("Windows UI Automation action is unsupported on target element: {0}")]

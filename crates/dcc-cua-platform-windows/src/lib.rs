@@ -70,10 +70,12 @@ pub use capture_geometry::{
     resolve_exact_wgc_geometry, validate_native_window_geometry, validate_wgc_frame_geometry,
 };
 pub use contracts::{
-    UiaAction, UiaError, UiaSnapshotScope, UiaTarget, WindowsAttachedFocusDiagnostic,
-    WindowsForegroundActivationAttempt, WindowsForegroundActivationDiagnostic,
-    WindowsForegroundActivationPhase, WindowsForegroundRelation, WindowsPointerButton,
-    WindowsRawInputSnapshot, WindowsSemanticRootFocusDiagnostic, WindowsSemanticRootFocusOutcome,
+    InteractiveDesktopCompletionState, InteractiveDesktopErrorPhase, InteractiveDesktopInputState,
+    InteractiveDesktopRecoveryDetails, UiaAction, UiaError, UiaSnapshotScope, UiaTarget,
+    WindowsAttachedFocusDiagnostic, WindowsForegroundActivationAttempt,
+    WindowsForegroundActivationDiagnostic, WindowsForegroundActivationPhase,
+    WindowsForegroundRelation, WindowsPointerButton, WindowsRawInputSnapshot,
+    WindowsSemanticRootFocusDiagnostic, WindowsSemanticRootFocusOutcome,
     WindowsSemanticRootFocusStatus, WindowsWindowIdentity,
 };
 
