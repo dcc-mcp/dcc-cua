@@ -5,7 +5,10 @@ use crate::desktop_context::{
 
 use serde_json::{Value, json};
 
-use crate::{ComputerUseError, ComputerUseErrorCode, ComputerUseResult};
+use crate::{
+    ComputerUseCompletionState, ComputerUseError, ComputerUseErrorCode, ComputerUseErrorDetails,
+    ComputerUseErrorPhase, ComputerUseInputState, ComputerUseResult,
+};
 
 #[cfg(windows)]
 const WINDOWS_SESSION_ACTIVE: i32 = windows_sys::Win32::System::RemoteDesktop::WTSActive;
@@ -217,8 +220,7 @@ pub(crate) fn require_desktop_observation_from(report: &Value) -> ComputerUseRes
     if report["success"] == true {
         return Ok(());
     }
-    Err(ComputerUseError::new(
-        ComputerUseErrorCode::InteractiveDesktopUnavailable,
+    Err(interactive_desktop_preflight_error(
         report["message"]
             .as_str()
             .unwrap_or("interactive desktop is unavailable"),
@@ -229,8 +231,7 @@ pub(crate) fn require_exact_window_observation_from(report: &Value) -> ComputerU
     if report["observation_ready"] == true {
         return Ok(());
     }
-    Err(ComputerUseError::new(
-        ComputerUseErrorCode::InteractiveDesktopUnavailable,
+    Err(interactive_desktop_preflight_error(
         report["message"]
             .as_str()
             .unwrap_or("exact-window observation is unavailable"),
@@ -362,13 +363,31 @@ pub(crate) fn require_input_available_from(report: &Value) -> ComputerUseResult<
     if report["success"] == true && report["input_ready"] == true {
         return Ok(());
     }
-    Err(ComputerUseError::new(
-        ComputerUseErrorCode::InteractiveDesktopUnavailable,
+    Err(interactive_desktop_preflight_error(
         report["input_message"]
             .as_str()
             .or_else(|| report["message"].as_str())
             .unwrap_or("Windows input surface is unavailable"),
     ))
+}
+
+/// Convert a desktop ownership/readiness failure into a recoverable pre-dispatch
+/// contract. Remote callers must take a fresh observation after rebinding the
+/// interactive desktop; they must never replay the pending input blindly.
+fn interactive_desktop_preflight_error(message: &str) -> ComputerUseError {
+    ComputerUseError::new(ComputerUseErrorCode::InteractiveDesktopUnavailable, message)
+        .with_details(ComputerUseErrorDetails {
+            phase: Some(ComputerUseErrorPhase::PreDispatch),
+            action_attempted: Some(false),
+            input_sent: Some(ComputerUseInputState::NotSent),
+            completion: Some(ComputerUseCompletionState::Known),
+            local_session_invalidated: Some(false),
+            session_remains_active: Some(true),
+            automatic_input: Some(false),
+            blind_retry: Some(false),
+            fresh_observation_required: Some(true),
+            ..Default::default()
+        })
 }
 
 #[cfg(windows)]

@@ -28,10 +28,22 @@ fn discovery_context_refuses_unverified_or_mismatched_desktops(
         assert_eq!(report["retry_safe"], false);
         assert_eq!(report["input_surface_error"], json!(surface.err()));
         assert_eq!(report["input_message"], report["message"]);
-        assert!(require_desktop_observation_from(&report).is_err());
-        assert!(require_exact_window_observation_from(&report).is_err());
-        assert!(require_window_activation_from(&report).is_err());
-        assert!(crate::interactive_desktop::require_input_available_from(&report).is_err());
+        for error in [
+            require_desktop_observation_from(&report).unwrap_err(),
+            require_exact_window_observation_from(&report).unwrap_err(),
+            require_window_activation_from(&report).unwrap_err(),
+            crate::interactive_desktop::require_input_available_from(&report).unwrap_err(),
+        ] {
+            let details = error.details.expect("desktop preflight details");
+            assert_eq!(details.action_attempted, Some(false));
+            assert_eq!(
+                details.input_sent,
+                Some(crate::ComputerUseInputState::NotSent)
+            );
+            assert_eq!(details.fresh_observation_required, Some(true));
+            assert_eq!(details.blind_retry, Some(false));
+            assert_eq!(details.session_remains_active, Some(true));
+        }
     }
 }
 
