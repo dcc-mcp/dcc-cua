@@ -143,7 +143,11 @@ impl DesktopLeaseFingerprint {
             || self.occlusion == Some(Value::String("root_overlap".into()))
     }
 
-    fn drift_reason(&self, current: &Self, policy: DesktopLeasePolicy) -> Option<DesktopLeaseReason> {
+    fn drift_reason(
+        &self,
+        current: &Self,
+        policy: DesktopLeasePolicy,
+    ) -> Option<DesktopLeaseReason> {
         if self.session_state != current.session_state {
             return Some(DesktopLeaseReason::SessionRefresh);
         }

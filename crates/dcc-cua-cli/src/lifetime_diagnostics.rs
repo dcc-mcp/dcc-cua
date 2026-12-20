@@ -36,7 +36,7 @@ pub(crate) fn one_shot_failure(code: &str) -> Option<Value> {
         ),
         "fresh_observation_required" => (
             "fresh_observation_required",
-            "Desktop or target ownership changed since the last observation. No input was sent for this rejected step. Take a fresh observation and explicitly rebind on the same live session before retrying; do not replay unconfirmed input.",
+            "Desktop or target ownership changed since the last observation. No input was sent for this rejected step. In a persistent MCP task, take a fresh observation on the same live session (and explicitly rebind for desktop sessions) before retrying. For one-shot CLI use, reassess the target in a new command without reusing stale observations or opaque tokens; do not replay unconfirmed input.",
         ),
         "session_not_found" => (
             "session_not_found",

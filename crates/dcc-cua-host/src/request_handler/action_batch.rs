@@ -271,8 +271,11 @@ pub(super) async fn handle_execute_action(
             };
             observation_id = rebound.clone();
             host.latest_observation_id = Some(rebound.clone());
-            host.latest_accessibility_state_id = Some(rebound);
+            host.latest_accessibility_state_id = Some(rebound.clone());
             host.latest_accessibility_root = Some(refreshed_root);
+            if let Some(lease) = host.remote_lease.as_mut() {
+                lease.observation_id = rebound;
+            }
         }
     }
     require_keyboard_raw_input_grant(&action, host.allow_raw_input)?;
@@ -732,14 +735,10 @@ pub(super) async fn handle_execute_batch(
         &params.window_capability,
     )
     .await?;
-    let lease_policy = params
-        .actions
-        .iter()
-        .map(HostAction::lease_policy)
-        .fold(
-            crate::remote_lease::DesktopLeasePolicy::default(),
-            crate::remote_lease::DesktopLeasePolicy::merge,
-        );
+    let lease_policy = params.actions.iter().map(HostAction::lease_policy).fold(
+        crate::remote_lease::DesktopLeasePolicy::default(),
+        crate::remote_lease::DesktopLeasePolicy::merge,
+    );
     host.preflight_remote_lease(lease_policy).await?;
     if host.observation_mode == TaskObservationMode::PixelsOnly
         && post_cfg.mode == BatchPostSnapshotMode::Semantic
@@ -849,8 +848,20 @@ pub(super) async fn handle_execute_batch(
         prepared_actions.push((cua_action, feedback));
     }
 
-    let input_turn =
-        acquire_raw_input_turn_with_policy(requires_raw_input, params.conflict_policy).await?;
+    let input_turn = acquire_raw_input_turn_with_policy(requires_raw_input, params.conflict_policy)
+        .await
+        .inspect_err(|_| {
+            for (action, _) in &mut prepared_actions {
+                action.text.zeroize();
+            }
+        })?;
+    if let Err(error) = host.preflight_remote_lease(lease_policy).await {
+        for (action, _) in &mut prepared_actions {
+            action.text.zeroize();
+        }
+        drop(input_turn);
+        return Err(error);
+    }
     let before_frame_digest = host.session.latest_target_frame_digest();
     let before_windows = host.session.capture_window_list_snapshot();
     let mut completed_steps = 0_usize;

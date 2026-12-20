@@ -296,6 +296,14 @@ pub(super) async fn handle_execute_desktop_action(
         action.text.zeroize();
         return Err(error);
     }
+    if let Some(lease) = host.remote_lease.as_ref()
+        && let Err(error) = lease
+            .preflight_desktop(&dcc_cua_core::interactive_desktop_diagnostic())
+            .map_err(HostError::ComputerUse)
+    {
+        action.text.zeroize();
+        return Err(error);
+    }
     let interaction =
         InteractionGuard::begin_action(buddy_client, &session_id, TargetRef::default(), &action);
     let result = timed(Phase::NativeAction, host.session.perform_action(&action)).await;

@@ -69,14 +69,10 @@ pub(super) async fn handle_execute_action_sequence(
         &params.window_capability,
     )
     .await?;
-    let lease_policy = params
-        .actions
-        .iter()
-        .map(HostAction::lease_policy)
-        .fold(
-            crate::remote_lease::DesktopLeasePolicy::default(),
-            crate::remote_lease::DesktopLeasePolicy::merge,
-        );
+    let lease_policy = params.actions.iter().map(HostAction::lease_policy).fold(
+        crate::remote_lease::DesktopLeasePolicy::default(),
+        crate::remote_lease::DesktopLeasePolicy::merge,
+    );
     host.preflight_remote_lease(lease_policy).await?;
     host.require_latest_observation(&params.observation_id)?;
 
@@ -138,6 +134,13 @@ pub(super) async fn handle_execute_action_sequence(
                 action.text.zeroize();
             }
         })?;
+    if let Err(error) = host.preflight_remote_lease(lease_policy).await {
+        for action in &mut prepared_actions {
+            action.text.zeroize();
+        }
+        drop(input_turn);
+        return Err(error);
+    }
     let before_frame_digest = host.session.latest_target_frame_digest();
     let before_windows = host.session.capture_window_list_snapshot();
     let mut completed_steps = 0_usize;
