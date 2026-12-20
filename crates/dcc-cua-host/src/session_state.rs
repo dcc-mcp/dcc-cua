@@ -145,17 +145,29 @@ pub(super) fn native_frame_lease_matches_binding(
 impl HostSession {
     pub(super) async fn preflight_remote_lease(
         &mut self,
-        require_foreground_and_pixels: bool,
+        policy: crate::remote_lease::DesktopLeasePolicy,
     ) -> Result<(), crate::HostError> {
         let Some(lease) = self.remote_lease.as_ref() else {
             return Ok(());
         };
-        let state = self.session.remote_lease_window_state()?;
+        let state = match self.session.remote_lease_window_state() {
+            Ok(state) => state,
+            Err(error)
+                if matches!(
+                    error.code,
+                    dcc_cua_core::ComputerUseErrorCode::TargetUnavailable
+                        | dcc_cua_core::ComputerUseErrorCode::MissingWindow
+                ) =>
+            {
+                return Err(crate::HostError::ComputerUse(lease.stale_target_error()));
+            }
+            Err(error) => return Err(crate::HostError::ComputerUse(error)),
+        };
         lease
-            .preflight_for_action(
+            .preflight_with_policy(
                 &dcc_cua_core::interactive_desktop_diagnostic(),
                 &state,
-                require_foreground_and_pixels,
+                policy,
             )
             .map(|_| ())
             .map_err(crate::HostError::ComputerUse)

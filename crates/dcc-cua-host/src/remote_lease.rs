@@ -45,6 +45,21 @@ pub(crate) struct DesktopLeaseFingerprint {
     pub(crate) root_overlap: Option<Value>,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct DesktopLeasePolicy {
+    pub(crate) check_foreground: bool,
+    pub(crate) check_root_overlap: bool,
+}
+
+impl DesktopLeasePolicy {
+    pub(crate) fn merge(self, other: Self) -> Self {
+        Self {
+            check_foreground: self.check_foreground || other.check_foreground,
+            check_root_overlap: self.check_root_overlap || other.check_root_overlap,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct DesktopLease {
     pub(crate) fingerprint: DesktopLeaseFingerprint,
@@ -128,11 +143,7 @@ impl DesktopLeaseFingerprint {
             || self.occlusion == Some(Value::String("root_overlap".into()))
     }
 
-    fn drift_reason(
-        &self,
-        current: &Self,
-        require_foreground_and_pixels: bool,
-    ) -> Option<DesktopLeaseReason> {
+    fn drift_reason(&self, current: &Self, policy: DesktopLeasePolicy) -> Option<DesktopLeaseReason> {
         if self.session_state != current.session_state {
             return Some(DesktopLeaseReason::SessionRefresh);
         }
@@ -145,13 +156,11 @@ impl DesktopLeaseFingerprint {
         {
             return Some(DesktopLeaseReason::StaleHwnd);
         }
-        if !require_foreground_and_pixels {
-            return None;
-        }
-        if !self.is_root_overlap() && current.is_root_overlap() {
+        if policy.check_root_overlap && !self.is_root_overlap() && current.is_root_overlap() {
             return Some(DesktopLeaseReason::RootOverlap);
         }
-        if self.foreground == Some(Value::Bool(true))
+        if policy.check_foreground
+            && self.foreground == Some(Value::Bool(true))
             && current.foreground == Some(Value::Bool(false))
         {
             return Some(DesktopLeaseReason::TargetNotForeground);
@@ -175,20 +184,21 @@ impl DesktopLease {
         self.observation_id = observation_id;
     }
 
-    pub(crate) fn preflight_for_action(
+    pub(crate) fn preflight_with_policy(
         &self,
         probe: &Value,
         state: &Value,
-        require_foreground_and_pixels: bool,
+        policy: DesktopLeasePolicy,
     ) -> Result<Value, ComputerUseError> {
         let current = DesktopLeaseFingerprint::from_probe(probe, state);
-        if let Some(reason) = self
-            .fingerprint
-            .drift_reason(&current, require_foreground_and_pixels)
-        {
+        if let Some(reason) = self.fingerprint.drift_reason(&current, policy) {
             return Err(self.drift_error(reason));
         }
         Ok(self.ready_response())
+    }
+
+    pub(crate) fn stale_target_error(&self) -> ComputerUseError {
+        self.drift_error(DesktopLeaseReason::StaleHwnd)
     }
 
     pub(crate) fn preflight_desktop(&self, probe: &Value) -> Result<Value, ComputerUseError> {

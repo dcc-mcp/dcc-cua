@@ -304,6 +304,13 @@ pub(super) async fn handle_execute_desktop_action(
         guard.finish(result.is_ok());
     }
     let result = result?;
+    // The action consumed the prior observation ID in core. Clear the retained
+    // lease immediately so preflight cannot report readiness with a consumed ID
+    // if capture_after is false or the post-action snapshot fails.
+    let previous_sequence = host
+        .remote_lease
+        .take()
+        .map(|lease| lease.transition_sequence);
     let action_id = format!("cua-desktop-action-{}", Uuid::new_v4());
     if capture_after {
         if let Err(error) = timed(
@@ -342,15 +349,15 @@ pub(super) async fn handle_execute_desktop_action(
                     guard.finish(true);
                 }
                 let probe = dcc_cua_core::interactive_desktop_diagnostic();
-                if let Some(lease) = host.remote_lease.as_mut() {
-                    lease.rebind(&probe, &snapshot.state, snapshot.observation_id.clone());
-                } else {
-                    host.remote_lease = Some(crate::remote_lease::DesktopLease::new(
-                        &probe,
-                        &snapshot.state,
-                        snapshot.observation_id.clone(),
-                    ));
+                let mut lease = crate::remote_lease::DesktopLease::new(
+                    &probe,
+                    &snapshot.state,
+                    snapshot.observation_id.clone(),
+                );
+                if let Some(sequence) = previous_sequence {
+                    lease.transition_sequence = sequence.saturating_add(1);
                 }
+                host.remote_lease = Some(lease);
                 let (mut response, attachment) = desktop_action_completed_with_snapshot_response(
                     &session_id,
                     action_id,

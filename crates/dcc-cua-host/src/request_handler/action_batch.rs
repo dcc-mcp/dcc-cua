@@ -163,8 +163,8 @@ pub(super) async fn handle_execute_action(
     let host =
         authorized_session(sessions, &session_id, &task_grant_id, &window_capability).await?;
     require_raw_input_grant(&action, host.allow_raw_input)?;
-    host.preflight_remote_lease(action.requires_foreground_lease())
-        .await?;
+    let lease_policy = action.lease_policy();
+    host.preflight_remote_lease(lease_policy).await?;
     action.validate_secret_source()?;
     if host.observation_mode == TaskObservationMode::PixelsOnly {
         host.require_pixels_input_grant(&session_id, &action)?;
@@ -293,6 +293,9 @@ pub(super) async fn handle_execute_action(
         .await
         .inspect_err(|_| action.text.zeroize())?;
     revalidate_queued_action(host, &mut action)
+        .await
+        .inspect_err(|_| action.text.zeroize())?;
+    host.preflight_remote_lease(lease_policy)
         .await
         .inspect_err(|_| action.text.zeroize())?;
     let deadline = step_deadline(host, &session_id, "execute_action", &action)
@@ -729,13 +732,15 @@ pub(super) async fn handle_execute_batch(
         &params.window_capability,
     )
     .await?;
-    host.preflight_remote_lease(
-        params
-            .actions
-            .iter()
-            .any(HostAction::requires_foreground_lease),
-    )
-    .await?;
+    let lease_policy = params
+        .actions
+        .iter()
+        .map(HostAction::lease_policy)
+        .fold(
+            crate::remote_lease::DesktopLeasePolicy::default(),
+            crate::remote_lease::DesktopLeasePolicy::merge,
+        );
+    host.preflight_remote_lease(lease_policy).await?;
     if host.observation_mode == TaskObservationMode::PixelsOnly
         && post_cfg.mode == BatchPostSnapshotMode::Semantic
     {

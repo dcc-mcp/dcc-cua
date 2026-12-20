@@ -1,5 +1,14 @@
 use super::*;
-use crate::remote_lease::DesktopLease;
+use crate::remote_lease::{DesktopLease, DesktopLeasePolicy};
+
+const STRICT: DesktopLeasePolicy = DesktopLeasePolicy {
+    check_foreground: true,
+    check_root_overlap: true,
+};
+const BACKGROUND: DesktopLeasePolicy = DesktopLeasePolicy {
+    check_foreground: false,
+    check_root_overlap: false,
+};
 use dcc_cua_core::{ComputerUseErrorCode, ComputerUseInputState, ComputerUseObservation};
 use rstest::rstest;
 use serde_json::{Value, json};
@@ -113,7 +122,7 @@ fn background_window_does_not_inherit_desktop_foreground_present() {
     );
     assert!(
         lease
-            .preflight_for_action(&probe, &background, true)
+            .preflight_with_policy(&probe, &background, STRICT)
             .is_ok()
     );
 
@@ -142,7 +151,7 @@ fn five_step_remote_sequence_keeps_one_lease_across_renews() {
             host.remote_lease
                 .as_ref()
                 .unwrap()
-                .preflight_for_action(&probe, &state, true)
+                .preflight_with_policy(&probe, &state, STRICT)
                 .is_ok()
         );
         host.renew_remote_lease_with_state(
@@ -167,7 +176,7 @@ fn nested_native_instance_pid_reuse_and_missing_identity_fail_closed() {
     let reused = windows_window_state(true, 100, false);
     assert_drift_error(
         lease
-            .preflight_for_action(&probe, &reused, true)
+            .preflight_with_policy(&probe, &reused, STRICT)
             .unwrap_err(),
         "stale_hwnd",
     );
@@ -180,7 +189,7 @@ fn nested_native_instance_pid_reuse_and_missing_identity_fail_closed() {
         .remove("process_creation_time_100ns");
     assert_drift_error(
         lease
-            .preflight_for_action(&probe, &missing, true)
+            .preflight_with_policy(&probe, &missing, STRICT)
             .unwrap_err(),
         "stale_hwnd",
     );
@@ -205,7 +214,7 @@ fn execution_context_mismatch_with_input_surface_ready_is_rejected() {
 
     assert_drift_error(
         lease
-            .preflight_for_action(&mismatched, &state, true)
+            .preflight_with_policy(&mismatched, &state, STRICT)
             .unwrap_err(),
         "desktop_ownership_mismatch",
     );
@@ -226,7 +235,7 @@ fn background_and_occluded_stale_hwnd_are_not_misclassified() {
     bg_changed_pid["process_id"] = json!(43);
     assert_drift_error(
         bg_lease
-            .preflight_for_action(&probe, &bg_changed_pid, true)
+            .preflight_with_policy(&probe, &bg_changed_pid, STRICT)
             .unwrap_err(),
         "stale_hwnd",
     );
@@ -238,7 +247,7 @@ fn background_and_occluded_stale_hwnd_are_not_misclassified() {
     occ_changed_pid["process_id"] = json!(43);
     assert_drift_error(
         occ_lease
-            .preflight_for_action(&probe, &occ_changed_pid, true)
+            .preflight_with_policy(&probe, &occ_changed_pid, STRICT)
             .unwrap_err(),
         "stale_hwnd",
     );
@@ -254,7 +263,7 @@ fn foreground_loss_and_unrelated_root_overlap_classify_accurately() {
     let with_buddy_overlay = windows_window_state(true, 99, false);
     assert!(
         lease
-            .preflight_for_action(&probe, &with_buddy_overlay, true)
+            .preflight_with_policy(&probe, &with_buddy_overlay, STRICT)
             .is_ok()
     );
 
@@ -262,7 +271,7 @@ fn foreground_loss_and_unrelated_root_overlap_classify_accurately() {
     let unrelated_overlap = windows_window_state(true, 99, true);
     assert_drift_error(
         lease
-            .preflight_for_action(&probe, &unrelated_overlap, true)
+            .preflight_with_policy(&probe, &unrelated_overlap, STRICT)
             .unwrap_err(),
         "root_overlap",
     );
@@ -271,7 +280,7 @@ fn foreground_loss_and_unrelated_root_overlap_classify_accurately() {
     let lost_focus = windows_window_state(false, 99, false);
     assert_drift_error(
         lease
-            .preflight_for_action(&probe, &lost_focus, true)
+            .preflight_with_policy(&probe, &lost_focus, STRICT)
             .unwrap_err(),
         "target_not_foreground",
     );
@@ -282,7 +291,7 @@ fn foreground_loss_and_unrelated_root_overlap_classify_accurately() {
     disconnected["success"] = json!(false);
     assert_drift_error(
         lease
-            .preflight_for_action(&disconnected, &initial, true)
+            .preflight_with_policy(&disconnected, &initial, STRICT)
             .unwrap_err(),
         "session_refresh",
     );
@@ -381,12 +390,12 @@ fn background_semantic_action_ignores_focus_and_overlap_but_checks_identity() {
     let lost_focus_and_overlapped = windows_window_state(false, 99, true);
     assert!(
         lease
-            .preflight_for_action(&probe, &lost_focus_and_overlapped, false)
+            .preflight_with_policy(&probe, &lost_focus_and_overlapped, BACKGROUND)
             .is_ok()
     );
     assert_drift_error(
         lease
-            .preflight_for_action(&probe, &lost_focus_and_overlapped, true)
+            .preflight_with_policy(&probe, &lost_focus_and_overlapped, STRICT)
             .unwrap_err(),
         "root_overlap",
     );
@@ -394,7 +403,7 @@ fn background_semantic_action_ignores_focus_and_overlap_but_checks_identity() {
     let reused_pid = windows_window_state(false, 100, true);
     assert_drift_error(
         lease
-            .preflight_for_action(&probe, &reused_pid, false)
+            .preflight_with_policy(&probe, &reused_pid, BACKGROUND)
             .unwrap_err(),
         "stale_hwnd",
     );
@@ -419,6 +428,60 @@ fn background_semantic_action_ignores_focus_and_overlap_but_checks_identity() {
     }))
     .unwrap();
     assert!(bg_raw.requires_foreground_lease());
+    assert!(bg_raw.uses_exact_pointer_route());
+    assert_eq!(
+        bg_raw.lease_policy(),
+        DesktopLeasePolicy {
+            check_foreground: true,
+            check_root_overlap: false,
+        }
+    );
+
+    let bg_key: HostAction = serde_json::from_value(json!({
+        "action": "key_sequence",
+        "input_kind": "raw_input",
+        "intent": "ordinary_edit",
+        "delivery_mode": "foreground",
+        "keys": ["A"]
+    }))
+    .unwrap();
+    assert_eq!(bg_key.lease_policy(), STRICT);
+}
+
+#[rstest]
+fn exact_pointer_route_defers_root_overlap_but_checks_foreground_and_identity() {
+    let probe = windows_probe();
+    let initial = windows_window_state(true, 99, false);
+    let lease = DesktopLease::new(&probe, &initial, "obs-1".into());
+    let pointer_policy = DesktopLeasePolicy {
+        check_foreground: true,
+        check_root_overlap: false,
+    };
+
+    let overlapped_fg = windows_window_state(true, 99, true);
+    assert!(
+        lease
+            .preflight_with_policy(&probe, &overlapped_fg, pointer_policy)
+            .is_ok()
+    );
+
+    let lost_focus = windows_window_state(false, 99, true);
+    assert_drift_error(
+        lease
+            .preflight_with_policy(&probe, &lost_focus, pointer_policy)
+            .unwrap_err(),
+        "target_not_foreground",
+    );
+
+    let reused_pid = windows_window_state(true, 100, true);
+    assert_drift_error(
+        lease
+            .preflight_with_policy(&probe, &reused_pid, pointer_policy)
+            .unwrap_err(),
+        "stale_hwnd",
+    );
+
+    assert_drift_error(lease.stale_target_error(), "stale_hwnd");
 }
 
 #[rstest]
@@ -432,14 +495,14 @@ fn foreground_preflight_allows_transient_occlusion_and_focus_gain() {
     unknown_occ["root_overlap"] = Value::Null;
     assert!(
         lease
-            .preflight_for_action(&probe, &unknown_occ, true)
+            .preflight_with_policy(&probe, &unknown_occ, STRICT)
             .is_ok()
     );
 
     let unknown_lease = DesktopLease::new(&probe, &unknown_occ, "obs-2".into());
     assert!(
         unknown_lease
-            .preflight_for_action(&probe, &clear_fg, true)
+            .preflight_with_policy(&probe, &clear_fg, STRICT)
             .is_ok()
     );
 
@@ -447,7 +510,7 @@ fn foreground_preflight_allows_transient_occlusion_and_focus_gain() {
     let overlapped_lease = DesktopLease::new(&probe, &overlapped, "obs-3".into());
     assert!(
         overlapped_lease
-            .preflight_for_action(&probe, &clear_fg, true)
+            .preflight_with_policy(&probe, &clear_fg, STRICT)
             .is_ok()
     );
 
@@ -455,7 +518,7 @@ fn foreground_preflight_allows_transient_occlusion_and_focus_gain() {
     let bg_lease = DesktopLease::new(&probe, &bg, "obs-4".into());
     assert!(
         bg_lease
-            .preflight_for_action(&probe, &clear_fg, true)
+            .preflight_with_policy(&probe, &clear_fg, STRICT)
             .is_ok()
     );
 }

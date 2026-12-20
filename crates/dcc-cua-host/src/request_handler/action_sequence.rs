@@ -69,13 +69,15 @@ pub(super) async fn handle_execute_action_sequence(
         &params.window_capability,
     )
     .await?;
-    host.preflight_remote_lease(
-        params
-            .actions
-            .iter()
-            .any(HostAction::requires_foreground_lease),
-    )
-    .await?;
+    let lease_policy = params
+        .actions
+        .iter()
+        .map(HostAction::lease_policy)
+        .fold(
+            crate::remote_lease::DesktopLeasePolicy::default(),
+            crate::remote_lease::DesktopLeasePolicy::merge,
+        );
+    host.preflight_remote_lease(lease_policy).await?;
     host.require_latest_observation(&params.observation_id)?;
 
     // Fail-closed pre-flight validation of every step before acquiring the queue or dispatching.
