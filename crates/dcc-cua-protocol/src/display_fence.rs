@@ -109,8 +109,8 @@ impl DisplayFrameFence {
             (Some(input_qpc), Some(frame_qpc)) => {
                 // Account for the conservative calibration uncertainty so a
                 // frame sampled *before* input finished never satisfies the fence.
-                let earliest_frame_qpc = frame_qpc
-                    .saturating_sub(candidate.calibration_uncertainty_100ns.max(0));
+                let earliest_frame_qpc =
+                    frame_qpc.saturating_sub(candidate.calibration_uncertainty_100ns.max(0));
                 if earliest_frame_qpc <= input_qpc {
                     return DisplayFenceEvaluation::Waiting {
                         reason: DisplayFenceWaitReason::CompositorBeforeInput,

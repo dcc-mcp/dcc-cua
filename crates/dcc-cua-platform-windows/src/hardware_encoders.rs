@@ -10,7 +10,7 @@ use std::ptr;
 use serde::{Deserialize, Serialize};
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{
-    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 
 #[repr(C)]
@@ -185,9 +185,8 @@ impl OwnedLibrary {
     fn load(name: &str) -> Option<Self> {
         let wide: Vec<u16> = name.encode_utf16().chain(std::iter::once(0)).collect();
         // SAFETY: `wide` is NUL-terminated UTF-16.
-        let module = unsafe {
-            LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)
-        };
+        let module =
+            unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if module.is_null() {
             None
         } else {
@@ -412,10 +411,7 @@ pub fn enumerate_hardware_encoders() -> HardwareEncoderInventory {
             )
         };
         if hr < 0 {
-            enumeration_error = Some(format!(
-                "MFTEnumEx({codec:?}) failed (0x{:08x})",
-                hr as u32
-            ));
+            enumeration_error = Some(format!("MFTEnumEx({codec:?}) failed (0x{:08x})", hr as u32));
         } else if !activates.is_null() {
             for index in 0..count as usize {
                 let item = unsafe { *activates.add(index) };

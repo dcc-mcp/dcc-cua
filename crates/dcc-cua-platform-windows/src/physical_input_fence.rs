@@ -28,7 +28,6 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::{
     ExactWindowNativeState, ExactWindowPixelEvidence, ExactWindowPixelInstanceEvidence, UiaError,
     UiaTarget, WindowsPointerButton, exact_window_native_state,
-    exact_window_state::exact_window_fast_kernel_state,
     input::{click_input_batch, keyboard_input, modifier_virtual_key, virtual_key},
     visible_capture::{ThreadDpiAwarenessGuard, physical_rectangle_within_desktop},
 };
@@ -350,42 +349,11 @@ trait InputBackend {
     fn pause(&mut self, milliseconds: u64);
 }
 
-/// Maximum reuse window for an already-proven full-desktop keyboard occlusion
-/// sweep inside one continuous `NativeBackend` transaction.
-/// Every individual keystroke still executes live direct kernel checks
-/// (`interrupted`, `gate`, `GetSystemMetrics`, `exact_window_native_state`
-/// verifying exact PID/HWND, foreground, bounds, visible bounds, DPI, and
-/// visibility), and `Transaction::finish` always forces a fresh full
-/// `EnumWindows` occlusion sweep via `check_final`.
-const KEYBOARD_OCCLUSION_PROOF_TTL: Duration = Duration::from_millis(250);
-
-#[derive(Clone, Copy)]
-struct CachedKeyboardProof {
-    fence: WindowsPhysicalInputFence,
-    evidence: ExactWindowPixelEvidence,
-    keyboard_pass_through: bool,
-    verified_at: Instant,
-}
-
-impl CachedKeyboardProof {
-    fn lookup(
-        slot: Option<Self>,
-        fence: WindowsPhysicalInputFence,
-        now: Instant,
-    ) -> Option<(ExactWindowPixelEvidence, bool)> {
-        let cached = slot?;
-        (cached.fence == fence
-            && now.saturating_duration_since(cached.verified_at) < KEYBOARD_OCCLUSION_PROOF_TTL)
-            .then_some((cached.evidence, cached.keyboard_pass_through))
-    }
-}
-
 struct NativeBackend<G, I> {
     gate: G,
     interrupted: I,
     started: Instant,
     timer: crate::cadence::HighResTimer,
-    keyboard_proof: Option<CachedKeyboardProof>,
     rejection: Option<RejectedFenceDiagnostic>,
 }
 
@@ -444,20 +412,14 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> NativeBackend<G, I>
         // Keyboard injection must re-enumerate the target's full proof at the
         // mutation boundary. A TTL cache cannot prove that a new inactive
         // window has not covered the target between checks.
-        let cached_keyboard = None;
-        let mut fresh_keyboard_proof: Option<(ExactWindowPixelEvidence, bool)> = None;
         let mut diagnostic = None;
         let result = check_physical_fence_with_pre_gate(
             fence,
             point,
-            cached_keyboard.is_none(),
+            true,
             &mut self.gate,
             &mut self.interrupted,
             || {
-                if let Some((evidence, keyboard_pass_through)) = cached_keyboard {
-                    diagnostic = Some(RejectedFenceDiagnostic::new(fence, None, evidence));
-                    return Ok((evidence, false, keyboard_pass_through));
-                }
                 let (evidence, hit, keyboard_pass_through) =
                     crate::visible_capture::exact_evidence_for_input(
                         fence.target.process_id,
@@ -465,9 +427,6 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> NativeBackend<G, I>
                         points,
                     )
                     .map_err(|_| Reason::TargetUnavailable)?;
-                if points.is_empty() {
-                    fresh_keyboard_proof = Some((evidence, keyboard_pass_through));
-                }
                 let mut sample = RejectedFenceDiagnostic::new(
                     fence,
                     hit.as_ref().map(|(p, _)| *p).or(point),
@@ -489,32 +448,13 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> NativeBackend<G, I>
                 ]
             },
             || {
-                if let Some((cached_evidence, _)) = cached_keyboard {
-                    exact_window_fast_kernel_state(
-                        fence.target.process_id,
-                        fence.target.window_handle,
-                        cached_evidence.instance,
-                        cached_evidence.visible_bounds,
-                    )
+                exact_window_native_state(fence.target.process_id, fence.target.window_handle)
                     .map_err(|_| Reason::TargetUnavailable)
-                } else {
-                    exact_window_native_state(fence.target.process_id, fence.target.window_handle)
-                        .map_err(|_| Reason::TargetUnavailable)
-                }
             },
         );
         if result.is_ok() {
-            if let Some((evidence, keyboard_pass_through)) = fresh_keyboard_proof {
-                self.keyboard_proof = Some(CachedKeyboardProof {
-                    fence,
-                    evidence,
-                    keyboard_pass_through,
-                    verified_at: Instant::now(),
-                });
-            }
             self.rejection = None;
         } else {
-            self.keyboard_proof = None;
             self.rejection = diagnostic;
         }
         result
@@ -539,7 +479,6 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
         fence: WindowsPhysicalInputFence,
         point: Option<(i32, i32)>,
     ) -> Result<(), Reason> {
-        self.keyboard_proof = None;
         self.check_route(fence, point.as_slice(), true)
     }
 
@@ -1398,7 +1337,6 @@ fn with_native_backend<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool>(
         interrupted,
         started: Instant::now(),
         timer: crate::cadence::HighResTimer::new(),
-        keyboard_proof: None,
         rejection: None,
     };
     run(&mut backend)
@@ -1662,7 +1600,6 @@ pub fn send_guarded_key_sequence_batch(
         interrupted,
         started: Instant::now(),
         timer: crate::cadence::HighResTimer::new(),
-        keyboard_proof: None,
         rejection: None,
     };
     crate::cadence::with_capture_priority(|| {

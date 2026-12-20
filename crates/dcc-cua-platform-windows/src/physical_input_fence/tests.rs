@@ -1460,43 +1460,10 @@ fn first_move_compensates_for_press_guard_but_keeps_the_timeline() {
 }
 
 #[rstest]
-fn cached_keyboard_proof_respects_ttl_fence_identity_and_live_kernel_checks() {
+fn live_kernel_checks_fail_closed_after_keyboard_proof() {
     let base_fence = fence();
     let backend = FakeBackend::new();
-    let verified_at = Instant::now();
-    let proof = Some(CachedKeyboardProof {
-        fence: base_fence,
-        evidence: backend.evidence,
-        keyboard_pass_through: false,
-        verified_at,
-    });
-
-    // Hit within TTL for the exact same fence.
-    assert!(
-        CachedKeyboardProof::lookup(proof, base_fence, verified_at + Duration::from_millis(40))
-            .is_some()
-    );
-
-    // Miss at/past TTL expiry.
-    assert!(
-        CachedKeyboardProof::lookup(
-            proof,
-            base_fence,
-            verified_at + KEYBOARD_OCCLUSION_PROOF_TTL
-        )
-        .is_none()
-    );
-
-    // Miss if fence identity, bounds, or DPI changes.
-    let mut moved_fence = base_fence;
-    moved_fence.native_window_bounds[0] += 1;
-    assert!(
-        CachedKeyboardProof::lookup(proof, moved_fence, verified_at + Duration::from_millis(10))
-            .is_none()
-    );
-
-    // Even when cached occlusion evidence is reused, live kernel state loss
-    // (foreground loss, bounds shift, interruption) still fails closed.
+    // Live kernel state loss (foreground loss or bounds shift) fails closed.
     let mut lost_focus = backend.state;
     lost_focus.foreground = false;
     let err = check_physical_fence(
@@ -1552,9 +1519,11 @@ fn run_key_sequence_batch_coalesces_contiguous_steps_and_checks_final_once() {
     let outcomes = run_key_sequence_batch(&mut backend, fence(), batch, || true).unwrap();
     assert_eq!(outcomes.len(), 2);
     assert!(outcomes.iter().all(|o| o.delivery_completed));
-    assert!(outcomes[..outcomes.len() - 1]
-        .iter()
-        .all(|o| !o.post_dispatch_validated));
+    assert!(
+        outcomes[..outcomes.len() - 1]
+            .iter()
+            .all(|o| !o.post_dispatch_validated)
+    );
     assert!(outcomes.last().is_some_and(|o| o.post_dispatch_validated));
     assert_eq!(outcomes[0].key_sequence_timing.as_ref().unwrap().steps, 2);
     assert_eq!(outcomes[1].key_sequence_timing.as_ref().unwrap().steps, 3);

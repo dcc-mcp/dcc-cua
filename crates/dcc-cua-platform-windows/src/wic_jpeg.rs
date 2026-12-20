@@ -12,7 +12,7 @@ use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{
-    GetProcAddress, LoadLibraryExW, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
 
 /// Default JPEG quality (matches Freefall / Opensky visual-grounding balance).
@@ -159,9 +159,8 @@ impl Ole32 {
 
     fn load() -> Result<Self, String> {
         let wide: Vec<u16> = "ole32.dll\0".encode_utf16().collect();
-        let module = unsafe {
-            LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32)
-        };
+        let module =
+            unsafe { LoadLibraryExW(wide.as_ptr(), ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if module.is_null() {
             return Err("wic_jpeg: failed to load ole32.dll".into());
         }

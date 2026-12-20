@@ -5,10 +5,7 @@ use windows::Win32::{
     Foundation::{HWND, RECT},
     UI::{
         HiDpi::GetDpiForWindow,
-        WindowsAndMessaging::{
-            GA_ROOT, GetAncestor, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId,
-            IsIconic, IsWindow, IsWindowVisible, IsZoomed,
-        },
+        WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, IsIconic, IsZoomed},
     },
 };
 
@@ -88,65 +85,6 @@ pub fn exact_window_native_state(
         ));
     }
     Ok(state)
-}
-
-/// Fast direct-kernel state verification for intermediate steps inside a
-/// continuous keyboard sequence that already holds a fresh (<150ms) full DWM
-/// and `EnumWindows` proof on the same immutable fence.
-/// Avoids synchronous `dwm.exe` ALPC round-trips and repeated `OpenProcess`
-/// churn while still validating live Win32 handle identity, PID/TID ownership,
-/// foreground focus, window rect, DPI, visibility, and minimized state before
-/// every single `SendInput`.
-pub(crate) fn exact_window_fast_kernel_state(
-    process_id: u32,
-    window_handle: u64,
-    cached_instance: ExactWindowPixelInstanceEvidence,
-    cached_visible_bounds: [i32; 4],
-) -> Result<ExactWindowNativeState, UiaError> {
-    if process_id == 0 || window_handle == 0 || cached_instance.window_thread_id == 0 {
-        return Err(UiaError::InvalidTarget(
-            "exact native target metadata is incomplete".into(),
-        ));
-    }
-    let hwnd = HWND(window_handle as usize as *mut _);
-    if !unsafe { IsWindow(hwnd) }.as_bool() {
-        return Err(UiaError::InvalidTarget(
-            "exact native window handle is no longer valid".into(),
-        ));
-    }
-    if unsafe { GetAncestor(hwnd, GA_ROOT) } != hwnd {
-        return Err(UiaError::InvalidTarget(
-            "exact native handle is no longer a root window".into(),
-        ));
-    }
-    let mut actual_pid = 0u32;
-    let actual_tid = unsafe { GetWindowThreadProcessId(hwnd, Some(&mut actual_pid)) };
-    if actual_pid != process_id || actual_tid != cached_instance.window_thread_id {
-        return Err(UiaError::InvalidTarget(
-            "exact native window owner changed".into(),
-        ));
-    }
-    let mut rect = RECT::default();
-    unsafe { GetWindowRect(hwnd, &mut rect) }
-        .map_err(|_| UiaError::OperationFailed("native physical bounds are unavailable".into()))?;
-    let dpi = unsafe { GetDpiForWindow(hwnd) };
-    if dpi == 0 {
-        return Err(UiaError::InvalidTarget(
-            "exact native DPI is unavailable".into(),
-        ));
-    }
-    Ok(ExactWindowNativeState {
-        process_id,
-        window_handle,
-        bounds: physical_root_bounds(rect),
-        visible_bounds: Some(cached_visible_bounds),
-        dpi,
-        visible: unsafe { IsWindowVisible(hwnd) }.as_bool(),
-        minimized: unsafe { IsIconic(hwnd) }.as_bool(),
-        maximized: unsafe { IsZoomed(hwnd) }.as_bool(),
-        foreground: unsafe { GetForegroundWindow() } == hwnd,
-        instance: cached_instance,
-    })
 }
 
 #[derive(Debug, Error)]

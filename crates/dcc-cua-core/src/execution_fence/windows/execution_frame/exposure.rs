@@ -1,8 +1,6 @@
 use super::*;
 use windows::Win32::Graphics::Dwm::DWMWA_CLOAKED;
-use windows::Win32::UI::WindowsAndMessaging::{
-    GW_HWNDNEXT, GetTopWindow, GetWindow, IsIconic,
-};
+use windows::Win32::UI::WindowsAndMessaging::{GW_HWNDNEXT, GetTopWindow, GetWindow, IsIconic};
 
 // Retain only the presenter's instance and sample bands. Every input fence
 // checks them against the current native z-order, including cached placements.

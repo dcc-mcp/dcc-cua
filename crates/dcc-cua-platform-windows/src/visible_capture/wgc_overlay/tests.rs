@@ -53,14 +53,14 @@ fn only_transparent_roots_reduce_the_mask_on_an_exact_physical_frame() {
         let masks = proof().apply(Some(proof()), source, &mut pixels).unwrap();
         assert!(masks.contains(&panel));
         assert!(masks.contains(&[-300, 91, 2, 2]));
-        for (i, pixel) in pixels.chunks_exact(4).enumerate() {
+        for (i, pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
             let x = source[0] + i as i32 % source[2];
             let y = source[1] + i as i32 / source[2];
             let masked = !(-300..-292).contains(&x)
                 || !(90..96).contains(&y)
                 || (x == -297 && (92..94).contains(&y))
                 || (x < -298 && (91..93).contains(&y));
-            assert_eq!(pixel, if masked { [0, 0, 0, 255] } else { [127; 4] });
+            assert_eq!(*pixel, if masked { [0, 0, 0, 255] } else { [127; 4] });
         }
     }
     // The same roots must still hide all desktop pixels.
@@ -129,5 +129,11 @@ fn identical_bounds_do_not_hide_a_second_opaque_root() {
     };
     let mut pixels = vec![127; 8 * 6 * 4];
     assert!(proof().apply(Some(proof()), BOUNDS, &mut pixels).is_err());
-    assert!(pixels.chunks_exact(4).all(|pixel| pixel == [0, 0, 0, 255]));
+    assert!(
+        pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| pixel == &[0, 0, 0, 255])
+    );
 }
