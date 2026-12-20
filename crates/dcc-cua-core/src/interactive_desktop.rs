@@ -494,6 +494,34 @@ pub(crate) fn from_windows_recovery_details(
 }
 
 #[cfg(windows)]
+pub(crate) fn windows_platform_input_gate(
+    stage: &'static str,
+) -> Result<(), dcc_cua_platform_windows::UiaError> {
+    require_input_available().map_err(|error| {
+        let recovery = error.details.as_deref().map(to_windows_recovery_details);
+        dcc_cua_platform_windows::UiaError::InteractiveDesktopUnavailable {
+            stage: stage.into(),
+            reason: error.to_string(),
+            recovery,
+        }
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_platform_window_activation_gate(
+    stage: &'static str,
+) -> Result<(), dcc_cua_platform_windows::UiaError> {
+    require_window_activation_available().map_err(|error| {
+        let recovery = error.details.as_deref().map(to_windows_recovery_details);
+        dcc_cua_platform_windows::UiaError::InteractiveDesktopUnavailable {
+            stage: stage.into(),
+            reason: error.to_string(),
+            recovery,
+        }
+    })
+}
+
+#[cfg(windows)]
 fn windows_input_surface() -> Result<(), String> {
     use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
 

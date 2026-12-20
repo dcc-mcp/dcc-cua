@@ -195,8 +195,9 @@ pub use wgc::{
 };
 #[cfg(windows)]
 pub use windows::{
-    UiaSession, activate_window, post_close_window, restore_and_activate_window, set_window_frame,
-    snapshot_raw_pointer_input_after_down,
+    UiaSession, activate_window, activate_window_reporting_input,
+    mark_post_input_desktop_unavailable, post_close_window, restore_and_activate_window,
+    set_window_frame, snapshot_raw_pointer_input_after_down,
 };
 
 #[cfg(not(windows))]

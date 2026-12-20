@@ -107,38 +107,9 @@ pub(crate) fn activation_completion_unknown(error: ComputerUseError) -> Computer
 }
 
 #[cfg(windows)]
-pub(crate) fn windows_platform_input_gate(
-    stage: &'static str,
-) -> Result<(), dcc_cua_platform_windows::UiaError> {
-    interactive_desktop::require_input_available().map_err(|error| {
-        let recovery = error
-            .details
-            .as_deref()
-            .map(interactive_desktop::to_windows_recovery_details);
-        dcc_cua_platform_windows::UiaError::InteractiveDesktopUnavailable {
-            stage: stage.into(),
-            reason: error.to_string(),
-            recovery,
-        }
-    })
-}
-
-#[cfg(windows)]
-pub(crate) fn windows_platform_window_activation_gate(
-    stage: &'static str,
-) -> Result<(), dcc_cua_platform_windows::UiaError> {
-    interactive_desktop::require_window_activation_available().map_err(|error| {
-        let recovery = error
-            .details
-            .as_deref()
-            .map(interactive_desktop::to_windows_recovery_details);
-        dcc_cua_platform_windows::UiaError::InteractiveDesktopUnavailable {
-            stage: stage.into(),
-            reason: error.to_string(),
-            recovery,
-        }
-    })
-}
+pub(crate) use interactive_desktop::{
+    windows_platform_input_gate, windows_platform_window_activation_gate,
+};
 
 impl ComputerUseSession {
     #[cfg(windows)]
@@ -196,10 +167,18 @@ pub(crate) fn windows_activation_stop_gate(
 #[cfg(windows)]
 pub(crate) fn activate_windows_with_interrupt_gate(
     target: dcc_cua_platform_windows::UiaTarget,
-    mut gate: impl FnMut() -> Result<(), dcc_cua_platform_windows::UiaError>,
+    gate: impl FnMut() -> Result<(), dcc_cua_platform_windows::UiaError>,
 ) -> Result<(), dcc_cua_platform_windows::UiaError> {
+    activate_windows_with_interrupt_gate_reporting_input(target, gate).map(|_| ())
+}
+
+#[cfg(windows)]
+pub(crate) fn activate_windows_with_interrupt_gate_reporting_input(
+    target: dcc_cua_platform_windows::UiaTarget,
+    mut gate: impl FnMut() -> Result<(), dcc_cua_platform_windows::UiaError>,
+) -> Result<bool, dcc_cua_platform_windows::UiaError> {
     let started = dcc_cua_interrupt::interrupt_generation();
-    let result = dcc_cua_platform_windows::activate_window(target, || {
+    let result = dcc_cua_platform_windows::activate_window_reporting_input(target, || {
         windows_activation_stop_gate(started, dcc_cua_interrupt::interrupt_generation, &mut gate)
     });
     if dcc_cua_interrupt::interrupt_generation() != started {

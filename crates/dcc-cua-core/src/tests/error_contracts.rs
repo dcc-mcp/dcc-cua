@@ -179,6 +179,45 @@ fn interactive_desktop_recovery_details_survive_windows_gate_mapping() {
     assert_eq!(post_details.effect_unknown, Some(true));
     assert_eq!(post_details.blind_retry, Some(false));
     assert_eq!(post_details.fresh_observation_required, Some(true));
+
+    let carried_drag = crate::runtime::map_windows_gate_error_with_prior_input(
+        "validate the exact Windows target before drag input",
+        UiaError::InteractiveDesktopUnavailable {
+            stage: "foreground_drag_after_cursor_glide".into(),
+            reason: "secure desktop".into(),
+            recovery: Some(InteractiveDesktopRecoveryDetails {
+                phase: Some(InteractiveDesktopErrorPhase::PreDispatch),
+                action_attempted: Some(false),
+                input_sent: Some(InteractiveDesktopInputState::NotSent),
+                completion: Some(InteractiveDesktopCompletionState::Known),
+                automatic_input: Some(false),
+                blind_retry: Some(false),
+                fresh_observation_required: Some(true),
+                ..Default::default()
+            }),
+        },
+        true,
+    );
+    let carried_details = carried_drag
+        .details
+        .expect("drag gate after prior Alt-tap must preserve details");
+    assert_eq!(
+        carried_details.phase,
+        Some(crate::ComputerUseErrorPhase::ActivationDispatch)
+    );
+    assert_eq!(carried_details.action_attempted, Some(false));
+    assert_eq!(carried_details.focus_mutation_attempted, Some(true));
+    assert_eq!(
+        carried_details.input_sent,
+        Some(ComputerUseInputState::Sent)
+    );
+    assert_eq!(
+        carried_details.completion,
+        Some(ComputerUseCompletionState::Unknown)
+    );
+    assert_eq!(carried_details.effect_unknown, Some(true));
+    assert_eq!(carried_details.blind_retry, Some(false));
+    assert_eq!(carried_details.fresh_observation_required, Some(true));
 }
 
 #[cfg(windows)]

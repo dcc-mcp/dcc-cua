@@ -1438,6 +1438,33 @@ fn ensure_batch_drag_keeps_foreground(
 }
 
 #[cfg(windows)]
+pub(crate) fn activate_windows_for_fast_action(
+    target: dcc_cua_platform_windows::UiaTarget,
+    stage: &'static str,
+    prior_input_sent: bool,
+    context: &str,
+) -> ComputerUseResult<bool> {
+    activate_windows_with_interrupt_gate_reporting_input(target, || {
+        windows_platform_input_gate(stage)
+    })
+    .map_err(|error| map_windows_gate_error_with_prior_input(context, error, prior_input_sent))
+}
+
+#[cfg(windows)]
+pub(crate) fn map_windows_gate_error_with_prior_input(
+    context: &str,
+    error: dcc_cua_platform_windows::UiaError,
+    prior_input_sent: bool,
+) -> ComputerUseError {
+    let error = if prior_input_sent {
+        dcc_cua_platform_windows::mark_post_input_desktop_unavailable(error)
+    } else {
+        error
+    };
+    map_windows_window_mutation_error(context, error)
+}
+
+#[cfg(windows)]
 pub(crate) async fn perform_windows_foreground_fast_action(
     action: &ComputerUseAction,
     session_id: &str,
@@ -1453,20 +1480,17 @@ pub(crate) async fn perform_windows_foreground_fast_action(
         action.action.as_str(),
         "click" | "double_click" | "right_click" | "toggle"
     );
+    let mut prior_input_sent = false;
     if !is_click {
-        activate_windows_with_interrupt_gate(
+        prior_input_sent |= activate_windows_for_fast_action(
             dcc_cua_platform_windows::UiaTarget {
                 process_id: target.pid,
                 window_handle: target.window_id,
             },
-            || windows_platform_input_gate("foreground_fast_action_activation"),
-        )
-        .map_err(|error| {
-            map_windows_window_mutation_error(
-                "activate the exact Windows target before pointer input",
-                error,
-            )
-        })?;
+            "foreground_fast_action_activation",
+            prior_input_sent,
+            "activate the exact Windows target before pointer input",
+        )?;
     }
 
     let window_id = target.window_id;
@@ -1512,15 +1536,12 @@ pub(crate) async fn perform_windows_foreground_fast_action(
         {
             let hold_duration_ms = action.duration_ms;
             crate::spawn_blocking_with_trusted_buddy_pid(move || {
-                activate_windows_with_interrupt_gate(key_target, || {
-                    windows_platform_input_gate("foreground_keypress")
-                })
-                .map_err(|error| {
-                    map_windows_window_mutation_error(
-                        "validate the exact Windows target before keypress input",
-                        error,
-                    )
-                })?;
+                activate_windows_for_fast_action(
+                    key_target,
+                    "foreground_keypress",
+                    prior_input_sent,
+                    "validate the exact Windows target before keypress input",
+                )?;
                 if let Some(duration_ms) = hold_duration_ms {
                     super::windows_held_key::send_windows_key_holds(window_id, &keys, duration_ms)
                 } else {
@@ -1591,15 +1612,12 @@ pub(crate) async fn perform_windows_foreground_fast_action(
             action.delivery_mode.as_deref(),
             drag_target,
         )?;
-        activate_windows_with_interrupt_gate(drag_target, || {
-            windows_platform_input_gate("foreground_drag_after_cursor_glide")
-        })
-        .map_err(|error| {
-            map_windows_window_mutation_error(
-                "validate the exact Windows target before drag input",
-                error,
-            )
-        })?;
+        prior_input_sent |= activate_windows_for_fast_action(
+            drag_target,
+            "foreground_drag_after_cursor_glide",
+            prior_input_sent,
+            "validate the exact Windows target before drag input",
+        )?;
         let backend = match select_windows_foreground_drag_backend(action) {
             Ok(backend) => backend,
             Err(reason) => {
@@ -1620,15 +1638,13 @@ pub(crate) async fn perform_windows_foreground_fast_action(
                         delivery_mode.as_deref(),
                         drag_target,
                     )?;
-                    let input_gate = activate_windows_with_interrupt_gate(drag_target, || {
-                        windows_platform_input_gate("synthetic_touch_activation")
-                    })
-                    .map_err(|error| {
-                        map_windows_window_mutation_error(
-                            "validate the exact Windows target before synthetic-touch input",
-                            error,
-                        )
-                    });
+                    let input_gate = activate_windows_for_fast_action(
+                        drag_target,
+                        "synthetic_touch_activation",
+                        prior_input_sent,
+                        "validate the exact Windows target before synthetic-touch input",
+                    )
+                    .map(|_| ());
                     windows_synthetic_touch_attempt(
                         input_gate,
                         || {
@@ -1661,15 +1677,12 @@ pub(crate) async fn perform_windows_foreground_fast_action(
                     delivery_mode.as_deref(),
                     drag_target,
                 )?;
-                activate_windows_with_interrupt_gate(drag_target, || {
-                    windows_platform_input_gate("foreground_raw_drag_dispatch")
-                })
-                .map_err(|error| {
-                    map_windows_window_mutation_error(
-                        "validate the exact Windows target before raw drag input",
-                        error,
-                    )
-                })?;
+                activate_windows_for_fast_action(
+                    drag_target,
+                    "foreground_raw_drag_dispatch",
+                    prior_input_sent,
+                    "validate the exact Windows target before raw drag input",
+                )?;
                 if let Some(message) =
                     dcc_cua_platform_windows::post_message_blocked_by_uipi(window_id)
                 {

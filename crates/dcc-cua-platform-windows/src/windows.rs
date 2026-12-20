@@ -1007,8 +1007,17 @@ fn restore_foreground(expected: usize, controlled_process_id: u32) -> (bool, Res
 
 pub fn activate_window(
     target: UiaTarget,
-    mut activation_available: impl FnMut() -> Result<(), UiaError>,
+    activation_available: impl FnMut() -> Result<(), UiaError>,
 ) -> Result<(), UiaError> {
+    activate_window_reporting_input(target, activation_available).map(|_| ())
+}
+
+/// Activate `target` while reporting whether a bare Alt-tap input event was
+/// inserted into the OS input queue during activation.
+pub fn activate_window_reporting_input(
+    target: UiaTarget,
+    mut activation_available: impl FnMut() -> Result<(), UiaError>,
+) -> Result<bool, UiaError> {
     let expected = require_available_window_handle(target, "activation frame capture")?;
     let mut diagnostic = activation_diagnostic(target, expected);
     activation_available()?;
@@ -1017,7 +1026,7 @@ pub fn activate_window(
     let frame_before_activation = before
         .bounds
         .filter(|_| before.visible && !before.minimized);
-    activate_window_after_gate(
+    let alt_tap_sent = activate_window_after_gate(
         target,
         before.instance,
         &mut diagnostic,
@@ -1039,7 +1048,7 @@ pub fn activate_window(
             diagnostic,
         ));
     }
-    Ok(())
+    Ok(alt_tap_sent)
 }
 
 fn with_activation_frame_coordinates(
@@ -1138,7 +1147,9 @@ fn synchronize_activated_input_queue(
     Ok(())
 }
 
-fn mark_post_input_desktop_unavailable(error: UiaError) -> UiaError {
+/// Upgrade a desktop-unavailable error raised after OS input (such as a bare
+/// Alt tap) may already have been inserted so callers never receive `NotSent`.
+pub fn mark_post_input_desktop_unavailable(error: UiaError) -> UiaError {
     match error {
         UiaError::InteractiveDesktopUnavailable {
             stage,
@@ -1225,11 +1236,11 @@ fn activate_window_after_gate(
     instance: crate::ExactWindowPixelInstanceEvidence,
     diagnostic: &mut WindowsForegroundActivationDiagnostic,
     activation_available: &mut impl FnMut() -> Result<(), UiaError>,
-) -> Result<(), UiaError> {
+) -> Result<bool, UiaError> {
     use WindowsForegroundActivationPhase as Phase;
     let expected = require_available_window_handle(target, "activation")?;
     if unsafe { GetForegroundWindow() } == expected {
-        return Ok(());
+        return Ok(false);
     }
 
     let api_return = unsafe { SetForegroundWindow(expected) };
@@ -1242,7 +1253,7 @@ fn activate_window_after_gate(
             None,
         ));
     if unsafe { GetForegroundWindow() } == expected {
-        return Ok(());
+        return Ok(false);
     }
 
     let expected = require_available_window_handle(target, "fallback activation")?;
@@ -1278,12 +1289,13 @@ fn activate_window_after_gate(
             None,
             None,
         ));
+    let mut alt_tap_sent = false;
     if crate::should_retry_with_alt_tap(
         unsafe { GetForegroundWindow() } as usize,
         expected as usize,
         api_return,
     ) {
-        let alt_tap_sent =
+        alt_tap_sent =
             unlock_foreground_lock_with_bare_alt_tap(expected, diagnostic, activation_available)?;
         if unsafe { GetForegroundWindow() } != expected {
             let mut attached_gate = || {
@@ -1328,7 +1340,7 @@ fn activate_window_after_gate(
     diagnostic.foreground_poll_count += reads.get().saturating_sub(1);
     let activated = activation?;
     if activated {
-        Ok(())
+        Ok(alt_tap_sent)
     } else {
         Err(foreground_activation_refused(
             "Windows could not make the exact target window foreground",
