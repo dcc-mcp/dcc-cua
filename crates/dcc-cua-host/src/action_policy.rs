@@ -102,6 +102,10 @@ impl HostAction {
     /// before the point proof runs.
     pub(super) fn uses_exact_pointer_route(&self) -> bool {
         self.input_kind == "raw_input"
+            && matches!(
+                self.action.as_str(),
+                "click" | "double_click" | "right_click" | "toggle" | "move" | "scroll" | "drag"
+            )
             && ((self.x.is_some() && self.y.is_some()) || !self.path.is_empty())
     }
 

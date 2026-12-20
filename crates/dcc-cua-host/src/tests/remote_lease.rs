@@ -534,3 +534,149 @@ fn invalidate_observations_clears_remote_lease() {
     host.invalidate_observations();
     assert!(host.remote_lease.is_none());
 }
+
+#[rstest]
+#[case("keypress")]
+#[case("key_sequence")]
+#[case("type")]
+#[case("type_chars")]
+fn raw_non_pointer_actions_with_coordinates_do_not_bypass_root_overlap(#[case] action: &str) {
+    let mut payload = json!({
+        "action": action,
+        "input_kind": "raw_input",
+        "intent": "ordinary_edit",
+        "delivery_mode": "foreground",
+        "x": 1,
+        "y": 1
+    });
+    if action == "keypress" || action == "key_sequence" {
+        payload["keys"] = json!(["A"]);
+    } else {
+        payload["text"] = json!("a");
+    }
+    let parsed: HostAction = serde_json::from_value(payload).unwrap();
+    assert!(!parsed.uses_exact_pointer_route());
+    assert_eq!(parsed.lease_policy(), STRICT);
+
+    let with_path: HostAction = serde_json::from_value(json!({
+        "action": "keypress",
+        "input_kind": "raw_input",
+        "intent": "ordinary_edit",
+        "delivery_mode": "foreground",
+        "keys": ["A"],
+        "path": [{"x": 1, "y": 1}]
+    }))
+    .unwrap();
+    assert!(!with_path.uses_exact_pointer_route());
+    assert_eq!(with_path.lease_policy(), STRICT);
+}
+
+#[rstest]
+#[case("click")]
+#[case("double_click")]
+#[case("right_click")]
+#[case("toggle")]
+#[case("move")]
+#[case("scroll")]
+#[case("drag")]
+fn raw_pointer_actions_with_coordinates_use_exact_pointer_route(#[case] action: &str) {
+    let parsed: HostAction = serde_json::from_value(json!({
+        "action": action,
+        "input_kind": "raw_input",
+        "intent": "ordinary_edit",
+        "delivery_mode": "foreground",
+        "x": 10,
+        "y": 20
+    }))
+    .unwrap();
+    assert!(parsed.uses_exact_pointer_route());
+    assert_eq!(
+        parsed.lease_policy(),
+        DesktopLeasePolicy {
+            check_foreground: true,
+            check_root_overlap: false,
+        }
+    );
+}
+
+#[rstest]
+#[case("window_thread_id", json!(3002))]
+#[case("window_class_hash", json!(99999))]
+#[case("owner_window_handle", json!(88))]
+fn native_instance_field_changes_return_stale_hwnd(#[case] field: &str, #[case] value: Value) {
+    let probe = windows_probe();
+    let initial = windows_window_state(true, 99, false);
+    let lease = DesktopLease::new(&probe, &initial, "obs-1".into());
+
+    let mut replaced = initial.clone();
+    replaced["native_instance"][field] = value;
+    assert_drift_error(
+        lease
+            .preflight_with_policy(&probe, &replaced, STRICT)
+            .unwrap_err(),
+        "stale_hwnd",
+    );
+}
+
+#[rstest]
+fn native_instance_missing_on_current_fails_closed_but_absent_on_both_passes() {
+    let probe = windows_probe();
+    let initial = windows_window_state(true, 99, false);
+    let lease = DesktopLease::new(&probe, &initial, "obs-1".into());
+
+    let mut missing = initial.clone();
+    missing.as_object_mut().unwrap().remove("native_instance");
+    assert_drift_error(
+        lease
+            .preflight_with_policy(&probe, &missing, STRICT)
+            .unwrap_err(),
+        "stale_hwnd",
+    );
+
+    let no_instance_lease = DesktopLease::new(&probe, &missing, "obs-2".into());
+    assert!(
+        no_instance_lease
+            .preflight_with_policy(&probe, &missing, STRICT)
+            .is_ok()
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn restored_pre_wait_lease_detects_foreground_drift_after_epoch_clear() {
+    let driver = ComputerUseDriver::create().unwrap();
+    let mut host = cached_host_session(&driver);
+    let probe = dcc_cua_core::interactive_desktop_diagnostic();
+    let initial = windows_window_state(true, 99, false);
+    let drifted = windows_window_state(false, 99, false);
+    let expected_reason = if probe["success"] == false
+        || probe["input_ready"] == false
+        || probe["input_surface_ready"] == false
+        || probe.pointer("/execution_context/thread_desktop/receives_input")
+            == Some(&Value::Bool(false))
+    {
+        "desktop_ownership_mismatch"
+    } else {
+        "target_not_foreground"
+    };
+
+    host.remote_lease = Some(DesktopLease::new(&probe, &initial, "obs-1".into()));
+    let lease_before_refresh = host.remote_lease.clone();
+
+    host.session.invalidate_action_observations();
+    host.finish_observation_sensitive_attempt(Ok(())).unwrap();
+    assert!(host.remote_lease.is_none());
+
+    host.remote_lease = lease_before_refresh.map(|mut lease| {
+        lease.observation_id = "obs-2".into();
+        lease
+    });
+    host.session
+        .set_synthetic_remote_lease_window_state(drifted);
+
+    let error = host.preflight_remote_lease(STRICT).await.unwrap_err();
+    let HostError::ComputerUse(error) = error else {
+        panic!("expected ComputerUse error, got {error:?}");
+    };
+    assert_drift_error(error, expected_reason);
+}

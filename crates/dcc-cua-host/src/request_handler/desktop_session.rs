@@ -167,25 +167,20 @@ pub(super) async fn handle_desktop_session_snapshot(
         }
     };
     let current_observation_id = snapshot.observation_id.clone();
-    let probe = dcc_cua_core::interactive_desktop_diagnostic();
-    if let Some(lease) = host.remote_lease.as_mut() {
-        lease.rebind(&probe, &snapshot.state, current_observation_id.clone());
-    } else {
-        host.remote_lease = Some(crate::remote_lease::DesktopLease::new(
-            &probe,
-            &snapshot.state,
-            current_observation_id.clone(),
-        ));
-    }
-    let (image, attachment) = match mode {
+    // Clear any prior lease before handoff so a packaging failure cannot leave
+    // an older or undelivered observation ID reported as ready by preflight.
+    let previous_sequence = host
+        .remote_lease
+        .take()
+        .map(|lease| lease.transition_sequence);
+    let (image, attachment, next_shared_image) = match mode {
         SnapshotTransport::SharedMemory => {
             let shared = SharedImage::from_bytes(&snapshot.data, "image/png")
                 .map_err(|error| HostError::Protocol(error.to_string()))?;
             let mut descriptor = serde_json::to_value(shared.descriptor())
                 .map_err(|error| HostError::Protocol(error.to_string()))?;
             descriptor["encoding"] = Value::String("shared_memory".into());
-            host.latest_shared_image = Some(shared);
-            (descriptor, None)
+            (descriptor, None, Some(shared))
         }
         SnapshotTransport::BinaryFrame => (
             json!({
@@ -196,8 +191,21 @@ pub(super) async fn handle_desktop_session_snapshot(
                 "encoding": "binary_frame",
             }),
             Some(snapshot.data),
+            None,
         ),
     };
+    let probe = dcc_cua_core::interactive_desktop_diagnostic();
+    let mut lease =
+        crate::remote_lease::DesktopLease::new(&probe, &snapshot.state, current_observation_id);
+    if let Some(sequence) = previous_sequence {
+        lease.transition_sequence = sequence.saturating_add(1);
+    }
+    let lease_value =
+        serde_json::to_value(&lease).map_err(|error| HostError::Protocol(error.to_string()))?;
+    if let Some(shared) = next_shared_image {
+        host.latest_shared_image = Some(shared);
+    }
+    host.remote_lease = Some(lease);
     Ok((
         json!({
             "type":"desktop_snapshot",
@@ -205,7 +213,7 @@ pub(super) async fn handle_desktop_session_snapshot(
             "observation_id":snapshot.observation_id,
             "state":snapshot.state,
             "image":image,
-            "desktop_lease":host.remote_lease,
+            "desktop_lease":lease_value,
         }),
         attachment,
     ))
@@ -356,16 +364,8 @@ pub(super) async fn handle_execute_desktop_action(
                 if let Some(guard) = observe {
                     guard.finish(true);
                 }
-                let probe = dcc_cua_core::interactive_desktop_diagnostic();
-                let mut lease = crate::remote_lease::DesktopLease::new(
-                    &probe,
-                    &snapshot.state,
-                    snapshot.observation_id.clone(),
-                );
-                if let Some(sequence) = previous_sequence {
-                    lease.transition_sequence = sequence.saturating_add(1);
-                }
-                host.remote_lease = Some(lease);
+                let observation_id = snapshot.observation_id.clone();
+                let state = snapshot.state.clone();
                 let (mut response, attachment) = desktop_action_completed_with_snapshot_response(
                     &session_id,
                     action_id,
@@ -374,7 +374,15 @@ pub(super) async fn handle_execute_desktop_action(
                     mode,
                     &mut host.latest_shared_image,
                 )?;
-                response["desktop_lease"] = json!(host.remote_lease);
+                let probe = dcc_cua_core::interactive_desktop_diagnostic();
+                let mut lease =
+                    crate::remote_lease::DesktopLease::new(&probe, &state, observation_id);
+                if let Some(sequence) = previous_sequence {
+                    lease.transition_sequence = sequence.saturating_add(1);
+                }
+                response["desktop_lease"] = serde_json::to_value(&lease)
+                    .map_err(|error| HostError::Protocol(error.to_string()))?;
+                host.remote_lease = Some(lease);
                 Ok((response, attachment))
             }
             Err(error) => {

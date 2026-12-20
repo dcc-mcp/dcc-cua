@@ -1541,7 +1541,9 @@ impl ComputerUseSession {
                 }));
             }
             let target = if self.unix_pixels.is_some() {
-                self.revalidate_target().await?
+                self.revalidate_target()
+                    .await
+                    .map_err(normalize_unix_pixels_lease_error)?
             } else {
                 let original = self.target.as_ref().ok_or_else(|| {
                     ComputerUseError::new(
@@ -2061,6 +2063,27 @@ fn attach_window_occlusion_with<F, G>(
         }
     }
     Ok(())
+}
+
+#[cfg(any(not(windows), test))]
+fn normalize_unix_pixels_lease_error(mut error: ComputerUseError) -> ComputerUseError {
+    if error.code == ComputerUseErrorCode::InvalidTarget
+        && matches!(
+            error.message.as_str(),
+            "XID does not advertise the explicitly selected PID"
+                | "the bound Linux process instance changed"
+                | "the bound X11 window was destroyed or its owner changed; explicitly bind a new session"
+                | "the exact X11 title selector changed"
+                | "the retained macOS process instance changed"
+                | "the selected CGWindowID is no longer owned by the bound PID"
+                | "macOS process instance is unavailable"
+                | "macOS process identity changed"
+                | "the macOS window no longer matches its original scope"
+        )
+    {
+        error.code = ComputerUseErrorCode::TargetUnavailable;
+    }
+    error
 }
 
 #[cfg(any(not(windows), test))]

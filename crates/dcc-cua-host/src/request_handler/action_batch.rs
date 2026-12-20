@@ -240,6 +240,10 @@ pub(super) async fn handle_execute_action(
                 host.session.confirmed_action_evidence_refresh_due(),
             ) == ConfirmedActionEvidenceRefresh::AccessibilityObservation
         {
+            // Keep the pre-wait lease across the observation epoch bump triggered
+            // by accessibility_snapshot so dispatch-time preflight still checks
+            // live state for drift that occurred during the confirmation wait.
+            let lease_before_refresh = host.remote_lease.clone();
             let refreshed_root = host
                 .session
                 .accessibility_snapshot(post_snapshot_max_nodes, post_snapshot_max_depth)
@@ -273,9 +277,10 @@ pub(super) async fn handle_execute_action(
             host.latest_observation_id = Some(rebound.clone());
             host.latest_accessibility_state_id = Some(rebound.clone());
             host.latest_accessibility_root = Some(refreshed_root);
-            if let Some(lease) = host.remote_lease.as_mut() {
+            host.remote_lease = lease_before_refresh.map(|mut lease| {
                 lease.observation_id = rebound;
-            }
+                lease
+            });
         }
     }
     require_keyboard_raw_input_grant(&action, host.allow_raw_input)?;

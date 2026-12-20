@@ -39,6 +39,7 @@ pub(crate) struct DesktopLeaseFingerprint {
     pub(crate) receives_input: Option<Value>,
     pub(crate) process_id: Option<Value>,
     pub(crate) process_creation_time_100ns: Option<Value>,
+    pub(crate) native_instance: Option<Value>,
     pub(crate) window_handle: Option<Value>,
     pub(crate) foreground: Option<Value>,
     pub(crate) occlusion: Option<Value>,
@@ -110,6 +111,8 @@ impl DesktopLeaseFingerprint {
             })
             .or_else(|| state_value("process_creation_time_100ns"))
             .or_else(|| provenance_value("process_creation_time_100ns")),
+            native_instance: state_value("native_instance")
+                .or_else(|| state_path(&["capture_provenance", "native_instance"])),
             window_handle: state_value("window_handle").or_else(|| state_value("window_id")),
             foreground: state_value("foreground")
                 .or_else(|| state_value("is_foreground"))
@@ -156,6 +159,7 @@ impl DesktopLeaseFingerprint {
         }
         if self.process_id != current.process_id
             || self.process_creation_time_100ns != current.process_creation_time_100ns
+            || self.native_instance != current.native_instance
             || self.window_handle != current.window_handle
         {
             return Some(DesktopLeaseReason::StaleHwnd);

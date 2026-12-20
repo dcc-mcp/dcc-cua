@@ -1,9 +1,9 @@
 use rstest::rstest;
 use serde_json::{Value, json};
 
-use super::super::select_bound_target_for_lease;
-use crate::ComputerUseErrorCode;
+use super::super::{normalize_unix_pixels_lease_error, select_bound_target_for_lease};
 use crate::window_target::WindowTarget;
+use crate::{ComputerUseError, ComputerUseErrorCode};
 
 fn bound_target() -> WindowTarget {
     WindowTarget {
@@ -87,4 +87,36 @@ fn lease_target_selection_fails_closed_on_incomplete_target_metadata() {
         .expect_err("incomplete target metadata must fail closed");
 
     assert_eq!(error.code, ComputerUseErrorCode::TargetUnavailable);
+}
+
+#[rstest]
+#[case("the bound Linux process instance changed")]
+#[case("XID does not advertise the explicitly selected PID")]
+#[case("the bound X11 window was destroyed or its owner changed; explicitly bind a new session")]
+#[case("the retained macOS process instance changed")]
+fn normalize_unix_pixels_lease_error_maps_identity_drift_to_target_unavailable(
+    #[case] message: &str,
+) {
+    let error = ComputerUseError::new(ComputerUseErrorCode::InvalidTarget, message);
+    let normalized = normalize_unix_pixels_lease_error(error);
+
+    assert_eq!(normalized.code, ComputerUseErrorCode::TargetUnavailable);
+    assert_eq!(normalized.message, message);
+}
+
+#[rstest]
+#[case(ComputerUseErrorCode::InvalidTarget, "authorization denied for target")]
+#[case(
+    ComputerUseErrorCode::BackendUnavailable,
+    "the bound Linux process instance changed"
+)]
+fn normalize_unix_pixels_lease_error_preserves_unrelated_errors(
+    #[case] code: ComputerUseErrorCode,
+    #[case] message: &str,
+) {
+    let error = ComputerUseError::new(code, message);
+    let normalized = normalize_unix_pixels_lease_error(error);
+
+    assert_eq!(normalized.code, code);
+    assert_eq!(normalized.message, message);
 }
