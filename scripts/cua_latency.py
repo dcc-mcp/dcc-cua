@@ -1,4 +1,4 @@
-"""Measure owned MCP protocol processes or summarize already-authorized native traces.
+"""Measure owned MCP protocol processes or analyze existing native traces and benchmark history.
 
 No tool calls, target discovery, screenshots, or input are performed by this runner.
 """
@@ -12,13 +12,29 @@ import platform
 import queue
 import re
 import subprocess
+import sys
 import threading
 import time
 import uuid
-from collections import defaultdict
+from collections import Counter, defaultdict
+from contextlib import closing
 from pathlib import Path
+from statistics import median
+
+if __package__:
+    from . import cua_operations
+elif sys.flags.isolated:
+    # Direct script execution with -I omits even the trusted sibling module.
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    try:
+        import cua_operations
+    finally:
+        sys.path.pop(0)
+else:
+    import cua_operations
 
 SCHEMA = "dcc-cua.latency.v1"
+MIN_TAIL_SAMPLES = 100
 STAGES = ("startup", "queue", "capture", "uia", "action", "verification", "end_to_end", "cleanup")
 
 
@@ -84,7 +100,7 @@ def summarize(report):
             "p50_ms": percentile(successes, .50) if successes else None,
             "p95_ms": percentile(successes, .95) if successes else None,
             "max_ms": max(successes) if successes else None,
-            "tail_sample_warning": len(successes) < 100,
+            "tail_sample_warning": len(successes) < MIN_TAIL_SAMPLES,
         })
     return {
         "schema": SCHEMA, "boundary": boundary, "percentile_method": "nearest_rank",
@@ -95,6 +111,133 @@ def summarize(report):
                   "Cold means a fresh process/task, not a cold OS file cache.",
                   "Fewer than 100 successes provides sparse tail evidence."],
     }
+
+
+HISTORY_STEPS = cua_operations.HISTORY_STEPS
+HISTORY_METRICS = cua_operations.HISTORY_METRICS
+HistoryError = cua_operations.HistoryError
+
+
+def _snapshot_identity(path):
+    # immutable=1 deliberately ignores journals. Never use it on a live ledger.
+    if not path.is_file() or any(Path(str(path) + suffix).exists()
+                                 for suffix in ("-wal", "-shm", "-journal")):
+        raise HistoryError("expected a closed snapshot")
+    info = path.stat()
+    return info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _valid_times(values):
+    return all(type(value) is int and 0 <= value <= cua_operations.MAX_MICROS for value in values)
+
+
+def _eligible_history_run(run, samples, steps):
+    # Recheck the stored evidence rather than trusting a success label alone.
+    return (
+        run["state"] == "ok" and run["stage"] is None
+        and all(run[k] == 1 for k in ("complete", "closed", "recording_ok", "recorded"))
+        and run["host"] == "matched" and run["errors"] == 0
+        and run["native_actions"] == run["readbacks"] == steps
+        and run["observations"] == cua_operations.expected_observations(steps)
+        and _valid_times(run[k] for k in ("startup_us", "initial_us", "sequence_us"))
+        and len(samples) == steps
+        # The three measured intervals are rounded independently to microseconds.
+        and all(row["confirmed"] == 1 and _valid_times(row[2:])
+                and row["verified_us"] + 2 >= sum(row[2:5]) for row in samples)
+        and sum(row["verified_us"] for row in samples) <= run["sequence_us"] + steps
+    )
+
+
+def _paired_history(db, scenario, metric, binary):
+    steps = HISTORY_STEPS[scenario]
+    column = metric.removesuffix("_ms") + "_us"
+    failure_stages, native_history = Counter(), Counter()
+    states, attempted, unconfirmed = Counter(), Counter(), Counter()
+    times = {"refresh": [], "reuse": []}
+    builds = set()
+    # Start with runs so startup failures without any samples stay visible.
+    runs = db.execute("""
+        SELECT source, version, fingerprint, state, stage, complete, closed, recording_ok, recorded,
+               host, native_actions, observations, readbacks, errors, startup_us, initial_us, sequence_us
+        FROM runs WHERE scenario = ? AND (? IS NULL OR fingerprint = ?)
+    """, (scenario, binary, binary))
+    for run in runs:
+        if (run["state"] not in ("ok", "failed", "pending", "no_video")
+                or not re.fullmatch(r"[0-9]{1,4}(?:\.[0-9]{1,4}){2}", run["version"])
+                or not all(re.fullmatch(r"[0-9a-f]{64}", run[k]) for k in ("source", "fingerprint"))):
+            raise HistoryError("unsupported run")
+        builds.add((run["version"], run["fingerprint"]))
+        if len(builds) > 1:
+            raise HistoryError("mixed runtime versions or binaries, select one build with --binary-sha256")
+        host = run["host"]
+        native_history[host if host in ("matched", "absent", "not_verified") else "unknown"] += 1
+        stage = run["stage"]
+        if stage is not None:
+            failure_stages[stage if stage in cua_operations.FAILURE_STAGES else "unknown"] += 1
+        samples = db.execute("""
+            SELECT step, confirmed, prepare_us, action_us, verification_us, verified_us
+            FROM samples WHERE source = ? ORDER BY step LIMIT ?
+        """, (run["source"], steps + 1)).fetchall()
+        ok = _eligible_history_run(run, samples, steps)
+        state = run["state"]
+        states["inconsistent" if state == "ok" and not ok else state] += 1
+        for index, row in enumerate(samples):
+            if row["step"] != index or index >= steps or row["confirmed"] not in (0, 1):
+                raise HistoryError("invalid step sequence")
+            lane = cua_operations.ABBA[index % 4]
+            attempted[lane] += 1
+            unconfirmed[lane] += 1 - row["confirmed"]
+            if ok:
+                times[lane].append(row[column])
+
+    total = sum(states.values())
+    eligible = states["ok"]
+    if not total:
+        raise HistoryError("no matching runs")
+    result = dict(scenario=scenario, metric=metric, runs=total, eligible_runs=eligible,
+                  states=dict(states), failure_stages=dict(failure_stages), native_history=dict(native_history),
+                  percentile_method="median_p50_nearest_rank_p95", change_ms=None)
+    for lane, values in times.items():
+        result[lane] = dict(attempted=attempted[lane], confirmed=attempted[lane] - unconfirmed[lane],
+                            unconfirmed=unconfirmed[lane],
+                            not_attempted=total * steps // 2 - attempted[lane], samples=len(values),
+                            p50_ms=median(values) / 1000 if values else None,
+                            p95_ms=percentile(values, .95) / 1000 if values else None)
+    if total != eligible:
+        result["verdict"] = "blocked_by_incomplete_evidence"
+    elif min(map(len, times.values())) < MIN_TAIL_SAMPLES:
+        result["verdict"] = "insufficient_samples"
+    else:
+        result["verdict"] = "descriptive_only"
+        result["change_ms"] = {
+            p: round(result["reuse"][p + "_ms"] - result["refresh"][p + "_ms"], 4)
+            for p in ("p50", "p95")
+        }
+    return result
+
+
+def compare_history(path, scenario, metric="verified_ms", binary=None):
+    """Compare both routes of the same runs. Never scan a diagnostics directory."""
+    import sqlite3
+
+    if scenario not in HISTORY_STEPS or metric not in HISTORY_METRICS:
+        raise HistoryError("unknown scenario or metric")
+    if binary is not None and not re.fullmatch(r"[0-9a-f]{64}", binary):
+        raise HistoryError("invalid binary selector")
+    path = path.resolve(strict=True)
+    identity = _snapshot_identity(path)
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("PRAGMA query_only=ON")
+        db.execute("PRAGMA trusted_schema=OFF")
+        db.execute("PRAGMA temp_store=MEMORY")
+        if (db.execute("PRAGMA application_id").fetchone()[0] != cua_operations.APPLICATION_ID
+                or db.execute("PRAGMA user_version").fetchone()[0] != cua_operations.SCHEMA_VERSION):
+            raise HistoryError("unsupported history format")
+        result = _paired_history(db, scenario, metric, binary)
+    if _snapshot_identity(path) != identity:
+        raise HistoryError("snapshot changed")
+    return result
 
 
 class ProtocolProcess:
@@ -299,7 +442,39 @@ def main():
     measure.add_argument("--output", type=Path, required=True)
     analyze = commands.add_parser("summarize")
     analyze.add_argument("input", type=Path)
+    project = commands.add_parser("import-history", allow_abbrev=False,
+                                  help="project one authorized operations report")
+    project.add_argument("input", type=Path)
+    project.add_argument("--output", required=True, type=Path, help="unused SQLite snapshot path")
+    project.add_argument("--decisions", type=Path, help="explicit same-run benchmark decisions file")
+    project.add_argument("--recording", type=Path, help="explicit same-run response.mp4 (metadata only)")
+    history = commands.add_parser("compare-history", help="compare paired ABBA routes in a closed CUA1 snapshot")
+    history.add_argument("input", type=Path)
+    history.add_argument("--scenario", required=True, help=" | ".join(HISTORY_STEPS))
+    history.add_argument("--metric", default="verified_ms", choices=HISTORY_METRICS)
+    history.add_argument("--binary-sha256", help="select one runtime build by its full lowercase digest")
     args = parser.parse_args()
+    if args.command in ("import-history", "compare-history"):
+        import sqlite3
+
+        try:
+            if args.command == "import-history":
+                result = cua_operations.import_snapshot(args.input, args.output,
+                                                        decisions=args.decisions, recording=args.recording)
+            else:
+                result = compare_history(args.input, args.scenario, args.metric, args.binary_sha256)
+        except KeyboardInterrupt:
+            print("Interrupted. Check for a published snapshot before retrying.", file=sys.stderr)
+            return 130
+        except HistoryError as error:
+            print(error, file=sys.stderr)
+            return 2
+        except (OSError, sqlite3.Error, ValueError, TypeError, RuntimeError, OverflowError):
+            # Paths, identifiers and database-provided diagnostics stay private.
+            print("Invalid benchmark input or unavailable snapshot storage.", file=sys.stderr)
+            return 2
+        print(json.dumps(result, indent=2, allow_nan=False))
+        return 0
     if args.command == "summarize":
         print(json.dumps(summarize(json.loads(args.input.read_text(encoding="utf-8"))), indent=2))
         return 0
