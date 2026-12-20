@@ -62,6 +62,16 @@ class NamedControlEvidenceTests(unittest.TestCase):
         self.root["truncated"] = True
         self.assertEqual(self.decision(), Step.REVIEW)
 
+    def test_windows_requires_explicit_complete_traversal_before_projection(self):
+        self.root["backend"] = "windows_uia"
+        self.assertEqual(self.decision(), Step.REVIEW)
+        for value in (True, 0, None, ""):
+            with self.subTest(truncated=value):
+                self.root["truncated"] = value
+                self.assertEqual(self.decision(), Step.REVIEW)
+        self.root["truncated"] = False
+        self.assertEqual(self.decision(), Step.VERIFY)
+
     def test_missing_accessibility_or_projection_evidence(self):
         for field in ("accessibility_available", "projection", "full_node_count"):
             with self.subTest(field=field):

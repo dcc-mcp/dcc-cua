@@ -458,13 +458,22 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     try {
       $items = $element.FindAll($ChildScope, $TrueCondition)
       for ($i = 0; $i -lt $items.Count; $i++) {
-        if ($script:nodeCount -ge $payload.max_nodes) { break }
+        if ($script:nodeCount -ge $payload.max_nodes) {
+          $script:snapshotTruncated = $true
+          break
+        }
         $child = $items.Item($i)
         # Chrome scope intentionally omits web Document content.
         if ($script:snapshotScope -eq "chrome" -and (Is-Document-Element $child)) { continue }
         $children.Add((Element-Raw $child ($depth + 1) "$path.$i" $effectivePolicyContext))
       }
-    } catch {}
+    } catch {
+      $script:snapshotTruncated = $true
+    }
+  } else {
+    # Do not query children past the budget, even to check for a leaf.
+    # A skipped subtree can contain a duplicate of a projected control.
+    $script:snapshotTruncated = $true
   }
   $policyCategory = Control-Policy-Category-From-Facts $policyFacts
   return [ordered]@{
@@ -2052,6 +2061,7 @@ function Invoke-UiaRequest($requestPayload) {
     $script:scopeError = $null
     $script:rootTraversalStarted = $false
     $script:nodeCount = 0
+    $script:snapshotTruncated = $false
     $script:snapshotCached = $false
     $root = Find-Scoped-Root
     if ($null -eq $root) {
@@ -2157,6 +2167,7 @@ function Invoke-UiaRequest($requestPayload) {
           $cachedPopup = $relatedPopupRoots[$pIdx].GetUpdatedCache($SnapshotCacheRequest)
           $rawRoots += Element-Raw $cachedPopup 0 ("popup-$pIdx") (Get-Maya-Plugin-Warning-Context $relatedPopupRoots[$pIdx])
         } catch {
+          $script:snapshotTruncated = $true
           continue
         }
       }
@@ -2183,6 +2194,7 @@ function Invoke-UiaRequest($requestPayload) {
       root = $rawRoot
       focus_runtime_id = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
       node_count = $script:nodeCount
+      truncated = $script:snapshotTruncated
       related_popup_count = $relatedPopupRoots.Count
     }
     foreach ($key in @("document_title", "document_url", "focused_element", "selected_elements")) {

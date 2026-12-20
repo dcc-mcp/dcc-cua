@@ -96,7 +96,8 @@ def assess_controls(
         not goals
         or not isinstance(root, dict)
         or root.get("degraded")
-        or root.get("truncated")
+        or root.get("truncated", False) is not False
+        or (root.get("backend") == "windows_uia" and "truncated" not in root)
         or root.get("accessibility_available") is False
         or "diff" in root
         or not isinstance(root.get("elements"), list)

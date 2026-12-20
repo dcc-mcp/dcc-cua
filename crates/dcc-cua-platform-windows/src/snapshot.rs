@@ -61,6 +61,7 @@ pub(crate) fn normalize(raw: &Value) -> Result<(Value, SnapshotState), UiaError>
         "snapshot_id": snapshot_id,
     });
     for key in [
+        "truncated",
         "document_title",
         "document_url",
         "focused_element",

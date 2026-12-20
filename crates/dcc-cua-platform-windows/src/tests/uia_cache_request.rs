@@ -4,6 +4,15 @@ use serde_json::{Value, json};
 use crate::snapshot::{normalize, resolve_index_with_history};
 
 #[rstest]
+#[case(true)]
+#[case(false)]
+fn normalization_preserves_traversal_evidence(#[case] truncated: bool) {
+    let raw = json!({"root":{"children":[]}, "truncated":truncated});
+    let (snapshot, _) = normalize(&raw).unwrap();
+    assert_eq!(snapshot["truncated"], truncated);
+}
+
+#[rstest]
 #[case(json!(true))]
 #[case(json!(false))]
 #[case(Value::Null)]

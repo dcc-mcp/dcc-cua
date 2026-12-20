@@ -145,3 +145,38 @@ foreach ($case in @(
   if ($case.expected -eq 1 -and $raw.value -ne "fixture edit") { throw "Edit fallback lost" }
 }
 Write-Output "Metadata-only cached and current value readers passed 16 cases."
+
+# The second matching button sits below a nonmatching container. Looking
+# only at the projected button depths cannot reveal the omitted subtree.
+function New-Tree-Spy([string]$name, [object[]]$children = @()) {
+  $node = New-Metadata-Spy @{ name = $name; class_name = "Static"; available = $false }
+  $node | Add-Member NoteProperty items ([Collections.ArrayList]::new($children))
+  $node | Add-Member NoteProperty reads 0
+  $node | Add-Member ScriptMethod FindAll {
+    $this.reads++
+    return ,$this.items
+  }
+  return $node
+}
+$hidden = New-Tree-Spy "Sample B"
+$panel = New-Tree-Spy "Panel" @($hidden)
+$root = New-Tree-Spy "Window" @((New-Tree-Spy "Sample B"), $panel)
+$script:snapshotScope = "all"
+$script:payload = @{ max_depth = 1; max_nodes = 20 }
+$script:nodeCount = 0
+$script:snapshotTruncated = $false
+$cut = Element-Raw $root 0 "0"
+if ($cut.children.Count -ne 2 -or $panel.reads -ne 0) { throw "Depth budget was not respected" }
+if (-not $script:snapshotTruncated) { throw "Missing depth truncation signal" }
+$script:payload.max_depth = 3
+$script:nodeCount = 0
+$script:snapshotTruncated = $false
+$full = Element-Raw $root 0 "0"
+if ($full.children[1].children[0].name -ne "Sample B" -or $script:snapshotTruncated) {
+  throw "Complete tree must expose the duplicate without truncation"
+}
+$panel | Add-Member -Force ScriptMethod FindAll { throw "fixture provider unavailable" }
+$script:nodeCount = 0
+$script:snapshotTruncated = $false
+$null = Element-Raw $root 0 "0"
+if (-not $script:snapshotTruncated) { throw "Missing provider failure signal" }
