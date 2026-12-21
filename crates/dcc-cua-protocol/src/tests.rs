@@ -45,6 +45,10 @@ fn method_traits_are_one_closed_cross_component_taxonomy() {
     assert!(snapshot.standalone_snapshot);
     assert!(snapshot.pipeline_safe);
 
+    let preflight = host_method_traits("desktop_session_preflight");
+    assert!(!preflight.standalone_snapshot);
+    assert!(preflight.pipeline_safe);
+
     let discovery = host_method_traits("list_apps");
     assert!(discovery.parallel_discovery);
     assert!(discovery.pipeline_safe);

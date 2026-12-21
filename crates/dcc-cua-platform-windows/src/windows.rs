@@ -406,7 +406,12 @@ impl UiaSession {
         reject_app_shell_text_target(action, &fence)?;
         let action_name = normalized_action(&action.action)?;
         let delivery_mode = action.delivery_mode.as_deref().unwrap_or("background");
-        let foreground_before = unsafe { GetForegroundWindow() } as usize;
+        let background_lease = (delivery_mode == "background")
+            .then(|| BackgroundForegroundLease::acquire(self.target.process_id));
+        let foreground_before = background_lease.as_ref().map_or_else(
+            || unsafe { GetForegroundWindow() } as usize,
+            |lease| lease.saved_foreground,
+        );
         let mut payload = json!({
             "mode": "act",
             "scope": self.scope(true),
@@ -476,16 +481,13 @@ impl UiaSession {
             self.previous_snapshot = None;
             self.root_activation_snapshot = None;
         }
-        let foreground = if delivery_mode == "background" {
-            let (restore_attempted, restore_result) =
-                restore_foreground(foreground_before, self.target.process_id);
-            Some((foreground_before, restore_attempted, restore_result))
-        } else {
-            None
-        };
-        let foreground_restore_failed = foreground
-            .as_ref()
-            .is_some_and(|(_, _, result)| result.is_err());
+        let foreground = background_lease.map(BackgroundForegroundLease::finish);
+        let foreground_restore_failed = foreground.as_ref().is_some_and(|(_, outcome)| {
+            matches!(
+                outcome,
+                ForegroundRestoreOutcome::Completed { result: Err(_), .. }
+            )
+        });
         let raw = match raw.map_err(map_batch_worker_error) {
             Ok(raw) => raw,
             Err(error) => {
@@ -816,23 +818,39 @@ pub(crate) fn completed_action_result_with_evidence(
     raw: &Value,
     delivery_mode: &str,
     foreground_before: usize,
-    foreground_restore: Option<(usize, bool, Result<(), UiaError>)>,
+    foreground_restore: Option<(usize, ForegroundRestoreOutcome)>,
 ) -> Result<Value, UiaError> {
     let is_set_value_noop = raw.get("ok").and_then(Value::as_bool) != Some(true)
         && raw.get("error").and_then(Value::as_str) == Some(SET_VALUE_NOOP_ERROR);
     if !is_set_value_noop {
         ensure_ok(raw)?;
     }
-    let restore_attempted = foreground_restore
-        .as_ref()
-        .is_some_and(|(_, attempted, _)| *attempted);
+    let restore_attempted = foreground_restore.as_ref().is_some_and(|(_, outcome)| {
+        matches!(
+            outcome,
+            ForegroundRestoreOutcome::Completed {
+                attempted: true,
+                ..
+            }
+        )
+    });
     let foreground_restore = match foreground_restore {
         None => Value::Null,
-        Some((_, _, Ok(()))) => json!({
+        Some((_, ForegroundRestoreOutcome::Deferred)) => json!({
+            "requested": true,
+            "deferred": true,
+            "status": "deferred",
+        }),
+        Some((_, ForegroundRestoreOutcome::Completed { result: Ok(()), .. })) => json!({
             "requested": true,
             "success": true,
         }),
-        Some((_, _, Err(error))) => json!({
+        Some((
+            _,
+            ForegroundRestoreOutcome::Completed {
+                result: Err(error), ..
+            },
+        )) => json!({
             "requested": true,
             "success": false,
             "message": error_detail(&error),
@@ -954,8 +972,120 @@ fn activation_diagnostic(
     }
 }
 
-fn restore_foreground(expected: usize, controlled_process_id: u32) -> (bool, Result<(), UiaError>) {
-    if !foreground_restore_still_required(expected, controlled_process_id) {
+#[derive(Debug)]
+pub(crate) enum ForegroundRestoreOutcome {
+    Completed {
+        attempted: bool,
+        result: Result<(), UiaError>,
+    },
+    Deferred,
+}
+
+#[derive(Default)]
+pub(crate) struct BackgroundForegroundState {
+    active_count: usize,
+    saved_foreground: usize,
+    controlled_pids: Vec<u32>,
+}
+
+impl BackgroundForegroundState {
+    pub(crate) fn begin_with_live(
+        &mut self,
+        live_foreground: usize,
+        live_process_id: u32,
+        process_id: u32,
+    ) -> usize {
+        if self.active_count == 0 {
+            self.saved_foreground = live_foreground;
+            self.controlled_pids.clear();
+        } else if live_foreground != 0
+            && live_process_id != 0
+            && live_foreground != self.saved_foreground
+            && !self.controlled_pids.contains(&live_process_id)
+        {
+            // Adopt a user-selected unrelated foreground window when a new lease joins.
+            self.saved_foreground = live_foreground;
+        }
+        self.active_count += 1;
+        if !self.controlled_pids.contains(&process_id) {
+            self.controlled_pids.push(process_id);
+        }
+        self.saved_foreground
+    }
+
+    pub(crate) fn end(&mut self) -> Option<(usize, Vec<u32>)> {
+        self.active_count = self.active_count.saturating_sub(1);
+        if self.active_count > 0 {
+            return None;
+        }
+        let controlled_pids = std::mem::take(&mut self.controlled_pids);
+        let expected = self.saved_foreground;
+        self.saved_foreground = 0;
+        Some((expected, controlled_pids))
+    }
+}
+
+fn background_foreground_state() -> &'static std::sync::Mutex<BackgroundForegroundState> {
+    static STATE: std::sync::OnceLock<std::sync::Mutex<BackgroundForegroundState>> =
+        std::sync::OnceLock::new();
+    STATE.get_or_init(|| std::sync::Mutex::new(BackgroundForegroundState::default()))
+}
+
+struct BackgroundForegroundLease {
+    saved_foreground: usize,
+    finished: bool,
+}
+
+impl BackgroundForegroundLease {
+    fn acquire(process_id: u32) -> Self {
+        let mut state = background_foreground_state()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let live = (unsafe { GetForegroundWindow() }) as usize;
+        let mut live_pid = 0;
+        if state.active_count > 0 && live != 0 && live != state.saved_foreground {
+            unsafe { GetWindowThreadProcessId(live as _, &mut live_pid) };
+        }
+        let saved_foreground = state.begin_with_live(live, live_pid, process_id);
+        Self {
+            saved_foreground,
+            finished: false,
+        }
+    }
+
+    fn finish(mut self) -> (usize, ForegroundRestoreOutcome) {
+        self.finished = true;
+        finish_background_foreground(self.saved_foreground)
+    }
+}
+
+impl Drop for BackgroundForegroundLease {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = finish_background_foreground(self.saved_foreground);
+        }
+    }
+}
+
+fn finish_background_foreground(saved_foreground: usize) -> (usize, ForegroundRestoreOutcome) {
+    let mut state = background_foreground_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some((expected, controlled_pids)) = state.end() else {
+        return (saved_foreground, ForegroundRestoreOutcome::Deferred);
+    };
+    let (attempted, result) = restore_foreground_for_pids(expected, &controlled_pids);
+    (
+        expected,
+        ForegroundRestoreOutcome::Completed { attempted, result },
+    )
+}
+
+fn restore_foreground_for_pids(
+    expected: usize,
+    controlled_pids: &[u32],
+) -> (bool, Result<(), UiaError>) {
+    if !foreground_restore_still_required_for_pids(expected, controlled_pids) {
         return (false, Ok(()));
     }
     let expected = expected as windows_sys::Win32::Foundation::HWND;
@@ -963,7 +1093,7 @@ fn restore_foreground(expected: usize, controlled_process_id: u32) -> (bool, Res
         return (false, Err(background_delivery_error()));
     }
     unsafe { SetForegroundWindow(expected) };
-    if !foreground_restore_still_required(expected as usize, controlled_process_id) {
+    if !foreground_restore_still_required_for_pids(expected as usize, controlled_pids) {
         return (true, Ok(()));
     }
 
@@ -984,7 +1114,7 @@ fn restore_foreground(expected: usize, controlled_process_id: u32) -> (bool, Res
     }
     let mut preserved = false;
     for _ in 0..20 {
-        if !foreground_restore_still_required(expected as usize, controlled_process_id) {
+        if !foreground_restore_still_required_for_pids(expected as usize, controlled_pids) {
             preserved = true;
             break;
         }
@@ -1614,7 +1744,7 @@ pub fn restore_and_activate_window(
     })
 }
 
-fn foreground_restore_still_required(expected: usize, controlled_process_id: u32) -> bool {
+fn foreground_restore_still_required_for_pids(expected: usize, controlled_pids: &[u32]) -> bool {
     let current = unsafe { GetForegroundWindow() };
     let mut current_process_id = 0;
     if !current.is_null() {
@@ -1624,7 +1754,7 @@ fn foreground_restore_still_required(expected: usize, controlled_process_id: u32
         expected,
         current as usize,
         current_process_id,
-        controlled_process_id,
+        controlled_pids,
     )
 }
 
@@ -1632,9 +1762,9 @@ pub(crate) fn foreground_restore_required(
     expected: usize,
     current: usize,
     current_process_id: u32,
-    controlled_process_id: u32,
+    controlled_process_ids: &[u32],
 ) -> bool {
-    current != expected && (current == 0 || current_process_id == controlled_process_id)
+    current != expected && (current == 0 || controlled_process_ids.contains(&current_process_id))
 }
 
 fn background_delivery_error() -> UiaError {

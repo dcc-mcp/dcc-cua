@@ -25,6 +25,7 @@ pub(super) fn error_code(error: &HostError) -> &'static str {
     match error {
         HostError::ComputerUse(error) => match error.code {
             ComputerUseErrorCode::StaleObservation => "stale_observation",
+            ComputerUseErrorCode::FreshObservationRequired => "fresh_observation_required",
             ComputerUseErrorCode::UserInterrupted => "user_interrupted",
             ComputerUseErrorCode::InvalidTarget => "invalid_target",
             ComputerUseErrorCode::TargetMinimized => "target_minimized",

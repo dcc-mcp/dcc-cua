@@ -400,6 +400,17 @@ fn root_bounds_failure_contract_has_only_closed_types(
 }
 
 #[rstest]
+fn fresh_observation_required_driver_code_maps_cleanly() {
+    assert_eq!(
+        crate::policy::classify_driver_failure(
+            "fresh_observation_required",
+            ComputerUseErrorCode::InputFailed
+        ),
+        ComputerUseErrorCode::FreshObservationRequired
+    );
+}
+
+#[rstest]
 #[tokio::test]
 async fn input_calls_have_a_hard_timeout() {
     let error = await_input_call(

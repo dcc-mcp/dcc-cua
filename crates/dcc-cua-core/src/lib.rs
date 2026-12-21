@@ -108,6 +108,7 @@ pub use execution_fence::{
 pub use execution_fence::{register_cursor_renderer_id, wait_for_cursor_restorations};
 pub use in_process_qt::*;
 pub use input_state::*;
+pub use interactive_desktop::interactive_desktop_diagnostic;
 pub use native_task_authorization::NativeTaskAuthorization;
 pub use observation_bounds::{
     BOUNDS_OBSERVATION_COORDINATE_SPACE, BoundsConfidence, ElementObservationBounds,

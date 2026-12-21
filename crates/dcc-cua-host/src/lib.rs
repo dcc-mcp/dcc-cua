@@ -18,6 +18,7 @@ mod extension_input;
 mod in_process_qt;
 mod policy_confirmation;
 mod recording_audio;
+mod remote_lease;
 mod request_contract;
 mod request_handler;
 mod secret_vault;
@@ -410,6 +411,16 @@ enum Request {
         grant: TaskGrant,
     },
     DesktopSessionSnapshot {
+        session_id: String,
+        task_grant_id: String,
+        desktop_capability: String,
+    },
+    DesktopSessionPreflight {
+        session_id: String,
+        task_grant_id: String,
+        desktop_capability: String,
+    },
+    RebindDesktopSession {
         session_id: String,
         task_grant_id: String,
         desktop_capability: String,
@@ -2173,21 +2184,6 @@ async fn ensure_desktop_session_not_interrupted(
         .into());
     }
     Ok(())
-}
-
-async fn wait_for_desktop_post_snapshot_delay(
-    session: &mut HostDesktopSession,
-    delay: Duration,
-) -> Result<(), HostError> {
-    let deadline = tokio::time::Instant::now() + delay;
-    loop {
-        ensure_desktop_session_not_interrupted(session).await?;
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return Ok(());
-        }
-        tokio::time::sleep(interrupt_poll_slice(remaining)).await;
-    }
 }
 
 #[cfg(test)]

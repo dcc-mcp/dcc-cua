@@ -87,6 +87,36 @@ impl HostAction {
             || self.delivery_mode.as_deref() == Some("foreground")
     }
 
+    /// Background semantic UIA actions do not depend on foreground ownership or
+    /// unobscured pixels; keep desktop-ownership and exact-target identity
+    /// checks active for every action while applying foreground/overlap gates
+    /// only when the action can depend on them.
+    pub(super) fn requires_foreground_lease(&self) -> bool {
+        self.needs_input_turn() || self.delivery_mode.as_deref() != Some("background")
+    }
+
+    /// Coordinate-targeted raw pointer actions undergo per-point occlusion and
+    /// pass-through overlay verification (`pointer_route`) inside the core input
+    /// fence; skip the coarse whole-window `root_overlap` preflight check for
+    /// those actions so pass-through overlays do not cause false rejections
+    /// before the point proof runs.
+    pub(super) fn uses_exact_pointer_route(&self) -> bool {
+        self.input_kind == "raw_input"
+            && matches!(
+                self.action.as_str(),
+                "click" | "double_click" | "right_click" | "toggle" | "move" | "scroll" | "drag"
+            )
+            && ((self.x.is_some() && self.y.is_some()) || !self.path.is_empty())
+    }
+
+    pub(super) fn lease_policy(&self) -> crate::remote_lease::DesktopLeasePolicy {
+        let foreground = self.requires_foreground_lease();
+        crate::remote_lease::DesktopLeasePolicy {
+            check_foreground: foreground,
+            check_root_overlap: foreground && !self.uses_exact_pointer_route(),
+        }
+    }
+
     pub(super) fn uses_physical_keyboard(&self) -> bool {
         matches!(
             self.action.as_str(),

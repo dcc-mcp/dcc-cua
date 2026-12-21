@@ -179,7 +179,11 @@ pub fn host_method_traits(method: &str) -> HostMethodTraits {
     );
     let standalone_snapshot = matches!(
         method,
-        "snapshot" | "desktop_snapshot" | "desktop_session_snapshot" | "browser_snapshot"
+        "snapshot"
+            | "desktop_snapshot"
+            | "desktop_session_snapshot"
+            | "rebind_desktop_session"
+            | "browser_snapshot"
     );
     let semantic_observation = matches!(
         method,
@@ -214,6 +218,8 @@ pub fn host_method_traits(method: &str) -> HostMethodTraits {
                 | "live_observation_state"
                 | "clipboard_read"
                 | "desktop_session_snapshot"
+                | "desktop_session_preflight"
+                | "rebind_desktop_session"
         );
     HostMethodTraits {
         action,

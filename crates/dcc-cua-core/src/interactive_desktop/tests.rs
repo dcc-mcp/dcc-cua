@@ -132,6 +132,7 @@ fn fast_active_probe_agrees_with_full_authority_report() {
                             receives_input: Ok(owns),
                             thread_desktop: Ok(Some("default".to_string())),
                             input_desktop: desktop.clone(),
+                            interactive_session_id: Ok(42),
                         };
                         let report = probe.diagnostic();
                         assert_eq!(probe.desktop_ready(), report["success"] == true);

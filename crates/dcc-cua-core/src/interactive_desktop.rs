@@ -26,6 +26,13 @@ pub(crate) fn diagnostic() -> Value {
     platform_managed_diagnostic()
 }
 
+/// Return the read-only interactive desktop probe used by remote session
+/// continuity checks. Callers must treat this as diagnostic evidence only;
+/// it never grants foreground or input authority.
+pub fn interactive_desktop_diagnostic() -> Value {
+    diagnostic()
+}
+
 #[cfg(any(not(windows), test))]
 #[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -267,6 +274,7 @@ struct WindowsDesktopProbe {
     foreground: bool,
     receives_input: Result<bool, String>,
     station: Result<Option<String>, String>,
+    interactive_session_id: Result<u32, String>,
 }
 
 #[cfg(windows)]
@@ -287,6 +295,7 @@ impl WindowsDesktopProbe {
                 Ok(())
             },
             foreground: desktop.has_foreground_window,
+            interactive_session_id: windows_process_session_id(),
         }
     }
 
@@ -354,6 +363,10 @@ impl WindowsDesktopProbe {
         context["thread_id"] =
             Value::from(unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() });
         apply_execution_context(&mut report, context);
+        report["interactive_session_id"] = self
+            .interactive_session_id
+            .as_ref()
+            .map_or(Value::Null, |session_id| Value::from(*session_id));
         report
     }
 }
@@ -496,6 +509,19 @@ fn windows_session_state() -> Result<i32, String> {
         unsafe { WTSFreeMemory(buffer.cast()) };
     }
     result
+}
+
+#[cfg(windows)]
+fn windows_process_session_id() -> Result<u32, String> {
+    use windows_sys::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+
+    let process_id = unsafe { GetCurrentProcessId() };
+    let mut session_id = 0_u32;
+    if unsafe { ProcessIdToSessionId(process_id, &mut session_id) } == 0 {
+        return Err(std::io::Error::last_os_error().to_string());
+    }
+    Ok(session_id)
 }
 
 #[cfg(any(windows, test))]

@@ -163,6 +163,8 @@ pub(super) async fn handle_execute_action(
     let host =
         authorized_session(sessions, &session_id, &task_grant_id, &window_capability).await?;
     require_raw_input_grant(&action, host.allow_raw_input)?;
+    let lease_policy = action.lease_policy();
+    host.preflight_remote_lease(lease_policy).await?;
     action.validate_secret_source()?;
     if host.observation_mode == TaskObservationMode::PixelsOnly {
         host.require_pixels_input_grant(&session_id, &action)?;
@@ -238,6 +240,10 @@ pub(super) async fn handle_execute_action(
                 host.session.confirmed_action_evidence_refresh_due(),
             ) == ConfirmedActionEvidenceRefresh::AccessibilityObservation
         {
+            // Keep the pre-wait lease across the observation epoch bump triggered
+            // by accessibility_snapshot so dispatch-time preflight still checks
+            // live state for drift that occurred during the confirmation wait.
+            let lease_before_refresh = host.remote_lease.clone();
             let refreshed_root = host
                 .session
                 .accessibility_snapshot(post_snapshot_max_nodes, post_snapshot_max_depth)
@@ -269,8 +275,12 @@ pub(super) async fn handle_execute_action(
             };
             observation_id = rebound.clone();
             host.latest_observation_id = Some(rebound.clone());
-            host.latest_accessibility_state_id = Some(rebound);
+            host.latest_accessibility_state_id = Some(rebound.clone());
             host.latest_accessibility_root = Some(refreshed_root);
+            host.remote_lease = lease_before_refresh.map(|mut lease| {
+                lease.observation_id = rebound;
+                lease
+            });
         }
     }
     require_keyboard_raw_input_grant(&action, host.allow_raw_input)?;
@@ -291,6 +301,9 @@ pub(super) async fn handle_execute_action(
         .await
         .inspect_err(|_| action.text.zeroize())?;
     revalidate_queued_action(host, &mut action)
+        .await
+        .inspect_err(|_| action.text.zeroize())?;
+    host.preflight_remote_lease(lease_policy)
         .await
         .inspect_err(|_| action.text.zeroize())?;
     let deadline = step_deadline(host, &session_id, "execute_action", &action)
@@ -402,7 +415,8 @@ pub(super) async fn handle_execute_action(
                     host.latest_observation_id = Some(observation_id.clone());
                     host.latest_accessibility_state_id = Some(observation_id);
                     host.latest_accessibility_root = Some(accessibility.clone());
-                    action_completed_with_accessibility_response(
+                    host.renew_remote_lease(&observation, &accessibility).await;
+                    let (mut response, attachment) = action_completed_with_accessibility_response(
                         &session_id,
                         action_id,
                         result,
@@ -410,7 +424,9 @@ pub(super) async fn handle_execute_action(
                         accessibility,
                         mode,
                         &mut host.latest_shared_image,
-                    )
+                    )?;
+                    response["post_snapshot"]["desktop_lease"] = json!(host.remote_lease);
+                    Ok((response, attachment))
                 }
                 Err(error) => {
                     host.invalidate_observations();
@@ -480,6 +496,8 @@ pub(super) async fn handle_execute_action(
             Ok(screenshot) => {
                 let observation_id = screenshot.observation.observation_id.clone();
                 host.record_snapshot_observation(observation_id, &screenshot.accessibility);
+                host.renew_remote_lease(&screenshot.observation, &screenshot.accessibility)
+                    .await;
                 let (mut response, attachment) = action_completed_with_snapshot_response(
                     &session_id,
                     action_id,
@@ -491,6 +509,7 @@ pub(super) async fn handle_execute_action(
                 response["post_snapshot"]["accessibility_state_id"] =
                     json!(host.latest_accessibility_state_id);
                 response["post_snapshot"]["observation_mode"] = json!(host.observation_mode);
+                response["post_snapshot"]["desktop_lease"] = json!(host.remote_lease);
                 Ok((response, attachment))
             }
             Err(error) => {
@@ -722,6 +741,11 @@ pub(super) async fn handle_execute_batch(
         &params.window_capability,
     )
     .await?;
+    let lease_policy = params.actions.iter().map(HostAction::lease_policy).fold(
+        crate::remote_lease::DesktopLeasePolicy::default(),
+        crate::remote_lease::DesktopLeasePolicy::merge,
+    );
+    host.preflight_remote_lease(lease_policy).await?;
     if host.observation_mode == TaskObservationMode::PixelsOnly
         && post_cfg.mode == BatchPostSnapshotMode::Semantic
     {
@@ -832,8 +856,20 @@ pub(super) async fn handle_execute_batch(
         prepared_feedback.push(Some(feedback));
     }
 
-    let input_turn =
-        acquire_raw_input_turn_with_policy(requires_raw_input, params.conflict_policy).await?;
+    let input_turn = acquire_raw_input_turn_with_policy(requires_raw_input, params.conflict_policy)
+        .await
+        .inspect_err(|_| {
+            for action in &mut prepared_actions {
+                action.text.zeroize();
+            }
+        })?;
+    if let Err(error) = host.preflight_remote_lease(lease_policy).await {
+        for action in &mut prepared_actions {
+            action.text.zeroize();
+        }
+        drop(input_turn);
+        return Err(error);
+    }
     let before_frame_digest = host.session.latest_target_frame_digest();
     let before_windows = host.session.capture_window_list_snapshot();
     let mut completed_steps = 0_usize;
@@ -1108,7 +1144,7 @@ pub(super) async fn handle_execute_batch(
                     &params.session_id,
                     batch_id.clone(),
                     last_result,
-                    observation,
+                    observation.clone(),
                     accessibility.clone(),
                     mode,
                     &mut host.latest_shared_image,
@@ -1120,11 +1156,13 @@ pub(super) async fn handle_execute_batch(
                             .session
                             .latest_full_accessibility_root()
                             .cloned()
-                            .or(Some(accessibility));
+                            .or_else(|| Some(accessibility.clone()));
+                        host.renew_remote_lease(&observation, &accessibility).await;
                         response["type"] = Value::String("action_batch_completed".into());
                         response["completed_steps"] = json!(completed_steps);
                         response["results"] = json!(step_results);
                         response["settle_ms"] = json!(params.settle_ms);
+                        response["post_snapshot"]["desktop_lease"] = json!(host.remote_lease);
                         Ok((response, attachment))
                     }
                     Err(error) => batch_post_snapshot_packaging_failed_response(
@@ -1208,7 +1246,8 @@ pub(super) async fn handle_execute_batch(
     );
     match screenshot {
         Ok(screenshot) => {
-            let observation_id = screenshot.observation.observation_id.clone();
+            let observation = screenshot.observation.clone();
+            let observation_id = observation.observation_id.clone();
             let accessibility = screenshot.accessibility.clone();
             let mut fallback_result = last_result.clone();
             fallback_result.images.clear();
@@ -1222,6 +1261,7 @@ pub(super) async fn handle_execute_batch(
             ) {
                 Ok((mut response, attachment)) => {
                     host.record_snapshot_observation(observation_id, &accessibility);
+                    host.renew_remote_lease(&observation, &accessibility).await;
                     response["type"] = Value::String("action_batch_completed".into());
                     response["completed_steps"] = json!(completed_steps);
                     response["results"] = json!(step_results);
@@ -1229,6 +1269,7 @@ pub(super) async fn handle_execute_batch(
                     response["post_snapshot"]["accessibility_state_id"] =
                         json!(host.latest_accessibility_state_id);
                     response["post_snapshot"]["observation_mode"] = json!(host.observation_mode);
+                    response["post_snapshot"]["desktop_lease"] = json!(host.remote_lease);
                     Ok((response, attachment))
                 }
                 Err(error) => batch_post_snapshot_packaging_failed_response(

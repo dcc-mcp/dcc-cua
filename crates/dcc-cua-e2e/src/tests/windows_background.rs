@@ -321,6 +321,7 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
         .expect("second background request timed out")
         .expect("second background request failed");
     let receipts = [first, second];
+    let mut restored_count = 0usize;
     for (index, receipt) in receipts.iter().enumerate() {
         eprintln!("background action receipt {index}: {}", receipt.value);
         assert_eq!(
@@ -361,10 +362,22 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
             evidence["foreground_restore"]["requested"], true,
             "background receipt did not request foreground restoration: {evidence}"
         );
-        assert_eq!(
-            evidence["foreground_restore"]["success"], true,
-            "background receipt did not prove foreground restoration: {evidence}"
-        );
+        if evidence["foreground_restore"]["deferred"] == true {
+            assert_eq!(
+                evidence["foreground_restore"]["status"], "deferred",
+                "deferred background receipt omitted deferred status: {evidence}"
+            );
+            assert!(
+                evidence["foreground_restore"].get("success").is_none(),
+                "deferred background receipt falsely reported restoration success: {evidence}"
+            );
+        } else {
+            assert_eq!(
+                evidence["foreground_restore"]["success"], true,
+                "background receipt did not prove foreground restoration: {evidence}"
+            );
+            restored_count += 1;
+        }
         assert!(
             evidence["focus_mutation_attempted"].is_boolean(),
             "background receipt omitted focus mutation evidence: {evidence}"
@@ -408,6 +421,10 @@ async fn windows_endpoint_sessions_deliver_parallel_background_uia_without_raw_i
             &edits[index].2,
         );
     }
+    assert!(
+        restored_count >= 1,
+        "no overlapping background receipt proved completed foreground restoration"
+    );
     windows_activation::assert_exact_foreground_window(guard_pid, guard_window);
     assert_eq!(cursor_position(), cursor_before);
     drop(guard_reaper);
