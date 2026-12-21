@@ -3,8 +3,8 @@ use serde_json::json;
 
 use crate::snapshot::ElementFence;
 use crate::windows::{
-    UiaWorker, completed_action_result_with_evidence, fence_requires_value_redaction,
-    redact_set_value_noop_result,
+    BackgroundForegroundState, UiaWorker, completed_action_result_with_evidence,
+    fence_requires_value_redaction, foreground_restore_required, redact_set_value_noop_result,
 };
 
 use super::{evaluate_policy_fixture, policy_fixture_test_guard};
@@ -336,4 +336,46 @@ fn completed_action_result_enforces_redaction_on_sensitive_controls(
     redact_set_value_noop_result(&mut result);
     assert_eq!(result["requested_value"], "[REDACTED]");
     assert_eq!(result["observed_value"], "[REDACTED]");
+}
+
+#[rstest]
+fn parallel_background_foreground_state_preserves_original_guard_across_overlap() {
+    let mut state = BackgroundForegroundState::default();
+    let guard = 66_084;
+    let first_target = 524_642;
+
+    assert_eq!(state.begin(guard, 10_148), guard);
+    // Second worker enters after the first target temporarily stole foreground.
+    assert_eq!(state.begin(first_target, 2_116), guard);
+    // Adding the same PID twice must not duplicate it.
+    assert_eq!(state.begin(first_target, 2_116), guard);
+
+    // First two completions defer restoration until the last worker exits.
+    assert_eq!(state.end(), None);
+    assert_eq!(state.end(), None);
+    let (expected, controlled_pids) = state.end().expect("last worker owns restoration");
+    assert_eq!(expected, guard);
+    assert_eq!(controlled_pids, vec![10_148, 2_116]);
+
+    // A later independent burst captures a new baseline.
+    assert_eq!(state.begin(99_001, 3_333), 99_001);
+    assert_eq!(state.end(), Some((99_001, vec![3_333])));
+}
+
+#[rstest]
+#[case(66_084, 66_084, 1, false)]
+#[case(66_084, 524_642, 10_148, true)]
+#[case(66_084, 786_770, 2_116, true)]
+#[case(66_084, 0, 0, true)]
+#[case(66_084, 999_999, 9_999, false)]
+fn background_restore_matches_any_controlled_pid_in_overlapping_burst(
+    #[case] expected: usize,
+    #[case] current: usize,
+    #[case] current_pid: u32,
+    #[case] required: bool,
+) {
+    assert_eq!(
+        foreground_restore_required(expected, current, current_pid, &[10_148, 2_116]),
+        required
+    );
 }

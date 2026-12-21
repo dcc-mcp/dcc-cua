@@ -1857,11 +1857,11 @@ fn background_action_only_restores_focus_stolen_by_the_controlled_process(
     #[case] expected: usize,
     #[case] current: usize,
     #[case] current_process_id: u32,
-    #[case] controlled_process_id: u32,
+    #[case] controlled_pid: u32,
     #[case] required: bool,
 ) {
     assert_eq!(
-        foreground_restore_required(expected, current, current_process_id, controlled_process_id),
+        foreground_restore_required(expected, current, current_process_id, &[controlled_pid]),
         required
     );
 }
