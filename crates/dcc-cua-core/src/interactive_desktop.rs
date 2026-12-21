@@ -402,6 +402,35 @@ pub(crate) fn with_session_status(
     error
 }
 
+/// Upgrade an error raised after OS input (such as a bare Alt tap) may have
+/// already been dispatched so callers never receive `NotSent`/`Known`.
+pub(crate) fn mark_error_after_input(mut error: ComputerUseError) -> ComputerUseError {
+    let details = error.details.get_or_insert_default();
+    details.phase = Some(ComputerUseErrorPhase::ActivationDispatch);
+    details.focus_mutation_attempted = Some(true);
+    details.input_sent = Some(ComputerUseInputState::Sent);
+    details.completion = Some(ComputerUseCompletionState::Unknown);
+    details.effect_unknown = Some(true);
+    details.automatic_input = Some(false);
+    details.blind_retry = Some(false);
+    details.fresh_observation_required = Some(true);
+    error
+}
+
+/// Upgrade a desktop gate error that fired after a driver action returned `Ok`
+/// (such as `move_cursor`): input was sent and completion is known.
+pub(crate) fn mark_post_dispatch_known_error(mut error: ComputerUseError) -> ComputerUseError {
+    let details = error.details.get_or_insert_default();
+    details.phase = Some(ComputerUseErrorPhase::ActionDispatch);
+    details.action_attempted = Some(true);
+    details.input_sent = Some(ComputerUseInputState::Sent);
+    details.completion = Some(ComputerUseCompletionState::Known);
+    details.automatic_input = Some(false);
+    details.blind_retry = Some(false);
+    details.fresh_observation_required = Some(true);
+    error
+}
+
 #[cfg(windows)]
 pub(crate) fn to_windows_recovery_details(
     details: &ComputerUseErrorDetails,

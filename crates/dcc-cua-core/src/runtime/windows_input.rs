@@ -1471,6 +1471,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
     target: &WindowTarget,
     suppress_upstream_cursor_marker: bool,
     preserve_batch_observation: bool,
+    initial_input_sent: bool,
 ) -> ComputerUseResult<Option<ComputerUseToolResult>> {
     if !uses_windows_foreground_fast_path(action) {
         return Ok(None);
@@ -1480,7 +1481,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
         action.action.as_str(),
         "click" | "double_click" | "right_click" | "toggle"
     );
-    let mut prior_input_sent = false;
+    let mut prior_input_sent = initial_input_sent;
     if !is_click {
         prior_input_sent |= activate_windows_for_fast_action(
             dcc_cua_platform_windows::UiaTarget {
@@ -1806,6 +1807,7 @@ pub(crate) async fn perform_windows_foreground_fast_action(
         let sent = {
             crate::spawn_blocking_with_trusted_buddy_pid(move || {
                 let modifiers: Vec<&str> = modifiers.iter().map(String::as_str).collect();
+                let click_prior_input = std::cell::Cell::new(prior_input_sent);
                 dcc_cua_platform_windows::send_click_exact_foreground_mods(
                     click_target,
                     (x, y),
@@ -1813,9 +1815,19 @@ pub(crate) async fn perform_windows_foreground_fast_action(
                     &button,
                     &modifiers,
                     || {
-                        activate_windows_with_interrupt_gate(click_target, || {
-                            windows_platform_input_gate("foreground_click_after_cursor_glide")
-                        })
+                        let sent = activate_windows_with_interrupt_gate_reporting_input(
+                            click_target,
+                            || windows_platform_input_gate("foreground_click_after_cursor_glide"),
+                        )
+                        .map_err(|error| {
+                            if click_prior_input.get() {
+                                dcc_cua_platform_windows::mark_post_input_desktop_unavailable(error)
+                            } else {
+                                error
+                            }
+                        })?;
+                        click_prior_input.set(click_prior_input.get() || sent);
+                        Ok(())
                     },
                 )
             })

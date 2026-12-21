@@ -310,6 +310,9 @@ impl ComputerUseSession {
 
 #[cfg(windows)]
 pub(crate) fn map_error(error: UiaError) -> ComputerUseError {
+    if let UiaError::PostInput(source) = error {
+        return crate::interactive_desktop::mark_error_after_input(map_error(*source));
+    }
     if let UiaError::CompletionUnknown(message) = error {
         return ComputerUseError::new(ComputerUseErrorCode::CompletionUnknown, message)
             .with_details(ComputerUseErrorDetails {
@@ -354,6 +357,7 @@ pub(crate) fn map_error(error: UiaError) -> ComputerUseError {
         | UiaError::ActivationProbeFailed(_)
         | UiaError::ProtocolMismatch { .. }
         | UiaError::ForegroundActivationRefused { .. } => ComputerUseErrorCode::BackendUnavailable,
+        UiaError::PostInput(_) => unreachable!("handled above"),
     };
     ComputerUseError::new(code, error.to_string())
 }

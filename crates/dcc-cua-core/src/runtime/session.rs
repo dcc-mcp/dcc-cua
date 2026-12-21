@@ -1416,7 +1416,9 @@ impl ComputerUseSession {
                         .await;
                     let result = self.finish_observation_sensitive_attempt(result)?;
                     self.require_observed_target_available().await?;
-                    self.require_observed_input_available()?;
+                    if let Err(error) = self.require_observed_input_available() {
+                        return Err(interactive_desktop::mark_post_dispatch_known_error(error));
+                    }
                     serde_json::from_str(&result.raw_json).map_err(|error| {
                         ComputerUseError::new(
                             ComputerUseErrorCode::BackendUnavailable,
@@ -1713,9 +1715,16 @@ impl ComputerUseSession {
         {
             let expected_pid = target.pid;
             let expected_window = target.window_id;
-            let root_focus_diagnostic = self.activate_windows_with_semantic_root(&target).await?;
+            let (root_focus_diagnostic, alt_tap_sent) =
+                self.activate_windows_with_semantic_root(&target).await?;
             let target = self.require_observed_target_available().await?;
-            self.require_observed_window_activation_available()?;
+            if let Err(error) = self.require_observed_window_activation_available() {
+                return Err(if alt_tap_sent {
+                    interactive_desktop::mark_error_after_input(error)
+                } else {
+                    error
+                });
+            }
             if target.pid != expected_pid || target.window_id != expected_window {
                 return Err(ComputerUseError::new(
                     ComputerUseErrorCode::TargetUnavailable,
@@ -1723,7 +1732,7 @@ impl ComputerUseSession {
                 ));
             }
             if !target.is_foreground {
-                return Err(ComputerUseError::new(
+                let error = ComputerUseError::new(
                     ComputerUseErrorCode::ForegroundActivationRefused,
                     "the exact Windows target is not foreground after activation",
                 )
@@ -1739,7 +1748,12 @@ impl ComputerUseSession {
                     background_delivery_viable: Some(true),
                     suggested_delivery_mode: Some("background".into()),
                     ..Default::default()
-                }));
+                });
+                return Err(if alt_tap_sent {
+                    interactive_desktop::mark_error_after_input(error)
+                } else {
+                    error
+                });
             }
             self.target = Some(target.clone());
             let mut activation_path = json!({"path":"windows_exact_foreground"});

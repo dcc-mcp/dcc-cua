@@ -56,9 +56,9 @@ pub(super) fn mutation_known_failure(
 #[cfg(any(windows, test))]
 pub(super) fn local_mutation_attempt_failure(error: ComputerUseError) -> ComputerUseError {
     let original_details = error.details.map(|details| *details).unwrap_or_default();
-    if error.code == ComputerUseErrorCode::InteractiveDesktopUnavailable
-        && original_details.action_attempted == Some(false)
-        && ((original_details.input_sent == Some(ComputerUseInputState::NotSent)
+    if original_details.action_attempted == Some(false)
+        && ((error.code == ComputerUseErrorCode::InteractiveDesktopUnavailable
+            && original_details.input_sent == Some(ComputerUseInputState::NotSent)
             && matches!(
                 original_details.phase,
                 Some(
@@ -66,10 +66,9 @@ pub(super) fn local_mutation_attempt_failure(error: ComputerUseError) -> Compute
                 )
             ))
             || (original_details.phase == Some(ComputerUseErrorPhase::ActivationDispatch)
-                && matches!(
-                    original_details.input_sent,
-                    Some(ComputerUseInputState::Sent | ComputerUseInputState::Unknown)
-                )))
+                && (original_details.input_sent == Some(ComputerUseInputState::Sent)
+                    || (error.code == ComputerUseErrorCode::InteractiveDesktopUnavailable
+                        && original_details.input_sent == Some(ComputerUseInputState::Unknown)))))
     {
         let input_may_have_been_sent = matches!(
             original_details.input_sent,
@@ -114,18 +113,16 @@ pub(super) fn local_mutation_attempt_failure(error: ComputerUseError) -> Compute
 #[cfg(any(windows, test))]
 pub(super) fn local_activation_attempt_failure(error: ComputerUseError) -> ComputerUseError {
     let original_details = error.details.map(|details| *details).unwrap_or_default();
-    let preserve_post_input_desktop_state = error.code
-        == ComputerUseErrorCode::InteractiveDesktopUnavailable
-        && matches!(
-            original_details.input_sent,
-            Some(ComputerUseInputState::Sent | ComputerUseInputState::Unknown)
-        );
-    let input_sent = if preserve_post_input_desktop_state {
+    let preserve_post_input_state = original_details.input_sent
+        == Some(ComputerUseInputState::Sent)
+        || (error.code == ComputerUseErrorCode::InteractiveDesktopUnavailable
+            && original_details.input_sent == Some(ComputerUseInputState::Unknown));
+    let input_sent = if preserve_post_input_state {
         original_details.input_sent
     } else {
         Some(ComputerUseInputState::NotSent)
     };
-    let (completion, effect_unknown) = if preserve_post_input_desktop_state {
+    let (completion, effect_unknown) = if preserve_post_input_state {
         (Some(ComputerUseCompletionState::Unknown), Some(true))
     } else {
         (Some(ComputerUseCompletionState::Known), Some(false))

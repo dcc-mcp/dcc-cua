@@ -344,4 +344,6 @@ pub enum UiaError {
         suggested_delivery_mode: Option<String>,
         diagnostic: Option<Box<WindowsForegroundActivationDiagnostic>>,
     },
+    #[error("{0}")]
+    PostInput(#[source] Box<UiaError>),
 }

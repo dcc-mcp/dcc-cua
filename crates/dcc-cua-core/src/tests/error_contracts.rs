@@ -218,6 +218,79 @@ fn interactive_desktop_recovery_details_survive_windows_gate_mapping() {
     assert_eq!(carried_details.effect_unknown, Some(true));
     assert_eq!(carried_details.blind_retry, Some(false));
     assert_eq!(carried_details.fresh_observation_required, Some(true));
+
+    let post_input_refusal = map_windows_window_mutation_error(
+        "activate exact target",
+        dcc_cua_platform_windows::mark_post_input_desktop_unavailable(
+            UiaError::ForegroundActivationRefused {
+                reason: "target lost focus after alt tap".into(),
+                background_delivery_viable: true,
+                suggested_delivery_mode: Some("background".into()),
+                diagnostic: None,
+            },
+        ),
+    );
+    assert_eq!(
+        post_input_refusal.code,
+        ComputerUseErrorCode::ForegroundActivationRefused
+    );
+    let refusal_details = post_input_refusal
+        .details
+        .expect("post-input refusal must preserve details");
+    assert_eq!(
+        refusal_details.phase,
+        Some(crate::ComputerUseErrorPhase::ActivationDispatch)
+    );
+    assert_eq!(
+        refusal_details.input_sent,
+        Some(ComputerUseInputState::Sent)
+    );
+    assert_eq!(
+        refusal_details.completion,
+        Some(ComputerUseCompletionState::Unknown)
+    );
+    assert_eq!(refusal_details.effect_unknown, Some(true));
+    assert_eq!(refusal_details.background_delivery_viable, Some(true));
+    assert_eq!(
+        refusal_details.suggested_delivery_mode.as_deref(),
+        Some("background")
+    );
+
+    let post_dispatch_move = crate::interactive_desktop::mark_post_dispatch_known_error(
+        ComputerUseError::new(
+            ComputerUseErrorCode::InteractiveDesktopUnavailable,
+            "desktop disconnected after cursor move",
+        )
+        .with_details(crate::ComputerUseErrorDetails {
+            phase: Some(crate::ComputerUseErrorPhase::PreDispatch),
+            action_attempted: Some(false),
+            input_sent: Some(ComputerUseInputState::NotSent),
+            completion: Some(ComputerUseCompletionState::Known),
+            local_session_invalidated: Some(false),
+            session_remains_active: Some(true),
+            automatic_input: Some(false),
+            blind_retry: Some(false),
+            fresh_observation_required: Some(true),
+            ..Default::default()
+        }),
+    );
+    let move_details = post_dispatch_move
+        .details
+        .expect("post-dispatch move_cursor details");
+    assert_eq!(
+        move_details.phase,
+        Some(crate::ComputerUseErrorPhase::ActionDispatch)
+    );
+    assert_eq!(move_details.action_attempted, Some(true));
+    assert_eq!(move_details.input_sent, Some(ComputerUseInputState::Sent));
+    assert_eq!(
+        move_details.completion,
+        Some(ComputerUseCompletionState::Known)
+    );
+    assert_eq!(move_details.session_remains_active, Some(true));
+    assert_eq!(move_details.local_session_invalidated, Some(false));
+    assert_eq!(move_details.blind_retry, Some(false));
+    assert_eq!(move_details.fresh_observation_required, Some(true));
 }
 
 #[cfg(windows)]

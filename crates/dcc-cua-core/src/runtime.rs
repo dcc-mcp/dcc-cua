@@ -192,6 +192,11 @@ pub(crate) fn map_windows_window_mutation_error(
     context: &str,
     error: dcc_cua_platform_windows::UiaError,
 ) -> ComputerUseError {
+    if let dcc_cua_platform_windows::UiaError::PostInput(source) = error {
+        return interactive_desktop::mark_error_after_input(map_windows_window_mutation_error(
+            context, *source,
+        ));
+    }
     let details = match &error {
         dcc_cua_platform_windows::UiaError::ActivationProbeFailed(diagnostic) => {
             Some(ComputerUseErrorDetails {
