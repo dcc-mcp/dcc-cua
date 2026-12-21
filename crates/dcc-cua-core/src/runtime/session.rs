@@ -1472,57 +1472,64 @@ impl ComputerUseSession {
             return Ok(state.clone());
         }
         self.ensure_active()?;
-        #[cfg(all(windows, feature = "test-support"))]
-        let use_native_state = !self.synthetic_test_session;
-        #[cfg(all(windows, not(feature = "test-support")))]
-        let use_native_state = true;
         #[cfg(windows)]
         {
-            if use_native_state
-                && let (Some(pid), Some(window_handle)) =
-                    (self.scope.process_id, self.scope.window_handle)
-            {
-                let state = dcc_cua_platform_windows::exact_window_native_state(pid, window_handle)
-                    .map_err(|error| {
-                        map_windows_window_mutation_error("read exact native window state", error)
-                    })?;
-                let mut result = json!({
-                    "process_id": state.process_id,
-                    "window_handle": state.window_handle,
-                    "exists": true,
-                    "visible": state.visible && !state.minimized,
-                    "minimized": state.minimized,
-                    "maximized": state.maximized,
-                    "foreground": state.foreground,
-                    "bounds": state.bounds,
-                    "dpi": state.dpi,
-                    "visible_bounds": state.visible_bounds,
-                    "native_instance": state.instance,
-                    "backend": "windows-exact-native-state",
-                });
-                attach_window_occlusion(
-                    &mut result,
-                    state.process_id,
-                    state.window_handle,
-                    self.execution_fence.as_ref(),
+            #[cfg(feature = "test-support")]
+            if self.synthetic_test_session {
+                return self.target.as_ref().map_or_else(
+                    || {
+                        Err(ComputerUseError::new(
+                            ComputerUseErrorCode::TargetUnavailable,
+                            "no exact window target is bound for lease inspection",
+                        ))
+                    },
+                    |target| {
+                        Ok(json!({
+                            "process_id": target.pid,
+                            "window_handle": target.window_id,
+                            "exists": true,
+                            "visible": target.is_on_screen,
+                            "minimized": target.is_minimized,
+                            "foreground": target.is_foreground,
+                            "bounds": target.bounds,
+                        }))
+                    },
+                );
+            }
+            let (pid, window_handle) =
+                resolve_windows_lease_target(&self.scope, self.target.as_ref()).ok_or_else(
+                    || {
+                        ComputerUseError::new(
+                            ComputerUseErrorCode::TargetUnavailable,
+                            "no exact window target is bound for lease inspection",
+                        )
+                    },
                 )?;
-                return Ok(result);
-            }
-            if let Some(target) = self.target.as_ref() {
-                return Ok(json!({
-                    "process_id": target.pid,
-                    "window_handle": target.window_id,
-                    "exists": true,
-                    "visible": target.is_on_screen,
-                    "minimized": target.is_minimized,
-                    "foreground": target.is_foreground,
-                    "bounds": target.bounds,
-                }));
-            }
-            Err(ComputerUseError::new(
-                ComputerUseErrorCode::TargetUnavailable,
-                "no exact window target is bound for lease inspection",
-            ))
+            let state = dcc_cua_platform_windows::exact_window_native_state(pid, window_handle)
+                .map_err(|error| {
+                    map_windows_window_mutation_error("read exact native window state", error)
+                })?;
+            let mut result = json!({
+                "process_id": state.process_id,
+                "window_handle": state.window_handle,
+                "exists": true,
+                "visible": state.visible && !state.minimized,
+                "minimized": state.minimized,
+                "maximized": state.maximized,
+                "foreground": state.foreground,
+                "bounds": state.bounds,
+                "dpi": state.dpi,
+                "visible_bounds": state.visible_bounds,
+                "native_instance": state.instance,
+                "backend": "windows-exact-native-state",
+            });
+            attach_window_occlusion(
+                &mut result,
+                state.process_id,
+                state.window_handle,
+                self.execution_fence.as_ref(),
+            )?;
+            Ok(result)
         }
         #[cfg(not(windows))]
         {
@@ -2065,6 +2072,18 @@ fn attach_window_occlusion_with<F, G>(
     Ok(())
 }
 
+#[cfg(any(windows, test))]
+fn resolve_windows_lease_target(
+    scope: &crate::ComputerUseTargetScope,
+    target: Option<&WindowTarget>,
+) -> Option<(u32, u64)> {
+    let pid = scope.process_id.or_else(|| target.map(|t| t.pid))?;
+    let window_handle = scope
+        .window_handle
+        .or_else(|| target.map(|t| t.window_id))?;
+    Some((pid, window_handle))
+}
+
 #[cfg(any(not(windows), test))]
 fn normalize_unix_pixels_lease_error(mut error: ComputerUseError) -> ComputerUseError {
     if error.code == ComputerUseErrorCode::InvalidTarget
@@ -2073,6 +2092,7 @@ fn normalize_unix_pixels_lease_error(mut error: ComputerUseError) -> ComputerUse
             "XID does not advertise the explicitly selected PID"
                 | "the bound Linux process instance changed"
                 | "the bound X11 window was destroyed or its owner changed; explicitly bind a new session"
+                | "X11 pixel binding is no longer usable"
                 | "the exact X11 title selector changed"
                 | "the retained macOS process instance changed"
                 | "the selected CGWindowID is no longer owned by the bound PID"

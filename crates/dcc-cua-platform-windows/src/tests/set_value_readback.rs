@@ -3,8 +3,9 @@ use serde_json::json;
 
 use crate::snapshot::ElementFence;
 use crate::windows::{
-    BackgroundForegroundState, UiaWorker, completed_action_result_with_evidence,
-    fence_requires_value_redaction, foreground_restore_required, redact_set_value_noop_result,
+    BackgroundForegroundState, ForegroundRestoreOutcome, UiaWorker,
+    completed_action_result_with_evidence, fence_requires_value_redaction,
+    foreground_restore_required, redact_set_value_noop_result,
 };
 
 use super::{evaluate_policy_fixture, policy_fixture_test_guard};
@@ -344,11 +345,11 @@ fn parallel_background_foreground_state_preserves_original_guard_across_overlap(
     let guard = 66_084;
     let first_target = 524_642;
 
-    assert_eq!(state.begin(guard, 10_148), guard);
+    assert_eq!(state.begin_with_live(guard, 1_000, 10_148), guard);
     // Second worker enters after the first target temporarily stole foreground.
-    assert_eq!(state.begin(first_target, 2_116), guard);
+    assert_eq!(state.begin_with_live(first_target, 10_148, 2_116), guard);
     // Adding the same PID twice must not duplicate it.
-    assert_eq!(state.begin(first_target, 2_116), guard);
+    assert_eq!(state.begin_with_live(first_target, 10_148, 2_116), guard);
 
     // First two completions defer restoration until the last worker exits.
     assert_eq!(state.end(), None);
@@ -358,8 +359,68 @@ fn parallel_background_foreground_state_preserves_original_guard_across_overlap(
     assert_eq!(controlled_pids, vec![10_148, 2_116]);
 
     // A later independent burst captures a new baseline.
-    assert_eq!(state.begin(99_001, 3_333), 99_001);
+    assert_eq!(state.begin_with_live(99_001, 4_000, 3_333), 99_001);
     assert_eq!(state.end(), Some((99_001, vec![3_333])));
+}
+
+#[rstest]
+fn parallel_background_foreground_state_adopts_unrelated_user_window_on_join() {
+    let mut state = BackgroundForegroundState::default();
+    let guard = 66_084;
+    let user_window = 77_777;
+
+    assert_eq!(state.begin_with_live(guard, 1_000, 10_148), guard);
+    // User switches to an unrelated window before the second lease joins.
+    assert_eq!(
+        state.begin_with_live(user_window, 9_999, 2_116),
+        user_window
+    );
+    // Controlled PID taking foreground later must not overwrite the adopted user window.
+    assert_eq!(state.begin_with_live(524_642, 2_116, 3_333), user_window);
+    assert_eq!(state.end(), None);
+    assert_eq!(state.end(), None);
+    assert_eq!(state.end(), Some((user_window, vec![10_148, 2_116, 3_333])));
+}
+
+#[rstest]
+fn deferred_foreground_restore_reports_deferred_without_claiming_success() {
+    let result = completed_action_result_with_evidence(
+        &json!({"ok": true, "message": "updated"}),
+        "background",
+        111,
+        Some((111, ForegroundRestoreOutcome::Deferred)),
+    )
+    .expect("deferred restore should not fail action");
+
+    assert_eq!(result["action_executed"], true);
+    assert_eq!(result["foreground_restore_attempted"], false);
+    assert_eq!(result["foreground_restore"]["requested"], true);
+    assert_eq!(result["foreground_restore"]["deferred"], true);
+    assert_eq!(result["foreground_restore"]["status"], "deferred");
+    assert!(result["foreground_restore"].get("success").is_none());
+}
+
+#[cfg(windows)]
+pub(super) fn completed_action_result(
+    raw: &serde_json::Value,
+    foreground_restore: Option<Result<(), crate::UiaError>>,
+) -> Result<serde_json::Value, crate::UiaError> {
+    let foreground =
+        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as usize;
+    completed_action_result_with_evidence(
+        raw,
+        "background",
+        foreground,
+        foreground_restore.map(|result| {
+            (
+                foreground,
+                ForegroundRestoreOutcome::Completed {
+                    attempted: false,
+                    result,
+                },
+            )
+        }),
+    )
 }
 
 #[rstest]

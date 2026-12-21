@@ -204,10 +204,20 @@ impl HostSession {
                     .map(|(key, value)| (key.clone(), value.clone())),
             );
         }
-        // Live exact-window state wins over accessibility/observation metadata so
-        // snapshot renewal and preflight read the same foreground, instance and
-        // occlusion schema.
+        let captured_instance = observation
+            .capture_provenance
+            .get("native_instance")
+            .filter(|value| !value.is_null());
+        if let Some(instance) = captured_instance {
+            // Keep top-level native_instance aligned with captured observation
+            // evidence if the accessibility payload carried a conflicting value.
+            merged["native_instance"] = instance.clone();
+        }
+        // Only adopt live exact-window state when its identity matches the
+        // captured observation; never overwrite captured identity with a
+        // window replaced between capture and lease renewal.
         if let Some(window_state) = live_window_state
+            && live_window_state_matches_observation(observation, window_state)
             && let (Some(target), Some(object)) = (window_state.as_object(), merged.as_object_mut())
         {
             object.extend(
@@ -882,4 +892,53 @@ impl Default for ConnectionSessions {
             sessions
         }
     }
+}
+
+fn live_window_state_matches_observation(
+    observation: &dcc_cua_core::ComputerUseObservation,
+    window_state: &Value,
+) -> bool {
+    let live_pid = window_state
+        .get("process_id")
+        .or_else(|| window_state.get("pid"))
+        .and_then(Value::as_u64);
+    let live_hwnd = window_state
+        .get("window_handle")
+        .or_else(|| window_state.get("window_id"))
+        .and_then(Value::as_u64);
+    if live_pid != Some(u64::from(observation.process_id))
+        || live_hwnd != Some(observation.window_handle)
+    {
+        return false;
+    }
+    let captured_instance = observation
+        .capture_provenance
+        .get("native_instance")
+        .filter(|value| !value.is_null());
+    let live_instance = window_state
+        .get("native_instance")
+        .filter(|value| !value.is_null());
+    if let Some(captured) = captured_instance
+        && live_instance != Some(captured)
+    {
+        return false;
+    }
+    let captured_ctime = captured_instance
+        .and_then(|value| value.get("process_creation_time_100ns"))
+        .or_else(|| {
+            observation
+                .capture_provenance
+                .get("process_creation_time_100ns")
+        })
+        .filter(|value| !value.is_null());
+    let live_ctime = live_instance
+        .and_then(|value| value.get("process_creation_time_100ns"))
+        .or_else(|| window_state.get("process_creation_time_100ns"))
+        .filter(|value| !value.is_null());
+    if let Some(captured_ctime) = captured_ctime
+        && live_ctime != Some(captured_ctime)
+    {
+        return false;
+    }
+    true
 }

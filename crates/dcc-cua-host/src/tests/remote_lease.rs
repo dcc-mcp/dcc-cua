@@ -80,7 +80,10 @@ fn observation(id: &str) -> ComputerUseObservation {
             "process_id": 42,
             "window_handle": 77,
             "native_instance": {
-                "process_creation_time_100ns": 99
+                "process_creation_time_100ns": 99,
+                "window_thread_id": 3001,
+                "window_class_hash": 12345,
+                "owner_window_handle": 0
             }
         }),
         session_id: "session-1".into(),
@@ -679,4 +682,102 @@ async fn restored_pre_wait_lease_detects_foreground_drift_after_epoch_clear() {
         panic!("expected ComputerUse error, got {error:?}");
     };
     assert_drift_error(error, expected_reason);
+}
+
+#[rstest]
+#[case("pid")]
+#[case("hwnd")]
+#[case("creation_time")]
+#[case("thread_id")]
+#[case("class_hash")]
+#[case("owner_hwnd")]
+#[case("missing_instance")]
+#[case("null_instance")]
+fn renew_remote_lease_rejects_drifted_live_identity_and_preserves_captured_evidence(
+    #[case] drift: &str,
+) {
+    let driver = ComputerUseDriver::create().unwrap();
+    let mut host = cached_host_session(&driver);
+    let probe = windows_probe();
+    let captured = observation("obs-1");
+    let matching_live = windows_window_state(true, 99, false);
+
+    host.renew_remote_lease_with_state(
+        &captured,
+        &json!({"elements": []}),
+        &probe,
+        Some(&matching_live),
+    );
+    let expected_instance = captured.capture_provenance["native_instance"].clone();
+
+    let mut drifted_live = windows_window_state(false, 99, true);
+    match drift {
+        "pid" => drifted_live["process_id"] = json!(43),
+        "hwnd" => drifted_live["window_handle"] = json!(78),
+        "creation_time" => {
+            drifted_live["native_instance"]["process_creation_time_100ns"] = json!(100)
+        }
+        "thread_id" => drifted_live["native_instance"]["window_thread_id"] = json!(3002),
+        "class_hash" => drifted_live["native_instance"]["window_class_hash"] = json!(99999),
+        "owner_hwnd" => drifted_live["native_instance"]["owner_window_handle"] = json!(88),
+        "missing_instance" => {
+            drifted_live
+                .as_object_mut()
+                .unwrap()
+                .remove("native_instance");
+        }
+        "null_instance" => drifted_live["native_instance"] = Value::Null,
+        other => unreachable!("unexpected drift case: {other}"),
+    }
+
+    host.renew_remote_lease_with_state(
+        &observation("obs-2"),
+        &json!({"elements": []}),
+        &probe,
+        Some(&drifted_live),
+    );
+    let lease = host.remote_lease.as_ref().expect("lease preserved");
+    assert_eq!(lease.observation_id, "obs-2");
+    assert_eq!(lease.fingerprint.process_id, Some(json!(42)));
+    assert_eq!(lease.fingerprint.window_handle, Some(json!(77)));
+    assert_eq!(lease.fingerprint.native_instance, Some(expected_instance));
+    assert_eq!(
+        lease.fingerprint.process_creation_time_100ns,
+        Some(json!(99))
+    );
+    assert_eq!(lease.fingerprint.foreground, None);
+    assert_eq!(lease.fingerprint.root_overlap, None);
+    assert_drift_error(
+        lease
+            .preflight_with_policy(&probe, &drifted_live, STRICT)
+            .unwrap_err(),
+        "stale_hwnd",
+    );
+}
+
+#[rstest]
+fn renew_remote_lease_merges_matching_live_instance_when_observation_omits_it() {
+    let driver = ComputerUseDriver::create().unwrap();
+    let mut host = cached_host_session(&driver);
+    let probe = windows_probe();
+    let mut semantic_obs = observation("obs-semantic");
+    semantic_obs.capture_provenance = json!({
+        "process_id": 42,
+        "window_handle": 77,
+    });
+    let live = windows_window_state(false, 99, false);
+
+    host.renew_remote_lease_with_state(
+        &semantic_obs,
+        &json!({"elements": []}),
+        &probe,
+        Some(&live),
+    );
+    let lease = host.remote_lease.as_ref().expect("lease created");
+    assert_eq!(
+        lease.fingerprint.native_instance,
+        Some(live["native_instance"].clone())
+    );
+    assert_eq!(lease.fingerprint.foreground, Some(Value::Bool(false)));
+    assert!(lease.preflight_with_policy(&probe, &live, STRICT).is_ok());
 }

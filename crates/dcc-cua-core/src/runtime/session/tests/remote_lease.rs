@@ -1,9 +1,11 @@
 use rstest::rstest;
 use serde_json::{Value, json};
 
-use super::super::{normalize_unix_pixels_lease_error, select_bound_target_for_lease};
+use super::super::{
+    normalize_unix_pixels_lease_error, resolve_windows_lease_target, select_bound_target_for_lease,
+};
 use crate::window_target::WindowTarget;
-use crate::{ComputerUseError, ComputerUseErrorCode};
+use crate::{ComputerUseError, ComputerUseErrorCode, ComputerUseTargetScope};
 
 fn bound_target() -> WindowTarget {
     WindowTarget {
@@ -93,6 +95,7 @@ fn lease_target_selection_fails_closed_on_incomplete_target_metadata() {
 #[case("the bound Linux process instance changed")]
 #[case("XID does not advertise the explicitly selected PID")]
 #[case("the bound X11 window was destroyed or its owner changed; explicitly bind a new session")]
+#[case("X11 pixel binding is no longer usable")]
 #[case("the retained macOS process instance changed")]
 fn normalize_unix_pixels_lease_error_maps_identity_drift_to_target_unavailable(
     #[case] message: &str,
@@ -119,4 +122,28 @@ fn normalize_unix_pixels_lease_error_preserves_unrelated_errors(
 
     assert_eq!(normalized.code, code);
     assert_eq!(normalized.message, message);
+}
+
+#[rstest]
+#[case(None, None, true, Some((42, 77)))]
+#[case(Some(42), None, true, Some((42, 77)))]
+#[case(Some(99), Some(88), true, Some((99, 88)))]
+#[case(Some(42), None, false, None)]
+#[case(None, None, false, None)]
+fn resolve_windows_lease_target_falls_back_to_bound_target_after_discovery(
+    #[case] scope_pid: Option<u32>,
+    #[case] scope_hwnd: Option<u64>,
+    #[case] has_target: bool,
+    #[case] expected: Option<(u32, u64)>,
+) {
+    let scope = ComputerUseTargetScope {
+        process_id: scope_pid,
+        window_handle: scope_hwnd,
+        ..Default::default()
+    };
+    let target = has_target.then(bound_target);
+    assert_eq!(
+        resolve_windows_lease_target(&scope, target.as_ref()),
+        expected
+    );
 }
