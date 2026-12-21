@@ -404,6 +404,7 @@ pub(crate) fn with_session_status(
 
 /// Upgrade an error raised after OS input (such as a bare Alt tap) may have
 /// already been dispatched so callers never receive `NotSent`/`Known`.
+#[cfg(windows)]
 pub(crate) fn mark_error_after_input(mut error: ComputerUseError) -> ComputerUseError {
     let details = error.details.get_or_insert_default();
     details.phase = Some(ComputerUseErrorPhase::ActivationDispatch);
