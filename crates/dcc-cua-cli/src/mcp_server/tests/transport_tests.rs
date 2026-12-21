@@ -459,6 +459,7 @@ async fn per_request_version_overrides_stale_legacy_negotiation() {
     assert!(resp["result"].get("resultType").is_none());
 }
 
+#[cfg(windows)]
 #[rstest]
 fn batch_collects_every_writer_turn_target() {
     // A batch with two writer start_task calls must yield both targets so the

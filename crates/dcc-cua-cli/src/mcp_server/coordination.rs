@@ -53,6 +53,7 @@ pub(super) struct PreAcquiredTurn {
 /// Detect a `tools/call` `start_task` request whose arguments require an
 /// exclusive writer window turn. Used by the HTTP transport to acquire the
 /// turn before taking the shared-session lock.
+#[cfg(windows)]
 pub(super) fn writer_turn_target(message: &Value) -> Option<(u32, u64)> {
     if message.get("method").and_then(Value::as_str) != Some("tools/call") {
         return None;
@@ -71,6 +72,7 @@ pub(super) fn writer_turn_target(message: &Value) -> Option<(u32, u64)> {
 /// Every writer target in a single (possibly batched) request. The HTTP
 /// transport pre-acquires a turn for each so a later writer in the batch can
 /// never wait on the shared-session lock it is itself holding.
+#[cfg(windows)]
 pub(super) fn writer_turn_targets(decoded: &Value) -> Vec<(u32, u64)> {
     match decoded {
         Value::Array(batch) => batch.iter().filter_map(writer_turn_target).collect(),
