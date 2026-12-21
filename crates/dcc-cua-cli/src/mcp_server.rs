@@ -11,6 +11,7 @@ mod capture_popup;
 mod connection_runner;
 mod control_names;
 mod coordination;
+mod discovery;
 mod error_projection;
 mod form_edit;
 mod frame_recovery;
@@ -73,29 +74,13 @@ use performance::McpPerformance;
 
 const PERFORMANCE_RESOURCE_URI: &str = "dcc-cua://connection/metrics";
 
-const SERVER_NAME: &str = "dcc-cua-task-automation";
-/// Supported MCP protocol revisions ordered newest-first for negotiation.
-pub(crate) const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
-    "2026-07-28",
-    "2025-11-25",
-    "2025-06-18",
-    "2025-03-26",
-    "2024-11-05",
-];
-pub(crate) const LATEST_PROTOCOL_VERSION: &str = SUPPORTED_PROTOCOL_VERSIONS[0];
-
-pub(crate) fn find_supported_protocol_version(version: &str) -> Option<&'static str> {
-    SUPPORTED_PROTOCOL_VERSIONS
-        .iter()
-        .copied()
-        .find(|supported| *supported == version)
-}
-
-pub(crate) fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
-    requested
-        .and_then(find_supported_protocol_version)
-        .unwrap_or(LATEST_PROTOCOL_VERSION)
-}
+#[allow(unused_imports)]
+use discovery::SUPPORTED_PROTOCOL_VERSIONS;
+pub(crate) use discovery::{LATEST_PROTOCOL_VERSION, find_supported_protocol_version};
+use discovery::{
+    mcp_instructions, negotiate_protocol_version, server_capabilities, server_discover_result,
+    server_info,
+};
 const MAX_PENDING_TASKS: usize = 64;
 const MAX_TTL_MINUTES: u64 = 24 * 60;
 const DEFAULT_TTL_MINUTES: u64 = 60;
@@ -2180,50 +2165,6 @@ fn rpc_result(id: Value, result: Value) -> Value {
 
 fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
-}
-
-fn server_discover_result() -> Value {
-    let info = server_info();
-    json!({
-        "resultType": "complete",
-        "supportedVersions": SUPPORTED_PROTOCOL_VERSIONS,
-        "supportedProtocolVersions": SUPPORTED_PROTOCOL_VERSIONS,
-        "capabilities": server_capabilities(),
-        "serverInfo": info.clone(),
-        "instructions": mcp_instructions(),
-        "ttlMs": 0,
-        "cacheScope": "private",
-        "_meta": {
-            "io.modelcontextprotocol/serverInfo": info
-        }
-    })
-}
-
-fn server_capabilities() -> Value {
-    json!({
-        "tools": {"listChanged": false},
-        "resources": {"subscribe": false, "listChanged": false}
-    })
-}
-
-fn server_info() -> Value {
-    json!({
-        "name": SERVER_NAME,
-        "title": "DCC-CUA task automation",
-        "version": env!("CARGO_PKG_VERSION"),
-        "description": "Start and operate exact bounded DCC-CUA tasks through the connected Agent Host."
-    })
-}
-
-fn mcp_instructions() -> String {
-    let mut instructions = "Call start_task once with the exact target and bounded task scope. The connected Agent Host owns user authorization; DCC-CUA does not show a second confirmation card. Reuse the user's existing task authorization when it covers the target, origins and actions; a bounded runtime lease is not a request for another user approval. Browser preparation and a fresh task lease may be obtained automatically within that authorization. Ask for missing factual information rather than repeating permission questions. Honor Escape and revoked grants, and never blindly replay an action with unknown completion. Report provider/runtime/PID/HWND before the first observation or input, then use dcc_cua_task_call and verify every mutation.".to_owned();
-    instructions.push_str(" For repeated read-decide-act work, prefer one bounded local program and set start_task.decision_mode=program. If unsuitable, declare the actual fallback reason. This hint never grants access. On Windows an exact-window writer may wait for another connection. Do not poll or resubmit. After admission use fresh evidence. Release with stop_task promptly. Use history for local aggregates.");
-    instructions.push_str(" After publicly reporting a new interactive DCC task binding on launch or reconnect, call prepare_workspace on that task before the first edit. Inspection-only tasks proceed directly to their authorized readback.");
-    if let Some(notice) = crate::update_notice::mcp_notice() {
-        instructions.push_str("\n\n");
-        instructions.push_str(&notice);
-    }
-    instructions
 }
 
 #[cfg(test)]
