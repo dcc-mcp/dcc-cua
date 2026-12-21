@@ -3,7 +3,10 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use super::{McpDiscoveryRecord, McpHttpConfig, McpHttpServerGuard};
+use super::{
+    LATEST_PROTOCOL_VERSION, MAX_HEADER_LINES, MAX_HTTP_SESSIONS, McpDiscoveryRecord,
+    McpHttpConfig, McpHttpServerGuard,
+};
 
 async fn send_raw_http(addr: std::net::SocketAddr, request: &str) -> (String, String) {
     let mut stream = TcpStream::connect(addr).await.expect("connect to mcp http");
@@ -331,4 +334,227 @@ async fn host_mcp_http_rejects_duplicate_and_invalid_transport_headers() {
     );
     let resp: Value = serde_json::from_str(&resp_body).expect("ping json");
     assert_eq!(resp["id"], 1);
+}
+
+#[rstest]
+#[tokio::test]
+async fn host_mcp_http_rejects_excessive_header_lines_and_invalid_session_id() {
+    let (_guard, addr, _dir) = start_test_server().await;
+    let init_body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25"}
+    }))
+    .unwrap();
+    let ping_body =
+        serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 2, "method": "ping"})).unwrap();
+
+    // Establish an active session first.
+    let (head, _) = send_raw_http(
+        addr,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{init_body}",
+            init_body.len()
+        ),
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+    let session_id = header_value(&head, "mcp-session-id").expect("session id");
+
+    let mut pad_headers = String::new();
+    for i in 0..MAX_HEADER_LINES {
+        pad_headers.push_str(&format!("X-Pad-{i:02}: 1\r\n"));
+    }
+
+    // Overflowing header lines cannot push Origin, Host, or duplicate headers past validation.
+    for req in [
+        format!(
+            "DELETE /mcp HTTP/1.1\r\n{pad_headers}Origin: https://evil.example\r\nMcp-Session-Id: {session_id}\r\nConnection: close\r\n\r\n"
+        ),
+        format!(
+            "POST /mcp HTTP/1.1\r\n{pad_headers}Host: evil.example\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ping_body}",
+            ping_body.len()
+        ),
+        format!("GET /health HTTP/1.1\r\n{pad_headers}X-Overflow: 1\r\nConnection: close\r\n\r\n"),
+    ] {
+        let (head, _) = send_raw_http(addr, &req).await;
+        assert!(
+            head.starts_with("HTTP/1.1 431 Request Header Fields Too Large"),
+            "expected 431 for oversized headers, got head={head:?}"
+        );
+    }
+
+    // Exactly MAX_HEADER_LINES valid headers still succeed.
+    let mut exact_headers = format!(
+        "Host: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nMcp-Session-Id: {session_id}\r\n",
+        ping_body.len()
+    );
+    for i in 0..(MAX_HEADER_LINES - 4) {
+        exact_headers.push_str(&format!("X-Exact-{i:02}: 1\r\n"));
+    }
+    let (head, _) = send_raw_http(
+        addr,
+        &format!("POST /mcp HTTP/1.1\r\n{exact_headers}\r\n{ping_body}"),
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+    assert_eq!(
+        header_value(&head, "mcp-session-id").as_deref(),
+        Some(session_id.as_str())
+    );
+
+    // Invalid Mcp-Session-Id containing control or whitespace characters is rejected with 400.
+    for bad_sid in ["bad\rid", "bad id", "bad\tid"] {
+        let (head, _) = send_raw_http(
+            addr,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMcp-Session-Id: {bad_sid}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ping_body}",
+                ping_body.len()
+            ),
+        )
+        .await;
+        assert!(
+            head.starts_with("HTTP/1.1 400 Bad Request"),
+            "expected 400 for Mcp-Session-Id={bad_sid:?}, got head={head:?}"
+        );
+    }
+
+    // Original session stayed intact after rejected DELETEs.
+    let (head, body) = send_raw_http(
+        addr,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMcp-Session-Id: {session_id}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ping_body}",
+            ping_body.len()
+        ),
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+    let resp: Value = serde_json::from_str(&body).expect("ping json");
+    assert_eq!(resp["id"], 2);
+}
+
+#[rstest]
+#[tokio::test]
+async fn host_mcp_http_stateless_discover_does_not_create_or_evict_sessions() {
+    let (_guard, addr, _dir) = start_test_server().await;
+    let init_body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25"}
+    }))
+    .unwrap();
+    let (head, _) = send_raw_http(
+        addr,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{init_body}",
+            init_body.len()
+        ),
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+    let session_id = header_value(&head, "mcp-session-id").expect("session id");
+
+    // Repeated stateless server/discover probes (exceeding MAX_HTTP_SESSIONS) must not
+    // allocate sessions, emit Mcp-Session-Id, or evict the active session.
+    for i in 0..(MAX_HTTP_SESSIONS + 8) {
+        let discover_body = serde_json::to_string(&json!({
+            "jsonrpc": "2.0",
+            "id": i,
+            "method": "server/discover",
+            "params": {}
+        }))
+        .unwrap();
+        let (head, body) = send_raw_http(
+            addr,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{discover_body}",
+                discover_body.len()
+            ),
+        )
+        .await;
+        assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+        assert!(
+            header_value(&head, "mcp-session-id").is_none(),
+            "stateless server/discover must not emit Mcp-Session-Id, head={head}"
+        );
+        assert_eq!(
+            header_value(&head, "mcp-protocol-version").as_deref(),
+            Some(LATEST_PROTOCOL_VERSION)
+        );
+        let resp: Value = serde_json::from_str(&body).expect("discover json");
+        assert_eq!(resp["id"], i);
+        assert!(resp["result"]["supportedProtocolVersions"].is_array());
+    }
+
+    // Batch of pure server/discover calls without session ID is also stateless.
+    let batch_body = serde_json::to_string(&json!([
+        {"jsonrpc": "2.0", "id": "a", "method": "server/discover", "params": {}},
+        {"jsonrpc": "2.0", "id": "b", "method": "server/discover"}
+    ]))
+    .unwrap();
+    let (head, body) = send_raw_http(
+        addr,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMCP-Protocol-Version: 2025-11-25\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{batch_body}",
+            batch_body.len()
+        ),
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+    assert!(header_value(&head, "mcp-session-id").is_none());
+    assert_eq!(
+        header_value(&head, "mcp-protocol-version").as_deref(),
+        Some("2025-11-25")
+    );
+    let batch_resp: Value = serde_json::from_str(&body).expect("batch json");
+    assert_eq!(batch_resp.as_array().map(Vec::len), Some(2));
+    assert_eq!(batch_resp[0]["id"], "a");
+    assert_eq!(batch_resp[1]["id"], "b");
+
+    // Existing session is still alive with its negotiated protocol version.
+    let ping_body =
+        serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 99, "method": "ping"})).unwrap();
+    let (head, body) = send_raw_http(
+        addr,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMcp-Session-Id: {session_id}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ping_body}",
+            ping_body.len()
+        ),
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+    assert_eq!(
+        header_value(&head, "mcp-session-id").as_deref(),
+        Some(session_id.as_str())
+    );
+    assert_eq!(
+        header_value(&head, "mcp-protocol-version").as_deref(),
+        Some("2025-11-25")
+    );
+    let resp: Value = serde_json::from_str(&body).expect("ping json");
+    assert_eq!(resp["id"], 99);
+
+    // Calling server/discover with an existing session ID preserves that session.
+    let discover_body =
+        serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 100, "method": "server/discover"}))
+            .unwrap();
+    let (head, _) = send_raw_http(
+        addr,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMcp-Session-Id: {session_id}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{discover_body}",
+            discover_body.len()
+        ),
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+    assert_eq!(
+        header_value(&head, "mcp-session-id").as_deref(),
+        Some(session_id.as_str())
+    );
+    assert_eq!(
+        header_value(&head, "mcp-protocol-version").as_deref(),
+        Some("2025-11-25")
+    );
 }

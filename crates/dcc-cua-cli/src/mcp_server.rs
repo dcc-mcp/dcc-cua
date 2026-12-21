@@ -445,12 +445,7 @@ impl TaskAuthorizationServer {
                     "instructions": mcp_instructions()
                 }))
             }
-            "server/discover" => Ok(json!({
-                "supportedProtocolVersions": SUPPORTED_PROTOCOL_VERSIONS,
-                "capabilities": server_capabilities(),
-                "serverInfo": server_info(),
-                "instructions": mcp_instructions()
-            })),
+            "server/discover" => Ok(server_discover_result()),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tool_definitions()})),
             "tools/call" => self.call_tool(params).await,
@@ -2185,6 +2180,15 @@ fn rpc_result(id: Value, result: Value) -> Value {
 
 fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+fn server_discover_result() -> Value {
+    json!({
+        "supportedProtocolVersions": SUPPORTED_PROTOCOL_VERSIONS,
+        "capabilities": server_capabilities(),
+        "serverInfo": server_info(),
+        "instructions": mcp_instructions()
+    })
 }
 
 fn server_capabilities() -> Value {

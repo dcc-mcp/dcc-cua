@@ -317,6 +317,13 @@ async fn server_discover_works_on_fresh_stdio_and_http_connections() {
         }),
         "expected MCP-Protocol-Version: {LATEST_PROTOCOL_VERSION}, got head={head}"
     );
+    assert!(
+        !head.lines().any(|line| {
+            line.split_once(':')
+                .is_some_and(|(k, _)| k.eq_ignore_ascii_case("mcp-session-id"))
+        }),
+        "stateless server/discover must not emit Mcp-Session-Id, got head={head}"
+    );
     let http_resp: Value = serde_json::from_str(http_body).unwrap();
     assert_eq!(http_resp["result"], *stdio_result);
 }

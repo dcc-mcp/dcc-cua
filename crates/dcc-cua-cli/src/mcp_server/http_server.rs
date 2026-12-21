@@ -24,7 +24,7 @@ use crate::cli_args::{HostRouteConfig, HostRouteMode};
 
 use super::{
     LATEST_PROTOCOL_VERSION, TaskAuthorizationServer, find_supported_protocol_version, rpc_error,
-    workflows,
+    rpc_result, server_discover_result, workflows,
 };
 
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:0";
@@ -372,10 +372,15 @@ async fn read_request_headers(
     let mut host: Option<String> = None;
     let mut origin: Option<String> = None;
 
-    for _ in 0..MAX_HEADER_LINES {
+    let mut terminated = false;
+    for line_idx in 0..=MAX_HEADER_LINES {
         let mut line = String::new();
         let n = reader.read_line(&mut line).await?;
         if n == 0 || line == "\r\n" || line == "\n" {
+            terminated = true;
+            break;
+        }
+        if line_idx == MAX_HEADER_LINES {
             break;
         }
         if let Some((name, value)) = line.split_once(':') {
@@ -403,6 +408,9 @@ async fn read_request_headers(
                     }
                     seen_session_id = true;
                     if !val.is_empty() {
+                        if !val.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
+                            return Ok(Err(("400 Bad Request", "invalid Mcp-Session-Id header")));
+                        }
                         session_id = Some(val.to_owned());
                     }
                 }
@@ -441,6 +449,13 @@ async fn read_request_headers(
         }
     }
 
+    if !terminated {
+        return Ok(Err((
+            "431 Request Header Fields Too Large",
+            "too many request headers",
+        )));
+    }
+
     Ok(Ok(ParsedHeaders {
         content_length,
         session_id,
@@ -448,6 +463,18 @@ async fn read_request_headers(
         host,
         origin,
     }))
+}
+
+fn is_stateless_discover(decoded: &Value) -> bool {
+    match decoded {
+        Value::Array(batch) => {
+            !batch.is_empty()
+                && batch
+                    .iter()
+                    .all(|m| m.get("method").and_then(Value::as_str) == Some("server/discover"))
+        }
+        msg => msg.get("method").and_then(Value::as_str) == Some("server/discover"),
+    }
 }
 
 async fn handle_http_connection(
@@ -566,6 +593,33 @@ async fn handle_http_connection(
                     .await;
                 }
             };
+            if session_id.is_none() && is_stateless_discover(&decoded) {
+                let payload = match &decoded {
+                    Value::Array(batch) => Value::Array(
+                        batch
+                            .iter()
+                            .map(|m| {
+                                let id = m.get("id").cloned().unwrap_or(Value::Null);
+                                rpc_result(id, server_discover_result())
+                            })
+                            .collect(),
+                    ),
+                    msg => {
+                        let id = msg.get("id").cloned().unwrap_or(Value::Null);
+                        rpc_result(id, server_discover_result())
+                    }
+                };
+                let response_protocol_version =
+                    requested_protocol_version.unwrap_or(LATEST_PROTOCOL_VERSION);
+                return write_http_response(
+                    &mut writer,
+                    "200 OK",
+                    None,
+                    Some(response_protocol_version),
+                    Some(&payload),
+                )
+                .await;
+            }
             let (sid, server_arc) = match state.get_or_create_session(session_id.as_deref()).await {
                 Ok(pair) => pair,
                 Err(msg) => {
