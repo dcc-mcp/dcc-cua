@@ -1,5 +1,28 @@
 # Changelog
 
+## [1.35.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.34.0...v1.35.0) (2026-12-21)
+
+
+### Features
+
+* **host:** preserve remote desktop lease continuity ([f5e23f0](https://github.com/dcc-mcp/dcc-cua/commit/f5e23f03bf7dc54cd3ea726c4d02598494b99f95))
+* **mcp-http:** harden loopback /mcp headers and add server/discover ([42c5dd2](https://github.com/dcc-mcp/dcc-cua/commit/42c5dd2bb4dfbe90507623b694283a7d5390a1a4))
+* **mcp-http:** harden loopback /mcp headers and add server/discover ([42c5dd2](https://github.com/dcc-mcp/dcc-cua/commit/42c5dd2bb4dfbe90507623b694283a7d5390a1a4))
+* **mcp-http:** harden loopback /mcp headers and add server/discover ([065d31c](https://github.com/dcc-mcp/dcc-cua/commit/065d31c9234efad4de58dda7d59ded278a91f2e0))
+
+
+### Bug Fixes
+
+* **cua:** close remaining post-alt-tap state gaps ([0a9cfb6](https://github.com/dcc-mcp/dcc-cua/commit/0a9cfb6a733f9ad5e85fb922c4a9c79adec3381e))
+* **mcp-http:** address follow-up review findings for 2026-07-28 results ([371d105](https://github.com/dcc-mcp/dcc-cua/commit/371d105c099e27643d829093973386175dfc6452))
+* **mcp-http:** align discover schema and loopback bind/host validation ([e4f689a](https://github.com/dcc-mcp/dcc-cua/commit/e4f689ada4d424e20fbe87565ff993fc62ace960))
+* **mcp-http:** clear per-request state and pre-acquire all batch writer turns ([7daba83](https://github.com/dcc-mcp/dcc-cua/commit/7daba838f232960a987800b00b17168807b39e05))
+* **mcp-http:** gate window-turn helpers to windows for non-windows builds ([a105aba](https://github.com/dcc-mcp/dcc-cua/commit/a105aba9d55f57b2378825295c5f98101a0c0682))
+* **mcp-http:** harden shared sessionless session lifecycle and isolation ([54e5b56](https://github.com/dcc-mcp/dcc-cua/commit/54e5b562e75dd59b180e12261c1fa4bd06ea4582))
+* **mcp-http:** reject oversized headers and keep discover stateless ([2408fd9](https://github.com/dcc-mcp/dcc-cua/commit/2408fd9f75a57cfbd71e63a3617693f34ec30c18))
+* **mcp-http:** resolve review findings on version errors and sessionless state ([405e96c](https://github.com/dcc-mcp/dcc-cua/commit/405e96cf2171d9d9f4fa5d71b3ed7fbe0b5b789f))
+* retain safe dual-display worker failure diagnostics ([bb0a4c1](https://github.com/dcc-mcp/dcc-cua/commit/bb0a4c12e0638dbb7a313378b0a9b8e679ac5ea6))
+
 ## [1.34.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.33.0...v1.34.0) (2026-12-20)
 
 
