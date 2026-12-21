@@ -56,19 +56,18 @@ pub(super) fn mutation_known_failure(
 #[cfg(any(windows, test))]
 pub(super) fn local_mutation_attempt_failure(error: ComputerUseError) -> ComputerUseError {
     let original_details = error.details.map(|details| *details).unwrap_or_default();
-    if original_details.action_attempted == Some(false)
-        && ((error.code == ComputerUseErrorCode::InteractiveDesktopUnavailable
-            && original_details.input_sent == Some(ComputerUseInputState::NotSent)
-            && matches!(
-                original_details.phase,
-                Some(
-                    ComputerUseErrorPhase::PreDispatch | ComputerUseErrorPhase::ActivationDispatch
-                )
-            ))
-            || (original_details.phase == Some(ComputerUseErrorPhase::ActivationDispatch)
-                && (original_details.input_sent == Some(ComputerUseInputState::Sent)
-                    || (error.code == ComputerUseErrorCode::InteractiveDesktopUnavailable
-                        && original_details.input_sent == Some(ComputerUseInputState::Unknown)))))
+    if (error.code == ComputerUseErrorCode::InteractiveDesktopUnavailable
+        && original_details.action_attempted == Some(false)
+        && original_details.input_sent == Some(ComputerUseInputState::NotSent)
+        && matches!(
+            original_details.phase,
+            Some(ComputerUseErrorPhase::PreDispatch | ComputerUseErrorPhase::ActivationDispatch)
+        ))
+        || (original_details.phase == Some(ComputerUseErrorPhase::ActivationDispatch)
+            && original_details.action_attempted != Some(true)
+            && (original_details.input_sent == Some(ComputerUseInputState::Sent)
+                || (error.code == ComputerUseErrorCode::InteractiveDesktopUnavailable
+                    && original_details.input_sent == Some(ComputerUseInputState::Unknown))))
     {
         let input_may_have_been_sent = matches!(
             original_details.input_sent,

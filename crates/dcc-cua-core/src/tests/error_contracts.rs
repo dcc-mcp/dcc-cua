@@ -236,6 +236,7 @@ fn interactive_desktop_recovery_details_survive_windows_gate_mapping() {
     );
     let refusal_details = post_input_refusal
         .details
+        .as_ref()
         .expect("post-input refusal must preserve details");
     assert_eq!(
         refusal_details.phase,
@@ -291,6 +292,54 @@ fn interactive_desktop_recovery_details_survive_windows_gate_mapping() {
     assert_eq!(move_details.local_session_invalidated, Some(false));
     assert_eq!(move_details.blind_retry, Some(false));
     assert_eq!(move_details.fresh_observation_required, Some(true));
+
+    assert!(matches!(
+        crate::interactive_desktop::mark_post_input_interrupt(&Ok(true)),
+        UiaError::PostInput(source) if matches!(*source, UiaError::UserInterrupted)
+    ));
+    assert!(matches!(
+        crate::interactive_desktop::mark_post_input_interrupt(&Err(
+            UiaError::PostInput(Box::new(UiaError::TargetMinimized("minimized".into())))
+        )),
+        UiaError::PostInput(source) if matches!(*source, UiaError::UserInterrupted)
+    ));
+    assert!(matches!(
+        crate::interactive_desktop::mark_post_input_interrupt(&Err(
+            UiaError::InteractiveDesktopUnavailable {
+                stage: "explicit_activation".into(),
+                reason: "locked".into(),
+                recovery: Some(InteractiveDesktopRecoveryDetails {
+                    input_sent: Some(InteractiveDesktopInputState::Sent),
+                    ..Default::default()
+                }),
+            }
+        )),
+        UiaError::PostInput(source) if matches!(*source, UiaError::UserInterrupted)
+    ));
+    assert!(matches!(
+        crate::interactive_desktop::mark_post_input_interrupt(&Ok(false)),
+        UiaError::UserInterrupted
+    ));
+
+    let post_semantic = crate::interactive_desktop::mark_error_after_input(
+        crate::semantic_root_activation::with_semantic_root_activation_diagnostic(
+            post_input_refusal,
+            foreground_activation_core_fixture(),
+        ),
+    );
+    let semantic_details = post_semantic
+        .details
+        .expect("semantic-root recovery failure must keep details");
+    assert!(semantic_details.foreground_activation.is_some());
+    assert_eq!(
+        semantic_details.input_sent,
+        Some(ComputerUseInputState::Sent)
+    );
+    assert_eq!(
+        semantic_details.completion,
+        Some(ComputerUseCompletionState::Unknown)
+    );
+    assert_eq!(semantic_details.effect_unknown, Some(true));
 }
 
 #[cfg(windows)]

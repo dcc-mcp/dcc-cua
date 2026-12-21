@@ -40,6 +40,17 @@ impl ComputerUseSession {
         let (root_focus_diagnostic, alt_tap_sent) = match activation {
             Ok(alt_tap_sent) => (None, alt_tap_sent),
             Err(native_error) => {
+                let prior_input_sent = matches!(
+                    &native_error,
+                    dcc_cua_platform_windows::UiaError::PostInput(_)
+                );
+                let mark = |error: ComputerUseError| {
+                    if prior_input_sent {
+                        interactive_desktop::mark_error_after_input(error)
+                    } else {
+                        error
+                    }
+                };
                 let unwrapped = match &native_error {
                     dcc_cua_platform_windows::UiaError::PostInput(source) => source.as_ref(),
                     other => other,
@@ -82,11 +93,11 @@ impl ComputerUseSession {
                             let public_diagnostic = map_foreground_activation_diagnostic(&diagnostic);
                             if dcc_cua_interrupt::interrupt_generation() != activation_generation {
                                 let interrupted = ComputerUseError::new(ComputerUseErrorCode::UserInterrupted, "root activation was interrupted");
-                                return Err(crate::semantic_root_activation::with_semantic_root_activation_diagnostic(interrupted, public_diagnostic));
+                                return Err(mark(crate::semantic_root_activation::with_semantic_root_activation_diagnostic(interrupted, public_diagnostic)));
                             }
                             if let Some(prerequisite_error) = outcome.prerequisite_error {
                                 let prerequisite_error = map_windows_window_mutation_error("semantic root activation prerequisite", prerequisite_error);
-                                return Err(crate::semantic_root_activation::with_semantic_root_activation_diagnostic(prerequisite_error, public_diagnostic));
+                                return Err(mark(crate::semantic_root_activation::with_semantic_root_activation_diagnostic(prerequisite_error, public_diagnostic)));
                             }
                             if activated {
                                 return Ok(public_diagnostic.semantic_root_focus);
@@ -111,10 +122,10 @@ impl ComputerUseSession {
                     } else {
                         error
                     };
-                    Err(crate::semantic_root_activation::with_semantic_root_activation_diagnostic(error, diagnostic))
+                    Err(mark(crate::semantic_root_activation::with_semantic_root_activation_diagnostic(error, diagnostic)))
                 },
             ).await?;
-                (recovered, false)
+                (recovered, prior_input_sent)
             }
         };
         Ok((root_focus_diagnostic, alt_tap_sent))

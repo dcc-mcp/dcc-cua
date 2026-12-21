@@ -423,4 +423,42 @@ fn local_mutation_attempt_preserves_pre_dispatch_and_post_alt_tap_desktop_detail
         Some(ComputerUseCompletionState::Unknown)
     );
     assert_eq!(act_details.effect_unknown, Some(true));
+
+    // Producer-shaped PostInput(ForegroundActivationRefused) without an explicit
+    // action_attempted=false must still retain ActivationDispatch/Sent/Unknown.
+    let mut no_action_attempted = ComputerUseErrorDetails {
+        phase: Some(ComputerUseErrorPhase::ActivationDispatch),
+        focus_mutation_attempted: Some(true),
+        input_sent: Some(ComputerUseInputState::Sent),
+        completion: Some(ComputerUseCompletionState::Unknown),
+        effect_unknown: Some(true),
+        automatic_input: Some(false),
+        blind_retry: Some(false),
+        fresh_observation_required: Some(true),
+        ..Default::default()
+    };
+    no_action_attempted.action_attempted = None;
+    let preserved = local_mutation_attempt_failure(
+        ComputerUseError::new(
+            ComputerUseErrorCode::ForegroundActivationRefused,
+            "target refused activation after alt tap",
+        )
+        .with_details(no_action_attempted),
+    );
+    let preserved_details = preserved
+        .details
+        .expect("post-input activation refusal details");
+    assert_eq!(
+        preserved_details.phase,
+        Some(ComputerUseErrorPhase::ActivationDispatch)
+    );
+    assert_eq!(
+        preserved_details.input_sent,
+        Some(ComputerUseInputState::Sent)
+    );
+    assert_eq!(
+        preserved_details.completion,
+        Some(ComputerUseCompletionState::Unknown)
+    );
+    assert_eq!(preserved_details.effect_unknown, Some(true));
 }

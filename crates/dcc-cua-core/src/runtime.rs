@@ -182,7 +182,7 @@ pub(crate) fn activate_windows_with_interrupt_gate_reporting_input(
         windows_activation_stop_gate(started, dcc_cua_interrupt::interrupt_generation, &mut gate)
     });
     if dcc_cua_interrupt::interrupt_generation() != started {
-        return Err(dcc_cua_platform_windows::UiaError::UserInterrupted);
+        return Err(interactive_desktop::mark_post_input_interrupt(&result));
     }
     result
 }

@@ -1717,7 +1717,16 @@ impl ComputerUseSession {
             let expected_window = target.window_id;
             let (root_focus_diagnostic, alt_tap_sent) =
                 self.activate_windows_with_semantic_root(&target).await?;
-            let target = self.require_observed_target_available().await?;
+            let target = match self.require_observed_target_available().await {
+                Ok(target) => target,
+                Err(error) => {
+                    return Err(if alt_tap_sent {
+                        interactive_desktop::mark_error_after_input(error)
+                    } else {
+                        error
+                    });
+                }
+            };
             if let Err(error) = self.require_observed_window_activation_available() {
                 return Err(if alt_tap_sent {
                     interactive_desktop::mark_error_after_input(error)

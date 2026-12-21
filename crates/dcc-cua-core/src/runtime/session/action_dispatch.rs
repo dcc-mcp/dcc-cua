@@ -497,7 +497,16 @@ impl ComputerUseSession {
                     )
                 })
             })?;
-            let target = self.require_observed_target_available().await?;
+            let target = match self.require_observed_target_available().await {
+                Ok(target) => target,
+                Err(error) => {
+                    return Err(if sent {
+                        interactive_desktop::mark_error_after_input(error)
+                    } else {
+                        error
+                    });
+                }
+            };
             if let Err(error) = self.require_observed_input_available() {
                 return Err(if sent {
                     interactive_desktop::mark_error_after_input(error)

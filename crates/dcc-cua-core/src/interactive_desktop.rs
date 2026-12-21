@@ -409,6 +409,7 @@ pub(crate) fn mark_error_after_input(mut error: ComputerUseError) -> ComputerUse
     let details = error.details.get_or_insert_default();
     details.phase = Some(ComputerUseErrorPhase::ActivationDispatch);
     details.focus_mutation_attempted = Some(true);
+    details.action_attempted.get_or_insert(false);
     details.input_sent = Some(ComputerUseInputState::Sent);
     details.completion = Some(ComputerUseCompletionState::Unknown);
     details.effect_unknown = Some(true);
@@ -416,6 +417,34 @@ pub(crate) fn mark_error_after_input(mut error: ComputerUseError) -> ComputerUse
     details.blind_retry = Some(false);
     details.fresh_observation_required = Some(true);
     error
+}
+
+/// Build the `UserInterrupted` error for an activation interrupted after native
+/// completion, preserving post-input status whenever an Alt tap was sent.
+#[cfg(windows)]
+pub(crate) fn mark_post_input_interrupt(
+    result: &Result<bool, dcc_cua_platform_windows::UiaError>,
+) -> dcc_cua_platform_windows::UiaError {
+    use dcc_cua_platform_windows::{
+        InteractiveDesktopInputState, InteractiveDesktopRecoveryDetails, UiaError,
+    };
+    let sent = matches!(
+        result,
+        Ok(true)
+            | Err(UiaError::PostInput(_))
+            | Err(UiaError::InteractiveDesktopUnavailable {
+                recovery: Some(InteractiveDesktopRecoveryDetails {
+                    input_sent: Some(InteractiveDesktopInputState::Sent),
+                    ..
+                }),
+                ..
+            })
+    );
+    if sent {
+        dcc_cua_platform_windows::mark_post_input_desktop_unavailable(UiaError::UserInterrupted)
+    } else {
+        UiaError::UserInterrupted
+    }
 }
 
 /// Upgrade a desktop gate error that fired after a driver action returned `Ok`
