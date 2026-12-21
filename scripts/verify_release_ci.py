@@ -21,6 +21,9 @@ REQUIRED_WORKFLOWS = (
     (".github/workflows/vx-just-toolchain.yml", "VX + just toolchain"),
 )
 ACCEPTED_EVENTS = frozenset({"pull_request", "push", "workflow_dispatch"})
+# Pull request CI can use a reduced matrix; production needs an exact-source
+# full run from main or from a manual dispatch.
+FULL_CI_EVENTS = frozenset({"push", "workflow_dispatch"})
 TERMINAL_STATES = frozenset({"ready", "failed"})
 
 
@@ -50,6 +53,7 @@ def evaluate_workflow_runs(source_sha: str, runs: object) -> dict:
     workflows = []
     overall = "ready"
     for path, label in REQUIRED_WORKFLOWS:
+        accepted_events = FULL_CI_EVENTS if label == "CI" else ACCEPTED_EVENTS
         candidates = []
         for run in runs:
             if not isinstance(run, dict):
@@ -58,7 +62,7 @@ def evaluate_workflow_runs(source_sha: str, runs: object) -> dict:
                 continue
             if run.get("head_sha") != source_sha:
                 continue
-            if run.get("event") not in ACCEPTED_EVENTS:
+            if run.get("event") not in accepted_events:
                 continue
             candidates.append(run)
 

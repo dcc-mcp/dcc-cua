@@ -45,6 +45,13 @@ class EvaluateWorkflowRunsTests(unittest.TestCase):
         self.assertEqual(states[REQUIRED_WORKFLOWS[0][0]], "pending")
         self.assertEqual(states[REQUIRED_WORKFLOWS[1][0]], "pending")
 
+    def test_pr_ci_cannot_attest_full_release_ci(self):
+        runs = self.successful_runs()
+        runs[0]["event"] = "pull_request"
+        self.assertEqual(evaluate_workflow_runs(SOURCE, runs)["state"], "pending")
+        runs.append(run(REQUIRED_WORKFLOWS[0][0], event="workflow_dispatch", run_id=10))
+        self.assertEqual(evaluate_workflow_runs(SOURCE, runs)["state"], "ready")
+
     def test_queued_and_cancelled_runs_are_not_success(self):
         runs = self.successful_runs()
         runs[0].update(status="queued", conclusion=None)
