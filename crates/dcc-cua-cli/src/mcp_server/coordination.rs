@@ -68,6 +68,16 @@ pub(super) fn writer_turn_target(message: &Value) -> Option<(u32, u64)> {
     writer(&input).then_some((pid, hwnd))
 }
 
+/// Every writer target in a single (possibly batched) request. The HTTP
+/// transport pre-acquires a turn for each so a later writer in the batch can
+/// never wait on the shared-session lock it is itself holding.
+pub(super) fn writer_turn_targets(decoded: &Value) -> Vec<(u32, u64)> {
+    match decoded {
+        Value::Array(batch) => batch.iter().filter_map(writer_turn_target).collect(),
+        msg => writer_turn_target(msg).into_iter().collect(),
+    }
+}
+
 impl TaskAuthorizationServer {
     /// Pre-acquire a writer window turn without holding the server lock. Only
     /// used by the HTTP transport for the shared sessionless session. The
@@ -155,14 +165,15 @@ impl Admission {
 impl TaskAuthorizationServer {
     pub(super) async fn admit_writer(&mut self, pid: u32, hwnd: u64) -> Result<Admission, String> {
         // Consume a turn pre-acquired by the HTTP transport outside the lock,
-        // but only for the exact target it was acquired for. A mismatched turn
-        // is left in place (and dropped on drop of the server) rather than
-        // applied to the wrong window.
+        // but only for the exact target it was acquired for. A batch may have
+        // several turns; each writer consumes its matching one. Unused turns
+        // are released by clear_request_state after dispatch.
         #[cfg(windows)]
         let pre_acquired = self
-            .pre_acquired_turn
-            .take()
-            .filter(|turn| turn.pid == pid && turn.hwnd == hwnd);
+            .pre_acquired_turns
+            .iter()
+            .position(|turn| turn.pid == pid && turn.hwnd == hwnd)
+            .map(|idx| self.pre_acquired_turns.remove(idx));
         #[cfg(not(windows))]
         let pre_acquired = None;
         self.admit_writer_with_turn(pid, hwnd, pre_acquired).await

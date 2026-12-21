@@ -417,7 +417,7 @@ async fn ordinary_results_carry_result_type_only_for_modern_versions(
 async fn modern_sessionless_request_version_frames_result_type() {
     let mut server = super::test_server();
     // No initialize: the HTTP header version is installed per request.
-    server.set_request_protocol_version(Some("2026-07-28"));
+    server.request_protocol_version = Some("2026-07-28");
     let resp = server
         .handle_rpc(serde_json::json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}
@@ -425,4 +425,99 @@ async fn modern_sessionless_request_version_frames_result_type() {
         .await
         .unwrap();
     assert_eq!(resp["result"]["resultType"], "complete");
+}
+
+#[rstest]
+#[tokio::test]
+async fn per_request_version_overrides_stale_legacy_negotiation() {
+    // A modern sessionless `initialize` can negotiate a legacy revision on a
+    // shared session. The per-request header version must still frame later
+    // results, otherwise resultType disappears on 2026-07-28 responses.
+    let mut server = super::test_server();
+    server.negotiated_protocol_version = Some("2025-11-25");
+    server.request_protocol_version = Some("2026-07-28");
+    let resp = server
+        .handle_rpc(serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}
+        }))
+        .await
+        .unwrap();
+    assert_eq!(
+        resp["result"]["resultType"], "complete",
+        "the per-request 2026-07-28 version must win over the stale legacy cache"
+    );
+
+    // Clearing per-request state returns to the legacy cached version.
+    server.clear_request_state();
+    assert_eq!(server.request_protocol_version, None);
+    let resp = server
+        .handle_rpc(serde_json::json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}
+        }))
+        .await
+        .unwrap();
+    assert!(resp["result"].get("resultType").is_none());
+}
+
+#[rstest]
+fn batch_collects_every_writer_turn_target() {
+    // A batch with two writer start_task calls must yield both targets so the
+    // HTTP transport pre-acquires a turn for each before taking the lock.
+    let writer_call = |pid: u32, hwnd: u64| {
+        serde_json::json!({
+            "jsonrpc": "2.0", "id": pid, "method": "tools/call",
+            "params": {
+                "name": "start_task",
+                "arguments": {
+                    "application_label": "writer", "surface": "window",
+                    "target_process_id": pid, "target_window_handle": hwnd,
+                    "allowed_methods": ["snapshot", "execute_action"],
+                    "allowed_actions": [
+                        {"action": "keypress", "input_kind": "raw_input",
+                         "secret_input": false, "authorization_category": "raw_input"}
+                    ]
+                }
+            }
+        })
+    };
+    let batch = serde_json::json!([
+        writer_call(11, 101),
+        serde_json::json!({"jsonrpc": "2.0", "id": 3, "method": "tools/list", "params": {}}),
+        writer_call(22, 202)
+    ]);
+    let targets = super::super::coordination::writer_turn_targets(&batch);
+    assert_eq!(targets, vec![(11, 101), (22, 202)]);
+}
+
+#[cfg(windows)]
+#[rstest]
+#[tokio::test]
+async fn batch_pre_acquired_turns_are_consumed_by_target_and_released_after_request() {
+    let pid = std::process::id();
+    let first = (pid, 0x7000_0001_u64);
+    let second = (pid, 0x7000_0002_u64);
+    let mut server = super::test_server();
+    // Two writer turns pre-acquired for a batch, before taking the lock.
+    server.pre_acquired_turns = vec![
+        TaskAuthorizationServer::pre_acquire_writer_turn(first.0, first.1)
+            .await
+            .expect("first turn"),
+        TaskAuthorizationServer::pre_acquire_writer_turn(second.0, second.1)
+            .await
+            .expect("second turn"),
+    ];
+
+    // The writer for `first` consumes only its matching turn; `second` stays.
+    let admission = server.admit_writer(first.0, first.1).await.unwrap();
+    assert_eq!(admission.target, Some(first));
+    assert_eq!(server.pre_acquired_turns.len(), 1);
+    assert_eq!(server.pre_acquired_turns[0].pid, second.0);
+    assert_eq!(server.pre_acquired_turns[0].hwnd, second.1);
+
+    // A stale per-request version plus the unconsumed turn must not leak into
+    // the next request on this shared session.
+    server.request_protocol_version = Some("2026-07-28");
+    server.clear_request_state();
+    assert!(server.pre_acquired_turns.is_empty());
+    assert_eq!(server.request_protocol_version, None);
 }

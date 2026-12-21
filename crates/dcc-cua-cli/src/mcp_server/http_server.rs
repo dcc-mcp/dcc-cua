@@ -23,7 +23,7 @@ use uuid::Uuid;
 use crate::cli_args::{HostRouteConfig, HostRouteMode};
 
 #[cfg(windows)]
-use super::coordination::writer_turn_target;
+use super::coordination::writer_turn_targets;
 use super::{
     LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, TaskAuthorizationServer,
     find_supported_protocol_version, rpc_error, rpc_result, server_discover_result, workflows,
@@ -641,9 +641,9 @@ fn header_body_version_mismatch(decoded: &Value, header_version: Option<&str>) -
     };
     messages.iter().any(|message| {
         match body_protocol_version_value(message) {
-            None | Some(Value::Null) => false, // genuinely absent
+            None => false, // genuinely absent
             Some(Value::String(body_version)) => body_version != header_version,
-            Some(_) => true, // present but not a string -> malformed
+            Some(_) => true, // present but not a string (incl. null) -> malformed
         }
     })
 }
@@ -826,52 +826,69 @@ async fn handle_http_connection(
             };
 
             // On the shared session a writer `start_task` can wait up to 30s
-            // for a window turn held by another client. Acquire that turn
-            // BEFORE locking the server so the wait cannot stall other
+            // for a window turn held by another client. Acquire every writer's
+            // turn BEFORE locking the server so the wait cannot stall other
             // sessionless requests (including stop_task) on this session.
             #[cfg(windows)]
             let pre_acquired = if shared {
-                let target = match &decoded {
-                    Value::Array(batch) => batch.iter().find_map(writer_turn_target),
-                    msg => writer_turn_target(msg),
-                };
-                match target {
-                    Some((pid, hwnd)) => {
-                        // Preserve the self-wait guard: a second writer for a
-                        // window this session already holds must fail fast
-                        // rather than wait 30s for its own turn.
-                        let held = server_arc.lock().await.holds_window_target(pid, hwnd);
-                        if held {
-                            None
-                        } else {
-                            match TaskAuthorizationServer::pre_acquire_writer_turn(pid, hwnd).await {
-                                Ok(turn) => Some(turn),
-                                Err(reason) => {
-                                    let err = rpc_error(Value::Null, -32603, &reason);
-                                    return write_http_response(
-                                        &mut writer,
-                                        "409 Conflict",
-                                        None,
-                                        None,
-                                        Some(&err),
-                                    )
-                                    .await;
-                                }
-                            }
+                let targets = writer_turn_targets(&decoded);
+                let mut turns = Vec::with_capacity(targets.len());
+                let mut failure = None;
+                for (pid, hwnd) in targets {
+                    // Preserve the self-wait guard: a second writer for a
+                    // window this session already holds must fail fast rather
+                    // than wait 30s for its own turn.
+                    let held = server_arc.lock().await.holds_window_target(pid, hwnd);
+                    if held {
+                        continue;
+                    }
+                    match TaskAuthorizationServer::pre_acquire_writer_turn(pid, hwnd).await {
+                        Ok(turn) => turns.push(turn),
+                        Err(reason) => {
+                            // Keep the id of the message that requested this
+                            // writer for the JSON-RPC error response.
+                            let id = match &decoded {
+                                Value::Array(batch) => batch
+                                    .iter()
+                                    .find(|m| {
+                                        super::coordination::writer_turn_target(m)
+                                            == Some((pid, hwnd))
+                                    })
+                                    .and_then(|m| m.get("id").cloned())
+                                    .unwrap_or(Value::Null),
+                                _ => decoded.get("id").cloned().unwrap_or(Value::Null),
+                            };
+                            failure = Some((id, reason));
+                            break;
                         }
                     }
-                    None => None,
                 }
+                if let Some((id, reason)) = failure {
+                    // Drop turns acquired before the failure so they are released.
+                    drop(turns);
+                    let err = rpc_error(id, -32603, &reason);
+                    return write_http_response(
+                        &mut writer,
+                        "409 Conflict",
+                        None,
+                        None,
+                        Some(&err),
+                    )
+                    .await;
+                }
+                turns
             } else {
-                None
+                Vec::new()
             };
 
             let mut server = server_arc.lock().await;
             // Frame results for the revision the client declared, even on
             // sessionless requests that never sent `initialize`.
-            server.set_request_protocol_version(requested_protocol_version);
+            server.request_protocol_version = requested_protocol_version;
             #[cfg(windows)]
-            server.set_pre_acquired_turn(pre_acquired);
+            {
+                server.pre_acquired_turns = pre_acquired;
+            }
             let mut responses = Vec::new();
             if let Some(batch) = decoded.as_array() {
                 for message in batch {
@@ -891,6 +908,9 @@ async fn handle_http_connection(
                     .or(server.negotiated_protocol_version)
                     .unwrap_or(LATEST_PROTOCOL_VERSION)
             };
+            // Clear per-request state so a stale version or an unconsumed
+            // window turn cannot leak into the next request on this session.
+            server.clear_request_state();
             drop(server);
 
             if responses.is_empty() {

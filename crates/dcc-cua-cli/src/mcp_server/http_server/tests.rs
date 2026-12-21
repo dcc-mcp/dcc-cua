@@ -836,3 +836,66 @@ fn shared_session_active_proposals_exempt_from_idle_eviction() {
         SESSION_IDLE_TTL / 2
     ));
 }
+
+#[rstest]
+#[tokio::test]
+async fn host_mcp_http_rejects_null_body_protocol_version() {
+    let (_guard, addr, _dir) = start_test_server().await;
+
+    // An explicit null is present-but-malformed metadata, not absent metadata:
+    // it must be rejected with HeaderMismatch (-32020), not treated as legacy.
+    let body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 5,
+        "method": "server/discover",
+        "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": null}}
+    }))
+    .unwrap();
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMCP-Protocol-Version: 2026-07-28\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let (head, resp_body) = send_raw_http(addr, &req).await;
+    assert!(head.starts_with("HTTP/1.1 400 Bad Request"), "head={head}");
+    let resp: Value = serde_json::from_str(&resp_body).expect("error json");
+    assert_eq!(resp["error"]["code"], -32020);
+}
+
+#[rstest]
+#[tokio::test]
+async fn host_mcp_http_modern_request_result_type_survives_stale_legacy_initialize() {
+    let (_guard, addr, _dir) = start_test_server().await;
+
+    // Sessionless modern initialize negotiates a legacy version on the shared
+    // session, caching negotiated_protocol_version = 2025-11-25.
+    let init_body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0", "id": 1, "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25"}
+    }))
+    .unwrap();
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMCP-Protocol-Version: 2026-07-28\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{init_body}",
+        init_body.len()
+    );
+    let (head, _) = send_raw_http(addr, &req).await;
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+
+    // A following sessionless modern tools/list carries the 2026-07-28 header.
+    // The per-request version must win over the stale cached legacy version so
+    // the result still carries resultType=complete.
+    let list_body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0", "id": 2, "method": "tools/list", "params": {}
+    }))
+    .unwrap();
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMCP-Protocol-Version: 2026-07-28\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{list_body}",
+        list_body.len()
+    );
+    let (head, resp_body) = send_raw_http(addr, &req).await;
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+    let resp: Value = serde_json::from_str(&resp_body).expect("tools/list json");
+    assert_eq!(
+        resp["result"]["resultType"], "complete",
+        "per-request 2026-07-28 must win over a stale cached legacy version"
+    );
+}
