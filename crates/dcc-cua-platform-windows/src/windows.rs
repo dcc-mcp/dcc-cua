@@ -931,6 +931,7 @@ fn error_detail(error: &UiaError) -> &str {
         UiaError::ProtocolMismatch { .. } => "UIA worker protocol mismatch",
         UiaError::UserInterrupted => "Windows window activation was interrupted",
         UiaError::Unsupported => "Windows UI Automation fallback is unavailable on this platform",
+        UiaError::PostInput(source) => error_detail(source),
     }
 }
 
@@ -1137,8 +1138,17 @@ fn restore_foreground_for_pids(
 
 pub fn activate_window(
     target: UiaTarget,
-    mut activation_available: impl FnMut() -> Result<(), UiaError>,
+    activation_available: impl FnMut() -> Result<(), UiaError>,
 ) -> Result<(), UiaError> {
+    activate_window_reporting_input(target, activation_available).map(|_| ())
+}
+
+/// Activate `target` while reporting whether a bare Alt-tap input event was
+/// inserted into the OS input queue during activation.
+pub fn activate_window_reporting_input(
+    target: UiaTarget,
+    mut activation_available: impl FnMut() -> Result<(), UiaError>,
+) -> Result<bool, UiaError> {
     let expected = require_available_window_handle(target, "activation frame capture")?;
     let mut diagnostic = activation_diagnostic(target, expected);
     activation_available()?;
@@ -1147,29 +1157,39 @@ pub fn activate_window(
     let frame_before_activation = before
         .bounds
         .filter(|_| before.visible && !before.minimized);
-    activate_window_after_gate(
+    let alt_tap_sent = activate_window_after_gate(
         target,
         before.instance,
         &mut diagnostic,
         &mut activation_available,
     )?;
-    let instance = before.instance;
-    let expected = require_available_window_handle(target, "activation final validation")?;
-    let state = crate::exact_window_native_state(target.process_id, target.window_handle)?;
-    crate::exact_window_state::validate_instance(target, instance, &state)?;
-    if let Some(frame) = frame_before_activation {
-        restore_window_frame_after_activation(expected, frame, &mut diagnostic)?;
+    let finalize = (|| {
+        let instance = before.instance;
+        let expected = require_available_window_handle(target, "activation final validation")?;
+        let state = crate::exact_window_native_state(target.process_id, target.window_handle)?;
+        crate::exact_window_state::validate_instance(target, instance, &state)?;
+        if let Some(frame) = frame_before_activation {
+            restore_window_frame_after_activation(expected, frame, &mut diagnostic)?;
+        }
+        synchronize_activated_input_queue(expected, &diagnostic)?;
+        let state = crate::exact_window_native_state(target.process_id, target.window_handle)?;
+        crate::exact_window_state::validate_instance(target, instance, &state)?;
+        if unsafe { GetForegroundWindow() } != expected {
+            return Err(foreground_activation_refused(
+                "the exact target was no longer foreground at activation final validation",
+                diagnostic,
+            ));
+        }
+        Ok(())
+    })();
+    if let Err(error) = finalize {
+        return Err(if alt_tap_sent {
+            mark_post_input_desktop_unavailable(error)
+        } else {
+            error
+        });
     }
-    synchronize_activated_input_queue(expected, &diagnostic)?;
-    let state = crate::exact_window_native_state(target.process_id, target.window_handle)?;
-    crate::exact_window_state::validate_instance(target, instance, &state)?;
-    if unsafe { GetForegroundWindow() } != expected {
-        return Err(foreground_activation_refused(
-            "the exact target was no longer foreground at activation final validation",
-            diagnostic,
-        ));
-    }
-    Ok(())
+    Ok(alt_tap_sent)
 }
 
 fn with_activation_frame_coordinates(
@@ -1268,11 +1288,40 @@ fn synchronize_activated_input_queue(
     Ok(())
 }
 
+/// Upgrade an error raised after OS input (such as a bare Alt tap) may already
+/// have been inserted so callers never receive `NotSent`.
+pub fn mark_post_input_desktop_unavailable(error: UiaError) -> UiaError {
+    match error {
+        UiaError::InteractiveDesktopUnavailable {
+            stage,
+            reason,
+            recovery,
+        } => {
+            let mut recovery = recovery.unwrap_or_default();
+            recovery.phase = Some(crate::InteractiveDesktopErrorPhase::ActivationDispatch);
+            recovery.focus_mutation_attempted = Some(true);
+            recovery.input_sent = Some(crate::InteractiveDesktopInputState::Sent);
+            recovery.completion = Some(crate::InteractiveDesktopCompletionState::Unknown);
+            recovery.effect_unknown = Some(true);
+            recovery.automatic_input = Some(false);
+            recovery.blind_retry = Some(false);
+            recovery.fresh_observation_required = Some(true);
+            UiaError::InteractiveDesktopUnavailable {
+                stage,
+                reason,
+                recovery: Some(recovery),
+            }
+        }
+        already @ UiaError::PostInput(_) => already,
+        other => UiaError::PostInput(Box::new(other)),
+    }
+}
+
 fn unlock_foreground_lock_with_bare_alt_tap(
     expected_hwnd: windows_sys::Win32::Foundation::HWND,
     diagnostic: &mut WindowsForegroundActivationDiagnostic,
     activation_available: &mut impl FnMut() -> Result<(), UiaError>,
-) -> Result<(), UiaError> {
+) -> Result<bool, UiaError> {
     activation_available()?;
     let mut alt_tap = [
         INPUT {
@@ -1321,7 +1370,7 @@ fn unlock_foreground_lock_with_bare_alt_tap(
             None,
             os_error,
         ));
-    Ok(())
+    Ok(inserted > 0)
 }
 
 fn activate_window_after_gate(
@@ -1329,11 +1378,11 @@ fn activate_window_after_gate(
     instance: crate::ExactWindowPixelInstanceEvidence,
     diagnostic: &mut WindowsForegroundActivationDiagnostic,
     activation_available: &mut impl FnMut() -> Result<(), UiaError>,
-) -> Result<(), UiaError> {
+) -> Result<bool, UiaError> {
     use WindowsForegroundActivationPhase as Phase;
     let expected = require_available_window_handle(target, "activation")?;
     if unsafe { GetForegroundWindow() } == expected {
-        return Ok(());
+        return Ok(false);
     }
 
     let api_return = unsafe { SetForegroundWindow(expected) };
@@ -1346,7 +1395,7 @@ fn activate_window_after_gate(
             None,
         ));
     if unsafe { GetForegroundWindow() } == expected {
-        return Ok(());
+        return Ok(false);
     }
 
     let expected = require_available_window_handle(target, "fallback activation")?;
@@ -1382,53 +1431,71 @@ fn activate_window_after_gate(
             None,
             None,
         ));
-    if crate::should_retry_with_alt_tap(
+    let mut alt_tap_sent = false;
+    let should_alt_tap = crate::should_retry_with_alt_tap(
         unsafe { GetForegroundWindow() } as usize,
         expected as usize,
         api_return,
-    ) {
-        unlock_foreground_lock_with_bare_alt_tap(expected, diagnostic, activation_available)?;
-        if unsafe { GetForegroundWindow() } != expected {
+    );
+    if should_alt_tap {
+        alt_tap_sent =
+            unlock_foreground_lock_with_bare_alt_tap(expected, diagnostic, activation_available)?;
+    }
+    let post_alt_tap = (|| {
+        if should_alt_tap && unsafe { GetForegroundWindow() } != expected {
+            let mut attached_gate = || {
+                let result = activation_available();
+                if alt_tap_sent {
+                    result.map_err(mark_post_input_desktop_unavailable)
+                } else {
+                    result
+                }
+            };
             activate_with_attached_input(
                 target,
                 instance,
                 expected,
                 diagnostic,
-                activation_available,
+                &mut attached_gate,
             )?;
         }
-    }
-    let reads = std::cell::Cell::new(0u8);
-    let activation = crate::queued_activation::run_queued_activation(
-        target,
-        instance,
-        || {
-            reads.set(reads.get().saturating_add(1));
-            crate::exact_window_native_state(target.process_id, target.window_handle)
-        },
-        || {
-            let api_return = unsafe { ShowWindowAsync(expected, SW_SHOW) };
-            diagnostic
-                .attempts
-                .push(WindowsForegroundActivationAttempt::new(
-                    Phase::QueuedShowWindowRequest,
-                    api_return,
-                    None,
-                    None,
-                ));
-            api_return
-        },
-        || thread::sleep(Duration::from_millis(5)),
-    );
-    diagnostic.foreground_poll_count += reads.get().saturating_sub(1);
-    let activated = activation?;
-    if activated {
-        Ok(())
-    } else {
-        Err(foreground_activation_refused(
-            "Windows could not make the exact target window foreground",
-            diagnostic.clone(),
-        ))
+        let reads = std::cell::Cell::new(0u8);
+        let activation = crate::queued_activation::run_queued_activation(
+            target,
+            instance,
+            || {
+                reads.set(reads.get().saturating_add(1));
+                crate::exact_window_native_state(target.process_id, target.window_handle)
+            },
+            || {
+                let api_return = unsafe { ShowWindowAsync(expected, SW_SHOW) };
+                diagnostic
+                    .attempts
+                    .push(WindowsForegroundActivationAttempt::new(
+                        Phase::QueuedShowWindowRequest,
+                        api_return,
+                        None,
+                        None,
+                    ));
+                api_return
+            },
+            || thread::sleep(Duration::from_millis(5)),
+        );
+        diagnostic.foreground_poll_count += reads.get().saturating_sub(1);
+        let activated = activation?;
+        if activated {
+            Ok(())
+        } else {
+            Err(foreground_activation_refused(
+                "Windows could not make the exact target window foreground",
+                diagnostic.clone(),
+            ))
+        }
+    })();
+    match post_alt_tap {
+        Ok(()) => Ok(alt_tap_sent),
+        Err(error) if alt_tap_sent => Err(mark_post_input_desktop_unavailable(error)),
+        Err(error) => Err(error),
     }
 }
 

@@ -5,7 +5,10 @@ use crate::desktop_context::{
 
 use serde_json::{Value, json};
 
-use crate::{ComputerUseError, ComputerUseErrorCode, ComputerUseResult};
+use crate::{
+    ComputerUseCompletionState, ComputerUseError, ComputerUseErrorCode, ComputerUseErrorDetails,
+    ComputerUseErrorPhase, ComputerUseInputState, ComputerUseResult,
+};
 
 #[cfg(windows)]
 const WINDOWS_SESSION_ACTIVE: i32 = windows_sys::Win32::System::RemoteDesktop::WTSActive;
@@ -224,8 +227,7 @@ pub(crate) fn require_desktop_observation_from(report: &Value) -> ComputerUseRes
     if report["success"] == true {
         return Ok(());
     }
-    Err(ComputerUseError::new(
-        ComputerUseErrorCode::InteractiveDesktopUnavailable,
+    Err(interactive_desktop_preflight_error(
         report["message"]
             .as_str()
             .unwrap_or("interactive desktop is unavailable"),
@@ -236,8 +238,7 @@ pub(crate) fn require_exact_window_observation_from(report: &Value) -> ComputerU
     if report["observation_ready"] == true {
         return Ok(());
     }
-    Err(ComputerUseError::new(
-        ComputerUseErrorCode::InteractiveDesktopUnavailable,
+    Err(interactive_desktop_preflight_error(
         report["message"]
             .as_str()
             .unwrap_or("exact-window observation is unavailable"),
@@ -375,13 +376,221 @@ pub(crate) fn require_input_available_from(report: &Value) -> ComputerUseResult<
     if report["success"] == true && report["input_ready"] == true {
         return Ok(());
     }
-    Err(ComputerUseError::new(
-        ComputerUseErrorCode::InteractiveDesktopUnavailable,
+    Err(interactive_desktop_preflight_error(
         report["input_message"]
             .as_str()
             .or_else(|| report["message"].as_str())
             .unwrap_or("Windows input surface is unavailable"),
     ))
+}
+
+/// Convert a desktop ownership/readiness failure into a recoverable pre-dispatch
+/// contract. Remote callers must take a fresh observation after rebinding the
+/// interactive desktop; they must never replay the pending input blindly.
+/// Callers with session context should attach `session_remains_active` via
+/// [`with_session_status`]; stateless probes omit session status.
+fn interactive_desktop_preflight_error(message: &str) -> ComputerUseError {
+    ComputerUseError::new(ComputerUseErrorCode::InteractiveDesktopUnavailable, message)
+        .with_details(ComputerUseErrorDetails {
+            phase: Some(ComputerUseErrorPhase::PreDispatch),
+            action_attempted: Some(false),
+            input_sent: Some(ComputerUseInputState::NotSent),
+            completion: Some(ComputerUseCompletionState::Known),
+            automatic_input: Some(false),
+            blind_retry: Some(false),
+            fresh_observation_required: Some(true),
+            ..Default::default()
+        })
+}
+
+/// Attach caller-derived session status to a desktop preflight error without
+/// overriding an existing `local_session_invalidated` flag.
+pub(crate) fn with_session_status(
+    mut error: ComputerUseError,
+    session_active: bool,
+) -> ComputerUseError {
+    let details = error.details.get_or_insert_default();
+    details.local_session_invalidated.get_or_insert(false);
+    details.session_remains_active = Some(session_active);
+    error
+}
+
+/// Upgrade an error raised after OS input (such as a bare Alt tap) may have
+/// already been dispatched so callers never receive `NotSent`/`Known`.
+#[cfg(windows)]
+pub(crate) fn mark_error_after_input(mut error: ComputerUseError) -> ComputerUseError {
+    let details = error.details.get_or_insert_default();
+    details.phase = Some(ComputerUseErrorPhase::ActivationDispatch);
+    details.focus_mutation_attempted = Some(true);
+    details.action_attempted.get_or_insert(false);
+    details.input_sent = Some(ComputerUseInputState::Sent);
+    details.completion = Some(ComputerUseCompletionState::Unknown);
+    details.effect_unknown = Some(true);
+    details.automatic_input = Some(false);
+    details.blind_retry = Some(false);
+    details.fresh_observation_required = Some(true);
+    error
+}
+
+/// Build the `UserInterrupted` error for an activation interrupted after native
+/// completion, preserving post-input status whenever an Alt tap was sent.
+#[cfg(windows)]
+pub(crate) fn mark_post_input_interrupt(
+    result: &Result<bool, dcc_cua_platform_windows::UiaError>,
+) -> dcc_cua_platform_windows::UiaError {
+    use dcc_cua_platform_windows::{
+        InteractiveDesktopInputState, InteractiveDesktopRecoveryDetails, UiaError,
+    };
+    let sent = matches!(
+        result,
+        Ok(true)
+            | Err(UiaError::PostInput(_))
+            | Err(UiaError::InteractiveDesktopUnavailable {
+                recovery: Some(InteractiveDesktopRecoveryDetails {
+                    input_sent: Some(InteractiveDesktopInputState::Sent),
+                    ..
+                }),
+                ..
+            })
+    );
+    if sent {
+        dcc_cua_platform_windows::mark_post_input_desktop_unavailable(UiaError::UserInterrupted)
+    } else {
+        UiaError::UserInterrupted
+    }
+}
+
+/// Upgrade a desktop gate error that fired after a driver action returned `Ok`
+/// (such as `move_cursor`): input was sent and completion is known.
+pub(crate) fn mark_post_dispatch_known_error(mut error: ComputerUseError) -> ComputerUseError {
+    let details = error.details.get_or_insert_default();
+    details.phase = Some(ComputerUseErrorPhase::ActionDispatch);
+    details.action_attempted = Some(true);
+    details.input_sent = Some(ComputerUseInputState::Sent);
+    details.completion = Some(ComputerUseCompletionState::Known);
+    details.automatic_input = Some(false);
+    details.blind_retry = Some(false);
+    details.fresh_observation_required = Some(true);
+    error
+}
+
+#[cfg(windows)]
+pub(crate) fn to_windows_recovery_details(
+    details: &ComputerUseErrorDetails,
+) -> dcc_cua_platform_windows::InteractiveDesktopRecoveryDetails {
+    use dcc_cua_platform_windows::{
+        InteractiveDesktopCompletionState, InteractiveDesktopErrorPhase,
+        InteractiveDesktopInputState, InteractiveDesktopRecoveryDetails,
+    };
+    InteractiveDesktopRecoveryDetails {
+        phase: details.phase.map(|phase| match phase {
+            ComputerUseErrorPhase::PreDispatch => InteractiveDesktopErrorPhase::PreDispatch,
+            ComputerUseErrorPhase::ActionDispatch => InteractiveDesktopErrorPhase::ActionDispatch,
+            ComputerUseErrorPhase::LocalMutationDispatch => {
+                InteractiveDesktopErrorPhase::LocalMutationDispatch
+            }
+            ComputerUseErrorPhase::ActivationDispatch => {
+                InteractiveDesktopErrorPhase::ActivationDispatch
+            }
+            ComputerUseErrorPhase::UpstreamSessionRefresh => {
+                InteractiveDesktopErrorPhase::UpstreamSessionRefresh
+            }
+            ComputerUseErrorPhase::EvidenceDispatch => {
+                InteractiveDesktopErrorPhase::EvidenceDispatch
+            }
+        }),
+        action_attempted: details.action_attempted,
+        focus_mutation_attempted: details.focus_mutation_attempted,
+        input_sent: details.input_sent.map(|input| match input {
+            ComputerUseInputState::NotSent => InteractiveDesktopInputState::NotSent,
+            ComputerUseInputState::Sent => InteractiveDesktopInputState::Sent,
+            ComputerUseInputState::Unknown => InteractiveDesktopInputState::Unknown,
+        }),
+        completion: details.completion.map(|completion| match completion {
+            ComputerUseCompletionState::Known => InteractiveDesktopCompletionState::Known,
+            ComputerUseCompletionState::Unknown => InteractiveDesktopCompletionState::Unknown,
+        }),
+        effect_unknown: details.effect_unknown,
+        local_session_invalidated: details.local_session_invalidated,
+        session_remains_active: details.session_remains_active,
+        automatic_input: details.automatic_input,
+        blind_retry: details.blind_retry,
+        fresh_observation_required: details.fresh_observation_required,
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn from_windows_recovery_details(
+    recovery: &dcc_cua_platform_windows::InteractiveDesktopRecoveryDetails,
+) -> ComputerUseErrorDetails {
+    use dcc_cua_platform_windows::{
+        InteractiveDesktopCompletionState, InteractiveDesktopErrorPhase,
+        InteractiveDesktopInputState,
+    };
+    ComputerUseErrorDetails {
+        phase: recovery.phase.map(|phase| match phase {
+            InteractiveDesktopErrorPhase::PreDispatch => ComputerUseErrorPhase::PreDispatch,
+            InteractiveDesktopErrorPhase::ActionDispatch => ComputerUseErrorPhase::ActionDispatch,
+            InteractiveDesktopErrorPhase::LocalMutationDispatch => {
+                ComputerUseErrorPhase::LocalMutationDispatch
+            }
+            InteractiveDesktopErrorPhase::ActivationDispatch => {
+                ComputerUseErrorPhase::ActivationDispatch
+            }
+            InteractiveDesktopErrorPhase::UpstreamSessionRefresh => {
+                ComputerUseErrorPhase::UpstreamSessionRefresh
+            }
+            InteractiveDesktopErrorPhase::EvidenceDispatch => {
+                ComputerUseErrorPhase::EvidenceDispatch
+            }
+        }),
+        action_attempted: recovery.action_attempted,
+        focus_mutation_attempted: recovery.focus_mutation_attempted,
+        input_sent: recovery.input_sent.map(|input| match input {
+            InteractiveDesktopInputState::NotSent => ComputerUseInputState::NotSent,
+            InteractiveDesktopInputState::Sent => ComputerUseInputState::Sent,
+            InteractiveDesktopInputState::Unknown => ComputerUseInputState::Unknown,
+        }),
+        completion: recovery.completion.map(|completion| match completion {
+            InteractiveDesktopCompletionState::Known => ComputerUseCompletionState::Known,
+            InteractiveDesktopCompletionState::Unknown => ComputerUseCompletionState::Unknown,
+        }),
+        effect_unknown: recovery.effect_unknown,
+        local_session_invalidated: recovery.local_session_invalidated,
+        session_remains_active: recovery.session_remains_active,
+        automatic_input: recovery.automatic_input,
+        blind_retry: recovery.blind_retry,
+        fresh_observation_required: recovery.fresh_observation_required,
+        ..Default::default()
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_platform_input_gate(
+    stage: &'static str,
+) -> Result<(), dcc_cua_platform_windows::UiaError> {
+    require_input_available().map_err(|error| {
+        let recovery = error.details.as_deref().map(to_windows_recovery_details);
+        dcc_cua_platform_windows::UiaError::InteractiveDesktopUnavailable {
+            stage: stage.into(),
+            reason: error.to_string(),
+            recovery,
+        }
+    })
+}
+
+#[cfg(windows)]
+pub(crate) fn windows_platform_window_activation_gate(
+    stage: &'static str,
+) -> Result<(), dcc_cua_platform_windows::UiaError> {
+    require_window_activation_available().map_err(|error| {
+        let recovery = error.details.as_deref().map(to_windows_recovery_details);
+        dcc_cua_platform_windows::UiaError::InteractiveDesktopUnavailable {
+            stage: stage.into(),
+            reason: error.to_string(),
+            recovery,
+        }
+    })
 }
 
 #[cfg(windows)]

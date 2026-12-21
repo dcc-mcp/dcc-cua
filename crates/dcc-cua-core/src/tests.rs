@@ -377,6 +377,16 @@ fn windows_click_dispatch_failure_is_typed_without_parsing_upstream_prose() {
     dcc_cua_platform_windows::UiaError::InteractiveDesktopUnavailable {
         stage: "foreground_dispatch".into(),
         reason: "secure desktop".into(),
+        recovery: Some(dcc_cua_platform_windows::InteractiveDesktopRecoveryDetails {
+            phase: Some(dcc_cua_platform_windows::InteractiveDesktopErrorPhase::PreDispatch),
+            action_attempted: Some(false),
+            input_sent: Some(dcc_cua_platform_windows::InteractiveDesktopInputState::NotSent),
+            completion: Some(dcc_cua_platform_windows::InteractiveDesktopCompletionState::Known),
+            automatic_input: Some(false),
+            blind_retry: Some(false),
+            fresh_observation_required: Some(true),
+            ..Default::default()
+        }),
     },
     ComputerUseErrorCode::InteractiveDesktopUnavailable
 )]

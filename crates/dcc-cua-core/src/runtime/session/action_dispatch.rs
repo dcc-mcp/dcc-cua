@@ -472,7 +472,8 @@ impl ComputerUseSession {
             return Ok(self.complete_action(result));
         }
         #[cfg(windows)]
-        let target = if effective_action.delivery_mode.as_deref() == Some("foreground")
+        let (target, implicit_input_sent) = if effective_action.delivery_mode.as_deref()
+            == Some("foreground")
             && !target.is_foreground
         {
             super::action_dispatch::ensure_batch_step_keeps_foreground(
@@ -481,8 +482,8 @@ impl ComputerUseSession {
                 target.is_foreground,
             )?;
             let activation_preflight = self.require_observed_input_available();
-            self.run_gated_implicit_activation_attempt(activation_preflight, || {
-                activate_windows_with_interrupt_gate(
+            let sent = self.run_gated_implicit_activation_attempt(activation_preflight, || {
+                activate_windows_with_interrupt_gate_reporting_input(
                     dcc_cua_platform_windows::UiaTarget {
                         process_id: target.pid,
                         window_handle: target.window_id,
@@ -496,17 +497,37 @@ impl ComputerUseSession {
                     )
                 })
             })?;
-            let target = self.require_observed_target_available().await?;
-            self.require_observed_input_available()?;
+            let target = match self.require_observed_target_available().await {
+                Ok(target) => target,
+                Err(error) => {
+                    return Err(if sent {
+                        interactive_desktop::mark_error_after_input(error)
+                    } else {
+                        error
+                    });
+                }
+            };
+            if let Err(error) = self.require_observed_input_available() {
+                return Err(if sent {
+                    interactive_desktop::mark_error_after_input(error)
+                } else {
+                    error
+                });
+            }
             if !target.is_foreground {
-                return Err(ComputerUseError::new(
+                let error = ComputerUseError::new(
                     ComputerUseErrorCode::InputFailed,
                     "the exact Windows target is not foreground before pointer input",
-                ));
+                );
+                return Err(if sent {
+                    interactive_desktop::mark_error_after_input(error)
+                } else {
+                    error
+                });
             }
-            target
+            (target, sent)
         } else {
-            target
+            (target, false)
         };
         #[cfg(windows)]
         if uses_local_windows_fast_path {
@@ -516,6 +537,7 @@ impl ComputerUseSession {
                 &target,
                 self.suppress_upstream_cursor_marker,
                 preserve_batch_observation,
+                implicit_input_sent,
             )
             .await;
             let fast_result = self.finish_local_mutation_attempt(fast_result);

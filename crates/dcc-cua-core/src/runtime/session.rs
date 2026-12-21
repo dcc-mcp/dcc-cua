@@ -273,6 +273,7 @@ impl ComputerUseSession {
         self.finish_observation_sensitive_attempt(availability)?;
         #[cfg(windows)]
         let activation = {
+            let session_active = self.active;
             let activation = activate_windows_with_interrupt_gate(
                 dcc_cua_platform_windows::UiaTarget {
                     process_id: expected.pid,
@@ -281,7 +282,15 @@ impl ComputerUseSession {
                 || windows_platform_window_activation_gate("bootstrap_activation"),
             )
             .map_err(|error| {
-                map_windows_window_mutation_error("bootstrap exact CUA window activation", error)
+                let mapped = map_windows_window_mutation_error(
+                    "bootstrap exact CUA window activation",
+                    error,
+                );
+                if mapped.code == ComputerUseErrorCode::InteractiveDesktopUnavailable {
+                    interactive_desktop::with_session_status(mapped, session_active)
+                } else {
+                    mapped
+                }
             });
             self.finish_observation_sensitive_attempt(activation)?;
             ComputerUseToolResult {
@@ -835,7 +844,20 @@ impl ComputerUseSession {
             Ok(value) => Ok(value),
             Err(error) => {
                 self.invalidate_action_observations();
-                Err(local_mutation_attempt_failure(error))
+                let error = local_mutation_attempt_failure(error);
+                Err(
+                    if error.code == ComputerUseErrorCode::InteractiveDesktopUnavailable
+                        && error
+                            .details
+                            .as_ref()
+                            .and_then(|details| details.session_remains_active)
+                            .is_none()
+                    {
+                        interactive_desktop::with_session_status(error, self.active)
+                    } else {
+                        error
+                    },
+                )
             }
         }
     }
@@ -1026,6 +1048,14 @@ impl ComputerUseSession {
         &mut self,
         result: ComputerUseResult<()>,
     ) -> ComputerUseResult<()> {
+        let session_active = self.active;
+        let result = result.map_err(|error| {
+            if error.code == ComputerUseErrorCode::InteractiveDesktopUnavailable {
+                interactive_desktop::with_session_status(error, session_active)
+            } else {
+                error
+            }
+        });
         self.finish_observed_input_attempt(result)
     }
 
@@ -1388,7 +1418,9 @@ impl ComputerUseSession {
                         .await;
                     let result = self.finish_observation_sensitive_attempt(result)?;
                     self.require_observed_target_available().await?;
-                    self.require_observed_input_available()?;
+                    if let Err(error) = self.require_observed_input_available() {
+                        return Err(interactive_desktop::mark_post_dispatch_known_error(error));
+                    }
                     serde_json::from_str(&result.raw_json).map_err(|error| {
                         ComputerUseError::new(
                             ComputerUseErrorCode::BackendUnavailable,
@@ -1817,9 +1849,25 @@ impl ComputerUseSession {
         {
             let expected_pid = target.pid;
             let expected_window = target.window_id;
-            let root_focus_diagnostic = self.activate_windows_with_semantic_root(&target).await?;
-            let target = self.require_observed_target_available().await?;
-            self.require_observed_window_activation_available()?;
+            let (root_focus_diagnostic, alt_tap_sent) =
+                self.activate_windows_with_semantic_root(&target).await?;
+            let target = match self.require_observed_target_available().await {
+                Ok(target) => target,
+                Err(error) => {
+                    return Err(if alt_tap_sent {
+                        interactive_desktop::mark_error_after_input(error)
+                    } else {
+                        error
+                    });
+                }
+            };
+            if let Err(error) = self.require_observed_window_activation_available() {
+                return Err(if alt_tap_sent {
+                    interactive_desktop::mark_error_after_input(error)
+                } else {
+                    error
+                });
+            }
             if target.pid != expected_pid || target.window_id != expected_window {
                 return Err(ComputerUseError::new(
                     ComputerUseErrorCode::TargetUnavailable,
@@ -1827,7 +1875,7 @@ impl ComputerUseSession {
                 ));
             }
             if !target.is_foreground {
-                return Err(ComputerUseError::new(
+                let error = ComputerUseError::new(
                     ComputerUseErrorCode::ForegroundActivationRefused,
                     "the exact Windows target is not foreground after activation",
                 )
@@ -1843,7 +1891,12 @@ impl ComputerUseSession {
                     background_delivery_viable: Some(true),
                     suggested_delivery_mode: Some("background".into()),
                     ..Default::default()
-                }));
+                });
+                return Err(if alt_tap_sent {
+                    interactive_desktop::mark_error_after_input(error)
+                } else {
+                    error
+                });
             }
             self.target = Some(target.clone());
             let mut activation_path = json!({"path":"windows_exact_foreground"});

@@ -310,6 +310,9 @@ impl ComputerUseSession {
 
 #[cfg(windows)]
 pub(crate) fn map_error(error: UiaError) -> ComputerUseError {
+    if let UiaError::PostInput(source) = error {
+        return crate::interactive_desktop::mark_error_after_input(map_error(*source));
+    }
     if let UiaError::CompletionUnknown(message) = error {
         return ComputerUseError::new(ComputerUseErrorCode::CompletionUnknown, message)
             .with_details(ComputerUseErrorDetails {
@@ -324,13 +327,22 @@ pub(crate) fn map_error(error: UiaError) -> ComputerUseError {
                 ..Default::default()
             });
     }
-    let code = match error {
+    let code = match &error {
         UiaError::UserInterrupted => ComputerUseErrorCode::UserInterrupted,
         UiaError::InvalidTarget(_) => ComputerUseErrorCode::InvalidTarget,
         UiaError::TargetMinimized(_) => ComputerUseErrorCode::TargetMinimized,
         UiaError::StaleSnapshot(_) => ComputerUseErrorCode::StaleObservation,
-        UiaError::InteractiveDesktopUnavailable { .. } => {
-            ComputerUseErrorCode::InteractiveDesktopUnavailable
+        UiaError::InteractiveDesktopUnavailable { recovery, .. } => {
+            let mapped = ComputerUseError::new(
+                ComputerUseErrorCode::InteractiveDesktopUnavailable,
+                error.to_string(),
+            );
+            return match recovery {
+                Some(recovery) => mapped.with_details(
+                    crate::interactive_desktop::from_windows_recovery_details(recovery),
+                ),
+                None => mapped,
+            };
         }
         UiaError::PermissionDenied(_) | UiaError::InvalidAction(_) => {
             ComputerUseErrorCode::InvalidAction
@@ -345,6 +357,7 @@ pub(crate) fn map_error(error: UiaError) -> ComputerUseError {
         | UiaError::ActivationProbeFailed(_)
         | UiaError::ProtocolMismatch { .. }
         | UiaError::ForegroundActivationRefused { .. } => ComputerUseErrorCode::BackendUnavailable,
+        UiaError::PostInput(_) => unreachable!("handled above"),
     };
     ComputerUseError::new(code, error.to_string())
 }

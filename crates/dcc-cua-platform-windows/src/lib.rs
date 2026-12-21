@@ -70,10 +70,12 @@ pub use capture_geometry::{
     resolve_exact_wgc_geometry, validate_native_window_geometry, validate_wgc_frame_geometry,
 };
 pub use contracts::{
-    UiaAction, UiaError, UiaSnapshotScope, UiaTarget, WindowsAttachedFocusDiagnostic,
-    WindowsForegroundActivationAttempt, WindowsForegroundActivationDiagnostic,
-    WindowsForegroundActivationPhase, WindowsForegroundRelation, WindowsPointerButton,
-    WindowsRawInputSnapshot, WindowsSemanticRootFocusDiagnostic, WindowsSemanticRootFocusOutcome,
+    InteractiveDesktopCompletionState, InteractiveDesktopErrorPhase, InteractiveDesktopInputState,
+    InteractiveDesktopRecoveryDetails, UiaAction, UiaError, UiaSnapshotScope, UiaTarget,
+    WindowsAttachedFocusDiagnostic, WindowsForegroundActivationAttempt,
+    WindowsForegroundActivationDiagnostic, WindowsForegroundActivationPhase,
+    WindowsForegroundRelation, WindowsPointerButton, WindowsRawInputSnapshot,
+    WindowsSemanticRootFocusDiagnostic, WindowsSemanticRootFocusOutcome,
     WindowsSemanticRootFocusStatus, WindowsWindowIdentity,
 };
 
@@ -193,8 +195,9 @@ pub use wgc::{
 };
 #[cfg(windows)]
 pub use windows::{
-    UiaSession, activate_window, post_close_window, restore_and_activate_window, set_window_frame,
-    snapshot_raw_pointer_input_after_down,
+    UiaSession, activate_window, activate_window_reporting_input,
+    mark_post_input_desktop_unavailable, post_close_window, restore_and_activate_window,
+    set_window_frame, snapshot_raw_pointer_input_after_down,
 };
 
 #[cfg(not(windows))]

@@ -88,6 +88,262 @@ fn foreground_activation_core_contract_refuses_unbounded_or_open_metadata(#[case
 
 #[cfg(windows)]
 #[rstest]
+fn interactive_desktop_recovery_details_survive_windows_gate_mapping() {
+    use dcc_cua_platform_windows::{
+        InteractiveDesktopCompletionState, InteractiveDesktopErrorPhase,
+        InteractiveDesktopInputState, InteractiveDesktopRecoveryDetails, UiaError,
+    };
+
+    let pre_dispatch = map_windows_window_mutation_error(
+        "validate drag target",
+        UiaError::InteractiveDesktopUnavailable {
+            stage: "foreground_drag_after_cursor_glide".into(),
+            reason: "secure desktop".into(),
+            recovery: Some(InteractiveDesktopRecoveryDetails {
+                phase: Some(InteractiveDesktopErrorPhase::PreDispatch),
+                action_attempted: Some(false),
+                input_sent: Some(InteractiveDesktopInputState::NotSent),
+                completion: Some(InteractiveDesktopCompletionState::Known),
+                local_session_invalidated: None,
+                session_remains_active: None,
+                automatic_input: Some(false),
+                blind_retry: Some(false),
+                fresh_observation_required: Some(true),
+                ..Default::default()
+            }),
+        },
+    );
+    let details = pre_dispatch
+        .details
+        .expect("pre-dispatch recovery details must survive mapping");
+    assert_eq!(
+        details.phase,
+        Some(crate::ComputerUseErrorPhase::PreDispatch)
+    );
+    assert_eq!(details.action_attempted, Some(false));
+    assert_eq!(details.input_sent, Some(ComputerUseInputState::NotSent));
+    assert_eq!(details.completion, Some(ComputerUseCompletionState::Known));
+    assert_eq!(details.local_session_invalidated, None);
+    assert_eq!(details.session_remains_active, None);
+    assert_eq!(details.automatic_input, Some(false));
+    assert_eq!(details.blind_retry, Some(false));
+    assert_eq!(details.fresh_observation_required, Some(true));
+
+    let without_recovery = map_windows_window_mutation_error(
+        "validate drag target",
+        UiaError::InteractiveDesktopUnavailable {
+            stage: "foreground_drag_after_cursor_glide".into(),
+            reason: "secure desktop".into(),
+            recovery: None,
+        },
+    );
+    assert!(
+        without_recovery.details.is_none(),
+        "reverse mapper must not fabricate recovery details when none were carried"
+    );
+
+    let post_alt_tap = crate::runtime::map_windows_foreground_click_error(
+        dcc_cua_platform_windows::WindowsForegroundClickError::Activation {
+            attempts: 1,
+            foreground: None,
+            source: UiaError::InteractiveDesktopUnavailable {
+                stage: "foreground_click_after_cursor_glide".into(),
+                reason: "secure desktop".into(),
+                recovery: Some(InteractiveDesktopRecoveryDetails {
+                    phase: Some(InteractiveDesktopErrorPhase::ActivationDispatch),
+                    action_attempted: Some(false),
+                    focus_mutation_attempted: Some(true),
+                    input_sent: Some(InteractiveDesktopInputState::Sent),
+                    completion: Some(InteractiveDesktopCompletionState::Unknown),
+                    effect_unknown: Some(true),
+                    automatic_input: Some(false),
+                    blind_retry: Some(false),
+                    fresh_observation_required: Some(true),
+                    ..Default::default()
+                }),
+            },
+        },
+    );
+    let post_details = post_alt_tap
+        .details
+        .expect("post-alt-tap click error must preserve details");
+    assert_eq!(
+        post_details.phase,
+        Some(crate::ComputerUseErrorPhase::ActivationDispatch)
+    );
+    assert_eq!(post_details.input_sent, Some(ComputerUseInputState::Sent));
+    assert_eq!(
+        post_details.completion,
+        Some(ComputerUseCompletionState::Unknown)
+    );
+    assert_eq!(post_details.effect_unknown, Some(true));
+    assert_eq!(post_details.blind_retry, Some(false));
+    assert_eq!(post_details.fresh_observation_required, Some(true));
+
+    let carried_drag = crate::runtime::map_windows_gate_error_with_prior_input(
+        "validate the exact Windows target before drag input",
+        UiaError::InteractiveDesktopUnavailable {
+            stage: "foreground_drag_after_cursor_glide".into(),
+            reason: "secure desktop".into(),
+            recovery: Some(InteractiveDesktopRecoveryDetails {
+                phase: Some(InteractiveDesktopErrorPhase::PreDispatch),
+                action_attempted: Some(false),
+                input_sent: Some(InteractiveDesktopInputState::NotSent),
+                completion: Some(InteractiveDesktopCompletionState::Known),
+                automatic_input: Some(false),
+                blind_retry: Some(false),
+                fresh_observation_required: Some(true),
+                ..Default::default()
+            }),
+        },
+        true,
+    );
+    let carried_details = carried_drag
+        .details
+        .expect("drag gate after prior Alt-tap must preserve details");
+    assert_eq!(
+        carried_details.phase,
+        Some(crate::ComputerUseErrorPhase::ActivationDispatch)
+    );
+    assert_eq!(carried_details.action_attempted, Some(false));
+    assert_eq!(carried_details.focus_mutation_attempted, Some(true));
+    assert_eq!(
+        carried_details.input_sent,
+        Some(ComputerUseInputState::Sent)
+    );
+    assert_eq!(
+        carried_details.completion,
+        Some(ComputerUseCompletionState::Unknown)
+    );
+    assert_eq!(carried_details.effect_unknown, Some(true));
+    assert_eq!(carried_details.blind_retry, Some(false));
+    assert_eq!(carried_details.fresh_observation_required, Some(true));
+
+    let post_input_refusal = map_windows_window_mutation_error(
+        "activate exact target",
+        dcc_cua_platform_windows::mark_post_input_desktop_unavailable(
+            UiaError::ForegroundActivationRefused {
+                reason: "target lost focus after alt tap".into(),
+                background_delivery_viable: true,
+                suggested_delivery_mode: Some("background".into()),
+                diagnostic: None,
+            },
+        ),
+    );
+    assert_eq!(
+        post_input_refusal.code,
+        ComputerUseErrorCode::ForegroundActivationRefused
+    );
+    let refusal_details = post_input_refusal
+        .details
+        .as_ref()
+        .expect("post-input refusal must preserve details");
+    assert_eq!(
+        refusal_details.phase,
+        Some(crate::ComputerUseErrorPhase::ActivationDispatch)
+    );
+    assert_eq!(
+        refusal_details.input_sent,
+        Some(ComputerUseInputState::Sent)
+    );
+    assert_eq!(
+        refusal_details.completion,
+        Some(ComputerUseCompletionState::Unknown)
+    );
+    assert_eq!(refusal_details.effect_unknown, Some(true));
+    assert_eq!(refusal_details.background_delivery_viable, Some(true));
+    assert_eq!(
+        refusal_details.suggested_delivery_mode.as_deref(),
+        Some("background")
+    );
+
+    let post_dispatch_move = crate::interactive_desktop::mark_post_dispatch_known_error(
+        ComputerUseError::new(
+            ComputerUseErrorCode::InteractiveDesktopUnavailable,
+            "desktop disconnected after cursor move",
+        )
+        .with_details(crate::ComputerUseErrorDetails {
+            phase: Some(crate::ComputerUseErrorPhase::PreDispatch),
+            action_attempted: Some(false),
+            input_sent: Some(ComputerUseInputState::NotSent),
+            completion: Some(ComputerUseCompletionState::Known),
+            local_session_invalidated: Some(false),
+            session_remains_active: Some(true),
+            automatic_input: Some(false),
+            blind_retry: Some(false),
+            fresh_observation_required: Some(true),
+            ..Default::default()
+        }),
+    );
+    let move_details = post_dispatch_move
+        .details
+        .expect("post-dispatch move_cursor details");
+    assert_eq!(
+        move_details.phase,
+        Some(crate::ComputerUseErrorPhase::ActionDispatch)
+    );
+    assert_eq!(move_details.action_attempted, Some(true));
+    assert_eq!(move_details.input_sent, Some(ComputerUseInputState::Sent));
+    assert_eq!(
+        move_details.completion,
+        Some(ComputerUseCompletionState::Known)
+    );
+    assert_eq!(move_details.session_remains_active, Some(true));
+    assert_eq!(move_details.local_session_invalidated, Some(false));
+    assert_eq!(move_details.blind_retry, Some(false));
+    assert_eq!(move_details.fresh_observation_required, Some(true));
+
+    assert!(matches!(
+        crate::interactive_desktop::mark_post_input_interrupt(&Ok(true)),
+        UiaError::PostInput(source) if matches!(*source, UiaError::UserInterrupted)
+    ));
+    assert!(matches!(
+        crate::interactive_desktop::mark_post_input_interrupt(&Err(
+            UiaError::PostInput(Box::new(UiaError::TargetMinimized("minimized".into())))
+        )),
+        UiaError::PostInput(source) if matches!(*source, UiaError::UserInterrupted)
+    ));
+    assert!(matches!(
+        crate::interactive_desktop::mark_post_input_interrupt(&Err(
+            UiaError::InteractiveDesktopUnavailable {
+                stage: "explicit_activation".into(),
+                reason: "locked".into(),
+                recovery: Some(InteractiveDesktopRecoveryDetails {
+                    input_sent: Some(InteractiveDesktopInputState::Sent),
+                    ..Default::default()
+                }),
+            }
+        )),
+        UiaError::PostInput(source) if matches!(*source, UiaError::UserInterrupted)
+    ));
+    assert!(matches!(
+        crate::interactive_desktop::mark_post_input_interrupt(&Ok(false)),
+        UiaError::UserInterrupted
+    ));
+
+    let post_semantic = crate::interactive_desktop::mark_error_after_input(
+        crate::semantic_root_activation::with_semantic_root_activation_diagnostic(
+            post_input_refusal,
+            foreground_activation_core_fixture(),
+        ),
+    );
+    let semantic_details = post_semantic
+        .details
+        .expect("semantic-root recovery failure must keep details");
+    assert!(semantic_details.foreground_activation.is_some());
+    assert_eq!(
+        semantic_details.input_sent,
+        Some(ComputerUseInputState::Sent)
+    );
+    assert_eq!(
+        semantic_details.completion,
+        Some(ComputerUseCompletionState::Unknown)
+    );
+    assert_eq!(semantic_details.effect_unknown, Some(true));
+}
+
+#[cfg(windows)]
+#[rstest]
 fn native_activation_probe_failure_remains_input_failed_without_granting_input() {
     let value = json!({
         "role":"foreground","phase":"before_input_attachment",
