@@ -22,6 +22,8 @@ use uuid::Uuid;
 
 use crate::cli_args::{HostRouteConfig, HostRouteMode};
 
+#[cfg(windows)]
+use super::coordination::writer_turn_target;
 use super::{
     LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, TaskAuthorizationServer,
     find_supported_protocol_version, rpc_error, rpc_result, server_discover_result, workflows,
@@ -513,6 +515,15 @@ async fn read_request_headers(
                                 json!({"error": "invalid Mcp-Session-Id header"}),
                             )));
                         }
+                        // The internal shared session key is reserved. A client
+                        // must never claim it: doing so could create a non-shared
+                        // slot or hijack other sessionless clients' task state.
+                        if val == SESSIONLESS_TASK_SESSION_ID {
+                            return Ok(Err((
+                                "400 Bad Request",
+                                json!({"error": "reserved Mcp-Session-Id header"}),
+                            )));
+                        }
                         session_id = Some(val.to_owned());
                     }
                 }
@@ -599,21 +610,23 @@ fn is_stateless_discover(decoded: &Value) -> bool {
     }
 }
 
-/// Return the first `io.modelcontextprotocol/protocolVersion` carried in a
-/// message's `params._meta`, if any. Modern (2026-07-28) requests may carry
-/// this in the body; legacy requests omit it.
-fn body_protocol_version(message: &Value) -> Option<&str> {
+/// Return the raw `io.modelcontextprotocol/protocolVersion` metadata value of
+/// a message, if the field is present. Modern (2026-07-28) requests may carry
+/// this in the body; legacy requests omit it. Distinguishing present-but-
+/// non-string from absent lets the caller reject malformed metadata while
+/// keeping the optional-metadata path for legacy requests.
+fn body_protocol_version_value(message: &Value) -> Option<&Value> {
     message
         .get("params")?
         .get("_meta")?
-        .get("io.modelcontextprotocol/protocolVersion")?
-        .as_str()
+        .get("io.modelcontextprotocol/protocolVersion")
 }
 
 /// When a request declares a modern protocol version through the header,
 /// MCP 2026-07-28 requires the body's `_meta` protocol version (when present)
-/// to agree. A conflict is a `HeaderMismatch` (-32020) error. Legacy requests
-/// without a modern header keep the optional-metadata behavior unchanged.
+/// to be a string that agrees with the header. A present non-string value or a
+/// conflict is a `HeaderMismatch` (-32020) error. Legacy requests without a
+/// modern header keep the optional-metadata behavior unchanged.
 fn header_body_version_mismatch(decoded: &Value, header_version: Option<&str>) -> bool {
     let Some(header_version) = header_version else {
         return false;
@@ -622,16 +635,17 @@ fn header_body_version_mismatch(decoded: &Value, header_version: Option<&str>) -
     if header_version != "2026-07-28" {
         return false;
     }
-    let versions = match decoded {
-        Value::Array(batch) => batch
-            .iter()
-            .filter_map(body_protocol_version)
-            .collect::<Vec<_>>(),
-        msg => body_protocol_version(msg).into_iter().collect(),
+    let messages: Vec<&Value> = match decoded {
+        Value::Array(batch) => batch.iter().collect(),
+        msg => vec![msg],
     };
-    versions
-        .iter()
-        .any(|body_version| *body_version != header_version)
+    messages.iter().any(|message| {
+        match body_protocol_version_value(message) {
+            None | Some(Value::Null) => false, // genuinely absent
+            Some(Value::String(body_version)) => body_version != header_version,
+            Some(_) => true, // present but not a string -> malformed
+        }
+    })
 }
 
 async fn handle_http_connection(
@@ -811,7 +825,53 @@ async fn handle_http_connection(
                 msg => msg.get("method").and_then(Value::as_str) == Some("initialize"),
             };
 
+            // On the shared session a writer `start_task` can wait up to 30s
+            // for a window turn held by another client. Acquire that turn
+            // BEFORE locking the server so the wait cannot stall other
+            // sessionless requests (including stop_task) on this session.
+            #[cfg(windows)]
+            let pre_acquired = if shared {
+                let target = match &decoded {
+                    Value::Array(batch) => batch.iter().find_map(writer_turn_target),
+                    msg => writer_turn_target(msg),
+                };
+                match target {
+                    Some((pid, hwnd)) => {
+                        // Preserve the self-wait guard: a second writer for a
+                        // window this session already holds must fail fast
+                        // rather than wait 30s for its own turn.
+                        let held = server_arc.lock().await.holds_window_target(pid, hwnd);
+                        if held {
+                            None
+                        } else {
+                            match TaskAuthorizationServer::pre_acquire_writer_turn(pid, hwnd).await {
+                                Ok(turn) => Some(turn),
+                                Err(reason) => {
+                                    let err = rpc_error(Value::Null, -32603, &reason);
+                                    return write_http_response(
+                                        &mut writer,
+                                        "409 Conflict",
+                                        None,
+                                        None,
+                                        Some(&err),
+                                    )
+                                    .await;
+                                }
+                            }
+                        }
+                    }
+                    None => None,
+                }
+            } else {
+                None
+            };
+
             let mut server = server_arc.lock().await;
+            // Frame results for the revision the client declared, even on
+            // sessionless requests that never sent `initialize`.
+            server.set_request_protocol_version(requested_protocol_version);
+            #[cfg(windows)]
+            server.set_pre_acquired_turn(pre_acquired);
             let mut responses = Vec::new();
             if let Some(batch) = decoded.as_array() {
                 for message in batch {

@@ -27,6 +27,29 @@ pub(crate) fn negotiate_protocol_version(requested: Option<&str>) -> &'static st
         .unwrap_or(LATEST_PROTOCOL_VERSION)
 }
 
+/// Whether a negotiated version requires the 2026-07-28 result contract
+/// (including the mandatory `resultType` discriminator on every result).
+fn is_modern_protocol_version(version: Option<&str>) -> bool {
+    version == Some(LATEST_PROTOCOL_VERSION)
+}
+
+/// Add the mandatory `resultType` discriminator for modern (2026-07-28)
+/// results. Legacy results keep their original shape for backward
+/// compatibility. The caller supplies the negotiated version.
+pub(crate) fn with_result_type(result: Value, negotiated_version: Option<&str>) -> Value {
+    if !is_modern_protocol_version(negotiated_version) {
+        return result;
+    }
+    match result {
+        Value::Object(mut map) => {
+            map.entry("resultType".to_owned())
+                .or_insert_with(|| Value::String("complete".to_owned()));
+            Value::Object(map)
+        }
+        other => other,
+    }
+}
+
 pub(super) fn server_discover_result() -> Value {
     let info = server_info();
     json!({

@@ -367,3 +367,62 @@ async fn initialize_negotiates_only_supported_protocol_versions(
     assert_eq!(resp["result"]["serverInfo"], server_info());
     assert_eq!(server.negotiated_protocol_version, Some(expected));
 }
+
+#[rstest]
+#[case("2026-07-28", true)]
+#[case("2025-11-25", false)]
+#[case("2024-11-05", false)]
+#[tokio::test]
+async fn ordinary_results_carry_result_type_only_for_modern_versions(
+    #[case] version: &str,
+    #[case] expect_result_type: bool,
+) {
+    let mut server = super::test_server();
+    server
+        .handle_rpc(serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize",
+            "params": {"protocolVersion": version}
+        }))
+        .await
+        .unwrap();
+
+    for method in [
+        "tools/list",
+        "ping",
+        "resources/list",
+        "resources/templates/list",
+    ] {
+        let resp = server
+            .handle_rpc(serde_json::json!({
+                "jsonrpc": "2.0", "id": 2, "method": method, "params": {}
+            }))
+            .await
+            .unwrap();
+        if expect_result_type {
+            assert_eq!(
+                resp["result"]["resultType"], "complete",
+                "modern result for {method} must carry resultType"
+            );
+        } else {
+            assert!(
+                resp["result"].get("resultType").is_none(),
+                "legacy result for {method} must not carry resultType"
+            );
+        }
+    }
+}
+
+#[rstest]
+#[tokio::test]
+async fn modern_sessionless_request_version_frames_result_type() {
+    let mut server = super::test_server();
+    // No initialize: the HTTP header version is installed per request.
+    server.set_request_protocol_version(Some("2026-07-28"));
+    let resp = server
+        .handle_rpc(serde_json::json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}
+        }))
+        .await
+        .unwrap();
+    assert_eq!(resp["result"]["resultType"], "complete");
+}

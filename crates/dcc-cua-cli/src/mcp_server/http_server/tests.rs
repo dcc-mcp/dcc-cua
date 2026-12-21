@@ -688,6 +688,63 @@ async fn host_mcp_http_rejects_header_body_protocol_version_mismatch() {
 
 #[rstest]
 #[tokio::test]
+async fn host_mcp_http_rejects_non_string_body_protocol_version() {
+    let (_guard, addr, _dir) = start_test_server().await;
+
+    // The metadata field is present but not a string; it is neither absent
+    // nor a valid version, so it must be rejected as -32020.
+    let body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "server/discover",
+        "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": 42}}
+    }))
+    .unwrap();
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMCP-Protocol-Version: 2026-07-28\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let (head, resp_body) = send_raw_http(addr, &req).await;
+    assert!(head.starts_with("HTTP/1.1 400 Bad Request"), "head={head}");
+    let resp: Value = serde_json::from_str(&resp_body).expect("error json");
+    assert_eq!(resp["error"]["code"], -32020);
+
+    // Genuinely absent metadata still succeeds (legacy optional-metadata path).
+    let body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "server/discover",
+        "params": {}
+    }))
+    .unwrap();
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMCP-Protocol-Version: 2026-07-28\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let (head, _) = send_raw_http(addr, &req).await;
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+}
+
+#[rstest]
+#[tokio::test]
+async fn host_mcp_http_rejects_client_supplied_shared_session_key() {
+    let (_guard, addr, _dir) = start_test_server().await;
+    let body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0", "id": 1, "method": "ping", "params": {}
+    }))
+    .unwrap();
+
+    // A client must not be able to claim the internal shared session key.
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMcp-Session-Id: {SESSIONLESS_TASK_SESSION_ID}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let (head, _) = send_raw_http(addr, &req).await;
+    assert!(head.starts_with("HTTP/1.1 400 Bad Request"), "head={head}");
+}
+
+#[rstest]
+#[tokio::test]
 async fn modern_sessionless_requests_share_one_internal_session() {
     let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
     let state = HttpServerState::new("test-host-endpoint".to_owned(), addr);

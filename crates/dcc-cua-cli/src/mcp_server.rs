@@ -79,7 +79,7 @@ use discovery::SUPPORTED_PROTOCOL_VERSIONS;
 pub(crate) use discovery::{LATEST_PROTOCOL_VERSION, find_supported_protocol_version};
 use discovery::{
     mcp_instructions, negotiate_protocol_version, server_capabilities, server_discover_result,
-    server_info,
+    server_info, with_result_type,
 };
 const MAX_PENDING_TASKS: usize = 64;
 const MAX_TTL_MINUTES: u64 = 24 * 60;
@@ -339,6 +339,10 @@ struct TaskAuthorizationServer {
     journal: journal::Book,
     client_display_name: Option<String>,
     negotiated_protocol_version: Option<&'static str>,
+    /// Request-declared HTTP version; frames sessionless modern results.
+    request_protocol_version: Option<&'static str>,
+    #[cfg(windows)]
+    pre_acquired_turn: Option<coordination::PreAcquiredTurn>,
     host_route: crate::cli_args::HostRouteConfig,
     workflows: crate::workflow::WorkflowManager,
     extension_transport: Option<crate::extension_transport::ProviderListener>,
@@ -352,10 +356,21 @@ struct TaskAuthorizationServer {
 }
 
 impl TaskAuthorizationServer {
-    /// Whether this server holds at least one non-revoked task proposal.
-    /// Used by the HTTP transport to avoid evicting a session with live tasks.
     pub(crate) fn has_active_proposals(&self) -> bool {
         self.proposals.values().any(|proposal| !proposal.revoked)
+    }
+    #[cfg(windows)]
+    pub(crate) fn holds_window_target(&self, pid: u32, hwnd: u64) -> bool {
+        self.proposals
+            .values()
+            .any(|q| q.admission.target == Some((pid, hwnd)))
+    }
+    pub(crate) fn set_request_protocol_version(&mut self, version: Option<&'static str>) {
+        self.request_protocol_version = version;
+    }
+    #[cfg(windows)]
+    pub(crate) fn set_pre_acquired_turn(&mut self, turn: Option<coordination::PreAcquiredTurn>) {
+        self.pre_acquired_turn = turn;
     }
 
     fn automatic() -> Self {
@@ -367,6 +382,9 @@ impl TaskAuthorizationServer {
             journal: Default::default(),
             client_display_name: None,
             negotiated_protocol_version: None,
+            request_protocol_version: None,
+            #[cfg(windows)]
+            pre_acquired_turn: None,
             host_route: crate::cli_args::HostRouteConfig::default(),
             workflows: crate::workflow::WorkflowManager::disabled(),
             extension_transport: None,
@@ -458,8 +476,12 @@ impl TaskAuthorizationServer {
                 return Some(rpc_error(id, -32601, "Method not found"));
             }
         };
+        // 2026-07-28 requires `resultType`; legacy keeps its shape.
+        let version = self
+            .negotiated_protocol_version
+            .or(self.request_protocol_version);
         Some(match result {
-            Ok(result) => rpc_result(id, result),
+            Ok(result) => rpc_result(id, with_result_type(result, version)),
             Err(message) => rpc_error(id, -32602, &message),
         })
     }
