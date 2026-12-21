@@ -189,6 +189,16 @@ impl McpHttpServerGuard {
     pub(crate) async fn start(config: McpHttpConfig) -> Result<Self, Box<dyn Error>> {
         let listener = TcpListener::bind(&config.bind_addr).await?;
         let local_addr = listener.local_addr()?;
+        if !local_addr.ip().is_loopback() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "MCP HTTP bind address must be loopback, got {}",
+                    local_addr.ip()
+                ),
+            )
+            .into());
+        }
         let pid = std::process::id();
         let record = McpDiscoveryRecord {
             service: "dcc-cua".to_owned(),
@@ -289,6 +299,13 @@ struct ParsedHeaders {
     origin: Option<String>,
 }
 
+fn is_loopback_ipv4_or_localhost(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
 fn parse_loopback_authority(authority: &str) -> Option<Option<&str>> {
     if authority.is_empty()
         || authority.bytes().any(|b| {
@@ -301,7 +318,8 @@ fn parse_loopback_authority(authority: &str) -> Option<Option<&str>> {
     }
     if let Some(rest) = authority.strip_prefix('[') {
         let (addr, tail) = rest.split_once(']')?;
-        if addr != "::1" {
+        let ip = addr.parse::<std::net::Ipv6Addr>().ok()?;
+        if !ip.is_loopback() {
             return None;
         }
         if tail.is_empty() {
@@ -314,12 +332,12 @@ fn parse_loopback_authority(authority: &str) -> Option<Option<&str>> {
         if port.contains(':') {
             return None;
         }
-        if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" {
+        if is_loopback_ipv4_or_localhost(host) {
             Some(Some(port))
         } else {
             None
         }
-    } else if authority.eq_ignore_ascii_case("localhost") || authority == "127.0.0.1" {
+    } else if is_loopback_ipv4_or_localhost(authority) {
         Some(None)
     } else {
         None

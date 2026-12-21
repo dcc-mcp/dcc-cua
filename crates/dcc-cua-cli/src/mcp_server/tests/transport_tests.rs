@@ -260,12 +260,23 @@ async fn server_discover_works_on_fresh_stdio_and_http_connections() {
         .unwrap();
     let stdio_resp: Value = serde_json::from_slice(&output).unwrap();
     let stdio_result = &stdio_resp["result"];
+    assert_eq!(stdio_result["resultType"], "complete");
+    assert_eq!(
+        stdio_result["supportedVersions"],
+        serde_json::json!(SUPPORTED_PROTOCOL_VERSIONS)
+    );
     assert_eq!(
         stdio_result["supportedProtocolVersions"],
         serde_json::json!(SUPPORTED_PROTOCOL_VERSIONS)
     );
     assert_eq!(stdio_result["capabilities"], server_capabilities());
     assert_eq!(stdio_result["serverInfo"], server_info());
+    assert_eq!(stdio_result["ttlMs"], 0);
+    assert_eq!(stdio_result["cacheScope"], "private");
+    assert_eq!(
+        stdio_result["_meta"]["io.modelcontextprotocol/serverInfo"],
+        server_info()
+    );
     assert!(
         stdio_result["instructions"]
             .as_str()

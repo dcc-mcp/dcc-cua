@@ -2183,11 +2183,19 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
 }
 
 fn server_discover_result() -> Value {
+    let info = server_info();
     json!({
+        "resultType": "complete",
+        "supportedVersions": SUPPORTED_PROTOCOL_VERSIONS,
         "supportedProtocolVersions": SUPPORTED_PROTOCOL_VERSIONS,
         "capabilities": server_capabilities(),
-        "serverInfo": server_info(),
-        "instructions": mcp_instructions()
+        "serverInfo": info.clone(),
+        "instructions": mcp_instructions(),
+        "ttlMs": 0,
+        "cacheScope": "private",
+        "_meta": {
+            "io.modelcontextprotocol/serverInfo": info
+        }
     })
 }
 

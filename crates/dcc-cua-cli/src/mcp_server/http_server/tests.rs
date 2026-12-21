@@ -5,7 +5,7 @@ use tokio::net::TcpStream;
 
 use super::{
     LATEST_PROTOCOL_VERSION, MAX_HEADER_LINES, MAX_HTTP_SESSIONS, McpDiscoveryRecord,
-    McpHttpConfig, McpHttpServerGuard,
+    McpHttpConfig, McpHttpServerGuard, is_allowed_loopback_host, is_allowed_loopback_origin,
 };
 
 async fn send_raw_http(addr: std::net::SocketAddr, request: &str) -> (String, String) {
@@ -430,8 +430,66 @@ async fn host_mcp_http_rejects_excessive_header_lines_and_invalid_session_id() {
     )
     .await;
     assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+    assert_eq!(
+        header_value(&head, "mcp-protocol-version").as_deref(),
+        Some("2025-11-25")
+    );
     let resp: Value = serde_json::from_str(&body).expect("ping json");
     assert_eq!(resp["id"], 2);
+}
+
+#[rstest]
+#[tokio::test]
+async fn host_mcp_http_rejects_non_loopback_bind_and_accepts_loopback_hosts() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let discovery_path = dir.path().join("cua-mcp.json");
+    let err = McpHttpServerGuard::start(McpHttpConfig {
+        bind_addr: "0.0.0.0:0".to_owned(),
+        host_endpoint: "test-host-endpoint".to_owned(),
+        discovery_path: Some(discovery_path.clone()),
+    })
+    .await
+    .err()
+    .expect("non-loopback bind must be rejected");
+    assert!(
+        err.to_string().contains("loopback"),
+        "unexpected error: {err}"
+    );
+    assert!(!discovery_path.exists());
+
+    for host in [
+        "127.0.0.1:8080",
+        "127.0.0.2:8080",
+        "127.255.255.254:8080",
+        "localhost:8080",
+        "LOCALHOST:8080",
+        "[::1]:8080",
+        "127.0.0.2",
+        "[::1]",
+    ] {
+        assert!(
+            is_allowed_loopback_host(host, 8080),
+            "expected loopback host to be allowed: {host}"
+        );
+    }
+    for bad_host in [
+        "127.0.0.2:9090",
+        "0.0.0.0:8080",
+        "192.168.1.10:8080",
+        "[::]:8080",
+        "[::ffff:127.0.0.1]:8080",
+        "127.0.0.1.evil.example:8080",
+    ] {
+        assert!(
+            !is_allowed_loopback_host(bad_host, 8080),
+            "expected host to be rejected: {bad_host}"
+        );
+    }
+    assert!(is_allowed_loopback_origin("http://127.0.0.2:3000"));
+    assert!(!is_allowed_loopback_origin("http://0.0.0.0:3000"));
+    assert!(!is_allowed_loopback_origin(
+        "http://[::ffff:127.0.0.1]:3000"
+    ));
 }
 
 #[rstest]
