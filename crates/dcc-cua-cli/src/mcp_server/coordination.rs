@@ -37,6 +37,74 @@ pub(super) struct Admission {
     turn: Option<crate::window_turn::AsyncWindowTurn>,
 }
 
+/// A window turn acquired before the shared-session lock is taken. Holding
+/// the lock during `AsyncWindowTurn::acquire` (which can wait up to 30s for a
+/// writer held by another client) stalls every other sessionless request on
+/// that shared session, including `stop_task`. Pre-acquiring here keeps the
+/// wait outside the lock; the turn is then handed to `admit_writer`.
+#[cfg(windows)]
+pub(super) struct PreAcquiredTurn {
+    pub(super) pid: u32,
+    pub(super) hwnd: u64,
+    guard: crate::window_turn::AsyncWindowTurn,
+    micros: u64,
+}
+
+/// Detect a `tools/call` `start_task` request whose arguments require an
+/// exclusive writer window turn. Used by the HTTP transport to acquire the
+/// turn before taking the shared-session lock.
+#[cfg(windows)]
+pub(super) fn writer_turn_target(message: &Value) -> Option<(u32, u64)> {
+    if message.get("method").and_then(Value::as_str) != Some("tools/call") {
+        return None;
+    }
+    let params = message.get("params")?;
+    if params.get("name").and_then(Value::as_str) != Some("start_task") {
+        return None;
+    }
+    let arguments = params.get("arguments")?;
+    let input: PrepareTaskInput = serde_json::from_value(arguments.clone()).ok()?;
+    let pid = input.target_process_id?;
+    let hwnd = input.target_window_handle?;
+    writer(&input).then_some((pid, hwnd))
+}
+
+/// Every writer target in a single (possibly batched) request. The HTTP
+/// transport pre-acquires a turn for each so a later writer in the batch can
+/// never wait on the shared-session lock it is itself holding.
+#[cfg(windows)]
+pub(super) fn writer_turn_targets(decoded: &Value) -> Vec<(u32, u64)> {
+    match decoded {
+        Value::Array(batch) => batch.iter().filter_map(writer_turn_target).collect(),
+        msg => writer_turn_target(msg).into_iter().collect(),
+    }
+}
+
+impl TaskAuthorizationServer {
+    /// Pre-acquire a writer window turn without holding the server lock. Only
+    /// used by the HTTP transport for the shared sessionless session. The
+    /// `checked` in-process source path needs no pre-acquisition.
+    #[cfg(windows)]
+    pub(super) async fn pre_acquire_writer_turn(
+        pid: u32,
+        hwnd: u64,
+    ) -> Result<PreAcquiredTurn, String> {
+        let started = Instant::now();
+        // HTTP sessions are created via `automatic()` with no owner-exit
+        // signal, so the wait is not cancellable by an owner; it times out on
+        // its own after 30s. Acquire it here, outside the shared lock.
+        let guard = crate::window_turn::AsyncWindowTurn::acquire(pid, hwnd, 30_000)
+            .await
+            .map_err(str::to_owned)?;
+        Ok(PreAcquiredTurn {
+            pid,
+            hwnd,
+            guard,
+            micros: started.elapsed().as_micros() as u64,
+        })
+    }
+}
+
 pub(super) fn mutation(method: &str) -> bool {
     matches!(
         method,
@@ -75,7 +143,7 @@ pub(super) fn refusal(reason: &str) -> Option<Value> {
        "action_attempted":false,"authorization_granted":false,"automatic_retry":false}))
 }
 
-fn writer(input: &PrepareTaskInput) -> bool {
+pub(super) fn writer(input: &PrepareTaskInput) -> bool {
     !input.allowed_actions.is_empty()
         || input.allow_capture_preparation
         || input.allowed_methods.iter().any(|m| mutation(m))
@@ -98,6 +166,32 @@ impl Admission {
 
 impl TaskAuthorizationServer {
     pub(super) async fn admit_writer(&mut self, pid: u32, hwnd: u64) -> Result<Admission, String> {
+        // Consume a turn pre-acquired by the HTTP transport outside the lock,
+        // but only for the exact target it was acquired for. A batch may have
+        // several turns; each writer consumes its matching one. Unused turns
+        // are released by clear_request_state after dispatch.
+        #[cfg(windows)]
+        let pre_acquired = self
+            .pre_acquired_turns
+            .iter()
+            .position(|turn| turn.pid == pid && turn.hwnd == hwnd)
+            .map(|idx| self.pre_acquired_turns.remove(idx));
+        #[cfg(not(windows))]
+        let pre_acquired = None;
+        self.admit_writer_with_turn(pid, hwnd, pre_acquired).await
+    }
+
+    /// Admit a writer, optionally using a window turn acquired before the
+    /// caller took the server lock (so a 30s cross-client wait cannot stall
+    /// other requests on the shared session).
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    async fn admit_writer_with_turn(
+        &mut self,
+        pid: u32,
+        hwnd: u64,
+        #[cfg(windows)] pre_acquired: Option<PreAcquiredTurn>,
+        #[cfg(not(windows))] pre_acquired: Option<()>,
+    ) -> Result<Admission, String> {
         if let Source::Checked {
             pid: expected_pid,
             hwnd: expected_hwnd,
@@ -132,25 +226,30 @@ impl TaskAuthorizationServer {
             {
                 return Err("window_already_held_on_connection".into());
             }
-            let started = Instant::now();
-            let admission = crate::window_turn::AsyncWindowTurn::acquire(pid, hwnd, 30_000);
-            // A parked request owns neither an authorization nor an active
-            // native call. Cancel only this wait on owner exit. Once admitted
-            // the normal RPC drain retains ownership until cleanup completes.
-            let guard = if let Some(signal) = &self.owner_exit {
-                tokio::select! {
-                    biased;
-                    _ = signal.wait()=>Err("queue_cancelled"),
-                    outcome = admission=>outcome,
-                }
+            let (waited, micros, guard) = if let Some(pre) = pre_acquired {
+                (pre.guard.waited, pre.micros, pre.guard)
             } else {
-                admission.await
-            }
-            .map_err(str::to_owned)?;
+                let started = Instant::now();
+                let admission = crate::window_turn::AsyncWindowTurn::acquire(pid, hwnd, 30_000);
+                // A parked request owns neither an authorization nor an active
+                // native call. Cancel only this wait on owner exit. Once admitted
+                // the normal RPC drain retains ownership until cleanup completes.
+                let guard = if let Some(signal) = &self.owner_exit {
+                    tokio::select! {
+                        biased;
+                        _ = signal.wait()=>Err("queue_cancelled"),
+                        outcome = admission=>outcome,
+                    }
+                } else {
+                    admission.await
+                }
+                .map_err(str::to_owned)?;
+                (guard.waited, started.elapsed().as_micros() as u64, guard)
+            };
             Ok(Admission {
                 target: Some((pid, hwnd)),
-                waited: guard.waited,
-                micros: started.elapsed().as_micros() as u64,
+                waited,
+                micros,
                 turn: Some(guard),
             })
         }

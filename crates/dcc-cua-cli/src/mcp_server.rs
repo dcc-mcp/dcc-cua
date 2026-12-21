@@ -11,6 +11,7 @@ mod capture_popup;
 mod connection_runner;
 mod control_names;
 mod coordination;
+mod discovery;
 mod error_projection;
 mod form_edit;
 mod frame_recovery;
@@ -73,7 +74,13 @@ use performance::McpPerformance;
 
 const PERFORMANCE_RESOURCE_URI: &str = "dcc-cua://connection/metrics";
 
-const SERVER_NAME: &str = "dcc-cua-task-automation";
+#[allow(unused_imports)]
+use discovery::SUPPORTED_PROTOCOL_VERSIONS;
+pub(crate) use discovery::{LATEST_PROTOCOL_VERSION, find_supported_protocol_version};
+use discovery::{
+    mcp_instructions, negotiate_protocol_version, server_capabilities, server_discover_result,
+    server_info, with_result_type,
+};
 const MAX_PENDING_TASKS: usize = 64;
 const MAX_TTL_MINUTES: u64 = 24 * 60;
 const DEFAULT_TTL_MINUTES: u64 = 60;
@@ -331,6 +338,11 @@ struct TaskAuthorizationServer {
     owner_exit: Option<sidecarkit::ShutdownSignal>,
     journal: journal::Book,
     client_display_name: Option<String>,
+    negotiated_protocol_version: Option<&'static str>,
+    /// Request-declared HTTP version; frames sessionless modern results.
+    request_protocol_version: Option<&'static str>,
+    #[cfg(windows)]
+    pre_acquired_turns: Vec<coordination::PreAcquiredTurn>,
     host_route: crate::cli_args::HostRouteConfig,
     workflows: crate::workflow::WorkflowManager,
     extension_transport: Option<crate::extension_transport::ProviderListener>,
@@ -344,6 +356,20 @@ struct TaskAuthorizationServer {
 }
 
 impl TaskAuthorizationServer {
+    pub(crate) fn has_active_proposals(&self) -> bool {
+        self.proposals.values().any(|proposal| !proposal.revoked)
+    }
+    #[cfg(windows)]
+    pub(crate) fn holds_window_target(&self, pid: u32, hwnd: u64) -> bool {
+        self.proposals
+            .values()
+            .any(|q| q.admission.target == Some((pid, hwnd)))
+    }
+    pub(crate) fn clear_request_state(&mut self) {
+        self.request_protocol_version = None;
+        #[cfg(windows)]
+        self.pre_acquired_turns.clear();
+    }
     fn automatic() -> Self {
         let (issuer, authorization_host) = dcc_cua_host::trusted_task_authorization_broker();
         Self {
@@ -352,6 +378,10 @@ impl TaskAuthorizationServer {
             owner_exit: None,
             journal: Default::default(),
             client_display_name: None,
+            negotiated_protocol_version: None,
+            request_protocol_version: None,
+            #[cfg(windows)]
+            pre_acquired_turns: Vec::new(),
             host_route: crate::cli_args::HostRouteConfig::default(),
             workflows: crate::workflow::WorkflowManager::disabled(),
             extension_transport: None,
@@ -409,20 +439,19 @@ impl TaskAuthorizationServer {
             self.initialize_client(&params);
         }
         let result = match method {
-            "initialize" => Ok(json!({
-                "protocolVersion": params.get("protocolVersion").cloned().unwrap_or_else(|| json!("2024-11-05")),
-                "capabilities": {
-                    "tools": {"listChanged": false},
-                    "resources": {"subscribe": false, "listChanged": false}
-                },
-                "serverInfo": {
-                    "name": SERVER_NAME,
-                    "title": "DCC-CUA task automation",
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "description": "Start and operate exact bounded DCC-CUA tasks through the connected Agent Host."
-                },
-                "instructions": mcp_instructions()
-            })),
+            "initialize" => {
+                let negotiated = negotiate_protocol_version(
+                    params.get("protocolVersion").and_then(Value::as_str),
+                );
+                self.negotiated_protocol_version = Some(negotiated);
+                Ok(json!({
+                    "protocolVersion": negotiated,
+                    "capabilities": server_capabilities(),
+                    "serverInfo": server_info(),
+                    "instructions": mcp_instructions()
+                }))
+            }
+            "server/discover" => Ok(server_discover_result()),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tool_definitions()})),
             "tools/call" => self.call_tool(params).await,
@@ -444,8 +473,13 @@ impl TaskAuthorizationServer {
                 return Some(rpc_error(id, -32601, "Method not found"));
             }
         };
+        // Per-request version wins over a cached one to avoid stale legacy
+        // initialize suppressing modern resultType on a shared session.
+        let version = self
+            .request_protocol_version
+            .or(self.negotiated_protocol_version);
         Some(match result {
-            Ok(result) => rpc_result(id, result),
+            Ok(result) => rpc_result(id, with_result_type(result, version)),
             Err(message) => rpc_error(id, -32602, &message),
         })
     }
@@ -2157,17 +2191,6 @@ fn rpc_result(id: Value, result: Value) -> Value {
 
 fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
-}
-
-fn mcp_instructions() -> String {
-    let mut instructions = "Call start_task once with the exact target and bounded task scope. The connected Agent Host owns user authorization; DCC-CUA does not show a second confirmation card. Reuse the user's existing task authorization when it covers the target, origins and actions; a bounded runtime lease is not a request for another user approval. Browser preparation and a fresh task lease may be obtained automatically within that authorization. Ask for missing factual information rather than repeating permission questions. Honor Escape and revoked grants, and never blindly replay an action with unknown completion. Report provider/runtime/PID/HWND before the first observation or input, then use dcc_cua_task_call and verify every mutation.".to_owned();
-    instructions.push_str(" For repeated read-decide-act work, prefer one bounded local program and set start_task.decision_mode=program. If unsuitable, declare the actual fallback reason. This hint never grants access. On Windows an exact-window writer may wait for another connection. Do not poll or resubmit. After admission use fresh evidence. Release with stop_task promptly. Use history for local aggregates.");
-    instructions.push_str(" After publicly reporting a new interactive DCC task binding on launch or reconnect, call prepare_workspace on that task before the first edit. Inspection-only tasks proceed directly to their authorized readback.");
-    if let Some(notice) = crate::update_notice::mcp_notice() {
-        instructions.push_str("\n\n");
-        instructions.push_str(&notice);
-    }
-    instructions
 }
 
 #[cfg(test)]
