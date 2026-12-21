@@ -35,6 +35,14 @@ def write_json(path, value):
     temporary.replace(path)
 
 
+def diagnostics_path(output):
+    """Return a diagnostics directory that cannot collide with the output file."""
+    candidate = output.with_suffix(".diagnostics")
+    if candidate == output:
+        return output.with_name(output.name + ".diagnostics")
+    return candidate
+
+
 def expected_inventory(worker, round_index):
     return {f"{worker[0]}{r}{p}" for r in range(round_index + 1) for p in range(3)}
 
@@ -138,7 +146,7 @@ def traceback_summary(log):
             name = frame[1].replace("\\", "/").rsplit("/", 1)[-1]
             if name in scripts:
                 lines.append(f"{name}:{frame[2]}")
-        elif re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*(Error|Exception)(:.*)?", line):
+        elif re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*(:.*)?", line):
             name = line.split(":", 1)[0]
             exception = getattr(builtins, name, None)
             if isinstance(exception, type) and issubclass(exception, BaseException):
@@ -194,9 +202,19 @@ def run_phase(root, binary, bindings, phase, mode, round_index, diagnostics=None
                                 for worker, process in workers.items())
     finally:
         if diagnostics is not None:
-            diagnostics.mkdir(parents=True, exist_ok=True)
-            write_json(diagnostics / (phase + ".json"),
-                       phase_diagnostics(root, phase, workers, observed))
+            active_error = sys.exc_info()[1]
+            try:
+                diagnostics.mkdir(parents=True, exist_ok=True)
+                write_json(diagnostics / (phase + ".json"),
+                           phase_diagnostics(root, phase, workers, observed))
+            except Exception as export_error:
+                if active_error is None:
+                    raise
+                # Keep the original phase failure primary; report the export
+                # failure separately using only its exception type so that no
+                # path, message or log text leaks into the output.
+                print("diagnostics export failed: " + type(export_error).__name__,
+                      file=sys.stderr, flush=True)
 
 
 def execute_phase(stack, root, binary, bindings, phase, mode, round_index, workers):
@@ -300,16 +318,17 @@ def main():
             if args.confirmation_file:
                 wait_file(args.confirmation_file, [], timeout=180)
             summary["confirmation_wait_seconds"] = (time.monotonic_ns() - confirmation_start) / 1e9
+            diagnostics = diagnostics_path(args.output)
             for index, mode in enumerate(SCHEDULE):
                 summary["phases"].append(run_phase(
                     root, binary, bindings, mode + str(index), mode, index,
-                    args.output.with_suffix(".diagnostics")))
+                    diagnostics))
                 write_json(args.output, summary)
             for worker in WORKERS:
                 shutil.copy2(root / worker / "manual.blend", root / worker / "baseline.blend")
             summary["pointer"] = run_phase(
                 root, binary, bindings, "pointer", "parallel", None,
-                args.output.with_suffix(".diagnostics"))
+                diagnostics)
             holds = []
             for row in summary["pointer"]["workers"]:
                 drag = next(event for event in row["pointer"]["native_events"] if event["action"] == "drag")

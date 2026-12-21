@@ -145,6 +145,55 @@ class ContractTests(unittest.TestCase):
             self.assertEqual(report["status"], "available")
             self.assertEqual(report["lines"], ["RuntimeError"] * 40)
 
+    def test_traceback_summary_keeps_builtin_baseexception_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            log = Path(directory) / "worker.log"
+            log.write_text(
+                "private payload\n"
+                "KeyboardInterrupt\n"
+                "ValueError: private message\n"
+                "NotAPythonException\n")
+            lines = dual.traceback_summary(log)["lines"]
+            self.assertEqual(lines, ["KeyboardInterrupt", "ValueError"])
+            self.assertNotIn("private", " ".join(lines))
+
+    def test_diagnostics_path_never_collides_with_output_file(self):
+        self.assertEqual(
+            dual.diagnostics_path(Path("result.json")), Path("result.diagnostics"))
+        self.assertEqual(
+            dual.diagnostics_path(Path("result.diagnostics")),
+            Path("result.diagnostics.diagnostics"))
+
+    def test_export_failure_does_not_mask_the_original_phase_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            diagnostics = root / "export"
+            diagnostics.write_text("occupied")  # mkdir will raise FileExistsError
+
+            def fail(stack, root, binary, bindings, phase, mode, index, workers):
+                raise RuntimeError("original failure")
+
+            stderr = mock.MagicMock()
+            with mock.patch.object(dual, "execute_phase", side_effect=fail), \
+                    mock.patch.object(dual.sys, "stderr", stderr):
+                with self.assertRaisesRegex(RuntimeError, "original failure"):
+                    dual.run_phase(root, None, BINDINGS, "serial3", "serial", 3,
+                                   diagnostics)
+            printed = "".join(call.args[0] for call in stderr.write.call_args_list)
+            self.assertIn("FileExistsError", printed)
+            self.assertNotIn("occupied", printed)
+
+    def test_export_failure_propagates_after_a_successful_phase(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            diagnostics = root / "export"
+            diagnostics.write_text("occupied")
+
+            with mock.patch.object(dual, "execute_phase", return_value={"ok": True}):
+                with self.assertRaises(FileExistsError):
+                    dual.run_phase(root, None, BINDINGS, "serial3", "serial", 3,
+                                   diagnostics)
+
     def test_real_child_exit_exports_diagnostics_and_stops_waiting_peer(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
