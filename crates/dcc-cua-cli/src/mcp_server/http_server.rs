@@ -22,7 +22,10 @@ use uuid::Uuid;
 
 use crate::cli_args::{HostRouteConfig, HostRouteMode};
 
-use super::{TaskAuthorizationServer, rpc_error, workflows};
+use super::{
+    LATEST_PROTOCOL_VERSION, TaskAuthorizationServer, find_supported_protocol_version, rpc_error,
+    workflows,
+};
 
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:0";
 const MAX_HTTP_SESSIONS: usize = 64;
@@ -157,17 +160,20 @@ impl HttpServerState {
         Ok((session_id, arc))
     }
 
-    async fn delete_session(&self, session_id: &str) {
+    async fn delete_session(&self, session_id: &str) -> Option<&'static str> {
         let removed = {
             let mut sessions = self.sessions.lock().await;
             sessions.remove(session_id)
         };
         if let Some(slot) = removed {
             let mut server = slot.server.lock().await;
+            let version = server.negotiated_protocol_version;
             let _ = server.shutdown_tasks().await;
             let _ = server.workflows.stop_all();
             server.proposals.clear();
+            return version;
         }
+        None
     }
 }
 
@@ -275,6 +281,175 @@ fn cleanup_discovery_if_owned(path: &Path, owner_pid: u32) {
     }
 }
 
+struct ParsedHeaders {
+    content_length: usize,
+    session_id: Option<String>,
+    protocol_version: Option<&'static str>,
+    host: Option<String>,
+    origin: Option<String>,
+}
+
+fn parse_loopback_authority(authority: &str) -> Option<Option<&str>> {
+    if authority.is_empty()
+        || authority.bytes().any(|b| {
+            b.is_ascii_control()
+                || b.is_ascii_whitespace()
+                || matches!(b, b'/' | b'?' | b'#' | b'@' | b'\\')
+        })
+    {
+        return None;
+    }
+    if let Some(rest) = authority.strip_prefix('[') {
+        let (addr, tail) = rest.split_once(']')?;
+        if addr != "::1" {
+            return None;
+        }
+        if tail.is_empty() {
+            Some(None)
+        } else {
+            let port = tail.strip_prefix(':')?;
+            Some(Some(port))
+        }
+    } else if let Some((host, port)) = authority.split_once(':') {
+        if port.contains(':') {
+            return None;
+        }
+        if host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" {
+            Some(Some(port))
+        } else {
+            None
+        }
+    } else if authority.eq_ignore_ascii_case("localhost") || authority == "127.0.0.1" {
+        Some(None)
+    } else {
+        None
+    }
+}
+
+fn is_allowed_loopback_host(host: &str, bound_port: u16) -> bool {
+    let Some(port_opt) = parse_loopback_authority(host) else {
+        return false;
+    };
+    match port_opt {
+        None => true,
+        Some(port) => {
+            !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().ok() == Some(bound_port)
+        }
+    }
+}
+
+fn is_allowed_loopback_origin(origin: &str) -> bool {
+    if origin.len() < 7 || !origin.is_char_boundary(7) {
+        return false;
+    }
+    if !origin[..7].eq_ignore_ascii_case("http://") {
+        return false;
+    }
+    let Some(port_opt) = parse_loopback_authority(&origin[7..]) else {
+        return false;
+    };
+    match port_opt {
+        None => true,
+        Some(port) => {
+            !port.is_empty()
+                && port.bytes().all(|b| b.is_ascii_digit())
+                && port.parse::<u16>().is_ok_and(|p| p > 0)
+        }
+    }
+}
+
+async fn read_request_headers(
+    reader: &mut BufReader<tokio::net::tcp::OwnedReadHalf>,
+) -> std::io::Result<Result<ParsedHeaders, (&'static str, &'static str)>> {
+    let mut content_length: usize = 0;
+    let mut seen_content_length = false;
+    let mut session_id: Option<String> = None;
+    let mut seen_session_id = false;
+    let mut protocol_version: Option<&'static str> = None;
+    let mut seen_protocol_version = false;
+    let mut host: Option<String> = None;
+    let mut origin: Option<String> = None;
+
+    for _ in 0..MAX_HEADER_LINES {
+        let mut line = String::new();
+        let n = reader.read_line(&mut line).await?;
+        if n == 0 || line == "\r\n" || line == "\n" {
+            break;
+        }
+        if let Some((name, value)) = line.split_once(':') {
+            let name_lower = name.trim().to_ascii_lowercase();
+            let val = value.trim();
+            match name_lower.as_str() {
+                "content-length" => {
+                    if seen_content_length {
+                        return Ok(Err(("400 Bad Request", "duplicate Content-Length header")));
+                    }
+                    seen_content_length = true;
+                    if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
+                        return Ok(Err(("400 Bad Request", "invalid Content-Length header")));
+                    }
+                    content_length = match val.parse::<usize>() {
+                        Ok(len) => len,
+                        Err(_) => {
+                            return Ok(Err(("400 Bad Request", "invalid Content-Length header")));
+                        }
+                    };
+                }
+                "mcp-session-id" => {
+                    if seen_session_id {
+                        return Ok(Err(("400 Bad Request", "duplicate Mcp-Session-Id header")));
+                    }
+                    seen_session_id = true;
+                    if !val.is_empty() {
+                        session_id = Some(val.to_owned());
+                    }
+                }
+                "mcp-protocol-version" => {
+                    if seen_protocol_version {
+                        return Ok(Err((
+                            "400 Bad Request",
+                            "duplicate MCP-Protocol-Version header",
+                        )));
+                    }
+                    seen_protocol_version = true;
+                    match find_supported_protocol_version(val) {
+                        Some(supported) => protocol_version = Some(supported),
+                        None => {
+                            return Ok(Err((
+                                "400 Bad Request",
+                                "unsupported MCP-Protocol-Version header",
+                            )));
+                        }
+                    }
+                }
+                "host" => {
+                    if host.is_some() {
+                        return Ok(Err(("400 Bad Request", "duplicate Host header")));
+                    }
+                    host = Some(val.to_owned());
+                }
+                "origin" => {
+                    if origin.is_some() {
+                        return Ok(Err(("400 Bad Request", "duplicate Origin header")));
+                    }
+                    origin = Some(val.to_owned());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(Ok(ParsedHeaders {
+        content_length,
+        session_id,
+        protocol_version,
+        host,
+        origin,
+    }))
+}
+
 async fn handle_http_connection(
     stream: TcpStream,
     state: Arc<HttpServerState>,
@@ -291,29 +466,55 @@ async fn handle_http_connection(
     let raw_target = parts.next().unwrap_or("/");
     let path = raw_target.split('?').next().unwrap_or("/");
 
-    let mut content_length: usize = 0;
-    let mut session_id: Option<String> = None;
-    for _ in 0..MAX_HEADER_LINES {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line).await?;
-        if n == 0 || line == "\r\n" || line == "\n" {
-            break;
+    let headers = match read_request_headers(&mut reader).await? {
+        Ok(parsed) => parsed,
+        Err((status, msg)) => {
+            return write_http_response(
+                &mut writer,
+                status,
+                None,
+                None,
+                Some(&json!({"error": msg})),
+            )
+            .await;
         }
-        if let Some((name, value)) = line.split_once(':') {
-            let name_lower = name.trim().to_ascii_lowercase();
-            let val = value.trim();
-            if name_lower == "content-length" {
-                content_length = val.parse::<usize>().unwrap_or(0);
-            } else if name_lower == "mcp-session-id" && !val.is_empty() {
-                session_id = Some(val.to_owned());
-            }
-        }
+    };
+
+    if let Some(ref host) = headers.host
+        && !is_allowed_loopback_host(host, state.local_addr.port())
+    {
+        return write_http_response(
+            &mut writer,
+            "403 Forbidden",
+            None,
+            None,
+            Some(&json!({"error": "forbidden Host header"})),
+        )
+        .await;
     }
+
+    if let Some(ref origin) = headers.origin
+        && !is_allowed_loopback_origin(origin)
+    {
+        return write_http_response(
+            &mut writer,
+            "403 Forbidden",
+            None,
+            None,
+            Some(&json!({"error": "forbidden Origin header"})),
+        )
+        .await;
+    }
+
+    let content_length = headers.content_length;
+    let session_id = headers.session_id;
+    let requested_protocol_version = headers.protocol_version;
 
     if content_length > dcc_cua_protocol::MAX_JSON_FRAME_BYTES {
         return write_http_response(
             &mut writer,
             "413 Payload Too Large",
+            None,
             None,
             Some(&json!({"error": "request body exceeds frame limit"})),
         )
@@ -334,22 +535,35 @@ async fn handle_http_connection(
                 "pid": std::process::id(),
                 "mcp_url": format!("http://{}/mcp", state.local_addr),
             });
-            write_http_response(&mut writer, "200 OK", None, Some(&payload)).await
+            write_http_response(&mut writer, "200 OK", None, None, Some(&payload)).await
         }
-        ("OPTIONS", "/mcp") => write_http_response(&mut writer, "204 No Content", None, None).await,
+        ("OPTIONS", "/mcp") => {
+            let version = requested_protocol_version.unwrap_or(LATEST_PROTOCOL_VERSION);
+            write_http_response(&mut writer, "204 No Content", None, Some(version), None).await
+        }
         ("DELETE", "/mcp") => {
-            if let Some(ref sid) = session_id {
-                state.delete_session(sid).await;
-            }
-            write_http_response(&mut writer, "204 No Content", None, None).await
+            let deleted_version = match session_id.as_deref() {
+                Some(sid) => state.delete_session(sid).await,
+                None => None,
+            };
+            let version = requested_protocol_version
+                .or(deleted_version)
+                .unwrap_or(LATEST_PROTOCOL_VERSION);
+            write_http_response(&mut writer, "204 No Content", None, Some(version), None).await
         }
         ("POST", "/mcp") => {
             let decoded: Value = match serde_json::from_slice(&body) {
                 Ok(v) => v,
                 Err(_) => {
                     let err = rpc_error(Value::Null, -32700, "Parse error");
-                    return write_http_response(&mut writer, "400 Bad Request", None, Some(&err))
-                        .await;
+                    return write_http_response(
+                        &mut writer,
+                        "400 Bad Request",
+                        None,
+                        None,
+                        Some(&err),
+                    )
+                    .await;
                 }
             };
             let (sid, server_arc) = match state.get_or_create_session(session_id.as_deref()).await {
@@ -360,10 +574,18 @@ async fn handle_http_connection(
                         &mut writer,
                         "500 Internal Server Error",
                         None,
+                        None,
                         Some(&err),
                     )
                     .await;
                 }
+            };
+
+            let has_initialize = match &decoded {
+                Value::Array(batch) => batch
+                    .iter()
+                    .any(|m| m.get("method").and_then(Value::as_str) == Some("initialize")),
+                msg => msg.get("method").and_then(Value::as_str) == Some("initialize"),
             };
 
             let mut server = server_arc.lock().await;
@@ -377,23 +599,47 @@ async fn handle_http_connection(
             } else if let Some(resp) = server.handle_rpc(decoded).await {
                 responses.push(resp);
             }
+            let response_protocol_version = if has_initialize {
+                server
+                    .negotiated_protocol_version
+                    .unwrap_or(LATEST_PROTOCOL_VERSION)
+            } else {
+                requested_protocol_version
+                    .or(server.negotiated_protocol_version)
+                    .unwrap_or(LATEST_PROTOCOL_VERSION)
+            };
             drop(server);
 
             if responses.is_empty() {
-                write_http_response(&mut writer, "202 Accepted", Some(&sid), None).await
+                write_http_response(
+                    &mut writer,
+                    "202 Accepted",
+                    Some(&sid),
+                    Some(response_protocol_version),
+                    None,
+                )
+                .await
             } else {
                 let payload = if responses.len() == 1 {
                     responses.remove(0)
                 } else {
                     Value::Array(responses)
                 };
-                write_http_response(&mut writer, "200 OK", Some(&sid), Some(&payload)).await
+                write_http_response(
+                    &mut writer,
+                    "200 OK",
+                    Some(&sid),
+                    Some(response_protocol_version),
+                    Some(&payload),
+                )
+                .await
             }
         }
         _ => {
             write_http_response(
                 &mut writer,
                 "404 Not Found",
+                None,
                 None,
                 Some(&json!({"error": "not found"})),
             )
@@ -406,6 +652,7 @@ async fn write_http_response(
     writer: &mut tokio::net::tcp::OwnedWriteHalf,
     status: &str,
     session_id: Option<&str>,
+    protocol_version: Option<&str>,
     body: Option<&Value>,
 ) -> std::io::Result<()> {
     let body_bytes = match body {
@@ -421,6 +668,9 @@ async fn write_http_response(
     }
     if let Some(sid) = session_id {
         header.push_str(&format!("Mcp-Session-Id: {sid}\r\n"));
+    }
+    if let Some(version) = protocol_version {
+        header.push_str(&format!("MCP-Protocol-Version: {version}\r\n"));
     }
     header.push_str("\r\n");
     writer.write_all(header.as_bytes()).await?;

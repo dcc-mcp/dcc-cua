@@ -74,6 +74,28 @@ use performance::McpPerformance;
 const PERFORMANCE_RESOURCE_URI: &str = "dcc-cua://connection/metrics";
 
 const SERVER_NAME: &str = "dcc-cua-task-automation";
+/// Supported MCP protocol revisions ordered newest-first for negotiation.
+pub(crate) const SUPPORTED_PROTOCOL_VERSIONS: &[&str] = &[
+    "2026-07-28",
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+];
+pub(crate) const LATEST_PROTOCOL_VERSION: &str = SUPPORTED_PROTOCOL_VERSIONS[0];
+
+pub(crate) fn find_supported_protocol_version(version: &str) -> Option<&'static str> {
+    SUPPORTED_PROTOCOL_VERSIONS
+        .iter()
+        .copied()
+        .find(|supported| *supported == version)
+}
+
+pub(crate) fn negotiate_protocol_version(requested: Option<&str>) -> &'static str {
+    requested
+        .and_then(find_supported_protocol_version)
+        .unwrap_or(LATEST_PROTOCOL_VERSION)
+}
 const MAX_PENDING_TASKS: usize = 64;
 const MAX_TTL_MINUTES: u64 = 24 * 60;
 const DEFAULT_TTL_MINUTES: u64 = 60;
@@ -331,6 +353,7 @@ struct TaskAuthorizationServer {
     owner_exit: Option<sidecarkit::ShutdownSignal>,
     journal: journal::Book,
     client_display_name: Option<String>,
+    negotiated_protocol_version: Option<&'static str>,
     host_route: crate::cli_args::HostRouteConfig,
     workflows: crate::workflow::WorkflowManager,
     extension_transport: Option<crate::extension_transport::ProviderListener>,
@@ -352,6 +375,7 @@ impl TaskAuthorizationServer {
             owner_exit: None,
             journal: Default::default(),
             client_display_name: None,
+            negotiated_protocol_version: None,
             host_route: crate::cli_args::HostRouteConfig::default(),
             workflows: crate::workflow::WorkflowManager::disabled(),
             extension_transport: None,
@@ -409,18 +433,22 @@ impl TaskAuthorizationServer {
             self.initialize_client(&params);
         }
         let result = match method {
-            "initialize" => Ok(json!({
-                "protocolVersion": params.get("protocolVersion").cloned().unwrap_or_else(|| json!("2024-11-05")),
-                "capabilities": {
-                    "tools": {"listChanged": false},
-                    "resources": {"subscribe": false, "listChanged": false}
-                },
-                "serverInfo": {
-                    "name": SERVER_NAME,
-                    "title": "DCC-CUA task automation",
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "description": "Start and operate exact bounded DCC-CUA tasks through the connected Agent Host."
-                },
+            "initialize" => {
+                let negotiated = negotiate_protocol_version(
+                    params.get("protocolVersion").and_then(Value::as_str),
+                );
+                self.negotiated_protocol_version = Some(negotiated);
+                Ok(json!({
+                    "protocolVersion": negotiated,
+                    "capabilities": server_capabilities(),
+                    "serverInfo": server_info(),
+                    "instructions": mcp_instructions()
+                }))
+            }
+            "server/discover" => Ok(json!({
+                "supportedProtocolVersions": SUPPORTED_PROTOCOL_VERSIONS,
+                "capabilities": server_capabilities(),
+                "serverInfo": server_info(),
                 "instructions": mcp_instructions()
             })),
             "ping" => Ok(json!({})),
@@ -2157,6 +2185,22 @@ fn rpc_result(id: Value, result: Value) -> Value {
 
 fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+fn server_capabilities() -> Value {
+    json!({
+        "tools": {"listChanged": false},
+        "resources": {"subscribe": false, "listChanged": false}
+    })
+}
+
+fn server_info() -> Value {
+    json!({
+        "name": SERVER_NAME,
+        "title": "DCC-CUA task automation",
+        "version": env!("CARGO_PKG_VERSION"),
+        "description": "Start and operate exact bounded DCC-CUA tasks through the connected Agent Host."
+    })
 }
 
 fn mcp_instructions() -> String {

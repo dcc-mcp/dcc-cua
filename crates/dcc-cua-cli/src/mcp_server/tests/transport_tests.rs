@@ -244,3 +244,108 @@ async fn terminal_initializes_connection_identity_before_the_first_tool_call() {
     future.await.unwrap();
     assert_eq!(published(&path)["shutdown"]["cleanup_status"], "completed");
 }
+
+#[rstest]
+#[tokio::test]
+async fn server_discover_works_on_fresh_stdio_and_http_connections() {
+    // 1. Fresh stdio connection (before any initialize call).
+    let temporary = tempfile::tempdir().unwrap();
+    let path = temporary.path().canonicalize().unwrap().join("connections");
+    let server = isolated_server(&path);
+    let bytes = b"{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"server/discover\",\"params\":{}}\n";
+    let mut input = BufReader::new(&bytes[..]);
+    let mut output = Vec::new();
+    run_connection(server, &mut input, &mut output, Framing::Mcp)
+        .await
+        .unwrap();
+    let stdio_resp: Value = serde_json::from_slice(&output).unwrap();
+    let stdio_result = &stdio_resp["result"];
+    assert_eq!(
+        stdio_result["supportedProtocolVersions"],
+        serde_json::json!(SUPPORTED_PROTOCOL_VERSIONS)
+    );
+    assert_eq!(stdio_result["capabilities"], server_capabilities());
+    assert_eq!(stdio_result["serverInfo"], server_info());
+    assert!(
+        stdio_result["instructions"]
+            .as_str()
+            .is_some_and(|s| !s.is_empty())
+    );
+    let record = published(&path);
+    assert_eq!(record["state"], "closed");
+    assert!(record["initialized_at_unix_ms"].is_null());
+
+    // 2. Fresh Streamable HTTP connection (before any initialize call).
+    let guard = http_server::McpHttpServerGuard::start(http_server::McpHttpConfig {
+        bind_addr: "127.0.0.1:0".to_owned(),
+        host_endpoint: "test-host-endpoint".to_owned(),
+        discovery_path: None,
+    })
+    .await
+    .unwrap();
+    let addr = guard.local_addr();
+    let body = serde_json::to_string(&serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 10,
+        "method": "server/discover",
+        "params": {}
+    }))
+    .unwrap();
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream
+        .write_all(
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .await
+        .unwrap();
+    let mut raw = String::new();
+    tokio::io::AsyncReadExt::read_to_string(&mut stream, &mut raw)
+        .await
+        .unwrap();
+    let (head, http_body) = raw.split_once("\r\n\r\n").unwrap();
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+    assert!(
+        head.lines().any(|line| {
+            line.split_once(':').is_some_and(|(k, v)| {
+                k.eq_ignore_ascii_case("mcp-protocol-version")
+                    && v.trim() == LATEST_PROTOCOL_VERSION
+            })
+        }),
+        "expected MCP-Protocol-Version: {LATEST_PROTOCOL_VERSION}, got head={head}"
+    );
+    let http_resp: Value = serde_json::from_str(http_body).unwrap();
+    assert_eq!(http_resp["result"], *stdio_result);
+}
+
+#[rstest]
+#[case("2026-07-28", "2026-07-28")]
+#[case("2025-11-25", "2025-11-25")]
+#[case("2025-06-18", "2025-06-18")]
+#[case("2025-03-26", "2025-03-26")]
+#[case("2024-11-05", "2024-11-05")]
+#[case("2099-99-99", LATEST_PROTOCOL_VERSION)]
+#[case("invalid-version", LATEST_PROTOCOL_VERSION)]
+#[tokio::test]
+async fn initialize_negotiates_only_supported_protocol_versions(
+    #[case] requested: &str,
+    #[case] expected: &str,
+) {
+    let mut server = super::test_server();
+    let resp = server
+        .handle_rpc(serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": requested}
+        }))
+        .await
+        .unwrap();
+    assert_eq!(resp["result"]["protocolVersion"], expected);
+    assert_eq!(resp["result"]["capabilities"], server_capabilities());
+    assert_eq!(resp["result"]["serverInfo"], server_info());
+    assert_eq!(server.negotiated_protocol_version, Some(expected));
+}

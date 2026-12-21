@@ -22,20 +22,33 @@ async fn send_raw_http(addr: std::net::SocketAddr, request: &str) -> (String, St
     (head.to_owned(), body.to_owned())
 }
 
-#[rstest]
-#[tokio::test]
-async fn host_mcp_http_serves_health_initialize_tools_list_and_cleans_discovery() {
+fn header_value(head: &str, name: &str) -> Option<String> {
+    head.lines().find_map(|line| {
+        let (k, v) = line.split_once(':')?;
+        k.eq_ignore_ascii_case(name).then(|| v.trim().to_owned())
+    })
+}
+
+async fn start_test_server() -> (McpHttpServerGuard, std::net::SocketAddr, tempfile::TempDir) {
     let dir = tempfile::tempdir().expect("tempdir");
     let discovery_path = dir.path().join("cua-mcp.json");
     let config = McpHttpConfig {
         bind_addr: "127.0.0.1:0".to_owned(),
         host_endpoint: "test-host-endpoint".to_owned(),
-        discovery_path: Some(discovery_path.clone()),
+        discovery_path: Some(discovery_path),
     };
     let guard = McpHttpServerGuard::start(config)
         .await
         .expect("start mcp http server");
     let addr = guard.local_addr();
+    (guard, addr, dir)
+}
+
+#[rstest]
+#[tokio::test]
+async fn host_mcp_http_serves_health_initialize_tools_list_and_cleans_discovery() {
+    let (guard, addr, dir) = start_test_server().await;
+    let discovery_path = dir.path().join("cua-mcp.json");
 
     // 1. Discovery file is written with live port and matching URL.
     let raw_disc = std::fs::read_to_string(&discovery_path).expect("read discovery");
@@ -76,16 +89,14 @@ async fn host_mcp_http_serves_health_initialize_tools_list_and_cleans_discovery(
     )
     .await;
     assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
-    let session_id = head
-        .lines()
-        .find_map(|line| {
-            let (k, v) = line.split_once(':')?;
-            k.eq_ignore_ascii_case("mcp-session-id")
-                .then(|| v.trim().to_owned())
-        })
-        .expect("Mcp-Session-Id header");
+    let session_id = header_value(&head, "mcp-session-id").expect("Mcp-Session-Id header");
+    assert_eq!(
+        header_value(&head, "mcp-protocol-version").as_deref(),
+        Some("2025-03-26")
+    );
     let init_resp: Value = serde_json::from_str(&body).expect("init json");
     assert_eq!(init_resp["id"], 1);
+    assert_eq!(init_resp["result"]["protocolVersion"], "2025-03-26");
     assert!(init_resp["result"]["serverInfo"]["name"].is_string());
 
     // 4. POST /mcp tools/list reuses session and returns tool catalog.
@@ -105,6 +116,10 @@ async fn host_mcp_http_serves_health_initialize_tools_list_and_cleans_discovery(
     )
     .await;
     assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+    assert_eq!(
+        header_value(&head, "mcp-protocol-version").as_deref(),
+        Some("2025-03-26")
+    );
     let list_resp: Value = serde_json::from_str(&body).expect("tools/list json");
     assert!(
         list_resp["result"]["tools"]
@@ -116,4 +131,204 @@ async fn host_mcp_http_serves_health_initialize_tools_list_and_cleans_discovery(
     // 5. Dropping the guard cleans up the discovery file.
     drop(guard);
     assert!(!discovery_path.exists());
+}
+
+#[rstest]
+#[tokio::test]
+async fn host_mcp_http_rejects_cross_origin_and_forged_host_headers() {
+    let (_guard, addr, _dir) = start_test_server().await;
+    let init_body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2025-11-25"}
+    }))
+    .unwrap();
+
+    // Establish a legitimate session first (no Origin header).
+    let (head, _) = send_raw_http(
+        addr,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{init_body}",
+            init_body.len()
+        ),
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+    let session_id = header_value(&head, "mcp-session-id").expect("session id");
+
+    // Cross-origin and forged Host requests must fail with 403 before session lookup / RPC.
+    for req in [
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nOrigin: https://evil.example\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{init_body}",
+            init_body.len()
+        ),
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: evil.example\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{init_body}",
+            init_body.len()
+        ),
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{init_body}",
+            addr.port().wrapping_add(1),
+            init_body.len()
+        ),
+        format!(
+            "DELETE /mcp HTTP/1.1\r\nHost: {addr}\r\nOrigin: https://evil.example\r\nMcp-Session-Id: {session_id}\r\nConnection: close\r\n\r\n"
+        ),
+        format!(
+            "DELETE /mcp HTTP/1.1\r\nHost: evil.example\r\nMcp-Session-Id: {session_id}\r\nConnection: close\r\n\r\n"
+        ),
+        format!(
+            "OPTIONS /mcp HTTP/1.1\r\nHost: {addr}\r\nOrigin: https://evil.example\r\nConnection: close\r\n\r\n"
+        ),
+        "OPTIONS /mcp HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n".to_owned(),
+        "GET /health HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n".to_owned(),
+    ] {
+        let (head, _) = send_raw_http(addr, &req).await;
+        assert!(
+            head.starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 for req={req:?}, got head={head:?}"
+        );
+        assert!(header_value(&head, "mcp-session-id").is_none());
+    }
+
+    // Rejected non-loopback Origin/Host values must also reject spoofed prefixes/userinfo/schemes.
+    for bad_origin in [
+        "null",
+        "https://127.0.0.1",
+        "http://127.0.0.1.evil.example",
+        "http://localhost@evil.example",
+        "http://127.0.0.1:8080/path",
+    ] {
+        let (head, _) = send_raw_http(
+            addr,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nOrigin: {bad_origin}\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            ),
+        )
+        .await;
+        assert!(
+            head.starts_with("HTTP/1.1 403 Forbidden"),
+            "expected 403 for Origin={bad_origin}, got head={head:?}"
+        );
+    }
+
+    // Explicit loopback Origin succeeds and existing session remained intact after rejected DELETEs.
+    let ping_body =
+        serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 2, "method": "ping"})).unwrap();
+    for good_origin in [
+        format!("http://127.0.0.1:{}", addr.port()),
+        "http://localhost:3000".to_owned(),
+        format!("http://[::1]:{}", addr.port()),
+    ] {
+        let (head, body) = send_raw_http(
+            addr,
+            &format!(
+                "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nOrigin: {good_origin}\r\nMcp-Session-Id: {session_id}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ping_body}",
+                ping_body.len()
+            ),
+        )
+        .await;
+        assert!(
+            head.starts_with("HTTP/1.1 200 OK"),
+            "expected 200 for Origin={good_origin}, got head={head:?}"
+        );
+        assert_eq!(
+            header_value(&head, "mcp-session-id").as_deref(),
+            Some(session_id.as_str())
+        );
+        assert_eq!(
+            header_value(&head, "mcp-protocol-version").as_deref(),
+            Some("2025-11-25")
+        );
+        let resp: Value = serde_json::from_str(&body).expect("ping json");
+        assert_eq!(resp["id"], 2);
+    }
+
+    // Legitimate DELETE succeeds and echoes the session's protocol version.
+    let (head, _) = send_raw_http(
+        addr,
+        &format!(
+            "DELETE /mcp HTTP/1.1\r\nHost: localhost:{}\r\nOrigin: http://127.0.0.1:{}\r\nMcp-Session-Id: {session_id}\r\nConnection: close\r\n\r\n",
+            addr.port(),
+            addr.port()
+        ),
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 204 No Content"), "head={head}");
+    assert_eq!(
+        header_value(&head, "mcp-protocol-version").as_deref(),
+        Some("2025-11-25")
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn host_mcp_http_rejects_duplicate_and_invalid_transport_headers() {
+    let (_guard, addr, _dir) = start_test_server().await;
+    let body =
+        serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 1, "method": "ping"})).unwrap();
+    let len = body.len();
+
+    for req in [
+        // Duplicate Mcp-Session-Id
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMcp-Session-Id: s1\r\nMcp-Session-Id: s2\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+        ),
+        // Duplicate MCP-Protocol-Version
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMCP-Protocol-Version: 2025-03-26\r\nMCP-Protocol-Version: 2025-11-25\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+        ),
+        // Duplicate Content-Length
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Length: {len}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+        ),
+        // Duplicate Host
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nHost: {addr}\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+        ),
+        // Duplicate Origin
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://127.0.0.1\r\nOrigin: http://localhost\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+        ),
+        // Malformed Content-Length values
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Length: abc\r\nConnection: close\r\n\r\n"
+        ),
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Length: +2\r\nConnection: close\r\n\r\n{{}}"
+        ),
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Length: -1\r\nConnection: close\r\n\r\n"
+        ),
+        // Unsupported / empty MCP-Protocol-Version
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMCP-Protocol-Version: 2099-01-01\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+        ),
+        format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMCP-Protocol-Version: \r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+        ),
+    ] {
+        let (head, _) = send_raw_http(addr, &req).await;
+        assert!(
+            head.starts_with("HTTP/1.1 400 Bad Request"),
+            "expected 400 for req={req:?}, got head={head:?}"
+        );
+    }
+
+    // Valid MCP-Protocol-Version header is accepted and echoed.
+    let (head, resp_body) = send_raw_http(
+        addr,
+        &format!(
+            "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMCP-Protocol-Version: 2025-11-25\r\nContent-Type: application/json\r\nContent-Length: {len}\r\nConnection: close\r\n\r\n{body}"
+        ),
+    )
+    .await;
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+    assert_eq!(
+        header_value(&head, "mcp-protocol-version").as_deref(),
+        Some("2025-11-25")
+    );
+    let resp: Value = serde_json::from_str(&resp_body).expect("ping json");
+    assert_eq!(resp["id"], 1);
 }
