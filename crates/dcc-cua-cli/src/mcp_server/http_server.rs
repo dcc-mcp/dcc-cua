@@ -18,19 +18,30 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
-use uuid::Uuid;
 
 use crate::cli_args::{HostRouteConfig, HostRouteMode};
 
 use super::{
-    LATEST_PROTOCOL_VERSION, TaskAuthorizationServer, find_supported_protocol_version, rpc_error,
-    rpc_result, server_discover_result, workflows,
+    LATEST_PROTOCOL_VERSION, SUPPORTED_PROTOCOL_VERSIONS, TaskAuthorizationServer,
+    find_supported_protocol_version, rpc_error, rpc_result, server_discover_result, workflows,
 };
 
 const DEFAULT_BIND_ADDR: &str = "127.0.0.1:0";
 const MAX_HTTP_SESSIONS: usize = 64;
 const SESSION_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_HEADER_LINES: usize = 64;
+
+/// Stable session id used by sessionless modern clients. Protocol revisions
+/// from `2026-07-28` removed `Mcp-Session-Id`, but task state (proposals and
+/// negotiated version) still lives in a `TaskAuthorizationServer`. Funnelling
+/// sessionless traffic through one shared session keeps `start_task` and the
+/// follow-up `task_status` / `dcc_cua_task_call` on the same state while
+/// legacy clients that send an explicit id keep their isolated session.
+const SESSIONLESS_TASK_SESSION_ID: &str = "__sessionless_tasks__";
+
+/// JSON-RPC error codes from the MCP 2026-07-28 transport contract.
+const ERR_HEADER_MISMATCH: i64 = -32020;
+const ERR_UNSUPPORTED_PROTOCOL_VERSION: i64 = -32022;
 
 /// Configuration for the embedded Streamable HTTP `/mcp` listener in `dcc-cua host`.
 #[derive(Debug, Clone)]
@@ -121,16 +132,22 @@ impl HttpServerState {
         let mut sessions = self.sessions.lock().await;
         sessions.retain(|_, slot| now.saturating_duration_since(slot.last_used) < SESSION_IDLE_TTL);
 
-        if let Some(id) = requested_id
-            && let Some(slot) = sessions.get_mut(id)
-        {
+        // Sessionless modern clients omit Mcp-Session-Id; funnel them through a
+        // single stable session so task state (proposals / negotiated version)
+        // survives between start_task and the follow-up status/call requests.
+        let session_key = requested_id
+            .filter(|id| !id.trim().is_empty())
+            .unwrap_or(SESSIONLESS_TASK_SESSION_ID);
+
+        if let Some(slot) = sessions.get_mut(session_key) {
             slot.last_used = now;
-            return Ok((id.to_owned(), Arc::clone(&slot.server)));
+            return Ok((session_key.to_owned(), Arc::clone(&slot.server)));
         }
 
         if sessions.len() >= MAX_HTTP_SESSIONS
             && let Some(oldest_key) = sessions
                 .iter()
+                .filter(|(k, _)| k.as_str() != SESSIONLESS_TASK_SESSION_ID)
                 .min_by_key(|(_, slot)| slot.last_used)
                 .map(|(k, _)| k.clone())
         {
@@ -145,19 +162,15 @@ impl HttpServerState {
         if let Ok(policy) = workflows::startup_policy() {
             server.workflows = policy;
         }
-        let session_id = requested_id
-            .filter(|id| !id.trim().is_empty())
-            .map(str::to_owned)
-            .unwrap_or_else(|| Uuid::new_v4().to_string());
         let arc = Arc::new(Mutex::new(server));
         sessions.insert(
-            session_id.clone(),
+            session_key.to_owned(),
             SessionSlot {
                 server: Arc::clone(&arc),
                 last_used: now,
             },
         );
-        Ok((session_id, arc))
+        Ok((session_key.to_owned(), arc))
     }
 
     async fn delete_session(&self, session_id: &str) -> Option<&'static str> {
@@ -380,7 +393,7 @@ fn is_allowed_loopback_origin(origin: &str) -> bool {
 
 async fn read_request_headers(
     reader: &mut BufReader<tokio::net::tcp::OwnedReadHalf>,
-) -> std::io::Result<Result<ParsedHeaders, (&'static str, &'static str)>> {
+) -> std::io::Result<Result<ParsedHeaders, (&'static str, Value)>> {
     let mut content_length: usize = 0;
     let mut seen_content_length = false;
     let mut session_id: Option<String> = None;
@@ -407,27 +420,42 @@ async fn read_request_headers(
             match name_lower.as_str() {
                 "content-length" => {
                     if seen_content_length {
-                        return Ok(Err(("400 Bad Request", "duplicate Content-Length header")));
+                        return Ok(Err((
+                            "400 Bad Request",
+                            json!({"error": "duplicate Content-Length header"}),
+                        )));
                     }
                     seen_content_length = true;
                     if val.is_empty() || !val.bytes().all(|b| b.is_ascii_digit()) {
-                        return Ok(Err(("400 Bad Request", "invalid Content-Length header")));
+                        return Ok(Err((
+                            "400 Bad Request",
+                            json!({"error": "invalid Content-Length header"}),
+                        )));
                     }
                     content_length = match val.parse::<usize>() {
                         Ok(len) => len,
                         Err(_) => {
-                            return Ok(Err(("400 Bad Request", "invalid Content-Length header")));
+                            return Ok(Err((
+                                "400 Bad Request",
+                                json!({"error": "invalid Content-Length header"}),
+                            )));
                         }
                     };
                 }
                 "mcp-session-id" => {
                     if seen_session_id {
-                        return Ok(Err(("400 Bad Request", "duplicate Mcp-Session-Id header")));
+                        return Ok(Err((
+                            "400 Bad Request",
+                            json!({"error": "duplicate Mcp-Session-Id header"}),
+                        )));
                     }
                     seen_session_id = true;
                     if !val.is_empty() {
                         if !val.bytes().all(|b| (0x21..=0x7E).contains(&b)) {
-                            return Ok(Err(("400 Bad Request", "invalid Mcp-Session-Id header")));
+                            return Ok(Err((
+                                "400 Bad Request",
+                                json!({"error": "invalid Mcp-Session-Id header"}),
+                            )));
                         }
                         session_id = Some(val.to_owned());
                     }
@@ -436,29 +464,49 @@ async fn read_request_headers(
                     if seen_protocol_version {
                         return Ok(Err((
                             "400 Bad Request",
-                            "duplicate MCP-Protocol-Version header",
+                            json!({"error": "duplicate MCP-Protocol-Version header"}),
                         )));
                     }
                     seen_protocol_version = true;
                     match find_supported_protocol_version(val) {
                         Some(supported) => protocol_version = Some(supported),
                         None => {
+                            // MCP 2026-07-28: unsupported version -> JSON-RPC
+                            // UnsupportedProtocolVersionError (-32022) carrying
+                            // the supported versions so the client can retry.
                             return Ok(Err((
                                 "400 Bad Request",
-                                "unsupported MCP-Protocol-Version header",
+                                json!({
+                                    "jsonrpc": "2.0",
+                                    "id": Value::Null,
+                                    "error": {
+                                        "code": ERR_UNSUPPORTED_PROTOCOL_VERSION,
+                                        "message": "Unsupported protocol version",
+                                        "data": {
+                                            "supported": SUPPORTED_PROTOCOL_VERSIONS,
+                                            "requested": val,
+                                        },
+                                    },
+                                }),
                             )));
                         }
                     }
                 }
                 "host" => {
                     if host.is_some() {
-                        return Ok(Err(("400 Bad Request", "duplicate Host header")));
+                        return Ok(Err((
+                            "400 Bad Request",
+                            json!({"error": "duplicate Host header"}),
+                        )));
                     }
                     host = Some(val.to_owned());
                 }
                 "origin" => {
                     if origin.is_some() {
-                        return Ok(Err(("400 Bad Request", "duplicate Origin header")));
+                        return Ok(Err((
+                            "400 Bad Request",
+                            json!({"error": "duplicate Origin header"}),
+                        )));
                     }
                     origin = Some(val.to_owned());
                 }
@@ -470,7 +518,7 @@ async fn read_request_headers(
     if !terminated {
         return Ok(Err((
             "431 Request Header Fields Too Large",
-            "too many request headers",
+            json!({"error": "too many request headers"}),
         )));
     }
 
@@ -495,6 +543,38 @@ fn is_stateless_discover(decoded: &Value) -> bool {
     }
 }
 
+/// Return the first `io.modelcontextprotocol/protocolVersion` carried in a
+/// message's `params._meta`, if any. Modern (2026-07-28) requests may carry
+/// this in the body; legacy requests omit it.
+fn body_protocol_version(message: &Value) -> Option<&str> {
+    message
+        .get("params")?
+        .get("_meta")?
+        .get("io.modelcontextprotocol/protocolVersion")?
+        .as_str()
+}
+
+/// When a request declares a modern protocol version through the header,
+/// MCP 2026-07-28 requires the body's `_meta` protocol version (when present)
+/// to agree. A conflict is a `HeaderMismatch` (-32020) error. Legacy requests
+/// without a modern header keep the optional-metadata behavior unchanged.
+fn header_body_version_mismatch(decoded: &Value, header_version: Option<&str>) -> bool {
+    let Some(header_version) = header_version else {
+        return false;
+    };
+    // Only modern revisions define body `_meta` protocol version agreement.
+    if header_version != "2026-07-28" {
+        return false;
+    }
+    let versions = match decoded {
+        Value::Array(batch) => batch.iter().filter_map(body_protocol_version).collect::<Vec<_>>(),
+        msg => body_protocol_version(msg).into_iter().collect(),
+    };
+    versions
+        .iter()
+        .any(|body_version| *body_version != header_version)
+}
+
 async fn handle_http_connection(
     stream: TcpStream,
     state: Arc<HttpServerState>,
@@ -513,15 +593,8 @@ async fn handle_http_connection(
 
     let headers = match read_request_headers(&mut reader).await? {
         Ok(parsed) => parsed,
-        Err((status, msg)) => {
-            return write_http_response(
-                &mut writer,
-                status,
-                None,
-                None,
-                Some(&json!({"error": msg})),
-            )
-            .await;
+        Err((status, error_body)) => {
+            return write_http_response(&mut writer, status, None, None, Some(&error_body)).await;
         }
     };
 
@@ -611,6 +684,25 @@ async fn handle_http_connection(
                     .await;
                 }
             };
+            // MCP 2026-07-28: a modern MCP-Protocol-Version header must agree
+            // with the body's `_meta` protocol version when that field is
+            // present. Reject conflicts (-32020) before any dispatch path.
+            if header_body_version_mismatch(&decoded, requested_protocol_version) {
+                let err = rpc_error(
+                    Value::Null,
+                    ERR_HEADER_MISMATCH,
+                    "HeaderMismatch: MCP-Protocol-Version header does not match body _meta protocolVersion",
+                );
+                return write_http_response(
+                    &mut writer,
+                    "400 Bad Request",
+                    None,
+                    None,
+                    Some(&err),
+                )
+                .await;
+            }
+
             if session_id.is_none() && is_stateless_discover(&decoded) {
                 let payload = match &decoded {
                     Value::Array(batch) => Value::Array(

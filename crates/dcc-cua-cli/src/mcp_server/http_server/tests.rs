@@ -616,3 +616,113 @@ async fn host_mcp_http_stateless_discover_does_not_create_or_evict_sessions() {
         Some("2025-11-25")
     );
 }
+
+#[rstest]
+#[tokio::test]
+async fn host_mcp_http_unsupported_version_returns_jsonrpc_error() {
+    let (_guard, addr, _dir) = start_test_server().await;
+    let body =
+        serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 7, "method": "ping"})).unwrap();
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMCP-Protocol-Version: 2099-01-01\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let (head, resp_body) = send_raw_http(addr, &req).await;
+    assert!(head.starts_with("HTTP/1.1 400 Bad Request"), "head={head}");
+    let resp: Value = serde_json::from_str(&resp_body).expect("error json");
+    assert_eq!(resp["jsonrpc"], "2.0");
+    assert_eq!(resp["error"]["code"], -32022);
+    assert_eq!(resp["error"]["message"], "Unsupported protocol version");
+    let supported = resp["error"]["data"]["supported"]
+        .as_array()
+        .expect("supported array");
+    assert!(supported.contains(&json!(LATEST_PROTOCOL_VERSION)));
+    assert_eq!(resp["error"]["data"]["requested"], "2099-01-01");
+}
+
+#[rstest]
+#[tokio::test]
+async fn host_mcp_http_rejects_header_body_protocol_version_mismatch() {
+    let (_guard, addr, _dir) = start_test_server().await;
+
+    // Header says 2026-07-28 but body metadata says 2025-11-25 -> -32020,
+    // even on the stateless server/discover fast path.
+    let mismatch_body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "server/discover",
+        "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2025-11-25"}}
+    }))
+    .unwrap();
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMCP-Protocol-Version: 2026-07-28\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{mismatch_body}",
+        mismatch_body.len()
+    );
+    let (head, resp_body) = send_raw_http(addr, &req).await;
+    assert!(head.starts_with("HTTP/1.1 400 Bad Request"), "head={head}");
+    let resp: Value = serde_json::from_str(&resp_body).expect("error json");
+    assert_eq!(resp["error"]["code"], -32020);
+
+    // Matching header and body metadata still succeeds.
+    let matching_body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 2,
+        "method": "server/discover",
+        "params": {"_meta": {"io.modelcontextprotocol/protocolVersion": "2026-07-28"}}
+    }))
+    .unwrap();
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMCP-Protocol-Version: 2026-07-28\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{matching_body}",
+        matching_body.len()
+    );
+    let (head, resp_body) = send_raw_http(addr, &req).await;
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+    let resp: Value = serde_json::from_str(&resp_body).expect("discover json");
+    assert_eq!(resp["id"], 2);
+    assert!(resp["result"]["supportedVersions"].is_array());
+}
+
+#[rstest]
+#[tokio::test]
+async fn host_mcp_http_sessionless_requests_preserve_state() {
+    let (_guard, addr, _dir) = start_test_server().await;
+
+    // A sessionless modern request negotiates a non-default version.
+    let init_body = serde_json::to_string(&json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {"protocolVersion": "2025-03-26"}
+    }))
+    .unwrap();
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMCP-Protocol-Version: 2025-03-26\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{init_body}",
+        init_body.len()
+    );
+    let (head, _) = send_raw_http(addr, &req).await;
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+    let session_id = header_value(&head, "mcp-session-id").expect("session id");
+
+    // A second sessionless request must reuse the same server instance: no
+    // new session id and the negotiated version is retained instead of
+    // falling back to the latest version. This mirrors task-state continuity
+    // (start_task -> task_status) for clients that omit Mcp-Session-Id.
+    let ping_body =
+        serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 2, "method": "ping"})).unwrap();
+    let req = format!(
+        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ping_body}",
+        ping_body.len()
+    );
+    let (head, _) = send_raw_http(addr, &req).await;
+    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
+    assert_eq!(
+        header_value(&head, "mcp-session-id").as_deref(),
+        Some(session_id.as_str()),
+        "sessionless requests must reuse the shared session"
+    );
+    assert_eq!(
+        header_value(&head, "mcp-protocol-version").as_deref(),
+        Some("2025-03-26"),
+        "negotiated version must be retained across sessionless requests"
+    );
+}
