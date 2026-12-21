@@ -352,6 +352,12 @@ struct TaskAuthorizationServer {
 }
 
 impl TaskAuthorizationServer {
+    /// Whether this server holds at least one non-revoked task proposal.
+    /// Used by the HTTP transport to avoid evicting a session with live tasks.
+    pub(crate) fn has_active_proposals(&self) -> bool {
+        self.proposals.values().any(|proposal| !proposal.revoked)
+    }
+
     fn automatic() -> Self {
         let (issuer, authorization_host) = dcc_cua_host::trusted_task_authorization_broker();
         Self {

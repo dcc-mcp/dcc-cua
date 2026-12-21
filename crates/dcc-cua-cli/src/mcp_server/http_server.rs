@@ -18,6 +18,7 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::Mutex;
 use tokio::task::JoinHandle;
+use uuid::Uuid;
 
 use crate::cli_args::{HostRouteConfig, HostRouteMode};
 
@@ -31,12 +32,14 @@ const MAX_HTTP_SESSIONS: usize = 64;
 const SESSION_IDLE_TTL: Duration = Duration::from_secs(30 * 60);
 const MAX_HEADER_LINES: usize = 64;
 
-/// Stable session id used by sessionless modern clients. Protocol revisions
-/// from `2026-07-28` removed `Mcp-Session-Id`, but task state (proposals and
-/// negotiated version) still lives in a `TaskAuthorizationServer`. Funnelling
-/// sessionless traffic through one shared session keeps `start_task` and the
-/// follow-up `task_status` / `dcc_cua_task_call` on the same state while
-/// legacy clients that send an explicit id keep their isolated session.
+/// Internal key for the shared session used only by modern (2026-07-28)
+/// sessionless traffic. The 2026-07-28 revision removed `Mcp-Session-Id`, but
+/// task state (proposals and negotiated version) still lives in a
+/// `TaskAuthorizationServer`. Funnelling modern sessionless requests through
+/// one shared session keeps `start_task` and the follow-up `task_status` /
+/// `dcc_cua_task_call` on the same state. This key is internal: it is never
+/// echoed as `Mcp-Session-Id` and clients cannot delete it. Legacy clients
+/// that omit the id keep an isolated per-request UUID session.
 const SESSIONLESS_TASK_SESSION_ID: &str = "__sessionless_tasks__";
 
 /// JSON-RPC error codes from the MCP 2026-07-28 transport contract.
@@ -107,6 +110,16 @@ pub(crate) fn mcp_http_disabled_by_env() -> bool {
 struct SessionSlot {
     server: Arc<Mutex<TaskAuthorizationServer>>,
     last_used: Instant,
+    /// True for the internal shared session used by modern sessionless
+    /// traffic. Such slots are never echoed to clients and cannot be deleted.
+    shared: bool,
+}
+
+/// Whether an idle session slot should be evicted. The shared session is kept
+/// alive past the idle TTL while it still holds active task proposals, so a
+/// long-running task cannot lose its state to housekeeping.
+fn should_evict_idle_session(shared: bool, has_active_proposals: bool, idle: Duration) -> bool {
+    idle >= SESSION_IDLE_TTL && !(shared && has_active_proposals)
 }
 
 struct HttpServerState {
@@ -124,30 +137,63 @@ impl HttpServerState {
         }
     }
 
+    /// Resolve the server for a request. `shared` is true only for modern
+    /// (2026-07-28) requests that omit `Mcp-Session-Id`; those funnel through
+    /// one stable internal session so task state survives across requests.
+    /// Legacy requests without an id keep an isolated per-request UUID.
+    ///
+    /// Returns `(session_id_to_echo, server)`. The internal shared key is
+    /// never echoed to the client (`None`).
     async fn get_or_create_session(
         &self,
         requested_id: Option<&str>,
-    ) -> Result<(String, Arc<Mutex<TaskAuthorizationServer>>), String> {
+        shared: bool,
+    ) -> Result<(Option<String>, Arc<Mutex<TaskAuthorizationServer>>), String> {
         let now = Instant::now();
         let mut sessions = self.sessions.lock().await;
-        sessions.retain(|_, slot| now.saturating_duration_since(slot.last_used) < SESSION_IDLE_TTL);
 
-        // Sessionless modern clients omit Mcp-Session-Id; funnel them through a
-        // single stable session so task state (proposals / negotiated version)
-        // survives between start_task and the follow-up status/call requests.
-        let session_key = requested_id
-            .filter(|id| !id.trim().is_empty())
-            .unwrap_or(SESSIONLESS_TASK_SESSION_ID);
+        // Evict idle sessions, but never evict the shared session while it
+        // still holds active task proposals (that would lose live task state).
+        let mut evict = Vec::new();
+        for (key, slot) in sessions.iter() {
+            let idle = now.saturating_duration_since(slot.last_used);
+            if idle < SESSION_IDLE_TTL {
+                continue;
+            }
+            let has_active = if slot.shared {
+                slot.server.lock().await.has_active_proposals()
+            } else {
+                false
+            };
+            if should_evict_idle_session(slot.shared, has_active, idle) {
+                evict.push(key.clone());
+            }
+        }
+        for key in evict {
+            sessions.remove(&key);
+        }
 
-        if let Some(slot) = sessions.get_mut(session_key) {
+        let (session_key, echo_id) = match requested_id.filter(|id| !id.trim().is_empty()) {
+            Some(id) => (id.to_owned(), Some(id.to_owned())),
+            // Modern sessionless: internal key only, never echoed to the client.
+            None if shared => (SESSIONLESS_TASK_SESSION_ID.to_owned(), None),
+            // Legacy no-id request: allocate an isolated UUID and echo it so the
+            // client can establish a session (original behavior).
+            None => {
+                let id = Uuid::new_v4().to_string();
+                (id.clone(), Some(id))
+            }
+        };
+
+        if let Some(slot) = sessions.get_mut(&session_key) {
             slot.last_used = now;
-            return Ok((session_key.to_owned(), Arc::clone(&slot.server)));
+            return Ok((echo_id, Arc::clone(&slot.server)));
         }
 
         if sessions.len() >= MAX_HTTP_SESSIONS
             && let Some(oldest_key) = sessions
                 .iter()
-                .filter(|(k, _)| k.as_str() != SESSIONLESS_TASK_SESSION_ID)
+                .filter(|(_, slot)| !slot.shared)
                 .min_by_key(|(_, slot)| slot.last_used)
                 .map(|(k, _)| k.clone())
         {
@@ -164,18 +210,28 @@ impl HttpServerState {
         }
         let arc = Arc::new(Mutex::new(server));
         sessions.insert(
-            session_key.to_owned(),
+            session_key,
             SessionSlot {
                 server: Arc::clone(&arc),
                 last_used: now,
+                shared,
             },
         );
-        Ok((session_key.to_owned(), arc))
+        Ok((echo_id, arc))
     }
 
+    /// Delete a client-owned session by id. The internal shared session key is
+    /// never exposed to clients, so a `DELETE /mcp` carrying it is rejected.
     async fn delete_session(&self, session_id: &str) -> Option<&'static str> {
+        if session_id == SESSIONLESS_TASK_SESSION_ID {
+            return None;
+        }
         let removed = {
             let mut sessions = self.sessions.lock().await;
+            let is_shared = sessions.get(session_id).is_some_and(|slot| slot.shared);
+            if is_shared {
+                return None;
+            }
             sessions.remove(session_id)
         };
         if let Some(slot) = removed {
@@ -567,7 +623,10 @@ fn header_body_version_mismatch(decoded: &Value, header_version: Option<&str>) -
         return false;
     }
     let versions = match decoded {
-        Value::Array(batch) => batch.iter().filter_map(body_protocol_version).collect::<Vec<_>>(),
+        Value::Array(batch) => batch
+            .iter()
+            .filter_map(body_protocol_version)
+            .collect::<Vec<_>>(),
         msg => body_protocol_version(msg).into_iter().collect(),
     };
     versions
@@ -693,14 +752,8 @@ async fn handle_http_connection(
                     ERR_HEADER_MISMATCH,
                     "HeaderMismatch: MCP-Protocol-Version header does not match body _meta protocolVersion",
                 );
-                return write_http_response(
-                    &mut writer,
-                    "400 Bad Request",
-                    None,
-                    None,
-                    Some(&err),
-                )
-                .await;
+                return write_http_response(&mut writer, "400 Bad Request", None, None, Some(&err))
+                    .await;
             }
 
             if session_id.is_none() && is_stateless_discover(&decoded) {
@@ -730,7 +783,13 @@ async fn handle_http_connection(
                 )
                 .await;
             }
-            let (sid, server_arc) = match state.get_or_create_session(session_id.as_deref()).await {
+            // Only modern (2026-07-28) requests that omit Mcp-Session-Id use
+            // the shared session. Legacy no-id requests keep isolated UUIDs.
+            let shared = session_id.is_none() && requested_protocol_version == Some("2026-07-28");
+            let (sid, server_arc) = match state
+                .get_or_create_session(session_id.as_deref(), shared)
+                .await
+            {
                 Ok(pair) => pair,
                 Err(msg) => {
                     let err = rpc_error(Value::Null, -32603, &msg);
@@ -778,7 +837,7 @@ async fn handle_http_connection(
                 write_http_response(
                     &mut writer,
                     "202 Accepted",
-                    Some(&sid),
+                    sid.as_deref(),
                     Some(response_protocol_version),
                     None,
                 )
@@ -792,7 +851,7 @@ async fn handle_http_connection(
                 write_http_response(
                     &mut writer,
                     "200 OK",
-                    Some(&sid),
+                    sid.as_deref(),
                     Some(response_protocol_version),
                     Some(&payload),
                 )

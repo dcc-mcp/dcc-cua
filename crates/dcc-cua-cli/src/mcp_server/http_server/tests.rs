@@ -1,11 +1,15 @@
+use std::sync::Arc;
+
 use rstest::rstest;
 use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 use super::{
-    LATEST_PROTOCOL_VERSION, MAX_HEADER_LINES, MAX_HTTP_SESSIONS, McpDiscoveryRecord,
-    McpHttpConfig, McpHttpServerGuard, is_allowed_loopback_host, is_allowed_loopback_origin,
+    HttpServerState, LATEST_PROTOCOL_VERSION, MAX_HEADER_LINES, MAX_HTTP_SESSIONS,
+    McpDiscoveryRecord, McpHttpConfig, McpHttpServerGuard, SESSION_IDLE_TTL,
+    SESSIONLESS_TASK_SESSION_ID, is_allowed_loopback_host, is_allowed_loopback_origin,
+    should_evict_idle_session,
 };
 
 async fn send_raw_http(addr: std::net::SocketAddr, request: &str) -> (String, String) {
@@ -684,45 +688,94 @@ async fn host_mcp_http_rejects_header_body_protocol_version_mismatch() {
 
 #[rstest]
 #[tokio::test]
-async fn host_mcp_http_sessionless_requests_preserve_state() {
-    let (_guard, addr, _dir) = start_test_server().await;
+async fn modern_sessionless_requests_share_one_internal_session() {
+    let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let state = HttpServerState::new("test-host-endpoint".to_owned(), addr);
 
-    // A sessionless modern request negotiates a non-default version.
-    let init_body = serde_json::to_string(&json!({
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "initialize",
-        "params": {"protocolVersion": "2025-03-26"}
-    }))
-    .unwrap();
-    let req = format!(
-        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nMCP-Protocol-Version: 2025-03-26\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{init_body}",
-        init_body.len()
+    // Two modern sessionless requests (no explicit id, shared=true) resolve to
+    // the exact same server instance and never echo an id to the client.
+    let (echo_a, server_a) = state.get_or_create_session(None, true).await.unwrap();
+    let (echo_b, server_b) = state.get_or_create_session(None, true).await.unwrap();
+    assert!(
+        echo_a.is_none() && echo_b.is_none(),
+        "shared session id must not be echoed"
     );
-    let (head, _) = send_raw_http(addr, &req).await;
-    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
-    let session_id = header_value(&head, "mcp-session-id").expect("session id");
+    assert!(
+        Arc::ptr_eq(&server_a, &server_b),
+        "modern sessionless requests must share one server instance"
+    );
 
-    // A second sessionless request must reuse the same server instance: no
-    // new session id and the negotiated version is retained instead of
-    // falling back to the latest version. This mirrors task-state continuity
-    // (start_task -> task_status) for clients that omit Mcp-Session-Id.
-    let ping_body =
-        serde_json::to_string(&json!({"jsonrpc": "2.0", "id": 2, "method": "ping"})).unwrap();
-    let req = format!(
-        "POST /mcp HTTP/1.1\r\nHost: {addr}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ping_body}",
-        ping_body.len()
+    // The shared slot is marked so callers can protect it from eviction/delete.
+    let sessions = state.sessions.lock().await;
+    let slot = sessions
+        .get(SESSIONLESS_TASK_SESSION_ID)
+        .expect("shared slot");
+    assert!(slot.shared, "shared slot must be marked internal");
+}
+
+#[rstest]
+#[tokio::test]
+async fn legacy_no_id_requests_get_isolated_sessions() {
+    let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let state = HttpServerState::new("test-host-endpoint".to_owned(), addr);
+
+    // Legacy no-id requests (shared=false) get distinct UUIDs that are echoed
+    // to the client, preserving the original per-request isolation.
+    let (echo_a, server_a) = state.get_or_create_session(None, false).await.unwrap();
+    let (echo_b, server_b) = state.get_or_create_session(None, false).await.unwrap();
+    let id_a = echo_a.expect("legacy session id a");
+    let id_b = echo_b.expect("legacy session id b");
+    assert_ne!(id_a, id_b, "legacy no-id sessions must be isolated");
+
+    // Both are distinct from the internal shared key and from each other's
+    // server instance.
+    assert_ne!(id_a, SESSIONLESS_TASK_SESSION_ID);
+    assert_ne!(id_b, SESSIONLESS_TASK_SESSION_ID);
+    assert!(
+        !Arc::ptr_eq(&server_a, &server_b),
+        "legacy servers must be isolated"
     );
-    let (head, _) = send_raw_http(addr, &req).await;
-    assert!(head.starts_with("HTTP/1.1 200 OK"), "head={head}");
-    assert_eq!(
-        header_value(&head, "mcp-session-id").as_deref(),
-        Some(session_id.as_str()),
-        "sessionless requests must reuse the shared session"
+}
+
+#[rstest]
+#[tokio::test]
+async fn internal_shared_session_cannot_be_deleted_by_client() {
+    let addr: std::net::SocketAddr = "127.0.0.1:0".parse().unwrap();
+    let state = HttpServerState::new("test-host-endpoint".to_owned(), addr);
+
+    // Establish the shared session.
+    let (echo, server) = state.get_or_create_session(None, true).await.unwrap();
+    assert!(echo.is_none());
+
+    // A client guessing the internal key cannot delete the shared session.
+    assert!(
+        state
+            .delete_session(SESSIONLESS_TASK_SESSION_ID)
+            .await
+            .is_none()
     );
-    assert_eq!(
-        header_value(&head, "mcp-protocol-version").as_deref(),
-        Some("2025-03-26"),
-        "negotiated version must be retained across sessionless requests"
+
+    // The shared server instance is still present and unchanged.
+    let (_, server_after) = state.get_or_create_session(None, true).await.unwrap();
+    assert!(
+        Arc::ptr_eq(&server, &server_after),
+        "shared session must survive a delete attempt on the internal key"
     );
+}
+
+#[rstest]
+fn shared_session_active_proposals_exempt_from_idle_eviction() {
+    // A normal idle session is evicted at the TTL boundary.
+    assert!(should_evict_idle_session(false, false, SESSION_IDLE_TTL));
+    // An idle shared session with no active tasks is evicted.
+    assert!(should_evict_idle_session(true, false, SESSION_IDLE_TTL));
+    // An idle shared session WITH active tasks is retained past the TTL.
+    assert!(!should_evict_idle_session(true, true, SESSION_IDLE_TTL));
+    // Sessions below the TTL are never evicted regardless of flags.
+    assert!(!should_evict_idle_session(true, true, SESSION_IDLE_TTL / 2));
+    assert!(!should_evict_idle_session(
+        false,
+        false,
+        SESSION_IDLE_TTL / 2
+    ));
 }
