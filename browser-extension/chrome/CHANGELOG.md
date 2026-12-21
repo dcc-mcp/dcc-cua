@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.10.0](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.9.0...dcc-cua-browser-extension-v0.10.0) (2026-12-21)
+
+
+### Features
+
+* **browser-extension:** track and safely close task-created tabs ([d6ed728](https://github.com/dcc-mcp/dcc-cua/commit/d6ed7287da7eaebe9301bca2bef8af95b923634e))
+* **browser-extension:** track and safely close task-created tabs ([64e6a20](https://github.com/dcc-mcp/dcc-cua/commit/64e6a20cfdca000d90ceaea0c73da25d5d8be8b2))
+
+
+### Bug Fixes
+
+* **browser-extension:** enforce tab cleanup authorization and pairing isolation ([b25969f](https://github.com/dcc-mcp/dcc-cua/commit/b25969ff5d6ab5cfcc2aa2adfc073681c42780c5))
+
 ## [0.9.0](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.8.0...dcc-cua-browser-extension-v0.9.0) (2026-12-17)
 
 
