@@ -844,7 +844,28 @@ impl ComputerUseSession {
             self.local_cleanup.live_observation_stop = Some(drain);
             self.finish_live_observation_stop().await
         } else if self.local_cleanup.live_observation_stop.is_some() {
-            self.finish_live_observation_stop().await
+            // A retained drain belongs to a previously canceled stop. Do not
+            // block another stop on an unacknowledged native source; report
+            // the pending receipt immediately and keep the handle owned so a
+            // later stop can still observe its completion.
+            let drain = self
+                .local_cleanup
+                .live_observation_stop
+                .as_ref()
+                .expect("live observation drain was retained");
+            if drain.is_finished() {
+                self.finish_live_observation_stop().await
+            } else {
+                let pending = self.local_cleanup.last_source.clone();
+                self.local_cleanup.source_pending = true;
+                pending.unwrap_or_else(|| {
+                    json!({
+                        "active":false,
+                        "cleanup_complete":false,
+                        "cleanup_pending":true,
+                    })
+                })
+            }
         } else {
             self.local_cleanup.last_source.clone().unwrap_or_else(|| {
                 json!({

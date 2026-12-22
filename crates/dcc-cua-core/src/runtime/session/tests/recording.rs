@@ -123,7 +123,22 @@ async fn canceled_live_observation_stop_finishes_on_a_later_stop() {
         session.ensure_local_cleanup_reusable().unwrap_err().code,
         ComputerUseErrorCode::CompletionUnknown,
     );
+    let pending = session.stop_live_observation().await;
+    assert_eq!(pending["cleanup_complete"], false);
+    assert_eq!(pending["cleanup_pending"], true);
+    assert!(session.local_cleanup.source_pending);
+    assert!(session.local_cleanup.live_observation_stop.is_some());
     release.send(()).unwrap();
+    // Wait for the retained drain task to finish before polling the final
+    // stop receipt; non-blocking stop calls never wait on an unacked source.
+    let drain = session
+        .local_cleanup
+        .live_observation_stop
+        .as_ref()
+        .unwrap();
+    while !drain.is_finished() {
+        tokio::task::yield_now().await;
+    }
     let stopped = session.stop_live_observation().await;
     assert_eq!(stopped["cleanup_complete"], true);
     assert_eq!(stopped["cleanup_pending"], false);
