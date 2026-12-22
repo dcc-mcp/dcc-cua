@@ -103,7 +103,8 @@ async fn x11_first_frame_timeout_drains_the_native_capture_before_returning() {
         },
     )
     .await
-    .unwrap_err();
+    .err()
+    .unwrap();
     assert!(entered.load(AtomicOrdering::SeqCst));
     assert_eq!(error.code, ComputerUseErrorCode::CaptureFailed);
     assert!(!error.message.contains("cleanup is pending"));
