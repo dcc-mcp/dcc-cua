@@ -235,7 +235,8 @@ fn exact_source_semantic_snapshot_routing() {
     // This model exercises Windows UIA routing on every test host. Keep
     // the independent Unix route excluded just as it is on Windows.
     .replace("#[cfg(windows)]", "")
-    .replace("#[cfg(any(target_os = \"linux\", target_os = \"macos\"))]", "#[cfg(any())]");
+    .replace("#[cfg(any(target_os = \"linux\", target_os = \"macos\"))]", "#[cfg(any())]")
+    .replace("#[cfg(target_os = \"linux\")]", "#[cfg(any())]");
     run_boundary(&source);
 }
 

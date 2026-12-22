@@ -2,6 +2,371 @@ use rstest::rstest;
 
 use super::*;
 
+#[cfg(target_os = "linux")]
+#[rstest]
+#[tokio::test]
+async fn x11_producer_advances_without_requests_and_drains_on_stop() {
+    let count = Arc::new(AtomicU64::new(0));
+    let writes = count.clone();
+    let mut live = LiveObservation::start_x11(
+        &ComputerUseLiveObservationStartRequest {
+            fps: 30,
+            max_dimension: 1440,
+        },
+        None,
+        move |seq, at, _| {
+            let writes = writes.clone();
+            async move {
+                writes.fetch_add(1, Ordering::SeqCst);
+                Ok(LiveObservationFrame::new(seq, vec![1, 2, 3, 255], 1, 1, at))
+            }
+        },
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while count.load(Ordering::SeqCst) < 3 {
+            live.receiver.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let first = live.latest_after(None).await.unwrap();
+    let fence = live.mark_decision_boundary().unwrap();
+    let after = live
+        .latest_after_input(fence.sequence_for(live.stream_id()))
+        .await
+        .unwrap();
+    assert!(after.sequence() > first.sequence());
+    let stopped = live.stop().await;
+    assert_eq!(stopped["active"], false);
+    assert_eq!(stopped["cleanup_complete"], true);
+}
+
+#[cfg(target_os = "linux")]
+#[rstest]
+#[tokio::test]
+async fn x11_terminal_failure_never_serves_the_previous_frame() {
+    let mut live = LiveObservation::start_x11(
+        &ComputerUseLiveObservationStartRequest::default(),
+        None,
+        |seq, at, _| async move {
+            if seq == 1 {
+                Ok(LiveObservationFrame::new(seq, vec![1, 2, 3, 255], 1, 1, at))
+            } else {
+                Err(ComputerUseError::new(
+                    ComputerUseErrorCode::InvalidTarget,
+                    "target changed",
+                ))
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert!(live.latest_after(Some(1)).await.is_err());
+    assert!(live.latest_after(None).await.is_err());
+    assert!(live.receiver.borrow().latest.is_none());
+    assert_eq!(live.stop().await["cleanup_complete"], true);
+}
+
+#[cfg(target_os = "linux")]
+#[rstest]
+#[tokio::test]
+async fn x11_first_frame_timeout_drains_the_native_capture_before_returning() {
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+    let entered = Arc::new(AtomicBool::new(false));
+    let released = Arc::new(AtomicBool::new(false));
+    let work_entered = Arc::clone(&entered);
+    let work_released = Arc::clone(&released);
+    let error = LiveObservation::start_x11(
+        &ComputerUseLiveObservationStartRequest {
+            fps: 1,
+            max_dimension: 1440,
+        },
+        None,
+        move |_, _, _| {
+            let entered = Arc::clone(&work_entered);
+            let released = Arc::clone(&work_released);
+            async move {
+                entered.store(true, AtomicOrdering::SeqCst);
+                tokio::time::sleep(FIRST_FRAME_TIMEOUT + Duration::from_secs(5)).await;
+                released.store(true, AtomicOrdering::SeqCst);
+                Ok(LiveObservationFrame::new(
+                    1,
+                    vec![1, 2, 3, 255],
+                    1,
+                    1,
+                    Instant::now(),
+                ))
+            }
+        },
+    )
+    .await
+    .err()
+    .unwrap();
+    assert!(entered.load(AtomicOrdering::SeqCst));
+    assert_eq!(error.code, ComputerUseErrorCode::CaptureFailed);
+    assert!(!error.message.contains("cleanup is pending"));
+    assert!(released.load(AtomicOrdering::SeqCst));
+}
+
+#[cfg(target_os = "linux")]
+#[rstest]
+#[tokio::test]
+async fn x11_first_frame_authorization_revocation_waits_for_inflight_read() {
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+    let authorization = Arc::new(
+        dcc_cua_showcase::RecordingAuthorization::with_monotonic_deadline(
+            u64::MAX,
+            Instant::now() + Duration::from_secs(30),
+        ),
+    );
+    let revoker = Arc::clone(&authorization);
+    let entered = Arc::new(AtomicBool::new(false));
+    let work_entered = Arc::clone(&entered);
+    let (release, wait_release) = tokio::sync::oneshot::channel::<()>();
+    let wait_release = Arc::new(tokio::sync::Mutex::new(Some(wait_release)));
+    let request = ComputerUseLiveObservationStartRequest {
+        fps: 1,
+        max_dimension: 1440,
+    };
+    let live = tokio::spawn(async move {
+        LiveObservation::start_x11(
+            &request,
+            Some(authorization),
+            move |seq, at, authorization| {
+                let entered = Arc::clone(&work_entered);
+                let wait_release = Arc::clone(&wait_release);
+                async move {
+                    let admission = match authorization {
+                        Some(authorization) => Some(
+                            tokio::task::spawn_blocking(move || authorization.admit_owned())
+                                .await
+                                .unwrap()
+                                .unwrap(),
+                        ),
+                        None => None,
+                    };
+                    if let Some(release) = wait_release.lock().await.take() {
+                        entered.store(true, AtomicOrdering::SeqCst);
+                        let _ = release.await;
+                    }
+                    let invalidation = admission
+                        .as_ref()
+                        .and_then(|admission| admission.validate_current().err());
+                    drop(admission);
+                    if let Some(reason) = invalidation {
+                        return Err(ComputerUseError::new(
+                            ComputerUseErrorCode::InvalidAction,
+                            reason,
+                        ));
+                    }
+                    Ok(LiveObservationFrame::new(seq, vec![1, 2, 3, 255], 1, 1, at))
+                }
+            },
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if entered.load(AtomicOrdering::SeqCst) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    // Start the first native read while the authorization is still admitted.
+    // Revocation must not return until the in-flight X11 read is released.
+    let revoke_task = tokio::task::spawn_blocking(move || revoker.revoke());
+    tokio::time::timeout(Duration::from_millis(100), async {
+        while !revoke_task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_err();
+    let _ = release.send(());
+    tokio::time::timeout(Duration::from_secs(2), revoke_task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        tokio::time::timeout(Duration::from_secs(2), live)
+            .await
+            .unwrap()
+            .unwrap()
+            .is_err()
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[rstest]
+#[tokio::test]
+async fn x11_canceled_start_keeps_admission_until_inflight_read_finishes() {
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+    let authorization = Arc::new(
+        dcc_cua_showcase::RecordingAuthorization::with_monotonic_deadline(
+            u64::MAX,
+            Instant::now() + Duration::from_secs(30),
+        ),
+    );
+    let revoker = Arc::clone(&authorization);
+    let entered = Arc::new(AtomicBool::new(false));
+    let work_entered = Arc::clone(&entered);
+    let (release, wait_release) = tokio::sync::oneshot::channel::<()>();
+    let wait_release = Arc::new(tokio::sync::Mutex::new(Some(wait_release)));
+    let request = ComputerUseLiveObservationStartRequest {
+        fps: 1,
+        max_dimension: 1440,
+    };
+    let start = tokio::spawn(async move {
+        LiveObservation::start_x11(
+            &request,
+            Some(authorization),
+            move |seq, at, authorization| {
+                let entered = Arc::clone(&work_entered);
+                let wait_release = Arc::clone(&wait_release);
+                async move {
+                    let admission = match authorization {
+                        Some(authorization) => Some(
+                            tokio::task::spawn_blocking(move || authorization.admit_owned())
+                                .await
+                                .unwrap()
+                                .unwrap(),
+                        ),
+                        None => None,
+                    };
+                    if let Some(release) = wait_release.lock().await.take() {
+                        entered.store(true, AtomicOrdering::SeqCst);
+                        let _ = release.await;
+                    }
+                    drop(admission);
+                    Ok(LiveObservationFrame::new(seq, vec![1, 2, 3, 255], 1, 1, at))
+                }
+            },
+        )
+        .await
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while !entered.load(AtomicOrdering::SeqCst) {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+
+    start.abort();
+    let revoke_task = tokio::task::spawn_blocking(move || revoker.revoke());
+    tokio::time::timeout(Duration::from_millis(100), async {
+        while !revoke_task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_err();
+    let _ = release.send(());
+    tokio::time::timeout(Duration::from_secs(2), revoke_task)
+        .await
+        .unwrap()
+        .unwrap();
+}
+
+#[cfg(target_os = "linux")]
+#[rstest]
+#[tokio::test]
+async fn x11_current_thread_revocation_does_not_deadlock_during_inflight_read() {
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+    let authorization = Arc::new(
+        dcc_cua_showcase::RecordingAuthorization::with_monotonic_deadline(
+            u64::MAX,
+            Instant::now() + Duration::from_secs(30),
+        ),
+    );
+    let releaser_authorization = Arc::clone(&authorization);
+    let entered = Arc::new(AtomicBool::new(false));
+    let work_entered = Arc::clone(&entered);
+    let release_entered = Arc::clone(&entered);
+    let (release, wait_release) = std::sync::mpsc::channel::<()>();
+    let wait_release = Arc::new(std::sync::Mutex::new(Some(wait_release)));
+    let request = ComputerUseLiveObservationStartRequest {
+        fps: 1,
+        max_dimension: 1440,
+    };
+    // A dedicated current_thread runtime mirrors mcp-server / task-jsonl.
+    let runtime_thread = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async move {
+            let stream = LiveObservation::start_x11_unchecked(
+                &request,
+                Some(Arc::clone(&authorization)),
+                move |seq, at, authorization| {
+                    let entered = Arc::clone(&work_entered);
+                    let wait_release = Arc::clone(&wait_release);
+                    async move {
+                        tokio::task::spawn_blocking(move || {
+                            let admission = authorization
+                                .as_ref()
+                                .map(|authorization| authorization.admit_owned().unwrap());
+                            let wait_release = wait_release
+                                .lock()
+                                .unwrap()
+                                .take()
+                                .expect("single current-thread capture");
+                            entered.store(true, AtomicOrdering::SeqCst);
+                            let _ = wait_release.recv();
+                            drop(admission);
+                            Ok(LiveObservationFrame::new(seq, vec![1, 2, 3, 255], 1, 1, at))
+                        })
+                        .await
+                        .unwrap()
+                    }
+                },
+            )
+            .unwrap();
+            tokio::time::timeout(Duration::from_secs(2), async {
+                while !entered.load(AtomicOrdering::SeqCst) {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await
+            .unwrap();
+            // Synchronous revoke on the only runtime thread, matching stop_task
+            // and manual pause. No async poll can drain an admission held by the
+            // async owner while this thread waits on the Condvar.
+            authorization.revoke();
+            drop(stream);
+        });
+    });
+    // Release the native worker only after revocation has closed the gate, so
+    // the admission must be released by the blocking OS worker itself.
+    let releaser_thread = std::thread::spawn(move || {
+        while !release_entered.load(AtomicOrdering::SeqCst) {
+            std::thread::yield_now();
+        }
+        while releaser_authorization.admit().is_ok() {}
+        let _ = release.send(());
+    });
+    tokio::time::timeout(Duration::from_secs(3), async move {
+        tokio::task::spawn_blocking(move || {
+            runtime_thread.join().unwrap();
+            releaser_thread.join().unwrap();
+        })
+        .await
+        .unwrap()
+    })
+    .await
+    .unwrap();
+}
+
 #[rstest]
 fn source_age_survives_frame_construction_and_showcase_projection() {
     let source = Instant::now() - Duration::from_millis(750);

@@ -193,6 +193,8 @@ impl LiveObservationFence {
 
 #[derive(Debug)]
 pub(crate) struct LiveObservationFrame {
+    #[cfg(target_os = "linux")]
+    pub(crate) x11: Option<(crate::window_target::WindowTarget, Value)>,
     sequence: u64,
     bgra: Arc<[u8]>,
     encoded_png: Option<Vec<u8>>,
@@ -205,6 +207,16 @@ pub(crate) struct LiveObservationFrame {
 }
 
 impl LiveObservationFrame {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_x11_proof(
+        mut self,
+        target: crate::window_target::WindowTarget,
+        proof: Value,
+    ) -> Self {
+        self.x11 = Some((target, proof));
+        self
+    }
+
     pub(crate) fn new(
         sequence: u64,
         bgra: impl Into<Arc<[u8]>>,
@@ -225,6 +237,8 @@ impl LiveObservationFrame {
                 }),
             captured_at,
             provenance: FrameCaptureProvenance::Portable,
+            #[cfg(target_os = "linux")]
+            x11: None,
             rgb_digest: OnceLock::new(),
         }
     }
@@ -903,6 +917,125 @@ pub(crate) struct LiveObservation {
 }
 
 impl LiveObservation {
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) async fn start_x11<F, Fut>(
+        request: &ComputerUseLiveObservationStartRequest,
+        authorization: Option<Arc<dcc_cua_showcase::RecordingAuthorization>>,
+        capture: F,
+    ) -> ComputerUseResult<Self>
+    where
+        F: Fn(u64, Instant, Option<Arc<dcc_cua_showcase::RecordingAuthorization>>) -> Fut
+            + Send
+            + 'static,
+        Fut: std::future::Future<Output = ComputerUseResult<LiveObservationFrame>> + Send,
+    {
+        let mut stream = Self::start_x11_unchecked(request, authorization, capture)?;
+        match stream.wait_for_first_frame().await {
+            Ok(()) => Ok(stream),
+            Err(error) => {
+                // Never drop the stream here: Drop keeps the worker alive so
+                // an admitted native read can release its authorization.
+                let state = stream.stop().await;
+                if state["cleanup_complete"] != true {
+                    return Err(capture_error(format!(
+                        "{error}; live X11 producer cleanup is pending"
+                    )));
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Create the producer without awaiting its first frame.
+    ///
+    /// A session must retain this value before waiting. If the caller's start
+    /// future is canceled while the first native read is in flight, the
+    /// session can then stop the retained producer and report its cleanup
+    /// receipt instead of treating an unowned read as already cleaned up.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn start_x11_unchecked<F, Fut>(
+        request: &ComputerUseLiveObservationStartRequest,
+        authorization: Option<Arc<dcc_cua_showcase::RecordingAuthorization>>,
+        capture: F,
+    ) -> ComputerUseResult<Self>
+    where
+        F: Fn(u64, Instant, Option<Arc<dcc_cua_showcase::RecordingAuthorization>>) -> Fut
+            + Send
+            + 'static,
+        Fut: std::future::Future<Output = ComputerUseResult<LiveObservationFrame>> + Send,
+    {
+        request.validate()?;
+        let stream_id = LIVE_OBSERVATION_STREAM_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let (sender, receiver) = watch::channel(LiveObservationStatus::default());
+        let fps = request.fps;
+        let shutdown = LiveObservationShutdown::default();
+        let stop = shutdown.clone();
+        let generation = interrupt_generation();
+        let task = tokio::spawn(async move {
+            let mut seq = 0;
+            while !stop.is_requested()
+                && !sender.is_closed()
+                && !interrupt_generation_changed(generation, interrupt_generation())
+            {
+                let start = Instant::now();
+                seq += 1;
+                // The native closure owns its admission and drops it before the
+                // blocking thread returns, so revocation cannot deadlock a
+                // current-thread runtime even if the async owner is never polled.
+                let result = capture(seq, start, authorization.clone()).await;
+                if stop.is_requested()
+                    || interrupt_generation_changed(generation, interrupt_generation())
+                {
+                    break;
+                }
+                let frame = match result {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        sender.send_modify(|state| {
+                            state.record_terminal_error(&error);
+                            state.latest = None;
+                        });
+                        break;
+                    }
+                };
+                // The blocking closure released its admission before returning,
+                // so revalidate before publishing to avoid serving a frame from
+                // a revoked or expired recording authorization.
+                let publish =
+                    with_portable_capture_authorization(authorization.as_deref(), &sender, || {
+                        sender.send_modify(|state| {
+                            state.publish_frame(frame, start.elapsed(), "x11-get-image-exact");
+                        });
+                    });
+                if publish.is_none() {
+                    break;
+                }
+                tokio::select! {
+                    ()=stop.cancelled()=>break,
+                    ()=tokio::time::sleep(frame_interval(fps).saturating_sub(start.elapsed()))=>{}
+                }
+            }
+        });
+        Ok(Self {
+            stream_id,
+            fps,
+            max_dimension: request.max_dimension,
+            decision_boundary: None,
+            receiver,
+            shutdown,
+            task,
+            encoded_cache: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn wait_for_first_frame(&mut self) -> ComputerUseResult<()> {
+        wait_for_latest_frame(&mut self.receiver, None, FIRST_FRAME_TIMEOUT)
+            .await
+            .map(|_| ())
+    }
+
     pub(crate) async fn start(
         driver: ComputerUseDriver,
         session_id: String,
@@ -1386,6 +1519,11 @@ impl LiveObservation {
         self.max_dimension
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn update_max_dimension(&mut self, max_dimension: u32) {
+        self.max_dimension = max_dimension;
+    }
+
     pub(crate) async fn stop(mut self) -> Value {
         self.shutdown.request();
         let joined = (&mut self.task).await;
@@ -1474,15 +1612,20 @@ fn with_portable_capture_authorization<T>(
         None => Ok(work()),
     };
     if result.is_err() {
-        sender.send_modify(|status| {
-            status.record_terminal_error(&ComputerUseError::new(
-                ComputerUseErrorCode::InvalidAction,
-                "live capture task authorization expired or was revoked",
-            ));
-            status.latest = None;
-        });
+        record_portable_authorization_error(sender);
     }
     result.ok()
+}
+
+#[cfg(any(not(windows), test))]
+fn record_portable_authorization_error(sender: &watch::Sender<LiveObservationStatus>) {
+    sender.send_modify(|status| {
+        status.record_terminal_error(&ComputerUseError::new(
+            ComputerUseErrorCode::InvalidAction,
+            "live capture task authorization expired or was revoked",
+        ));
+        status.latest = None;
+    });
 }
 
 #[cfg(not(windows))]
@@ -1649,7 +1792,10 @@ fn capture_error(error: impl std::fmt::Display) -> ComputerUseError {
 impl Drop for LiveObservation {
     fn drop(&mut self) {
         self.shutdown.request();
-        self.task.abort();
+        // Do not abort the async owner. Its blocking native read owns the
+        // RecordingAdmission and releases it before returning, so lease
+        // revocation cannot acknowledge before that read finishes. The
+        // shutdown flag prevents publication after the owner notices it.
     }
 }
 

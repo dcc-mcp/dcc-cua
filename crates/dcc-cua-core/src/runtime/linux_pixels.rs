@@ -677,16 +677,66 @@ impl LinuxPixels {
     }
 
     pub(super) fn capture(&mut self) -> ComputerUseResult<(Vec<u8>, WindowTarget, Value)> {
+        let (png, target, mut proof) = self.read_frame(false)?;
+        self.generation += 1;
+        proof["capture_generation"] = json!(self.generation);
+        Ok((png, target, proof))
+    }
+
+    /// Prefetching must not advance the last *delivered* input generation.
+    /// Only publication of an observation invalidates the previous token.
+    pub(super) fn prefetch(
+        &mut self,
+        sequence: u64,
+        started: Instant,
+    ) -> ComputerUseResult<crate::live_observation::LiveObservationFrame> {
+        let (bgra, target, proof) = self.read_frame(true)?;
+        let [_, _, width, height] = target.bounds;
+        Ok(crate::live_observation::LiveObservationFrame::new(
+            sequence,
+            bgra,
+            width as u32,
+            height as u32,
+            started,
+        )
+        .with_x11_proof(target, proof))
+    }
+
+    pub(super) fn publish(
+        &mut self,
+        expected: WindowTarget,
+        mut proof: Value,
+    ) -> ComputerUseResult<Value> {
+        self.begin()?;
+        self.drain_events(false)?;
+        let current = self.evidence()?;
+        self.drain_events(true)?;
+        if current.target != expected
+            || proof["focus_window"] != current.focus
+            || proof["process_start_ticks"] != self.process.start_ticks
+        {
+            return Err(refused(
+                ComputerUseErrorCode::StaleObservation,
+                "X11 target changed before live publication",
+            ));
+        }
+        self.generation += 1;
+        proof["capture_generation"] = json!(self.generation);
+        Ok(proof)
+    }
+
+    fn read_frame(&mut self, live: bool) -> ComputerUseResult<(Vec<u8>, WindowTarget, Value)> {
         // A presenter can settle between bind and the first GetImage. Discard
         // the stale frame and re-prove the same retained target once. Identity
         // loss, occlusion and authorization failures remain terminal.
-        let first = self.capture_inner();
+        let first = self.capture_inner(live);
         let result = match first {
             Err(error) if error.code == ComputerUseErrorCode::StaleObservation && self.usable => {
-                self.capture_inner().map(|(data, target, mut provenance)| {
-                    provenance["capture_attempts"] = json!(2);
-                    (data, target, provenance)
-                })
+                self.capture_inner(live)
+                    .map(|(data, target, mut provenance)| {
+                        provenance["capture_attempts"] = json!(2);
+                        (data, target, provenance)
+                    })
             }
             result => result,
         };
@@ -696,7 +746,7 @@ impl LinuxPixels {
         result
     }
 
-    fn capture_inner(&mut self) -> ComputerUseResult<(Vec<u8>, WindowTarget, Value)> {
+    fn capture_inner(&mut self, live: bool) -> ComputerUseResult<(Vec<u8>, WindowTarget, Value)> {
         self.begin()?;
         self.drain_events(false)?;
         let before = self.evidence()?;
@@ -741,25 +791,39 @@ impl LinuxPixels {
                 "unsupported exact X11 pixel layout",
             ));
         }
-        let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
-        for pixel in image.data.chunks_exact(4) {
-            if setup.image_byte_order == ImageOrder::LSB_FIRST {
-                rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
-            } else {
-                rgb.extend_from_slice(&pixel[1..4]);
+        let bytes = if live {
+            // ZPixmap has an unused padding byte. Normalize it to opaque alpha
+            // before the RGB digest and never expose uninitialized X padding.
+            let mut pixels = image.data;
+            for pixel in pixels.as_chunks_mut::<4>().0 {
+                if setup.image_byte_order != ImageOrder::LSB_FIRST {
+                    pixel.reverse();
+                }
+                pixel[3] = 255;
             }
-        }
-        let mut png = Vec::new();
-        {
-            let mut encoder = png::Encoder::new(&mut png, width as u32, height as u32);
-            encoder.set_color(png::ColorType::Rgb);
-            encoder.set_depth(png::BitDepth::Eight);
-            encoder
-                .write_header()
-                .map_err(native)?
-                .write_image_data(&rgb)
-                .map_err(native)?;
-        }
+            pixels
+        } else {
+            let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+            for pixel in image.data.as_chunks::<4>().0 {
+                if setup.image_byte_order == ImageOrder::LSB_FIRST {
+                    rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
+                } else {
+                    rgb.extend_from_slice(&pixel[1..4]);
+                }
+            }
+            let mut png = Vec::new();
+            {
+                let mut encoder = png::Encoder::new(&mut png, width as u32, height as u32);
+                encoder.set_color(png::ColorType::Rgb);
+                encoder.set_depth(png::BitDepth::Eight);
+                encoder
+                    .write_header()
+                    .map_err(native)?
+                    .write_image_data(&rgb)
+                    .map_err(native)?;
+            }
+            png
+        };
         // Encoding and all native reads precede the publication fence. This is
         // a fresh GetImage request, never an upstream cached screenshot.
         let after = self.evidence()?;
@@ -770,15 +834,14 @@ impl LinuxPixels {
                 "the exact X11 target changed during capture",
             ));
         }
-        self.generation += 1;
         let provenance = json!({"backend":"x11-get-image-exact", "scope":"window", "observation_mode":"pixels_only",
             "pixels_captured":true, "read_only":self.input_lease.is_none(), "input_available":self.input_lease.is_some(), "activation_available":false,
             "accessibility_available":false, "degraded":false, "whole_desktop_capture":false,
             "fallback":null, "process_id":self.pid, "window_handle":self.window,
-            "native_window_bounds":after.target.bounds, "capture_generation":self.generation,
+            "native_window_bounds":after.target.bounds,
             "focus_window":after.focus,
             "process_start_ticks":self.process.start_ticks, "identity_source":"local_proc_and_x11_owner_metadata",
             "window_lifecycle_subscription":true, "occlusion_checked":true, "coordinate_units":"x11_pixels"});
-        Ok((png, after.target, provenance))
+        Ok((bytes, after.target, provenance))
     }
 }

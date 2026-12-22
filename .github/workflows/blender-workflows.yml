@@ -40,11 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-          - os: ubuntu-latest
-          - os: macos-15
-            arch: arm64
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"windows-latest"},{"os":"ubuntu-latest"}]' || '[{"os":"windows-latest"},{"os":"ubuntu-latest"},{"os":"macos-15","arch":"arm64"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:

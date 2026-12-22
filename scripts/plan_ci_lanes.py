@@ -43,6 +43,11 @@ def main(event: str, base: str, head: str) -> None:
             tier, lanes = select_lanes(paths)
         else:
             print("::warning::Exact pull request diff unavailable; keeping full CI", file=sys.stderr)
+    if event == "pull_request":
+        # Hosted macOS x86_64 capacity is not deterministic for PR queues.
+        # Keep macOS arm64 core verification and E2E on every pull request;
+        # main and manual runs retain both macOS lanes.
+        lanes = [lane for lane in lanes if lane["os"] != "macos-26-intel"]
     print(f"tier={tier}")
     print("matrix=" + json.dumps({"include": lanes}, separators=(",", ":")))
 
