@@ -284,6 +284,7 @@ async fn x11_current_thread_revocation_does_not_deadlock_during_inflight_read() 
     let work_entered = Arc::clone(&entered);
     let release_entered = Arc::clone(&entered);
     let (release, wait_release) = std::sync::mpsc::channel::<()>();
+    let wait_release = Arc::new(std::sync::Mutex::new(Some(wait_release)));
     let request = ComputerUseLiveObservationStartRequest {
         fps: 1,
         max_dimension: 1440,
@@ -297,15 +298,21 @@ async fn x11_current_thread_revocation_does_not_deadlock_during_inflight_read() 
         runtime.block_on(async move {
             let stream = LiveObservation::start_x11_unchecked(
                 &request,
-                Some(authorization),
+                Some(Arc::clone(&authorization)),
                 move |seq, at, authorization| {
                     let entered = Arc::clone(&work_entered);
+                    let wait_release = Arc::clone(&wait_release);
                     async move {
                         tokio::task::spawn_blocking(move || {
                             let admission = authorization
                                 .as_ref()
                                 .map(|authorization| authorization.admit_owned().unwrap());
                             entered.store(true, AtomicOrdering::SeqCst);
+                            let wait_release = wait_release
+                                .lock()
+                                .unwrap()
+                                .take()
+                                .expect("single current-thread capture");
                             let _ = wait_release.recv();
                             drop(admission);
                             Ok(LiveObservationFrame::new(seq, vec![1, 2, 3, 255], 1, 1, at))
