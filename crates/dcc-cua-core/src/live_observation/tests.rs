@@ -106,12 +106,70 @@ async fn x11_first_frame_timeout_drains_the_native_capture_before_returning() {
     .unwrap_err();
     assert!(entered.load(AtomicOrdering::SeqCst));
     assert_eq!(error.code, ComputerUseErrorCode::CaptureFailed);
-    assert!(
-        error
-            .message
-            .contains("live X11 producer cleanup is pending")
-    );
+    assert!(!error.message.contains("cleanup is pending"));
     assert!(released.load(AtomicOrdering::SeqCst));
+}
+
+#[cfg(target_os = "linux")]
+#[rstest]
+#[tokio::test]
+async fn x11_first_frame_authorization_revocation_waits_for_inflight_read() {
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+    let authorization = Arc::new(
+        dcc_cua_showcase::RecordingAuthorization::with_monotonic_deadline(
+            u64::MAX,
+            Instant::now() + Duration::from_secs(30),
+        ),
+    );
+    let revoker = Arc::clone(&authorization);
+    let entered = Arc::new(AtomicBool::new(false));
+    let work_entered = Arc::clone(&entered);
+    let (release, wait_release) = tokio::sync::oneshot::channel::<()>();
+    let mut live = LiveObservation::start_x11(
+        &ComputerUseLiveObservationStartRequest {
+            fps: 1,
+            max_dimension: 1440,
+        },
+        Some(authorization),
+        move |seq, at| {
+            let entered = Arc::clone(&work_entered);
+            let wait_release = tokio::sync::Mutex::new(Some(wait_release));
+            async move {
+                entered.store(true, AtomicOrdering::SeqCst);
+                if let Some(release) = wait_release.lock().await.take() {
+                    let _ = release.await;
+                }
+                Ok(LiveObservationFrame::new(seq, vec![1, 2, 3, 255], 1, 1, at))
+            }
+        },
+    );
+    // Start the first native read while the authorization is still admitted.
+    // Revocation must not return until the in-flight X11 read is released.
+    let revoke_task = tokio::task::spawn_blocking(move || revoker.revoke());
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if entered.load(AtomicOrdering::SeqCst) {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_millis(100), async {
+        while !revoke_task.is_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap_err();
+    let _ = release.send(());
+    tokio::time::timeout(Duration::from_secs(2), revoke_task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(live.await.is_err());
 }
 
 #[rstest]

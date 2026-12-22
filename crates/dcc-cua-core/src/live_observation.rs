@@ -940,15 +940,31 @@ impl LiveObservation {
                 && !sender.is_closed()
                 && !interrupt_generation_changed(generation, interrupt_generation())
             {
-                let lease = authorization.as_deref();
-                if with_portable_capture_authorization(lease, &sender, || ()).is_none() {
-                    break;
-                }
+                // Hold the admission across the entire native read so revoke()
+                // cannot return while an X11 GetImage is still in flight.
+                let admission = match authorization.as_deref() {
+                    Some(authorization) => match authorization.admit() {
+                        Ok(admission) => Some(admission),
+                        Err(_) => {
+                            record_portable_authorization_error(&sender);
+                            break;
+                        }
+                    },
+                    None => None,
+                };
                 let start = Instant::now();
                 seq += 1;
                 // Drain the bounded native operation on stop. Never let a
                 // canceled future detach a capture that still holds the XID.
                 let result = capture(seq, start).await;
+                if admission
+                    .as_ref()
+                    .is_some_and(|admission| admission.validate_current().is_err())
+                {
+                    record_portable_authorization_error(&sender);
+                    break;
+                }
+                drop(admission);
                 if stop.is_requested()
                     || interrupt_generation_changed(generation, interrupt_generation())
                 {
@@ -964,15 +980,9 @@ impl LiveObservation {
                         break;
                     }
                 };
-                if with_portable_capture_authorization(lease, &sender, || {
-                    sender.send_modify(|state| {
-                        state.publish_frame(frame, start.elapsed(), "x11-get-image-exact");
-                    });
-                })
-                .is_none()
-                {
-                    break;
-                }
+                sender.send_modify(|state| {
+                    state.publish_frame(frame, start.elapsed(), "x11-get-image-exact");
+                });
                 tokio::select! {
                     ()=stop.cancelled()=>break,
                     ()=tokio::time::sleep(frame_interval(fps).saturating_sub(start.elapsed()))=>{}
@@ -1488,6 +1498,11 @@ impl LiveObservation {
         self.max_dimension
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn update_max_dimension(&mut self, max_dimension: u32) {
+        self.max_dimension = max_dimension;
+    }
+
     pub(crate) async fn stop(mut self) -> Value {
         self.shutdown.request();
         let joined = (&mut self.task).await;
@@ -1576,15 +1591,20 @@ fn with_portable_capture_authorization<T>(
         None => Ok(work()),
     };
     if result.is_err() {
-        sender.send_modify(|status| {
-            status.record_terminal_error(&ComputerUseError::new(
-                ComputerUseErrorCode::InvalidAction,
-                "live capture task authorization expired or was revoked",
-            ));
-            status.latest = None;
-        });
+        record_portable_authorization_error(sender);
     }
     result.ok()
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn record_portable_authorization_error(sender: &watch::Sender<LiveObservationStatus>) {
+    sender.send_modify(|status| {
+        status.record_terminal_error(&ComputerUseError::new(
+            ComputerUseErrorCode::InvalidAction,
+            "live capture task authorization expired or was revoked",
+        ));
+        status.latest = None;
+    });
 }
 
 #[cfg(not(windows))]

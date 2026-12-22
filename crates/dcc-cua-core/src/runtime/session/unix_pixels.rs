@@ -28,6 +28,10 @@ impl ComputerUseSession {
             ));
         }
         if disposition == LiveObservationStartDisposition::ReuseExisting {
+            self.live_observation
+                .as_mut()
+                .expect("active live stream")
+                .update_max_dimension(request.max_dimension);
             return Ok(LiveObservationStartOutcome {
                 state: state.expect("active live stream"),
                 disposition,
