@@ -19,15 +19,20 @@ modes are compared:
 - `batch0`   - six-click `execute_batch`, `settle_ms: 0`, `post_snapshot.mode: full`
 
 Each call reuses the returned post-action `observation_id`. Client wall time is
-measured around the MCP tool call. Host phase totals come from the opt-in
+measured around the MCP tool call with the default
+`response_projection: "full"` (including the native post-action image block) in
+all three modes. Host phase totals come from the opt-in
 `DCC_CUA_ACTION_PROFILE=1` diagnostic. DOM `pointerdown`/`click` events on the
 target page confirm that each click reached the intended control in order.
 
-`measure_action_latency.py` reproduces these numbers. `action-latency-windows-sample.json`
-is a recorded pre-instrumentation sample captured with the release binary before
-`PreDispatch` was added; it has no `pre_dispatch` phase and is kept only as the
-before/after instrumentation reference. Run the script with the instrumented
-binary to obtain an updated JSON sample with `pre_dispatch`.
+`measure_action_latency.py` reproduces these numbers; it performs a real JSON-RPC
+`initialize` handshake, verifies `post_snapshot.success` and a non-empty
+`observation_id` in both `execute_action` and `execute_batch`, and calls
+`stop_task` before exiting. `action-latency-windows-sample.json` is a recorded
+pre-instrumentation sample captured with the release binary before `PreDispatch`
+was added; it has no `pre_dispatch` phase and is kept only as the before/after
+instrumentation reference. Run the script with the instrumented binary to obtain
+an updated JSON sample with `pre_dispatch`.
 
 ## Reference result (Windows, exact-window Chrome, six pads)
 

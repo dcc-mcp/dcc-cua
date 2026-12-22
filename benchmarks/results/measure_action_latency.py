@@ -5,6 +5,9 @@ foreground exact window. For each mode it issues fixed-coordinate clicks, reuses
 the returned post-action observation, and records client wall time plus the
 opt-in Host phase totals (set DCC_CUA_ACTION_PROFILE=1).
 
+All task calls use the default `response_projection: "full"` so the measured RPC
+includes the same native post-action image block in every mode.
+
 This script does not launch, move, focus or click any window on its own beyond
 the granted task actions; bring the target window to the foreground yourself
 before running. It does not read credentials or desktop CLI profiles.
@@ -25,6 +28,7 @@ import time
 from pathlib import Path
 
 DEFAULT_BINARY = "dcc-cua"
+RESPONSE_PROJECTION = "full"
 
 
 def binary_path() -> str:
@@ -43,11 +47,13 @@ class Mcp:
             bufsize=1,
         )
         self.seq = 0
-        self.call("initialize", {
+        init = self.rpc("initialize", {
             "protocolVersion": "2025-03-26",
             "capabilities": {},
             "clientInfo": {"name": "dcc-cua-action-latency", "version": "1.0"},
         })
+        if not isinstance(init.get("protocolVersion"), str):
+            raise RuntimeError(f"MCP initialize failed: {init}")
         self.notify("notifications/initialized")
 
     def notify(self, method: str, params: dict | None = None) -> None:
@@ -57,14 +63,11 @@ class Mcp:
         ) + "\n")
         self.p.stdin.flush()
 
-    def call(self, method: str, params: dict | None = None) -> tuple[dict, float]:
-        self.seq += 1
-        sid = self.seq
-        payload = {"jsonrpc": "2.0", "id": sid, "method": "tools/call",
-                   "params": {"name": method, "arguments": params or {}}}
+    def send(self, payload: dict) -> tuple[dict, float]:
         started = time.perf_counter()
         self.p.stdin.write(json.dumps(payload, separators=(",", ":")) + "\n")
         self.p.stdin.flush()
+        sid = payload["id"]
         while True:
             line = self.p.stdout.readline()
             if not line:
@@ -88,7 +91,26 @@ class Mcp:
                 body = json.loads(text)
             return body, elapsed_ms
 
-    def close(self) -> None:
+    def rpc(self, method: str, params: dict | None = None) -> dict:
+        self.seq += 1
+        payload = {"jsonrpc": "2.0", "id": self.seq, "method": method}
+        if params is not None:
+            payload["params"] = params
+        body, _ = self.send(payload)
+        return body
+
+    def call(self, tool: str, arguments: dict | None = None) -> tuple[dict, float]:
+        self.seq += 1
+        payload = {"jsonrpc": "2.0", "id": self.seq, "method": "tools/call",
+                   "params": {"name": tool, "arguments": arguments or {}}}
+        return self.send(payload)
+
+    def close(self, task_id: str | None = None) -> None:
+        if task_id:
+            try:
+                self.rpc("tools/call", {"name": "stop_task", "arguments": {"task_id": task_id}})
+            except Exception:
+                pass
         try:
             self.p.terminate()
             self.p.wait(timeout=5)
@@ -154,10 +176,22 @@ def phase_deltas(before: dict, after: dict) -> dict:
     return out
 
 
+def post_observation_id(body: dict, mode: str, round_index: int) -> str:
+    if not body.get("success"):
+        raise RuntimeError(f"{mode} failed at round {round_index}: {json.dumps(body)[:800]}")
+    snapshot = body.get("post_snapshot") or {}
+    if snapshot.get("success") is False or not snapshot.get("observation_id"):
+        raise RuntimeError(
+            f"{mode} post_snapshot failed at round {round_index}: {json.dumps(snapshot)[:800]}"
+        )
+    return snapshot["observation_id"]
+
+
 def run_mode(mcp: Mcp, tid: str, pads: list[tuple[int, int]], mode: str,
              rounds: int, delay_ms: int) -> dict:
     snap, _ = mcp.call("dcc_cua_task_call", {
         "task_id": tid, "method": "snapshot", "params": {},
+        "response_projection": RESPONSE_PROJECTION,
     })
     obs = snap.get("observation_id")
     if not obs:
@@ -179,10 +213,9 @@ def run_mode(mcp: Mcp, tid: str, pads: list[tuple[int, int]], mode: str,
                     "capture_after": True,
                     "post_snapshot_delay_ms": delay_ms,
                 },
-                "response_projection": "structured_only",
+                "response_projection": RESPONSE_PROJECTION,
             }
             body, elapsed = mcp.call("dcc_cua_task_call", args)
-            obs = body.get("post_snapshot", {}).get("observation_id", obs)
         else:
             actions = []
             for j in range(len(pads)):
@@ -199,15 +232,15 @@ def run_mode(mcp: Mcp, tid: str, pads: list[tuple[int, int]], mode: str,
                     "settle_ms": 0,
                     "post_snapshot": {"mode": "full"},
                 },
+                "response_projection": RESPONSE_PROJECTION,
             })
-            obs = body.get("post_snapshot", {}).get("observation_id", obs)
-        if not body.get("success"):
-            raise RuntimeError(f"{mode} failed at round {i}: {json.dumps(body)[:800]}")
+        obs = post_observation_id(body, mode, i)
         samples.append(elapsed)
     after, _ = mcp.call("dcc_cua_metrics", {})
     return {
         "mode": mode,
         "post_snapshot_delay_ms": delay_ms,
+        "response_projection": RESPONSE_PROJECTION,
         "rounds": rounds,
         "clicks": rounds if mode == "serial" else rounds * len(pads),
         "rpc_ms": samples,
@@ -244,6 +277,7 @@ def main() -> None:
 
     pads = parse_pads(args.pads)
     mcp = Mcp(binary_path())
+    tid = None
     try:
         tid = start_window_task(mcp, args.pid, args.hwnd)
         report = {
@@ -251,6 +285,7 @@ def main() -> None:
             "pid": args.pid,
             "hwnd": args.hwnd,
             "pads": pads,
+            "response_projection": RESPONSE_PROJECTION,
             "profile_enabled": "action_profile" in mcp.call("dcc_cua_metrics", {})[0],
             "modes": {},
         }
@@ -263,7 +298,7 @@ def main() -> None:
         Path(args.output).write_text(json.dumps(report, indent=2), encoding="utf-8")
         print(f"wrote {args.output}")
     finally:
-        mcp.close()
+        mcp.close(tid)
 
 
 if __name__ == "__main__":
