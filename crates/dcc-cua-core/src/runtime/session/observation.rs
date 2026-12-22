@@ -831,37 +831,72 @@ impl ComputerUseSession {
     pub async fn stop_live_observation(&mut self) -> Value {
         self.post_action_live_sequence_fence = None;
         self.observation_transition_live_sequence_fence = None;
-        let result = match self.live_observation.take() {
-            Some(observation) => {
-                self.local_cleanup.source_pending = true;
-                self.local_cleanup.last_source = Some(json!({"active":false,
-                    "stream_id":observation.stream_id(),
-                    "cleanup_complete":false,"cleanup_pending":true}));
-                let result = observation.stop().await;
-                self.local_cleanup.source_pending = result["cleanup_complete"] != true;
-                if self.local_cleanup.source_pending {
-                    self.local_cleanup.remember(
-                        ComputerUseCleanupPhase::LiveObservationStop,
-                        ComputerUseError::new(
-                            ComputerUseErrorCode::CompletionUnknown,
-                            result["cleanup_error"]
-                                .as_str()
-                                .unwrap_or("live observation shutdown has not been acknowledged"),
-                        ),
-                    );
-                }
-                self.local_cleanup.last_source = Some(result.clone());
-                result
-            }
-            None => self.local_cleanup.last_source.clone().unwrap_or_else(|| {
+        // Retain the shutdown drain in session-owned state before its first
+        // await so cancelling this future cannot orphan the live stream and
+        // leave source_pending set with no owner.
+        let result = if let Some(observation) = self.live_observation.take() {
+            let stream_id = observation.stream_id();
+            self.local_cleanup.source_pending = true;
+            self.local_cleanup.last_source = Some(json!({"active":false,
+                "stream_id":stream_id,
+                "cleanup_complete":false,"cleanup_pending":true}));
+            let drain = tokio::spawn(async move { observation.stop().await });
+            self.local_cleanup.live_observation_stop = Some(drain);
+            self.finish_live_observation_stop().await
+        } else if let Some(drain) = self.local_cleanup.live_observation_stop.take() {
+            self.finish_retained_live_observation_stop(drain).await
+        } else {
+            self.local_cleanup.last_source.clone().unwrap_or_else(|| {
                 json!({
                     "active":false,
                     "cleanup_complete": !self.local_cleanup.source_pending,
                     "cleanup_pending": self.local_cleanup.source_pending,
                 })
-            }),
+            })
         };
         attach_banner_status(result, self.banner_status())
+    }
+
+    async fn finish_live_observation_stop(&mut self) -> Value {
+        let drain = self
+            .local_cleanup
+            .live_observation_stop
+            .take()
+            .expect("live observation drain was retained");
+        self.finish_retained_live_observation_stop(drain).await
+    }
+
+    async fn finish_retained_live_observation_stop(
+        &mut self,
+        drain: tokio::task::JoinHandle<Value>,
+    ) -> Value {
+        let result = match drain.await {
+            Ok(result) => result,
+            Err(error) => json!({
+                "active":false,
+                "cleanup_complete":false,
+                "cleanup_pending":true,
+                "cleanup_error": format!("live observation shutdown drain failed: {error}"),
+            }),
+        };
+        self.local_cleanup.source_pending = result["cleanup_complete"] != true;
+        if self.local_cleanup.source_pending {
+            self.local_cleanup.remember(
+                ComputerUseCleanupPhase::LiveObservationStop,
+                ComputerUseError::new(
+                    ComputerUseErrorCode::CompletionUnknown,
+                    result["cleanup_error"]
+                        .as_str()
+                        .unwrap_or("live observation shutdown has not been acknowledged"),
+                ),
+            );
+        } else {
+            self.local_cleanup
+                .issues
+                .retain(|issue| issue.phase != ComputerUseCleanupPhase::LiveObservationStop);
+        }
+        self.local_cleanup.last_source = Some(result.clone());
+        result
     }
 
     /// Capture a native-resolution crop from the latest window observation.
