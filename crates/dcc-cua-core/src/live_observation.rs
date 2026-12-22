@@ -958,7 +958,9 @@ impl LiveObservation {
         capture: F,
     ) -> ComputerUseResult<Self>
     where
-        F: Fn(u64, Instant) -> Fut + Send + 'static,
+        F: Fn(u64, Instant, Option<Arc<dcc_cua_showcase::RecordingAuthorization>>) -> Fut
+            + Send
+            + 'static,
         Fut: std::future::Future<Output = ComputerUseResult<LiveObservationFrame>> + Send,
     {
         request.validate()?;
@@ -974,30 +976,12 @@ impl LiveObservation {
                 && !sender.is_closed()
                 && !interrupt_generation_changed(generation, interrupt_generation())
             {
-                // Hold the admission across the entire native read so revoke()
-                // cannot return while an X11 GetImage is still in flight.
-                let admission = match authorization.as_deref() {
-                    Some(authorization) => match authorization.admit() {
-                        Ok(admission) => Some(admission),
-                        Err(_) => {
-                            record_portable_authorization_error(&sender);
-                            break;
-                        }
-                    },
-                    None => None,
-                };
                 let start = Instant::now();
                 seq += 1;
-                // Drain the bounded native operation on stop. Never let a
-                // canceled future detach a capture that still holds the XID.
-                let result = capture(seq, start).await;
-                if admission
-                    .as_ref()
-                    .is_some_and(|admission| admission.validate_current().is_err())
-                {
-                    record_portable_authorization_error(&sender);
-                    break;
-                }
+                // The native closure owns its admission and drops it before the
+                // blocking thread returns, so revocation cannot deadlock a
+                // current-thread runtime even if the async owner is never polled.
+                let result = capture(seq, start, authorization.clone()).await;
                 if stop.is_requested()
                     || interrupt_generation_changed(generation, interrupt_generation())
                 {
@@ -1016,7 +1000,6 @@ impl LiveObservation {
                 sender.send_modify(|state| {
                     state.publish_frame(frame, start.elapsed(), "x11-get-image-exact");
                 });
-                drop(admission);
                 tokio::select! {
                     ()=stop.cancelled()=>break,
                     ()=tokio::time::sleep(frame_interval(fps).saturating_sub(start.elapsed()))=>{}
@@ -1798,11 +1781,10 @@ fn capture_error(error: impl std::fmt::Display) -> ComputerUseError {
 impl Drop for LiveObservation {
     fn drop(&mut self) {
         self.shutdown.request();
-        // Do not abort the async owner. It may hold a RecordingAdmission while
-        // awaiting a blocking native read. Let the bounded operation finish so
-        // lease revocation cannot acknowledge before that read releases its
-        // admission. The shutdown flag prevents publication after the owner
-        // notices the completed read.
+        // Do not abort the async owner. Its blocking native read owns the
+        // RecordingAdmission and releases it before returning, so lease
+        // revocation cannot acknowledge before that read finishes. The
+        // shutdown flag prevents publication after the owner notices it.
     }
 }
 

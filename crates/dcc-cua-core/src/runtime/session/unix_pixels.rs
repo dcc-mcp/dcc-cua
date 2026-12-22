@@ -44,8 +44,32 @@ impl ComputerUseSession {
         let stream = LiveObservation::start_x11_unchecked(
             request,
             self.recording_authorization.clone(),
-            move |seq, start| {
-                unix_pixels::operate(handle.clone(), move |bound| bound.prefetch(seq, start))
+            move |seq, start, authorization| {
+                unix_pixels::operate(handle.clone(), move |bound| {
+                    let admission = match authorization {
+                        Some(authorization) => match authorization.admit_owned() {
+                            Ok(admission) => Some(admission),
+                            Err(reason) => {
+                                return Err(ComputerUseError::new(
+                                    ComputerUseErrorCode::InvalidAction,
+                                    reason,
+                                ));
+                            }
+                        },
+                        None => None,
+                    };
+                    let result = bound.prefetch(seq, start);
+                    if let Some(reason) = admission
+                        .as_ref()
+                        .and_then(|admission| admission.validate_current().err())
+                    {
+                        return Err(ComputerUseError::new(
+                            ComputerUseErrorCode::InvalidAction,
+                            reason,
+                        ));
+                    }
+                    result
+                })
             },
         )?;
         self.live_observation = Some(stream);

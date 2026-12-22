@@ -39,7 +39,9 @@ use recorder_audio::RecorderAudioFactory;
 
 pub type StartCancellation = Arc<dyn Fn() -> bool + Send + Sync>;
 mod recording_authorization;
-pub use recording_authorization::{RecordingAdmission, RecordingAuthorization};
+pub use recording_authorization::{
+    OwnedRecordingAdmission, RecordingAdmission, RecordingAuthorization,
+};
 mod provenance;
 pub use provenance::{
     FrameCaptureProvenance, NativeCapturePipelineTiming, NativeFrameDelivery, NativeFrameInstance,
