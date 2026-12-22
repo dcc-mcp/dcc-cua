@@ -122,7 +122,7 @@ fn interactive_offer_skips_busy_slots_and_publishes_newest_after_release() {
 
 // Run explicitly with --ignored --nocapture. A deterministic pinned-slot
 // scenario isolates producer contention, not camera, encoder or model latency.
-#[test]
+#[rstest]
 #[ignore = "synthetic producer contention measurement"]
 fn measure_pinned_slot_offer_latency() {
     let mut mailbox = SharedFrameMailbox::create(64).unwrap();
