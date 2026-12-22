@@ -41,16 +41,35 @@ impl ComputerUseSession {
             self.stop_live_observation_for_replacement().await?;
         }
         self.begin_live_observation_replacement();
-        let stream = LiveObservation::start_x11(
+        let stream = LiveObservation::start_x11_unchecked(
             request,
             self.recording_authorization.clone(),
             move |seq, start| {
                 unix_pixels::operate(handle.clone(), move |bound| bound.prefetch(seq, start))
             },
-        )
-        .await?;
-        let state = stream.state();
+        )?;
         self.live_observation = Some(stream);
+        let first_frame = self
+            .live_observation
+            .as_mut()
+            .expect("live stream was just retained")
+            .wait_for_first_frame()
+            .await;
+        if let Err(error) = first_frame {
+            let cleanup = self.stop_live_observation().await;
+            if cleanup["cleanup_complete"] != true {
+                return Err(ComputerUseError::new(
+                    ComputerUseErrorCode::CompletionUnknown,
+                    format!("{error}; live X11 producer cleanup is pending"),
+                ));
+            }
+            return Err(error);
+        }
+        let state = self
+            .live_observation
+            .as_ref()
+            .expect("live stream was just retained")
+            .state();
         Ok(LiveObservationStartOutcome { state, disposition })
     }
 

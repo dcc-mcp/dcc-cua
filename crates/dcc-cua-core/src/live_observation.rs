@@ -927,6 +927,39 @@ impl LiveObservation {
         F: Fn(u64, Instant) -> Fut + Send + 'static,
         Fut: std::future::Future<Output = ComputerUseResult<LiveObservationFrame>> + Send,
     {
+        let mut stream = Self::start_x11_unchecked(request, authorization, capture)?;
+        match stream.wait_for_first_frame().await {
+            Ok(()) => Ok(stream),
+            Err(error) => {
+                // Never drop the stream here: Drop keeps the worker alive so
+                // an admitted native read can release its authorization.
+                let state = stream.stop().await;
+                if state["cleanup_complete"] != true {
+                    return Err(capture_error(format!(
+                        "{error}; live X11 producer cleanup is pending"
+                    )));
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Create the producer without awaiting its first frame.
+    ///
+    /// A session must retain this value before waiting. If the caller's start
+    /// future is canceled while the first native read is in flight, the
+    /// session can then stop the retained producer and report its cleanup
+    /// receipt instead of treating an unowned read as already cleaned up.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn start_x11_unchecked<F, Fut>(
+        request: &ComputerUseLiveObservationStartRequest,
+        authorization: Option<Arc<dcc_cua_showcase::RecordingAuthorization>>,
+        capture: F,
+    ) -> ComputerUseResult<Self>
+    where
+        F: Fn(u64, Instant) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ComputerUseResult<LiveObservationFrame>> + Send,
+    {
         request.validate()?;
         let stream_id = LIVE_OBSERVATION_STREAM_COUNTER.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = watch::channel(LiveObservationStatus::default());
@@ -989,7 +1022,7 @@ impl LiveObservation {
                 }
             }
         });
-        let mut stream = Self {
+        Ok(Self {
             stream_id,
             fps,
             max_dimension: request.max_dimension,
@@ -998,21 +1031,14 @@ impl LiveObservation {
             shutdown,
             task,
             encoded_cache: Arc::new(Mutex::new(None)),
-        };
-        match wait_for_latest_frame(&mut stream.receiver, None, FIRST_FRAME_TIMEOUT).await {
-            Ok(_) => Ok(stream),
-            Err(error) => {
-                // Never drop the stream here: Drop aborts the worker, which can
-                // detach a native capture still holding the XID. Drain it first.
-                let state = stream.stop().await;
-                if state["cleanup_complete"] != true {
-                    return Err(capture_error(format!(
-                        "{error}; live X11 producer cleanup is pending"
-                    )));
-                }
-                Err(error)
-            }
-        }
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn wait_for_first_frame(&mut self) -> ComputerUseResult<()> {
+        wait_for_latest_frame(&mut self.receiver, None, FIRST_FRAME_TIMEOUT)
+            .await
+            .map(|_| ())
     }
 
     pub(crate) async fn start(
@@ -1771,7 +1797,11 @@ fn capture_error(error: impl std::fmt::Display) -> ComputerUseError {
 impl Drop for LiveObservation {
     fn drop(&mut self) {
         self.shutdown.request();
-        self.task.abort();
+        // Do not abort the async owner. It may hold a RecordingAdmission while
+        // awaiting a blocking native read. Let the bounded operation finish so
+        // lease revocation cannot acknowledge before that read releases its
+        // admission. The shutdown flag prevents publication after the owner
+        // notices the completed read.
     }
 }
 
