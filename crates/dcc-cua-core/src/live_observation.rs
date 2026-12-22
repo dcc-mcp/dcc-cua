@@ -918,6 +918,7 @@ pub(crate) struct LiveObservation {
 
 impl LiveObservation {
     #[cfg(target_os = "linux")]
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) async fn start_x11<F, Fut>(
         request: &ComputerUseLiveObservationStartRequest,
         authorization: Option<Arc<dcc_cua_showcase::RecordingAuthorization>>,
