@@ -193,6 +193,8 @@ impl LiveObservationFence {
 
 #[derive(Debug)]
 pub(crate) struct LiveObservationFrame {
+    #[cfg(target_os = "linux")]
+    pub(crate) x11: Option<(crate::window_target::WindowTarget, Value)>,
     sequence: u64,
     bgra: Arc<[u8]>,
     encoded_png: Option<Vec<u8>>,
@@ -205,6 +207,16 @@ pub(crate) struct LiveObservationFrame {
 }
 
 impl LiveObservationFrame {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_x11_proof(
+        mut self,
+        target: crate::window_target::WindowTarget,
+        proof: Value,
+    ) -> Self {
+        self.x11 = Some((target, proof));
+        self
+    }
+
     pub(crate) fn new(
         sequence: u64,
         bgra: impl Into<Arc<[u8]>>,
@@ -225,6 +237,8 @@ impl LiveObservationFrame {
                 }),
             captured_at,
             provenance: FrameCaptureProvenance::Portable,
+            #[cfg(target_os = "linux")]
+            x11: None,
             rgb_digest: OnceLock::new(),
         }
     }
@@ -903,6 +917,82 @@ pub(crate) struct LiveObservation {
 }
 
 impl LiveObservation {
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn start_x11<F, Fut>(
+        request: &ComputerUseLiveObservationStartRequest,
+        authorization: Option<Arc<dcc_cua_showcase::RecordingAuthorization>>,
+        capture: F,
+    ) -> ComputerUseResult<Self>
+    where
+        F: Fn(u64, Instant) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = ComputerUseResult<LiveObservationFrame>> + Send,
+    {
+        request.validate()?;
+        let stream_id = LIVE_OBSERVATION_STREAM_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let (sender, receiver) = watch::channel(LiveObservationStatus::default());
+        let fps = request.fps;
+        let shutdown = LiveObservationShutdown::default();
+        let stop = shutdown.clone();
+        let generation = interrupt_generation();
+        let task = tokio::spawn(async move {
+            let mut seq = 0;
+            while !stop.is_requested()
+                && !sender.is_closed()
+                && !interrupt_generation_changed(generation, interrupt_generation())
+            {
+                let lease = authorization.as_deref();
+                if with_portable_capture_authorization(lease, &sender, || ()).is_none() {
+                    break;
+                }
+                let start = Instant::now();
+                seq += 1;
+                // Drain the bounded native operation on stop. Never let a
+                // canceled future detach a capture that still holds the XID.
+                let result = capture(seq, start).await;
+                if stop.is_requested()
+                    || interrupt_generation_changed(generation, interrupt_generation())
+                {
+                    break;
+                }
+                let frame = match result {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        sender.send_modify(|state| {
+                            state.record_terminal_error(&error);
+                            state.latest = None;
+                        });
+                        break;
+                    }
+                };
+                if with_portable_capture_authorization(lease, &sender, || {
+                    sender.send_modify(|state| {
+                        state.publish_frame(frame, start.elapsed(), "x11-get-image-exact");
+                    });
+                })
+                .is_none()
+                {
+                    break;
+                }
+                tokio::select! {
+                    ()=stop.cancelled()=>break,
+                    ()=tokio::time::sleep(frame_interval(fps).saturating_sub(start.elapsed()))=>{}
+                }
+            }
+        });
+        let mut stream = Self {
+            stream_id,
+            fps,
+            max_dimension: request.max_dimension,
+            decision_boundary: None,
+            receiver,
+            shutdown,
+            task,
+            encoded_cache: Arc::new(Mutex::new(None)),
+        };
+        wait_for_latest_frame(&mut stream.receiver, None, FIRST_FRAME_TIMEOUT).await?;
+        Ok(stream)
+    }
+
     pub(crate) async fn start(
         driver: ComputerUseDriver,
         session_id: String,

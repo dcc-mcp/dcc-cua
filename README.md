@@ -53,6 +53,10 @@ executable named `dcc-cua` for self-update support.
 
 The official DCC-MCP Skill and plugin integration is installed from the
 [agent plugins guide](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install).
+See [transport selection and live observation](docs/design/transport-selection.md)
+for the entry-point policy and the Windows, macOS and Linux X11 live frame
+contract. Use dcc-cua mcp-server for agent integrations. Keep task-jsonl for
+terminal workers and deterministic benchmarks.
 For this runtime, enable the `dccCuaTaskAuthorization` MCP server shipped in
 [`.mcp.json`](.mcp.json). Verify the CLI and that the runtime executable is
 resolvable, then confirm the MCP server is registered in your agent client:

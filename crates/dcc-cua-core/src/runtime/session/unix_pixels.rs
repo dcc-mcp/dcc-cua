@@ -3,6 +3,53 @@ use super::*;
 use crate::runtime::unix_pixels::{self, NativePixels};
 
 impl ComputerUseSession {
+    #[cfg(target_os = "linux")]
+    pub(super) async fn ensure_x11_live(
+        &mut self,
+        request: &ComputerUseLiveObservationStartRequest,
+    ) -> ComputerUseResult<LiveObservationStartOutcome> {
+        self.require_capture_preparation_settled()?;
+        let handle = self.unix_pixels.clone().ok_or_else(|| {
+            ComputerUseError::new(
+                ComputerUseErrorCode::InvalidTarget,
+                "missing retained X11 window",
+            )
+        })?;
+        let state = self.live_observation.as_ref().map(LiveObservation::state);
+        let preflight = preflight_live_observation_start(state.as_ref(), Ok(()), || {
+            self.require_observed_target_available()
+        })
+        .await;
+        let (disposition, target) = self.finish_observation_sensitive_attempt(preflight)?;
+        if target.bounds[2].max(target.bounds[3]) as u32 > request.max_dimension {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::InvalidAction,
+                "live X11 pixels require full window dimensions",
+            ));
+        }
+        if disposition == LiveObservationStartDisposition::ReuseExisting {
+            return Ok(LiveObservationStartOutcome {
+                state: state.expect("active live stream"),
+                disposition,
+            });
+        }
+        if self.live_observation.is_some() {
+            self.stop_live_observation_for_replacement().await?;
+        }
+        self.begin_live_observation_replacement();
+        let stream = LiveObservation::start_x11(
+            request,
+            self.recording_authorization.clone(),
+            move |seq, start| {
+                unix_pixels::operate(handle.clone(), move |bound| bound.prefetch(seq, start))
+            },
+        )
+        .await?;
+        let state = stream.state();
+        self.live_observation = Some(stream);
+        Ok(LiveObservationStartOutcome { state, disposition })
+    }
+
     pub(super) fn require_unix_cleanup_settled(&self) -> ComputerUseResult<()> {
         if !self.active && self.unix_pixels.is_some() {
             return Err(ComputerUseError::new(

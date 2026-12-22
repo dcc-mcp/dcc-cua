@@ -168,6 +168,10 @@ impl ComputerUseSession {
             ComputerUseErrorCode::BackendUnavailable,
             "pixels-only exact native window capture is unavailable on this platform",
         ));
+        #[cfg(target_os = "linux")]
+        if self.unix_pixels.is_some() && self.live_observation.is_some() && !capture_diagnostics {
+            return self.live_observation_screenshot().await;
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         return self.screenshot_unix_pixels(capture_diagnostics).await;
         #[cfg(windows)]
@@ -384,10 +388,10 @@ impl ComputerUseSession {
 
     async fn live_observation_screenshot(&mut self) -> ComputerUseResult<ComputerUseScreenshot> {
         let started = Instant::now();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let physical =
             self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly);
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let physical = false;
         let stream_id = self
             .live_observation
@@ -459,6 +463,35 @@ impl ComputerUseSession {
         let target = self
             .revalidate_observed_exact_publication_target(&target)
             .await?;
+        #[cfg(target_os = "linux")]
+        let x11_proof = if physical {
+            let (captured, proof) = frame.x11.clone().ok_or_else(|| {
+                ComputerUseError::new(
+                    ComputerUseErrorCode::CaptureFailed,
+                    "missing native X11 proof",
+                )
+            })?;
+            if captured != target || target.bounds[2..] != [width as i32, height as i32] {
+                return Err(ComputerUseError::new(
+                    ComputerUseErrorCode::StaleObservation,
+                    "live X11 frame dimensions or binding changed",
+                ));
+            }
+            let handle = self.unix_pixels.clone().ok_or_else(|| {
+                ComputerUseError::new(
+                    ComputerUseErrorCode::InvalidTarget,
+                    "live X11 binding was released",
+                )
+            })?;
+            Some(
+                crate::runtime::unix_pixels::operate(handle, move |bound| {
+                    bound.publish(captured, proof)
+                })
+                .await?,
+            )
+        } else {
+            None
+        };
         self.live_observation
             .as_ref()
             .expect("live observation was checked")
@@ -535,8 +568,29 @@ impl ComputerUseSession {
                 ));
                 #[cfg(any(not(windows), test))]
                 {
-                    capture_provenance["native_capture"] = json!({"kind": "portable"});
-                    ("cua-live-portable-latest-frame", target.bounds)
+                    #[cfg(target_os = "linux")]
+                    if let Some(proof) = x11_proof {
+                        if let Value::Object(fields) = proof {
+                            capture_provenance
+                                .as_object_mut()
+                                .expect("live proof")
+                                .extend(fields);
+                        } else {
+                            return Err(ComputerUseError::new(
+                                ComputerUseErrorCode::CaptureFailed,
+                                "invalid live X11 proof",
+                            ));
+                        }
+                        (crate::runtime::unix_pixels::CAPTURE_BACKEND, target.bounds)
+                    } else {
+                        capture_provenance["native_capture"] = json!({"kind":"portable"});
+                        ("cua-live-portable-latest-frame", target.bounds)
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        capture_provenance["native_capture"] = json!({"kind": "portable"});
+                        ("cua-live-portable-latest-frame", target.bounds)
+                    }
                 }
             }
         };
@@ -621,11 +675,15 @@ impl ComputerUseSession {
         &mut self,
         request: &ComputerUseLiveObservationStartRequest,
     ) -> ComputerUseResult<LiveObservationStartOutcome> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(target_os = "macos")]
         self.require_not_read_only_pixels()?;
         self.ensure_active()?;
         request.validate()?;
         self.ensure_local_cleanup_reusable()?;
+        #[cfg(target_os = "linux")]
+        if self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly) {
+            return self.ensure_x11_live(request).await;
+        }
         #[cfg(windows)]
         let prepared_guard = self
             .capture_preparation

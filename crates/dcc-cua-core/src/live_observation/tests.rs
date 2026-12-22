@@ -2,6 +2,71 @@ use rstest::rstest;
 
 use super::*;
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn x11_producer_advances_without_requests_and_drains_on_stop() {
+    let count = Arc::new(AtomicU64::new(0));
+    let writes = count.clone();
+    let mut live = LiveObservation::start_x11(
+        &ComputerUseLiveObservationStartRequest {
+            fps: 30,
+            max_dimension: 1440,
+        },
+        None,
+        move |seq, at| {
+            let writes = writes.clone();
+            async move {
+                writes.fetch_add(1, Ordering::SeqCst);
+                Ok(LiveObservationFrame::new(seq, vec![1, 2, 3, 255], 1, 1, at))
+            }
+        },
+    )
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while count.load(Ordering::SeqCst) < 3 {
+            live.receiver.changed().await.unwrap();
+        }
+    })
+    .await
+    .unwrap();
+    let first = live.latest_after(None).await.unwrap();
+    let fence = live.mark_decision_boundary().unwrap();
+    let after = live
+        .latest_after_input(fence.sequence_for(live.stream_id()))
+        .await
+        .unwrap();
+    assert!(after.sequence() > first.sequence());
+    let stopped = live.stop().await;
+    assert_eq!(stopped["active"], false);
+    assert_eq!(stopped["cleanup_complete"], true);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn x11_terminal_failure_never_serves_the_previous_frame() {
+    let mut live = LiveObservation::start_x11(
+        &ComputerUseLiveObservationStartRequest::default(),
+        None,
+        |seq, at| async move {
+            if seq == 1 {
+                Ok(LiveObservationFrame::new(seq, vec![1, 2, 3, 255], 1, 1, at))
+            } else {
+                Err(ComputerUseError::new(
+                    ComputerUseErrorCode::InvalidTarget,
+                    "target changed",
+                ))
+            }
+        },
+    )
+    .await
+    .unwrap();
+    assert!(live.latest_after(Some(1)).await.is_err());
+    assert!(live.latest_after(None).await.is_err());
+    assert!(live.receiver.borrow().latest.is_none());
+    assert_eq!(live.stop().await["cleanup_complete"], true);
+}
+
 #[rstest]
 fn source_age_survives_frame_construction_and_showcase_projection() {
     let source = Instant::now() - Duration::from_millis(750);
