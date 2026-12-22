@@ -466,7 +466,7 @@ fn exact_window_shift_left_drag_uses_the_existing_task_grant(#[case] intent: &st
     assert_eq!(action.safety_tier(None), HostActionSafetyTier::TaskGrant);
 }
 
-#[test]
+#[rstest]
 fn semantic_shift_left_drag_does_not_use_the_raw_input_guard() {
     let mut action = raw_input_action("drag", "ordinary_edit");
     action.input_kind = "semantic".into();
