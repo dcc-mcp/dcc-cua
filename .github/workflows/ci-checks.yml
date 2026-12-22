@@ -190,9 +190,7 @@ jobs:
   verify:
     timeout-minutes: ${{ matrix.verify_job_minutes }}
     needs: policy
-    # Keep pull-request gating deterministic when hosted macOS capacity is
-    # unavailable. Main and manual runs retain the complete native matrix.
-    if: ${{ needs.policy.outputs.tier != 'docs' && (github.event_name != 'pull_request' || startsWith(matrix.os, 'macos-') == false) }}
+    if: needs.policy.outputs.tier != 'docs'
     name: verify (${{ matrix.os }}, ${{ matrix.platform }}${{ matrix.arch && format(', {0}', matrix.arch) || '' }})
     strategy:
       fail-fast: false
@@ -364,9 +362,7 @@ jobs:
 
   e2e:
     needs: policy
-    # Core Linux and Windows E2E remain mandatory on PRs. macOS E2E continues
-    # on main and manual runs where the hosted runner queue is not a PR gate.
-    if: ${{ needs.policy.outputs.tier != 'docs' && (github.event_name != 'pull_request' || startsWith(matrix.os, 'macos-') == false) }}
+    if: needs.policy.outputs.tier != 'docs'
     # Hosted macOS runners can spend a large part of the budget in the queue
     # before a cold release build starts. Give both macOS lanes the same
     # recovery window while keeping Linux and Windows bounded at 90 minutes.
