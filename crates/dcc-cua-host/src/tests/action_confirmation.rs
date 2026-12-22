@@ -458,6 +458,33 @@ fn exact_window_ordinary_pointer_actions_use_the_existing_task_grant(#[case] act
 }
 
 #[rstest]
+#[case("ordinary_edit")]
+#[case("navigate")]
+fn exact_window_shift_left_drag_uses_the_existing_task_grant(#[case] intent: &str) {
+    let mut action = raw_input_action("drag", intent);
+    action.modifiers = vec!["shift".into()];
+    assert_eq!(action.safety_tier(None), HostActionSafetyTier::TaskGrant);
+}
+
+#[rstest]
+#[case("ctrl", "left")]
+#[case("shift", "middle")]
+#[case("shift", "right")]
+#[case("shift", "unknown")]
+fn other_drag_modifiers_still_require_confirmation(
+    #[case] modifier: &str,
+    #[case] button: &str,
+) {
+    let mut action = raw_input_action("drag", "ordinary_edit");
+    action.modifiers = vec![modifier.into()];
+    action.button = Some(button.into());
+    assert_eq!(
+        action.safety_tier(None),
+        HostActionSafetyTier::ActionConfirmation
+    );
+}
+
+#[rstest]
 fn exact_window_safe_keyboard_actions_use_the_existing_task_grant() {
     for (action_name, key) in [
         ("keypress", "F"),

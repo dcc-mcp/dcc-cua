@@ -117,12 +117,19 @@ impl HostAction {
         }
     }
 
+    fn is_guarded_shift_left_drag(&self) -> bool {
+        self.action == "drag"
+            && self.button.as_deref().unwrap_or("left") == "left"
+            && self.modifiers.len() == 1
+            && self.modifiers[0].eq_ignore_ascii_case("shift")
+    }
+
     pub(super) fn uses_physical_keyboard(&self) -> bool {
         matches!(
             self.action.as_str(),
             "keypress" | "press" | "press_key" | "keyboard_shortcut" | "hotkey"
         ) || !self.keys.is_empty()
-            || !self.modifiers.is_empty()
+            || (!self.modifiers.is_empty() && !self.is_guarded_shift_left_drag())
     }
 
     fn is_task_granted_text_input(&self) -> bool {
@@ -158,7 +165,7 @@ impl HostAction {
             || self.delivery_mode.as_deref() != Some("foreground")
             || self.text.is_some()
             || self.secret_handle.is_some()
-            || !self.modifiers.is_empty()
+            || (!self.modifiers.is_empty() && !self.is_guarded_shift_left_drag())
         {
             return false;
         }

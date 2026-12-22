@@ -943,8 +943,9 @@ fn run_drag<B: InputBackend>(
     points: &[(i32, i32)],
     duration_ms: u64,
     button: WindowsPointerButton,
+    modifiers: &[String],
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
-    run_drag_with_feedback(backend, fence, points, duration_ms, button, || None)
+    run_drag_with_feedback(backend, fence, points, duration_ms, button, modifiers, || None)
 }
 
 fn run_drag_with_feedback<B: InputBackend>(
@@ -953,6 +954,7 @@ fn run_drag_with_feedback<B: InputBackend>(
     points: &[(i32, i32)],
     duration_ms: u64,
     button: WindowsPointerButton,
+    modifiers: &[String],
     mut frame_age: impl FnMut() -> Option<(u64, u64)>,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     let mut transaction = Transaction {
@@ -969,13 +971,32 @@ fn run_drag_with_feedback<B: InputBackend>(
         {
             return Err(Reason::InvalidRequest);
         }
+        // Only a single Shift hold on a left drag is supported; validate before
+        // any cursor movement so unsupported combinations never send input.
+        let modifiers = if modifiers.is_empty() {
+            Vec::new()
+        } else if button == WindowsPointerButton::Left
+            && modifiers.len() == 1
+            && modifiers[0].trim().eq_ignore_ascii_case("shift")
+        {
+            checked_keys(modifiers, true)?
+        } else {
+            return Err(Reason::InvalidRequest);
+        };
         // Prove the complete bounded path before even moving the cursor. These
         // checks do not replace the final check before every actual mutation.
         transaction.backend.preflight(fence, points)?;
         let start = points[0];
         transaction.mutate(&[], Some(start))?;
         let press_began = transaction.backend.elapsed_ms();
-        transaction.mutate(&[Event::Mouse(button, false)], None)?;
+        let mut press = Vec::with_capacity(modifiers.len() + 1);
+        if !modifiers.is_empty() {
+            // Shift down precedes button down; one fenced batch lets the
+            // transaction release both owned inputs on any failure.
+            press.extend(modifiers.iter().rev().map(|key| Event::Key(*key, false)));
+        }
+        press.push(Event::Mouse(button, false));
+        transaction.mutate(&press, None)?;
         let mut pacer = DragPacer::after_press(
             press_began,
             transaction.backend.elapsed_ms(),
@@ -1020,7 +1041,11 @@ fn run_drag_with_feedback<B: InputBackend>(
         if feedback.stats.sampled_moves > 0 {
             transaction.outcome.drag_feedback = Some(feedback.stats);
         }
-        transaction.mutate(&[Event::Mouse(button, true)], None)
+        let mut release = vec![Event::Mouse(button, true)];
+        if !modifiers.is_empty() {
+            release.extend(modifiers.iter().rev().map(|key| Event::Key(*key, true)));
+        }
+        transaction.mutate(&release, None)
     })();
     transaction.finish(result)
 }
@@ -1384,6 +1409,7 @@ pub fn send_guarded_drag(
     points: &[(i32, i32)],
     duration_ms: u64,
     button: WindowsPointerButton,
+    modifiers: &[String],
     input_available: impl FnMut() -> Result<(), UiaError>,
     interrupted: impl FnMut() -> bool,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
@@ -1392,6 +1418,7 @@ pub fn send_guarded_drag(
         points,
         duration_ms,
         button,
+        modifiers,
         input_available,
         interrupted,
         || None,
@@ -1400,11 +1427,14 @@ pub fn send_guarded_drag(
 
 /// As for send_guarded_drag. The optional clock returns (sequence, age in
 /// milliseconds) from the owning capture session, never an authorization.
+/// `modifiers` accepts only an empty slice or `["shift"]` with a left button.
+#[allow(clippy::too_many_arguments)]
 pub fn send_guarded_drag_with_feedback(
     fence: WindowsPhysicalInputFence,
     points: &[(i32, i32)],
     duration_ms: u64,
     button: WindowsPointerButton,
+    modifiers: &[String],
     input_available: impl FnMut() -> Result<(), UiaError>,
     interrupted: impl FnMut() -> bool,
     frame_age: impl FnMut() -> Option<(u64, u64)>,
@@ -1417,7 +1447,15 @@ pub fn send_guarded_drag_with_feedback(
             // Keep input deadlines competitive with the recorder, including
             // the final owned-button release. All dispatch fences stay live.
             crate::cadence::with_capture_priority(|| {
-                run_drag_with_feedback(backend, fence, points, duration_ms, button, frame_age)
+                run_drag_with_feedback(
+                    backend,
+                    fence,
+                    points,
+                    duration_ms,
+                    button,
+                    modifiers,
+                    frame_age,
+                )
             })
         },
     )

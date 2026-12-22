@@ -446,7 +446,9 @@ fn drag_action() -> ComputerUseAction {
 #[case("empty")]
 #[case("coordinates")]
 #[case("keys")]
-#[case("modifiers")]
+#[case("ctrl_modifier")]
+#[case("shift_middle_drag")]
+#[case("repeated_shift")]
 #[case("text")]
 #[case("zero_duration")]
 #[case("long_duration")]
@@ -459,7 +461,15 @@ fn pixel_drag_rejects_unbounded_or_mixed_action_fields(#[case] variant: &str) {
         "empty" => action.path.clear(),
         "coordinates" => action.x = Some(1.0),
         "keys" => action.keys.push("shift".into()),
-        "modifiers" => action.modifiers.push("shift".into()),
+        "ctrl_modifier" => action.modifiers.push("ctrl".into()),
+        "shift_middle_drag" => {
+            action.button = Some("middle".into());
+            action.modifiers.push("shift".into());
+        }
+        "repeated_shift" => {
+            action.modifiers.push("shift".into());
+            action.modifiers.push("SHIFT".into());
+        }
         "text" => action.text = Some("NoOp".into()),
         "zero_duration" => action.duration_ms = Some(0),
         "long_duration" => action.duration_ms = Some(10_001),
@@ -472,6 +482,27 @@ fn pixel_drag_rejects_unbounded_or_mixed_action_fields(#[case] variant: &str) {
         validate_pixel_action(&action).unwrap_err().code,
         ComputerUseErrorCode::InvalidAction
     );
+}
+
+#[cfg(windows)]
+#[rstest]
+#[case("shift", "left", Some(20), true)]
+#[case("SHIFT", "left", None, true)]
+#[case("shift", "middle", None, false)]
+#[case("shift", "right", None, false)]
+#[case("ctrl", "left", None, false)]
+#[case("alt", "left", None, false)]
+fn windows_pixel_drag_allows_only_a_shift_left_drag(
+    #[case] modifier: &str,
+    #[case] button: &str,
+    #[case] steps: Option<u32>,
+    #[case] accepted: bool,
+) {
+    let mut action = drag_action();
+    action.modifiers.push(modifier.into());
+    action.button = Some(button.into());
+    action.steps = steps;
+    assert_eq!(validate_pixel_action(&action).is_ok(), accepted);
 }
 
 #[rstest]

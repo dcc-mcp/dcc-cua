@@ -4,7 +4,9 @@ use super::*;
 #[cfg(windows)]
 const DEFAULT_PIXEL_DRAG_DURATION_MS: u64 = 160;
 
-pub(super) use super::pixel_input_policy::{validate_pixel_action, validate_pixel_interrupt};
+pub(super) use super::pixel_input_policy::{
+    guarded_shift_drag_modifier, validate_pixel_action, validate_pixel_interrupt,
+};
 
 #[cfg(windows)]
 fn input_fence(
@@ -484,11 +486,17 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
                         "right" => dcc_cua_platform_windows::WindowsPointerButton::Right,
                         _ => unreachable!("validate_action checks button names"),
                     };
+                    let modifiers: &[String] = if guarded_shift_drag_modifier(&action).is_some() {
+                        &action.modifiers
+                    } else {
+                        &[]
+                    };
                     dcc_cua_platform_windows::send_guarded_drag_with_feedback(
                         fence,
                         &drag_points,
                         action.duration_ms.unwrap_or(DEFAULT_PIXEL_DRAG_DURATION_MS),
                         button,
+                        modifiers,
                         gate,
                         interrupted,
                         || {
