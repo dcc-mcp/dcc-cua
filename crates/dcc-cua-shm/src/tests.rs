@@ -85,6 +85,77 @@ fn mailbox_rejects_oversized_and_empty_frames() {
 }
 
 #[rstest]
+fn interactive_offer_skips_busy_slots_and_publishes_newest_after_release() {
+    let mut mailbox = SharedFrameMailbox::create(64).unwrap();
+    let reader = SharedFrameMailboxReader::open(mailbox.descriptor().clone()).unwrap();
+    assert_eq!(
+        mailbox.try_publish_latest(b"first", 1, 1, 10).unwrap(),
+        Some(1)
+    );
+    // Model two slower readers still holding their prior samples. The current
+    // frame stays available throughout, while the producer skips a stale offer.
+    let latest = mailbox.latest_slot.unwrap();
+    let busy: Vec<_> = (0..MAILBOX_SLOT_COUNT)
+        .filter(|slot| *slot != latest)
+        .map(|slot| mailbox_slot_offset(slot, 64).unwrap())
+        .collect();
+    for &offset in &busy {
+        atomic_u64_at(&mailbox.memory, offset).store(MAILBOX_SLOT_READER_INC, Ordering::Release);
+    }
+    assert_eq!(
+        mailbox.try_publish_latest(b"stale", 1, 1, 20).unwrap(),
+        None
+    );
+    assert_eq!(reader.poll_latest(0).unwrap().unwrap().data, b"first");
+    for &offset in &busy {
+        atomic_u64_at(&mailbox.memory, offset).store(0, Ordering::Release);
+    }
+    assert_eq!(
+        mailbox.try_publish_latest(b"newest", 1, 1, 30).unwrap(),
+        Some(2)
+    );
+    let frame = reader.poll_latest(1).unwrap().unwrap();
+    assert_eq!(frame.data, b"newest");
+    assert_eq!(frame.timestamp_ns, 30);
+    assert_eq!(frame.sequence, 2);
+}
+
+// Run explicitly with --ignored --nocapture. A deterministic pinned-slot
+// scenario isolates producer contention, not camera, encoder or model latency.
+#[test]
+#[ignore = "synthetic producer contention measurement"]
+fn measure_pinned_slot_offer_latency() {
+    let mut mailbox = SharedFrameMailbox::create(64).unwrap();
+    mailbox.publish(b"first", 1, 1, 10).unwrap();
+    for slot in 0..MAILBOX_SLOT_COUNT {
+        if Some(slot) != mailbox.latest_slot {
+            let offset = mailbox_slot_offset(slot, 64).unwrap();
+            atomic_u64_at(&mailbox.memory, offset)
+                .store(MAILBOX_SLOT_READER_INC, Ordering::Release);
+        }
+    }
+    let mut bounded = Vec::with_capacity(100);
+    let mut retrying = Vec::with_capacity(100);
+    for _ in 0..100 {
+        let start = std::time::Instant::now();
+        assert_eq!(mailbox.try_publish_latest(b"next", 1, 1, 20).unwrap(), None);
+        bounded.push(start.elapsed());
+        let start = std::time::Instant::now();
+        assert!(matches!(
+            mailbox.publish(b"next", 1, 1, 20),
+            Err(SharedImageError::Ipc(_))
+        ));
+        retrying.push(start.elapsed());
+    }
+    bounded.sort_unstable();
+    retrying.sort_unstable();
+    println!(
+        "100 pinned-slot offers, retrying p50/p95 {:?}/{:?}; one-scan p50/p95 {:?}/{:?}",
+        retrying[49], retrying[94], bounded[49], bounded[94]
+    );
+}
+
+#[rstest]
 fn mailbox_detects_in_flight_torn_write() {
     let mut mailbox = SharedFrameMailbox::create(64).unwrap();
     let reader = SharedFrameMailboxReader::open(mailbox.descriptor().clone()).unwrap();
