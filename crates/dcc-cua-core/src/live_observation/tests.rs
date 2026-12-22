@@ -3,6 +3,7 @@ use rstest::rstest;
 use super::*;
 
 #[cfg(target_os = "linux")]
+#[rstest]
 #[tokio::test]
 async fn x11_producer_advances_without_requests_and_drains_on_stop() {
     let count = Arc::new(AtomicU64::new(0));
@@ -43,6 +44,7 @@ async fn x11_producer_advances_without_requests_and_drains_on_stop() {
 }
 
 #[cfg(target_os = "linux")]
+#[rstest]
 #[tokio::test]
 async fn x11_terminal_failure_never_serves_the_previous_frame() {
     let mut live = LiveObservation::start_x11(
