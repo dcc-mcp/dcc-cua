@@ -1,8 +1,11 @@
-# Windows pixels_only action latency
+# Windows `pixels_only` action latency (baseline instrumentation)
 
 This note records a bounded investigation of the roughly 0.5 s cost of one
 foreground `pixels_only` click with `capture_after`, and the fixed cost that
-remains when actions cannot be grouped.
+remains when actions cannot be grouped. **This is the first step: diagnostic
+instrumentation and a repeatable benchmark, not a reduction in fixed latency
+and not the acceptance of #638.** The `observation.rs` capture and occlusion
+synchronization breakdown suggested by #638 remains future work.
 
 ## Measurement contract
 
@@ -21,21 +24,43 @@ measured around the MCP tool call. Host phase totals come from the opt-in
 target page confirm that each click reached the intended control in order.
 
 `measure_action_latency.py` reproduces these numbers. `action-latency-windows-sample.json`
-is a recorded sample captured with the release binary before `PreDispatch` was
-instrumented, so its phase totals do not include that column. The script never
-moves, focuses or launches windows; the target must already be foreground and
-unobscured.
+is a recorded pre-instrumentation sample captured with the release binary before
+`PreDispatch` was added; it has no `pre_dispatch` phase and is kept only as the
+before/after instrumentation reference. Run the script with the instrumented
+binary to obtain an updated JSON sample with `pre_dispatch`.
 
 ## Reference result (Windows, exact-window Chrome, six pads)
 
 Numbers are single-pass observation-pixel timings, not a controlled benchmark
-suite. They describe where time goes, not a guaranteed SLA.
+suite. They describe where time goes, not a guaranteed SLA. Before this change
+`PreDispatch` was not a separate phase, so it was folded into the residual of
+`Returned (Host)`; the phase column below is the previously hidden remainder
+computed from the sample (not a measured `pre_dispatch` value).
 
-| Mode | RPC p50 | Returned (Host) | Native action | Post wait | Post observation | Pre-dispatch (unmeasured before this change) |
-|---|---:|---:|---:|---:|---:|---:|
-| serial0  | ~500 ms | ~500 ms | ~30-45 ms | ~0 ms  | ~180-220 ms | ~230-280 ms |
-| serial75 | ~650 ms | ~640 ms | ~25-40 ms | ~80 ms | ~200-230 ms | ~240-300 ms |
-| batch0 (6 clicks) | ~680 ms total | ~720 ms | ~30 ms x 6 | ~0 ms | ~210 ms | ~230-280 ms |
+| Mode | RPC p50 | Returned (Host) | Native action | Post wait | Post observation | Verification | Pre-instrumentation residual |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| serial0  | ~500 ms | 513.0 ms | 32.5 ms | 0.0 ms  | 178.4 ms | 2.4 ms | 299.7 ms |
+| serial75 | ~650 ms | 651.1 ms | 40.1 ms | 84.7 ms | 208.1 ms | 3.8 ms | 314.4 ms |
+| batch0 (6 clicks) | ~680 ms total | 720.1 ms | 31.1 ms x 6 | 0.0 ms | 208.1 ms | - | 480.9 ms |
+
+The residual is `Returned (Host)` minus the phases recorded in the sample
+(`input_queue` and `pixel_projection` are 0/absent). For `serial0` and
+`serial75` it covers the newly instrumented `PreDispatch` block (lease,
+interruption and exact-target revalidation) plus still-unmeasured work in
+`handle_execute_action`: the two `OverlayYieldGuard::yield_if_pixels_only`
+hide/restore IPC calls around native input, pre-queue authorization, and
+response encoding. For `batch0` it additionally includes six per-step
+pre-dispatch and native-input cycles because `handle_execute_batch` has no
+`PreDispatch` wrapper; the sample's single `native_action` aggregate (31.1 ms x 6)
+already sums the six steps.
+
+`HostTimingPhase::PreDispatch` now isolates the lease/interruption/target
+revalidation portion for `execute_action` and publishes it as
+`action_profile.pre_dispatch`. An instrumented single-pass check on the same
+setup reads ~104-107 ms for that phase; the rest of the residual above remains
+unattributed to a phase and should not be reported as `pre_dispatch`.
+`handle_execute_batch` is not instrumented with `PreDispatch`, so no batch
+`pre_dispatch` measurement exists yet.
 
 ## Findings
 
@@ -50,11 +75,9 @@ suite. They describe where time goes, not a guaranteed SLA.
   pixels still need a single action with `capture_after`.
 - Before this change, pre-dispatch revalidation had no diagnostic phase, so
   roughly half of a single click's wall time was invisible to the profiler.
-  `HostTimingPhase::PreDispatch` now measures it, and the CLI action profile
-  publishes it as `action_profile.pre_dispatch`. With the instrumented binary,
-  the previously hidden block reads ~104-107 ms per click, so the measured
-  phases now account for the native action, the post-action capture and the
-  pre-dispatch revalidation in one request.
+  `HostTimingPhase::PreDispatch` now measures that block for single actions;
+  completing the phase ledger for batches and the remaining unmeasured
+  intervals is a follow-up.
 
 ## Recommended low-latency settings
 
