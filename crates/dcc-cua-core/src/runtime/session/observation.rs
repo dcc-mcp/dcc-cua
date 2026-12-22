@@ -843,8 +843,8 @@ impl ComputerUseSession {
             let drain = tokio::spawn(async move { observation.stop().await });
             self.local_cleanup.live_observation_stop = Some(drain);
             self.finish_live_observation_stop().await
-        } else if let Some(drain) = self.local_cleanup.live_observation_stop.take() {
-            self.finish_retained_live_observation_stop(drain).await
+        } else if self.local_cleanup.live_observation_stop.is_some() {
+            self.finish_live_observation_stop().await
         } else {
             self.local_cleanup.last_source.clone().unwrap_or_else(|| {
                 json!({
@@ -858,19 +858,15 @@ impl ComputerUseSession {
     }
 
     async fn finish_live_observation_stop(&mut self) -> Value {
-        let drain = self
+        // Keep the JoinHandle in session-owned state across the await so
+        // cancelling this future cannot detach the shutdown drain.
+        let result = match self
             .local_cleanup
             .live_observation_stop
-            .take()
-            .expect("live observation drain was retained");
-        self.finish_retained_live_observation_stop(drain).await
-    }
-
-    async fn finish_retained_live_observation_stop(
-        &mut self,
-        drain: tokio::task::JoinHandle<Value>,
-    ) -> Value {
-        let result = match drain.await {
+            .as_mut()
+            .expect("live observation drain was retained")
+            .await
+        {
             Ok(result) => result,
             Err(error) => json!({
                 "active":false,
@@ -879,6 +875,7 @@ impl ComputerUseSession {
                 "cleanup_error": format!("live observation shutdown drain failed: {error}"),
             }),
         };
+        self.local_cleanup.live_observation_stop = None;
         self.local_cleanup.source_pending = result["cleanup_complete"] != true;
         if self.local_cleanup.source_pending {
             self.local_cleanup.remember(

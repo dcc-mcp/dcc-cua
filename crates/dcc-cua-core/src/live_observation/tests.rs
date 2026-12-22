@@ -149,8 +149,8 @@ async fn x11_first_frame_authorization_revocation_waits_for_inflight_read() {
                         ),
                         None => None,
                     };
-                    entered.store(true, AtomicOrdering::SeqCst);
                     if let Some(release) = wait_release.lock().await.take() {
+                        entered.store(true, AtomicOrdering::SeqCst);
                         let _ = release.await;
                     }
                     let invalidation = admission
@@ -241,8 +241,8 @@ async fn x11_canceled_start_keeps_admission_until_inflight_read_finishes() {
                         ),
                         None => None,
                     };
-                    entered.store(true, AtomicOrdering::SeqCst);
                     if let Some(release) = wait_release.lock().await.take() {
+                        entered.store(true, AtomicOrdering::SeqCst);
                         let _ = release.await;
                     }
                     drop(admission);
@@ -316,12 +316,12 @@ async fn x11_current_thread_revocation_does_not_deadlock_during_inflight_read() 
                             let admission = authorization
                                 .as_ref()
                                 .map(|authorization| authorization.admit_owned().unwrap());
-                            entered.store(true, AtomicOrdering::SeqCst);
                             let wait_release = wait_release
                                 .lock()
                                 .unwrap()
                                 .take()
                                 .expect("single current-thread capture");
+                            entered.store(true, AtomicOrdering::SeqCst);
                             let _ = wait_release.recv();
                             drop(admission);
                             Ok(LiveObservationFrame::new(seq, vec![1, 2, 3, 255], 1, 1, at))

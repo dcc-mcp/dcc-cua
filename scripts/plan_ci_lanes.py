@@ -44,10 +44,10 @@ def main(event: str, base: str, head: str) -> None:
         else:
             print("::warning::Exact pull request diff unavailable; keeping full CI", file=sys.stderr)
     if event == "pull_request":
-        # Hosted macOS capacity is not deterministic for PR queues. Core
-        # Linux/Windows coverage remains mandatory here. Main and manual runs
-        # retain the complete native matrix, including both macOS lanes.
-        lanes = [lane for lane in lanes if not lane["os"].startswith("macos-")]
+        # Hosted macOS x86_64 capacity is not deterministic for PR queues.
+        # Keep macOS arm64 core verification and E2E on every pull request;
+        # main and manual runs retain both macOS lanes.
+        lanes = [lane for lane in lanes if lane["os"] != "macos-26-intel"]
     print(f"tier={tier}")
     print("matrix=" + json.dumps({"include": lanes}, separators=(",", ":")))
 

@@ -999,9 +999,18 @@ impl LiveObservation {
                         break;
                     }
                 };
-                sender.send_modify(|state| {
-                    state.publish_frame(frame, start.elapsed(), "x11-get-image-exact");
-                });
+                // The blocking closure released its admission before returning,
+                // so revalidate before publishing to avoid serving a frame from
+                // a revoked or expired recording authorization.
+                let publish =
+                    with_portable_capture_authorization(authorization.as_deref(), &sender, || {
+                        sender.send_modify(|state| {
+                            state.publish_frame(frame, start.elapsed(), "x11-get-image-exact");
+                        });
+                    });
+                if publish.is_none() {
+                    break;
+                }
                 tokio::select! {
                     ()=stop.cancelled()=>break,
                     ()=tokio::time::sleep(frame_interval(fps).saturating_sub(start.elapsed()))=>{}

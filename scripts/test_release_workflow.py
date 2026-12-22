@@ -732,11 +732,15 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 [expected_arm],
             )
 
-        blender_lanes = blender["jobs"]["verify"]["strategy"]["matrix"]["include"]
-        self.assertEqual(
-            [lane for lane in blender_lanes if lane.get("os", "").startswith("macos-")],
-            [{"os": "macos-15", "arch": "arm64"}],
-        )
+        blender_matrix = blender["jobs"]["verify"]["strategy"]["matrix"]["include"]
+        self.assertIsInstance(blender_matrix, str)
+        self.assertIn("fromJSON(", blender_matrix)
+        for lane in (
+            {"os": "windows-latest"},
+            {"os": "ubuntu-latest"},
+            {"os": "macos-15", "arch": "arm64"},
+        ):
+            self.assertIn(json.dumps(lane, separators=(",", ":")), blender_matrix)
 
         release_lanes = release["jobs"]["build"]["strategy"]["matrix"]["include"]
         self.assertEqual(

@@ -54,12 +54,12 @@ class PlanCiLanesGitTests(unittest.TestCase):
             ["git"], 0, b"docs/design/a.md\0crates/dcc-cua-core/src/lib.rs\0"
         )
         self.assertEqual(self.plan("pull_request", docs)[0], "docs")
-        self.assertEqual(self.plan("pull_request", renamed), ("full", FULL[:2]))
+        self.assertEqual(self.plan("pull_request", renamed), ("full", FULL[:3]))
 
     def test_diff_failure_dispatch_and_main_keep_full_matrix(self):
         failure = subprocess.CompletedProcess(["git"], 128, b"")
         docs = subprocess.CompletedProcess(["git"], 0, b"docs/example.md\0")
-        self.assertEqual(self.plan("pull_request", failure), ("full", FULL[:2]))
+        self.assertEqual(self.plan("pull_request", failure), ("full", FULL[:3]))
         for event in ("push", "workflow_dispatch"):
             with self.subTest(event=event):
                 self.assertEqual(self.plan(event, docs), ("full", FULL))
