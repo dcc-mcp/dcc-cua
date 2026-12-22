@@ -925,7 +925,9 @@ impl LiveObservation {
         capture: F,
     ) -> ComputerUseResult<Self>
     where
-        F: Fn(u64, Instant) -> Fut + Send + 'static,
+        F: Fn(u64, Instant, Option<Arc<dcc_cua_showcase::RecordingAuthorization>>) -> Fut
+            + Send
+            + 'static,
         Fut: std::future::Future<Output = ComputerUseResult<LiveObservationFrame>> + Send,
     {
         let mut stream = Self::start_x11_unchecked(request, authorization, capture)?;

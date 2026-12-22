@@ -303,9 +303,7 @@ fn x11_current_thread_revocation_does_not_deadlock_during_inflight_read() {
                         tokio::task::spawn_blocking(move || {
                             let admission = authorization
                                 .as_ref()
-                                .map(|authorization| authorization.admit_owned().unwrap())
-                                .transpose()
-                                .unwrap();
+                                .map(|authorization| authorization.admit_owned().unwrap());
                             entered.store(true, AtomicOrdering::SeqCst);
                             let _ = wait_release.recv();
                             drop(admission);
