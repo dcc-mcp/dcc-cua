@@ -68,7 +68,7 @@ RELEASE_PLEASE_ACTION = (
     "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
 )
 CI_EXECUTABLE_SURFACE_SHA256 = (
-    "71d8818fb064bff03f8cfc11b7d70b6121cf65a40d4ecbd780fe6987a8f4f3da"
+    "8f46e8617c1610cf0270f6a78fe8431c150154b4b7da1c769fb664324272d9c5"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
 PYTHON_BYTECODE_SUFFIXES = {".pyc", ".pyo"}
@@ -331,7 +331,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         ).parse()
         self.assertEqual(
             workflow["jobs"]["e2e"]["timeout-minutes"],
-            "${{ matrix.platform == 'macos-x86_64' && 120 || 90 }}",
+            "${{ startsWith(matrix.os, 'macos-') && 120 || 90 }}",
         )
 
     def test_main_push_cannot_silently_skip_release_planning(self):
