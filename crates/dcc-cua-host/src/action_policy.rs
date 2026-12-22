@@ -39,13 +39,32 @@ impl HostAction {
         }))
     }
 
-    pub(super) fn safety_tier(&self, accessibility_root: Option<&Value>) -> HostActionSafetyTier {
-        let base_tier = if self.uses_physical_keyboard() {
+    /// Route-aware policy for the guarded pixels-only Shift + left drag. Only a
+    /// bound Windows pixels-only exact-window session can enforce the fenced
+    /// Shift hold; desktop and other routes still require confirmation.
+    pub(super) fn safety_tier_for_route(
+        &self,
+        accessibility_root: Option<&Value>,
+        observation_mode: Option<crate::TaskObservationMode>,
+    ) -> HostActionSafetyTier {
+        let pixels_shift_drag = self.is_guarded_shift_left_drag()
+            && cfg!(windows)
+            && observation_mode == Some(crate::TaskObservationMode::PixelsOnly);
+        let keyboard_tier = || {
             if self.input_kind == "raw_input" && self.is_task_granted_keyboard_input() {
                 HostActionSafetyTier::TaskGrant
             } else {
                 HostActionSafetyTier::ActionConfirmation
             }
+        };
+        let base_tier = if self.uses_physical_keyboard() && !pixels_shift_drag {
+            keyboard_tier()
+        } else if self.is_guarded_shift_left_drag()
+            && observation_mode != Some(crate::TaskObservationMode::PixelsOnly)
+        {
+            HostActionSafetyTier::ActionConfirmation
+        } else if pixels_shift_drag {
+            HostActionSafetyTier::TaskGrant
         } else if self.input_kind == "semantic" {
             accessibility_root
                 .and_then(|root| self.semantic_element(root))

@@ -66,16 +66,22 @@ fn semantic_action_safety_comes_from_the_fresh_accessibility_element(
         "policy_tier": published,
     }]});
 
-    assert_eq!(action.safety_tier(Some(&root)), expected);
+    assert_eq!(action.safety_tier_for_route(Some(&root), None), expected);
     let upstream_root = json!({"elements": [{
         "index": 7,
         "element_token": "fresh-token",
         "policy_tier": published,
     }]});
-    assert_eq!(action.safety_tier(Some(&upstream_root)), expected);
-    assert_eq!(action.safety_tier(None), HostActionSafetyTier::HardDeny);
     assert_eq!(
-        action.safety_tier(Some(&json!({"elements": []}))),
+        action.safety_tier_for_route(Some(&upstream_root), None),
+        expected
+    );
+    assert_eq!(
+        action.safety_tier_for_route(None, None),
+        HostActionSafetyTier::HardDeny
+    );
+    assert_eq!(
+        action.safety_tier_for_route(Some(&json!({"elements": []})), None),
         HostActionSafetyTier::HardDeny
     );
 }

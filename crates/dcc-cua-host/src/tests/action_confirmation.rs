@@ -428,7 +428,7 @@ fn legal_semantic_non_keyboard_action_keeps_its_element_policy() {
     });
 
     assert_eq!(
-        action.safety_tier(Some(&root)),
+        action.safety_tier_for_route(Some(&root), None),
         HostActionSafetyTier::TaskGrant
     );
 }
@@ -442,7 +442,10 @@ fn legal_semantic_non_keyboard_action_keeps_its_element_policy() {
 fn exact_window_navigation_pointer_actions_use_the_existing_task_grant(#[case] action: &str) {
     let action = raw_input_action(action, "navigate");
 
-    assert_eq!(action.safety_tier(None), HostActionSafetyTier::TaskGrant);
+    assert_eq!(
+        action.safety_tier_for_route(None, None),
+        HostActionSafetyTier::TaskGrant
+    );
 }
 
 #[rstest]
@@ -454,7 +457,10 @@ fn exact_window_navigation_pointer_actions_use_the_existing_task_grant(#[case] a
 fn exact_window_ordinary_pointer_actions_use_the_existing_task_grant(#[case] action: &str) {
     let action = raw_input_action(action, "ordinary_edit");
 
-    assert_eq!(action.safety_tier(None), HostActionSafetyTier::TaskGrant);
+    assert_eq!(
+        action.safety_tier_for_route(None, None),
+        HostActionSafetyTier::TaskGrant
+    );
 }
 
 #[rstest]
@@ -463,7 +469,31 @@ fn exact_window_ordinary_pointer_actions_use_the_existing_task_grant(#[case] act
 fn exact_window_shift_left_drag_uses_the_existing_task_grant(#[case] intent: &str) {
     let mut action = raw_input_action("drag", intent);
     action.modifiers = vec!["shift".into()];
-    assert_eq!(action.safety_tier(None), HostActionSafetyTier::TaskGrant);
+    assert_eq!(
+        action.safety_tier_for_route(None, Some(TaskObservationMode::PixelsOnly)),
+        HostActionSafetyTier::TaskGrant
+    );
+}
+
+#[rstest]
+fn shift_left_drag_requires_confirmation_outside_windows_pixels_only_route() {
+    let mut action = raw_input_action("drag", "ordinary_edit");
+    action.modifiers = vec!["shift".into()];
+    let tier = action.safety_tier_for_route(None, None);
+    assert_eq!(
+        tier,
+        HostActionSafetyTier::ActionConfirmation,
+        "desktop route must require confirmation"
+    );
+    assert_eq!(
+        action.safety_tier_for_route(None, Some(TaskObservationMode::Semantic)),
+        HostActionSafetyTier::ActionConfirmation
+    );
+    #[cfg(not(windows))]
+    assert_eq!(
+        action.safety_tier_for_route(None, Some(TaskObservationMode::PixelsOnly)),
+        HostActionSafetyTier::ActionConfirmation
+    );
 }
 
 #[rstest]
@@ -472,7 +502,7 @@ fn semantic_shift_left_drag_does_not_use_the_raw_input_guard() {
     action.input_kind = "semantic".into();
     action.modifiers = vec!["shift".into()];
     assert_eq!(
-        action.safety_tier(None),
+        action.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }
@@ -487,7 +517,7 @@ fn other_drag_modifiers_still_require_confirmation(#[case] modifier: &str, #[cas
     action.modifiers = vec![modifier.into()];
     action.button = Some(button.into());
     assert_eq!(
-        action.safety_tier(None),
+        action.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }
@@ -507,7 +537,7 @@ fn exact_window_safe_keyboard_actions_use_the_existing_task_grant() {
     ] {
         let action = keyboard_action(action_name, "ordinary_edit", &[key], &[]);
         assert_eq!(
-            action.safety_tier(None),
+            action.safety_tier_for_route(None, None),
             HostActionSafetyTier::TaskGrant,
             "{action_name} with {:?} must stay inside the closed safe-key envelope",
             action.keys
@@ -536,7 +566,7 @@ fn dangerous_keyboard_chords_ignore_hostile_intent_relabeling(
     let action = keyboard_action(action_name, intent, keys, modifiers);
 
     assert_eq!(
-        action.safety_tier(None),
+        action.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation,
         "{action_name} with keys={keys:?}, modifiers={modifiers:?}, intent={intent} must require confirmation"
     );
@@ -553,7 +583,7 @@ fn unknown_or_malformed_keyboard_input_fails_closed(#[case] keys: &[&str]) {
     for intent in ["navigate", "ordinary_edit"] {
         let action = keyboard_action("keypress", intent, keys, &[]);
         assert_eq!(
-            action.safety_tier(None),
+            action.safety_tier_for_route(None, None),
             HostActionSafetyTier::ActionConfirmation,
             "keys={keys:?}, intent={intent} must not escape the confirmation boundary"
         );
@@ -565,7 +595,10 @@ fn bounded_unmodified_movement_keypress_stays_inside_the_task_grant() {
     let mut action = keyboard_action("keypress", "navigate", &["W", "D"], &[]);
     action.duration_ms = Some(1_000);
 
-    assert_eq!(action.safety_tier(None), HostActionSafetyTier::TaskGrant);
+    assert_eq!(
+        action.safety_tier_for_route(None, None),
+        HostActionSafetyTier::TaskGrant
+    );
 }
 
 #[rstest]
@@ -578,7 +611,7 @@ fn malformed_held_keyboard_input_fails_closed(#[case] keys: &[&str], #[case] dur
     action.duration_ms = Some(duration_ms);
 
     assert_eq!(
-        action.safety_tier(None),
+        action.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }
@@ -592,11 +625,11 @@ fn backend_selector_exits_both_safe_key_envelopes() {
     held.input_backend_id = Some("windows.send_input.v1".into());
 
     assert_eq!(
-        tap.safety_tier(None),
+        tap.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
     assert_eq!(
-        held.safety_tier(None),
+        held.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }
@@ -605,7 +638,7 @@ fn backend_selector_exits_both_safe_key_envelopes() {
 #[tokio::test]
 async fn hostile_hotkey_relabel_reaches_the_real_confirmation_boundary() {
     let action = keyboard_action("hotkey", "ordinary_edit", &["F4"], &["ALT"]);
-    let tier = action.safety_tier(None);
+    let tier = action.safety_tier_for_route(None, None);
     assert_eq!(tier, HostActionSafetyTier::ActionConfirmation);
     assert!(tier.requires_confirmation());
 
@@ -642,7 +675,7 @@ fn background_keyboard_input_still_requires_action_confirmation() {
     action.delivery_mode = Some("background".into());
 
     assert_eq!(
-        action.safety_tier(None),
+        action.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }
@@ -658,7 +691,7 @@ fn keyboard_input_with_secret_still_requires_action_confirmation() {
     action.secret_handle = Some("secret-1".into());
 
     assert_eq!(
-        action.safety_tier(None),
+        action.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }
@@ -669,7 +702,7 @@ fn background_ordinary_pointer_input_still_requires_action_confirmation() {
     action.delivery_mode = Some("background".into());
 
     assert_eq!(
-        action.safety_tier(None),
+        action.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }
@@ -680,7 +713,7 @@ fn modified_ordinary_pointer_input_still_requires_action_confirmation() {
     action.modifiers = vec!["SHIFT".into()];
 
     assert_eq!(
-        action.safety_tier(None),
+        action.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }
@@ -691,7 +724,7 @@ fn ordinary_pointer_input_with_a_secret_still_requires_action_confirmation() {
     action.secret_handle = Some("secret-1".into());
 
     assert_eq!(
-        action.safety_tier(None),
+        action.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }
@@ -702,7 +735,7 @@ fn background_navigation_input_still_requires_action_confirmation() {
     action.delivery_mode = Some("background".into());
 
     assert_eq!(
-        action.safety_tier(None),
+        action.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }
@@ -713,7 +746,7 @@ fn incomplete_navigation_pointer_shape_still_requires_action_confirmation() {
     action.x = None;
 
     assert_eq!(
-        action.safety_tier(None),
+        action.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }
@@ -724,7 +757,7 @@ fn modified_navigation_pointer_input_still_requires_action_confirmation() {
     action.modifiers = vec!["SHIFT".into()];
 
     assert_eq!(
-        action.safety_tier(None),
+        action.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }
@@ -735,7 +768,7 @@ fn navigation_pointer_input_with_a_secret_still_requires_action_confirmation() {
     action.secret_handle = Some("secret-1".into());
 
     assert_eq!(
-        action.safety_tier(None),
+        action.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }
@@ -749,7 +782,10 @@ fn navigation_pointer_input_with_a_secret_still_requires_action_confirmation() {
 fn exact_window_navigation_keyboard_input_uses_the_existing_task_grant(#[case] action: &str) {
     let action = keyboard_action(action, "navigate", &["W"], &[]);
 
-    assert_eq!(action.safety_tier(None), HostActionSafetyTier::TaskGrant);
+    assert_eq!(
+        action.safety_tier_for_route(None, None),
+        HostActionSafetyTier::TaskGrant
+    );
 }
 
 #[rstest]
@@ -762,7 +798,7 @@ fn navigation_text_actions_still_require_action_confirmation(#[case] action: &st
     action.text = Some("redacted".into());
 
     assert_eq!(
-        action.safety_tier(None),
+        action.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }
@@ -782,20 +818,23 @@ fn ordinary_edit_foreground_text_uses_existing_task_grant(#[case] action: &str) 
     action.text = Some("Hi Emily,\n\nThanks for reaching out.".into());
     action.delay_ms = Some(20);
 
-    assert_eq!(action.safety_tier(None), HostActionSafetyTier::TaskGrant);
+    assert_eq!(
+        action.safety_tier_for_route(None, None),
+        HostActionSafetyTier::TaskGrant
+    );
 
     // Excessive delay or secret handle still escalates to ActionConfirmation.
     let mut slow = action.clone();
     slow.delay_ms = Some(250);
     assert_eq!(
-        slow.safety_tier(None),
+        slow.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 
     let mut secret = action;
     secret.secret_handle = Some("vault-secret-1".into());
     assert_eq!(
-        secret.safety_tier(None),
+        secret.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }
@@ -805,7 +844,7 @@ fn ordinary_edit_foreground_text_uses_existing_task_grant(#[case] action: &str) 
 #[case("human_verification")]
 fn trusted_confirmation_intents_require_the_explicit_grant(#[case] intent: &str) {
     let action = raw_input_action("click", intent);
-    let tier = action.safety_tier(None);
+    let tier = action.safety_tier_for_route(None, None);
     assert!(tier.rejection().is_none());
     assert!(tier.requires_confirmation());
 }
