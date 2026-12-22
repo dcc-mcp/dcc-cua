@@ -95,6 +95,7 @@ fn capabilities_follow_the_selected_cursor_runtime() {
         cfg!(windows)
     );
     assert!(capabilities.contains(&"live_observation_latest_frame"));
+    assert!(capabilities.contains(&"live_observation_frame_wake_v1"));
     assert!(capabilities.contains(&"session_input_state_events"));
     assert!(capabilities.contains(&"session_target_state_events"));
     assert!(capabilities.contains(&"session_health"));

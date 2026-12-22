@@ -2,7 +2,7 @@
 //! issues observation IDs, authorizes input or asks the producer to refresh.
 
 use super::*;
-use crate::LiveChangeWait;
+use crate::{LiveChangeWait, LiveObservationWakeMode};
 
 /// One tick of the local selector. History and authorization stay with
 /// the subscription. The selector cannot perform input or mint evidence.
@@ -67,14 +67,19 @@ impl LiveObservation {
         let started = Instant::now();
         let deadline = tokio::time::Instant::now() + Duration::from_millis(wait.timeout_ms);
         let mut source = self.subscribe();
+        let frame_wake = wait.wake_on == LiveObservationWakeMode::Frame;
         // If the producer outran the caller, the last published decision can
         // still supply an exact baseline. Never compare across streams.
-        let mut baseline = self.encoded_cache.lock().ok().and_then(|cache| {
-            cache
-                .as_ref()
-                .filter(|e| e.frame.sequence() == wait.after_sequence)
-                .map(|e| Arc::clone(&e.frame))
-        });
+        let mut baseline = if frame_wake {
+            None
+        } else {
+            self.encoded_cache.lock().ok().and_then(|cache| {
+                cache
+                    .as_ref()
+                    .filter(|e| e.frame.sequence() == wait.after_sequence)
+                    .map(|e| Arc::clone(&e.frame))
+            })
+        };
         let mut seen = wait.after_sequence;
         let mut compared = 0_u64;
         let result = loop {
@@ -91,7 +96,10 @@ impl LiveObservation {
             {
                 break "resync";
             }
-            if current.sequence() == wait.after_sequence {
+            if frame_wake && current.sequence() > wait.after_sequence {
+                break "frame";
+            }
+            if !frame_wake && current.sequence() == wait.after_sequence {
                 baseline = Some(Arc::clone(&current));
             } else if current.sequence() > seen {
                 seen = current.sequence();
@@ -116,12 +124,28 @@ impl LiveObservation {
         if !self.is_active() {
             return Err(stale_stream());
         }
-        source
-            .borrow()
-            .validate_frame_eligibility(wait.after_sequence)?;
+        let frame_hint = {
+            let state = source.borrow();
+            state.validate_frame_eligibility(wait.after_sequence)?;
+            if result == "frame" {
+                if let Some(error) = &state.last_error {
+                    return Err(ComputerUseError::new(
+                        ComputerUseErrorCode::CaptureFailed,
+                        error.clone(),
+                    ));
+                }
+                // Coalesce any further arrivals while the response was being
+                // prepared. This is a source hint, not published pixels.
+                let frame = state.latest.as_ref().ok_or_else(stale_stream)?;
+                seen = frame.sequence();
+                Some((frame.captured_at_ms(), frame.age_ms()))
+            } else {
+                None
+            }
+        };
         // A timeout means no observed difference. It is neither a success
         // assertion nor proof that the source was producing new pixels.
-        Ok(json!({
+        let mut response = json!({
             "active": true,
             "stream_id": wait.stream_id,
             "after_sequence": wait.after_sequence,
@@ -130,7 +154,15 @@ impl LiveObservation {
             "region_checked": wait.region.is_some() && result != "resync",
             "frames_compared": compared,
             "elapsed_ms": duration_ms(started.elapsed()),
-        }))
+        });
+        if let Some((captured_at_ms, age_ms)) = frame_hint {
+            response["frame_hint"] = json!({
+                "captured_at_ms": captured_at_ms,
+                "age_ms": age_ms,
+                "skipped_source_sequences": seen.saturating_sub(wait.after_sequence).saturating_sub(1),
+            });
+        }
+        Ok(response)
     }
 }
 

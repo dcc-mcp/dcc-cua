@@ -590,9 +590,26 @@ pub struct LiveChangeWait {
     pub stream_id: u64,
     pub after_sequence: u64,
     pub timeout_ms: u64,
+    /// Media consumers can wake on a new source frame without comparing pixels.
+    #[serde(default, skip_serializing_if = "LiveObservationWakeMode::is_change")]
+    pub wake_on: LiveObservationWakeMode,
     /// Optional local predicate in full-resolution source pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<LiveChangeRegion>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveObservationWakeMode {
+    #[default]
+    Change,
+    Frame,
+}
+
+impl LiveObservationWakeMode {
+    fn is_change(&self) -> bool {
+        *self == Self::Change
+    }
 }
 
 /// Coordinates belong to a known full native source, never a scaled preview.
@@ -624,6 +641,12 @@ impl LiveChangeRegion {
 
 impl LiveChangeWait {
     pub fn validate(&self) -> ComputerUseResult<()> {
+        if self.wake_on == LiveObservationWakeMode::Frame && self.region.is_some() {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::InvalidAction,
+                "wake_on frame does not accept a pixel comparison region",
+            ));
+        }
         if self.region.is_some_and(|r| !r.valid()) {
             return Err(ComputerUseError::new(
                 ComputerUseErrorCode::InvalidAction,

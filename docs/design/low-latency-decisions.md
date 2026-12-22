@@ -104,6 +104,27 @@ viewport can wake every frame. Avoid image polling when a control readback
 will answer the question. The existing state call without parameters still
 returns its full diagnostics.
 
+### Pace a real-time media consumer
+
+Hosts advertising `live_observation_frame_wake_v1` also accept
+`"wake_on": "frame"` in `wait_for_change`. The default remains `change`.
+Frame wake mode waits for a strictly newer source sequence, even when pixels
+are identical. It skips the byte comparison and coalesces intermediate
+frames. Region predicates are not accepted in this mode. For example:
+
+```json
+{"wait_for_change":{"stream_id":1,"after_sequence":17,"timeout_ms":250,"wake_on":"frame"}}
+```
+
+An outcome of `frame` contains `latest_sequence` and `frame_hint` with
+`captured_at_ms`, `age_ms`, and `skipped_source_sequences`. These describe
+the latest source publication at the time of the hint, not delivery time or
+an encoded image. Use the measured age before spending work on a snapshot;
+the snapshot still runs through its existing authorization and exact frame
+publication checks and may be newer. A timeout has no `frame_hint`. A pause,
+stop or stream replacement invalidates the old cursor; acquire a fresh
+authorized observation rather than treating the hint as an input token.
+
 ## Use the live frame locally
 
 Use `wait_for_change.region` to ignore irrelevant activity elsewhere in the

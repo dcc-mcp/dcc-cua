@@ -476,6 +476,9 @@ fn native_recording_public_scope_requires_operator_owned_output_and_complete_lif
 #[case("live_observation_start", json!({"request":{"max_dimension":4097}}), false)]
 #[case("live_observation_start", json!({"request":{"capture_backend":"unguarded"}}), false)]
 #[case("live_observation_stop", json!({"session_id":"other"}), false)]
+#[case("live_observation_state", json!({"wait_for_change":{"stream_id":1,"after_sequence":7,"timeout_ms":200,"wake_on":"frame"}}), true)]
+#[case("live_observation_state", json!({"wait_for_change":{"stream_id":1,"after_sequence":7,"timeout_ms":200,"wake_on":"frame","region":{"source_width":1,"source_height":1,"x":0,"y":0,"width":1,"height":1}}}), false)]
+#[case("live_observation_state", json!({"wait_for_change":{"stream_id":1,"after_sequence":7,"timeout_ms":200,"wake_on":"unknown"}}), false)]
 fn native_recording_requests_are_bounded(
     #[case] method: &str,
     #[case] params: Value,
