@@ -232,6 +232,7 @@ pub const HOST_CAPABILITIES: &[&str] = &[
     "secure_secret_handles",
     "trajectory_recording",
     "live_observation_latest_frame",
+    "live_observation_frame_wake_v1",
     "browser_exact_binding",
     "browser_prepare",
     "browser_semantic_snapshot",

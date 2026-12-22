@@ -458,6 +458,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                                 "stream_id":{"type":"integer","minimum":1},
                                 "after_sequence":{"type":"integer","minimum":1},
                                 "timeout_ms":{"type":"integer","minimum":1,"maximum":500},
+                                "wake_on":{"enum":["change","frame"]},
                                 "region":{
                                     "type":"object","additionalProperties":false,
                                     "required":["source_width","source_height","x","y","width","height"],
@@ -470,7 +471,11 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                                         "height":{"type":"integer","minimum":1}
                                     }
                                 }
-                            }
+                            },
+                            "allOf":[{
+                                "if":{"required":["wake_on"],"properties":{"wake_on":{"const":"frame"}}},
+                                "then":{"not":{"required":["region"]}}
+                            }]
                         }}
                     }}}
                 }, {

@@ -423,6 +423,162 @@ async fn test_stream_publisher_advances_the_latest_sequence() {
 
 #[rstest]
 #[tokio::test]
+async fn frame_wake_coalesces_identical_frames_without_comparison() {
+    let (observation, publisher) = LiveObservation::from_test_stream(3, 7);
+    publisher.publish_frame(8, "test_capture");
+    publisher.publish_frame(9, "test_capture");
+    publisher.publish_captured_frame(
+        10,
+        "test_capture",
+        Instant::now() - Duration::from_millis(50),
+    );
+    let wait = crate::LiveChangeWait {
+        stream_id: 3,
+        after_sequence: 7,
+        timeout_ms: 250,
+        wake_on: crate::LiveObservationWakeMode::Frame,
+        region: None,
+    };
+    let hint = observation.wait_for_change(wait).await.unwrap();
+    assert_eq!(hint["wait_outcome"], "frame");
+    assert_eq!(hint["latest_sequence"], 10);
+    assert_eq!(hint["frames_compared"], 0);
+    assert_eq!(hint["frame_hint"]["skipped_source_sequences"], 2);
+    assert!(hint["frame_hint"]["age_ms"].as_u64().unwrap() >= 50);
+    assert_eq!(
+        hint["frame_hint"]["captured_at_ms"],
+        json!(
+            observation
+                .receiver
+                .borrow()
+                .latest()
+                .unwrap()
+                .captured_at_ms()
+        )
+    );
+    assert!(hint.get("observation_id").is_none());
+    assert!(hint.get("image").is_none());
+}
+
+#[rstest]
+#[tokio::test]
+async fn frame_wake_rejects_replaced_paused_and_stopped_sources() {
+    let (observation, publisher) = LiveObservation::from_test_stream(3, 7);
+    let wait = crate::LiveChangeWait {
+        stream_id: 3,
+        after_sequence: 7,
+        timeout_ms: 1,
+        wake_on: crate::LiveObservationWakeMode::Frame,
+        region: None,
+    };
+    let timeout = observation.wait_for_change(wait).await.unwrap();
+    assert_eq!(timeout["wait_outcome"], "timeout");
+    assert!(timeout.get("frame_hint").is_none());
+    assert!(
+        observation
+            .wait_for_change(crate::LiveChangeWait {
+                stream_id: 2,
+                ..wait
+            })
+            .await
+            .is_err()
+    );
+    publisher.pause(ComputerUseError::new(
+        ComputerUseErrorCode::InteractiveDesktopUnavailable,
+        "test pause",
+    ));
+    assert!(observation.wait_for_change(wait).await.is_err());
+    publisher.publish_frame(8, "test_resume");
+    assert!(observation.wait_for_change(wait).await.is_err());
+    publisher.publish_frame(9, "test_capture");
+    assert_eq!(
+        observation
+            .wait_for_change(crate::LiveChangeWait {
+                after_sequence: 8,
+                ..wait
+            })
+            .await
+            .unwrap()["latest_sequence"],
+        9
+    );
+    publisher.record_retry_failure("test source retry");
+    assert!(
+        observation
+            .wait_for_change(crate::LiveChangeWait {
+                after_sequence: 8,
+                ..wait
+            })
+            .await
+            .is_err()
+    );
+    observation.shutdown.request();
+    assert!(
+        observation
+            .wait_for_change(crate::LiveChangeWait {
+                after_sequence: 8,
+                ..wait
+            })
+            .await
+            .is_err()
+    );
+}
+
+#[rstest]
+fn frame_wake_preserves_legacy_wire_request() {
+    let legacy = json!({"stream_id":3,"after_sequence":7,"timeout_ms":100});
+    let wait: crate::LiveChangeWait = serde_json::from_value(legacy.clone()).unwrap();
+    assert_eq!(wait.wake_on, crate::LiveObservationWakeMode::Change);
+    assert_eq!(serde_json::to_value(wait).unwrap(), legacy);
+    let invalid = crate::LiveChangeWait {
+        wake_on: crate::LiveObservationWakeMode::Frame,
+        region: Some(crate::LiveChangeRegion {
+            source_width: 1,
+            source_height: 1,
+            x: 0,
+            y: 0,
+            width: 1,
+            height: 1,
+        }),
+        ..wait
+    };
+    assert!(invalid.validate().is_err());
+}
+
+#[rstest]
+#[tokio::test]
+async fn frame_wake_delivers_arrival_while_legacy_change_wait_ignores_same_pixels() {
+    let (observation, publisher) = LiveObservation::from_test_stream(3, 7);
+    let wait = crate::LiveChangeWait {
+        stream_id: 3,
+        after_sequence: 7,
+        timeout_ms: 100,
+        wake_on: crate::LiveObservationWakeMode::Frame,
+        region: None,
+    };
+    let publish = async {
+        tokio::task::yield_now().await;
+        publisher.publish_frame(8, "test_capture");
+    };
+    let (media, change, ()) = tokio::join!(
+        observation.wait_for_change(wait),
+        observation.wait_for_change(crate::LiveChangeWait {
+            wake_on: crate::LiveObservationWakeMode::Change,
+            ..wait
+        }),
+        publish,
+    );
+    let media = media.unwrap();
+    let change = change.unwrap();
+    assert_eq!(media["wait_outcome"], "frame");
+    assert_eq!(media["latest_sequence"], 8);
+    assert_eq!(media["frames_compared"], 0);
+    assert_eq!(change["wait_outcome"], "timeout");
+    assert_eq!(change["frames_compared"], 1);
+    assert!(change.get("frame_hint").is_none());
+}
+
+#[rstest]
+#[tokio::test]
 async fn static_source_wait_is_not_reported_as_frame_processing_cost() {
     let (observation, publisher) = LiveObservation::from_test_stream(3, 7);
 
