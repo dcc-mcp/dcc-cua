@@ -964,7 +964,6 @@ impl LiveObservation {
                     record_portable_authorization_error(&sender);
                     break;
                 }
-                drop(admission);
                 if stop.is_requested()
                     || interrupt_generation_changed(generation, interrupt_generation())
                 {
@@ -983,6 +982,7 @@ impl LiveObservation {
                 sender.send_modify(|state| {
                     state.publish_frame(frame, start.elapsed(), "x11-get-image-exact");
                 });
+                drop(admission);
                 tokio::select! {
                     ()=stop.cancelled()=>break,
                     ()=tokio::time::sleep(frame_interval(fps).saturating_sub(start.elapsed()))=>{}
@@ -1596,7 +1596,7 @@ fn with_portable_capture_authorization<T>(
     result.ok()
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(any(not(windows), test))]
 fn record_portable_authorization_error(sender: &watch::Sender<LiveObservationStatus>) {
     sender.send_modify(|status| {
         status.record_terminal_error(&ComputerUseError::new(
