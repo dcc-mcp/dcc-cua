@@ -92,7 +92,13 @@ async fn x11_first_frame_timeout_drains_the_native_capture_before_returning() {
                 entered.store(true, AtomicOrdering::SeqCst);
                 tokio::time::sleep(FIRST_FRAME_TIMEOUT + Duration::from_secs(5)).await;
                 released.store(true, AtomicOrdering::SeqCst);
-                Ok(LiveObservationFrame::new(1, vec![1, 2, 3, 255], 1, 1, Instant::now()))
+                Ok(LiveObservationFrame::new(
+                    1,
+                    vec![1, 2, 3, 255],
+                    1,
+                    1,
+                    Instant::now(),
+                ))
             }
         },
     )
@@ -100,7 +106,11 @@ async fn x11_first_frame_timeout_drains_the_native_capture_before_returning() {
     .unwrap_err();
     assert!(entered.load(AtomicOrdering::SeqCst));
     assert_eq!(error.code, ComputerUseErrorCode::CaptureFailed);
-    assert!(error.message.contains("live X11 producer cleanup is pending"));
+    assert!(
+        error
+            .message
+            .contains("live X11 producer cleanup is pending")
+    );
     assert!(released.load(AtomicOrdering::SeqCst));
 }
 
