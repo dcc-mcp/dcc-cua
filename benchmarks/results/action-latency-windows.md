@@ -37,11 +37,11 @@ suite. They describe where time goes, not a guaranteed SLA. Before this change
 `Returned (Host)`; the phase column below is the previously hidden remainder
 computed from the sample (not a measured `pre_dispatch` value).
 
-| Mode | RPC p50 | Returned (Host) | Native action | Post wait | Post observation | Verification | Pre-instrumentation residual |
+| Mode | RPC p50 | Returned (Host) | Native action | Post wait | Post observation | Verification (total) | Pre-instrumentation residual |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| serial0  | ~500 ms | 513.0 ms | 32.5 ms | 0.0 ms  | 178.4 ms | 2.4 ms | 299.7 ms |
-| serial75 | ~650 ms | 651.1 ms | 40.1 ms | 84.7 ms | 208.1 ms | 3.8 ms | 314.4 ms |
-| batch0 (6 clicks) | ~680 ms total | 720.1 ms | 31.1 ms x 6 | 0.0 ms | 208.1 ms | - | 480.9 ms |
+| serial0  | ~500 ms | 513.0 ms | 32.5 ms | 0.0 ms  | 178.4 ms | 4.8 ms (2.4 ms x 2) | 297.3 ms |
+| serial75 | ~650 ms | 651.1 ms | 40.1 ms | 84.7 ms | 208.1 ms | 7.6 ms (3.8 ms x 2) | 310.6 ms |
+| batch0 (6 clicks) | ~680 ms total | 720.1 ms | 31.1 ms x 6 = 186.6 ms | 0.0 ms | 208.1 ms | - | 325.4 ms |
 
 The residual is `Returned (Host)` minus the phases recorded in the sample
 (`input_queue` and `pixel_projection` are 0/absent). For `serial0` and
@@ -49,10 +49,10 @@ The residual is `Returned (Host)` minus the phases recorded in the sample
 interruption and exact-target revalidation) plus still-unmeasured work in
 `handle_execute_action`: the two `OverlayYieldGuard::yield_if_pixels_only`
 hide/restore IPC calls around native input, pre-queue authorization, and
-response encoding. For `batch0` it additionally includes six per-step
-pre-dispatch and native-input cycles because `handle_execute_batch` has no
-`PreDispatch` wrapper; the sample's single `native_action` aggregate (31.1 ms x 6)
-already sums the six steps.
+response encoding. For `batch0` it covers the six per-step pre-dispatch and
+authorization cycles because `handle_execute_batch` has no `PreDispatch`
+wrapper; the sample's `native_action` aggregate (`mean_ms: 31.1`, `count: 36`)
+already sums the six native steps (186.6 ms total).
 
 `HostTimingPhase::PreDispatch` now isolates the lease/interruption/target
 revalidation portion for `execute_action` and publishes it as
