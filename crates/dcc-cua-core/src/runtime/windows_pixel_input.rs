@@ -4,9 +4,10 @@ use super::*;
 #[cfg(windows)]
 const DEFAULT_PIXEL_DRAG_DURATION_MS: u64 = 160;
 
-pub(super) use super::pixel_input_policy::{
-    guarded_shift_drag_modifier, validate_pixel_action, validate_pixel_interrupt,
-};
+pub(super) use super::pixel_input_policy::{validate_pixel_action, validate_pixel_interrupt};
+
+#[cfg(windows)]
+pub(super) use super::pixel_input_policy::guarded_shift_drag_modifier;
 
 #[cfg(windows)]
 fn input_fence(
