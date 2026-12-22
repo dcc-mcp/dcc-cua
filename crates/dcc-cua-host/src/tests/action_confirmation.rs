@@ -463,6 +463,7 @@ fn exact_window_ordinary_pointer_actions_use_the_existing_task_grant(#[case] act
     );
 }
 
+#[cfg(windows)]
 #[rstest]
 #[case("ordinary_edit")]
 #[case("navigate")]
@@ -472,6 +473,32 @@ fn exact_window_shift_left_drag_uses_the_existing_task_grant(#[case] intent: &st
     assert_eq!(
         action.safety_tier_for_route(None, Some(TaskObservationMode::PixelsOnly)),
         HostActionSafetyTier::TaskGrant
+    );
+}
+
+#[cfg(windows)]
+#[rstest]
+#[case("invalid_intent")]
+#[case("background_delivery")]
+#[case("with_text")]
+#[case("with_keys")]
+#[case("short_path")]
+fn windows_pixels_only_shift_left_drag_outside_pointer_grant_requires_confirmation(
+    #[case] variant: &str,
+) {
+    let mut action = raw_input_action("drag", "ordinary_edit");
+    action.modifiers = vec!["shift".into()];
+    match variant {
+        "invalid_intent" => action.intent = "account_access".into(),
+        "background_delivery" => action.delivery_mode = Some("background".into()),
+        "with_text" => action.text = Some("hello".into()),
+        "with_keys" => action.keys = vec!["W".into()],
+        "short_path" => action.path.truncate(1),
+        _ => unreachable!("case is listed above"),
+    }
+    assert_eq!(
+        action.safety_tier_for_route(None, Some(TaskObservationMode::PixelsOnly)),
+        HostActionSafetyTier::ActionConfirmation
     );
 }
 

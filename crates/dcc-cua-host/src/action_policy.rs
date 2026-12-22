@@ -59,12 +59,8 @@ impl HostAction {
         };
         let base_tier = if self.uses_physical_keyboard() && !pixels_shift_drag {
             keyboard_tier()
-        } else if self.is_guarded_shift_left_drag()
-            && observation_mode != Some(crate::TaskObservationMode::PixelsOnly)
-        {
+        } else if self.is_guarded_shift_left_drag() && !pixels_shift_drag {
             HostActionSafetyTier::ActionConfirmation
-        } else if pixels_shift_drag {
-            HostActionSafetyTier::TaskGrant
         } else if self.input_kind == "semantic" {
             accessibility_root
                 .and_then(|root| self.semantic_element(root))
