@@ -363,8 +363,10 @@ jobs:
   e2e:
     needs: policy
     if: needs.policy.outputs.tier != 'docs'
-    # Cold Intel builds can pass every test and still exceed 90m saving cache.
-    timeout-minutes: ${{ matrix.platform == 'macos-x86_64' && 120 || 90 }}
+    # Hosted macOS runners can spend a large part of the budget in the queue
+    # before a cold release build starts. Give both macOS lanes the same
+    # recovery window while keeping Linux and Windows bounded at 90 minutes.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos-') && 120 || 90 }}
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.policy.outputs.matrix) }}
