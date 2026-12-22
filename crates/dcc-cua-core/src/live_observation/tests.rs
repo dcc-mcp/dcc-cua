@@ -153,7 +153,16 @@ async fn x11_first_frame_authorization_revocation_waits_for_inflight_read() {
                     if let Some(release) = wait_release.lock().await.take() {
                         let _ = release.await;
                     }
+                    let invalidation = admission
+                        .as_ref()
+                        .and_then(|admission| admission.validate_current().err());
                     drop(admission);
+                    if let Some(reason) = invalidation {
+                        return Err(ComputerUseError::new(
+                            ComputerUseErrorCode::InvalidAction,
+                            reason,
+                        ));
+                    }
                     Ok(LiveObservationFrame::new(seq, vec![1, 2, 3, 255], 1, 1, at))
                 }
             },
