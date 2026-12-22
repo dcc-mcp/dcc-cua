@@ -38,6 +38,10 @@ concurrency:
 jobs:
   headless-benchmarks:
     name: headless-benchmarks (${{ matrix.os }}, ${{ matrix.platform }})
+    # Core CI covers macOS arm64 on pull requests. The optional benchmark lane
+    # remains enabled on main and manual runs, where a queued hosted runner does
+    # not make the PR gate nondeterministic.
+    if: ${{ github.event_name != 'pull_request' || matrix.os != 'macos-15' }}
     # macOS runners can spend most of the job budget in the hosted-runner
     # queue before the release build starts. Keep the Linux and Windows budget
     # unchanged while giving the macOS lane enough time to execute its bounded

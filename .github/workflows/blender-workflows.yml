@@ -37,6 +37,10 @@ concurrency:
 
 jobs:
   verify:
+    # The hosted macOS arm64 pool can cancel queued PR jobs before a runner is
+    # assigned. Core CI still covers macOS arm64 on pull requests. Keep this
+    # Blender lane for main and manual runs where its measurements are retained.
+    if: ${{ github.event_name != 'pull_request' || matrix.os != 'macos-15' }}
     strategy:
       fail-fast: false
       matrix:
