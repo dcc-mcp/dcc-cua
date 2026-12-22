@@ -38,7 +38,11 @@ concurrency:
 jobs:
   headless-benchmarks:
     name: headless-benchmarks (${{ matrix.os }}, ${{ matrix.platform }})
-    timeout-minutes: 30
+    # macOS runners can spend most of the job budget in the hosted-runner
+    # queue before the release build starts. Keep the Linux and Windows budget
+    # unchanged while giving the macOS lane enough time to execute its bounded
+    # benchmark suite.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos-') && 60 || 30 }}
     strategy:
       fail-fast: false
       matrix:
