@@ -466,15 +466,23 @@ fn exact_window_shift_left_drag_uses_the_existing_task_grant(#[case] intent: &st
     assert_eq!(action.safety_tier(None), HostActionSafetyTier::TaskGrant);
 }
 
+#[test]
+fn semantic_shift_left_drag_does_not_use_the_raw_input_guard() {
+    let mut action = raw_input_action("drag", "ordinary_edit");
+    action.input_kind = "semantic".into();
+    action.modifiers = vec!["shift".into()];
+    assert_eq!(
+        action.safety_tier(None),
+        HostActionSafetyTier::ActionConfirmation
+    );
+}
+
 #[rstest]
 #[case("ctrl", "left")]
 #[case("shift", "middle")]
 #[case("shift", "right")]
 #[case("shift", "unknown")]
-fn other_drag_modifiers_still_require_confirmation(
-    #[case] modifier: &str,
-    #[case] button: &str,
-) {
+fn other_drag_modifiers_still_require_confirmation(#[case] modifier: &str, #[case] button: &str) {
     let mut action = raw_input_action("drag", "ordinary_edit");
     action.modifiers = vec![modifier.into()];
     action.button = Some(button.into());

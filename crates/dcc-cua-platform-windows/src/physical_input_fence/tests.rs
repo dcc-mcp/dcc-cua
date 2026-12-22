@@ -416,12 +416,18 @@ fn physical_shift_left_drag_holds_shift_until_after_button_up() {
     assert_eq!(backend.mutations[0], (false, vec![], Some((100, 100))));
     assert_eq!(
         backend.mutations[1].1,
-        vec![Event::Key(shift, false), Event::Mouse(WindowsPointerButton::Left, false)]
+        vec![
+            Event::Key(shift, false),
+            Event::Mouse(WindowsPointerButton::Left, false)
+        ]
     );
     assert_eq!(backend.mutations[2].1, vec![Event::Move(120, 110)]);
     assert_eq!(
         backend.mutations[3].1,
-        vec![Event::Mouse(WindowsPointerButton::Left, true), Event::Key(shift, true)]
+        vec![
+            Event::Mouse(WindowsPointerButton::Left, true),
+            Event::Key(shift, true)
+        ]
     );
     assert_eq!(backend.mutations.len(), 4);
 }

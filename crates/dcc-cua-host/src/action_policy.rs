@@ -118,7 +118,8 @@ impl HostAction {
     }
 
     fn is_guarded_shift_left_drag(&self) -> bool {
-        self.action == "drag"
+        self.input_kind == "raw_input"
+            && self.action == "drag"
             && self.button.as_deref().unwrap_or("left") == "left"
             && self.modifiers.len() == 1
             && self.modifiers[0].eq_ignore_ascii_case("shift")

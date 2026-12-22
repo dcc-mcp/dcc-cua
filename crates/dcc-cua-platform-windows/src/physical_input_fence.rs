@@ -945,7 +945,15 @@ fn run_drag<B: InputBackend>(
     button: WindowsPointerButton,
     modifiers: &[String],
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
-    run_drag_with_feedback(backend, fence, points, duration_ms, button, modifiers, || None)
+    run_drag_with_feedback(
+        backend,
+        fence,
+        points,
+        duration_ms,
+        button,
+        modifiers,
+        || None,
+    )
 }
 
 fn run_drag_with_feedback<B: InputBackend>(
