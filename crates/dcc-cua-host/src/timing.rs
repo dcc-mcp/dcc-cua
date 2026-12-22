@@ -25,6 +25,9 @@ pub const HOST_TIMING_SCHEMA: &str = "dcc-cua.host-request-timing.v1";
 #[serde(rename_all = "snake_case")]
 pub enum HostTimingPhase {
     SessionPreparation,
+    /// Revalidation of the task lease, interruption state and exact target
+    /// that runs after the input queue is acquired but before native input.
+    PreDispatch,
     RawInputQueue,
     Snapshot,
     NativeAction,
@@ -35,8 +38,9 @@ pub enum HostTimingPhase {
     SessionCleanup,
 }
 
-const PHASES: [HostTimingPhase; 9] = [
+const PHASES: [HostTimingPhase; 10] = [
     HostTimingPhase::SessionPreparation,
+    HostTimingPhase::PreDispatch,
     HostTimingPhase::RawInputQueue,
     HostTimingPhase::Snapshot,
     HostTimingPhase::NativeAction,
@@ -89,7 +93,7 @@ pub struct HostTimingStageSummary {
 /// Sequence is process-local diagnostic correlation, not an identity or
 /// authorization token. Elapsed_ns starts when the enabled wrapper is first
 /// polled and ends after its inner future has been destroyed, before delivery
-/// to the observer. At most nine stage summaries can be emitted.
+/// to the observer. At most ten stage summaries can be emitted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HostTimingSample {
     pub schema: &'static str,

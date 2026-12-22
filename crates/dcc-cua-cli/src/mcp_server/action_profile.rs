@@ -28,6 +28,7 @@ impl Counter {
 #[derive(Default)]
 pub(super) struct ActionProfile {
     requested: Counter,
+    pre_dispatch: Counter,
     native: Counter,
     queue: Counter,
     post_wait: Counter,
@@ -46,6 +47,7 @@ impl HostTimingObserver for ActionProfile {
         self.requested.add(1, sample.elapsed_ns);
         for stage in sample.stages {
             let counter = match stage.phase {
+                HostTimingPhase::PreDispatch => &self.pre_dispatch,
                 HostTimingPhase::RawInputQueue => &self.queue,
                 HostTimingPhase::NativeAction => &self.native,
                 HostTimingPhase::PostActionWait => &self.post_wait,
@@ -66,7 +68,8 @@ impl ActionProfile {
 
     pub(super) fn report(&self) -> Value {
         json!({"scope":"local_host_execute_action_and_mcp_probes",
-            "returned":self.requested.summary(),"input_queue":self.queue.summary(),
+            "returned":self.requested.summary(),"pre_dispatch":self.pre_dispatch.summary(),
+            "input_queue":self.queue.summary(),
             "native_action":self.native.summary(),"post_wait":self.post_wait.summary(),
             "post_observation":self.post_observation.summary(),"verification":self.verification.summary(),
             "pixel_projection":self.projection.summary()})

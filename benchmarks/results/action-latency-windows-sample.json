@@ -1,0 +1,110 @@
+{
+  "schema": "dcc-cua.action-latency.v1",
+  "note": "single-pass observation-pixel timings; illustrative, not a controlled benchmark suite",
+  "modes": {
+    "serial0": {
+      "rpc_summary": {
+        "n": 6,
+        "min_ms": 478.9,
+        "p50_ms": 496.7,
+        "p95_ms": 662.5,
+        "max_ms": 662.5,
+        "mean_ms": 527.7
+      },
+      "host_phases": {
+        "returned": {
+          "count": 6,
+          "mean_ms": 513.0
+        },
+        "input_queue": {
+          "count": 6,
+          "mean_ms": 0.0
+        },
+        "native_action": {
+          "count": 6,
+          "mean_ms": 32.5
+        },
+        "post_wait": {
+          "count": 6,
+          "mean_ms": 0.0
+        },
+        "post_observation": {
+          "count": 6,
+          "mean_ms": 178.4
+        },
+        "verification": {
+          "count": 12,
+          "mean_ms": 2.4
+        }
+      }
+    },
+    "serial75": {
+      "rpc_summary": {
+        "n": 6,
+        "min_ms": 567.3,
+        "p50_ms": 648.7,
+        "p95_ms": 760.7,
+        "max_ms": 760.7,
+        "mean_ms": 663.6
+      },
+      "host_phases": {
+        "returned": {
+          "count": 6,
+          "mean_ms": 651.1
+        },
+        "input_queue": {
+          "count": 6,
+          "mean_ms": 0.0
+        },
+        "native_action": {
+          "count": 6,
+          "mean_ms": 40.1
+        },
+        "post_wait": {
+          "count": 6,
+          "mean_ms": 84.7
+        },
+        "post_observation": {
+          "count": 6,
+          "mean_ms": 208.1
+        },
+        "verification": {
+          "count": 12,
+          "mean_ms": 3.8
+        }
+      }
+    },
+    "batch0": {
+      "rpc_summary": {
+        "n": 6,
+        "min_ms": 604.9,
+        "p50_ms": 682.1,
+        "p95_ms": 875.9,
+        "max_ms": 875.9,
+        "mean_ms": 730.0
+      },
+      "host_phases": {
+        "returned": {
+          "count": 6,
+          "mean_ms": 720.1
+        },
+        "input_queue": {
+          "count": 6,
+          "mean_ms": 0.0
+        },
+        "native_action": {
+          "count": 36,
+          "mean_ms": 31.1
+        },
+        "post_wait": {
+          "count": 6,
+          "mean_ms": 0.0
+        },
+        "post_observation": {
+          "count": 6,
+          "mean_ms": 208.1
+        }
+      }
+    }
+  }
+}
