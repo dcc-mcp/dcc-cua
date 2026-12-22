@@ -269,7 +269,8 @@ async fn x11_canceled_start_keeps_admission_until_inflight_read_finishes() {
 
 #[cfg(target_os = "linux")]
 #[rstest]
-fn x11_current_thread_revocation_does_not_deadlock_during_inflight_read() {
+#[tokio::test]
+async fn x11_current_thread_revocation_does_not_deadlock_during_inflight_read() {
     use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 
     let authorization = Arc::new(
