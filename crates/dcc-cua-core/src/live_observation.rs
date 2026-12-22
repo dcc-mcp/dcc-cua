@@ -989,8 +989,20 @@ impl LiveObservation {
             task,
             encoded_cache: Arc::new(Mutex::new(None)),
         };
-        wait_for_latest_frame(&mut stream.receiver, None, FIRST_FRAME_TIMEOUT).await?;
-        Ok(stream)
+        match wait_for_latest_frame(&mut stream.receiver, None, FIRST_FRAME_TIMEOUT).await {
+            Ok(_) => Ok(stream),
+            Err(error) => {
+                // Never drop the stream here: Drop aborts the worker, which can
+                // detach a native capture still holding the XID. Drain it first.
+                let state = stream.stop().await;
+                if state["cleanup_complete"] != true {
+                    return Err(capture_error(format!(
+                        "{error}; live X11 producer cleanup is pending"
+                    )));
+                }
+                Err(error)
+            }
+        }
     }
 
     pub(crate) async fn start(

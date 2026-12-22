@@ -464,6 +464,12 @@ impl ComputerUseSession {
             .revalidate_observed_exact_publication_target(&target)
             .await?;
         #[cfg(target_os = "linux")]
+        if physical {
+            // Revoke before the X11 proof check and the bounded native publish
+            // await, so a rejection or cancellation never leaves stale evidence.
+            self.invalidate_action_observations();
+        }
+        #[cfg(target_os = "linux")]
         let x11_proof = if physical {
             let (captured, proof) = frame.x11.clone().ok_or_else(|| {
                 ComputerUseError::new(

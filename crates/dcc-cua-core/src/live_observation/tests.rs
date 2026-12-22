@@ -69,6 +69,41 @@ async fn x11_terminal_failure_never_serves_the_previous_frame() {
     assert_eq!(live.stop().await["cleanup_complete"], true);
 }
 
+#[cfg(target_os = "linux")]
+#[rstest]
+#[tokio::test]
+async fn x11_first_frame_timeout_drains_the_native_capture_before_returning() {
+    use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+    let entered = Arc::new(AtomicBool::new(false));
+    let released = Arc::new(AtomicBool::new(false));
+    let work_entered = Arc::clone(&entered);
+    let work_released = Arc::clone(&released);
+    let error = LiveObservation::start_x11(
+        &ComputerUseLiveObservationStartRequest {
+            fps: 1,
+            max_dimension: 1440,
+        },
+        None,
+        move |_, _| {
+            let entered = Arc::clone(&work_entered);
+            let released = Arc::clone(&work_released);
+            async move {
+                entered.store(true, AtomicOrdering::SeqCst);
+                tokio::time::sleep(FIRST_FRAME_TIMEOUT + Duration::from_secs(5)).await;
+                released.store(true, AtomicOrdering::SeqCst);
+                Ok(LiveObservationFrame::new(1, vec![1, 2, 3, 255], 1, 1, Instant::now()))
+            }
+        },
+    )
+    .await
+    .unwrap_err();
+    assert!(entered.load(AtomicOrdering::SeqCst));
+    assert_eq!(error.code, ComputerUseErrorCode::CaptureFailed);
+    assert!(error.message.contains("live X11 producer cleanup is pending"));
+    assert!(released.load(AtomicOrdering::SeqCst));
+}
+
 #[rstest]
 fn source_age_survives_frame_construction_and_showcase_projection() {
     let source = Instant::now() - Duration::from_millis(750);
