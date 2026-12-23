@@ -1900,6 +1900,7 @@ pub(crate) struct UiaWorker {
 
 mod buddy_channel;
 mod native_edit;
+mod snapshot_budget;
 mod uia_shell;
 
 impl UiaWorker {
@@ -2023,10 +2024,20 @@ impl UiaWorker {
         if let Err(error) = writeln!(stdin, "{payload}").and_then(|()| stdin.flush()) {
             return Err(self.fail(format!("send UIA request: {error}")));
         }
-        let response = match self.responses.recv_timeout(REQUEST_TIMEOUT) {
+        let timeout = snapshot_budget::request_timeout(
+            payload.get("mode").and_then(Value::as_str),
+            std::env::var("DCC_CUA_UIA_SNAPSHOT_TIMEOUT_MS")
+                .ok()
+                .as_deref(),
+            REQUEST_TIMEOUT,
+        );
+        let response = match self.responses.recv_timeout(timeout) {
             Ok(response) => response,
             Err(RecvTimeoutError::Timeout) => {
-                return Err(self.fail_reply_lost("UIA request timed out after 15 seconds"));
+                return Err(self.fail_reply_lost(format!(
+                    "UIA request timed out after {} seconds",
+                    timeout.as_secs_f64()
+                )));
             }
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(self.fail_reply_lost("UIA worker closed without a response"));
