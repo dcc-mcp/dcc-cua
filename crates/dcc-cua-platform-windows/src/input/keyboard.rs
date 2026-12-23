@@ -216,5 +216,15 @@ pub(crate) fn modifier_family(code: u16) -> u16 {
         k => k,
     }
 }
+
+/// Canonical catalog name for an inserted modifier virtual key.
+pub(crate) fn modifier_name(code: u16) -> Option<&'static str> {
+    let family = modifier_family(code);
+    windows_keyboard_catalog()
+        .modifiers
+        .iter()
+        .find(|binding| modifier_family(binding.code) == family)
+        .map(|binding| binding.name.as_str())
+}
 #[cfg(test)]
 mod tests;

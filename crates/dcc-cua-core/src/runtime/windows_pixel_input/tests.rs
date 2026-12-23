@@ -211,6 +211,7 @@ fn failed_input_preserves_partial_cursor_and_event_delivery(
     let attempted = cursor_move_attempted || inserted_events > 0;
     let error = input_error(WindowsGuardedInputError {
         reason: WindowsPhysicalInputFailureReason::Interrupted,
+        held_modifiers: Vec::new(),
         overlap_refusal: None,
         native_input_fence: None,
         visibility_failure: None,
@@ -257,6 +258,7 @@ fn rejected_fence_diagnostic_reaches_closed_error_details_with_original_refusal(
     .unwrap();
     let error = input_error(WindowsGuardedInputError {
         reason: WindowsPhysicalInputFailureReason::TargetOccluded,
+        held_modifiers: Vec::new(),
         overlap_refusal: Some("An overlapping layer has nonzero opacity."),
         outcome: WindowsGuardedInputOutcome {
             native_batches: vec![],
@@ -318,6 +320,7 @@ fn popup_proof_refusal_uses_existing_capture_details_and_preserves_zero_input(
     };
     let failure = WindowsGuardedInputError {
         reason: WindowsPhysicalInputFailureReason::TargetOccluded,
+        held_modifiers: Vec::new(),
         overlap_refusal: None,
         outcome: WindowsGuardedInputOutcome {
             native_batches: vec![],
@@ -889,4 +892,44 @@ fn batch_key_sequence_result_requires_post_dispatch_validation_for_success() {
     );
     assert_eq!(rejected_res.status, ComputerUseToolStatus::Rejected);
     assert_eq!(rejected_res.value["success"], json!(false));
+}
+
+#[rstest]
+#[cfg(windows)]
+fn input_error_reports_held_modifiers_for_recovery() {
+    use dcc_cua_platform_windows::{
+        WindowsGuardedInputError, WindowsGuardedInputOperation, WindowsGuardedInputOutcome,
+        WindowsPhysicalInputFailureReason,
+    };
+    let error = input_error(WindowsGuardedInputError {
+        reason: WindowsPhysicalInputFailureReason::ModifierReleaseIncomplete,
+        held_modifiers: vec!["Ctrl"],
+        overlap_refusal: None,
+        outcome: WindowsGuardedInputOutcome {
+            native_batches: vec![],
+            operation: WindowsGuardedInputOperation::Scroll,
+            mutation_attempted: true,
+            cursor_move_attempted: true,
+            cursor_move_succeeded: true,
+            requested_events: 5,
+            inserted_events: 5,
+            cleanup_requested_events: 2,
+            cleanup_inserted_events: 1,
+            delivery_completed: false,
+            post_dispatch_validated: false,
+            fresh_observation_required: true,
+            key_sequence_timing: None,
+            drag_feedback: None,
+        },
+        native_input_fence: None,
+        visibility_failure: None,
+        native_capture_popup: None,
+    });
+    assert_eq!(error.code, ComputerUseErrorCode::InputFailed);
+    assert!(error.message.contains("Ctrl"), "{}", error.message);
+    assert!(
+        error.message.contains("keyboard state"),
+        "{}",
+        error.message
+    );
 }

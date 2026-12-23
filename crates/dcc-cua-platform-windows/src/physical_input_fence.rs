@@ -28,7 +28,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::{
     ExactWindowNativeState, ExactWindowPixelEvidence, ExactWindowPixelInstanceEvidence, UiaError,
     UiaTarget, WindowsPointerButton, exact_window_native_state,
-    input::{click_input_batch, keyboard_input, modifier_virtual_key, virtual_key},
+    input::{
+        click_input_batch, keyboard::modifier_name, keyboard_input, modifier_virtual_key,
+        virtual_key,
+    },
     visible_capture::{ThreadDpiAwarenessGuard, physical_rectangle_within_desktop},
 };
 
@@ -57,6 +60,8 @@ pub enum WindowsPhysicalInputFailureReason {
     TargetOutsideDesktop,
     DesktopUnavailable,
     InjectionIncomplete,
+    /// At least one inserted modifier key has no confirmed release.
+    ModifierReleaseIncomplete,
     Interrupted,
     ExecutionFrameUnavailable,
 }
@@ -130,6 +135,9 @@ impl WindowsGuardedInputOutcome {
 pub struct WindowsGuardedInputError {
     pub reason: WindowsPhysicalInputFailureReason,
     pub outcome: WindowsGuardedInputOutcome,
+    /// Catalog names of modifiers whose release was not inserted, in press order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held_modifiers: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_input_fence:
         Option<Box<dcc_cua_protocol::native_input_diagnostic::NativeInputFenceDiagnostic>>,
@@ -668,6 +676,7 @@ struct Transaction<'a, B> {
     point: Option<(i32, i32)>,
     outcome: WindowsGuardedInputOutcome,
     pending_releases: Vec<Event>,
+    pending_modifier_keys: Vec<u16>,
 }
 
 impl<B: InputBackend> Transaction<'_, B> {
@@ -696,6 +705,11 @@ impl<B: InputBackend> Transaction<'_, B> {
         for event in events.iter().copied().take(receipt.inserted as usize) {
             if let Some(release) = event.release() {
                 self.pending_releases.push(release);
+                if let Event::Key(key, false) = event
+                    && modifier_name(key).is_some()
+                {
+                    self.pending_modifier_keys.push(key);
+                }
             } else if event.is_release()
                 && let Some(index) = self
                     .pending_releases
@@ -703,6 +717,12 @@ impl<B: InputBackend> Transaction<'_, B> {
                     .rposition(|pending| *pending == event)
             {
                 self.pending_releases.remove(index);
+                if let Event::Key(key, true) = event
+                    && let Some(position) =
+                        self.pending_modifier_keys.iter().rposition(|k| *k == key)
+                {
+                    self.pending_modifier_keys.remove(position);
+                }
             }
         }
         if receipt.inserted != receipt.requested
@@ -753,7 +773,15 @@ impl<B: InputBackend> Transaction<'_, B> {
         self.outcome.cleanup_requested_events += receipt.requested;
         self.outcome.cleanup_inserted_events += receipt.inserted;
         // One bounded release-only batch, no retry and no new down/move/text.
-        self.pending_releases.clear();
+        // Keep the ledger consistent with the events SendInput actually inserted.
+        let inserted = events.into_iter().take(receipt.inserted as usize);
+        for event in inserted {
+            if let Event::Key(key, true) = event
+                && let Some(position) = self.pending_modifier_keys.iter().rposition(|k| *k == key)
+            {
+                self.pending_modifier_keys.remove(position);
+            }
+        }
         if receipt.requested != receipt.inserted {
             return Err(Reason::InjectionIncomplete);
         }
@@ -776,10 +804,21 @@ impl<B: InputBackend> Transaction<'_, B> {
             }
             Err(reason) => {
                 let diagnostic = self.backend.rejection_diagnostic();
+                let held_modifiers = self
+                    .pending_modifier_keys
+                    .iter()
+                    .filter_map(|key| modifier_name(*key))
+                    .collect::<Vec<_>>();
+                let reason = if held_modifiers.is_empty() {
+                    reason
+                } else {
+                    Reason::ModifierReleaseIncomplete
+                };
                 Err(WindowsGuardedInputError {
                     reason,
                     overlap_refusal: diagnostic.as_ref().and_then(|d| d.overlap_refusal),
                     outcome: self.outcome,
+                    held_modifiers,
                     native_input_fence: diagnostic
                         .as_ref()
                         .map(|diagnostic| Box::new(diagnostic.sample.clone())),
@@ -832,6 +871,7 @@ fn run_click<B: InputBackend>(
         point: Some(point),
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Click),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = (|| {
         if !(1..=2).contains(&count) {
@@ -869,6 +909,7 @@ fn run_scroll<B: InputBackend>(
         point: Some(point),
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Scroll),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = (|| {
         let (amount, horizontal) = match delta {
@@ -987,6 +1028,7 @@ fn run_drag_with_feedback<B: InputBackend>(
         point: points.first().copied(),
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Drag),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = (|| {
         if !(2..=201).contains(&points.len())
@@ -1075,6 +1117,7 @@ fn run_keypress<B: InputBackend>(
         point: None,
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Keypress),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = (|| {
         let keys = checked_keys(keys, false)?;
@@ -1153,6 +1196,7 @@ fn run_key_sequence<B: InputBackend>(
         point: None,
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::KeySequence),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = (|| {
         if !(1..=64).contains(&steps.len()) || delay_ms > 200 {
@@ -1283,6 +1327,7 @@ fn run_text_with_delay<B: InputBackend>(
         point: None,
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Text),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = if delay_ms == 0 {
         send_unpaced_text_chunks(&mut transaction, text)
@@ -1369,6 +1414,7 @@ fn with_native_backend<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool>(
     let _dpi = ThreadDpiAwarenessGuard::per_monitor_v2().map_err(|_| WindowsGuardedInputError {
         reason: Reason::TargetUnavailable,
         outcome: WindowsGuardedInputOutcome::new(operation),
+        held_modifiers: Vec::new(),
         native_input_fence: None,
         visibility_failure: None,
         native_capture_popup: None,
@@ -1551,6 +1597,7 @@ fn run_key_sequence_batch<B: InputBackend>(
                     outcome: WindowsGuardedInputOutcome::new(
                         WindowsGuardedInputOperation::KeySequence,
                     ),
+                    held_modifiers: Vec::new(),
                     native_input_fence: None,
                     visibility_failure: None,
                     native_capture_popup: None,
@@ -1572,6 +1619,7 @@ fn run_key_sequence_batch<B: InputBackend>(
                         outcome: WindowsGuardedInputOutcome::new(
                             WindowsGuardedInputOperation::KeySequence,
                         ),
+                        held_modifiers: Vec::new(),
                         native_input_fence: None,
                         visibility_failure: None,
                         native_capture_popup: None,
@@ -1591,6 +1639,7 @@ fn run_key_sequence_batch<B: InputBackend>(
             point: None,
             outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::KeySequence),
             pending_releases: Vec::new(),
+            pending_modifier_keys: Vec::new(),
         };
         let step_result = (|| {
             let started = transaction.backend.elapsed_ms();
@@ -1664,6 +1713,7 @@ pub fn send_guarded_key_sequence_batch(
             WindowsGuardedInputError {
                 reason: Reason::TargetUnavailable,
                 outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::KeySequence),
+                held_modifiers: Vec::new(),
                 native_input_fence: None,
                 visibility_failure: None,
                 native_capture_popup: None,

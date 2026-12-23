@@ -242,7 +242,9 @@ fn input_error(failure: dcc_cua_platform_windows::WindowsGuardedInputError) -> C
         Reason::DesktopUnavailable => ComputerUseErrorCode::InteractiveDesktopUnavailable,
         Reason::Interrupted => ComputerUseErrorCode::UserInterrupted,
         Reason::ExecutionFrameUnavailable => ComputerUseErrorCode::BackendUnavailable,
-        Reason::InjectionIncomplete => ComputerUseErrorCode::InputFailed,
+        Reason::InjectionIncomplete | Reason::ModifierReleaseIncomplete => {
+            ComputerUseErrorCode::InputFailed
+        }
     };
     let attempted = failure.outcome.mutation_attempted;
     let capture = failure
@@ -265,7 +267,12 @@ fn input_error(failure: dcc_cua_platform_windows::WindowsGuardedInputError) -> C
                 })
             })
         });
-    let message = if failure.reason == Reason::TargetOccluded {
+    let message = if !failure.held_modifiers.is_empty() {
+        format!(
+            "{failure}. A modifier key may still be held: {}. Verify and restore desktop keyboard state before further input.",
+            failure.held_modifiers.join(", ")
+        )
+    } else if failure.reason == Reason::TargetOccluded {
         let hint = failure.overlap_refusal.unwrap_or_else(|| match failure.native_input_fence.as_deref() {
             Some(p) if p.hit_is_target_or_child == Some(false) => {
                 "Another window may receive the pointer. Clear the obstruction and observe the target again."

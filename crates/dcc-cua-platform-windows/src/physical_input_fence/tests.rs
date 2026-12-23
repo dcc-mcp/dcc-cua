@@ -164,6 +164,9 @@ struct FakeBackend {
     dwm_change_at_check: Option<usize>,
     foreground_loss_at_check: Option<usize>,
     partial_mutation: Option<(usize, u32)>,
+    /// Simulate one partial release-only cleanup batch without altering the
+    /// recorded mutation count expected by existing cleanup tests.
+    partial_cleanup: Option<u32>,
     interrupt_after_mutation: bool,
     interrupt_after_mutations: Option<usize>,
     pause_calls: usize,
@@ -212,6 +215,7 @@ impl FakeBackend {
             dwm_change_at_check: None,
             foreground_loss_at_check: None,
             partial_mutation: None,
+            partial_cleanup: None,
             interrupt_after_mutation: false,
             interrupt_after_mutations: None,
             pause_calls: 0,
@@ -277,10 +281,14 @@ impl InputBackend for FakeBackend {
     ) -> Result<MutationReceipt, Reason> {
         let trace = Rc::clone(&self.trace);
         let requested = events.len() as u32;
-        let inserted = self
-            .partial_mutation
-            .filter(|(index, _)| *index == self.mutations.len())
-            .map_or(requested, |(_, inserted)| inserted);
+        let is_partial_cleanup = cleanup_only && self.partial_cleanup.is_some();
+        let inserted = if is_partial_cleanup {
+            self.partial_cleanup.unwrap()
+        } else {
+            self.partial_mutation
+                .filter(|(index, _)| *index == self.mutations.len())
+                .map_or(requested, |(_, inserted)| inserted)
+        };
         let result = final_physical_boundary(
             cleanup_only,
             cursor.is_none() && !events.is_empty() && events.iter().all(|event| event.is_release()),
@@ -1814,6 +1822,19 @@ fn modified_drag_partial_press_releases_only_owned_keys() {
     assert_eq!(b.mutations.last().unwrap().1, [Event::Key(0x10, true)]);
     assert_eq!(err.outcome.inserted_events, 1);
     assert_eq!(err.outcome.cleanup_inserted_events, 1);
+}
+
+#[rstest]
+fn modified_pointer_partial_cleanup_reports_every_held_modifier() {
+    let keys = ["Ctrl".to_string(), "Shift".to_string()];
+    let mut backend = FakeBackend::new();
+    // Cursor move, modifier down, 2 wheel detents, then a partial release cleanup.
+    backend.partial_cleanup = Some(1);
+    let error = run_scroll(&mut backend, fence(), (100, 100), (0, 2), &keys).unwrap_err();
+    assert_eq!(error.reason, Reason::ModifierReleaseIncomplete);
+    assert_eq!(error.outcome.cleanup_requested_events, 2);
+    assert_eq!(error.outcome.cleanup_inserted_events, 1);
+    assert_eq!(error.held_modifiers, ["Ctrl"]);
 }
 
 #[rstest]
