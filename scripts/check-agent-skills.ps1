@@ -29,4 +29,34 @@ foreach ($directory in $skillDirectories) {
     }
 }
 
-Write-Output "Validated $($skillDirectories.Count) Agent Skills."
+# Enforce parity across mirrored standalone and plugin-bundled Skill pairs.
+$repoRoot = Split-Path -Parent $PSScriptRoot
+$identicalPairs = @(
+    @{
+        A = (Join-Path $repoRoot "skills\dcc-model-quality\SKILL.md")
+        B = (Join-Path $repoRoot "plugins\dcc-cua-computer-use\skills\dcc-model-quality\SKILL.md")
+    }
+)
+foreach ($pair in $identicalPairs) {
+    $a = (Get-Content -LiteralPath $pair.A -Raw) -replace "`r`n", "`n"
+    $b = (Get-Content -LiteralPath $pair.B -Raw) -replace "`r`n", "`n"
+    if ($a -ne $b) {
+        throw "Mirrored Skill files drifted out of sync: $($pair.A) vs $($pair.B)"
+    }
+}
+
+$versionPairs = @(
+    @{
+        A = (Join-Path $repoRoot "skills\cua-cli\SKILL.md")
+        B = (Join-Path $repoRoot "plugins\dcc-cua-computer-use\skills\cua-cli\SKILL.md")
+    }
+)
+foreach ($pair in $versionPairs) {
+    $va = [regex]::Match((Get-Content -LiteralPath $pair.A -Raw), '(?m)^\s{4}version:\s*"?([^"\r\n]+)"?\s*$').Groups[1].Value
+    $vb = [regex]::Match((Get-Content -LiteralPath $pair.B -Raw), '(?m)^\s{4}version:\s*"?([^"\r\n]+)"?\s*$').Groups[1].Value
+    if (-not $va -or $va -ne $vb) {
+        throw "Paired Skill metadata.dcc-mcp.version mismatch ($va vs $vb): $($pair.A) vs $($pair.B)"
+    }
+}
+
+Write-Output "Validated $($skillDirectories.Count) Agent Skills (plus mirror/version parity)."
