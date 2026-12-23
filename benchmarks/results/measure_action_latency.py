@@ -276,6 +276,8 @@ def main() -> None:
                     default=["serial0", "serial75", "batch0"],
                     choices=["serial0", "serial75", "batch0"])
     args = ap.parse_args()
+    if args.rounds < 1:
+        ap.error("--rounds must be at least 1")
 
     pads = parse_pads(args.pads)
     mcp = Mcp(binary_path())
