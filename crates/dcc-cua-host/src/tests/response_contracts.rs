@@ -927,6 +927,7 @@ async fn parallel_discovery_tasks_are_reaped_and_bounded() {
 #[rstest]
 #[tokio::test]
 async fn raw_input_turn_remains_exclusive_through_post_action_capture() {
+    let _fixture = crate::tests::INPUT_QUEUE_FIXTURE.lock().await;
     let (action_completed_tx, action_completed_rx) = tokio::sync::oneshot::channel();
     let (capture_completed_tx, capture_completed_rx) = tokio::sync::oneshot::channel();
     let first_turn = tokio::spawn(async move {
@@ -960,6 +961,7 @@ async fn raw_input_turn_remains_exclusive_through_post_action_capture() {
 #[rstest]
 #[tokio::test]
 async fn raw_input_reject_in_flight_fails_fast_when_busy() {
+    let _fixture = crate::tests::INPUT_QUEUE_FIXTURE.lock().await;
     let (held_tx, held_rx) = tokio::sync::oneshot::channel();
     let (release_tx, release_rx) = tokio::sync::oneshot::channel();
     let holder = tokio::spawn(async move {

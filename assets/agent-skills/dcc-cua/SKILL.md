@@ -182,7 +182,7 @@ MCP (`dcc-cua mcp-server`) equivalent, on one connection from `start_task` to `s
 
 Substitute `<X>` and `<Y>` with the target coordinates observed from the `snapshot` response (never hard-coded guesses), and inspect the fresh post-action snapshot returned by `capture_after: true` (or an explicit follow-up `snapshot` call) to confirm the splash card or modal dialog actually closed before proceeding.
 
-Note: Windows `pixels_only` `drag` actions take **two** screenshot-local `path` endpoints (`[{"x":x1,"y":y1},{"x":x2,"y":y2}]`), optional `button` (`left|middle|right`), `duration_ms` (`1..10000`), and `steps` (`1..200`). On Windows, a single `"modifiers": ["shift"]` is supported on a `left` drag (for 3D viewport roll); all other drag modifiers are rejected before input.
+Note: Windows `pixels_only` `drag` actions take **two** screenshot-local `path` endpoints (`[{"x":x1,"y":y1},{"x":x2,"y":y2}]`), optional `button` (`left|middle|right`), `duration_ms` (`1..10000`), and `steps` (`1..200`). Windows supports distinct Ctrl, Shift, Alt and Win modifiers for drags. Only Shift + left drag has the scoped pointer-only grant exception. Other modified gestures require the corresponding authorization.
 
 ### 2. One-shot exact-window CLI (for metadata discovery, standalone snapshots & typed checks)
 
@@ -370,8 +370,7 @@ a stale image as proof of a new action. End the live stream explicitly
 before closing the task, after finalizing any recording that shares it.
 
 Raw pixel drags use 2–201 points and up to 10,000 ms. Only a two-point path
-accepts a separate step count. On Windows, a single `"shift"` modifier is
-accepted on a `left` drag; other drag modifiers are unsupported. Preserve
+accepts a separate step count. Windows accepts unique Ctrl, Shift, Alt and Win modifier families on bounded drags. Keep the keyboard authorization for combinations outside Shift + left drag. Preserve
 both endpoints when resampling. Stop on lost foreground or uncertain input,
 then inspect new evidence before deciding what to do.
 

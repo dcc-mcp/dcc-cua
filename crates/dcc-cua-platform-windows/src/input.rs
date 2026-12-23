@@ -753,15 +753,11 @@ fn pointer_button(button: &str) -> WindowsPointerButton {
     }
 }
 
+pub(crate) mod keyboard;
+pub use keyboard::{timeline_modifier, windows_keyboard_catalog};
+
 pub(crate) fn modifier_virtual_key(modifier: &str) -> Option<u16> {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_LWIN, VK_MENU, VK_SHIFT};
-    match modifier.trim().to_ascii_lowercase().as_str() {
-        "ctrl" | "control" => Some(VK_CONTROL),
-        "shift" => Some(VK_SHIFT),
-        "alt" | "menu" | "option" => Some(VK_MENU),
-        "win" | "meta" | "windows" | "cmd" | "command" => Some(VK_LWIN),
-        _ => None,
-    }
+    keyboard::modifier(modifier)
 }
 
 fn exact_target_identity_is_current(target: UiaTarget) -> bool {
@@ -954,13 +950,25 @@ pub(crate) fn release_all_keys(
 }
 
 pub(crate) fn keyboard_input(virtual_key: u16, key_up: bool) -> INPUT {
-    let scan_code = unsafe { MapVirtualKeyW(u32::from(virtual_key), MAPVK_VK_TO_VSC) } as u16;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        VK_BROWSER_BACK, VK_LAUNCH_APP2, VK_PAUSE, VK_RETURN,
+    };
+    let keypad_enter = virtual_key == keyboard::KEYPAD_ENTER;
+    let virtual_key = if keypad_enter { VK_RETURN } else { virtual_key };
+    // Pause has a multi-byte E1 sequence. Consumer keys are logical events and
+    // some layouts map them to ambiguous legacy scan codes.
+    let scan_code =
+        if virtual_key == VK_PAUSE || (VK_BROWSER_BACK..=VK_LAUNCH_APP2).contains(&virtual_key) {
+            0
+        } else {
+            unsafe { MapVirtualKeyW(u32::from(virtual_key), MAPVK_VK_TO_VSC) as u16 }
+        };
     let mut flags = if scan_code == 0 {
         0
     } else {
         KEYEVENTF_SCANCODE
     };
-    if key_is_extended(virtual_key) {
+    if keypad_enter || key_is_extended(virtual_key) {
         flags |= KEYEVENTF_EXTENDEDKEY;
     }
     if key_up {
@@ -981,59 +989,7 @@ pub(crate) fn keyboard_input(virtual_key: u16, key_up: bool) -> INPUT {
 }
 
 pub(crate) fn virtual_key(key: &str) -> Result<u16, WindowsHeldKeyError> {
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::*;
-    let normalized = key.trim().to_ascii_lowercase();
-    let value = match normalized.as_str() {
-        "enter" | "return" => VK_RETURN,
-        "tab" => VK_TAB,
-        "escape" | "esc" => VK_ESCAPE,
-        "space" | " " => VK_SPACE,
-        "backspace" | "back" => VK_BACK,
-        "delete" | "del" => VK_DELETE,
-        "up" => VK_UP,
-        "down" => VK_DOWN,
-        "left" => VK_LEFT,
-        "right" => VK_RIGHT,
-        "home" => VK_HOME,
-        "end" => VK_END,
-        "pageup" | "pgup" => VK_PRIOR,
-        "pagedown" | "pgdn" => VK_NEXT,
-        "comma" | "," => VK_OEM_COMMA,
-        "." => VK_OEM_PERIOD,
-        "-" => VK_OEM_MINUS,
-        "plus" | "+" => VK_OEM_PLUS,
-        "numpad0" | "num0" => VK_NUMPAD0,
-        "numpad1" | "num1" => VK_NUMPAD1,
-        "numpad2" | "num2" => VK_NUMPAD2,
-        "numpad3" | "num3" => VK_NUMPAD3,
-        "numpad4" | "num4" => VK_NUMPAD4,
-        "numpad5" | "num5" => VK_NUMPAD5,
-        "numpad6" | "num6" => VK_NUMPAD6,
-        "numpad7" | "num7" => VK_NUMPAD7,
-        "numpad8" | "num8" => VK_NUMPAD8,
-        "numpad9" | "num9" => VK_NUMPAD9,
-        "numpad." | "numpad_decimal" | "decimal" => VK_DECIMAL,
-        "numpad+" | "numpad_add" => VK_ADD,
-        "numpad-" | "numpad_subtract" => VK_SUBTRACT,
-        "numpad/" | "numpad_divide" => VK_DIVIDE,
-        "f1" => VK_F1,
-        "f2" => VK_F2,
-        "f3" => VK_F3,
-        "f4" => VK_F4,
-        "f5" => VK_F5,
-        "f6" => VK_F6,
-        "f7" => VK_F7,
-        "f8" => VK_F8,
-        "f9" => VK_F9,
-        "f10" => VK_F10,
-        "f11" => VK_F11,
-        "f12" => VK_F12,
-        _ if normalized.len() == 1 && normalized.as_bytes()[0].is_ascii_alphanumeric() => {
-            normalized.as_bytes()[0].to_ascii_uppercase().into()
-        }
-        _ => return Err(WindowsHeldKeyError::InvalidKey(key.to_owned())),
-    };
-    Ok(value)
+    keyboard::key(key).ok_or_else(|| WindowsHeldKeyError::InvalidKey(key.to_owned()))
 }
 
 fn key_is_extended(key: u16) -> bool {
@@ -1052,10 +1008,11 @@ fn key_is_extended(key: u16) -> bool {
             | VK_RIGHT
             | VK_RCONTROL
             | VK_RMENU
+            | VK_LWIN
             | VK_RWIN
-            | VK_NUMLOCK
-            | VK_SNAPSHOT
-            | VK_DIVIDE
+            | VK_APPS
+            | VK_CANCEL
+            | VK_BROWSER_BACK..=VK_LAUNCH_APP2 | VK_NUMLOCK | VK_SNAPSHOT | VK_DIVIDE
     )
 }
 

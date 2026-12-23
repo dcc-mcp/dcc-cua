@@ -1618,7 +1618,7 @@ fn public_tool_schema_advertises_closed_pixel_actions_and_exact_window_only() {
         "click",
         #[cfg(windows)]
         "scroll",
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         "move",
         "double_click",
         "right_click",

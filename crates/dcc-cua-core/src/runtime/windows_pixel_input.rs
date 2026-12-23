@@ -7,9 +7,6 @@ const DEFAULT_PIXEL_DRAG_DURATION_MS: u64 = 160;
 pub(super) use super::pixel_input_policy::{validate_pixel_action, validate_pixel_interrupt};
 
 #[cfg(windows)]
-pub(super) use super::pixel_input_policy::guarded_shift_drag_modifier;
-
-#[cfg(windows)]
 fn input_fence(
     action: &ComputerUseAction,
     observation: &ComputerUseObservation,
@@ -245,7 +242,9 @@ fn input_error(failure: dcc_cua_platform_windows::WindowsGuardedInputError) -> C
         Reason::DesktopUnavailable => ComputerUseErrorCode::InteractiveDesktopUnavailable,
         Reason::Interrupted => ComputerUseErrorCode::UserInterrupted,
         Reason::ExecutionFrameUnavailable => ComputerUseErrorCode::BackendUnavailable,
-        Reason::InjectionIncomplete => ComputerUseErrorCode::InputFailed,
+        Reason::InjectionIncomplete | Reason::ModifierReleaseIncomplete => {
+            ComputerUseErrorCode::InputFailed
+        }
     };
     let attempted = failure.outcome.mutation_attempted;
     let capture = failure
@@ -268,7 +267,12 @@ fn input_error(failure: dcc_cua_platform_windows::WindowsGuardedInputError) -> C
                 })
             })
         });
-    let message = if failure.reason == Reason::TargetOccluded {
+    let message = if !failure.held_modifiers.is_empty() {
+        format!(
+            "{failure}. A modifier key may still be held: {}. Verify and restore desktop keyboard state before further input.",
+            failure.held_modifiers.join(", ")
+        )
+    } else if failure.reason == Reason::TargetOccluded {
         let hint = failure.overlap_refusal.unwrap_or_else(|| match failure.native_input_fence.as_deref() {
             Some(p) if p.hit_is_target_or_child == Some(false) => {
                 "Another window may receive the pointer. Clear the obstruction and observe the target again."
@@ -388,7 +392,7 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
     let native_instance = fence.native_instance;
     let point = if matches!(
         action.action.as_str(),
-        "click" | "double_click" | "right_click" | "toggle" | "scroll"
+        "move" | "click" | "double_click" | "right_click" | "toggle" | "scroll"
     ) {
         Some(physical_point(action, observation)?)
     } else {
@@ -448,6 +452,12 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
                     )
             };
             match action.action.as_str() {
+                "move" => dcc_cua_platform_windows::send_guarded_move(
+                    fence,
+                    point.expect("move point was validated"),
+                    gate,
+                    interrupted,
+                ),
                 "click" | "double_click" | "right_click" | "toggle" => {
                     let button = match action.button.as_deref().unwrap_or(
                         if action.action == "right_click" {
@@ -475,9 +485,10 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
                         interrupted,
                     )
                 }
-                "scroll" => dcc_cua_platform_windows::send_guarded_scroll(
+                "scroll" => dcc_cua_platform_windows::send_guarded_modified_scroll(
                     fence,point.expect("validated wheel position"),
                     (action.scroll_x.unwrap_or_default(),action.scroll_y.unwrap_or_default()),
+                    &action.modifiers,
                     gate,interrupted,
                 ),
                 "drag" => {
@@ -487,17 +498,11 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
                         "right" => dcc_cua_platform_windows::WindowsPointerButton::Right,
                         _ => unreachable!("validate_action checks button names"),
                     };
-                    let modifiers: &[String] = if guarded_shift_drag_modifier(&action).is_some() {
-                        &action.modifiers
-                    } else {
-                        &[]
-                    };
-                    dcc_cua_platform_windows::send_guarded_drag_with_feedback(
+                    dcc_cua_platform_windows::send_guarded_modified_drag(
                         fence,
                         &drag_points,
                         action.duration_ms.unwrap_or(DEFAULT_PIXEL_DRAG_DURATION_MS),
-                        button,
-                        modifiers,
+                        dcc_cua_platform_windows::DragInput{button,modifiers:&action.modifiers},
                         gate,
                         interrupted,
                         || {
@@ -848,25 +853,23 @@ fn timeline_action(
     };
     let mut modifiers = Vec::new();
     let mut key = None;
-    for name in action.modifiers.iter().chain(&action.keys) {
-        let upper = name.to_ascii_uppercase();
-        let modifier = match upper.as_str() {
-            "CTRL" | "CONTROL" => "ctrl",
-            "ALT" => "alt",
-            "SHIFT" => "shift",
-            _ if matches!(kind, InputKind::Shortcut) && key.is_none() => {
-                key = Some(upper);
-                continue;
+    for name in keyboard_shortcut_keys(action) {
+        if let Some(modifier) = dcc_cua_platform_windows::timeline_modifier(name.as_str()) {
+            if !modifiers.contains(&modifier) {
+                modifiers.push(modifier);
             }
-            _ => return None,
-        };
-        if !modifiers.contains(&modifier) {
-            modifiers.push(modifier);
+            continue;
         }
+        if matches!(kind, InputKind::Shortcut) && key.is_none() {
+            key = Some(name.to_ascii_uppercase());
+            continue;
+        }
+        return None;
     }
     if matches!(kind, InputKind::Shortcut) {
         let name = key.as_deref()?;
         // No plain printable keys or typed strings in the recording.
+        let ordinary_modifier = modifiers.iter().any(|m| matches!(*m, "ctrl" | "alt"));
         if !(matches!(
             name,
             "SPACE"
@@ -880,9 +883,7 @@ fn timeline_action(
                 | "DOWN"
                 | "HOME"
                 | "END"
-        ) || (modifiers.iter().any(|m| matches!(*m, "ctrl" | "alt"))
-            && name.len() == 1
-            && name.as_bytes()[0].is_ascii_uppercase()))
+        ) || (ordinary_modifier && name.len() == 1 && name.as_bytes()[0].is_ascii_uppercase()))
         {
             return None;
         }
