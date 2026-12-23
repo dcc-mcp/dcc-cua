@@ -345,12 +345,15 @@ impl SharedFrameMailbox {
         &self.descriptor
     }
 
-    fn acquire_writable_slot(&self) -> Result<(usize, usize), SharedImageError> {
+    fn acquire_writable_slot(
+        &self,
+        attempts: usize,
+    ) -> Result<Option<(usize, usize)>, SharedImageError> {
         let start = match self.latest_slot {
             Some(current) => (current + 1) % self.descriptor.slot_count,
             None => 0,
         };
-        for spin in 0..MAILBOX_PUBLISH_MAX_SPINS {
+        for spin in 0..attempts {
             for offset in 0..self.descriptor.slot_count {
                 let candidate = (start + offset) % self.descriptor.slot_count;
                 if self.latest_slot == Some(candidate) {
@@ -362,18 +365,18 @@ impl SharedFrameMailbox {
                     .compare_exchange(0, MAILBOX_SLOT_WRITING, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok()
                 {
-                    return Ok((candidate, slot_offset));
+                    return Ok(Some((candidate, slot_offset)));
                 }
             }
-            if spin < 64 {
-                std::hint::spin_loop();
-            } else {
-                std::thread::yield_now();
+            if spin + 1 < attempts {
+                if spin < 64 {
+                    std::hint::spin_loop();
+                } else {
+                    std::thread::yield_now();
+                }
             }
         }
-        Err(SharedImageError::Ipc(
-            "all mailbox slots are busy with active readers".into(),
-        ))
+        Ok(None)
     }
 
     /// Publish a new latest frame into an unpinned non-latest ring slot.
@@ -386,13 +389,50 @@ impl SharedFrameMailbox {
         height: u32,
         timestamp_ns: u64,
     ) -> Result<u64, SharedImageError> {
+        self.publish_with_attempts(
+            bytes,
+            width,
+            height,
+            timestamp_ns,
+            MAILBOX_PUBLISH_MAX_SPINS,
+        )?
+        .ok_or_else(|| {
+            SharedImageError::Ipc("all mailbox slots are busy with active readers".into())
+        })
+    }
+
+    /// Offer an interactive frame without waiting for readers to release slots.
+    ///
+    /// `Ok(None)` means the producer should discard this frame and offer its
+    /// next captured frame instead. The previously published frame remains
+    /// intact. No queue, sequence advance or writer acquisition retry occurs.
+    pub fn try_publish_latest(
+        &mut self,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        timestamp_ns: u64,
+    ) -> Result<Option<u64>, SharedImageError> {
+        self.publish_with_attempts(bytes, width, height, timestamp_ns, 1)
+    }
+
+    fn publish_with_attempts(
+        &mut self,
+        bytes: &[u8],
+        width: u32,
+        height: u32,
+        timestamp_ns: u64,
+        attempts: usize,
+    ) -> Result<Option<u64>, SharedImageError> {
         if bytes.is_empty() {
             return Err(SharedImageError::Empty);
         }
         if bytes.len() > self.descriptor.slot_capacity {
             return Err(SharedImageError::TooLarge);
         }
-        let (slot, slot_offset) = self.acquire_writable_slot()?;
+        let Some((slot, slot_offset)) = self.acquire_writable_slot(attempts)? else {
+            return Ok(None);
+        };
         let sequence = self.next_sequence;
 
         // Write metadata (bytes 8..48; offset 0..8 holds the atomic control word)
@@ -427,7 +467,7 @@ impl SharedFrameMailbox {
         } else {
             sequence + 1
         };
-        Ok(sequence)
+        Ok(Some(sequence))
     }
 }
 
