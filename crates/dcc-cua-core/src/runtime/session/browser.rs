@@ -18,7 +18,6 @@ pub(super) fn is_read_only_cdp_method(method: &Value) -> bool {
                 | "Page.getFrameTree"
                 | "Page.getLayoutMetrics"
                 | "Page.getNavigationHistory"
-                | "Runtime.evaluate"
         )
     )
 }

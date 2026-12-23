@@ -1,10 +1,9 @@
 mod browser_group_lookup_tests;
+use super::frame_recovery::add_frame_recovery_guidance;
+use super::*;
 use rstest::rstest;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
-
-use super::frame_recovery::add_frame_recovery_guidance;
-use super::*;
 
 mod action_contract_tests;
 mod activation_probe_projection_tests;
@@ -2182,3 +2181,17 @@ async fn task_call_scope_rejects_methods_not_declared_by_the_agent() {
 mod batch_actions_tests;
 mod capture_diagnostics_tests;
 mod resident_host_tests;
+
+#[rstest]
+fn browser_cdp_requires_origin_bound_navigation_and_is_writer_scoped() {
+    assert!(method_allowed(TaskSurface::Browser, "browser_cdp"));
+    assert!(!method_allowed(TaskSurface::Window, "browser_cdp"));
+    assert!(validate_browser_task_method_params("browser_cdp", &json!({"request": {"target_id": "t", "tab_id": "b", "snapshot_id": "s", "method": "Runtime.evaluate"}})).is_ok());
+    assert!(
+        validate_browser_task_method_params(
+            "browser_cdp",
+            &json!({"request": {"method": "Runtime.evaluate"}})
+        )
+        .is_err()
+    );
+}

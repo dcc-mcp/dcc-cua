@@ -1688,7 +1688,7 @@ async fn direct_core_resume_rebaselines_past_frames_cached_while_input_was_suspe
 )]
 #[case("browser_prepare", json!({}), BrowserToolDisposition::PotentialMutation)]
 #[case("browser_cdp", json!({"method": "Page.navigate"}), BrowserToolDisposition::PotentialMutation)]
-#[case("browser_cdp", json!({"method": "Runtime.evaluate"}), BrowserToolDisposition::ReadOnlyEvidence)]
+#[case("browser_cdp", json!({"method": "Runtime.evaluate"}), BrowserToolDisposition::PotentialMutation)]
 #[case(
     "browser_dialog",
     json!({"action": "accept"}),

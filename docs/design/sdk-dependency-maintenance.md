@@ -18,10 +18,11 @@ The thin DCC bridge preserves the public browser methods on top of
 PID/window/tab binding, guarded input, refresh before input and the host
 authorization fences. Several 0.85.0 Windows fixes that were previously carried
 on the compatibility branch are now upstream (including #10102, #10198, #10204,
-#10216, #10220 and #10239) and are not duplicated. `browser_set_input_files`
-and `browser_download` are refused explicitly because upstream removed their
-packed browser tool implementations; use an authorized `browser_cdp` task for
-file input or download flows when required.
+#10216 and #10220) and are not duplicated. #10239 landed after the tag and is
+excluded. `browser_set_input_files` and `browser_download` are refused explicitly because upstream removed their
+packed browser tool implementations. See
+[Driver 0.85.0 compatibility mapping](driver-0-85-compat-mapping.md) for the
+full fork and upstream-mapping inventory.
 Configured and private workers use the single capability manifest field
 from the 0.85.0 SDK. Permission modes and lifetime limits remain explicit.
 Upstream already preserves typed Windows launch arguments. The WPF harness
