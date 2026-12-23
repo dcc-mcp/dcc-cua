@@ -29,6 +29,12 @@ covering **appearance (parametric SDF shapes OR your own transparent PNG mascot)
 Chrome Shadow DOM (`swarm-overlay.ts`), and **DCC Buddy** (`dcc-mcp-desktop`) with
 zero Rust recompilation.
 
+> **Runtime & Skill installation**: Follow the canonical
+> [dcc-cua install guide](https://github.com/dcc-mcp/dcc-cua#install-and-enable-the-official-cli)
+> (`dccmcp components ensure dcc-cua`) and
+> [dcc-mcp-agent-plugins install guide](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install).
+> In headless CI/Docker/SSH environments without a display, do not install or start `dcc-buddy-daemon`.
+
 ## Studio skin and portrait boundary
 
 Before designing or changing a DCC-MCP interface or visual, read `README.md`,
