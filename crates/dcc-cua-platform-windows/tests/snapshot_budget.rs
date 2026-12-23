@@ -1,12 +1,13 @@
 #[path = "../src/windows/snapshot_budget.rs"]
 mod snapshot_budget;
 
+use rstest::rstest;
 use snapshot_budget::request_timeout;
 use std::time::Duration;
 
 const DEFAULT: Duration = Duration::from_secs(15);
 
-#[test]
+#[rstest]
 fn only_a_snapshot_can_request_more_time() {
     for mode in [
         None,
@@ -23,7 +24,7 @@ fn only_a_snapshot_can_request_more_time() {
     );
 }
 
-#[test]
+#[rstest]
 fn default_is_stable_and_snapshot_waits_are_bounded() {
     for value in [
         None,
