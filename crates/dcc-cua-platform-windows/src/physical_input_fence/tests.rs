@@ -1921,3 +1921,50 @@ fn modified_pointer_partial_cleanup_reports_side_specific_modifier() {
     assert_eq!(error.reason, Reason::ModifierReleaseIncomplete);
     assert_eq!(error.held_modifiers, ["RWin"]);
 }
+
+#[rstest]
+fn held_user_modifier_never_rewrites_an_unrelated_failure_reason() {
+    let mut backend = FakeBackend::new();
+    backend.held_modifiers.push(VK_RSHIFT);
+    backend.fail_check = Some(2);
+    let error = run_scroll(
+        &mut backend,
+        fence(),
+        (100, 100),
+        (0, 1),
+        &["RShift".into()],
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::InstanceChanged);
+    assert!(error.held_modifiers.is_empty());
+}
+
+#[rstest]
+fn held_user_modifier_preserves_interrupted_on_scroll() {
+    let mut backend = FakeBackend::new();
+    backend.held_modifiers.push(VK_LCONTROL);
+    backend.interrupt_after_mutations = Some(1);
+    let error =
+        run_scroll(&mut backend, fence(), (100, 100), (0, 1), &["LCtrl".into()]).unwrap_err();
+    assert_eq!(error.reason, Reason::Interrupted);
+    assert!(error.held_modifiers.is_empty());
+}
+
+#[rstest]
+fn held_user_modifier_preserves_interrupted_on_drag() {
+    let mut backend = FakeBackend::new();
+    backend.held_modifiers.push(VK_LCONTROL);
+    backend.interrupt_after_mutations = Some(1);
+    let error = run_drag_with_feedback(
+        &mut backend,
+        fence(),
+        &[(100, 100), (120, 110)],
+        80,
+        WindowsPointerButton::Left,
+        &["LCtrl".into()],
+        || None,
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::Interrupted);
+    assert!(error.held_modifiers.is_empty());
+}
