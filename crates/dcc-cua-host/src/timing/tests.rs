@@ -443,6 +443,33 @@ fn stage_summaries_are_bounded_saturating_and_distinguish_zero_from_absent() {
     }
 }
 
+#[rstest]
+#[tokio::test]
+async fn pre_dispatch_is_a_distinct_accountable_phase() {
+    let observer = Arc::new(RecordingObserver::default());
+    measure_request(
+        Some(observer.clone()),
+        HostTimingRequestKind::ExecuteAction,
+        async {
+            measure_phase(HostTimingPhase::PreDispatch, async { 11_u8 }).await;
+            measure_phase(HostTimingPhase::NativeAction, async { 22_u8 }).await;
+            Ok::<_, HostError>(())
+        },
+    )
+    .await
+    .unwrap();
+    let samples = observer.take();
+    assert_eq!(samples.len(), 1);
+    let phases: Vec<_> = samples[0].stages.iter().map(|s| s.phase).collect();
+    assert_eq!(
+        phases,
+        vec![HostTimingPhase::PreDispatch, HostTimingPhase::NativeAction]
+    );
+    assert_eq!(samples[0].stages[0].phase, HostTimingPhase::PreDispatch);
+    assert_eq!(samples[0].stages[0].count, 1);
+    assert!(samples[0].stages[0].total_ns > 0);
+}
+
 struct NoopObserver;
 
 impl HostTimingObserver for NoopObserver {

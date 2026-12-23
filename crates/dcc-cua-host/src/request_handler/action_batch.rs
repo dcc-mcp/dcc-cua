@@ -303,14 +303,20 @@ pub(super) async fn handle_execute_action(
     let input_turn = acquire_raw_input_turn_with_policy(needs_turn, conflict_policy)
         .await
         .inspect_err(|_| action.text.zeroize())?;
-    revalidate_queued_action(host, &mut action)
-        .await
-        .inspect_err(|_| action.text.zeroize())?;
-    host.preflight_remote_lease(lease_policy)
-        .await
-        .inspect_err(|_| action.text.zeroize())?;
-    let deadline = step_deadline(host, &session_id, "execute_action", &action)
-        .inspect_err(|_| action.text.zeroize())?;
+    // The lease/interruption/target revalidation between acquiring the input
+    // turn and native dispatch is a distinct fixed cost. Keep it in one
+    // content-free phase so a single action's wall time can be accounted for.
+    let preflight = async {
+        revalidate_queued_action(host, &mut action)
+            .await
+            .inspect_err(|_| action.text.zeroize())?;
+        host.preflight_remote_lease(lease_policy)
+            .await
+            .inspect_err(|_| action.text.zeroize())?;
+        step_deadline(host, &session_id, "execute_action", &action)
+            .inspect_err(|_| action.text.zeroize())
+    };
+    let deadline = timed(Phase::PreDispatch, preflight).await?;
     let before_frame_digest = host.session.latest_target_frame_digest();
     let before_windows = timed(Phase::Verification, async {
         host.session.capture_window_list_snapshot()
