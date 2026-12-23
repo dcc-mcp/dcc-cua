@@ -151,6 +151,20 @@ fn unsupported_linux_character_delay_is_explicitly_refused() {
     }
 }
 
+/// Driver 0.84.1 removed the deprecated `capture_scope` argument from
+/// `start_session`; Host-managed sessions must only send schema-backed fields.
+#[rstest]
+#[tokio::test]
+async fn native_sdk_start_session_rejects_deprecated_capture_scope() {
+    let inventory = native_sdk_inventory().await;
+    let schema = tool_schema_from_inventory(&inventory, "start_session").unwrap();
+    let properties = schema["properties"].as_object().unwrap();
+    assert!(!properties.contains_key("capture_scope"));
+    for key in ["session", "cursor_theme", "cursor_motion", "cursor_badge"] {
+        assert!(properties.contains_key(key), "missing start_session.{key}");
+    }
+}
+
 #[rstest]
 #[tokio::test]
 async fn sdk_exposes_exact_browser_binding_and_tab_activation() {
