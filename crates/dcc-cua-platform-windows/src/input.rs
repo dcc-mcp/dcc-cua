@@ -1052,6 +1052,7 @@ fn key_is_extended(key: u16) -> bool {
             | VK_RIGHT
             | VK_RCONTROL
             | VK_RMENU
+            | VK_LWIN
             | VK_RWIN
             | VK_NUMLOCK
             | VK_SNAPSHOT
