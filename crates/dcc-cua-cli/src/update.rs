@@ -13,6 +13,7 @@ use crate::cli_args::has_flag;
 pub(crate) mod automatic;
 mod backup;
 mod diagnostics;
+mod discovery;
 pub(crate) use diagnostics::UpdateFailure;
 use diagnostics::{Request, transport_failure};
 pub(crate) mod policy;
@@ -25,7 +26,7 @@ const REPOSITORY: &str = "dcc-cua";
 const BINARY: &str = "dcc-cua";
 const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_BINARY_BYTES: u64 = 128 * 1024 * 1024;
-const RELEASE_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
+const RELEASE_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
 type UpdateResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -188,30 +189,16 @@ pub(crate) fn update_mode(flags: &[String]) -> UpdateResult<UpdateMode> {
     }
 }
 
-/// Query GitHub for the available releases.
-///
-/// The primary source is the GitHub REST API via `self_update`, which returns
-/// the full release list and lets the updater pick the newest release that
-/// ships a complete bundle for this platform. The API allows only 60
-/// unauthenticated requests per hour per IP address, and shared or proxied
-/// networks routinely exhaust that quota (GitHub answers HTTP 403), so release
-/// discovery falls back to the rate-limit-free public web endpoint:
-/// `GET https://github.com/{owner}/{repo}/releases/latest` redirects to the
-/// latest release tag page. Asset names follow a deterministic layout, so the
-/// exact official download URLs can be rebuilt from the tag, but must be
-/// checked before the fallback release can be advertised.
+/// Stop at the newest complete platform bundle. Loading every historical
+/// release lets slow pagination delay even an up-to-date installation.
 fn fetch_releases() -> UpdateResult<Vec<Release>> {
-    let mut builder = self_update::backends::github::ReleaseList::configure();
-    builder.repo_owner(OWNER).repo_name(REPOSITORY);
-    if let Some(token) = github_token() {
-        builder.auth_token(&token);
-    }
-    let api_result = builder.build().and_then(|list| list.fetch());
+    let handle = tokio::runtime::Handle::try_current()?;
+    let api_result = handle.block_on(discovery::fetch(self_update::get_target()));
     releases_or_fallback(api_result, latest_release_fallback)
 }
 
 fn releases_or_fallback(
-    api_result: self_update::errors::Result<Vec<Release>>,
+    api_result: Result<Vec<Release>, UpdateFailure>,
     fallback: impl FnOnce() -> UpdateResult<Release>,
 ) -> UpdateResult<Vec<Release>> {
     match api_result {
@@ -223,9 +210,7 @@ fn releases_or_fallback(
                     .downcast::<UpdateFailure>()
                     .map(|failure| *failure)
                     .unwrap_or_else(|_| UpdateFailure::invalid_response(Request::LatestRelease));
-                Err(failure
-                    .with_api_failure(transport_failure(&api_error, Request::ReleaseApi))
-                    .into())
+                Err(failure.with_api_failure(api_error).into())
             }
         },
     }
@@ -243,14 +228,21 @@ pub(crate) fn github_token() -> Option<String> {
 fn latest_release_fallback() -> UpdateResult<Release> {
     let handle = tokio::runtime::Handle::try_current()
         .map_err(|_| "release discovery requires a running tokio runtime")?;
-    let location = handle.block_on(latest_release_location(RELEASE_DISCOVERY_TIMEOUT))?;
-    let version = version_from_release_location(&location)
-        .ok_or_else(|| UpdateFailure::invalid_response(Request::LatestRelease))?;
-    handle.block_on(fallback_release(
-        &version,
-        self_update::get_target(),
-        RELEASE_DISCOVERY_TIMEOUT,
-    ))
+    handle.block_on(async {
+        tokio::time::timeout(RELEASE_DISCOVERY_TIMEOUT, async {
+            let location = latest_release_location(RELEASE_DISCOVERY_TIMEOUT).await?;
+            let version = version_from_release_location(&location)
+                .ok_or_else(|| UpdateFailure::invalid_response(Request::LatestRelease))?;
+            fallback_release(
+                &version,
+                self_update::get_target(),
+                RELEASE_DISCOVERY_TIMEOUT,
+            )
+            .await
+        })
+        .await
+        .map_err(|_| UpdateFailure::new(Request::LatestRelease, None))?
+    })
 }
 
 /// Request `releases/latest` without following redirects and return its

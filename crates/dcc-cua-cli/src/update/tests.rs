@@ -76,9 +76,7 @@ fn failed_discovery_retains_both_rate_limit_and_missing_asset_diagnostics(#[case
     use super::diagnostics::{Request, UpdateFailure};
     let archive = release_archive_name("1.33.0", self_update::get_target());
     let error = super::releases_or_fallback(
-        Err(self_update::errors::Error::Network(format!(
-            "api request failed with status: {status} Forbidden - for: private-request-data"
-        ))),
+        Err(UpdateFailure::new(Request::ReleaseApi, Some(status))),
         || {
             Err(UpdateFailure::new(Request::Checksum, Some(404))
                 .for_asset("1.33.0", &format!("{archive}.sha256"))
