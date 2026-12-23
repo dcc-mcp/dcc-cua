@@ -822,6 +822,41 @@ fn recording_timeline_keeps_observed_relative_points_and_excludes_plain_keys() {
 
 #[cfg(windows)]
 #[rstest]
+fn recording_timeline_normalizes_side_specific_windows_modifier_aliases() {
+    let o = observed();
+    let drag = ComputerUseAction {
+        action: "drag".into(),
+        modifiers: vec!["RShift".into(), "LCtrl".into(), "RWin".into()],
+        ..Default::default()
+    };
+    let event = timeline_action(&drag, &o, &[(120, Some((-200, 130)))]).unwrap();
+    assert_eq!(event.modifiers, vec!["shift", "ctrl", "win"]);
+    let scroll = ComputerUseAction {
+        action: "scroll".into(),
+        modifiers: vec!["leftshift".into(), "META".into(), "altgr".into()],
+        ..Default::default()
+    };
+    let event = timeline_action(&scroll, &o, &[(120, Some((-200, 130)))]).unwrap();
+    assert_eq!(event.modifiers, vec!["shift", "win", "alt"]);
+    let shortcut = ComputerUseAction {
+        action: "keyboard_shortcut".into(),
+        modifiers: vec!["LCtrl".into()],
+        keys: vec!["A".into()],
+        ..Default::default()
+    };
+    let event = timeline_action(&shortcut, &o, &[(120, None)]).unwrap();
+    assert_eq!(event.key.as_deref(), Some("A"));
+    assert_eq!(event.modifiers, vec!["ctrl"]);
+    let unknown = ComputerUseAction {
+        action: "scroll".into(),
+        modifiers: vec!["unknown".into()],
+        ..Default::default()
+    };
+    assert!(timeline_action(&unknown, &o, &[(120, Some((-200, 130)))]).is_none());
+}
+
+#[cfg(windows)]
+#[rstest]
 fn batch_key_sequence_result_requires_post_dispatch_validation_for_success() {
     use dcc_cua_platform_windows::{
         ExactWindowPixelInstanceEvidence, WindowsGuardedInputOperation, WindowsGuardedInputOutcome,

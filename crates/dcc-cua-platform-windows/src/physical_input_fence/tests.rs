@@ -1,6 +1,9 @@
 use super::*;
 use rstest::rstest;
 use std::{cell::RefCell, rc::Rc};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    VK_CONTROL, VK_LCONTROL, VK_MENU, VK_RSHIFT,
+};
 
 fn fence() -> WindowsPhysicalInputFence {
     WindowsPhysicalInputFence {
@@ -174,6 +177,7 @@ struct FakeBackend {
     mutations: Vec<RecordedMutation>,
     trace: Rc<RefCell<Vec<&'static str>>>,
     clock: u64,
+    held_modifiers: Vec<u16>,
 }
 
 impl FakeBackend {
@@ -223,6 +227,7 @@ impl FakeBackend {
             mutations: Vec::new(),
             trace: Rc::new(RefCell::new(Vec::new())),
             clock: 0,
+            held_modifiers: Vec::new(),
         }
     }
 }
@@ -342,6 +347,9 @@ impl InputBackend for FakeBackend {
         self.trace.borrow_mut().push("pause");
         self.pause_calls += 1;
         self.clock += milliseconds;
+    }
+    fn modifier_already_down(&mut self, key: u16) -> bool {
+        self.held_modifiers.contains(&key)
     }
 }
 
@@ -1843,4 +1851,73 @@ fn unknown_pointer_modifier_never_falls_back_to_an_unmodified_scroll() {
     let err = run_scroll(&mut b, fence(), (100, 100), (0, -1), &["unknown".into()]).unwrap_err();
     assert_eq!(err.reason, Reason::InvalidRequest);
     assert!(b.mutations.is_empty());
+}
+
+#[rstest]
+fn modified_scroll_preserves_a_modifier_the_user_already_holds() {
+    let mut backend = FakeBackend::new();
+    backend.held_modifiers.push(VK_RSHIFT);
+    let outcome = run_scroll(
+        &mut backend,
+        fence(),
+        (100, 100),
+        (0, 1),
+        &["RShift".into(), "Ctrl".into()],
+    )
+    .unwrap();
+    assert_eq!(outcome.inserted_events, 2);
+    assert_eq!(outcome.cleanup_inserted_events, 1);
+    assert_eq!(backend.mutations[1].1, [Event::Key(VK_CONTROL, false)]);
+    assert_eq!(
+        backend.mutations.last().unwrap().1,
+        [Event::Key(VK_CONTROL, true)]
+    );
+}
+
+#[rstest]
+fn modified_drag_preserves_a_modifier_the_user_already_holds() {
+    let mut backend = FakeBackend::new();
+    backend.held_modifiers.push(VK_LCONTROL);
+    let outcome = run_drag_with_feedback(
+        &mut backend,
+        fence(),
+        &[(100, 100), (120, 110)],
+        80,
+        WindowsPointerButton::Left,
+        &["LCtrl".into(), "Alt".into()],
+        || None,
+    )
+    .unwrap();
+    assert_eq!(
+        backend.mutations[1].1,
+        [
+            Event::Key(VK_MENU, false),
+            Event::Mouse(WindowsPointerButton::Left, false)
+        ]
+    );
+    assert_eq!(
+        backend.mutations.last().unwrap().1,
+        [
+            Event::Mouse(WindowsPointerButton::Left, true),
+            Event::Key(VK_MENU, true)
+        ]
+    );
+    assert_eq!(outcome.inserted_events, 5);
+    assert_eq!(outcome.cleanup_inserted_events, 0);
+}
+
+#[rstest]
+fn modified_pointer_partial_cleanup_reports_side_specific_modifier() {
+    let mut backend = FakeBackend::new();
+    backend.partial_cleanup = Some(1);
+    let error = run_scroll(
+        &mut backend,
+        fence(),
+        (100, 100),
+        (0, 1),
+        &["RWin".into(), "LShift".into()],
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::ModifierReleaseIncomplete);
+    assert_eq!(error.held_modifiers, ["RWin"]);
 }

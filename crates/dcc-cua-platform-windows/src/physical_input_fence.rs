@@ -17,8 +17,9 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VK_RETURN, VK_TAB,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VK_RETURN,
+    VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ClipCursor, GetClipCursor, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
@@ -355,6 +356,11 @@ trait InputBackend {
     fn interrupted(&mut self) -> bool;
     fn elapsed_ms(&self) -> u64;
     fn pause(&mut self, milliseconds: u64);
+    /// Whether a modifier virtual key is already physically held by the user.
+    /// Native backends use `GetAsyncKeyState`; test backends can inject state.
+    fn modifier_already_down(&mut self, _key: u16) -> bool {
+        false
+    }
 }
 
 struct NativeBackend<G, I> {
@@ -624,6 +630,13 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
     fn pause(&mut self, milliseconds: u64) {
         self.timer.sleep_ms(milliseconds);
     }
+
+    fn modifier_already_down(&mut self, key: u16) -> bool {
+        // GetAsyncKeyState indexes the low-byte virtual key, so a held left or
+        // right modifier is reported for both its side-specific and generic VK.
+        let key = i32::from(key & 0xff);
+        (unsafe { GetAsyncKeyState(key) }) as u16 & 0x8000 != 0
+    }
 }
 
 fn native_event(event: Event) -> INPUT {
@@ -677,20 +690,30 @@ struct Transaction<'a, B> {
     outcome: WindowsGuardedInputOutcome,
     pending_releases: Vec<Event>,
     pending_modifier_keys: Vec<u16>,
+    skipped_held_modifiers: Vec<u16>,
 }
 
 impl<B: InputBackend> Transaction<'_, B> {
-    /// Press only the requested modifiers. The transaction releases exactly the
-    /// inserted keys in reverse order, including after partial input or a stop.
-    fn press_modifiers(&mut self, keys: &[u16]) -> Result<(), Reason> {
-        if keys.is_empty() {
-            return Ok(());
+    /// Press only the requested modifiers that the user is not already holding.
+    /// The transaction releases exactly the inserted keys in reverse order,
+    /// including after partial input or a stop.
+    /// Returns the subset of `keys` skipped because they were already held.
+    fn press_modifiers(&mut self, keys: &[u16]) -> Result<Vec<u16>, Reason> {
+        // Sample the physical key state immediately before press; skip both
+        // the press and its cleanup release for keys the user already holds.
+        let mut down = Vec::new();
+        let mut held = Vec::new();
+        for &key in keys {
+            if self.backend.modifier_already_down(key) {
+                held.push(key);
+            } else {
+                down.push(Event::Key(key, false));
+            }
         }
-        let down = keys
-            .iter()
-            .map(|key| Event::Key(*key, false))
-            .collect::<Vec<_>>();
-        self.mutate(&down, None)
+        if !down.is_empty() {
+            self.mutate(&down, None)?;
+        }
+        Ok(held)
     }
 
     fn mutate(&mut self, events: &[Event], cursor: Option<(i32, i32)>) -> Result<(), Reason> {
@@ -807,6 +830,7 @@ impl<B: InputBackend> Transaction<'_, B> {
                 let held_modifiers = self
                     .pending_modifier_keys
                     .iter()
+                    .chain(self.skipped_held_modifiers.iter())
                     .filter_map(|key| modifier_name(*key))
                     .collect::<Vec<_>>();
                 let reason = if held_modifiers.is_empty() {
@@ -872,6 +896,7 @@ fn run_click<B: InputBackend>(
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Click),
         pending_releases: Vec::new(),
         pending_modifier_keys: Vec::new(),
+        skipped_held_modifiers: Vec::new(),
     };
     let result = (|| {
         if !(1..=2).contains(&count) {
@@ -879,7 +904,8 @@ fn run_click<B: InputBackend>(
         }
         let modifiers = checked_keys(modifiers, true)?;
         transaction.mutate(&[], Some(point))?;
-        transaction.press_modifiers(&modifiers)?;
+        let held = transaction.press_modifiers(&modifiers)?;
+        transaction.skipped_held_modifiers = held;
         let batch = [
             Event::Move(point.0, point.1),
             Event::Mouse(button, false),
@@ -910,6 +936,7 @@ fn run_scroll<B: InputBackend>(
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Scroll),
         pending_releases: Vec::new(),
         pending_modifier_keys: Vec::new(),
+        skipped_held_modifiers: Vec::new(),
     };
     let result = (|| {
         let (amount, horizontal) = match delta {
@@ -919,7 +946,8 @@ fn run_scroll<B: InputBackend>(
         };
         let modifiers = checked_keys(modifiers, true)?;
         tx.mutate(&[], Some(point))?;
-        tx.press_modifiers(&modifiers)?;
+        let held = tx.press_modifiers(&modifiers)?;
+        tx.skipped_held_modifiers = held;
         // One detent per guarded mutation. Blender counts separate wheel messages.
         for _ in 0..amount.unsigned_abs() {
             tx.mutate(&[Event::Wheel(amount.signum() * 120, horizontal)], None)?;
@@ -1029,6 +1057,7 @@ fn run_drag_with_feedback<B: InputBackend>(
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Drag),
         pending_releases: Vec::new(),
         pending_modifier_keys: Vec::new(),
+        skipped_held_modifiers: Vec::new(),
     };
     let result = (|| {
         if !(2..=201).contains(&points.len())
@@ -1044,12 +1073,22 @@ fn run_drag_with_feedback<B: InputBackend>(
         let start = points[0];
         transaction.mutate(&[], Some(start))?;
         let press_began = transaction.backend.elapsed_ms();
+        // Sample held modifiers immediately before the drag press; skip both
+        // press and cleanup release for keys the user already holds.
+        let held = modifiers
+            .iter()
+            .copied()
+            .filter(|key| transaction.backend.modifier_already_down(*key))
+            .collect::<Vec<_>>();
+        transaction.skipped_held_modifiers = held.clone();
         let mut press = Vec::with_capacity(modifiers.len() + 1);
-        if !modifiers.is_empty() {
-            // Modifier keys precede button down; one fenced batch lets the
-            // transaction release both owned inputs on any failure.
-            press.extend(modifiers.iter().map(|key| Event::Key(*key, false)));
-        }
+        press.extend(
+            modifiers
+                .iter()
+                .copied()
+                .filter(|key| !held.contains(key))
+                .map(|key| Event::Key(key, false)),
+        );
         press.push(Event::Mouse(button, false));
         transaction.mutate(&press, None)?;
         let mut pacer = DragPacer::after_press(
@@ -1097,9 +1136,13 @@ fn run_drag_with_feedback<B: InputBackend>(
             transaction.outcome.drag_feedback = Some(feedback.stats);
         }
         let mut release = vec![Event::Mouse(button, true)];
-        if !modifiers.is_empty() {
-            release.extend(modifiers.iter().rev().map(|key| Event::Key(*key, true)));
-        }
+        release.extend(
+            modifiers
+                .iter()
+                .rev()
+                .filter(|key| !held.contains(key))
+                .map(|key| Event::Key(*key, true)),
+        );
         transaction.mutate(&release, None)
     })();
     transaction.finish(result)
@@ -1118,6 +1161,7 @@ fn run_keypress<B: InputBackend>(
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Keypress),
         pending_releases: Vec::new(),
         pending_modifier_keys: Vec::new(),
+        skipped_held_modifiers: Vec::new(),
     };
     let result = (|| {
         let keys = checked_keys(keys, false)?;
@@ -1197,6 +1241,7 @@ fn run_key_sequence<B: InputBackend>(
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::KeySequence),
         pending_releases: Vec::new(),
         pending_modifier_keys: Vec::new(),
+        skipped_held_modifiers: Vec::new(),
     };
     let result = (|| {
         if !(1..=64).contains(&steps.len()) || delay_ms > 200 {
@@ -1328,6 +1373,7 @@ fn run_text_with_delay<B: InputBackend>(
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Text),
         pending_releases: Vec::new(),
         pending_modifier_keys: Vec::new(),
+        skipped_held_modifiers: Vec::new(),
     };
     let result = if delay_ms == 0 {
         send_unpaced_text_chunks(&mut transaction, text)
@@ -1640,6 +1686,7 @@ fn run_key_sequence_batch<B: InputBackend>(
             outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::KeySequence),
             pending_releases: Vec::new(),
             pending_modifier_keys: Vec::new(),
+            skipped_held_modifiers: Vec::new(),
         };
         let step_result = (|| {
             let started = transaction.backend.elapsed_ms();

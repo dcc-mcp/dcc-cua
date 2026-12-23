@@ -108,7 +108,7 @@ pub use input::{
     inject_mouse_button, inject_relative_mouse_move, move_cursor_desktop,
     post_message_blocked_by_uipi, send_click_exact_foreground_mods,
     send_held_keys_exact_foreground, send_key_synthesized, send_overlay_command,
-    snapshot_left_button_after_up, windows_keyboard_catalog,
+    snapshot_left_button_after_up, timeline_modifier, windows_keyboard_catalog,
 };
 #[cfg(windows)]
 pub use native_capture_popup::{

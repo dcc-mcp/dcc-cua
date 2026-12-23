@@ -754,7 +754,7 @@ fn pointer_button(button: &str) -> WindowsPointerButton {
 }
 
 pub(crate) mod keyboard;
-pub use keyboard::windows_keyboard_catalog;
+pub use keyboard::{timeline_modifier, windows_keyboard_catalog};
 
 pub(crate) fn modifier_virtual_key(modifier: &str) -> Option<u16> {
     keyboard::modifier(modifier)

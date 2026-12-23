@@ -847,25 +847,23 @@ fn timeline_action(
     };
     let mut modifiers = Vec::new();
     let mut key = None;
-    for name in action.modifiers.iter().chain(&action.keys) {
-        let upper = name.to_ascii_uppercase();
-        let modifier = match upper.as_str() {
-            "CTRL" | "CONTROL" => "ctrl",
-            "ALT" => "alt",
-            "SHIFT" => "shift",
-            _ if matches!(kind, InputKind::Shortcut) && key.is_none() => {
-                key = Some(upper);
-                continue;
+    for name in keyboard_shortcut_keys(action) {
+        if let Some(modifier) = dcc_cua_platform_windows::timeline_modifier(name.as_str()) {
+            if !modifiers.contains(&modifier) {
+                modifiers.push(modifier);
             }
-            _ => return None,
-        };
-        if !modifiers.contains(&modifier) {
-            modifiers.push(modifier);
+            continue;
         }
+        if matches!(kind, InputKind::Shortcut) && key.is_none() {
+            key = Some(name.to_ascii_uppercase());
+            continue;
+        }
+        return None;
     }
     if matches!(kind, InputKind::Shortcut) {
         let name = key.as_deref()?;
         // No plain printable keys or typed strings in the recording.
+        let ordinary_modifier = modifiers.iter().any(|m| matches!(*m, "ctrl" | "alt"));
         if !(matches!(
             name,
             "SPACE"
@@ -879,9 +877,7 @@ fn timeline_action(
                 | "DOWN"
                 | "HOME"
                 | "END"
-        ) || (modifiers.iter().any(|m| matches!(*m, "ctrl" | "alt"))
-            && name.len() == 1
-            && name.as_bytes()[0].is_ascii_uppercase()))
+        ) || (ordinary_modifier && name.len() == 1 && name.as_bytes()[0].is_ascii_uppercase()))
         {
             return None;
         }

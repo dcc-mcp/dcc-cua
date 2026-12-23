@@ -217,14 +217,42 @@ pub(crate) fn modifier_family(code: u16) -> u16 {
     }
 }
 
-/// Canonical catalog name for an inserted modifier virtual key.
+/// Canonical catalog name for an inserted modifier virtual key. Match the
+/// exact virtual key first so left/right diagnostics keep their side; generic
+/// family codes fall back to family matching.
 pub(crate) fn modifier_name(code: u16) -> Option<&'static str> {
+    let modifiers = &windows_keyboard_catalog().modifiers;
     let family = modifier_family(code);
-    windows_keyboard_catalog()
+    modifiers
+        .iter()
+        .find(|binding| binding.code == code)
+        .or_else(|| {
+            (family != code)
+                .then(|| {
+                    modifiers
+                        .iter()
+                        .find(|binding| modifier_family(binding.code) == family)
+                })
+                .flatten()
+        })
+        .map(|binding| binding.name.as_str())
+}
+
+/// Canonical lowercase modifier name for a recorded input timeline.
+/// The catalog owns all accepted Windows modifier aliases, including
+/// side-specific names such as `LShift` and `RWin`.
+pub fn timeline_modifier(name: &str) -> Option<&'static str> {
+    let binding = windows_keyboard_catalog()
         .modifiers
         .iter()
-        .find(|binding| modifier_family(binding.code) == family)
-        .map(|binding| binding.name.as_str())
+        .find(|binding| binding.matches(name))?;
+    match binding.name.as_str() {
+        "Ctrl" | "LCtrl" | "RCtrl" => Some("ctrl"),
+        "Shift" | "LShift" | "RShift" => Some("shift"),
+        "Alt" | "LAlt" | "RAlt" => Some("alt"),
+        "Win" | "RWin" => Some("win"),
+        _ => None,
+    }
 }
 #[cfg(test)]
 mod tests;
