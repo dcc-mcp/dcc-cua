@@ -1638,7 +1638,7 @@ fn sensitive_client_declared_intent_keeps_raw_keypress_on_confirmation_tier() {
         steps: None,
     };
     assert_eq!(
-        action.safety_tier(None),
+        action.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }

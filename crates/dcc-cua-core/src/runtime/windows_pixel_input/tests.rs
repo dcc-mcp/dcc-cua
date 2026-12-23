@@ -474,6 +474,28 @@ fn pixel_drag_rejects_unbounded_or_mixed_action_fields(#[case] variant: &str) {
     );
 }
 
+#[cfg(windows)]
+#[rstest]
+#[case("shift", "left", Some(20), true)]
+#[case("SHIFT", "left", None, true)]
+#[case("shift", "middle", None, true)]
+#[case("shift", "right", None, true)]
+#[case("ctrl", "left", None, true)]
+#[case("alt", "left", None, true)]
+fn windows_pixel_drag_accepts_supported_pointer_modifiers(
+    #[case] modifier: &str,
+    #[case] button: &str,
+    #[case] steps: Option<u32>,
+    #[case] accepted: bool,
+) {
+    let mut action = drag_action();
+    action.modifiers.push(modifier.into());
+    action.button = Some(button.into());
+    action.steps = steps;
+    assert_eq!(validate_pixel_action(&action).is_ok(), accepted);
+}
+
+#[cfg(windows)]
 #[rstest]
 fn pixel_drag_supports_known_modifiers_and_rejects_repeated_families() {
     let mut action = drag_action();

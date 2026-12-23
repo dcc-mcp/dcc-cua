@@ -959,8 +959,17 @@ fn run_drag<B: InputBackend>(
     points: &[(i32, i32)],
     duration_ms: u64,
     button: WindowsPointerButton,
+    modifiers: &[String],
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
-    run_drag_with_feedback(backend, fence, points, duration_ms, button, &[], || None)
+    run_drag_with_feedback(
+        backend,
+        fence,
+        points,
+        duration_ms,
+        button,
+        modifiers,
+        || None,
+    )
 }
 
 fn run_drag_with_feedback<B: InputBackend>(
@@ -992,9 +1001,15 @@ fn run_drag_with_feedback<B: InputBackend>(
         transaction.backend.preflight(fence, points)?;
         let start = points[0];
         transaction.mutate(&[], Some(start))?;
-        transaction.press_modifiers(&modifiers)?;
         let press_began = transaction.backend.elapsed_ms();
-        transaction.mutate(&[Event::Mouse(button, false)], None)?;
+        let mut press = Vec::with_capacity(modifiers.len() + 1);
+        if !modifiers.is_empty() {
+            // Modifier keys precede button down; one fenced batch lets the
+            // transaction release both owned inputs on any failure.
+            press.extend(modifiers.iter().map(|key| Event::Key(*key, false)));
+        }
+        press.push(Event::Mouse(button, false));
+        transaction.mutate(&press, None)?;
         let mut pacer = DragPacer::after_press(
             press_began,
             transaction.backend.elapsed_ms(),
@@ -1039,7 +1054,11 @@ fn run_drag_with_feedback<B: InputBackend>(
         if feedback.stats.sampled_moves > 0 {
             transaction.outcome.drag_feedback = Some(feedback.stats);
         }
-        transaction.mutate(&[Event::Mouse(button, true)], None)
+        let mut release = vec![Event::Mouse(button, true)];
+        if !modifiers.is_empty() {
+            release.extend(modifiers.iter().rev().map(|key| Event::Key(*key, true)));
+        }
+        transaction.mutate(&release, None)
     })();
     transaction.finish(result)
 }
@@ -1418,6 +1437,7 @@ pub fn send_guarded_drag(
     points: &[(i32, i32)],
     duration_ms: u64,
     button: WindowsPointerButton,
+    modifiers: &[String],
     input_available: impl FnMut() -> Result<(), UiaError>,
     interrupted: impl FnMut() -> bool,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
@@ -1426,6 +1446,7 @@ pub fn send_guarded_drag(
         points,
         duration_ms,
         button,
+        modifiers,
         input_available,
         interrupted,
         || None,
@@ -1434,11 +1455,14 @@ pub fn send_guarded_drag(
 
 /// As for send_guarded_drag. The optional clock returns (sequence, age in
 /// milliseconds) from the owning capture session, never an authorization.
+/// The native fence validates every modifier before any pointer movement.
+#[allow(clippy::too_many_arguments)]
 pub fn send_guarded_drag_with_feedback(
     fence: WindowsPhysicalInputFence,
     points: &[(i32, i32)],
     duration_ms: u64,
     button: WindowsPointerButton,
+    modifiers: &[String],
     input_available: impl FnMut() -> Result<(), UiaError>,
     interrupted: impl FnMut() -> bool,
     frame_age: impl FnMut() -> Option<(u64, u64)>,
@@ -1447,10 +1471,7 @@ pub fn send_guarded_drag_with_feedback(
         fence,
         points,
         duration_ms,
-        DragInput {
-            button,
-            modifiers: &[],
-        },
+        DragInput { button, modifiers },
         input_available,
         interrupted,
         frame_age,

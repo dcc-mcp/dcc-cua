@@ -178,7 +178,10 @@ pub(super) async fn handle_execute_action(
     host.require_latest_observation(&observation_id)?;
     let resolved_state_id =
         resolve_semantic_accessibility_state_id(host, &action, &accessibility_state_id)?;
-    let safety_tier = action.safety_tier(host.latest_accessibility_root.as_ref());
+    let safety_tier = action.safety_tier_for_route(
+        host.latest_accessibility_root.as_ref(),
+        Some(host.observation_mode),
+    );
     let authorization_category =
         action.authorization_category(host.latest_accessibility_root.as_ref());
     if let Some((policy_tier, code, message)) = safety_tier.rejection() {
@@ -786,7 +789,10 @@ pub(super) async fn handle_execute_batch(
         }
         let resolved_state_id =
             resolve_semantic_accessibility_state_id(host, &step, &params.accessibility_state_id)?;
-        let safety_tier = step.safety_tier(host.latest_accessibility_root.as_ref());
+        let safety_tier = step.safety_tier_for_route(
+            host.latest_accessibility_root.as_ref(),
+            Some(host.observation_mode),
+        );
         let authorization_category =
             step.authorization_category(host.latest_accessibility_root.as_ref());
         if let Some((policy_tier, code, message)) = safety_tier.rejection() {

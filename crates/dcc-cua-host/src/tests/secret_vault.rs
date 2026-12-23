@@ -58,15 +58,21 @@ fn host_actions_reject_mixed_plaintext_and_secret_handle_sources() {
 #[rstest]
 fn secret_handles_never_widen_missing_or_hard_denied_semantic_evidence() {
     let action = secret_action(None, Some("edge.api-key"));
-    assert_eq!(action.safety_tier(None), HostActionSafetyTier::HardDeny);
     assert_eq!(
-        action.safety_tier(Some(&json!({
-            "elements": [{
-                "element_index": 3,
-                "element_token": "credential-input",
-                "policy_tier": "hard_deny"
-            }]
-        }))),
+        action.safety_tier_for_route(None, None),
+        HostActionSafetyTier::HardDeny
+    );
+    assert_eq!(
+        action.safety_tier_for_route(
+            Some(&json!({
+                "elements": [{
+                    "element_index": 3,
+                    "element_token": "credential-input",
+                    "policy_tier": "hard_deny"
+                }]
+            })),
+            None
+        ),
         HostActionSafetyTier::HardDeny
     );
 }
