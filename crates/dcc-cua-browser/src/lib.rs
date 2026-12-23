@@ -24,6 +24,7 @@ pub(crate) const MAX_UPLOAD_FILES: usize = 32;
 /// exact CDP commands; only a bounded method set is ever dispatched.
 pub(crate) const CDP_METHODS: &[&str] = &[
     "Accessibility.getFullAXTree",
+    "DOM.getDocument",
     "DOM.focus",
     "DOM.getBoxModel",
     "DOM.querySelector",
@@ -402,6 +403,7 @@ impl BrowserSession {
         let mut value = result.value;
         value["structuredContent"]["snapshot"] = snapshot["snapshot"].clone();
         value["structuredContent"]["snapshot_id"] = snapshot["snapshot"]["id"].clone();
+        value["structuredContent"]["refs"] = snapshot["snapshot"]["refs"].clone();
         value["structuredContent"]["refs_invalidated"] = json!(true);
         value["structuredContent"]["fresh_observation_required"] = json!(true);
         BrowserResult::from_value(value)
@@ -537,6 +539,7 @@ impl BrowserSession {
                 result.value["structuredContent"]["snapshot"] = snapshot["snapshot"].clone();
                 result.value["structuredContent"]["snapshot_id"] =
                     snapshot["snapshot"]["id"].clone();
+                result.value["structuredContent"]["refs"] = snapshot["snapshot"]["refs"].clone();
                 result.value["structuredContent"]["origin"] = snapshot["origin"].clone();
                 self.latest_snapshot_id = Some(
                     snapshot["snapshot"]["id"]
@@ -620,6 +623,7 @@ impl BrowserSession {
             )?;
             receipt.value["structuredContent"]["snapshot"] = snapshot["snapshot"].clone();
             receipt.value["structuredContent"]["snapshot_id"] = snapshot["snapshot"]["id"].clone();
+            receipt.value["structuredContent"]["refs"] = snapshot["snapshot"]["refs"].clone();
             return Ok(receipt);
         }
         // Structured navigation receipts from an explicit Host CDP bridge
@@ -1303,6 +1307,9 @@ impl BrowserSession {
             .as_array()
             .cloned()
             .unwrap_or_default();
+        let refs = self
+            .semantic_refs_for_nodes(native, target_id, tab_id, &nodes)
+            .await?;
         let mut digest = Sha256::new();
         digest.update(url.as_bytes());
         digest.update(value["title"].as_str().unwrap_or_default().as_bytes());
@@ -1322,6 +1329,7 @@ impl BrowserSession {
             "visibilityState": value["visibilityState"],
             "complete": true,
             "nodes": nodes,
+            "refs": refs,
         });
         if include_screenshot {
             let shot = cdp_call(
@@ -1336,6 +1344,93 @@ impl BrowserSession {
             snapshot["screenshot"] = cdp_structured(&shot)?["data"].clone();
         }
         Ok(json!({"snapshot": snapshot, "origin": origin}))
+    }
+
+    /// Resolve deterministic element refs from the AX tree and stamp the
+    /// corresponding `data-dcc-ref` attributes on their backing DOM nodes.
+    /// The attribute is required so the public ref-based mutation methods can
+    /// dispatch against the exact element instead of interpreting an opaque
+    /// ref token as a CSS selector.
+    async fn semantic_refs_for_nodes(
+        &mut self,
+        native: &mut ComputerUseSession,
+        target_id: &str,
+        tab_id: &str,
+        nodes: &[Value],
+    ) -> ComputerUseResult<Vec<Value>> {
+        let mut ids = Vec::new();
+        let mut entries = Vec::new();
+        for node in nodes {
+            if node["ignored"].as_bool() == Some(true) {
+                continue;
+            }
+            let Some(backend_node_id) = node["backendDOMNodeId"].as_i64() else {
+                continue;
+            };
+            let Some(role) = node.pointer("/role/value").and_then(Value::as_str) else {
+                continue;
+            };
+            let (public_role, actions) = match role {
+                "button" | "link" | "menuitem" | "tab" | "option" | "checkbox" | "radio"
+                | "switch" | "treeitem" => (role, vec!["click"]),
+                "textbox" | "searchbox" => (role, vec!["type", "click"]),
+                "combobox" => ("combobox", vec!["click", "type"]),
+                _ => continue,
+            };
+            let mut disabled = false;
+            let mut sensitive = false;
+            if let Some(properties) = node["properties"].as_array() {
+                for prop in properties {
+                    let value = prop.pointer("/value/value").and_then(Value::as_bool);
+                    match prop["name"].as_str().unwrap_or_default() {
+                        "disabled" | "hidden" if value == Some(true) => disabled = true,
+                        "protected" if value == Some(true) => sensitive = true,
+                        _ => {}
+                    }
+                }
+            }
+            if disabled {
+                continue;
+            }
+            let name = node
+                .pointer("/name/value")
+                .and_then(Value::as_str)
+                .unwrap_or_default()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ");
+            let name = name.chars().take(128).collect::<String>();
+            if name.to_ascii_lowercase().contains("password") && public_role == "textbox" {
+                sensitive = true;
+            }
+            let ref_id = format!("c{}:{}", entries.len() + 1, backend_node_id);
+            ids.push(backend_node_id);
+            entries.push(json!({
+                "ref": ref_id,
+                "label": name,
+                "role": public_role,
+                "actions": actions,
+                "visibility": "in_viewport",
+                "states": {"disabled": false, "sensitive": sensitive},
+                "backend_node_id": backend_node_id,
+            }));
+        }
+        if !ids.is_empty() {
+            let expression = format!(
+                "(() => {{ const ids = {}; const walk = (root) => {{ for (const el of root.querySelectorAll('*')) {{ const id = Number(el.getAttribute('data-cdp-backend-node-id')); if (ids.includes(id)) el.setAttribute('data-dcc-ref', 'c' + document.querySelectorAll('[data-dcc-ref]').length + ':' + id); }} }}; walk(document); return document.querySelectorAll('[data-dcc-ref]').length; }})()",
+                serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into())
+            );
+            let _ = cdp_call(
+                native,
+                target_id,
+                tab_id,
+                "Runtime.evaluate",
+                json!({"expression": expression, "returnByValue": true}),
+                false,
+            )
+            .await?;
+        }
+        Ok(entries)
     }
 
     async fn resolve_pointer_point(
