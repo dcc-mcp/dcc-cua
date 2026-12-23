@@ -472,9 +472,10 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
                         interrupted,
                     )
                 }
-                "scroll" => dcc_cua_platform_windows::send_guarded_scroll(
+                "scroll" => dcc_cua_platform_windows::send_guarded_modified_scroll(
                     fence,point.expect("validated wheel position"),
                     (action.scroll_x.unwrap_or_default(),action.scroll_y.unwrap_or_default()),
+                    &action.modifiers,
                     gate,interrupted,
                 ),
                 "drag" => {
@@ -484,11 +485,11 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
                         "right" => dcc_cua_platform_windows::WindowsPointerButton::Right,
                         _ => unreachable!("validate_action checks button names"),
                     };
-                    dcc_cua_platform_windows::send_guarded_drag_with_feedback(
+                    dcc_cua_platform_windows::send_guarded_modified_drag(
                         fence,
                         &drag_points,
                         action.duration_ms.unwrap_or(DEFAULT_PIXEL_DRAG_DURATION_MS),
-                        button,
+                        dcc_cua_platform_windows::DragInput{button,modifiers:&action.modifiers},
                         gate,
                         interrupted,
                         || {

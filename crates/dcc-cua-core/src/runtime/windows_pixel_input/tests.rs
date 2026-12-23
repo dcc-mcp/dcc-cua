@@ -459,7 +459,7 @@ fn pixel_drag_rejects_unbounded_or_mixed_action_fields(#[case] variant: &str) {
         "empty" => action.path.clear(),
         "coordinates" => action.x = Some(1.0),
         "keys" => action.keys.push("shift".into()),
-        "modifiers" => action.modifiers.push("shift".into()),
+        "modifiers" => action.modifiers.push("unknown".into()),
         "text" => action.text = Some("NoOp".into()),
         "zero_duration" => action.duration_ms = Some(0),
         "long_duration" => action.duration_ms = Some(10_001),
@@ -468,6 +468,18 @@ fn pixel_drag_rejects_unbounded_or_mixed_action_fields(#[case] variant: &str) {
         "nonfinite" => action.path[1].x = f64::INFINITY,
         _ => unreachable!(),
     }
+    assert_eq!(
+        validate_pixel_action(&action).unwrap_err().code,
+        ComputerUseErrorCode::InvalidAction
+    );
+}
+
+#[rstest]
+fn pixel_drag_supports_known_modifiers_and_rejects_repeated_families() {
+    let mut action = drag_action();
+    action.modifiers = vec!["Shift".into(), "Ctrl".into()];
+    validate_pixel_action(&action).unwrap();
+    action.modifiers.push("LShift".into());
     assert_eq!(
         validate_pixel_action(&action).unwrap_err().code,
         ComputerUseErrorCode::InvalidAction

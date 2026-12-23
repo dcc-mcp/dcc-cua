@@ -671,6 +671,19 @@ struct Transaction<'a, B> {
 }
 
 impl<B: InputBackend> Transaction<'_, B> {
+    /// Press only the requested modifiers. The transaction releases exactly the
+    /// inserted keys in reverse order, including after partial input or a stop.
+    fn press_modifiers(&mut self, keys: &[u16]) -> Result<(), Reason> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let down = keys
+            .iter()
+            .map(|key| Event::Key(*key, false))
+            .collect::<Vec<_>>();
+        self.mutate(&down, None)
+    }
+
     fn mutate(&mut self, events: &[Event], cursor: Option<(i32, i32)>) -> Result<(), Reason> {
         let receipt = self
             .backend
@@ -780,6 +793,11 @@ impl<B: InputBackend> Transaction<'_, B> {
     }
 }
 
+/// Same vocabulary and duplicate checks for preflight and native dispatch.
+pub fn valid_pointer_modifiers(names: &[String]) -> bool {
+    checked_keys(names, true).is_ok()
+}
+
 fn checked_keys(keys: &[String], modifiers_only: bool) -> Result<Vec<u16>, Reason> {
     if keys.len() > 16 || (!modifiers_only && keys.is_empty()) {
         return Err(Reason::InvalidRequest);
@@ -789,7 +807,10 @@ fn checked_keys(keys: &[String], modifiers_only: bool) -> Result<Vec<u16>, Reaso
         let value = modifier_virtual_key(key)
             .or_else(|| (!modifiers_only).then(|| virtual_key(key).ok()).flatten())
             .ok_or(Reason::InvalidRequest)?;
-        if result.contains(&value) {
+        if result.iter().any(|k| {
+            crate::input::keyboard::modifier_family(*k)
+                == crate::input::keyboard::modifier_family(value)
+        }) {
             return Err(Reason::InvalidRequest);
         }
         result.push(value);
@@ -818,15 +839,7 @@ fn run_click<B: InputBackend>(
         }
         let modifiers = checked_keys(modifiers, true)?;
         transaction.mutate(&[], Some(point))?;
-        if !modifiers.is_empty() {
-            transaction.mutate(
-                &modifiers
-                    .iter()
-                    .map(|key| Event::Key(*key, false))
-                    .collect::<Vec<_>>(),
-                None,
-            )?;
-        }
+        transaction.press_modifiers(&modifiers)?;
         let batch = [
             Event::Move(point.0, point.1),
             Event::Mouse(button, false),
@@ -848,6 +861,7 @@ fn run_scroll<B: InputBackend>(
     fence: WindowsPhysicalInputFence,
     point: (i32, i32),
     delta: (i32, i32),
+    modifiers: &[String],
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     let mut tx = Transaction {
         backend,
@@ -862,7 +876,9 @@ fn run_scroll<B: InputBackend>(
             (0, y) if (1..=12).contains(&y.unsigned_abs()) => (-y, false),
             _ => return Err(Reason::InvalidRequest),
         };
+        let modifiers = checked_keys(modifiers, true)?;
         tx.mutate(&[], Some(point))?;
+        tx.press_modifiers(&modifiers)?;
         // One detent per guarded mutation. Blender counts separate wheel messages.
         for _ in 0..amount.unsigned_abs() {
             tx.mutate(&[Event::Wheel(amount.signum() * 120, horizontal)], None)?;
@@ -944,7 +960,7 @@ fn run_drag<B: InputBackend>(
     duration_ms: u64,
     button: WindowsPointerButton,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
-    run_drag_with_feedback(backend, fence, points, duration_ms, button, || None)
+    run_drag_with_feedback(backend, fence, points, duration_ms, button, &[], || None)
 }
 
 fn run_drag_with_feedback<B: InputBackend>(
@@ -953,6 +969,7 @@ fn run_drag_with_feedback<B: InputBackend>(
     points: &[(i32, i32)],
     duration_ms: u64,
     button: WindowsPointerButton,
+    modifiers: &[String],
     mut frame_age: impl FnMut() -> Option<(u64, u64)>,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     let mut transaction = Transaction {
@@ -971,9 +988,11 @@ fn run_drag_with_feedback<B: InputBackend>(
         }
         // Prove the complete bounded path before even moving the cursor. These
         // checks do not replace the final check before every actual mutation.
+        let modifiers = checked_keys(modifiers, true)?;
         transaction.backend.preflight(fence, points)?;
         let start = points[0];
         transaction.mutate(&[], Some(start))?;
+        transaction.press_modifiers(&modifiers)?;
         let press_began = transaction.backend.elapsed_ms();
         transaction.mutate(&[Event::Mouse(button, false)], None)?;
         let mut pacer = DragPacer::after_press(
@@ -1079,13 +1098,17 @@ fn sequence_chord(step: &str) -> Result<Vec<Event>, Reason> {
     let mut parts = step.split('+').map(str::trim).collect::<Vec<_>>();
     let key = virtual_key(parts.pop().ok_or(Reason::InvalidRequest)?)
         .map_err(|_| Reason::InvalidRequest)?;
-    if parts.len() > 3 {
+    if parts.len() > crate::input::keyboard::MODIFIER_LIMIT {
         return Err(Reason::InvalidRequest);
     }
     let mut keys = Vec::new();
     for part in parts {
         let modifier = modifier_virtual_key(part).ok_or(Reason::InvalidRequest)?;
-        if keys.contains(&modifier) || modifier == key {
+        if keys.iter().any(|k| {
+            crate::input::keyboard::modifier_family(*k)
+                == crate::input::keyboard::modifier_family(modifier)
+        }) || modifier == key
+        {
             return Err(Reason::InvalidRequest);
         }
         keys.push(modifier);
@@ -1369,11 +1392,22 @@ pub fn send_guarded_scroll(
     input_available: impl FnMut() -> Result<(), UiaError>,
     interrupted: impl FnMut() -> bool,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
+    send_guarded_modified_scroll(fence, point, delta, &[], input_available, interrupted)
+}
+
+pub fn send_guarded_modified_scroll(
+    fence: WindowsPhysicalInputFence,
+    point: (i32, i32),
+    delta: (i32, i32),
+    modifiers: &[String],
+    input_available: impl FnMut() -> Result<(), UiaError>,
+    interrupted: impl FnMut() -> bool,
+) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     with_native_backend(
         WindowsGuardedInputOperation::Scroll,
         input_available,
         interrupted,
-        |backend| run_scroll(backend, fence, point, delta),
+        |backend| run_scroll(backend, fence, point, delta, modifiers),
     )
 }
 
@@ -1409,6 +1443,34 @@ pub fn send_guarded_drag_with_feedback(
     interrupted: impl FnMut() -> bool,
     frame_age: impl FnMut() -> Option<(u64, u64)>,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
+    send_guarded_modified_drag(
+        fence,
+        points,
+        duration_ms,
+        DragInput {
+            button,
+            modifiers: &[],
+        },
+        input_available,
+        interrupted,
+        frame_age,
+    )
+}
+
+pub struct DragInput<'a> {
+    pub button: WindowsPointerButton,
+    pub modifiers: &'a [String],
+}
+
+pub fn send_guarded_modified_drag(
+    fence: WindowsPhysicalInputFence,
+    points: &[(i32, i32)],
+    duration_ms: u64,
+    input: DragInput<'_>,
+    input_available: impl FnMut() -> Result<(), UiaError>,
+    interrupted: impl FnMut() -> bool,
+    frame_age: impl FnMut() -> Option<(u64, u64)>,
+) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     with_native_backend(
         WindowsGuardedInputOperation::Drag,
         input_available,
@@ -1417,7 +1479,15 @@ pub fn send_guarded_drag_with_feedback(
             // Keep input deadlines competitive with the recorder, including
             // the final owned-button release. All dispatch fences stay live.
             crate::cadence::with_capture_priority(|| {
-                run_drag_with_feedback(backend, fence, points, duration_ms, button, frame_age)
+                run_drag_with_feedback(
+                    backend,
+                    fence,
+                    points,
+                    duration_ms,
+                    input.button,
+                    input.modifiers,
+                    frame_age,
+                )
             })
         },
     )

@@ -108,7 +108,7 @@ pub use input::{
     inject_mouse_button, inject_relative_mouse_move, move_cursor_desktop,
     post_message_blocked_by_uipi, send_click_exact_foreground_mods,
     send_held_keys_exact_foreground, send_key_synthesized, send_overlay_command,
-    snapshot_left_button_after_up,
+    snapshot_left_button_after_up, windows_keyboard_catalog,
 };
 #[cfg(windows)]
 pub use native_capture_popup::{
@@ -122,12 +122,13 @@ pub use native_menu_dismiss::{
 };
 #[cfg(windows)]
 pub use physical_input_fence::{
-    WindowsGuardedInputError, WindowsGuardedInputOperation, WindowsGuardedInputOutcome,
+    DragInput, WindowsGuardedInputError, WindowsGuardedInputOperation, WindowsGuardedInputOutcome,
     WindowsPhysicalInputFailureReason, WindowsPhysicalInputFence,
     send_guarded_capture_popup_keypress, send_guarded_capture_popup_text,
     send_guarded_capture_popup_text_with_delay, send_guarded_click, send_guarded_drag,
     send_guarded_drag_with_feedback, send_guarded_key_sequence, send_guarded_key_sequence_batch,
-    send_guarded_keypress, send_guarded_scroll, send_guarded_text, send_guarded_text_with_delay,
+    send_guarded_keypress, send_guarded_modified_drag, send_guarded_modified_scroll,
+    send_guarded_scroll, send_guarded_text, send_guarded_text_with_delay, valid_pointer_modifiers,
 };
 #[cfg(windows)]
 pub use print_window::{PrintWindowCapture, PrintWindowCaptureError, capture_print_window};

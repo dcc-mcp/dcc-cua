@@ -54,3 +54,24 @@ fn windows_modifier_uses_the_extended_scan_code_in_both_directions(#[case] alias
         assert_eq!(input.dwFlags & KEYEVENTF_KEYUP != 0, released);
     }
 }
+
+#[test]
+fn enter_and_keypad_enter_use_distinct_prefixes_on_press_and_release() {
+    for up in [false, true] {
+        // SAFETY: keyboard_input sets the keyboard variant of INPUT.
+        let (main, keypad) = unsafe {
+            (
+                keyboard_input(virtual_key("Return").unwrap(), up)
+                    .Anonymous
+                    .ki,
+                keyboard_input(virtual_key("NumpadEnter").unwrap(), up)
+                    .Anonymous
+                    .ki,
+            )
+        };
+        assert_ne!(main.wScan, 0);
+        assert_eq!(main.wScan, keypad.wScan);
+        assert_eq!(main.dwFlags & KEYEVENTF_EXTENDEDKEY, 0);
+        assert_eq!(keypad.dwFlags, main.dwFlags | KEYEVENTF_EXTENDEDKEY);
+    }
+}

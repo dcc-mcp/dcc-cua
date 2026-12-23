@@ -340,7 +340,7 @@ impl InputBackend for FakeBackend {
 #[rstest]
 fn scroll_is_bounded_signed_and_fenced_per_detent() {
     let mut backend = FakeBackend::new();
-    let outcome = run_scroll(&mut backend, fence(), (100, 100), (0, -3)).unwrap();
+    let outcome = run_scroll(&mut backend, fence(), (100, 100), (0, -3), &[]).unwrap();
     assert!(outcome.delivery_completed && outcome.post_dispatch_validated);
     assert_eq!(outcome.native_batches.len(), 3);
     assert_eq!(backend.mutations.len(), 4);
@@ -351,7 +351,7 @@ fn scroll_is_bounded_signed_and_fenced_per_detent() {
     );
     for axis in [(0, 0), (1, 1), (0, 13), (i32::MIN, 0)] {
         let mut rejected = FakeBackend::new();
-        assert!(run_scroll(&mut rejected, fence(), (100, 100), axis).is_err());
+        assert!(run_scroll(&mut rejected, fence(), (100, 100), axis, &[]).is_err());
         assert!(rejected.mutations.is_empty());
     }
 }
@@ -1381,6 +1381,7 @@ fn brush_pressure_preserves_all_waypoints_and_original_release() {
         &points,
         1260,
         WindowsPointerButton::Left,
+        &[],
         || {
             n += 1;
             if n <= 9 {
@@ -1414,6 +1415,7 @@ fn brush_pressure_does_not_change_middle_button_or_missing_feedback() {
         &points,
         1260,
         WindowsPointerButton::Middle,
+        &[],
         || panic!("not a brush"),
     )
     .unwrap();
@@ -1546,4 +1548,124 @@ fn run_key_sequence_batch_preserves_completed_steps_on_mid_batch_frame_loss() {
     assert_eq!(backend.mutations.len(), 3);
     // 2 keys + check_final for seq_a, plus 1 key for seq_b before frame loss.
     assert_eq!(backend.check_count, 4);
+}
+
+#[test]
+fn every_windows_keyboard_chord_round_trips_with_reverse_release_order() {
+    // Exhaust the modifier families without injecting input into the real desktop.
+    let catalog = serde_json::to_value(crate::windows_keyboard_catalog()).unwrap();
+    let keys = catalog["keys"].as_array().unwrap();
+    let mut count = 0;
+    for ctrl in ["", "Ctrl", "LCtrl", "RCtrl"] {
+        for alt in ["", "Alt", "LAlt", "RAlt"] {
+            for shift in ["", "Shift", "LShift", "RShift"] {
+                for win in ["", "Win", "RWin"] {
+                    let mut tokens: Vec<_> = [ctrl, alt, shift, win]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    for key in keys {
+                        tokens.push(key["name"].as_str().unwrap().to_owned());
+                        let parsed = checked_keys(&tokens, false).unwrap();
+                        let chord = sequence_chord(&tokens.join("+")).unwrap();
+                        let expected: Vec<_> = parsed
+                            .iter()
+                            .map(|k| Event::Key(*k, false))
+                            .chain(parsed.iter().rev().map(|k| Event::Key(*k, true)))
+                            .collect();
+                        assert_eq!(chord, expected, "{tokens:?}");
+                        tokens.pop();
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(keys.len() >= 125);
+    assert_eq!(count, keys.len() * 192);
+    eprintln!("Checked {count} chords, {} base keys", keys.len());
+}
+
+#[test]
+fn ambiguous_chords_fail_before_sending_any_input() {
+    for bad in [
+        "Ctrl+Control+Z",
+        "Win+Meta+F5",
+        "RShift+Shift+A",
+        "AltGr+RAlt+A",
+        "LWin+RWin+B",
+        "A+B",
+        "Ctrl+",
+        "Ctrl+F25",
+        "Shift++A",
+    ] {
+        let mut backend = FakeBackend::new();
+        let result = run_key_sequence(&mut backend, fence(), &["A".into(), bad.into()], 0, || true);
+        assert_eq!(result.unwrap_err().reason, Reason::InvalidRequest, "{bad}");
+        assert!(backend.mutations.is_empty());
+    }
+}
+
+#[rstest]
+#[case(false)]
+#[case(true)]
+fn modified_pointer_operations_release_the_chord_in_reverse_order(#[case] drag: bool) {
+    let keys = ["Ctrl".to_string(), "Shift".to_string()];
+    let mut backend = FakeBackend::new();
+    let outcome = if drag {
+        run_drag_with_feedback(
+            &mut backend,
+            fence(),
+            &[(100, 100), (120, 110)],
+            90,
+            WindowsPointerButton::Middle,
+            &keys,
+            || None,
+        )
+    } else {
+        run_scroll(&mut backend, fence(), (100, 100), (0, 2), &keys)
+    }
+    .unwrap();
+    assert!(outcome.post_dispatch_validated);
+    assert_eq!(outcome.cleanup_inserted_events, 2);
+    assert_eq!(
+        backend.mutations[1].1,
+        [Event::Key(0x11, false), Event::Key(0x10, false)]
+    );
+    assert_eq!(
+        backend.mutations.last().unwrap().1,
+        [Event::Key(0x10, true), Event::Key(0x11, true)]
+    );
+}
+
+#[test]
+fn modified_drag_partial_press_releases_only_owned_keys() {
+    let mut b = FakeBackend::new();
+    b.partial_mutation = Some((1, 1));
+    let err = run_drag_with_feedback(
+        &mut b,
+        fence(),
+        &[(100, 100), (120, 110)],
+        80,
+        WindowsPointerButton::Left,
+        &["Shift".into(), "Alt".into()],
+        || None,
+    )
+    .unwrap_err();
+    assert_eq!(err.reason, Reason::InjectionIncomplete);
+    assert_eq!(b.mutations.last().unwrap().1, [Event::Key(0x10, true)]);
+    assert!(
+        b.mutations
+            .iter()
+            .all(|(_, events, _)| events.iter().all(|e| !matches!(e, Event::Mouse(..))))
+    );
+}
+
+#[test]
+fn unknown_pointer_modifier_never_falls_back_to_an_unmodified_scroll() {
+    let mut b = FakeBackend::new();
+    let err = run_scroll(&mut b, fence(), (100, 100), (0, -1), &["unknown".into()]).unwrap_err();
+    assert_eq!(err.reason, Reason::InvalidRequest);
+    assert!(b.mutations.is_empty());
 }
