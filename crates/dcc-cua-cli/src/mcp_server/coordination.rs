@@ -118,6 +118,7 @@ pub(super) fn mutation(method: &str) -> bool {
             | "browser_extension_call"
             | "browser_extension_pair"
             | "browser_prepare"
+            | "browser_cdp"
             | "browser_navigate"
             | "browser_activate_tab"
             | "browser_click"

@@ -1416,6 +1416,32 @@ async fn handle_request_inner(
                 &mut host.latest_shared_image,
             )
         }
+        Request::BrowserCdp {
+            session_id,
+            task_grant_id,
+            window_capability,
+            request,
+        } => {
+            let host =
+                authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
+                    .await?;
+            if !host.allow_browser_input {
+                return Err(denied(
+                    HostProtocolErrorCode::BrowserInputNotGranted,
+                    "browser input",
+                ));
+            }
+            let _turn = browser_delivery_turn(host, request.delivery_mode.as_deref()).await?;
+            let result = host.browser.cdp(&mut host.session, request).await;
+            let result = host.finish_observation_sensitive_attempt(result)?;
+            browser_response(
+                "browser_cdp",
+                session_id,
+                result,
+                mode,
+                &mut host.latest_shared_image,
+            )
+        }
         Request::BrowserNavigate {
             session_id,
             task_grant_id,

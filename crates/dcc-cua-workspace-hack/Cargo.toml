@@ -22,7 +22,7 @@ repository.workspace = true
 aho-corasick = { version = "1" }
 bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "extern_crate_alloc"] }
 camino = { version = "1", default-features = false, features = ["serde1"] }
-cua-driver-core = { git = "https://github.com/loonghao/cua.git", rev = "45deda28cb2e50a38156efda84c0531158a36bde" }
+cua-driver-core = { git = "https://github.com/loonghao/cua.git", rev = "202c54051f97dd5f1533a4377aa9bb3860662232" }
 flate2 = { version = "1", features = ["zlib-rs"] }
 futures-core = { version = "0.3" }
 futures-util = { version = "0.3", features = ["io", "sink"] }

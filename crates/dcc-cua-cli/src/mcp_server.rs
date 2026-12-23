@@ -1636,6 +1636,7 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
                     | "browser_extension_call"
                     | "browser_extension_pair"
                     | "browser_prepare"
+                    | "browser_cdp"
                     | "browser_navigate"
                     | "browser_activate_tab"
                     | "browser_click"
@@ -1649,7 +1650,10 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
 }
 
 fn validate_browser_task_method_params(method: &str, params: &Value) -> Result<(), String> {
-    if matches!(method, "browser_snapshot" | "browser_navigate") {
+    if matches!(
+        method,
+        "browser_snapshot" | "browser_navigate" | "browser_cdp"
+    ) {
         let request = params
             .get("request")
             .filter(|value| value.is_object())
@@ -1657,6 +1661,10 @@ fn validate_browser_task_method_params(method: &str, params: &Value) -> Result<(
         match method {
             "browser_snapshot" => {
                 serde_json::from_value::<dcc_cua_browser::BrowserSnapshotRequest>(request.clone())
+                    .map(|_| ())
+            }
+            "browser_cdp" => {
+                serde_json::from_value::<dcc_cua_browser::BrowserCdpRequest>(request.clone())
                     .map(|_| ())
             }
             _ => serde_json::from_value::<dcc_cua_browser::BrowserNavigateRequest>(request.clone())

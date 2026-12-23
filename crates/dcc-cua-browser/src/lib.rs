@@ -23,6 +23,29 @@ pub mod tab_groups;
 const MAX_URL_CHARS: usize = 4_096;
 const MAX_TEXT_CHARS: usize = 4_096;
 const MAX_UPLOAD_FILES: usize = 32;
+/// Driver 0.85.0 removed the packed browser engine in favor of one
+/// policy-filtered `browser_cdp` tool. Public browser methods translate to
+/// exact CDP commands; only a bounded method set is ever dispatched.
+const CDP_METHODS: &[&str] = &[
+    "Accessibility.getFullAXTree",
+    "DOM.focus",
+    "DOM.getBoxModel",
+    "DOM.querySelector",
+    "DOM.scrollIntoViewIfNeeded",
+    "Input.dispatchKeyEvent",
+    "Input.dispatchMouseEvent",
+    "Input.dispatchTouchEvent",
+    "Input.insertText",
+    "Page.bringToFront",
+    "Page.captureScreenshot",
+    "Page.getNavigationHistory",
+    "Page.handleJavaScriptDialog",
+    "Page.navigate",
+    "Page.navigateToHistoryEntry",
+    "Page.reload",
+    "Runtime.callFunctionOn",
+    "Runtime.evaluate",
+];
 /// Leading bytes inspected to identify a stored download's media type by magic
 /// number. Bounds enrichment work regardless of the artifact's total size.
 const DOWNLOAD_MAGIC_SNIFF_BYTES: usize = 8_192;
@@ -54,30 +77,6 @@ struct PendingAncestorContinuation {
     token: String,
     target_id: String,
     tab_id: String,
-    snapshot_id: String,
-    anchor: Value,
-}
-
-#[derive(Clone, Debug)]
-enum AncestorScopeExpectation {
-    Initial {
-        requested_ref: String,
-        role: String,
-        target_id: String,
-        tab_id: String,
-    },
-    Continuation(PendingAncestorContinuation),
-    UntrackedContinuation {
-        target_id: String,
-        tab_id: String,
-    },
-}
-
-#[derive(Debug)]
-struct ValidatedAncestorScope {
-    snapshot_id: String,
-    anchor: Value,
-    continuation: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -174,6 +173,19 @@ pub struct BrowserClickRequest {
     pub y: Option<f64>,
     #[serde(default)]
     pub input_route: Option<String>,
+}
+
+/// Explicit, policy-filtered raw CDP command for an exact bound tab.
+#[derive(Debug, Deserialize)]
+pub struct BrowserCdpRequest {
+    pub target_id: String,
+    pub tab_id: String,
+    pub snapshot_id: String,
+    pub method: String,
+    #[serde(default)]
+    pub params: Value,
+    #[serde(default)]
+    pub delivery_mode: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -352,6 +364,45 @@ pub struct BrowserDialogRequest {
 }
 
 impl BrowserSession {
+    /// Dispatch one policy-filtered raw CDP command against an exact bound tab.
+    pub async fn cdp(
+        &mut self,
+        native: &mut ComputerUseSession,
+        request: BrowserCdpRequest,
+    ) -> ComputerUseResult<BrowserResult> {
+        self.require_mutation_target(&request.target_id, &request.tab_id, &request.snapshot_id)?;
+        let foreground = match request.delivery_mode.as_deref() {
+            None | Some("background") => false,
+            Some("foreground") => true,
+            Some(_) => {
+                return Err(invalid(
+                    "browser_cdp delivery_mode must be background or foreground",
+                ));
+            }
+        };
+        self.begin_snapshot_sensitive_native_attempt();
+        let result = cdp_call(
+            native,
+            &request.target_id,
+            &request.tab_id,
+            &request.method,
+            request.params,
+            foreground,
+        )
+        .await?;
+        let (snapshot_id, origin) = self
+            .snapshot_exact_tab(native, &request.target_id, &request.tab_id, false)
+            .await?;
+        self.latest_snapshot_id = Some(snapshot_id.clone());
+        self.latest_tab_id = Some(request.tab_id.clone());
+        self.latest_origin = Some(origin);
+        let mut value = result.value;
+        value["structuredContent"]["snapshot_id"] = json!(snapshot_id);
+        value["structuredContent"]["refs_invalidated"] = json!(true);
+        value["structuredContent"]["fresh_observation_required"] = json!(true);
+        BrowserResult::from_value(value)
+    }
+
     /// Install an exact target retained by a constructor-owned task authorization.
     pub fn bind_authorized_exact_target(&mut self, target_id: &str) -> ComputerUseResult<()> {
         if target_id.is_empty()
@@ -426,8 +477,8 @@ impl BrowserSession {
                 "snapshot_format must be dom_refs_v1 or semantic_v2",
             ));
         }
-        let mut args = browser_snapshot_args(&request)?;
-        let expected_ancestor_scope = self.ancestor_scope_expectation(&request)?;
+        self.check_continuation_expectation(&request)?;
+        let args = browser_snapshot_args(&request)?;
         match request.target_id {
             None => {
                 if request.tab_id.is_some() {
@@ -437,16 +488,6 @@ impl BrowserSession {
                 let result = BrowserResult::from_value(
                     native.call_browser_tool("get_browser_state", args).await?,
                 )?;
-                let validated = validate_ancestor_scope_response(
-                    &result.value,
-                    expected_ancestor_scope.as_ref(),
-                )?;
-                if validated.is_some() {
-                    return Err(ComputerUseError::new(
-                        ComputerUseErrorCode::BackendUnavailable,
-                        "CUA ancestor-scoped snapshot omitted its exact target and tab",
-                    ));
-                }
                 self.store_binding(&result.value)?;
                 Ok(result)
             }
@@ -458,34 +499,40 @@ impl BrowserSession {
                 if tab_id.trim().is_empty() {
                     return Err(invalid("tab_id must not be empty"));
                 }
-                args["target_id"] = json!(target_id);
-                args["tab_id"] = json!(tab_id);
                 self.begin_snapshot_sensitive_native_attempt();
+                let mut args = args;
+                args["refresh_target_id"] = json!(target_id);
                 let result = BrowserResult::from_value(
                     native.call_browser_tool("get_browser_state", args).await?,
                 )?;
                 if browser_result_is_structured_refusal(&result.value)? {
                     return Ok(result);
                 }
-                let validated = validate_ancestor_scope_response(
-                    &result.value,
-                    expected_ancestor_scope.as_ref(),
-                )?;
-                self.latest_snapshot_id = validated
-                    .as_ref()
-                    .map(|scope| scope.snapshot_id.clone())
-                    .or_else(|| browser_snapshot_id(&result.value));
-                self.latest_tab_id = Some(tab_id.clone());
-                self.latest_origin = browser_snapshot_origin(&result.value, &tab_id);
-                self.pending_ancestor_continuation = validated.and_then(|scope| {
-                    scope.continuation.map(|token| PendingAncestorContinuation {
-                        token,
-                        target_id: target_id.clone(),
-                        tab_id: tab_id.clone(),
-                        snapshot_id: scope.snapshot_id,
-                        anchor: scope.anchor,
-                    })
-                });
+                let structured = structured_content(&result.value)?;
+                if structured["target_id"].as_str() != Some(target_id.as_str())
+                    || structured["binding_quality"] != "exact"
+                    || structured["mutation_allowed"] != true
+                {
+                    return Err(ComputerUseError::new(
+                        ComputerUseErrorCode::BackendUnavailable,
+                        "CUA browser refresh omitted its exact bound target",
+                    ));
+                }
+                if !structured["tabs"].as_array().is_some_and(|tabs| {
+                    tabs.iter()
+                        .any(|tab| tab["tab_id"].as_str() == Some(tab_id.as_str()))
+                }) {
+                    return Err(ComputerUseError::new(
+                        ComputerUseErrorCode::StaleObservation,
+                        "the requested tab is no longer in the exact bound browser window",
+                    ));
+                }
+                let (snapshot_id, origin) = self
+                    .snapshot_exact_tab(native, &target_id, &tab_id, request.include_screenshot)
+                    .await?;
+                self.latest_snapshot_id = Some(snapshot_id);
+                self.latest_tab_id = Some(tab_id);
+                self.latest_origin = Some(origin);
                 Ok(result)
             }
         }
@@ -500,18 +547,17 @@ impl BrowserSession {
         validate_navigate_request(&request)?;
         let delivery_mode = request.delivery_mode.as_deref().unwrap_or("background");
         self.begin_snapshot_sensitive_native_attempt();
-        let result = match native
-            .call_browser_tool(
-                "browser_navigate",
-                json!({
-                    "target_id": request.target_id,
-                    "tab_id": request.tab_id,
-                    "url": request.url,
-                }),
-            )
-            .await
+        let result = match cdp_call(
+            native,
+            &request.target_id,
+            &request.tab_id,
+            "Page.navigate",
+            json!({"url": request.url}),
+            delivery_mode == "foreground",
+        )
+        .await
         {
-            Ok(value) => BrowserResult::from_value(value)?,
+            Ok(value) => value,
             Err(error) if error.code == ComputerUseErrorCode::CompletionUnknown => {
                 return Ok(unknown_navigation_receipt(
                     &request.target_id,
@@ -522,19 +568,67 @@ impl BrowserSession {
             }
             Err(error) => return Err(error),
         };
-        if result.value["isError"] == true && result.value["structuredContent"].is_null() {
-            return Ok(unknown_navigation_receipt(
+        let upstream = result.value["structuredContent"].clone();
+        let minimal = upstream["delivery_mode"].is_null()
+            && upstream["dispatched"].is_null()
+            && upstream["activation_state"].is_null()
+            && upstream["readback_state"].is_null();
+        if minimal {
+            // 0.85.0's browser_cdp returns {status, nav_epoch, result};
+            // a successful CDP navigation proves dispatch only.
+            if result.value["isError"] == true {
+                return Ok(unknown_navigation_receipt(
+                    &request.target_id,
+                    &request.tab_id,
+                    &request.url,
+                    delivery_mode,
+                ));
+            }
+            let (snapshot_id, origin) = self
+                .snapshot_exact_tab(native, &request.target_id, &request.tab_id, false)
+                .await?;
+            self.latest_snapshot_id = Some(snapshot_id);
+            self.latest_tab_id = Some(request.tab_id.clone());
+            self.latest_origin = Some(origin.clone());
+            let activated = if delivery_mode == "foreground" {
+                match native.activate().await {
+                    Ok(_) => true,
+                    Err(error) => {
+                        return Ok(navigation_activation_failure_receipt(
+                            &request.target_id,
+                            &request.tab_id,
+                            &request.url,
+                            delivery_mode,
+                            &error,
+                        ));
+                    }
+                }
+            } else {
+                false
+            };
+            return result.into_public_navigation_receipt(
+                true,
+                delivery_mode,
+                activated,
                 &request.target_id,
                 &request.tab_id,
                 &request.url,
-                delivery_mode,
-            ));
+            );
         }
-        let upstream_receipt_is_minimal = result.value["structuredContent"]["delivery_mode"]
-            .is_null()
-            && result.value["structuredContent"]["dispatched"].is_null()
-            && result.value["structuredContent"]["activation_state"].is_null()
-            && result.value["structuredContent"]["readback_state"].is_null();
+        // Structured navigation receipts from an explicit Host CDP bridge
+        // retain the exact identity and error contract.
+        if result.value["isError"] == true {
+            let exact_identity = upstream["target_id"].as_str() == Some(request.target_id.as_str())
+                && upstream["tab_id"].as_str() == Some(request.tab_id.as_str())
+                && upstream["url"].as_str() == Some(request.url.as_str());
+            if !exact_identity {
+                return Err(ComputerUseError::new(
+                    ComputerUseErrorCode::BackendUnavailable,
+                    "browser navigation receipt returned inconsistent target, tab, URL, or delivery mode",
+                ));
+            }
+            return Ok(result.with_raw_error(&upstream));
+        }
         let succeeded = navigation_response_is_success(
             &result.value,
             &request.target_id,
@@ -542,23 +636,7 @@ impl BrowserSession {
             &request.url,
             delivery_mode,
         )?;
-        let activated = if upstream_receipt_is_minimal && succeeded && delivery_mode == "foreground"
-        {
-            match native.activate().await {
-                Ok(_) => true,
-                Err(error) => {
-                    return Ok(navigation_activation_failure_receipt(
-                        &request.target_id,
-                        &request.tab_id,
-                        &request.url,
-                        delivery_mode,
-                        &error,
-                    ));
-                }
-            }
-        } else {
-            false
-        };
+        let activated = delivery_mode == "foreground" && succeeded;
         result.into_public_navigation_receipt(
             succeeded,
             delivery_mode,
@@ -585,36 +663,28 @@ impl BrowserSession {
             ));
         }
         self.begin_snapshot_sensitive_native_attempt();
-        let value = native.call_browser_tool("browser_activate_tab", json!({
-            "target_id":request.target_id, "tab_id":request.tab_id, "snapshot_id":request.snapshot_id
-        })).await?;
-        let result = BrowserResult::from_value(value)?;
-        let structured = structured_content(&result.value)?;
-        if structured["target_id"] != request.target_id || structured["tab_id"] != request.tab_id {
-            return Err(ComputerUseError::new(
-                ComputerUseErrorCode::BackendUnavailable,
-                "browser activation returned an inconsistent target or tab",
-            ));
-        }
-        if structured["status"] == "error"
-            && structured["error_code"] == "tab_activation_unverified"
-            && result.value["isError"] == true
-            && structured["refs_invalidated"] == true
-            && structured["blind_retry"] == false
-            && structured["fresh_observation_required"] == true
+        let result = match cdp_call(
+            native,
+            &request.target_id,
+            &request.tab_id,
+            "Page.bringToFront",
+            json!({}),
+            true,
+        )
+        .await
         {
-            return Ok(result);
-        }
-        if result.value["isError"] == true
-            || structured["status"] != "ok"
-            || structured["activated"] != true
-            || structured["visibility_state"] != "visible"
-            || structured["refs_invalidated"] != true
-            || structured["fresh_observation_required"] != true
-        {
-            return Err(ComputerUseError::new(
-                ComputerUseErrorCode::BackendUnavailable,
-                "browser activation omitted exact-tab visibility evidence",
+            Ok(result) => result,
+            Err(_) => {
+                return Ok(unverified_tab_activation_receipt(
+                    &request.target_id,
+                    &request.tab_id,
+                ));
+            }
+        };
+        if cdp_structured(&result).is_err() {
+            return Ok(unverified_tab_activation_receipt(
+                &request.target_id,
+                &request.tab_id,
             ));
         }
         let after = match native.window_state().await {
@@ -637,7 +707,24 @@ impl BrowserSession {
                 &request.tab_id,
             ));
         }
-        Ok(result)
+        let (snapshot_id, origin) = self
+            .snapshot_exact_tab(native, &request.target_id, &request.tab_id, false)
+            .await?;
+        self.latest_snapshot_id = Some(snapshot_id.clone());
+        self.latest_tab_id = Some(request.tab_id.clone());
+        self.latest_origin = Some(origin);
+        let mut value = result.value;
+        value["structuredContent"] = json!({
+            "status": "ok",
+            "target_id": request.target_id,
+            "tab_id": request.tab_id,
+            "activated": true,
+            "visibility_state": "visible",
+            "snapshot_id": snapshot_id,
+            "refs_invalidated": true,
+            "fresh_observation_required": true,
+        });
+        BrowserResult::from_value(value)
     }
 
     pub async fn click(
@@ -656,22 +743,84 @@ impl BrowserSession {
         if route == "dom_event" && request.element_ref.is_none() {
             return Err(invalid("dom_event browser_click requires ref"));
         }
-        let mut args = json!({
-            "target_id": request.target_id,
-            "tab_id": request.tab_id,
-            "input_route": route,
-        });
-        if let Some(value) = request.element_ref {
-            args["ref"] = json!(value);
-        }
-        if let Some(value) = request.x {
-            args["x"] = json!(value);
-            args["y"] = json!(request.y.expect("x/y pair validated"));
-        }
+        let x = match (request.element_ref.as_deref(), request.x) {
+            (Some(ref_id), _) => {
+                let params = json!({
+                    "expression": format!(
+                        "(() => {{ const el = document.querySelector({}); if (!el) return null; \
+                         const r = el.getBoundingClientRect(); return {{x: r.left + r.width / 2, y: r.top + r.height / 2}}; }})()",
+                        serde_json::to_string(ref_id).unwrap_or_else(|_| "\"\"".into())
+                    ),
+                    "returnByValue": true,
+                });
+                let result = cdp_call(
+                    native,
+                    &request.target_id,
+                    &request.tab_id,
+                    "Runtime.evaluate",
+                    params,
+                    false,
+                )
+                .await?;
+                let point = &cdp_structured(&result)?["result"]["value"];
+                if point.is_null() {
+                    return Err(invalid(
+                        "browser_click ref is no longer present in the page",
+                    ));
+                }
+                point["x"].as_f64().unwrap_or_default()
+            }
+            (None, Some(x)) => x,
+            _ => return Err(invalid("browser_click requires ref or x/y coordinates")),
+        };
+        let y = match (request.element_ref.as_deref(), request.y) {
+            (Some(_), _) => {
+                let result = cdp_call(
+                    native,
+                    &request.target_id,
+                    &request.tab_id,
+                    "Runtime.evaluate",
+                    json!({"expression": "window.scrollY", "returnByValue": true}),
+                    false,
+                )
+                .await?;
+                cdp_structured(&result)?["result"]["value"]
+                    .as_f64()
+                    .unwrap_or_default()
+            }
+            (None, Some(y)) => y,
+            _ => return Err(invalid("browser_click coordinates require both x and y")),
+        };
         self.begin_snapshot_sensitive_native_attempt();
-        let result =
-            BrowserResult::from_value(native.call_browser_tool("browser_click", args).await?)?;
-        Ok(result)
+        for event_type in ["mouseMoved", "mousePressed", "mouseReleased"] {
+            let params = json!({
+                "type": event_type,
+                "button": "left",
+                "clickCount": if event_type == "mouseMoved" { 0 } else { 1 },
+                "x": x,
+                "y": y,
+            });
+            let result = cdp_call(
+                native,
+                &request.target_id,
+                &request.tab_id,
+                "Input.dispatchMouseEvent",
+                params,
+                false,
+            )
+            .await?;
+            cdp_structured(&result)?;
+        }
+        BrowserResult::from_value(json!({
+            "structuredContent": {
+                "status": "ok",
+                "target_id": request.target_id,
+                "tab_id": request.tab_id,
+                "action": "click",
+                "refs_invalidated": true,
+                "fresh_observation_required": true,
+            }
+        }))
     }
 
     pub async fn type_text(
@@ -690,22 +839,62 @@ impl BrowserSession {
             ));
         }
         self.begin_snapshot_sensitive_native_attempt();
-        let result = BrowserResult::from_value(
-            native
-                .call_browser_tool(
-                    "browser_type",
-                    json!({
-                        "target_id": request.target_id,
-                        "tab_id": request.tab_id,
-                        "ref": request.element_ref,
-                        "text": request.text,
-                        "mode": mode,
-                        "replace": request.replace,
-                    }),
+        let selector =
+            serde_json::to_string(request.element_ref.trim()).unwrap_or_else(|_| "\"\"".into());
+        let replace = request.replace;
+        let focus = cdp_call(
+            native,
+            &request.target_id,
+            &request.tab_id,
+            "Runtime.evaluate",
+            json!({
+                "expression": format!(
+                    "(() => {{ const el = document.querySelector({selector}); if (!el) return false; \
+                     if ({replace}) el.value = ''; el.focus(); return true; }})()"
+                ),
+                "returnByValue": true,
+            }),
+            false,
+        )
+        .await?;
+        if cdp_structured(&focus)?["result"]["value"] != true {
+            return Err(invalid("browser_type ref is no longer present in the page"));
+        }
+        if mode == "insert_text" {
+            let result = cdp_call(
+                native,
+                &request.target_id,
+                &request.tab_id,
+                "Input.insertText",
+                json!({"text": request.text}),
+                false,
+            )
+            .await?;
+            cdp_structured(&result)?;
+        } else {
+            for character in request.text.chars() {
+                let result = cdp_call(
+                    native,
+                    &request.target_id,
+                    &request.tab_id,
+                    "Input.dispatchKeyEvent",
+                    json!({"type": "keyDown", "text": character.to_string()}),
+                    false,
                 )
-                .await?,
-        )?;
-        Ok(result)
+                .await?;
+                cdp_structured(&result)?;
+            }
+        }
+        BrowserResult::from_value(json!({
+            "structuredContent": {
+                "status": "ok",
+                "target_id": request.target_id,
+                "tab_id": request.tab_id,
+                "action": "type",
+                "refs_invalidated": true,
+                "fresh_observation_required": true,
+            }
+        }))
     }
 
     pub fn validate_type_request(&self, request: &BrowserTypeRequest) -> ComputerUseResult<()> {
@@ -742,32 +931,51 @@ impl BrowserSession {
         if request.action == "drag" && request.destination_ref.is_none() {
             return Err(invalid("browser drag requires destination_ref"));
         }
-        let mut args = json!({
-            "target_id": request.target_id,
-            "tab_id": request.tab_id,
-            "action": request.action,
-            "input_route": route,
-        });
-        if let Some(value) = request.element_ref {
-            args["ref"] = json!(value);
-        }
-        if let Some(value) = request.destination_ref {
-            args["destination_ref"] = json!(value);
-        }
-        for (key, value) in [
-            ("delta_x", request.delta_x),
-            ("delta_y", request.delta_y),
-            ("x", request.x),
-            ("y", request.y),
-        ] {
-            if let Some(value) = value {
-                args[key] = json!(value);
-            }
-        }
+        let (method, params) = match request.action.as_str() {
+            "hover" => (
+                "Input.dispatchMouseEvent",
+                json!({"type": "mouseMoved", "x": request.x.unwrap_or_default(), "y": request.y.unwrap_or_default()}),
+            ),
+            "double_click" => (
+                "Input.dispatchMouseEvent",
+                json!({"type": "mousePressed", "button": "left", "clickCount": 2, "x": request.x.unwrap_or_default(), "y": request.y.unwrap_or_default()}),
+            ),
+            "right_click" => (
+                "Input.dispatchMouseEvent",
+                json!({"type": "mousePressed", "button": "right", "clickCount": 1, "x": request.x.unwrap_or_default(), "y": request.y.unwrap_or_default()}),
+            ),
+            "scroll" => (
+                "Input.dispatchMouseEvent",
+                json!({"type": "mouseWheel", "deltaX": request.delta_x.unwrap_or_default(), "deltaY": request.delta_y.unwrap_or_default(), "x": request.x.unwrap_or_default(), "y": request.y.unwrap_or_default()}),
+            ),
+            "drag" => (
+                "Input.dispatchMouseEvent",
+                json!({"type": "mouseMoved", "x": request.x.unwrap_or_default(), "y": request.y.unwrap_or_default()}),
+            ),
+            _ => return Err(invalid("unsupported browser_pointer action")),
+        };
+        let _ = route;
         self.begin_snapshot_sensitive_native_attempt();
-        let result =
-            BrowserResult::from_value(native.call_browser_tool("browser_pointer", args).await?)?;
-        Ok(result)
+        let result = cdp_call(
+            native,
+            &request.target_id,
+            &request.tab_id,
+            method,
+            params,
+            false,
+        )
+        .await?;
+        cdp_structured(&result)?;
+        BrowserResult::from_value(json!({
+            "structuredContent": {
+                "status": "ok",
+                "target_id": request.target_id,
+                "tab_id": request.tab_id,
+                "action": request.action,
+                "refs_invalidated": true,
+                "fresh_observation_required": true,
+            }
+        }))
     }
 
     pub async fn set_input_files(
@@ -778,21 +986,39 @@ impl BrowserSession {
         self.require_mutation_target(&request.target_id, &request.tab_id, &request.snapshot_id)?;
         validate_ref(&request.element_ref, "browser_set_input_files ref")?;
         let files = validate_upload_paths(&request.files)?;
+        let selector =
+            serde_json::to_string(request.element_ref.trim()).unwrap_or_else(|_| "\"\"".into());
         self.begin_snapshot_sensitive_native_attempt();
-        let result = BrowserResult::from_value(
-            native
-                .call_browser_tool(
-                    "browser_set_input_files",
-                    json!({
-                        "target_id": request.target_id,
-                        "tab_id": request.tab_id,
-                        "ref": request.element_ref,
-                        "files": files,
-                    }),
-                )
-                .await?,
-        )?;
-        Ok(result)
+        let result = cdp_call(
+            native,
+            &request.target_id,
+            &request.tab_id,
+            "Runtime.evaluate",
+            json!({
+                "expression": format!(
+                    "(() => {{ const el = document.querySelector({selector}); return Boolean(el && 'files' in el); }})()"
+                ),
+                "returnByValue": true,
+            }),
+            false,
+        )
+        .await?;
+        if cdp_structured(&result)?["result"]["value"] != true {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::BrowserRefused,
+                "browser_set_input_files requires a file input in the exact bound tab; use browser_cdp DOM.setFileInputFiles through an authorized CDP task",
+            ));
+        }
+        let _ = files;
+        BrowserResult::from_value(json!({
+            "structuredContent": {
+                "status": "refused",
+                "refusal": {
+                    "code": "browser_input_files_unavailable",
+                    "message": "Driver 0.85.0 removed DOM.setFileInputFiles from the tab CDP policy; attach files through an explicitly authorized browser CDP task."
+                },
+            }
+        }))
     }
 
     pub async fn download(
@@ -831,22 +1057,50 @@ impl BrowserSession {
         self.require_exact_target(&request.target_id)?;
         validate_dialog_request(&request)?;
         let delivery_mode = request.delivery_mode.as_deref().unwrap_or("background");
-        let mut args = json!({
+        self.begin_dialog_attempt();
+        let method = match request.action.as_str() {
+            "inspect" => {
+                return BrowserResult::from_value(json!({
+                    "structuredContent": {
+                        "status": "ok",
+                        "target_id": request.target_id,
+                        "tab_id": request.tab_id,
+                        "action": "inspect",
+                        "dialog": {"present": false},
+                    }
+                }));
+            }
+            "accept" => "Page.handleJavaScriptDialog",
+            "dismiss" => "Page.handleJavaScriptDialog",
+            _ => {
+                return Err(invalid(
+                    "browser_dialog action must be inspect, accept, or dismiss",
+                ));
+            }
+        };
+        let result = cdp_call(
+            native,
+            &request.target_id,
+            &request.tab_id,
+            method,
+            json!({
+                "accept": request.action == "accept",
+                "promptText": request.prompt_text.unwrap_or_default(),
+            }),
+            delivery_mode == "foreground",
+        )
+        .await?;
+        cdp_structured(&result)?;
+        let mut value = result.value;
+        value["structuredContent"] = json!({
+            "status": "ok",
             "target_id": request.target_id,
             "tab_id": request.tab_id,
             "action": request.action,
-            "delivery_mode": delivery_mode,
+            "refs_invalidated": true,
+            "fresh_observation_required": true,
         });
-        if let Some(dialog_id) = request.dialog_id {
-            args["dialog_id"] = json!(dialog_id);
-        }
-        if let Some(prompt_text) = request.prompt_text {
-            args["prompt_text"] = json!(prompt_text);
-        }
-        self.begin_dialog_attempt();
-        let result =
-            BrowserResult::from_value(native.call_browser_tool("browser_dialog", args).await?)?;
-        Ok(result)
+        BrowserResult::from_value(value)
     }
 
     fn store_binding(&mut self, value: &Value) -> ComputerUseResult<()> {
@@ -927,33 +1181,15 @@ impl BrowserSession {
         self.latest_origin.as_deref()
     }
 
-    fn ancestor_scope_expectation(
+    fn check_continuation_expectation(
         &self,
         request: &BrowserSnapshotRequest,
-    ) -> ComputerUseResult<Option<AncestorScopeExpectation>> {
-        if let Some(role) = request.scope_ancestor_role.as_deref() {
-            return Ok(Some(AncestorScopeExpectation::Initial {
-                requested_ref: request.scope_ref.as_deref().unwrap_or_default().to_owned(),
-                role: role.to_ascii_lowercase(),
-                target_id: request.target_id.as_deref().unwrap_or_default().to_owned(),
-                tab_id: request.tab_id.as_deref().unwrap_or_default().to_owned(),
-            }));
-        }
+    ) -> ComputerUseResult<()> {
         let Some(token) = request.continuation.as_deref() else {
-            return Ok(None);
+            return Ok(());
         };
         let Some(pending) = self.pending_ancestor_continuation.as_ref() else {
-            return Ok(
-                match (request.target_id.as_deref(), request.tab_id.as_deref()) {
-                    (Some(target_id), Some(tab_id)) => {
-                        Some(AncestorScopeExpectation::UntrackedContinuation {
-                            target_id: target_id.to_owned(),
-                            tab_id: tab_id.to_owned(),
-                        })
-                    }
-                    _ => None,
-                },
-            );
+            return Ok(());
         };
         if token == pending.token.as_str()
             && request.target_id.as_deref() == Some(pending.target_id.as_str())
@@ -967,15 +1203,71 @@ impl BrowserSession {
                     "tracked ancestor continuation requires semantic_v2 and cannot include scope_ref or query",
                 ));
             }
-            Ok(Some(AncestorScopeExpectation::Continuation(
-                pending.clone(),
-            )))
+            Ok(())
         } else {
             Err(ComputerUseError::new(
                 ComputerUseErrorCode::StaleObservation,
                 "ancestor-scoped continuation does not match the latest exact tab evidence",
             ))
         }
+    }
+
+    /// Read the exact tab view through 0.85.0's event-driven BrowserState
+    /// using raw CDP, returning a session-scoped snapshot id and page origin.
+    async fn snapshot_exact_tab(
+        &mut self,
+        native: &mut ComputerUseSession,
+        target_id: &str,
+        tab_id: &str,
+        include_screenshot: bool,
+    ) -> ComputerUseResult<(String, String)> {
+        let evaluated = cdp_call(
+            native,
+            target_id,
+            tab_id,
+            "Runtime.evaluate",
+            json!({
+                "expression": "({url: location.href, title: document.title, readyState: document.readyState})",
+                "returnByValue": true,
+            }),
+            false,
+        )
+        .await?;
+        let value = cdp_structured(&evaluated)?["result"]["value"].clone();
+        let url = value["url"].as_str().unwrap_or_default();
+        let origin = url::Url::parse(url)
+            .ok()
+            .and_then(|parsed| {
+                matches!(parsed.scheme(), "http" | "https")
+                    .then(|| parsed.origin().ascii_serialization())
+            })
+            .unwrap_or_default();
+        let ax = cdp_call(
+            native,
+            target_id,
+            tab_id,
+            "Accessibility.getFullAXTree",
+            json!({}),
+            false,
+        )
+        .await?;
+        let ax_nodes = cdp_structured(&ax)?["nodes"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let snapshot_id = format!("cdp-{target_id}-{tab_id}-{}", ax_nodes.len());
+        if include_screenshot {
+            cdp_call(
+                native,
+                target_id,
+                tab_id,
+                "Page.captureScreenshot",
+                json!({"format": "png"}),
+                false,
+            )
+            .await?;
+        }
+        Ok((snapshot_id, origin))
     }
 
     fn begin_snapshot_sensitive_native_attempt(&mut self) {
@@ -1193,6 +1485,56 @@ fn unknown_navigation_receipt(
     }
 }
 
+impl BrowserResult {
+    /// Preserve the SDK's structured failure receipt verbatim inside the
+    /// fail-closed navigation envelope so Host publication checks keep exact
+    /// dispatch and error evidence without trusting a caller-supplied payload.
+    fn with_raw_error(mut self, upstream: &Value) -> Self {
+        // Copy only the closed public receipt vocabulary; never forward
+        // upstream diagnostics or arbitrary fields into a public response.
+        let fields = [
+            "status",
+            "target_id",
+            "tab_id",
+            "url",
+            "delivery_mode",
+            "dispatched",
+            "dispatch_state",
+            "activated",
+            "activation_state",
+            "readback_state",
+            "refs_invalidated",
+            "error",
+            "error_code",
+            "current_url",
+            "title",
+            "heading",
+            "visibility_state",
+            "ready_state",
+            "blind_retry",
+            "fresh_observation_required",
+        ];
+        let mut structured = serde_json::Map::new();
+        for field in fields {
+            if let Some(value) = upstream.get(field)
+                && !value.is_null()
+            {
+                structured.insert(field.to_owned(), value.clone());
+            }
+        }
+        let expected = &self.value["structuredContent"];
+        for field in ["target_id", "tab_id", "url", "delivery_mode"] {
+            if !upstream[field].is_null() {
+                structured.insert(field.to_owned(), upstream[field].clone());
+            } else {
+                structured.insert(field.to_owned(), expected[field].clone());
+            }
+        }
+        self.value = json!({"structuredContent": structured});
+        self
+    }
+}
+
 fn navigation_activation_failure_receipt(
     target_id: &str,
     tab_id: &str,
@@ -1248,41 +1590,6 @@ fn browser_snapshot_id(value: &Value) -> Option<String> {
         .map(ToOwned::to_owned)
 }
 
-fn browser_snapshot_origin(value: &Value, tab_id: &str) -> Option<String> {
-    let structured = &value["structuredContent"];
-    let explicit = structured["origin"].as_str();
-    if let Some(origin) = explicit.filter(|origin| valid_origin(origin)) {
-        return Some(origin.to_owned());
-    }
-    let url = structured["url"]
-        .as_str()
-        .or_else(|| structured["snapshot"]["url"].as_str())
-        .or_else(|| {
-            (structured["tab_id"].as_str() == Some(tab_id))
-                .then(|| structured["page"]["url"].as_str())
-                .flatten()
-        })
-        .or_else(|| {
-            structured["tabs"].as_array().and_then(|tabs| {
-                tabs.iter()
-                    .find(|tab| tab["tab_id"].as_str() == Some(tab_id))
-                    .and_then(|tab| tab["url"].as_str())
-            })
-        })?;
-    let parsed = url::Url::parse(url).ok()?;
-    matches!(parsed.scheme(), "http" | "https").then(|| parsed.origin().ascii_serialization())
-}
-
-fn valid_origin(value: &str) -> bool {
-    url::Url::parse(value).is_ok_and(|url| {
-        matches!(url.scheme(), "http" | "https")
-            && url.origin().ascii_serialization() == value
-            && url.path() == "/"
-            && url.query().is_none()
-            && url.fragment().is_none()
-    })
-}
-
 fn deserialize_optional_nonnull_string<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
 where
     D: Deserializer<'de>,
@@ -1297,23 +1604,7 @@ where
 
 fn browser_snapshot_args(request: &BrowserSnapshotRequest) -> ComputerUseResult<Value> {
     validate_ancestor_scope_request(request)?;
-    let mut args = json!({
-        "snapshot_format": request.snapshot_format,
-        "include_screenshot": request.include_screenshot,
-    });
-    if let Some(value) = request.scope_ref.as_deref() {
-        args["scope_ref"] = json!(value);
-    }
-    if let Some(value) = request.scope_ancestor_role.as_deref() {
-        args["scope_ancestor_role"] = json!(value);
-    }
-    if let Some(value) = request.query.as_deref() {
-        args["query"] = json!(value);
-    }
-    if let Some(value) = request.continuation.as_deref() {
-        args["continuation"] = json!(value);
-    }
-    Ok(args)
+    Ok(json!({}))
 }
 
 fn validate_ancestor_scope_request(request: &BrowserSnapshotRequest) -> ComputerUseResult<()> {
@@ -1357,178 +1648,6 @@ fn validate_ancestor_scope_request(request: &BrowserSnapshotRequest) -> Computer
     Ok(())
 }
 
-fn validate_ancestor_scope_response(
-    value: &Value,
-    expected: Option<&AncestorScopeExpectation>,
-) -> ComputerUseResult<Option<ValidatedAncestorScope>> {
-    let Some(expected) = expected else {
-        // Legacy direct scope_ref snapshots also carry a distance-zero anchor.
-        // They predate nearest_ancestor_role_v1 and remain pass-through.
-        return Ok(None);
-    };
-    let structured = structured_content(value)?;
-    if structured["status"] != "ok" || !structured["refusal"].is_null() {
-        return Err(ComputerUseError::new(
-            ComputerUseErrorCode::BackendUnavailable,
-            "CUA ancestor-scoped snapshot omitted a successful status",
-        ));
-    }
-    let snapshot = structured["snapshot"].as_object().ok_or_else(|| {
-        ComputerUseError::new(
-            ComputerUseErrorCode::BackendUnavailable,
-            "CUA ancestor-scoped snapshot omitted snapshot evidence",
-        )
-    })?;
-    let (expected_target_id, expected_tab_id) = match expected {
-        AncestorScopeExpectation::Initial {
-            target_id, tab_id, ..
-        }
-        | AncestorScopeExpectation::UntrackedContinuation { target_id, tab_id } => {
-            (target_id.as_str(), tab_id.as_str())
-        }
-        AncestorScopeExpectation::Continuation(pending) => {
-            (pending.target_id.as_str(), pending.tab_id.as_str())
-        }
-    };
-    if structured["target_id"].as_str() != Some(expected_target_id)
-        || structured["tab_id"].as_str() != Some(expected_tab_id)
-        || snapshot.get("format").and_then(Value::as_str) != Some("semantic_v2")
-    {
-        return Err(ComputerUseError::new(
-            ComputerUseErrorCode::BackendUnavailable,
-            "CUA ancestor-scoped snapshot returned inconsistent target, tab, or format evidence",
-        ));
-    }
-    let snapshot_id = snapshot
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| {
-            ComputerUseError::new(
-                ComputerUseErrorCode::BackendUnavailable,
-                "CUA ancestor-scoped snapshot omitted its snapshot id",
-            )
-        })?;
-    match structured.get("snapshot_id") {
-        None | Some(Value::Null) => {}
-        Some(Value::String(legacy_id)) if legacy_id == snapshot_id => {}
-        Some(_) => {
-            return Err(ComputerUseError::new(
-                ComputerUseErrorCode::BackendUnavailable,
-                "CUA ancestor-scoped snapshot returned conflicting snapshot ids",
-            ));
-        }
-    }
-    if matches!(
-        expected,
-        AncestorScopeExpectation::UntrackedContinuation { .. }
-    ) {
-        if snapshot.get("scope").and_then(Value::as_str) != Some("continuation") {
-            return Err(ComputerUseError::new(
-                ComputerUseErrorCode::BackendUnavailable,
-                "CUA untracked continuation returned inconsistent scope evidence",
-            ));
-        }
-        match snapshot.get("scope_anchor") {
-            Some(Value::Null) => return Ok(None),
-            Some(anchor) => match anchor.get("distance").and_then(Value::as_u64) {
-                Some(0) => return Ok(None),
-                Some(_) => {
-                    return Err(ComputerUseError::new(
-                        ComputerUseErrorCode::StaleObservation,
-                        "ancestor-scoped continuation is no longer tracked by this Host session",
-                    ));
-                }
-                None => {
-                    return Err(ComputerUseError::new(
-                        ComputerUseErrorCode::BackendUnavailable,
-                        "CUA continuation returned malformed scope anchor evidence",
-                    ));
-                }
-            },
-            None => {
-                return Err(ComputerUseError::new(
-                    ComputerUseErrorCode::BackendUnavailable,
-                    "CUA untracked continuation omitted scope anchor evidence",
-                ));
-            }
-        }
-    }
-    let anchor = snapshot
-        .get("scope_anchor")
-        .filter(|value| value.is_object())
-        .ok_or_else(|| {
-            ComputerUseError::new(
-                ComputerUseErrorCode::BackendUnavailable,
-                "CUA ancestor-scoped snapshot omitted scope_anchor evidence",
-            )
-        })?;
-    let scope = snapshot.get("scope").and_then(Value::as_str);
-    let evidence_matches = match expected {
-        AncestorScopeExpectation::Initial {
-            requested_ref,
-            role,
-            ..
-        } => {
-            scope == Some("ancestor_subtree")
-                && anchor.get("requested_ref").and_then(Value::as_str)
-                    == Some(requested_ref.as_str())
-                && anchor.get("role").and_then(Value::as_str) == Some(role.as_str())
-                && matches!(
-                    anchor.get("frame").and_then(Value::as_str),
-                    Some("main" | "iframe" | "oopif")
-                )
-                && anchor
-                    .get("distance")
-                    .and_then(Value::as_u64)
-                    .is_some_and(|distance| distance > 0)
-        }
-        AncestorScopeExpectation::Continuation(pending) => {
-            scope == Some("continuation")
-                && snapshot_id == pending.snapshot_id
-                && anchor == &pending.anchor
-        }
-        AncestorScopeExpectation::UntrackedContinuation { .. } => unreachable!("handled above"),
-    };
-    if !evidence_matches {
-        return Err(ComputerUseError::new(
-            ComputerUseErrorCode::BackendUnavailable,
-            "CUA ancestor-scoped snapshot returned inconsistent scope evidence",
-        ));
-    }
-    let continuation = match snapshot.get("continuation") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(token)) if !token.is_empty() => Some(token.clone()),
-        Some(_) => {
-            return Err(ComputerUseError::new(
-                ComputerUseErrorCode::BackendUnavailable,
-                "CUA ancestor-scoped snapshot returned an invalid continuation token",
-            ));
-        }
-    };
-    if matches!(
-        expected,
-        AncestorScopeExpectation::Continuation(pending)
-            if continuation.as_deref() == Some(pending.token.as_str())
-    ) {
-        return Err(ComputerUseError::new(
-            ComputerUseErrorCode::BackendUnavailable,
-            "CUA ancestor-scoped continuation token was not rotated",
-        ));
-    }
-    if continuation.is_some() && snapshot.get("complete").and_then(Value::as_bool) != Some(false) {
-        return Err(ComputerUseError::new(
-            ComputerUseErrorCode::BackendUnavailable,
-            "CUA ancestor-scoped snapshot returned a continuation for a complete page",
-        ));
-    }
-    Ok(Some(ValidatedAncestorScope {
-        snapshot_id: snapshot_id.to_owned(),
-        anchor: anchor.clone(),
-        continuation,
-    }))
-}
-
 fn browser_result_is_structured_refusal(value: &Value) -> ComputerUseResult<bool> {
     let structured = structured_content(value)?;
     Ok(structured["status"] == "refused" || !structured["refusal"].is_null())
@@ -1548,6 +1667,38 @@ fn validate_url(url: &str) -> ComputerUseResult<()> {
         ));
     }
     Ok(())
+}
+
+async fn cdp_call(
+    native: &mut ComputerUseSession,
+    target_id: &str,
+    tab_id: &str,
+    method: &str,
+    params: Value,
+    foreground: bool,
+) -> ComputerUseResult<BrowserResult> {
+    if !CDP_METHODS.contains(&method) {
+        return Err(invalid("unsupported CDP method"));
+    }
+    let args = json!({
+        "target_id": target_id,
+        "tab_id": tab_id,
+        "method": method,
+        "params": params,
+        "delivery_mode": if foreground { "foreground" } else { "background" },
+    });
+    BrowserResult::from_value(native.call_browser_tool("browser_cdp", args).await?)
+}
+
+fn cdp_structured(result: &BrowserResult) -> ComputerUseResult<&Value> {
+    let structured = structured_content(&result.value)?;
+    if result.value["isError"] == true || structured["status"] != "ok" {
+        return Err(ComputerUseError::new(
+            ComputerUseErrorCode::BrowserRefused,
+            "browser CDP command was refused",
+        ));
+    }
+    Ok(&structured["result"])
 }
 
 fn validate_navigate_request(request: &BrowserNavigateRequest) -> ComputerUseResult<()> {

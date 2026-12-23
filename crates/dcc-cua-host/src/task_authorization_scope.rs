@@ -274,6 +274,7 @@ pub(crate) fn is_task_authorizable_host_method(method: &str) -> bool {
             | "call_tool"
             | "browser_snapshot"
             | "browser_prepare"
+            | "browser_cdp"
             | "browser_navigate"
             | "browser_activate_tab"
             | "browser_click"
@@ -397,6 +398,11 @@ fn enforce_task_authorized_browser_scope(
             host.require_task_authorized_browser_target(&request.target_id, &request.tab_id)?;
             host.require_current_task_authorized_browser_document()
         }
+        Request::BrowserCdp { request, .. } => host.require_task_authorized_browser_document(
+            &request.target_id,
+            &request.tab_id,
+            &request.snapshot_id,
+        ),
         Request::BrowserActivateTab { request, .. } => host
             .require_task_authorized_browser_document(
                 &request.target_id,
@@ -814,6 +820,12 @@ impl Request {
                 window_capability,
                 "browser_set_input_files",
             ),
+            Self::BrowserCdp {
+                session_id,
+                task_grant_id,
+                window_capability,
+                ..
+            } => (session_id, task_grant_id, window_capability, "browser_cdp"),
             Self::BrowserDownload {
                 session_id,
                 task_grant_id,

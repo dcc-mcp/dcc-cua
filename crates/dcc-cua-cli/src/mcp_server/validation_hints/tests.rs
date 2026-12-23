@@ -17,7 +17,7 @@ fn browser_start_example_is_self_contained() {
     );
     assert_eq!(
         example["allowed_methods"],
-        json!(["browser_snapshot", "browser_navigate"])
+        json!(["browser_snapshot", "browser_cdp"])
     );
     assert!(example["owned_browser_launch"].is_object());
     let input = serde_json::from_value::<super::super::PrepareTaskInput>(example).unwrap();
@@ -26,7 +26,7 @@ fn browser_start_example_is_self_contained() {
 
 #[rstest]
 fn browser_task_call_examples_use_the_request_envelope() {
-    for method in ["browser_snapshot", "browser_navigate"] {
+    for method in ["browser_snapshot", "browser_navigate", "browser_cdp"] {
         let example =
             expected_example_for_tool("dcc_cua_task_call", &json!({"method": method})).unwrap();
         assert!(example.pointer("/params/request").is_some());

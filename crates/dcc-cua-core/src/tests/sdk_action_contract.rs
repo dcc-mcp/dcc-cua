@@ -151,7 +151,7 @@ fn unsupported_linux_character_delay_is_explicitly_refused() {
     }
 }
 
-/// Driver 0.84.1 removed the deprecated `capture_scope` argument from
+/// Driver 0.85.0 removed the deprecated `capture_scope` argument from
 /// `start_session`; Host-managed sessions must only send schema-backed fields.
 #[rstest]
 #[tokio::test]
@@ -165,21 +165,34 @@ async fn native_sdk_start_session_rejects_deprecated_capture_scope() {
     }
 }
 
+/// Driver 0.85.0 replaced the packed browser engine with an event-driven
+/// BrowserState and a single policy-filtered raw CDP tool. Public browser
+/// methods remain stable through the thin DCC bridge over these three tools.
 #[rstest]
 #[tokio::test]
-async fn sdk_exposes_exact_browser_binding_and_tab_activation() {
+async fn sdk_exposes_exact_browser_binding_and_raw_cdp() {
     let inventory = native_sdk_inventory().await;
     for (tool, fields) in [
         (
             "get_browser_state",
-            &["pid", "window_id", "target_id", "tab_id"][..],
+            &["pid", "window_id", "refresh_target_id"][..],
         ),
-        ("browser_activate_tab", &["target_id", "tab_id"][..]),
+        (
+            "browser_prepare",
+            &["pid", "window_id", "strategy", "delivery_mode"][..],
+        ),
+        (
+            "browser_cdp",
+            &["target_id", "tab_id", "method", "params", "delivery_mode"][..],
+        ),
     ] {
         let schema = tool_schema_from_inventory(&inventory, tool).unwrap();
         for field in fields {
             assert!(schema["properties"].get(*field).is_some(), "{tool}.{field}");
         }
+    }
+    for removed in ["browser_navigate", "browser_activate_tab", "browser_click"] {
+        assert!(tool_schema_from_inventory(&inventory, removed).is_err());
     }
 }
 

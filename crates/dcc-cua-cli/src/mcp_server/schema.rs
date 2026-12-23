@@ -226,6 +226,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
         "clipboard_capture_secret",
         "browser_snapshot",
         "browser_prepare",
+        "browser_cdp",
         "browser_navigate",
         "browser_activate_tab",
         "browser_click",
