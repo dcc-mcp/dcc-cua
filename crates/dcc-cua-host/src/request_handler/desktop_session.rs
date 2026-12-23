@@ -254,7 +254,7 @@ pub(super) async fn handle_execute_desktop_action(
             .map_err(HostError::ComputerUse)?;
     }
     action.validate_secret_source()?;
-    let safety_tier = action.safety_tier(None);
+    let safety_tier = action.safety_tier_for_route(None, None);
     if let Some((policy_tier, code, message)) = safety_tier.rejection() {
         let mut response = json!({
             "type":"action_completed",

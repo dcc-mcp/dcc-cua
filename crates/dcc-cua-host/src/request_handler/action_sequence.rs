@@ -92,7 +92,10 @@ pub(super) async fn handle_execute_action_sequence(
                 )));
             }
         }
-        let safety_tier = step.safety_tier(host.latest_accessibility_root.as_ref());
+        let safety_tier = step.safety_tier_for_route(
+            host.latest_accessibility_root.as_ref(),
+            Some(host.observation_mode),
+        );
         if let Some((policy_tier, code, message)) = safety_tier.rejection() {
             let mut response = json!({
                 "type": "action_sequence_completed",

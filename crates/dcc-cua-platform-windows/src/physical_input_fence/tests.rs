@@ -366,6 +366,7 @@ fn physical_drag_preflights_the_whole_path_before_button_down_and_fences_each_mo
         &points,
         40,
         WindowsPointerButton::Left,
+        &[],
     )
     .unwrap();
     assert_eq!(outcome.operation, WindowsGuardedInputOperation::Drag);
@@ -396,6 +397,162 @@ fn physical_drag_preflights_the_whole_path_before_button_down_and_fences_each_mo
 }
 
 #[rstest]
+fn physical_shift_left_drag_holds_shift_until_after_button_up() {
+    let mut backend = FakeBackend::new();
+    let shift = checked_keys(&["shift".into()], true).unwrap()[0];
+    let outcome = run_drag(
+        &mut backend,
+        fence(),
+        &[(100, 100), (120, 110)],
+        40,
+        WindowsPointerButton::Left,
+        &["shift".into()],
+    )
+    .unwrap();
+    assert!(outcome.delivery_completed && outcome.post_dispatch_validated);
+    assert_eq!(outcome.requested_events, 5);
+    assert_eq!(outcome.inserted_events, 5);
+    assert_eq!(outcome.cleanup_requested_events, 0);
+    assert_eq!(backend.mutations[0], (false, vec![], Some((100, 100))));
+    assert_eq!(
+        backend.mutations[1].1,
+        vec![
+            Event::Key(shift, false),
+            Event::Mouse(WindowsPointerButton::Left, false)
+        ]
+    );
+    assert_eq!(backend.mutations[2].1, vec![Event::Move(120, 110)]);
+    assert_eq!(
+        backend.mutations[3].1,
+        vec![
+            Event::Mouse(WindowsPointerButton::Left, true),
+            Event::Key(shift, true)
+        ]
+    );
+    assert_eq!(backend.mutations.len(), 4);
+}
+
+#[rstest]
+#[case("shift_middle", WindowsPointerButton::Middle, vec!["shift".into()])]
+#[case("shift_right", WindowsPointerButton::Right, vec!["shift".into()])]
+#[case("ctrl_left", WindowsPointerButton::Left, vec!["ctrl".into()])]
+#[case("shift_ctrl_left", WindowsPointerButton::Left, vec!["shift".into(), "ctrl".into()])]
+#[case("repeated_shift", WindowsPointerButton::Left, vec!["shift".into(), "SHIFT".into()])]
+#[case("unknown", WindowsPointerButton::Left, vec!["unknown".into()])]
+fn physical_drag_rejects_unsupported_modifiers_before_any_input(
+    #[case] _name: &str,
+    #[case] button: WindowsPointerButton,
+    #[case] modifiers: Vec<String>,
+) {
+    let mut backend = FakeBackend::new();
+    let error = run_drag(
+        &mut backend,
+        fence(),
+        &[(100, 100), (140, 120)],
+        40,
+        button,
+        &modifiers,
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::InvalidRequest);
+    assert!(error.is_pre_dispatch());
+    assert!(backend.mutations.is_empty());
+}
+
+#[rstest]
+#[case("instance", 0, 0)]
+#[case("interrupt", 2, 2)]
+#[case("partial_shift_down", 1, 1)]
+fn physical_shift_drag_release_covers_only_owned_inputs(
+    #[case] variant: &str,
+    #[case] cleanup_requested: u32,
+    #[case] cleanup_inserted: u32,
+) {
+    let mut backend = FakeBackend::new();
+    match variant {
+        // Preflight x2, cursor move, Shift-down + button-down, then move fence.
+        "instance" => backend.fail_check = Some(4),
+        "interrupt" => backend.interrupt_after_mutations = Some(2),
+        "partial_shift_down" => backend.partial_mutation = Some((1, 1)),
+        _ => unreachable!(),
+    }
+    let shift = checked_keys(&["shift".into()], true).unwrap()[0];
+    let error = run_drag(
+        &mut backend,
+        fence(),
+        &[(100, 100), (140, 120)],
+        1,
+        WindowsPointerButton::Left,
+        &["shift".into()],
+    )
+    .unwrap_err();
+    assert!(!error.outcome.delivery_completed);
+    assert_eq!(error.outcome.cleanup_requested_events, cleanup_requested);
+    assert_eq!(error.outcome.cleanup_inserted_events, cleanup_inserted);
+    let cleanup_batches: Vec<_> = backend
+        .mutations
+        .iter()
+        .filter(|(cleanup, _, _)| *cleanup)
+        .map(|(_, events, cursor)| (events, cursor))
+        .collect();
+    let owned_release = vec![
+        Event::Mouse(WindowsPointerButton::Left, true),
+        Event::Key(shift, true),
+    ];
+    match variant {
+        "interrupt" => assert_eq!(cleanup_batches, [(&owned_release, &None)]),
+        "partial_shift_down" => {
+            assert_eq!(cleanup_batches, [(&vec![Event::Key(shift, true)], &None)])
+        }
+        _ => assert!(cleanup_batches.is_empty()),
+    }
+}
+
+#[rstest]
+#[case("move_fence")]
+#[case("move_partial")]
+fn physical_shift_drag_mid_hold_failure_releases_shift_and_button(#[case] variant: &str) {
+    let mut backend = FakeBackend::new();
+    match variant {
+        "move_fence" => backend.fail_check = Some(5),
+        "move_partial" => backend.partial_mutation = Some((2, 0)),
+        _ => unreachable!(),
+    }
+    let shift = checked_keys(&["shift".into()], true).unwrap()[0];
+    let error = run_drag(
+        &mut backend,
+        fence(),
+        &[(100, 100), (140, 120)],
+        1,
+        WindowsPointerButton::Left,
+        &["shift".into()],
+    )
+    .unwrap_err();
+    assert!(!error.outcome.delivery_completed);
+    assert_eq!(error.outcome.cleanup_requested_events, 2);
+    assert_eq!(error.outcome.cleanup_inserted_events, 2);
+    assert_eq!(
+        backend.mutations.last().unwrap(),
+        &(
+            true,
+            vec![
+                Event::Mouse(WindowsPointerButton::Left, true),
+                Event::Key(shift, true)
+            ],
+            None
+        )
+    );
+    assert_eq!(
+        backend
+            .mutations
+            .iter()
+            .filter(|(cleanup, _, _)| *cleanup)
+            .count(),
+        1
+    );
+}
+
+#[rstest]
 #[case("later_point")]
 #[case("outside")]
 #[case("too_many")]
@@ -419,6 +576,7 @@ fn physical_drag_invalid_or_unproven_path_never_moves_or_presses(#[case] variant
         &points,
         duration,
         WindowsPointerButton::Left,
+        &[],
     )
     .unwrap_err();
     assert!(error.is_pre_dispatch());
@@ -450,6 +608,7 @@ fn physical_drag_mid_hold_failure_sends_only_one_owned_button_release(#[case] va
         &[(100, 100), (140, 120)],
         1,
         WindowsPointerButton::Left,
+        &[],
     )
     .unwrap_err();
     assert!(!error.outcome.delivery_completed);
@@ -483,6 +642,7 @@ fn physical_drag_failed_button_down_does_not_release_an_unowned_button() {
         &[(100, 100), (140, 120)],
         1,
         WindowsPointerButton::Left,
+        &[],
     )
     .unwrap_err();
     assert_eq!(error.outcome.cleanup_requested_events, 0);
@@ -500,6 +660,7 @@ fn physical_drag_final_identity_drift_is_not_reported_as_completed() {
         &[(100, 100), (140, 120)],
         1,
         WindowsPointerButton::Left,
+        &[],
     )
     .unwrap_err();
     assert_eq!(error.reason, Reason::InstanceChanged);
@@ -1381,6 +1542,7 @@ fn brush_pressure_preserves_all_waypoints_and_original_release() {
         &points,
         1260,
         WindowsPointerButton::Left,
+        &[],
         || {
             n += 1;
             if n <= 9 {
@@ -1414,6 +1576,7 @@ fn brush_pressure_does_not_change_middle_button_or_missing_feedback() {
         &points,
         1260,
         WindowsPointerButton::Middle,
+        &[],
         || panic!("not a brush"),
     )
     .unwrap();

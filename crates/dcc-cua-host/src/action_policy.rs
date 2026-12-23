@@ -39,13 +39,28 @@ impl HostAction {
         }))
     }
 
-    pub(super) fn safety_tier(&self, accessibility_root: Option<&Value>) -> HostActionSafetyTier {
-        let base_tier = if self.uses_physical_keyboard() {
+    /// Route-aware policy for the guarded pixels-only Shift + left drag. Only a
+    /// bound Windows pixels-only exact-window session can enforce the fenced
+    /// Shift hold; desktop and other routes still require confirmation.
+    pub(super) fn safety_tier_for_route(
+        &self,
+        accessibility_root: Option<&Value>,
+        observation_mode: Option<crate::TaskObservationMode>,
+    ) -> HostActionSafetyTier {
+        let pixels_shift_drag = self.is_guarded_shift_left_drag()
+            && cfg!(windows)
+            && observation_mode == Some(crate::TaskObservationMode::PixelsOnly);
+        let keyboard_tier = || {
             if self.input_kind == "raw_input" && self.is_task_granted_keyboard_input() {
                 HostActionSafetyTier::TaskGrant
             } else {
                 HostActionSafetyTier::ActionConfirmation
             }
+        };
+        let base_tier = if self.uses_physical_keyboard() && !pixels_shift_drag {
+            keyboard_tier()
+        } else if self.is_guarded_shift_left_drag() && !pixels_shift_drag {
+            HostActionSafetyTier::ActionConfirmation
         } else if self.input_kind == "semantic" {
             accessibility_root
                 .and_then(|root| self.semantic_element(root))
@@ -117,12 +132,20 @@ impl HostAction {
         }
     }
 
+    fn is_guarded_shift_left_drag(&self) -> bool {
+        self.input_kind == "raw_input"
+            && self.action == "drag"
+            && self.button.as_deref().unwrap_or("left") == "left"
+            && self.modifiers.len() == 1
+            && self.modifiers[0].eq_ignore_ascii_case("shift")
+    }
+
     pub(super) fn uses_physical_keyboard(&self) -> bool {
         matches!(
             self.action.as_str(),
             "keypress" | "press" | "press_key" | "keyboard_shortcut" | "hotkey"
         ) || !self.keys.is_empty()
-            || !self.modifiers.is_empty()
+            || (!self.modifiers.is_empty() && !self.is_guarded_shift_left_drag())
     }
 
     fn is_task_granted_text_input(&self) -> bool {
@@ -158,7 +181,7 @@ impl HostAction {
             || self.delivery_mode.as_deref() != Some("foreground")
             || self.text.is_some()
             || self.secret_handle.is_some()
-            || !self.modifiers.is_empty()
+            || (!self.modifiers.is_empty() && !self.is_guarded_shift_left_drag())
         {
             return false;
         }
