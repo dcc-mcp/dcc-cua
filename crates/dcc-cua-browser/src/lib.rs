@@ -536,6 +536,8 @@ impl BrowserSession {
                     .snapshot_exact_tab(native, &target_id, &tab_id, request.include_screenshot)
                     .await?;
                 let mut result = result;
+                result.value["structuredContent"]["status"] = json!("ok");
+                result.value["structuredContent"]["mode"] = json!("snapshot");
                 result.value["structuredContent"]["snapshot"] = snapshot["snapshot"].clone();
                 result.value["structuredContent"]["snapshot_id"] =
                     snapshot["snapshot"]["id"].clone();
