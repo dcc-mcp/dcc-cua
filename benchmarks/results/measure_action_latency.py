@@ -6,7 +6,10 @@ the returned post-action observation, and records client wall time plus the
 opt-in Host phase totals (set DCC_CUA_ACTION_PROFILE=1).
 
 All task calls use the default `response_projection: "full"` so the measured RPC
-includes the same native post-action image block in every mode.
+includes the same native post-action image block in every mode. Standard MCP
+`initialize` responses return `result` directly, while `tools/call` responses
+wrap the payload in `structuredContent` (or `content[].text`); the client keeps
+those two decoding paths separate.
 
 This script does not launch, move, focus or click any window on its own beyond
 the granted task actions; bring the target window to the foreground yourself
@@ -81,15 +84,7 @@ class Mcp:
             elapsed_ms = (time.perf_counter() - started) * 1000
             if "error" in resp:
                 raise RuntimeError(resp["error"])
-            result = resp["result"]
-            body = result.get("structuredContent")
-            if body is None:
-                text = next(
-                    (c["text"] for c in result.get("content", []) if c.get("type") == "text"),
-                    "{}",
-                )
-                body = json.loads(text)
-            return body, elapsed_ms
+            return resp["result"], elapsed_ms
 
     def rpc(self, method: str, params: dict | None = None) -> dict:
         self.seq += 1
@@ -103,12 +98,20 @@ class Mcp:
         self.seq += 1
         payload = {"jsonrpc": "2.0", "id": self.seq, "method": "tools/call",
                    "params": {"name": tool, "arguments": arguments or {}}}
-        return self.send(payload)
+        result, elapsed_ms = self.send(payload)
+        body = result.get("structuredContent")
+        if body is None:
+            text = next(
+                (c["text"] for c in result.get("content", []) if c.get("type") == "text"),
+                "{}",
+            )
+            body = json.loads(text)
+        return body, elapsed_ms
 
     def close(self, task_id: str | None = None) -> None:
         if task_id:
             try:
-                self.rpc("tools/call", {"name": "stop_task", "arguments": {"task_id": task_id}})
+                self.call("stop_task", {"task_id": task_id})
             except Exception:
                 pass
         try:
