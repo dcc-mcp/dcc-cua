@@ -3,6 +3,41 @@ use rstest::rstest;
 use super::*;
 
 #[rstest]
+#[case::input_only(Proof::InputRoute, WS_DISABLED, TOPMOST_PASS_THROUGH, Some((0, 0)), Some(WDA_NONE), true)]
+#[case::never_unmask(Proof::WindowPixels, WS_DISABLED, TOPMOST_PASS_THROUGH, Some((0, 0)), Some(WDA_NONE), false)]
+#[case::enabled(Proof::InputRoute, 0, PASS_THROUGH, Some((0, 0)), Some(WDA_NONE), false)]
+#[case::interactive(Proof::InputRoute, WS_DISABLED, TOPMOST_PASS_THROUGH & !WS_EX_TRANSPARENT, Some((0, 0)), Some(WDA_NONE), false)]
+#[case::not_layered(Proof::InputRoute, WS_DISABLED, TOPMOST_PASS_THROUGH & !WS_EX_LAYERED, Some((0, 0)), Some(WDA_NONE), false)]
+#[case::not_topmost(Proof::InputRoute, WS_DISABLED, TOPMOST_PASS_THROUGH & !WS_EX_TOPMOST, Some((0, 0)), Some(WDA_NONE), false)]
+#[case::tinted(Proof::InputRoute, WS_DISABLED, TOPMOST_PASS_THROUGH, Some((LWA_ALPHA, 1)), Some(WDA_NONE), false)]
+#[case::opaque(Proof::InputRoute, WS_DISABLED, TOPMOST_PASS_THROUGH, Some((LWA_ALPHA, 255)), Some(WDA_NONE), false)]
+#[case::unknown_affinity(Proof::InputRoute, WS_DISABLED, TOPMOST_PASS_THROUGH, Some((0, 0)), None, false)]
+#[case::excluded(Proof::InputRoute, WS_DISABLED, TOPMOST_PASS_THROUGH, Some((0, 0)), Some(0x11), false)]
+#[case::failed_read(
+    Proof::InputRoute,
+    WS_DISABLED,
+    TOPMOST_PASS_THROUGH,
+    None,
+    Some(WDA_NONE),
+    false
+)]
+#[case::nonzero(Proof::InputRoute, WS_DISABLED, TOPMOST_PASS_THROUGH, Some((0, 1)), Some(WDA_NONE), false)]
+#[case::color_key(Proof::InputRoute, WS_DISABLED, TOPMOST_PASS_THROUGH, Some((1, 0)), Some(WDA_NONE), false)]
+fn disabled_overlay_proof_is_scoped_to_physical_input(
+    #[case] proof: Proof,
+    #[case] style: u32,
+    #[case] extended: u32,
+    #[case] attributes: Option<(u32, u8)>,
+    #[case] affinity: Option<u32>,
+    #[case] allowed: bool,
+) {
+    assert_eq!(
+        require_layer(proof, style | 0x10000000, extended, attributes, affinity).is_ok(),
+        allowed
+    );
+}
+
+#[rstest]
 #[case::transparent(Some((LWA_ALPHA, 0)), Some(WDA_NONE), true)]
 #[case::barely_visible(Some((LWA_ALPHA, 1)), Some(WDA_NONE), false)]
 #[case::tinted(Some((LWA_ALPHA, 56)), Some(WDA_NONE), false)]
