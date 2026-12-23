@@ -54,6 +54,8 @@ fn modifier_name_matches_generic_family_codes(#[case] code: u16, #[case] expecte
 #[case("Win", "win")]
 #[case("RWin", "win")]
 #[case("meta", "win")]
+#[case(" Ctrl ", "ctrl")]
+#[case("\tLShift\n", "shift")]
 #[case("unknown", "")]
 fn timeline_modifier_normalizes_catalog_aliases(#[case] input: &str, #[case] expected: &str) {
     assert_eq!(

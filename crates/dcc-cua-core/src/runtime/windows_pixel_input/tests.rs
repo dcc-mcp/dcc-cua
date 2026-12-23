@@ -878,6 +878,13 @@ fn recording_timeline_normalizes_side_specific_windows_modifier_aliases() {
     let event = timeline_action(&shortcut, &o, &[(120, None)]).unwrap();
     assert_eq!(event.key.as_deref(), Some("A"));
     assert_eq!(event.modifiers, vec!["ctrl"]);
+    let padded = ComputerUseAction {
+        action: "scroll".into(),
+        modifiers: vec![" Ctrl ".into(), "\tRWin\n".into()],
+        ..Default::default()
+    };
+    let event = timeline_action(&padded, &o, &[(120, Some((-200, 130)))]).unwrap();
+    assert_eq!(event.modifiers, vec!["ctrl", "win"]);
     let unknown = ComputerUseAction {
         action: "scroll".into(),
         modifiers: vec!["unknown".into()],

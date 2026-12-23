@@ -242,6 +242,7 @@ pub(crate) fn modifier_name(code: u16) -> Option<&'static str> {
 /// The catalog owns all accepted Windows modifier aliases, including
 /// side-specific names such as `LShift` and `RWin`.
 pub fn timeline_modifier(name: &str) -> Option<&'static str> {
+    let name = if name == " " { name } else { name.trim() };
     let binding = windows_keyboard_catalog()
         .modifiers
         .iter()
