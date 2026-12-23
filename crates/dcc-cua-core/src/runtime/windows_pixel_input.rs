@@ -392,7 +392,7 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
     let native_instance = fence.native_instance;
     let point = if matches!(
         action.action.as_str(),
-        "click" | "double_click" | "right_click" | "toggle" | "scroll"
+        "move" | "click" | "double_click" | "right_click" | "toggle" | "scroll"
     ) {
         Some(physical_point(action, observation)?)
     } else {
@@ -452,6 +452,12 @@ pub(super) async fn perform_exact_pixel_action_with_capture_popup(
                     )
             };
             match action.action.as_str() {
+                "move" => dcc_cua_platform_windows::send_guarded_move(
+                    fence,
+                    point.expect("move point was validated"),
+                    gate,
+                    interrupted,
+                ),
                 "click" | "double_click" | "right_click" | "toggle" => {
                     let button = match action.button.as_deref().unwrap_or(
                         if action.action == "right_click" {

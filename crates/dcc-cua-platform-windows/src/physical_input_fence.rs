@@ -4,8 +4,10 @@
 
 mod capture_popup;
 mod drag_pacing;
+mod hover;
 use drag_pacing::Backpressure;
 pub use drag_pacing::DragFeedback;
+pub use hover::send_guarded_move;
 mod diagnostic;
 pub use capture_popup::{
     send_guarded_capture_popup_keypress, send_guarded_capture_popup_text,
@@ -70,6 +72,7 @@ pub enum WindowsPhysicalInputFailureReason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowsGuardedInputOperation {
+    Move,
     Click,
     Scroll,
     Drag,

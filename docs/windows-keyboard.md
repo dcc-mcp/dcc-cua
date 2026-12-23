@@ -1,5 +1,7 @@
 # Windows exact-window keyboard contract
 
+The Windows foreground `move` action takes an unmodified observation-local pixel point. It requires its own raw input grant. The native driver checks the foreground instance and physical recipient, refuses a pressed mouse button, moves once and checks the resulting cursor position. It never clicks or presses a key. Inspect the next window observation to determine whether the application responded to the hover.
+
 Call `dcc-cua manifest` and read `runtime.keyboard` on Windows. The schema is `dcc-cua/windows-keyboard/v1`. The `keys` and `modifiers` arrays contain canonical names and aliases. Use the canonical names for generated plans. Names are case-insensitive. Layout-sensitive OEM keys refer to positions in the active Windows layout. Use the text action for Unicode text.
 
 This contract describes the Windows guarded foreground path. It does not grant authority, select focus, permit a different input backend, or establish that a particular application accepts a shortcut. System-reserved shortcuts can be intercepted by Windows. Firmware-only Fn layers have no portable virtual-key identity. Use a grant for the exact target and require fresh observations.

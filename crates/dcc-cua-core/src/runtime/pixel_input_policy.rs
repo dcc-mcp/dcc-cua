@@ -74,7 +74,7 @@ pub(super) fn validate_pixel_action(action: &ComputerUseAction) -> ComputerUseRe
                 | "type"
                 | "type_chars"
         )
-        || cfg!(any(target_os = "linux", target_os = "macos")) && action.action == "move";
+        || cfg!(any(windows, target_os = "linux", target_os = "macos")) && action.action == "move";
     if !supported
         || action.element_index.is_some()
         || action.element_token.is_some()

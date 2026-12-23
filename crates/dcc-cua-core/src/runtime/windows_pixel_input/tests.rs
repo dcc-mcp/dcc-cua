@@ -413,7 +413,7 @@ fn pixel_scroll_requires_an_exact_point_and_a_single_bounded_axis() {
 #[case("type", true)]
 #[case("type_chars", true)]
 #[case("drag", true)]
-#[case("move", false)]
+#[case("move", true)]
 #[case("scroll", false)]
 #[case("set_text", false)]
 fn explicit_pixel_routes_are_closed(#[case] name: &str, #[case] accepted: bool) {
@@ -421,7 +421,10 @@ fn explicit_pixel_routes_are_closed(#[case] name: &str, #[case] accepted: bool) 
         action: name.into(),
         ..Default::default()
     };
-    if matches!(name, "click" | "double_click" | "right_click" | "toggle") {
+    if matches!(
+        name,
+        "move" | "click" | "double_click" | "right_click" | "toggle"
+    ) {
         action.x = Some(1.0);
         action.y = Some(2.0);
     }
@@ -432,6 +435,34 @@ fn explicit_pixel_routes_are_closed(#[case] name: &str, #[case] accepted: bool) 
         ];
     }
     assert_eq!(validate_pixel_action(&action).is_ok(), accepted);
+}
+
+#[rstest]
+#[case("x")]
+#[case("button")]
+#[case("modifiers")]
+#[case("text")]
+#[case("background")]
+#[case("duration")]
+#[case("scroll")]
+fn hover_rejects_mixed_or_incomplete_inputs(#[case] field: &str) {
+    let mut action = ComputerUseAction {
+        action: "move".into(),
+        x: Some(40.0),
+        y: Some(20.0),
+        ..Default::default()
+    };
+    match field {
+        "x" => action.x = None,
+        "button" => action.button = Some("left".into()),
+        "modifiers" => action.modifiers = vec!["Shift".into()],
+        "text" => action.text = Some("typed".into()),
+        "background" => action.delivery_mode = Some("background".into()),
+        "duration" => action.duration_ms = Some(100),
+        "scroll" => action.scroll_y = Some(1),
+        _ => unreachable!(),
+    }
+    assert!(validate_pixel_action(&action).is_err());
 }
 
 fn drag_action() -> ComputerUseAction {
