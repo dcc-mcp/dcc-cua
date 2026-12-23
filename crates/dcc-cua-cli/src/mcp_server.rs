@@ -225,11 +225,9 @@ fn driver_with_browser_prepare_authorization(
 ) -> Result<ComputerUseDriver, String> {
     ComputerUseDriver::create_with_authorization_host(
         ConfiguredDriverOptions {
-            claude_code_compatibility: false,
             authorization: RuntimeAuthorizationOptions {
                 allowed_modes: vec![SessionPermissionMode::Standard],
                 compatibility_mode: SessionPermissionMode::Standard,
-                compatibility_bounded_manifest_path: None,
                 compatibility_capability_manifest_path: None,
                 unrestricted_acknowledged: false,
                 max_session_ttl_seconds: 8 * 60 * 60,

@@ -30,11 +30,9 @@ pub(crate) fn driver_for_host(
     }
     Ok(ComputerUseDriver::create_with_authorization_host(
         ConfiguredDriverOptions {
-            claude_code_compatibility: false,
             authorization: RuntimeAuthorizationOptions {
                 allowed_modes: vec![SessionPermissionMode::Standard],
                 compatibility_mode: SessionPermissionMode::Standard,
-                compatibility_bounded_manifest_path: None,
                 compatibility_capability_manifest_path: None,
                 unrestricted_acknowledged: false,
                 max_session_ttl_seconds: 8 * 60 * 60,
@@ -75,11 +73,9 @@ pub(crate) fn host_private_worker_options(
         // explicit existing-profile startup grant raises this internal ceiling;
         // the worker has no public endpoint and parent Host grants still gate it.
         configured_driver: ConfiguredDriverOptions {
-            claude_code_compatibility: false,
             authorization: RuntimeAuthorizationOptions {
                 allowed_modes: vec![permission_mode],
                 compatibility_mode: permission_mode,
-                compatibility_bounded_manifest_path: None,
                 compatibility_capability_manifest_path: None,
                 unrestricted_acknowledged: existing_profile_granted,
                 max_session_ttl_seconds: 8 * 60 * 60,

@@ -15,7 +15,6 @@ pub(super) async fn native_sdk_inventory() -> Value {
             },
             host_owns_permission_ux: true,
             host_bundle_id: None,
-            claude_code_compatibility: false,
             prepare_desktop_environment: false,
             register_host_tools: None,
             authorization_host: None,
@@ -149,6 +148,24 @@ fn unsupported_linux_character_delay_is_explicitly_refused() {
                 .message
                 .contains("does not support type_chars delay_ms")
         );
+    }
+}
+
+#[rstest]
+#[tokio::test]
+async fn sdk_exposes_exact_browser_binding_and_tab_activation() {
+    let inventory = native_sdk_inventory().await;
+    for (tool, fields) in [
+        (
+            "get_browser_state",
+            &["pid", "window_id", "target_id", "tab_id"][..],
+        ),
+        ("browser_activate_tab", &["target_id", "tab_id"][..]),
+    ] {
+        let schema = tool_schema_from_inventory(&inventory, tool).unwrap();
+        for field in fields {
+            assert!(schema["properties"].get(*field).is_some(), "{tool}.{field}");
+        }
     }
 }
 

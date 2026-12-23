@@ -22,13 +22,10 @@ repository.workspace = true
 aho-corasick = { version = "1" }
 bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "extern_crate_alloc"] }
 camino = { version = "1", default-features = false, features = ["serde1"] }
-chacha20 = { version = "0.10", default-features = false, features = ["rng", "xchacha", "zeroize"] }
-cua-driver-core = { git = "https://github.com/loonghao/cua.git", rev = "56a1fabf3a39825cd841fe0675894b50ecfbadfe" }
-digest = { version = "0.10", features = ["mac", "std"] }
+cua-driver-core = { git = "https://github.com/loonghao/cua.git", rev = "45deda28cb2e50a38156efda84c0531158a36bde" }
 flate2 = { version = "1", features = ["zlib-rs"] }
 futures-core = { version = "0.3" }
 futures-util = { version = "0.3", features = ["io", "sink"] }
-getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hashbrown = { version = "0.17" }
 idna = { version = "1" }
 indexmap = { version = "2", features = ["serde"] }
@@ -47,11 +44,9 @@ serde_core = { version = "1", features = ["alloc", "rc"] }
 serde_json = { version = "1", features = ["alloc", "float_roundtrip", "unbounded_depth"] }
 smallvec = { version = "1", default-features = false, features = ["const_generics"] }
 tokio = { version = "1", features = ["full", "test-util"] }
-typenum = { version = "1", default-features = false, features = ["const-generics"] }
 uniffi = { version = "0.31", features = ["tokio"] }
 uniffi_core = { version = "0.31", features = ["tokio"] }
 uuid = { version = "1", features = ["fast-rng", "v4"] }
-zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
 
 [build-dependencies]
 aho-corasick = { version = "1", default-features = false, features = ["perf-literal", "std"] }
@@ -73,20 +68,21 @@ toml_parser = { version = "1" }
 winnow = { version = "1" }
 
 [target.x86_64-unknown-linux-gnu.dependencies]
+byteorder = { version = "1" }
 crossbeam-utils = { version = "0.8", default-features = false, features = ["std"] }
-cua-driver-core = { git = "https://github.com/loonghao/cua.git", rev = "56a1fabf3a39825cd841fe0675894b50ecfbadfe", default-features = false, features = ["keyring"] }
+digest = { version = "0.10", features = ["mac", "std"] }
 futures-io = { version = "0.3" }
 futures-sink = { version = "0.3" }
+getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "tls12"] }
 ipnet = { version = "2" }
-keyring = { version = "4" }
 libc = { version = "0.2", features = ["extra_traits"] }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "if_ether", "ioctl", "net", "netlink", "no_std", "prctl", "system", "xdp"] }
+miniz_oxide = { version = "0.8", features = ["simd"] }
 num = { version = "0.4" }
-proc-macro2 = { version = "1" }
-quote = { version = "1" }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "http2", "json", "rustls", "rustls-no-provider"] }
-rustix = { version = "1", features = ["event", "fs", "net", "pipe", "process", "system", "time"] }
+rustix = { version = "1", features = ["event", "net", "pipe", "process", "shm", "system", "time"] }
+simd-adler32 = { version = "0.3" }
 slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new", "union"] }
 syn-f595c2ba2a3f28df = { package = "syn", version = "2", features = ["extra-traits", "full"] }
@@ -94,28 +90,28 @@ tokio = { version = "1", default-features = false, features = ["tracing"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 tracing = { version = "0.1" }
 uuid = { version = "1", default-features = false, features = ["serde"] }
-x11rb = { version = "0.13", default-features = false, features = ["composite", "randr", "res", "shm", "xinput", "xtest"] }
-x11rb-protocol = { version = "0.13", default-features = false, features = ["composite", "randr", "res", "shm", "std", "xinput", "xtest"] }
+x11rb = { version = "0.13", default-features = false, features = ["composite", "damage", "randr", "res", "screensaver", "shm", "xinput", "xtest"] }
+x11rb-protocol = { version = "0.13", default-features = false, features = ["composite", "damage", "randr", "res", "screensaver", "shm", "std", "xinput", "xtest"] }
 zbus = { version = "5", features = ["tokio"] }
-zeroize = { version = "1", features = ["derive"] }
 
 [target.x86_64-unknown-linux-gnu.build-dependencies]
 libc = { version = "0.2" }
 linux-raw-sys = { version = "0.12", default-features = false, features = ["auxvec", "elf", "errno", "general", "ioctl", "no_std"] }
 memchr = { version = "2" }
 rustix = { version = "1", features = ["fs"] }
+zbus_macros = { version = "5", features = ["blocking-api"] }
 
 [target.x86_64-apple-darwin.dependencies]
-bitflags = { version = "2", default-features = false, features = ["std"] }
-crypto-common = { version = "0.2", default-features = false, features = ["getrandom"] }
 errno = { version = "0.3" }
 futures-io = { version = "0.3" }
 futures-sink = { version = "0.3" }
+getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "tls12"] }
 ipnet = { version = "2" }
 libc = { version = "0.2" }
 miniz_oxide = { version = "0.8", features = ["simd"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "http2", "json", "rustls", "rustls-no-provider"] }
+rustix = { version = "1", features = ["net", "shm"] }
 security-framework = { version = "3", features = ["OSX_10_15"] }
 security-framework-sys = { version = "2", features = ["OSX_10_15"] }
 simd-adler32 = { version = "0.3" }
@@ -123,24 +119,24 @@ slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 tracing = { version = "0.1" }
-zeroize = { version = "1", features = ["derive"] }
+zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
 
 [target.x86_64-apple-darwin.build-dependencies]
-bitflags = { version = "2", default-features = false, features = ["std"] }
 errno = { version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
+rustix = { version = "1", features = ["fs"] }
 
 [target.aarch64-apple-darwin.dependencies]
-bitflags = { version = "2", default-features = false, features = ["std"] }
-crypto-common = { version = "0.2", default-features = false, features = ["getrandom"] }
 errno = { version = "0.3" }
 futures-io = { version = "0.3" }
 futures-sink = { version = "0.3" }
+getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "tls12"] }
 ipnet = { version = "2" }
 libc = { version = "0.2" }
 miniz_oxide = { version = "0.8", features = ["simd"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "http2", "json", "rustls", "rustls-no-provider"] }
+rustix = { version = "1", features = ["net", "shm"] }
 security-framework = { version = "3", features = ["OSX_10_15"] }
 security-framework-sys = { version = "2", features = ["OSX_10_15"] }
 simd-adler32 = { version = "0.3" }
@@ -148,20 +144,19 @@ slab = { version = "0.4" }
 smallvec = { version = "1", default-features = false, features = ["const_new"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc-rs", "tls12"] }
 tracing = { version = "0.1" }
-zeroize = { version = "1", features = ["derive"] }
+zerocopy = { version = "0.8", default-features = false, features = ["derive", "simd"] }
 
 [target.aarch64-apple-darwin.build-dependencies]
-bitflags = { version = "2", default-features = false, features = ["std"] }
 errno = { version = "0.3", default-features = false, features = ["std"] }
 libc = { version = "0.2" }
+rustix = { version = "1", features = ["fs"] }
 
 [target.x86_64-pc-windows-msvc.dependencies]
-crypto-common = { version = "0.2", default-features = false, features = ["getrandom"] }
 futures-io = { version = "0.3" }
 futures-sink = { version = "0.3" }
+getrandom = { version = "0.4", default-features = false, features = ["std", "sys_rng"] }
 hyper-rustls = { version = "0.27", default-features = false, features = ["aws-lc-rs", "http1", "http2", "tls12"] }
 ipnet = { version = "2" }
-keyring = { version = "4" }
 miniz_oxide = { version = "0.8", features = ["simd"] }
 num-integer = { version = "0.1", features = ["i128"] }
 reqwest = { version = "0.13", default-features = false, features = ["blocking", "http2", "json", "rustls", "rustls-no-provider"] }
@@ -172,9 +167,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws-lc
 tracing = { version = "0.1" }
 windows-7625e418397b3a5d = { package = "windows", version = "0.62", features = ["Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_Devices_FunctionDiscovery", "Win32_Devices_Properties", "Win32_Media_Audio_Endpoints", "Win32_Media_KernelStreaming", "Win32_Media_Multimedia", "Win32_Security", "Win32_Storage_FileSystem", "Win32_System_Com_StructuredStorage", "Win32_System_IO", "Win32_System_Performance", "Win32_System_Threading", "Win32_System_Variant", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
 windows-core = { version = "0.62" }
-windows-d4189bed749088b6 = { package = "windows", version = "0.61", features = ["ApplicationModel", "Foundation_Collections", "Graphics_Capture", "Graphics_DirectX_Direct3D11", "Management_Deployment", "Win32_Globalization", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_OpenGL", "Win32_Media", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security_AppLocker", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Com_StructuredStorage", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Ole", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Rpc", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_System_Wmi", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
+windows-d4189bed749088b6 = { package = "windows", version = "0.61", features = ["ApplicationModel", "Foundation_Collections", "Graphics_Capture", "Graphics_DirectX_Direct3D11", "Management_Deployment", "Wdk_System_Threading", "Win32_Globalization", "Win32_Graphics_Direct3D", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi_Common", "Win32_Graphics_Gdi", "Win32_Graphics_OpenGL", "Win32_Media", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security_AppLocker", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Com_StructuredStorage", "Win32_System_Console", "Win32_System_Diagnostics_Debug", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_Kernel", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_Rpc", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_Threading", "Win32_System_Variant", "Win32_System_WinRT_Direct3D11", "Win32_System_WinRT_Graphics_Capture", "Win32_System_Wmi", "Win32_UI_Accessibility", "Win32_UI_Controls", "Win32_UI_HiDpi", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Input_Pointer", "Win32_UI_Shell_Common", "Win32_UI_Shell_PropertiesSystem", "Win32_UI_WindowsAndMessaging"] }
 windows-sys = { version = "0.61", features = ["Wdk_Foundation", "Wdk_Storage_FileSystem", "Wdk_System_IO", "Win32_Graphics_Gdi", "Win32_Networking_WinSock", "Win32_Security_Authorization", "Win32_Security_Credentials", "Win32_Security_Cryptography_Catalog", "Win32_Security_Cryptography_Sip", "Win32_Security_WinTrust", "Win32_Storage_FileSystem", "Win32_Storage_Packaging_Appx", "Win32_Storage_Xps", "Win32_System_Console", "Win32_System_Diagnostics_ToolHelp", "Win32_System_IO", "Win32_System_JobObjects", "Win32_System_LibraryLoader", "Win32_System_Memory", "Win32_System_Pipes", "Win32_System_Registry", "Win32_System_RemoteDesktop", "Win32_System_StationsAndDesktops", "Win32_System_SystemInformation", "Win32_System_SystemServices", "Win32_System_Threading", "Win32_System_WindowsProgramming", "Win32_UI_HiDpi", "Win32_UI_Input_Ime", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
-zeroize = { version = "1", features = ["derive"] }
 
 [target.x86_64-pc-windows-msvc.build-dependencies]
 getrandom = { version = "0.4", default-features = false, features = ["std"] }

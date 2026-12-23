@@ -7,10 +7,15 @@ this contract with `scripts/test_sdk_dependency_contract.py`.
 
 ## Upstream synchronization status
 
-The runtime, adapters and test fixtures use the [Driver 0.76.3 source tag](https://github.com/trycua/cua/tree/c41cbc0c629bcf7eafea959a6ed4919b9717eecf/libs/cua-driver/rust).
-All nine Driver packages resolve to [loonghao/cua@56a1fabf3a39825cd841fe0675894b50ecfbadfe](https://github.com/loonghao/cua/commit/56a1fabf3a39825cd841fe0675894b50ecfbadfe).
+The runtime, adapters and test fixtures use the [Driver 0.84.1 source tag](https://github.com/trycua/cua/tree/7146d0d8ae3869bc5ddff8738603231f3a50bcbc/libs/cua-driver/rust).
+All nine Driver packages resolve to [loonghao/cua@45deda28cb2e50a38156efda84c0531158a36bde](https://github.com/loonghao/cua/commit/45deda28cb2e50a38156efda84c0531158a36bde).
 The compatibility branch retains the verified tab activation and cancellable
-Windows browser process query patches. Upstream already preserves typed
+Windows browser process query patches. A repeated exact browser bind may
+reuse session IDs for the target and its tabs. It must still verify the live
+process, socket and complete tab set. A rebind discards prior DOM references.
+Configured and private workers now use the single capability manifest field
+from the 0.84.1 SDK. Permission modes and lifetime limits remain explicit.
+Upstream already preserves typed
 Windows launch arguments. The WPF harness entry point from
 [loonghao/cua#19](https://github.com/loonghao/cua/pull/19) displays the
 `--file` argument so CLI and host checks can verify paths containing spaces.
