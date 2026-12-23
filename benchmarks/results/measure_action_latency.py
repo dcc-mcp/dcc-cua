@@ -232,7 +232,6 @@ def run_mode(mcp: Mcp, tid: str, pads: list[tuple[int, int]], mode: str,
                     "settle_ms": 0,
                     "post_snapshot": {"mode": "full"},
                 },
-                "response_projection": RESPONSE_PROJECTION,
             })
         obs = post_observation_id(body, mode, i)
         samples.append(elapsed)

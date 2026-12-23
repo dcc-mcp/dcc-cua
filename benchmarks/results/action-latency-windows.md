@@ -19,9 +19,11 @@ modes are compared:
 - `batch0`   - six-click `execute_batch`, `settle_ms: 0`, `post_snapshot.mode: full`
 
 Each call reuses the returned post-action `observation_id`. Client wall time is
-measured around the MCP tool call with the default
-`response_projection: "full"` (including the native post-action image block) in
-all three modes. Host phase totals come from the opt-in
+measured around the MCP tool call with `response_projection: "full"`
+(including the native post-action image block) in all three modes; `snapshot`
+and `execute_action` pass it explicitly, and `execute_batch` omits it because
+the field is only accepted on those two methods and defaults to `full`.
+Host phase totals come from the opt-in
 `DCC_CUA_ACTION_PROFILE=1` diagnostic. DOM `pointerdown`/`click` events on the
 target page confirm that each click reached the intended control in order.
 
