@@ -8,8 +8,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_SDK_GIT = "https://github.com/loonghao/cua.git"
-EXPECTED_SDK_REV = "56a1fabf3a39825cd841fe0675894b50ecfbadfe"
-EXPECTED_SDK_VERSION = "0.76.3"
+EXPECTED_SDK_REV = "45deda28cb2e50a38156efda84c0531158a36bde"
+EXPECTED_SDK_VERSION = "0.84.1"
 SDK_PACKAGES = {
     "cua-driver-contract",
     "cua-driver-sdk",

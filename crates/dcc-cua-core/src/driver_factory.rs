@@ -137,11 +137,9 @@ pub(crate) fn create_external_process_termination() -> Result<(Arc<CuaDriver>, b
 
 pub(crate) fn external_process_termination_options() -> ConfiguredDriverOptions {
     ConfiguredDriverOptions {
-        claude_code_compatibility: false,
         authorization: RuntimeAuthorizationOptions {
             allowed_modes: vec![SessionPermissionMode::Unrestricted],
             compatibility_mode: SessionPermissionMode::Unrestricted,
-            compatibility_bounded_manifest_path: None,
             compatibility_capability_manifest_path: None,
             unrestricted_acknowledged: true,
             max_session_ttl_seconds: 60,
@@ -209,7 +207,6 @@ pub(crate) fn host_options_with_marker(enabled: bool) -> DriverHostOptions {
         },
         host_owns_permission_ux: true,
         host_bundle_id: None,
-        claude_code_compatibility: false,
         prepare_desktop_environment: true,
         register_host_tools: None,
         authorization_host: None,

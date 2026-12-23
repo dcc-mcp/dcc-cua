@@ -878,6 +878,42 @@ fn bind_refusal_keeps_the_existing_browser_error_contract() {
 }
 
 #[rstest]
+#[case("exact", true, true)]
+#[case("heuristic", true, false)]
+#[case("exact", false, false)]
+fn reused_bindings_drop_page_refs_and_recheck_mutation_permission(
+    #[case] quality: &str,
+    #[case] allowed: bool,
+    #[case] expected: bool,
+) {
+    let mut session = BrowserSession {
+        target_id: Some("target-1".into()),
+        mutation_allowed: true,
+        latest_snapshot_id: Some("snapshot-1".into()),
+        latest_tab_id: Some("tab-1".into()),
+        latest_origin: Some("https://example.test".into()),
+        pending_ancestor_continuation: None,
+    };
+    let reply = json!({"structuredContent": {
+        "status": "ok", "mode": "bind", "target_id": "target-1",
+        "binding_quality": quality, "mutation_allowed": allowed,
+        "tabs": [{"tab_id": "tab-1", "active": true}],
+        "route_cache": {"state":"reused", "elapsed_us":45, "revalidated":true},
+    }});
+    let result = BrowserResult::from_value(reply).unwrap();
+    session.store_binding(&result.value).unwrap();
+    assert_eq!(
+        result.value["structuredContent"]["route_cache"]["state"],
+        "reused"
+    );
+    assert_eq!(session.target_id.as_deref(), Some("target-1"));
+    assert_eq!(session.mutation_allowed, expected);
+    assert!(session.latest_snapshot_id.is_none());
+    assert!(session.latest_tab_id.is_none());
+    assert!(session.latest_origin.is_none());
+}
+
+#[rstest]
 fn native_attempt_preclear_preserves_binding_and_fences_snapshot() {
     let mut session = BrowserSession {
         target_id: Some("target-1".into()),

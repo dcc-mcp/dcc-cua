@@ -63,12 +63,10 @@ async fn text_focus_round_trip() {
         startup_timeout_ms: Some(30_000),
         shutdown_timeout_ms: Some(5_000),
         configured_driver: ConfiguredDriverOptions {
-            claude_code_compatibility: false,
             authorization: RuntimeAuthorizationOptions {
                 allowed_modes: vec![SessionPermissionMode::Standard],
                 compatibility_mode: SessionPermissionMode::Standard,
                 compatibility_capability_manifest_path: None,
-                compatibility_bounded_manifest_path: None,
                 unrestricted_acknowledged: false,
                 max_session_ttl_seconds: 120,
                 max_idle_ttl_seconds: 90,

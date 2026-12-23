@@ -27,11 +27,8 @@ impl ComputerUseDriver {
             ));
         }
         let arguments = launch_arguments(request, Some(session_id))?;
-        self.call_tool_value(
-            "start_session",
-            json!({"session": session_id, "capture_scope": "window"}),
-        )
-        .await?;
+        self.call_tool_value("start_session", json!({"session": session_id}))
+            .await?;
         match self.call_tool_value("launch_app", arguments).await {
             Ok(result) => Ok(result),
             Err(error) => {

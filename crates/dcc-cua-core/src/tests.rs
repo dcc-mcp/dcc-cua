@@ -69,12 +69,8 @@ fn external_termination_runtime_has_one_explicit_unrestricted_ceiling() {
         SessionPermissionMode::Unrestricted
     );
     assert!(options.authorization.unrestricted_acknowledged);
-    assert!(
-        options
-            .authorization
-            .compatibility_bounded_manifest_path
-            .is_none()
-    );
+    assert_eq!(options.authorization.max_session_ttl_seconds, 60);
+    assert_eq!(options.authorization.max_idle_ttl_seconds, 30);
     assert!(
         options
             .authorization
