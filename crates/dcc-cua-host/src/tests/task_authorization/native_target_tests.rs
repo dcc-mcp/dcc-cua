@@ -287,6 +287,7 @@ async fn semantic_session_raw_input_revalidates_revocation_after_waiting_for_its
             "delivery_mode":"foreground"}
     }})).unwrap();
     let security = HostSecurityServices::default().with_task_authorization_host(authority);
+    let _fixture = crate::tests::INPUT_QUEUE_FIXTURE.lock().await;
     let held_turn = RAW_INPUT_QUEUE.lock().await;
     let mut transport = Some(SnapshotTransport::BinaryFrame);
     let mut image = None;
