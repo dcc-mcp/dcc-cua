@@ -1595,7 +1595,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertEqual(
                 links,
                 [
-                    "https://github.com/dcc-mcp/dcc-cua/releases",
+                    "https://github.com/dcc-mcp/dcc-cua#install-and-enable-the-official-cli",
+                    "https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install",
                     "scripts/checkpoint_plan.py",
                     "references/BROWSER_SETUP.md",
                 ],
