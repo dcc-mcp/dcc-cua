@@ -1550,7 +1550,7 @@ fn run_key_sequence_batch_preserves_completed_steps_on_mid_batch_frame_loss() {
     assert_eq!(backend.check_count, 4);
 }
 
-#[test]
+#[rstest]
 fn every_windows_keyboard_chord_round_trips_with_reverse_release_order() {
     // Exhaust the modifier families without injecting input into the real desktop.
     let catalog = serde_json::to_value(crate::windows_keyboard_catalog()).unwrap();
@@ -1587,7 +1587,7 @@ fn every_windows_keyboard_chord_round_trips_with_reverse_release_order() {
     eprintln!("Checked {count} chords, {} base keys", keys.len());
 }
 
-#[test]
+#[rstest]
 fn ambiguous_chords_fail_before_sending_any_input() {
     for bad in [
         "Ctrl+Control+Z",
@@ -1639,7 +1639,7 @@ fn modified_pointer_operations_release_the_chord_in_reverse_order(#[case] drag: 
     );
 }
 
-#[test]
+#[rstest]
 fn modified_drag_partial_press_releases_only_owned_keys() {
     let mut b = FakeBackend::new();
     b.partial_mutation = Some((1, 1));
@@ -1662,7 +1662,7 @@ fn modified_drag_partial_press_releases_only_owned_keys() {
     );
 }
 
-#[test]
+#[rstest]
 fn unknown_pointer_modifier_never_falls_back_to_an_unmodified_scroll() {
     let mut b = FakeBackend::new();
     let err = run_scroll(&mut b, fence(), (100, 100), (0, -1), &["unknown".into()]).unwrap_err();

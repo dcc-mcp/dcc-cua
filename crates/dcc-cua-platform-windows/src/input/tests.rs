@@ -55,7 +55,7 @@ fn windows_modifier_uses_the_extended_scan_code_in_both_directions(#[case] alias
     }
 }
 
-#[test]
+#[rstest]
 fn enter_and_keypad_enter_use_distinct_prefixes_on_press_and_release() {
     for up in [false, true] {
         // SAFETY: keyboard_input sets the keyboard variant of INPUT.
