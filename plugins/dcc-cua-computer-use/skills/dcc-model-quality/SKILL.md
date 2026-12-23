@@ -36,7 +36,9 @@ Use the [portable audit and host evidence](references/host-tools.md) for the exa
 For a showcase, retain the reference and its provenance, the original cage and result, a shaded A/B, edited wireframe, checker and UV layout. Label each stage by how it was produced (native controls, scripted geometry, or read-only inspection). Record application, scene and task identities, active edit time and verification time separately. Show actual input and visible acknowledgments when demonstrating CUA.
 
 For application UI use scoped project dcc-cua through the DCC-MCP
-`ui-control` route. Report `provider=dcc-cua runtime=<version> pid=<PID> hwnd=<HWND>`
+`ui-control` route (see the canonical
+[dcc-cua install guide](https://github.com/dcc-mcp/dcc-cua#install-and-enable-the-official-cli)
+for setup). Report `provider=dcc-cua runtime=<version> pid=<PID> hwnd=<HWND>`
 for the authorized target before the first observation or input. If the route
 or any binding is missing, stop UI work and report the gap. Never switch to a
 generic browser or desktop controller. Record real demonstrations with

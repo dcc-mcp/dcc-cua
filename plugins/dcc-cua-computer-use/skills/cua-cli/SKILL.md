@@ -23,17 +23,19 @@ metadata:
 
 ## Runtime installation prerequisite
 
-Installing this plugin or skill only installs instructions and integration
-metadata; it does **not** include the `dcc-cua` runtime binary. Before using
-this route, install the runtime and make the `dcc-cua` executable resolvable
-from `PATH` (or another supported runtime location). On a fresh machine,
-download the runtime from the releases below or install it
-with `dcc-mcp-cli components ensure dcc-cua` (also available as
-`dccmcp components ensure dcc-cua`). If it is already installed, use
-`dcc-cua update --apply` for an in-place update. The `dcc-mcp-cli` executable is
-distributed with `dcc-mcp-core` releases, while the `dcc-cua` runtime and its
-per-target `dcc-cua-install-manifest-<target>.json` are published in the
-[dcc-cua GitHub releases](https://github.com/dcc-mcp/dcc-cua/releases).
+This plugin/Skill ships instructions and metadata only — not the `dcc-cua`
+binary. Do not build from source or duplicate installer steps; follow the
+single canonical guides:
+
+- **CLI & runtime (`dccmcp components ensure dcc-cua`)**:
+  [dcc-cua install guide](https://github.com/dcc-mcp/dcc-cua#install-and-enable-the-official-cli)
+- **Shared Agent Skills** (Claude Code, Codex, Antigravity, Cursor, CodeBuddy,
+  WorkBuddy, etc.):
+  [dcc-mcp-agent-plugins install guide](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install)
+
+For in-place runtime updates, use `dcc-cua update --apply` (default policy:
+`ask`). Use `dccmcp` as the primary CLI name (`dcc-mcp-cli` is a compatibility
+alias only).
 
 Use this installed skill as the default entry point for general application UI
 work. It applies to DCC interfaces, browsers, forms, native applications, and
