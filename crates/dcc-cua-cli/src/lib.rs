@@ -1482,23 +1482,23 @@ fn write_json_atomically(path: &std::path::Path, bytes: &[u8]) -> Result<(), std
 }
 
 #[cfg(unix)]
-fn replace_file(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
-    fs::rename(source, destination)
+pub(crate) fn replace_file(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
+    fs::rename(src, dst)
 }
 
 #[cfg(windows)]
-fn replace_file(source: &std::path::Path, destination: &std::path::Path) -> std::io::Result<()> {
+pub(crate) fn replace_file(src: &std::path::Path, dst: &std::path::Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{
         MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
     };
 
-    let source = source
+    let source = src
         .as_os_str()
         .encode_wide()
         .chain(std::iter::once(0))
         .collect::<Vec<_>>();
-    let destination = destination
+    let destination = dst
         .as_os_str()
         .encode_wide()
         .chain(std::iter::once(0))

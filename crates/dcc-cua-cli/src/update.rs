@@ -71,7 +71,8 @@ pub fn run(flags: &[String]) -> UpdateResult<()> {
         running: current,
         target: &release.version,
     };
-    let skills = install_release(&std::env::current_exe()?, &asset, &checksum, versions, None)?;
+    let installed_exe = std::env::current_exe()?;
+    let skills = install_release(&installed_exe, &asset, &checksum, versions, None)?;
     let skill_version = skills.version().map(str::to_owned);
     let skills_refreshed = skills.refreshed();
     let skills_unchanged = skills.unchanged();
@@ -79,7 +80,8 @@ pub fn run(flags: &[String]) -> UpdateResult<()> {
         "dcc-cua v{} installed. Reconnect MCP clients and reload the agent session to load the updated runtime and Skills.",
         release.version
     );
-    let extension_notes = crate::browser_extension::sync_existing_managed_extensions();
+    let extension_notes =
+        crate::browser_extension::sync_existing_managed_extensions(&installed_exe);
     for note in &extension_notes {
         stdoutln!("{note}");
     }

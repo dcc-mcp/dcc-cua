@@ -12,8 +12,8 @@ mod relay;
 mod update;
 const NATIVE_HOST_NAME: &str = "com.dcc_mcp.dcc_cua";
 
-pub(crate) fn sync_existing_managed_extensions() -> Vec<String> {
-    let mut notes = refresh_stale_native_host_manifests();
+pub(crate) fn sync_existing_managed_extensions(installed_exe: &Path) -> Vec<String> {
+    let mut notes = refresh_stale_native_host_manifests(installed_exe);
     notes.extend(update::sync_existing_managed_extensions());
     notes
 }
@@ -144,6 +144,25 @@ fn normalize_native_host_executable(path: &Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
+fn write_manifest_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("native messaging manifest path requires a file name"))?
+        .to_string_lossy();
+    let temporary = path.with_file_name(format!(
+        ".{file_name}.dcc-cua-{}-{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    if let Err(error) = std::fs::write(&temporary, bytes) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    crate::replace_file(&temporary, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporary);
+    })
+}
+
 fn install_native_host(
     browser: BrowserFamily,
     extension_id: &str,
@@ -178,7 +197,7 @@ fn install_native_host(
                 .expect("identity is an object")
                 .clone(),
         );
-    std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+    write_manifest_atomically(&manifest_path, &serde_json::to_vec_pretty(&manifest)?)?;
     register_native_manifest(browser, &manifest_path)?;
     Ok(manifest_path.to_string_lossy().into_owned())
 }
@@ -228,8 +247,7 @@ fn inspect_native_manifest(
     });
     let executable_path = manifest
         .and_then(|manifest| manifest["path"].as_str())
-        .map(str::trim)
-        .filter(|path| !path.is_empty())
+        .filter(|path| !path.trim().is_empty())
         .map(str::to_owned);
     let executable_exists = executable_path
         .as_deref()
@@ -265,10 +283,16 @@ fn refresh_stale_manifest_file(
     }
     let existing_path = manifest["path"]
         .as_str()
-        .map(str::trim)
-        .filter(|path| !path.is_empty());
+        .filter(|path| !path.trim().is_empty());
     if existing_path.is_some_and(|path| Path::new(path).is_file()) {
         return Ok(false);
+    }
+    if !current_exe.is_file() {
+        return Err(format!(
+            "cannot refresh native host manifest: executable does not exist at {}",
+            current_exe.display()
+        )
+        .into());
     }
     let Some(object) = manifest.as_object_mut() else {
         return Ok(false);
@@ -280,15 +304,12 @@ fn refresh_stale_manifest_file(
         "path".to_owned(),
         Value::String(normalized.to_string_lossy().into_owned()),
     );
-    std::fs::write(manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+    write_manifest_atomically(manifest_path, &serde_json::to_vec_pretty(&manifest)?)?;
     Ok(true)
 }
 
-fn refresh_stale_native_host_manifests() -> Vec<String> {
+fn refresh_stale_native_host_manifests(installed_exe: &Path) -> Vec<String> {
     let mut notes = Vec::new();
-    let Ok(current_exe) = std::env::current_exe() else {
-        return notes;
-    };
     for browser in [
         BrowserFamily::Chrome,
         BrowserFamily::Edge,
@@ -297,16 +318,18 @@ fn refresh_stale_native_host_manifests() -> Vec<String> {
         let Ok(manifest_path) = native_manifest_path(browser) else {
             continue;
         };
-        if matches!(
-            refresh_stale_manifest_file(&manifest_path, &current_exe),
-            Ok(true)
-        ) {
-            let _ = register_native_manifest(browser, &manifest_path);
-            notes.push(format!(
+        match refresh_stale_manifest_file(&manifest_path, installed_exe) {
+            Ok(true) => notes.push(format!(
                 "browser-extension ({}) refreshed stale native host path in {}",
                 browser.name(),
                 manifest_path.display()
-            ));
+            )),
+            Ok(false) => {}
+            Err(error) => notes.push(format!(
+                "browser-extension ({}) failed to refresh stale native host path in {}: {error}",
+                browser.name(),
+                manifest_path.display()
+            )),
         }
     }
     notes

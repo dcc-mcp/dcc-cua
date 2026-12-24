@@ -121,5 +121,49 @@ fn refresh_stale_manifest_repairs_dead_path_without_altering_origins() {
         .expect("write foreign manifest");
     assert!(!refresh_stale_manifest_file(&foreign_path, &live_exe).unwrap());
 
+    // Missing replacement executable fails closed and preserves original manifest.
+    let broken_path = dir.join("broken.json");
+    let broken_initial = json!({
+        "name": NATIVE_HOST_NAME,
+        "path": "   ",
+        "type": "stdio",
+        "allowed_origins": [origin],
+    });
+    fs::write(
+        &broken_path,
+        serde_json::to_vec_pretty(&broken_initial).unwrap(),
+    )
+    .expect("write blank-path manifest");
+    assert!(refresh_stale_manifest_file(&broken_path, &missing_exe).is_err());
+    let preserved: Value =
+        serde_json::from_slice(&fs::read(&broken_path).unwrap()).expect("read preserved manifest");
+    assert_eq!(preserved, broken_initial);
+
+    // Blank path IS repaired when given a real executable, preserving origins.
+    assert!(refresh_stale_manifest_file(&broken_path, &live_exe).unwrap());
+    let repaired: Value =
+        serde_json::from_slice(&fs::read(&broken_path).unwrap()).expect("read repaired manifest");
+    assert_eq!(repaired["allowed_origins"], json!([origin]));
+    assert!(Path::new(repaired["path"].as_str().unwrap()).is_file());
+
+    // Exact nonblank path string is preserved without stripping whitespace.
+    let spaced_manifest = json!({
+        "name": NATIVE_HOST_NAME,
+        "path": "  /nonexistent/dcc-cua  ",
+        "type": "stdio",
+        "allowed_origins": [origin],
+    });
+    let spaced = inspect_native_manifest(
+        BrowserFamily::Chrome,
+        "hmeciioibcmnheigjeeiojjgodaccnlm",
+        Some(&spaced_manifest),
+        Some(&live_exe),
+    );
+    assert_eq!(
+        spaced.executable_path.as_deref(),
+        Some("  /nonexistent/dcc-cua  ")
+    );
+    assert!(!spaced.executable_exists);
+
     let _ = fs::remove_dir_all(&dir);
 }
