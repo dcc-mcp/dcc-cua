@@ -121,7 +121,43 @@ fn require_transparent_layer(
     Ok(())
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Proof {
+    WindowPixels,
+    InputRoute,
+}
+
+fn require_layer(
+    proof: Proof,
+    style: u32,
+    extended: u32,
+    attributes: Option<(u32, u8)>,
+    affinity: Option<u32>,
+) -> Result<(), &'static str> {
+    if !passive_style(style, extended) {
+        return Err("An overlapping root lacks stable, nonactivating mouse pass-through.");
+    }
+    // A disabled desktop overlay can return success with flags=0, alpha=0.
+    // The zero byte is NOT an opacity measurement without LWA_ALPHA. Windows
+    // routes mouse input through a layered WS_EX_TRANSPARENT surface regardless
+    // of its shape. Only a live recipient check may use that fact. Keep failed
+    // queries, color keys, protection and all capture decisions fail-closed.
+    if proof == Proof::InputRoute
+        && style & WS_DISABLED != 0
+        && extended & TOPMOST_PASS_THROUGH == TOPMOST_PASS_THROUGH
+        && attributes == Some((0, 0))
+        && affinity == Some(WDA_NONE)
+    {
+        return Ok(());
+    }
+    require_transparent_layer(attributes, affinity)
+}
+
 pub(super) fn passive_root(handle: u64, target_pid: u32) -> Result<(u32, u32), &'static str> {
+    inspect_root(handle, target_pid, Proof::WindowPixels)
+}
+
+fn inspect_root(handle: u64, target_pid: u32, proof: Proof) -> Result<(u32, u32), &'static str> {
     let hwnd = handle as usize as HWND;
     let mut pid = 0;
     unsafe {
@@ -136,15 +172,17 @@ pub(super) fn passive_root(handle: u64, target_pid: u32) -> Result<(u32, u32), &
         }
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
         let extended = GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32;
-        if !passive_style(style, extended) {
-            return Err("An overlapping root lacks enabled, nonactivating mouse pass-through.");
-        }
         let (mut flags, mut alpha, mut affinity) = (0, u8::MAX, u32::MAX);
         let attributes =
             GetLayeredWindowAttributes(hwnd, std::ptr::null_mut(), &mut alpha, &mut flags);
-        require_transparent_layer(
+        let affinity_value =
+            (GetWindowDisplayAffinity(hwnd, &mut affinity) != 0).then_some(affinity);
+        require_layer(
+            proof,
+            style,
+            extended,
             (attributes != 0).then_some((flags, alpha)),
-            (GetWindowDisplayAffinity(hwnd, &mut affinity) != 0).then_some(affinity),
+            affinity_value,
         )?;
         let mut gui = GUITHREADINFO {
             cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
@@ -240,9 +278,10 @@ pub(super) fn confirmed(
         return Err("The physical hit does not identify the exact target or its own child.");
     }
     let mut refusal = "The complete covering window stack could not be verified.";
-    if !all_pass_through(target.window_handle, point, roots, |id| match passive_root(
+    if !all_pass_through(target.window_handle, point, roots, |id| match inspect_root(
         id,
         target.process_id,
+        Proof::InputRoute,
     ) {
         Ok(_) => true,
         Err(reason) => {
@@ -307,7 +346,7 @@ pub(super) fn confirmed_keyboard(
         .visibility_failure
         .is_some_and(|failure| failure.reason == VisibleWindowCaptureReason::RootOverlap)
         || !all_overlapping_pass_through(target.window_handle, target.visible_bounds, roots, |id| {
-            passive_root(id, target.process_id).is_ok()
+            inspect_root(id, target.process_id, Proof::InputRoute).is_ok()
         })
     {
         return false;
