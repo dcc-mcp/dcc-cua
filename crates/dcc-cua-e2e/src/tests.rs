@@ -1075,13 +1075,16 @@ async fn controlled_electron_round_trip() {
     let upload_path = upload_directory.path().join("fixture-upload.txt");
     std::fs::write(&upload_path, b"fixture upload payload").expect("write browser upload file");
     let upload_path = std::fs::canonicalize(upload_path).expect("canonical browser upload file");
+    // Driver 0.85.0 removed browser_set_input_files and hidden file-input ref
+    // stamping; address the page's live semantic ref to verify snapshot
+    // binding, typed refusal, and local-path non-leakage.
     let uploaded = browser_mutation_with_pre_dispatch_refresh_recovery(
         &mut host,
         "browser_set_input_files",
         &target_id,
         &tab_id,
         &capability,
-        "standalone-upload",
+        "standalone-download",
         json!({"files": [upload_path]}),
     )
     .await;
