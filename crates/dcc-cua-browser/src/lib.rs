@@ -1062,44 +1062,16 @@ impl BrowserSession {
         self.require_mutation_target(&request.target_id, &request.tab_id, &request.snapshot_id)?;
         validate_ref(&request.element_ref, "browser_set_input_files ref")?;
         let files = validate_upload_paths(&request.files)?;
-        let selector = ref_to_selector(request.element_ref.trim());
-        self.begin_snapshot_sensitive_native_attempt();
-        let result = match cdp_call(
-            native,
-            &request.target_id,
-            &request.tab_id,
-            "Runtime.evaluate",
-            json!({
-                "expression": format!(
-                    "(() => {{ const el = document.querySelector({selector}); return Boolean(el && 'files' in el); }})()"
-                ),
-                "returnByValue": true,
-            }),
-            false,
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => {
-                return Err(ComputerUseError::new(
-                    ComputerUseErrorCode::BrowserRefused,
-                    "browser_set_input_files requires a file input in the exact bound tab",
-                ));
-            }
-        };
-        if !cdp_structured(&result).is_ok_and(|structured| structured["result"]["value"] == true) {
-            return Err(ComputerUseError::new(
-                ComputerUseErrorCode::BrowserRefused,
-                "browser_set_input_files requires a file input in the exact bound tab",
-            ));
-        }
+        let _ = native;
         let _ = files;
         BrowserResult::from_value(json!({
             "structuredContent": {
                 "status": "refused",
+                "target_id": request.target_id,
+                "tab_id": request.tab_id,
                 "refusal": {
                     "code": "browser_input_files_unavailable",
-                    "message": "Driver 0.85.0 removed the packed file-input command; file uploads are not available through this browser bridge."
+                    "message": "Driver 0.85.0 removed browser_set_input_files and DOM.setFileInputFiles; file uploads are not available through this browser bridge."
                 },
             }
         }))
@@ -1134,35 +1106,19 @@ impl BrowserSession {
     ) -> ComputerUseResult<BrowserResult> {
         self.require_exact_target(&request.target_id)?;
         validate_dialog_request(&request)?;
-        let delivery_mode = request.delivery_mode.as_deref().unwrap_or("background");
-        self.begin_dialog_attempt();
-        let mut params = json!({"accept": request.action == "accept"});
-        if request.action == "accept"
-            && let Some(prompt_text) = request.prompt_text
-        {
-            params["promptText"] = json!(prompt_text);
-        }
-        let result = cdp_call(
-            native,
-            &request.target_id,
-            &request.tab_id,
-            "Page.handleJavaScriptDialog",
-            params,
-            delivery_mode == "foreground",
-        )
-        .await?;
-        cdp_structured(&result)?;
-        let mut value = result.value;
-        value["structuredContent"] = json!({
-            "status": "ok",
-            "target_id": request.target_id,
-            "tab_id": request.tab_id,
-            "action": request.action,
-            "dialog_id": request.dialog_id,
-            "refs_invalidated": true,
-            "fresh_observation_required": true,
-        });
-        BrowserResult::from_value(value)
+        let _ = native;
+        BrowserResult::from_value(json!({
+            "structuredContent": {
+                "status": "refused",
+                "target_id": request.target_id,
+                "tab_id": request.tab_id,
+                "action": request.action,
+                "refusal": {
+                    "code": "browser_dialog_unavailable",
+                    "message": "Driver 0.85.0 removed the packed browser dialog tool; use browser_cdp Page.handleJavaScriptDialog through an authorized CDP task."
+                },
+            }
+        }))
     }
 
     fn store_binding(&mut self, value: &Value) -> ComputerUseResult<()> {
@@ -1318,13 +1274,9 @@ impl BrowserSession {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let mut refs = self
+        let refs = self
             .semantic_refs_for_nodes(native, target_id, tab_id, &nodes)
             .await?;
-        refs.extend(
-            self.hidden_file_input_refs(native, target_id, tab_id, refs.len())
-                .await?,
-        );
         let mut digest = Sha256::new();
         digest.update(url.as_bytes());
         digest.update(value["title"].as_str().unwrap_or_default().as_bytes());
@@ -1462,99 +1414,6 @@ impl BrowserSession {
         Ok(entries)
     }
 
-    /// Hidden `<input type="file">` elements are absent from the AX tree, but
-    /// `browser_set_input_files` still needs a ref bound to the exact element.
-    /// Discover them through a bounded DOM query and stamp the same attribute.
-    async fn hidden_file_input_refs(
-        &mut self,
-        native: &mut ComputerUseSession,
-        target_id: &str,
-        tab_id: &str,
-        start_index: usize,
-    ) -> ComputerUseResult<Vec<Value>> {
-        let found = match cdp_call(
-            native,
-            target_id,
-            tab_id,
-            "Runtime.evaluate",
-            json!({
-                "expression": r#"(() => Array.from(document.querySelectorAll('input[type="file"]')).slice(0, 32).map(el => {
-                    const label = el.labels && el.labels.length ? el.labels[0].getAttribute('aria-label') || el.labels[0].textContent : '';
-                    return {
-                        label: [el.getAttribute('aria-label') || '', label || '', 'type=file'].filter(Boolean).join(' ').trim(),
-                        id: el.id || ''
-                    };
-                }))()"#,
-                "returnByValue": true,
-            }),
-            false,
-        )
-        .await
-        {
-            Ok(result) => result,
-            Err(_) => return Ok(Vec::new()),
-        };
-        let array = match cdp_structured(&found) {
-            Ok(structured) => structured["result"]["value"]
-                .as_array()
-                .cloned()
-                .unwrap_or_default(),
-            Err(_) => return Ok(Vec::new()),
-        };
-        let mut entries = Vec::new();
-        for item in array {
-            let label = item["label"].as_str().unwrap_or_default().trim();
-            if label.is_empty() {
-                continue;
-            }
-            let id = item["id"].as_str().unwrap_or_default();
-            let selector = if id.is_empty() {
-                "input[type=\"file\"]".to_owned()
-            } else {
-                format!("input[type=\"file\"]#{}", css_escape_ident(id))
-            };
-            let ref_id = format!(
-                "c{}:hidden-file-{}",
-                start_index + entries.len() + 1,
-                entries.len()
-            );
-            let stamped = match cdp_call(
-                native,
-                target_id,
-                tab_id,
-                "Runtime.evaluate",
-                json!({
-                    "expression": format!(
-                        "(() => {{ const el = document.querySelector({}); if (!el || el.tagName !== 'INPUT' || el.type !== 'file') return false; el.setAttribute('data-dcc-ref', {}); return true; }})()",
-                        serde_json::to_string(&selector).unwrap_or_else(|_| "\"\"".into()),
-                        serde_json::to_string(&ref_id).unwrap_or_else(|_| "\"\"".into()),
-                    ),
-                    "returnByValue": true,
-                }),
-                false,
-            )
-            .await
-            {
-                Ok(result) => result,
-                Err(_) => continue,
-            };
-            if !cdp_structured(&stamped)
-                .is_ok_and(|structured| structured["result"]["value"] == true)
-            {
-                continue;
-            }
-            entries.push(json!({
-                "ref": ref_id,
-                "label": label.chars().take(128).collect::<String>(),
-                "role": "file",
-                "actions": ["type"],
-                "visibility": "hidden",
-                "states": {"disabled": false, "sensitive": false},
-            }));
-        }
-        Ok(entries)
-    }
-
     async fn resolve_pointer_point(
         &self,
         native: &mut ComputerUseSession,
@@ -1598,10 +1457,6 @@ impl BrowserSession {
     fn begin_snapshot_sensitive_native_attempt(&mut self) {
         self.clear_snapshot();
     }
-
-    fn begin_dialog_attempt(&mut self) {
-        self.begin_snapshot_sensitive_native_attempt();
-    }
 }
 
 pub(crate) use receipts::{
@@ -1634,18 +1489,6 @@ fn ref_to_selector(ref_id: &str) -> String {
 /// Derive the public label for an AX node. An `aria-label` overrides the
 /// computed `name.value`, but visual-text callers may address the element by
 /// its suppressed contents; include both so either lookup finds the ref.
-fn css_escape_ident(id: &str) -> String {
-    id.chars()
-        .flat_map(|ch| {
-            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-                vec![ch]
-            } else {
-                format!("\\{:x} ", ch as u32).chars().collect()
-            }
-        })
-        .collect()
-}
-
 fn ax_ref_label(node: &Value) -> String {
     let ax_name = node
         .pointer("/name/value")

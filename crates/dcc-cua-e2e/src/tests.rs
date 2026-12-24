@@ -237,26 +237,6 @@ fn browser_ref_by_text(snapshot: &Value, text: &str) -> String {
 }
 
 #[cfg(feature = "gui-e2e")]
-fn browser_upload_ref_by_text(snapshot: &Value, text: &str) -> String {
-    let structured = &snapshot["result"]["structuredContent"];
-    structured["refs"]
-        .as_array()
-        .into_iter()
-        .flat_map(|refs| refs.iter())
-        .filter(|entry| {
-            let label = entry["label"]
-                .as_str()
-                .or_else(|| entry["name"].as_str())
-                .unwrap_or_default();
-            label.contains(text) && label.contains("type=file")
-        })
-        .find_map(|entry| entry["ref"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| {
-            panic!("browser snapshot is missing upload ref text {text:?}: {snapshot}")
-        })
-}
-
-#[cfg(feature = "gui-e2e")]
 fn browser_snapshot_id(snapshot: &Value) -> String {
     let structured = &snapshot["result"]["structuredContent"];
     structured["snapshot_id"]
@@ -1105,18 +1085,20 @@ async fn controlled_electron_round_trip() {
         json!({"files": [upload_path]}),
     )
     .await;
+    let upload_state = &uploaded.value["result"]["structuredContent"];
+    assert_eq!(upload_state["status"], "refused", "{upload_state}");
+    assert_eq!(
+        upload_state["refusal"]["code"], "browser_input_files_unavailable",
+        "{upload_state}"
+    );
     assert!(
         !uploaded.value.to_string().contains("fixture-upload.txt"),
         "browser upload response leaked a local path: {}",
         uploaded.value
     );
-    wait_for_browser_fixture(
-        &browser_fixture,
-        "upload-state",
-        "upload=1:fixture-upload.txt",
-    );
+    wait_for_browser_fixture(&browser_fixture, "upload-state", "upload=0");
 
-    let primed_dialog = host_request(
+    let dialog_result = host_request(
         &mut host,
         "browser_dialog",
         json!({
@@ -1132,12 +1114,12 @@ async fn controlled_electron_round_trip() {
     )
     .await;
     assert_eq!(
-        primed_dialog.value["result"]["structuredContent"]["present"],
-        false
+        dialog_result.value["result"]["structuredContent"]["refusal"]["code"],
+        "browser_dialog_unavailable"
     );
 
     let download_directory = tempfile::tempdir().expect("create browser download directory");
-    browser_mutation_with_pre_dispatch_refresh_recovery(
+    let downloaded = browser_mutation_with_pre_dispatch_refresh_recovery(
         &mut host,
         "browser_download",
         &target_id,
@@ -1149,18 +1131,19 @@ async fn controlled_electron_round_trip() {
         }),
     )
     .await;
+    let download_state = &downloaded.value["result"]["structuredContent"];
+    assert_eq!(download_state["status"], "refused", "{download_state}");
+    assert_eq!(
+        download_state["refusal"]["code"], "browser_download_unavailable",
+        "{download_state}"
+    );
     let downloads = std::fs::read_dir(download_directory.path())
         .expect("read browser download directory")
         .collect::<Result<Vec<_>, _>>()
         .expect("enumerate browser downloads");
-    assert_eq!(
-        downloads.len(),
-        1,
-        "expected one completed browser download"
-    );
-    assert_eq!(
-        std::fs::read(downloads[0].path()).expect("read browser download"),
-        b"CUA_DRIVER_BROWSER_DOWNLOAD_FIXTURE_V1\n"
+    assert!(
+        downloads.is_empty(),
+        "Driver 0.85.0 does not support browser downloads"
     );
 
     host_request(&mut host, "stop_session", json!({"session_id": SESSION_ID})).await;

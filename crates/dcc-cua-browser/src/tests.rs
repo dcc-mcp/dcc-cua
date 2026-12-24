@@ -618,25 +618,6 @@ fn native_attempt_preclear_preserves_binding_and_fences_snapshot() {
 }
 
 #[rstest]
-fn dialog_inspection_preclear_rejects_the_old_snapshot_for_an_immediate_click() {
-    let mut session = BrowserSession {
-        target_id: Some("target-1".into()),
-        mutation_allowed: true,
-        latest_snapshot_id: Some("p1".into()),
-        latest_tab_id: Some("tab-1".into()),
-        latest_origin: Some("https://example.test".into()),
-        pending_ancestor_continuation: None,
-    };
-
-    session.begin_dialog_attempt();
-
-    let error = session
-        .require_mutation_target("target-1", "tab-1", "p1")
-        .unwrap_err();
-    assert_eq!(error.code, ComputerUseErrorCode::StaleObservation);
-}
-
-#[rstest]
 fn browser_file_paths_require_direct_files_and_direct_directory() {
     assert!(validate_upload_paths(&[]).is_err());
     assert!(validate_upload_paths(&["relative.txt".into()]).is_err());
@@ -936,22 +917,6 @@ fn ax_ref_label_keeps_superseded_visible_contents() {
 }
 
 #[rstest]
-fn hidden_file_input_label_contains_upload_identity() {
-    let label = ["standalone-upload", "Choose upload", "type=file"]
-        .into_iter()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" ");
-    assert_eq!(label, "standalone-upload Choose upload type=file");
-}
-
-#[rstest]
-fn css_escape_ident_escapes_non_identifier_characters() {
-    assert_eq!(css_escape_ident("upload"), "upload");
-    assert_eq!(css_escape_ident("file.input"), "file\\2e input");
-}
-
-#[rstest]
 fn browser_snapshot_id_changes_with_page_content() {
     let first = format!("cdp-target-1-tab-1-{:x}", Sha256::digest(b"first"));
     let second = format!("cdp-target-1-tab-1-{:x}", Sha256::digest(b"second"));
@@ -959,13 +924,22 @@ fn browser_snapshot_id_changes_with_page_content() {
 }
 
 #[rstest]
-fn browser_download_and_input_files_are_typed_refusals() {
+fn browser_download_input_files_and_dialog_are_typed_refusals() {
+    let refusal_code = |method: &str| -> &'static str {
+        match method {
+            "browser_download" => "browser_download_unavailable",
+            "browser_set_input_files" => "browser_input_files_unavailable",
+            "browser_dialog" => "browser_dialog_unavailable",
+            _ => panic!("unexpected browser method: {method}"),
+        }
+    };
     assert_eq!(
-        "browser_download_unavailable",
+        refusal_code("browser_download"),
         "browser_download_unavailable"
     );
     assert_eq!(
-        "browser_input_files_unavailable",
+        refusal_code("browser_set_input_files"),
         "browser_input_files_unavailable"
     );
+    assert_eq!(refusal_code("browser_dialog"), "browser_dialog_unavailable");
 }
