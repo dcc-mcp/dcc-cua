@@ -4,8 +4,10 @@
 
 mod capture_popup;
 mod drag_pacing;
+mod hover;
 use drag_pacing::Backpressure;
 pub use drag_pacing::DragFeedback;
+pub use hover::send_guarded_move;
 mod diagnostic;
 pub use capture_popup::{
     send_guarded_capture_popup_keypress, send_guarded_capture_popup_text,
@@ -17,8 +19,9 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VK_RETURN, VK_TAB,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VK_RETURN,
+    VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     ClipCursor, GetClipCursor, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
@@ -28,7 +31,10 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 use crate::{
     ExactWindowNativeState, ExactWindowPixelEvidence, ExactWindowPixelInstanceEvidence, UiaError,
     UiaTarget, WindowsPointerButton, exact_window_native_state,
-    input::{click_input_batch, keyboard_input, modifier_virtual_key, virtual_key},
+    input::{
+        click_input_batch, keyboard::modifier_name, keyboard_input, modifier_virtual_key,
+        virtual_key,
+    },
     visible_capture::{ThreadDpiAwarenessGuard, physical_rectangle_within_desktop},
 };
 
@@ -57,6 +63,8 @@ pub enum WindowsPhysicalInputFailureReason {
     TargetOutsideDesktop,
     DesktopUnavailable,
     InjectionIncomplete,
+    /// At least one inserted modifier key has no confirmed release.
+    ModifierReleaseIncomplete,
     Interrupted,
     ExecutionFrameUnavailable,
 }
@@ -64,6 +72,7 @@ pub enum WindowsPhysicalInputFailureReason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowsGuardedInputOperation {
+    Move,
     Click,
     Scroll,
     Drag,
@@ -130,6 +139,9 @@ impl WindowsGuardedInputOutcome {
 pub struct WindowsGuardedInputError {
     pub reason: WindowsPhysicalInputFailureReason,
     pub outcome: WindowsGuardedInputOutcome,
+    /// Catalog names of modifiers whose release was not inserted, in press order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held_modifiers: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_input_fence:
         Option<Box<dcc_cua_protocol::native_input_diagnostic::NativeInputFenceDiagnostic>>,
@@ -347,6 +359,11 @@ trait InputBackend {
     fn interrupted(&mut self) -> bool;
     fn elapsed_ms(&self) -> u64;
     fn pause(&mut self, milliseconds: u64);
+    /// Whether a modifier virtual key is already physically held by the user.
+    /// Native backends use `GetAsyncKeyState`; test backends can inject state.
+    fn modifier_already_down(&mut self, _key: u16) -> bool {
+        false
+    }
 }
 
 struct NativeBackend<G, I> {
@@ -616,6 +633,13 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
     fn pause(&mut self, milliseconds: u64) {
         self.timer.sleep_ms(milliseconds);
     }
+
+    fn modifier_already_down(&mut self, key: u16) -> bool {
+        // GetAsyncKeyState indexes the low-byte virtual key, so a held left or
+        // right modifier is reported for both its side-specific and generic VK.
+        let key = i32::from(key & 0xff);
+        (unsafe { GetAsyncKeyState(key) }) as u16 & 0x8000 != 0
+    }
 }
 
 fn native_event(event: Event) -> INPUT {
@@ -668,9 +692,28 @@ struct Transaction<'a, B> {
     point: Option<(i32, i32)>,
     outcome: WindowsGuardedInputOutcome,
     pending_releases: Vec<Event>,
+    pending_modifier_keys: Vec<u16>,
 }
 
 impl<B: InputBackend> Transaction<'_, B> {
+    /// Press only the requested modifiers that the user is not already holding.
+    /// The transaction releases exactly the inserted keys in reverse order,
+    /// including after partial input or a stop.
+    fn press_modifiers(&mut self, keys: &[u16]) -> Result<(), Reason> {
+        // Sample the physical key state immediately before press; skip both
+        // the press and its cleanup release for keys the user already holds.
+        let down = keys
+            .iter()
+            .copied()
+            .filter(|key| !self.backend.modifier_already_down(*key))
+            .map(|key| Event::Key(key, false))
+            .collect::<Vec<_>>();
+        if !down.is_empty() {
+            self.mutate(&down, None)?;
+        }
+        Ok(())
+    }
+
     fn mutate(&mut self, events: &[Event], cursor: Option<(i32, i32)>) -> Result<(), Reason> {
         let receipt = self
             .backend
@@ -683,6 +726,11 @@ impl<B: InputBackend> Transaction<'_, B> {
         for event in events.iter().copied().take(receipt.inserted as usize) {
             if let Some(release) = event.release() {
                 self.pending_releases.push(release);
+                if let Event::Key(key, false) = event
+                    && modifier_name(key).is_some()
+                {
+                    self.pending_modifier_keys.push(key);
+                }
             } else if event.is_release()
                 && let Some(index) = self
                     .pending_releases
@@ -690,6 +738,12 @@ impl<B: InputBackend> Transaction<'_, B> {
                     .rposition(|pending| *pending == event)
             {
                 self.pending_releases.remove(index);
+                if let Event::Key(key, true) = event
+                    && let Some(position) =
+                        self.pending_modifier_keys.iter().rposition(|k| *k == key)
+                {
+                    self.pending_modifier_keys.remove(position);
+                }
             }
         }
         if receipt.inserted != receipt.requested
@@ -740,7 +794,15 @@ impl<B: InputBackend> Transaction<'_, B> {
         self.outcome.cleanup_requested_events += receipt.requested;
         self.outcome.cleanup_inserted_events += receipt.inserted;
         // One bounded release-only batch, no retry and no new down/move/text.
-        self.pending_releases.clear();
+        // Keep the ledger consistent with the events SendInput actually inserted.
+        let inserted = events.into_iter().take(receipt.inserted as usize);
+        for event in inserted {
+            if let Event::Key(key, true) = event
+                && let Some(position) = self.pending_modifier_keys.iter().rposition(|k| *k == key)
+            {
+                self.pending_modifier_keys.remove(position);
+            }
+        }
         if receipt.requested != receipt.inserted {
             return Err(Reason::InjectionIncomplete);
         }
@@ -763,10 +825,21 @@ impl<B: InputBackend> Transaction<'_, B> {
             }
             Err(reason) => {
                 let diagnostic = self.backend.rejection_diagnostic();
+                let held_modifiers = self
+                    .pending_modifier_keys
+                    .iter()
+                    .filter_map(|key| modifier_name(*key))
+                    .collect::<Vec<_>>();
+                let reason = if held_modifiers.is_empty() {
+                    reason
+                } else {
+                    Reason::ModifierReleaseIncomplete
+                };
                 Err(WindowsGuardedInputError {
                     reason,
                     overlap_refusal: diagnostic.as_ref().and_then(|d| d.overlap_refusal),
                     outcome: self.outcome,
+                    held_modifiers,
                     native_input_fence: diagnostic
                         .as_ref()
                         .map(|diagnostic| Box::new(diagnostic.sample.clone())),
@@ -780,6 +853,11 @@ impl<B: InputBackend> Transaction<'_, B> {
     }
 }
 
+/// Same vocabulary and duplicate checks for preflight and native dispatch.
+pub fn valid_pointer_modifiers(names: &[String]) -> bool {
+    checked_keys(names, true).is_ok()
+}
+
 fn checked_keys(keys: &[String], modifiers_only: bool) -> Result<Vec<u16>, Reason> {
     if keys.len() > 16 || (!modifiers_only && keys.is_empty()) {
         return Err(Reason::InvalidRequest);
@@ -789,7 +867,10 @@ fn checked_keys(keys: &[String], modifiers_only: bool) -> Result<Vec<u16>, Reaso
         let value = modifier_virtual_key(key)
             .or_else(|| (!modifiers_only).then(|| virtual_key(key).ok()).flatten())
             .ok_or(Reason::InvalidRequest)?;
-        if result.contains(&value) {
+        if result.iter().any(|k| {
+            crate::input::keyboard::modifier_family(*k)
+                == crate::input::keyboard::modifier_family(value)
+        }) {
             return Err(Reason::InvalidRequest);
         }
         result.push(value);
@@ -811,6 +892,7 @@ fn run_click<B: InputBackend>(
         point: Some(point),
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Click),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = (|| {
         if !(1..=2).contains(&count) {
@@ -818,15 +900,7 @@ fn run_click<B: InputBackend>(
         }
         let modifiers = checked_keys(modifiers, true)?;
         transaction.mutate(&[], Some(point))?;
-        if !modifiers.is_empty() {
-            transaction.mutate(
-                &modifiers
-                    .iter()
-                    .map(|key| Event::Key(*key, false))
-                    .collect::<Vec<_>>(),
-                None,
-            )?;
-        }
+        transaction.press_modifiers(&modifiers)?;
         let batch = [
             Event::Move(point.0, point.1),
             Event::Mouse(button, false),
@@ -848,6 +922,7 @@ fn run_scroll<B: InputBackend>(
     fence: WindowsPhysicalInputFence,
     point: (i32, i32),
     delta: (i32, i32),
+    modifiers: &[String],
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     let mut tx = Transaction {
         backend,
@@ -855,6 +930,7 @@ fn run_scroll<B: InputBackend>(
         point: Some(point),
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Scroll),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = (|| {
         let (amount, horizontal) = match delta {
@@ -862,7 +938,9 @@ fn run_scroll<B: InputBackend>(
             (0, y) if (1..=12).contains(&y.unsigned_abs()) => (-y, false),
             _ => return Err(Reason::InvalidRequest),
         };
+        let modifiers = checked_keys(modifiers, true)?;
         tx.mutate(&[], Some(point))?;
+        tx.press_modifiers(&modifiers)?;
         // One detent per guarded mutation. Blender counts separate wheel messages.
         for _ in 0..amount.unsigned_abs() {
             tx.mutate(&[Event::Wheel(amount.signum() * 120, horizontal)], None)?;
@@ -971,6 +1049,7 @@ fn run_drag_with_feedback<B: InputBackend>(
         point: points.first().copied(),
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Drag),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = (|| {
         if !(2..=201).contains(&points.len())
@@ -979,30 +1058,28 @@ fn run_drag_with_feedback<B: InputBackend>(
         {
             return Err(Reason::InvalidRequest);
         }
-        // Only a single Shift hold on a left drag is supported; validate before
-        // any cursor movement so unsupported combinations never send input.
-        let modifiers = if modifiers.is_empty() {
-            Vec::new()
-        } else if button == WindowsPointerButton::Left
-            && modifiers.len() == 1
-            && modifiers[0].trim().eq_ignore_ascii_case("shift")
-        {
-            checked_keys(modifiers, true)?
-        } else {
-            return Err(Reason::InvalidRequest);
-        };
         // Prove the complete bounded path before even moving the cursor. These
         // checks do not replace the final check before every actual mutation.
+        let modifiers = checked_keys(modifiers, true)?;
         transaction.backend.preflight(fence, points)?;
         let start = points[0];
         transaction.mutate(&[], Some(start))?;
         let press_began = transaction.backend.elapsed_ms();
+        // Sample held modifiers immediately before the drag press; skip both
+        // press and cleanup release for keys the user already holds.
+        let held = modifiers
+            .iter()
+            .copied()
+            .filter(|key| transaction.backend.modifier_already_down(*key))
+            .collect::<Vec<_>>();
         let mut press = Vec::with_capacity(modifiers.len() + 1);
-        if !modifiers.is_empty() {
-            // Shift down precedes button down; one fenced batch lets the
-            // transaction release both owned inputs on any failure.
-            press.extend(modifiers.iter().rev().map(|key| Event::Key(*key, false)));
-        }
+        press.extend(
+            modifiers
+                .iter()
+                .copied()
+                .filter(|key| !held.contains(key))
+                .map(|key| Event::Key(key, false)),
+        );
         press.push(Event::Mouse(button, false));
         transaction.mutate(&press, None)?;
         let mut pacer = DragPacer::after_press(
@@ -1050,9 +1127,13 @@ fn run_drag_with_feedback<B: InputBackend>(
             transaction.outcome.drag_feedback = Some(feedback.stats);
         }
         let mut release = vec![Event::Mouse(button, true)];
-        if !modifiers.is_empty() {
-            release.extend(modifiers.iter().rev().map(|key| Event::Key(*key, true)));
-        }
+        release.extend(
+            modifiers
+                .iter()
+                .rev()
+                .filter(|key| !held.contains(key))
+                .map(|key| Event::Key(*key, true)),
+        );
         transaction.mutate(&release, None)
     })();
     transaction.finish(result)
@@ -1070,6 +1151,7 @@ fn run_keypress<B: InputBackend>(
         point: None,
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Keypress),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = (|| {
         let keys = checked_keys(keys, false)?;
@@ -1112,13 +1194,17 @@ fn sequence_chord(step: &str) -> Result<Vec<Event>, Reason> {
     let mut parts = step.split('+').map(str::trim).collect::<Vec<_>>();
     let key = virtual_key(parts.pop().ok_or(Reason::InvalidRequest)?)
         .map_err(|_| Reason::InvalidRequest)?;
-    if parts.len() > 3 {
+    if parts.len() > crate::input::keyboard::MODIFIER_LIMIT {
         return Err(Reason::InvalidRequest);
     }
     let mut keys = Vec::new();
     for part in parts {
         let modifier = modifier_virtual_key(part).ok_or(Reason::InvalidRequest)?;
-        if keys.contains(&modifier) || modifier == key {
+        if keys.iter().any(|k| {
+            crate::input::keyboard::modifier_family(*k)
+                == crate::input::keyboard::modifier_family(modifier)
+        }) || modifier == key
+        {
             return Err(Reason::InvalidRequest);
         }
         keys.push(modifier);
@@ -1144,6 +1230,7 @@ fn run_key_sequence<B: InputBackend>(
         point: None,
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::KeySequence),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = (|| {
         if !(1..=64).contains(&steps.len()) || delay_ms > 200 {
@@ -1274,6 +1361,7 @@ fn run_text_with_delay<B: InputBackend>(
         point: None,
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Text),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = if delay_ms == 0 {
         send_unpaced_text_chunks(&mut transaction, text)
@@ -1360,6 +1448,7 @@ fn with_native_backend<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool>(
     let _dpi = ThreadDpiAwarenessGuard::per_monitor_v2().map_err(|_| WindowsGuardedInputError {
         reason: Reason::TargetUnavailable,
         outcome: WindowsGuardedInputOutcome::new(operation),
+        held_modifiers: Vec::new(),
         native_input_fence: None,
         visibility_failure: None,
         native_capture_popup: None,
@@ -1402,11 +1491,22 @@ pub fn send_guarded_scroll(
     input_available: impl FnMut() -> Result<(), UiaError>,
     interrupted: impl FnMut() -> bool,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
+    send_guarded_modified_scroll(fence, point, delta, &[], input_available, interrupted)
+}
+
+pub fn send_guarded_modified_scroll(
+    fence: WindowsPhysicalInputFence,
+    point: (i32, i32),
+    delta: (i32, i32),
+    modifiers: &[String],
+    input_available: impl FnMut() -> Result<(), UiaError>,
+    interrupted: impl FnMut() -> bool,
+) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     with_native_backend(
         WindowsGuardedInputOperation::Scroll,
         input_available,
         interrupted,
-        |backend| run_scroll(backend, fence, point, delta),
+        |backend| run_scroll(backend, fence, point, delta, modifiers),
     )
 }
 
@@ -1435,7 +1535,7 @@ pub fn send_guarded_drag(
 
 /// As for send_guarded_drag. The optional clock returns (sequence, age in
 /// milliseconds) from the owning capture session, never an authorization.
-/// `modifiers` accepts only an empty slice or `["shift"]` with a left button.
+/// The native fence validates every modifier before any pointer movement.
 #[allow(clippy::too_many_arguments)]
 pub fn send_guarded_drag_with_feedback(
     fence: WindowsPhysicalInputFence,
@@ -1443,6 +1543,31 @@ pub fn send_guarded_drag_with_feedback(
     duration_ms: u64,
     button: WindowsPointerButton,
     modifiers: &[String],
+    input_available: impl FnMut() -> Result<(), UiaError>,
+    interrupted: impl FnMut() -> bool,
+    frame_age: impl FnMut() -> Option<(u64, u64)>,
+) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
+    send_guarded_modified_drag(
+        fence,
+        points,
+        duration_ms,
+        DragInput { button, modifiers },
+        input_available,
+        interrupted,
+        frame_age,
+    )
+}
+
+pub struct DragInput<'a> {
+    pub button: WindowsPointerButton,
+    pub modifiers: &'a [String],
+}
+
+pub fn send_guarded_modified_drag(
+    fence: WindowsPhysicalInputFence,
+    points: &[(i32, i32)],
+    duration_ms: u64,
+    input: DragInput<'_>,
     input_available: impl FnMut() -> Result<(), UiaError>,
     interrupted: impl FnMut() -> bool,
     frame_age: impl FnMut() -> Option<(u64, u64)>,
@@ -1460,8 +1585,8 @@ pub fn send_guarded_drag_with_feedback(
                     fence,
                     points,
                     duration_ms,
-                    button,
-                    modifiers,
+                    input.button,
+                    input.modifiers,
                     frame_age,
                 )
             })
@@ -1506,6 +1631,7 @@ fn run_key_sequence_batch<B: InputBackend>(
                     outcome: WindowsGuardedInputOutcome::new(
                         WindowsGuardedInputOperation::KeySequence,
                     ),
+                    held_modifiers: Vec::new(),
                     native_input_fence: None,
                     visibility_failure: None,
                     native_capture_popup: None,
@@ -1527,6 +1653,7 @@ fn run_key_sequence_batch<B: InputBackend>(
                         outcome: WindowsGuardedInputOutcome::new(
                             WindowsGuardedInputOperation::KeySequence,
                         ),
+                        held_modifiers: Vec::new(),
                         native_input_fence: None,
                         visibility_failure: None,
                         native_capture_popup: None,
@@ -1546,6 +1673,7 @@ fn run_key_sequence_batch<B: InputBackend>(
             point: None,
             outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::KeySequence),
             pending_releases: Vec::new(),
+            pending_modifier_keys: Vec::new(),
         };
         let step_result = (|| {
             let started = transaction.backend.elapsed_ms();
@@ -1619,6 +1747,7 @@ pub fn send_guarded_key_sequence_batch(
             WindowsGuardedInputError {
                 reason: Reason::TargetUnavailable,
                 outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::KeySequence),
+                held_modifiers: Vec::new(),
                 native_input_fence: None,
                 visibility_failure: None,
                 native_capture_popup: None,

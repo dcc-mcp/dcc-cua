@@ -24,6 +24,10 @@ mod remote_lease;
 mod request_timing;
 use serde_json::Value;
 
+// Tests that assert the state of the process-wide input queue must not
+// acquire each other's turns. This lock is never part of production input.
+pub(crate) static INPUT_QUEUE_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 pub(crate) async fn handle_request(
     driver: &ComputerUseDriver,
     sessions: &mut ConnectionSessions,

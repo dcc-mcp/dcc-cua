@@ -24,19 +24,18 @@ pub(super) fn validate_pixel_interrupt(
     Ok(())
 }
 
-/// Only one Shift modifier is allowed for a Windows guarded left-button drag;
-/// other drag modifier combinations are rejected before any native input.
-pub(super) fn guarded_shift_drag_modifier(action: &ComputerUseAction) -> Option<&str> {
-    (cfg!(windows)
-        && action.action == "drag"
-        && action.button.as_deref().unwrap_or("left") == "left"
-        && action.modifiers.len() == 1
-        && action.modifiers[0].eq_ignore_ascii_case("shift"))
-    .then_some("shift")
-}
-
 pub(super) fn validate_pixel_action(action: &ComputerUseAction) -> ComputerUseResult<()> {
-    let guarded_shift_drag = guarded_shift_drag_modifier(action).is_some();
+    #[cfg(windows)]
+    if matches!(
+        action.action.as_str(),
+        "click" | "double_click" | "right_click" | "toggle" | "drag" | "scroll"
+    ) && !dcc_cua_platform_windows::valid_pointer_modifiers(&action.modifiers)
+    {
+        return Err(ComputerUseError::new(
+            ComputerUseErrorCode::InvalidAction,
+            "expected unique Windows modifier families for pointer input",
+        ));
+    }
     let scroll = cfg!(windows) && action.action == "scroll";
     if scroll {
         let axes = (
@@ -49,7 +48,6 @@ pub(super) fn validate_pixel_action(action: &ComputerUseAction) -> ComputerUseRe
             || action.y.is_none()
             || action.button.is_some()
             || action.duration_ms.is_some()
-            || !action.modifiers.is_empty()
             || !action.keys.is_empty()
             || action
                 .scroll_by
@@ -58,7 +56,7 @@ pub(super) fn validate_pixel_action(action: &ComputerUseAction) -> ComputerUseRe
         {
             return Err(ComputerUseError::new(
                 ComputerUseErrorCode::InvalidAction,
-                "pixel scroll requires an observed point and 1..12 unmodified line steps on one axis",
+                "pixel scroll requires an observed point and 1..12 line steps on one axis",
             ));
         }
     }
@@ -76,7 +74,7 @@ pub(super) fn validate_pixel_action(action: &ComputerUseAction) -> ComputerUseRe
                 | "type"
                 | "type_chars"
         )
-        || cfg!(any(target_os = "linux", target_os = "macos")) && action.action == "move";
+        || cfg!(any(windows, target_os = "linux", target_os = "macos")) && action.action == "move";
     if !supported
         || action.element_index.is_some()
         || action.element_token.is_some()
@@ -115,7 +113,7 @@ pub(super) fn validate_pixel_action(action: &ComputerUseAction) -> ComputerUseRe
             || action.x.is_some()
             || action.y.is_some()
             || !action.keys.is_empty()
-            || (!action.modifiers.is_empty() && !guarded_shift_drag)
+            || (!cfg!(windows) && !action.modifiers.is_empty())
             || action.text.is_some()
             || action.type_chars_only
             || action
@@ -133,7 +131,7 @@ pub(super) fn validate_pixel_action(action: &ComputerUseAction) -> ComputerUseRe
         return Err(ComputerUseError::new(
             ComputerUseErrorCode::InvalidAction,
             format!(
-                "pixels_only drag accepts 2..={} path points, duration 1..={MAX_DRAG_DURATION_MS} ms, no keys or semantic fields, and on Windows only a single Shift modifier on a left drag; only two-point paths can specify steps",
+                "pixels_only drag accepts 2..={} path points, duration 1..={MAX_DRAG_DURATION_MS} ms, and Windows modifiers. Only two-point paths can specify steps",
                 MAX_DRAG_STEPS + 1
             ),
         ));

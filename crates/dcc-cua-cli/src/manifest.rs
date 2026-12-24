@@ -28,6 +28,8 @@ pub(crate) fn document() -> Value {
         });
         #[cfg(windows)]
         {
+            document["runtime"]["keyboard"] =
+                json!(dcc_cua_platform_windows::windows_keyboard_catalog());
             document["runtime"]["windows_hardware_encoders"] =
                 json!(dcc_cua_platform_windows::enumerate_hardware_encoders());
         }

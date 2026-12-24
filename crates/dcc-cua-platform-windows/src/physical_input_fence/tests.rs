@@ -1,6 +1,10 @@
 use super::*;
+mod hover_only;
 use rstest::rstest;
 use std::{cell::RefCell, rc::Rc};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    VK_CONTROL, VK_LCONTROL, VK_MENU, VK_RSHIFT,
+};
 
 fn fence() -> WindowsPhysicalInputFence {
     WindowsPhysicalInputFence {
@@ -164,6 +168,9 @@ struct FakeBackend {
     dwm_change_at_check: Option<usize>,
     foreground_loss_at_check: Option<usize>,
     partial_mutation: Option<(usize, u32)>,
+    /// Simulate one partial release-only cleanup batch without altering the
+    /// recorded mutation count expected by existing cleanup tests.
+    partial_cleanup: Option<u32>,
     interrupt_after_mutation: bool,
     interrupt_after_mutations: Option<usize>,
     pause_calls: usize,
@@ -171,6 +178,7 @@ struct FakeBackend {
     mutations: Vec<RecordedMutation>,
     trace: Rc<RefCell<Vec<&'static str>>>,
     clock: u64,
+    held_modifiers: Vec<u16>,
 }
 
 impl FakeBackend {
@@ -212,6 +220,7 @@ impl FakeBackend {
             dwm_change_at_check: None,
             foreground_loss_at_check: None,
             partial_mutation: None,
+            partial_cleanup: None,
             interrupt_after_mutation: false,
             interrupt_after_mutations: None,
             pause_calls: 0,
@@ -219,6 +228,7 @@ impl FakeBackend {
             mutations: Vec::new(),
             trace: Rc::new(RefCell::new(Vec::new())),
             clock: 0,
+            held_modifiers: Vec::new(),
         }
     }
 }
@@ -277,10 +287,14 @@ impl InputBackend for FakeBackend {
     ) -> Result<MutationReceipt, Reason> {
         let trace = Rc::clone(&self.trace);
         let requested = events.len() as u32;
-        let inserted = self
-            .partial_mutation
-            .filter(|(index, _)| *index == self.mutations.len())
-            .map_or(requested, |(_, inserted)| inserted);
+        let is_partial_cleanup = cleanup_only && self.partial_cleanup.is_some();
+        let inserted = if is_partial_cleanup {
+            self.partial_cleanup.unwrap()
+        } else {
+            self.partial_mutation
+                .filter(|(index, _)| *index == self.mutations.len())
+                .map_or(requested, |(_, inserted)| inserted)
+        };
         let result = final_physical_boundary(
             cleanup_only,
             cursor.is_none() && !events.is_empty() && events.iter().all(|event| event.is_release()),
@@ -335,12 +349,15 @@ impl InputBackend for FakeBackend {
         self.pause_calls += 1;
         self.clock += milliseconds;
     }
+    fn modifier_already_down(&mut self, key: u16) -> bool {
+        self.held_modifiers.contains(&key)
+    }
 }
 
 #[rstest]
 fn scroll_is_bounded_signed_and_fenced_per_detent() {
     let mut backend = FakeBackend::new();
-    let outcome = run_scroll(&mut backend, fence(), (100, 100), (0, -3)).unwrap();
+    let outcome = run_scroll(&mut backend, fence(), (100, 100), (0, -3), &[]).unwrap();
     assert!(outcome.delivery_completed && outcome.post_dispatch_validated);
     assert_eq!(outcome.native_batches.len(), 3);
     assert_eq!(backend.mutations.len(), 4);
@@ -351,7 +368,7 @@ fn scroll_is_bounded_signed_and_fenced_per_detent() {
     );
     for axis in [(0, 0), (1, 1), (0, 13), (i32::MIN, 0)] {
         let mut rejected = FakeBackend::new();
-        assert!(run_scroll(&mut rejected, fence(), (100, 100), axis).is_err());
+        assert!(run_scroll(&mut rejected, fence(), (100, 100), axis, &[]).is_err());
         assert!(rejected.mutations.is_empty());
     }
 }
@@ -433,10 +450,6 @@ fn physical_shift_left_drag_holds_shift_until_after_button_up() {
 }
 
 #[rstest]
-#[case("shift_middle", WindowsPointerButton::Middle, vec!["shift".into()])]
-#[case("shift_right", WindowsPointerButton::Right, vec!["shift".into()])]
-#[case("ctrl_left", WindowsPointerButton::Left, vec!["ctrl".into()])]
-#[case("shift_ctrl_left", WindowsPointerButton::Left, vec!["shift".into(), "ctrl".into()])]
 #[case("repeated_shift", WindowsPointerButton::Left, vec!["shift".into(), "SHIFT".into()])]
 #[case("unknown", WindowsPointerButton::Left, vec!["unknown".into()])]
 fn physical_drag_rejects_unsupported_modifiers_before_any_input(
@@ -1709,4 +1722,250 @@ fn run_key_sequence_batch_preserves_completed_steps_on_mid_batch_frame_loss() {
     assert_eq!(backend.mutations.len(), 3);
     // 2 keys + check_final for seq_a, plus 1 key for seq_b before frame loss.
     assert_eq!(backend.check_count, 4);
+}
+
+#[rstest]
+fn every_windows_keyboard_chord_round_trips_with_reverse_release_order() {
+    // Exhaust the modifier families without injecting input into the real desktop.
+    let catalog = serde_json::to_value(crate::windows_keyboard_catalog()).unwrap();
+    let keys = catalog["keys"].as_array().unwrap();
+    let mut count = 0;
+    for ctrl in ["", "Ctrl", "LCtrl", "RCtrl"] {
+        for alt in ["", "Alt", "LAlt", "RAlt"] {
+            for shift in ["", "Shift", "LShift", "RShift"] {
+                for win in ["", "Win", "RWin"] {
+                    let mut tokens: Vec<_> = [ctrl, alt, shift, win]
+                        .into_iter()
+                        .filter(|s| !s.is_empty())
+                        .map(str::to_string)
+                        .collect();
+                    for key in keys {
+                        tokens.push(key["name"].as_str().unwrap().to_owned());
+                        let parsed = checked_keys(&tokens, false).unwrap();
+                        let chord = sequence_chord(&tokens.join("+")).unwrap();
+                        let expected: Vec<_> = parsed
+                            .iter()
+                            .map(|k| Event::Key(*k, false))
+                            .chain(parsed.iter().rev().map(|k| Event::Key(*k, true)))
+                            .collect();
+                        assert_eq!(chord, expected, "{tokens:?}");
+                        tokens.pop();
+                        count += 1;
+                    }
+                }
+            }
+        }
+    }
+    assert!(keys.len() >= 125);
+    assert_eq!(count, keys.len() * 192);
+    eprintln!("Checked {count} chords, {} base keys", keys.len());
+}
+
+#[rstest]
+fn ambiguous_chords_fail_before_sending_any_input() {
+    for bad in [
+        "Ctrl+Control+Z",
+        "Win+Meta+F5",
+        "RShift+Shift+A",
+        "AltGr+RAlt+A",
+        "LWin+RWin+B",
+        "A+B",
+        "Ctrl+",
+        "Ctrl+F25",
+        "Shift++A",
+    ] {
+        let mut backend = FakeBackend::new();
+        let result = run_key_sequence(&mut backend, fence(), &["A".into(), bad.into()], 0, || true);
+        assert_eq!(result.unwrap_err().reason, Reason::InvalidRequest, "{bad}");
+        assert!(backend.mutations.is_empty());
+    }
+}
+
+#[rstest]
+#[case(false)]
+#[case(true)]
+fn modified_pointer_operations_release_the_chord_in_reverse_order(#[case] drag: bool) {
+    let keys = ["Ctrl".to_string(), "Shift".to_string()];
+    let mut backend = FakeBackend::new();
+    let outcome = if drag {
+        run_drag_with_feedback(
+            &mut backend,
+            fence(),
+            &[(100, 100), (120, 110)],
+            90,
+            WindowsPointerButton::Middle,
+            &keys,
+            || None,
+        )
+    } else {
+        run_scroll(&mut backend, fence(), (100, 100), (0, 2), &keys)
+    }
+    .unwrap();
+    assert!(outcome.post_dispatch_validated);
+    assert_eq!(outcome.cleanup_inserted_events, if drag { 0 } else { 2 });
+    let mut press = vec![Event::Key(0x11, false), Event::Key(0x10, false)];
+    let mut release = vec![Event::Key(0x10, true), Event::Key(0x11, true)];
+    if drag {
+        press.push(Event::Mouse(WindowsPointerButton::Middle, false));
+        release.insert(0, Event::Mouse(WindowsPointerButton::Middle, true));
+    }
+    assert_eq!(backend.mutations[1].1, press);
+    assert_eq!(backend.mutations.last().unwrap().1, release);
+}
+
+#[rstest]
+fn modified_drag_partial_press_releases_only_owned_keys() {
+    let mut b = FakeBackend::new();
+    b.partial_mutation = Some((1, 1));
+    let err = run_drag_with_feedback(
+        &mut b,
+        fence(),
+        &[(100, 100), (120, 110)],
+        80,
+        WindowsPointerButton::Left,
+        &["Shift".into(), "Alt".into()],
+        || None,
+    )
+    .unwrap_err();
+    assert_eq!(err.reason, Reason::InjectionIncomplete);
+    assert_eq!(b.mutations.last().unwrap().1, [Event::Key(0x10, true)]);
+    assert_eq!(err.outcome.inserted_events, 1);
+    assert_eq!(err.outcome.cleanup_inserted_events, 1);
+}
+
+#[rstest]
+fn modified_pointer_partial_cleanup_reports_every_held_modifier() {
+    let keys = ["Ctrl".to_string(), "Shift".to_string()];
+    let mut backend = FakeBackend::new();
+    // Cursor move, modifier down, 2 wheel detents, then a partial release cleanup.
+    backend.partial_cleanup = Some(1);
+    let error = run_scroll(&mut backend, fence(), (100, 100), (0, 2), &keys).unwrap_err();
+    assert_eq!(error.reason, Reason::ModifierReleaseIncomplete);
+    assert_eq!(error.outcome.cleanup_requested_events, 2);
+    assert_eq!(error.outcome.cleanup_inserted_events, 1);
+    assert_eq!(error.held_modifiers, ["Ctrl"]);
+}
+
+#[rstest]
+fn unknown_pointer_modifier_never_falls_back_to_an_unmodified_scroll() {
+    let mut b = FakeBackend::new();
+    let err = run_scroll(&mut b, fence(), (100, 100), (0, -1), &["unknown".into()]).unwrap_err();
+    assert_eq!(err.reason, Reason::InvalidRequest);
+    assert!(b.mutations.is_empty());
+}
+
+#[rstest]
+fn modified_scroll_preserves_a_modifier_the_user_already_holds() {
+    let mut backend = FakeBackend::new();
+    backend.held_modifiers.push(VK_RSHIFT);
+    let outcome = run_scroll(
+        &mut backend,
+        fence(),
+        (100, 100),
+        (0, 1),
+        &["RShift".into(), "Ctrl".into()],
+    )
+    .unwrap();
+    assert_eq!(outcome.inserted_events, 2);
+    assert_eq!(outcome.cleanup_inserted_events, 1);
+    assert_eq!(backend.mutations[1].1, [Event::Key(VK_CONTROL, false)]);
+    assert_eq!(
+        backend.mutations.last().unwrap().1,
+        [Event::Key(VK_CONTROL, true)]
+    );
+}
+
+#[rstest]
+fn modified_drag_preserves_a_modifier_the_user_already_holds() {
+    let mut backend = FakeBackend::new();
+    backend.held_modifiers.push(VK_LCONTROL);
+    let outcome = run_drag_with_feedback(
+        &mut backend,
+        fence(),
+        &[(100, 100), (120, 110)],
+        80,
+        WindowsPointerButton::Left,
+        &["LCtrl".into(), "Alt".into()],
+        || None,
+    )
+    .unwrap();
+    assert_eq!(
+        backend.mutations[1].1,
+        [
+            Event::Key(VK_MENU, false),
+            Event::Mouse(WindowsPointerButton::Left, false)
+        ]
+    );
+    assert_eq!(
+        backend.mutations.last().unwrap().1,
+        [
+            Event::Mouse(WindowsPointerButton::Left, true),
+            Event::Key(VK_MENU, true)
+        ]
+    );
+    assert_eq!(outcome.inserted_events, 5);
+    assert_eq!(outcome.cleanup_inserted_events, 0);
+}
+
+#[rstest]
+fn modified_pointer_partial_cleanup_reports_side_specific_modifier() {
+    let mut backend = FakeBackend::new();
+    backend.partial_cleanup = Some(1);
+    let error = run_scroll(
+        &mut backend,
+        fence(),
+        (100, 100),
+        (0, 1),
+        &["RWin".into(), "LShift".into()],
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::ModifierReleaseIncomplete);
+    assert_eq!(error.held_modifiers, ["RWin"]);
+}
+
+#[rstest]
+fn held_user_modifier_never_rewrites_an_unrelated_failure_reason() {
+    let mut backend = FakeBackend::new();
+    backend.held_modifiers.push(VK_RSHIFT);
+    backend.fail_check = Some(2);
+    let error = run_scroll(
+        &mut backend,
+        fence(),
+        (100, 100),
+        (0, 1),
+        &["RShift".into()],
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::InstanceChanged);
+    assert!(error.held_modifiers.is_empty());
+}
+
+#[rstest]
+fn held_user_modifier_preserves_interrupted_on_scroll() {
+    let mut backend = FakeBackend::new();
+    backend.held_modifiers.push(VK_LCONTROL);
+    backend.interrupt_after_mutations = Some(1);
+    let error =
+        run_scroll(&mut backend, fence(), (100, 100), (0, 1), &["LCtrl".into()]).unwrap_err();
+    assert_eq!(error.reason, Reason::Interrupted);
+    assert!(error.held_modifiers.is_empty());
+}
+
+#[rstest]
+fn held_user_modifier_preserves_interrupted_on_drag() {
+    let mut backend = FakeBackend::new();
+    backend.held_modifiers.push(VK_LCONTROL);
+    backend.interrupt_after_mutations = Some(1);
+    let error = run_drag_with_feedback(
+        &mut backend,
+        fence(),
+        &[(100, 100), (120, 110)],
+        80,
+        WindowsPointerButton::Left,
+        &["LCtrl".into()],
+        || None,
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::Interrupted);
+    assert!(error.held_modifiers.is_empty());
 }
