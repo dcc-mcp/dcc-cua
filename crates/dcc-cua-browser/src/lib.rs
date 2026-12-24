@@ -1394,21 +1394,15 @@ impl BrowserSession {
             if disabled {
                 continue;
             }
-            let name = node
-                .pointer("/name/value")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ");
-            let name = name.chars().take(128).collect::<String>();
-            if name.to_ascii_lowercase().contains("password") && public_role == "textbox" {
+            let label = ax_ref_label(node);
+            let label = label.chars().take(128).collect::<String>();
+            if label.to_ascii_lowercase().contains("password") && public_role == "textbox" {
                 sensitive = true;
             }
             let ref_id = format!("c{}:{}", entries.len() + 1, backend_node_id);
             entries.push(json!({
                 "ref": ref_id,
-                "label": name,
+                "label": label,
                 "role": public_role,
                 "actions": actions,
                 "visibility": "in_viewport",
@@ -1528,4 +1522,37 @@ fn ref_to_selector(ref_id: &str) -> String {
         serde_json::to_string(&format!("[data-dcc-ref=\"{ref_id}\"]"))
             .unwrap_or_else(|_| "\"\"".into())
     }
+}
+
+/// Derive the public label for an AX node. An `aria-label` overrides the
+/// computed `name.value`, but visual-text callers may address the element by
+/// its suppressed contents; include both so either lookup finds the ref.
+fn ax_ref_label(node: &Value) -> String {
+    let ax_name = node
+        .pointer("/name/value")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let contents = node
+        .pointer("/name/sources")
+        .and_then(Value::as_array)
+        .and_then(|sources| {
+            sources
+                .iter()
+                .find(|source| source["type"] == "contents" && source["superseded"] == true)
+                .and_then(|source| source.pointer("/value/value"))
+                .and_then(Value::as_str)
+        })
+        .unwrap_or_default()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let label = if !contents.is_empty() && !ax_name.contains(&contents) {
+        format!("{ax_name} {contents}")
+    } else {
+        ax_name
+    };
+    label.chars().take(128).collect()
 }

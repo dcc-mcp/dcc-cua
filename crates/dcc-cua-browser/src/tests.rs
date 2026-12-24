@@ -914,6 +914,28 @@ fn browser_cdp_refs_map_to_deterministic_selectors() {
 }
 
 #[rstest]
+fn ax_ref_label_keeps_superseded_visible_contents() {
+    let node = json!({
+        "name": {
+            "type": "computedString",
+            "value": "border-click-target",
+            "sources": [
+                {"attribute": "aria-label", "type": "attribute"},
+                {"superseded": true, "type": "contents", "value": {"type": "computedString", "value": "Click target (left / right / double)"}}
+            ]
+        }
+    });
+    assert_eq!(
+        ax_ref_label(&node),
+        "border-click-target Click target (left / right / double)"
+    );
+    assert_eq!(
+        ax_ref_label(&json!({"name": {"type": "computedString", "value": "Increment"}})),
+        "Increment"
+    );
+}
+
+#[rstest]
 fn browser_snapshot_id_changes_with_page_content() {
     let first = format!("cdp-target-1-tab-1-{:x}", Sha256::digest(b"first"));
     let second = format!("cdp-target-1-tab-1-{:x}", Sha256::digest(b"second"));
