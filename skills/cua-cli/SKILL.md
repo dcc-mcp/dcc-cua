@@ -809,7 +809,8 @@ from the native binary. Route browser work as follows:
    the Extensions menu if unpinned), then verifies the browser-reported
    `pairing.origin` (revoking immediately on mismatch). On the existing
    logical-task Host session, call `browser_extension_status`; select only a
-   provider whose paired `origin` matches the task.
+   provider whose paired `origin` matches the task. This supports user-authorized
+   pairing on an exact logged-in tab without manual toolbar clicks.
 4. Call `browser_extension_call` with that `provider_id`, `expected_origin`,
    method, params, and the exact task session credentials. Reuse the same Host
    connection/session until completion or idle expiry.
