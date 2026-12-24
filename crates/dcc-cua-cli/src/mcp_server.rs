@@ -37,10 +37,11 @@ use error_projection::{
 pub(crate) use framing::Framing;
 mod welcome;
 mod workflows;
-
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use async_trait::async_trait;
 use dcc_cua_client::{HostClient, HostClientError, LogicalTaskSession, SnapshotTransport};
@@ -729,10 +730,7 @@ impl TaskAuthorizationServer {
                     .iter()
                     .any(|method| method == "browser_prepare")
                 {
-                    return Err(
-                        "owned browser tasks derive their target internally and cannot grant browser_prepare"
-                            .into(),
-                    );
+                    return Err("owned browser task cannot grant browser_prepare".into());
                 }
                 if allowed_browser_origins.is_empty() {
                     return Err(
@@ -1195,10 +1193,7 @@ impl TaskAuthorizationServer {
             );
         }
         if proposal.session.is_none() {
-            return Err(
-                "call start_task and report provider/runtime/PID/HWND before the first observation or input"
-                    .into(),
-            );
+            return Err("call start_task and report provider/runtime/PID/HWND first".into());
         }
         // Browser request typing follows task lifetime, method scope, and start
         // attestation checks so malformed input cannot hide authorization failures.
@@ -1636,6 +1631,7 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
                     | "browser_extension_call"
                     | "browser_extension_pair"
                     | "browser_prepare"
+                    | "browser_cdp"
                     | "browser_navigate"
                     | "browser_activate_tab"
                     | "browser_click"
@@ -1649,7 +1645,10 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
 }
 
 fn validate_browser_task_method_params(method: &str, params: &Value) -> Result<(), String> {
-    if matches!(method, "browser_snapshot" | "browser_navigate") {
+    if matches!(
+        method,
+        "browser_snapshot" | "browser_navigate" | "browser_cdp"
+    ) {
         let request = params
             .get("request")
             .filter(|value| value.is_object())
@@ -1657,6 +1656,10 @@ fn validate_browser_task_method_params(method: &str, params: &Value) -> Result<(
         match method {
             "browser_snapshot" => {
                 serde_json::from_value::<dcc_cua_browser::BrowserSnapshotRequest>(request.clone())
+                    .map(|_| ())
+            }
+            "browser_cdp" => {
+                serde_json::from_value::<dcc_cua_browser::BrowserCdpRequest>(request.clone())
                     .map(|_| ())
             }
             _ => serde_json::from_value::<dcc_cua_browser::BrowserNavigateRequest>(request.clone())

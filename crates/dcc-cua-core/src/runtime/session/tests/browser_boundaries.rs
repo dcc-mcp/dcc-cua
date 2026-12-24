@@ -18,10 +18,11 @@ async fn browser_snapshot_refresh_allows_an_explicit_navigation_retry() {
     let (mut session, calls, names) = super::counting_session_with_names();
     session.synthetic_test_session = true;
     let navigation = json!({
-        "target_id": "target-1", "tab_id": "tab-1", "url": "https://example.com"
+        "target_id": "target-1", "tab_id": "tab-1",
+        "method": "Page.navigate", "params": {"url": "https://example.com"}
     });
     let error = session
-        .call_browser_tool("browser_navigate", navigation.clone())
+        .call_browser_tool("browser_cdp", navigation.clone())
         .await
         .unwrap_err();
     assert_eq!(error.code, ComputerUseErrorCode::SessionRefreshRequired);
@@ -44,11 +45,11 @@ async fn browser_snapshot_refresh_allows_an_explicit_navigation_retry() {
             .iter()
             .any(|name| name == "get_browser_state")
     );
-    assert!(!snapshot_calls.iter().any(|name| name == "browser_navigate"));
+    assert!(!snapshot_calls.iter().any(|name| name == "browser_cdp"));
     assert!(session.last_upstream_session_refresh.is_some());
 
     session
-        .call_browser_tool("browser_navigate", navigation)
+        .call_browser_tool("browser_cdp", navigation)
         .await
         .expect("explicit navigation retry after successful snapshot");
     let names = names.lock().unwrap();
@@ -57,18 +58,15 @@ async fn browser_snapshot_refresh_allows_an_explicit_navigation_retry() {
         1
     );
     assert_eq!(
-        names
-            .iter()
-            .filter(|name| *name == "browser_navigate")
-            .count(),
+        names.iter().filter(|name| *name == "browser_cdp").count(),
         1
     );
 }
 
 #[rstest]
-#[case("browser_navigate", json!({}))]
-#[case("browser_click", json!({}))]
-#[case("browser_type", json!({}))]
+#[case("browser_cdp", json!({"method": "Page.navigate"}))]
+#[case("browser_cdp", json!({"method": "Input.dispatchMouseEvent"}))]
+#[case("browser_cdp", json!({"method": "Input.insertText"}))]
 #[tokio::test]
 async fn browser_refresh_guidance_names_the_refused_method(
     #[case] method: &str,
@@ -123,14 +121,7 @@ fn bootstrap_activation_allows_only_the_explicit_minimized_recovery_path(
 #[rstest]
 #[case("browser_prepare", json!({}), BROWSER_TOOL_CALL_TIMEOUT)]
 #[case("get_browser_state", json!({}), BROWSER_TOOL_CALL_TIMEOUT)]
-#[case(
-    "get_browser_state",
-    json!({"target_id": "target-1"}),
-    BROWSER_TOOL_CALL_TIMEOUT
-)]
-#[case("browser_click", json!({}), BROWSER_TOOL_CALL_TIMEOUT)]
-#[case("browser_type", json!({}), BROWSER_TOOL_CALL_TIMEOUT)]
-#[case("browser_snapshot", json!({}), BROWSER_TOOL_CALL_TIMEOUT)]
+#[case("browser_cdp", json!({"method": "Page.navigate"}), BROWSER_TOOL_CALL_TIMEOUT)]
 #[case("list_windows", json!({}), INPUT_CALL_TIMEOUT)]
 fn browser_binding_timeout_covers_the_bounded_existing_profile_reconnect(
     #[case] name: &str,

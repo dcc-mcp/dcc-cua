@@ -35,6 +35,7 @@ pub(crate) fn window_actor_activity(request: &Request) -> bool {
             | Request::CapturePreparationSnapshot(_)
             | Request::BrowserSnapshot { .. }
             | Request::BrowserNavigate { .. }
+            | Request::BrowserCdp { .. }
             | Request::BrowserClick { .. }
             | Request::BrowserType { .. }
             | Request::BrowserPointer { .. }

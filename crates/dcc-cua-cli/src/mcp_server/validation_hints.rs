@@ -15,7 +15,7 @@ pub(super) fn expected_example_for_tool(tool_name: &str, arguments: &Value) -> O
                 },
                 "surface": "browser",
                 "observation_mode": "semantic",
-                "allowed_methods": ["browser_snapshot", "browser_navigate"],
+                "allowed_methods": ["browser_snapshot", "browser_cdp"],
                 "allowed_actions": [],
                 "allowed_browser_origins": ["https://example.com"]
             }));
@@ -92,6 +92,19 @@ pub(super) fn expected_example_for_tool(tool_name: &str, arguments: &Value) -> O
             "task_id": "<task_id>",
             "method": "browser_snapshot",
             "params": {"request": {}}
+        })),
+        "browser_cdp" => Some(json!({
+            "task_id": "<task_id>",
+            "method": "browser_cdp",
+            "params": {
+                "request": {
+                    "target_id": "<target_id>",
+                    "tab_id": "<tab_id>",
+                    "snapshot_id": "<snapshot_id>",
+                    "method": "Runtime.evaluate",
+                    "params": {"expression": "document.title"}
+                }
+            }
         })),
         "browser_navigate" => Some(json!({
             "task_id": "<task_id>",

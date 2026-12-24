@@ -68,16 +68,33 @@ impl DriverEnvelopeChannel for NavigationReceiptChannel {
                 "get_browser_state" => (
                     json!({
                         "status": "ok",
+                        "mode": "bind",
                         "target_id": "target-1",
                         "binding_quality": "exact",
                         "mutation_allowed": true
                     }),
                     false,
                 ),
-                "browser_navigate" => (
-                    self.failure.clone(),
-                    self.failure["status"].as_str() == Some("error"),
-                ),
+                "browser_cdp" => {
+                    let method = request
+                        .arguments
+                        .as_ref()
+                        .and_then(|args| args["method"].as_str());
+                    match method {
+                        Some("Page.navigate") => (
+                            self.failure.clone(),
+                            self.failure["status"].as_str() == Some("error"),
+                        ),
+                        Some("Runtime.evaluate") => (
+                            json!({"status": "ok", "result": {"result": {"value": ""}}}),
+                            false,
+                        ),
+                        Some("Accessibility.getFullAXTree") => {
+                            (json!({"status": "ok", "result": {"nodes": []}}), false)
+                        }
+                        other => panic!("unexpected browser_cdp method: {other:?}"),
+                    }
+                }
                 other => panic!("unexpected SDK tool call: {other}"),
             };
             Ok(DriverResponseEnvelope {

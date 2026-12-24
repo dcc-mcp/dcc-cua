@@ -19,6 +19,7 @@ fn unscoped_driver_tools_return_actionable_task_bridge_guidance() {
             "driver tool discovery is not a Host IPC method",
         ),
         ("guide", "driver tool discovery is not a Host IPC method"),
+        ("browser_cdp", "surface=browser"),
         ("start_session", "sessions belong to one Host connection"),
         ("open_session", "sessions belong to one Host connection"),
         ("browser_prepare", "surface=browser"),

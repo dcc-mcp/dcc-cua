@@ -136,19 +136,18 @@ pub(super) fn browser_tool_route(name: &str, arguments: &Value) -> Option<Browse
             Some("accept" | "dismiss") => Some(BrowserToolDisposition::PotentialMutation),
             _ => None,
         },
-        "browser_prepare"
-        | "browser_activate_tab"
-        | "browser_navigate"
-        | "browser_click"
-        | "browser_type"
-        | "browser_pointer"
-        | "browser_set_input_files" => Some(BrowserToolDisposition::PotentialMutation),
+        "browser_cdp" if super::browser::is_read_only_cdp_method(&arguments["method"]) => {
+            Some(BrowserToolDisposition::ReadOnlyEvidence)
+        }
+        "browser_cdp" | "browser_prepare" => Some(BrowserToolDisposition::PotentialMutation),
         _ => None,
     }
 }
 
 pub(super) fn browser_tool_requires_input(name: &str, arguments: &Value) -> bool {
+    // Read-only CDP inspection is an observation, not browser input.
     browser_tool_route(name, arguments) == Some(BrowserToolDisposition::PotentialMutation)
+        && !(name == "browser_cdp" && super::browser::is_read_only_cdp_method(&arguments["method"]))
 }
 
 #[cfg(any(windows, test))]
