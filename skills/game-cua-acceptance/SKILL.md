@@ -25,6 +25,12 @@ invent a game-specific driver or bypass the exact-window Host boundary.
 
 ## Required setup
 
+This Skill requires the `dcc-cua` runtime (instructions only). Install or
+update it via the canonical
+[dcc-cua install guide](https://github.com/dcc-mcp/dcc-cua#install-and-enable-the-official-cli)
+(`dccmcp components ensure dcc-cua` / `dcc-cua update --apply`) and
+[dcc-mcp-agent-plugins install guide](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install).
+
 For an installed semantic Profile that declares `startup_context`, run
 `dcc-cua profile match` and then `dcc-cua profile context` with the current
 catalog content ID before opening the control session. Read the stable rules

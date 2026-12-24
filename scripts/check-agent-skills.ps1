@@ -27,6 +27,13 @@ foreach ($directory in $skillDirectories) {
     if ($content -match "(?m)^version:\s") {
         throw "Version must live under metadata.dcc-mcp: $skillPath"
     }
+    if ($content -match "(?i)dcc-mcp-cli(?:\.exe)?(?:\s*[\\``]\s*\r?\n\s*|\s+)components\s+(?:[\\``]\s*\r?\n\s*)?(ensure|status)") {
+        throw "Use canonical 'dccmcp components ...' instead of legacy 'dcc-mcp-cli components ...': $skillPath"
+    }
+    $canonicalInstallLinkPattern = "\[[^\]]+\]\(https://github\.com/dcc-mcp/dcc-cua#install-and-enable-the-official-cli\)"
+    if ($content -notmatch $canonicalInstallLinkPattern) {
+        throw "Skill must link to the canonical install guide (https://github.com/dcc-mcp/dcc-cua#install-and-enable-the-official-cli): $skillPath"
+    }
 }
 
 # Enforce parity across mirrored standalone and plugin-bundled Skill pairs.
