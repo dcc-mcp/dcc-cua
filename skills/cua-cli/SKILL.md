@@ -809,18 +809,12 @@ from the native binary. Route browser work as follows:
    the Extensions menu if unpinned), then verifies the browser-reported
    `pairing.origin` (revoking immediately on mismatch). On the existing
    logical-task Host session, call `browser_extension_status`; select only a
-   provider whose paired `origin` matches the task.
-4. For user-authorized pairing on an exact logged-in tab without manual toolbar
-   clicks, request the independent exact-origin scope
-   `{"action":"browser_extension_pair","input_kind":"browser","secret_input":false,"authorization_category":"external_effect","browser_origin":"https://..."}`
-   and call `browser_extension_pair` with `{"expected_origin":"https://..."}`.
-   The runtime verifies the active address bar (`OmniboxViewViews`) matches the
-   authorized origin before clicking the extension button, and fails closed if
-   the resulting `pairing.origin` mismatches.
-5. Call `browser_extension_call` with that `provider_id`, `expected_origin`,
+   provider whose paired `origin` matches the task. This supports user-authorized
+   pairing on an exact logged-in tab without manual toolbar clicks.
+4. Call `browser_extension_call` with that `provider_id`, `expected_origin`,
    method, params, and the exact task session credentials. Reuse the same Host
    connection/session until completion or idle expiry.
-6. For user-authorized file uploads on paired logged-in tabs (including visually
+5. For user-authorized file uploads on paired logged-in tabs (including visually
    hidden `<input type="file">` controls such as YouTube Studio, GitHub, Figma,
    or X), request the independent exact-origin action scope
    `{"action":"browser_extension_set_input_files","input_kind":"browser","secret_input":false,"authorization_category":"external_effect","browser_origin":"https://..."}`,
@@ -829,7 +823,7 @@ from the native binary. Route browser work as follows:
    `params: {"snapshot_id": "...", "ref": "...", "files": ["/abs/path"]}`.
    Password fields remain a trusted human boundary (`sensitive: true`,
    `trusted_human_required`).
-7. For automated unpacked extension upgrades (keeping a stable Extension ID
+6. For automated unpacked extension upgrades (keeping a stable Extension ID
    with `silent_sideload: false`), run `dcc-cua browser-extension update --browser
    chrome|edge|firefox --apply` (which SHA-256 verifies the official release or
    `--source-dir` bundle, checks MV3 minimal permissions, and atomically swaps
