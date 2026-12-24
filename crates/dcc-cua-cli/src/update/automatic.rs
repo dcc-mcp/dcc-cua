@@ -148,7 +148,7 @@ pub(crate) fn apply(home: &Path, latest: &str) -> Option<Outcome> {
     };
     match install_release(&exe, archive, checksum, versions, Some(&auth)) {
         Ok(report) => {
-            let notes = crate::browser_extension::sync_existing_managed_extensions();
+            let notes = crate::browser_extension::sync_existing_managed_extensions(&exe);
             Some(if report.report().is_ok() && notes.is_empty() {
                 Outcome::Installed
             } else {
