@@ -1062,10 +1062,9 @@ impl BrowserSession {
         self.require_mutation_target(&request.target_id, &request.tab_id, &request.snapshot_id)?;
         validate_ref(&request.element_ref, "browser_set_input_files ref")?;
         let files = validate_upload_paths(&request.files)?;
-        let selector =
-            serde_json::to_string(request.element_ref.trim()).unwrap_or_else(|_| "\"\"".into());
+        let selector = ref_to_selector(request.element_ref.trim());
         self.begin_snapshot_sensitive_native_attempt();
-        let result = cdp_call(
+        let result = match cdp_call(
             native,
             &request.target_id,
             &request.tab_id,
@@ -1078,8 +1077,17 @@ impl BrowserSession {
             }),
             false,
         )
-        .await?;
-        if cdp_structured(&result)?["result"]["value"] != true {
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => {
+                return Err(ComputerUseError::new(
+                    ComputerUseErrorCode::BrowserRefused,
+                    "browser_set_input_files requires a file input in the exact bound tab",
+                ));
+            }
+        };
+        if !cdp_structured(&result).is_ok_and(|structured| structured["result"]["value"] == true) {
             return Err(ComputerUseError::new(
                 ComputerUseErrorCode::BrowserRefused,
                 "browser_set_input_files requires a file input in the exact bound tab",
@@ -1416,7 +1424,7 @@ impl BrowserSession {
         }
         for entry in &entries {
             let backend_node_id = entry["backend_node_id"].as_i64().unwrap_or_default();
-            let resolved = cdp_call(
+            let resolved = match cdp_call(
                 native,
                 target_id,
                 tab_id,
@@ -1424,15 +1432,17 @@ impl BrowserSession {
                 json!({"backendNodeId": backend_node_id}),
                 false,
             )
-            .await?;
-            let object_id = cdp_structured(&resolved)?["object"]["objectId"]
-                .as_str()
-                .ok_or_else(|| {
-                    ComputerUseError::new(
-                        ComputerUseErrorCode::BackendUnavailable,
-                        "CDP DOM.resolveNode omitted the backing object id",
-                    )
-                })?;
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => continue,
+            };
+            let Some(object_id) = cdp_structured(&resolved)
+                .ok()
+                .and_then(|structured| structured["object"]["objectId"].as_str())
+            else {
+                continue;
+            };
             let ref_id = entry["ref"].as_str().unwrap_or_default();
             let _ = cdp_call(
                 native,
@@ -1447,7 +1457,7 @@ impl BrowserSession {
                 }),
                 false,
             )
-            .await?;
+            .await;
         }
         Ok(entries)
     }
