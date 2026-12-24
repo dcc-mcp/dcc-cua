@@ -1310,9 +1310,13 @@ impl BrowserSession {
             .as_array()
             .cloned()
             .unwrap_or_default();
-        let refs = self
+        let mut refs = self
             .semantic_refs_for_nodes(native, target_id, tab_id, &nodes)
             .await?;
+        refs.extend(
+            self.hidden_file_input_refs(native, target_id, tab_id, refs.len())
+                .await?,
+        );
         let mut digest = Sha256::new();
         digest.update(url.as_bytes());
         digest.update(value["title"].as_str().unwrap_or_default().as_bytes());
@@ -1448,6 +1452,86 @@ impl BrowserSession {
         Ok(entries)
     }
 
+    /// Hidden `<input type="file">` elements are absent from the AX tree, but
+    /// `browser_set_input_files` still needs a ref bound to the exact element.
+    /// Discover them through a bounded DOM query and stamp the same attribute.
+    async fn hidden_file_input_refs(
+        &mut self,
+        native: &mut ComputerUseSession,
+        target_id: &str,
+        tab_id: &str,
+        start_index: usize,
+    ) -> ComputerUseResult<Vec<Value>> {
+        let found = cdp_call(
+            native,
+            target_id,
+            tab_id,
+            "Runtime.evaluate",
+            json!({
+                "expression": r#"(() => Array.from(document.querySelectorAll('input[type="file"]')).slice(0, 32).map(el => {
+                    const label = el.labels && el.labels.length ? el.labels[0].getAttribute('aria-label') || el.labels[0].textContent : '';
+                    return {
+                        label: [el.getAttribute('aria-label') || '', label || '', 'type=file'].filter(Boolean).join(' ').trim(),
+                        id: el.id || ''
+                    };
+                }))()"#,
+                "returnByValue": true,
+            }),
+            false,
+        )
+        .await?;
+        let array = cdp_structured(&found)?["result"]["value"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        let mut entries = Vec::new();
+        for item in array {
+            let label = item["label"].as_str().unwrap_or_default().trim();
+            if label.is_empty() {
+                continue;
+            }
+            let id = item["id"].as_str().unwrap_or_default();
+            let selector = if id.is_empty() {
+                "input[type=\"file\"]".to_owned()
+            } else {
+                format!("input[type=\"file\"]#{}", css_escape_ident(id))
+            };
+            let ref_id = format!(
+                "c{}:hidden-file-{}",
+                start_index + entries.len() + 1,
+                entries.len()
+            );
+            let stamped = cdp_call(
+                native,
+                target_id,
+                tab_id,
+                "Runtime.evaluate",
+                json!({
+                    "expression": format!(
+                        "(() => {{ const el = document.querySelector({}); if (!el || el.tagName !== 'INPUT' || el.type !== 'file') return false; el.setAttribute('data-dcc-ref', {}); return true; }})()",
+                        serde_json::to_string(&selector).unwrap_or_else(|_| "\"\"".into()),
+                        serde_json::to_string(&ref_id).unwrap_or_else(|_| "\"\"".into()),
+                    ),
+                    "returnByValue": true,
+                }),
+                false,
+            )
+            .await?;
+            if cdp_structured(&stamped)?["result"]["value"] != true {
+                continue;
+            }
+            entries.push(json!({
+                "ref": ref_id,
+                "label": label.chars().take(128).collect::<String>(),
+                "role": "file",
+                "actions": ["type"],
+                "visibility": "hidden",
+                "states": {"disabled": false, "sensitive": false},
+            }));
+        }
+        Ok(entries)
+    }
+
     async fn resolve_pointer_point(
         &self,
         native: &mut ComputerUseSession,
@@ -1527,6 +1611,18 @@ fn ref_to_selector(ref_id: &str) -> String {
 /// Derive the public label for an AX node. An `aria-label` overrides the
 /// computed `name.value`, but visual-text callers may address the element by
 /// its suppressed contents; include both so either lookup finds the ref.
+fn css_escape_ident(id: &str) -> String {
+    id.chars()
+        .flat_map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+                vec![ch]
+            } else {
+                format!("\\{:x} ", ch as u32).chars().collect()
+            }
+        })
+        .collect()
+}
+
 fn ax_ref_label(node: &Value) -> String {
     let ax_name = node
         .pointer("/name/value")

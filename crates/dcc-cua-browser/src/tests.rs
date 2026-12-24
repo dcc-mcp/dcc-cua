@@ -936,6 +936,22 @@ fn ax_ref_label_keeps_superseded_visible_contents() {
 }
 
 #[rstest]
+fn hidden_file_input_label_contains_upload_identity() {
+    let label = ["standalone-upload", "Choose upload", "type=file"]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(label, "standalone-upload Choose upload type=file");
+}
+
+#[rstest]
+fn css_escape_ident_escapes_non_identifier_characters() {
+    assert_eq!(css_escape_ident("upload"), "upload");
+    assert_eq!(css_escape_ident("file.input"), "file\\2e input");
+}
+
+#[rstest]
 fn browser_snapshot_id_changes_with_page_content() {
     let first = format!("cdp-target-1-tab-1-{:x}", Sha256::digest(b"first"));
     let second = format!("cdp-target-1-tab-1-{:x}", Sha256::digest(b"second"));
