@@ -31,8 +31,20 @@ def select_lanes(paths: list[str]) -> tuple[str, list[dict]]:
     return "full", FULL
 
 
+def _touches_macos(paths: list[str]) -> bool:
+    """Return True when a PR diff can affect macOS-specific code or deps."""
+    return any(
+        "macos" in path.lower()
+        or path.endswith(".swift")
+        or path in {"Cargo.toml", "Cargo.lock"}
+        or path.startswith(".github/actions/select-macos-toolchain/")
+        for path in paths
+    )
+
+
 def main(event: str, base: str, head: str) -> None:
     tier, lanes = "full", FULL
+    paths: list[str] | None = None
     if event == "pull_request" and all(re.fullmatch(r"[0-9a-f]{40}", sha) for sha in (base, head)):
         diff = subprocess.run(
             ["git", "diff", "--name-only", "-z", "--no-renames", f"{base}...{head}", "--"],
@@ -44,10 +56,13 @@ def main(event: str, base: str, head: str) -> None:
         else:
             print("::warning::Exact pull request diff unavailable; keeping full CI", file=sys.stderr)
     if event == "pull_request":
-        # Hosted macOS x86_64 capacity is not deterministic for PR queues.
-        # Keep macOS arm64 core verification and E2E on every pull request;
-        # main and manual runs retain both macOS lanes.
+        # Hosted macOS runners are heavily capacity-constrained org-wide.
+        # Keep macOS x86_64 for main/manual runs only, and run macOS arm64 on
+        # PRs only when the diff touches macOS-sensitive paths (or diff lookup
+        # failed, failing closed to keep coverage).
         lanes = [lane for lane in lanes if lane["os"] != "macos-26-intel"]
+        if paths is not None and not _touches_macos(paths):
+            lanes = [lane for lane in lanes if not lane["os"].startswith("macos-")]
     print(f"tier={tier}")
     print("matrix=" + json.dumps({"include": lanes}, separators=(",", ":")))
 
