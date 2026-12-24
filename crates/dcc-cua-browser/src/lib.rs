@@ -1462,7 +1462,7 @@ impl BrowserSession {
         tab_id: &str,
         start_index: usize,
     ) -> ComputerUseResult<Vec<Value>> {
-        let found = cdp_call(
+        let found = match cdp_call(
             native,
             target_id,
             tab_id,
@@ -1479,11 +1479,18 @@ impl BrowserSession {
             }),
             false,
         )
-        .await?;
-        let array = cdp_structured(&found)?["result"]["value"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => return Ok(Vec::new()),
+        };
+        let array = match cdp_structured(&found) {
+            Ok(structured) => structured["result"]["value"]
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+            Err(_) => return Ok(Vec::new()),
+        };
         let mut entries = Vec::new();
         for item in array {
             let label = item["label"].as_str().unwrap_or_default().trim();
@@ -1501,7 +1508,7 @@ impl BrowserSession {
                 start_index + entries.len() + 1,
                 entries.len()
             );
-            let stamped = cdp_call(
+            let stamped = match cdp_call(
                 native,
                 target_id,
                 tab_id,
@@ -1516,8 +1523,14 @@ impl BrowserSession {
                 }),
                 false,
             )
-            .await?;
-            if cdp_structured(&stamped)?["result"]["value"] != true {
+            .await
+            {
+                Ok(result) => result,
+                Err(_) => continue,
+            };
+            if !cdp_structured(&stamped)
+                .is_ok_and(|structured| structured["result"]["value"] == true)
+            {
                 continue;
             }
             entries.push(json!({
