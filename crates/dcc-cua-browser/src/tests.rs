@@ -900,6 +900,8 @@ fn navigation_unknown_completion_is_preserved_without_claiming_dispatch() {
 #[rstest]
 fn browser_cdp_method_allowlist_matches_upstream_tab_policy() {
     assert!(CDP_METHODS.contains(&"Runtime.evaluate"));
+    assert!(CDP_METHODS.contains(&"Runtime.callFunctionOn"));
+    assert!(CDP_METHODS.contains(&"DOM.resolveNode"));
     assert!(CDP_METHODS.contains(&"Page.navigate"));
     assert!(!CDP_METHODS.contains(&"DOM.setFileInputFiles"));
     assert!(!CDP_METHODS.contains(&"Browser.setDownloadBehavior"));

@@ -27,6 +27,7 @@ pub(crate) const CDP_METHODS: &[&str] = &[
     "DOM.getDocument",
     "DOM.focus",
     "DOM.getBoxModel",
+    "DOM.resolveNode",
     "DOM.querySelector",
     "DOM.scrollIntoViewIfNeeded",
     "Input.dispatchKeyEvent",
@@ -1360,7 +1361,6 @@ impl BrowserSession {
         tab_id: &str,
         nodes: &[Value],
     ) -> ComputerUseResult<Vec<Value>> {
-        let mut ids = Vec::new();
         let mut entries = Vec::new();
         for node in nodes {
             if node["ignored"].as_bool() == Some(true) {
@@ -1406,7 +1406,6 @@ impl BrowserSession {
                 sensitive = true;
             }
             let ref_id = format!("c{}:{}", entries.len() + 1, backend_node_id);
-            ids.push(backend_node_id);
             entries.push(json!({
                 "ref": ref_id,
                 "label": name,
@@ -1417,17 +1416,37 @@ impl BrowserSession {
                 "backend_node_id": backend_node_id,
             }));
         }
-        if !ids.is_empty() {
-            let expression = format!(
-                "(() => {{ const ids = {}; const walk = (root) => {{ for (const el of root.querySelectorAll('*')) {{ const id = Number(el.getAttribute('data-cdp-backend-node-id')); if (ids.includes(id)) el.setAttribute('data-dcc-ref', 'c' + document.querySelectorAll('[data-dcc-ref]').length + ':' + id); }} }}; walk(document); return document.querySelectorAll('[data-dcc-ref]').length; }})()",
-                serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into())
-            );
+        for entry in &entries {
+            let backend_node_id = entry["backend_node_id"].as_i64().unwrap_or_default();
+            let resolved = cdp_call(
+                native,
+                target_id,
+                tab_id,
+                "DOM.resolveNode",
+                json!({"backendNodeId": backend_node_id}),
+                false,
+            )
+            .await?;
+            let object_id = cdp_structured(&resolved)?["object"]["objectId"]
+                .as_str()
+                .ok_or_else(|| {
+                    ComputerUseError::new(
+                        ComputerUseErrorCode::BackendUnavailable,
+                        "CDP DOM.resolveNode omitted the backing object id",
+                    )
+                })?;
+            let ref_id = entry["ref"].as_str().unwrap_or_default();
             let _ = cdp_call(
                 native,
                 target_id,
                 tab_id,
-                "Runtime.evaluate",
-                json!({"expression": expression, "returnByValue": true}),
+                "Runtime.callFunctionOn",
+                json!({
+                    "objectId": object_id,
+                    "functionDeclaration": "function(ref) { this.setAttribute('data-dcc-ref', ref); return true; }",
+                    "arguments": [json!({"value": ref_id})],
+                    "returnByValue": true,
+                }),
                 false,
             )
             .await?;
