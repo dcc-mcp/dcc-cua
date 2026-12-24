@@ -27,7 +27,7 @@ foreach ($directory in $skillDirectories) {
     if ($content -match "(?m)^version:\s") {
         throw "Version must live under metadata.dcc-mcp: $skillPath"
     }
-    if ($content -match "(?i)dcc-mcp-cli(?:\.exe)?(?:\s*\\\s*\r?\n\s*|\s+)components\s+(?:\\\s*\r?\n\s*)?(ensure|status)") {
+    if ($content -match "(?i)dcc-mcp-cli(?:\.exe)?(?:\s*[\\``]\s*\r?\n\s*|\s+)components\s+(?:[\\``]\s*\r?\n\s*)?(ensure|status)") {
         throw "Use canonical 'dccmcp components ...' instead of legacy 'dcc-mcp-cli components ...': $skillPath"
     }
     $canonicalInstallLinkPattern = "\[[^\]]+\]\(https://github\.com/dcc-mcp/dcc-cua#install-and-enable-the-official-cli\)"
