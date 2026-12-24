@@ -1,5 +1,45 @@
 # Changelog
 
+## [1.36.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.35.0...v1.36.0) (2026-12-24)
+
+
+### Features
+
+* add Linux X11 live observation ([#639](https://github.com/dcc-mcp/dcc-cua/issues/639)) ([a07d2c2](https://github.com/dcc-mcp/dcc-cua/commit/a07d2c2d4b0dbd02e9d8a28595ea5d01990f638c))
+* expose Windows keyboard mappings and guarded modifier gestures ([71de33f](https://github.com/dcc-mcp/dcc-cua/commit/71de33fb39ddbdbc5ace3de3f8d5c69b798e3788))
+* support guarded hover without clicks on Windows ([1d9f62e](https://github.com/dcc-mcp/dcc-cua/commit/1d9f62ef28b1bf816a012dc03b0a1c068a89cc3b))
+* **windows:** support guarded Shift + left drag in pixels_only ([85fc72d](https://github.com/dcc-mcp/dcc-cua/commit/85fc72d7b2a86094b580b67a514520b4359aafb2))
+* **windows:** support guarded Shift + left drag in pixels_only ([7d9f958](https://github.com/dcc-mcp/dcc-cua/commit/7d9f9585f1097ef3343c4ac4ab40d671360e64bf))
+
+
+### Bug Fixes
+
+* allow a bounded wait for Windows accessibility snapshots ([#650](https://github.com/dcc-mcp/dcc-cua/issues/650)) ([87ffb18](https://github.com/dcc-mcp/dcc-cua/commit/87ffb183a9532ad4af4b07e90c72201fc43073b7))
+* bound DCC-CUA update checks and release discovery ([efcc676](https://github.com/dcc-mcp/dcc-cua/commit/efcc67624e1042386a1aa7efee7a2257b722e067))
+* bound runtime discovery and stop at the first complete release ([3469871](https://github.com/dcc-mcp/dcc-cua/commit/346987152c942001f2e60b889648624f0b2a808c))
+* **browser-extension:** verify native host executable exists and refresh stale paths ([#660](https://github.com/dcc-mcp/dcc-cua/issues/660)) ([1cd64d0](https://github.com/dcc-mcp/dcc-cua/commit/1cd64d0f740095ebaed45aa19b5d5fda79c547e8))
+* **core:** drop deprecated capture_scope from start_session calls ([deb3bf6](https://github.com/dcc-mcp/dcc-cua/commit/deb3bf676d7854e5aa90fa6fa289eead977d7bfc))
+* emit extended scan codes for the left Windows key ([d36e2e6](https://github.com/dcc-mcp/dcc-cua/commit/d36e2e62d36d9652fab8fa0e47ede9207610a9ef))
+* **host:** keep Shift drag within pointer grant and Windows pixels_only ([c4394e9](https://github.com/dcc-mcp/dcc-cua/commit/c4394e95cd61b3140f842299739eb966db76f381))
+* **host:** scope Shift drag confirmation exemption to Windows pixels_only ([14333b8](https://github.com/dcc-mcp/dcc-cua/commit/14333b86a6f59862c720fd1b197b502c6cb0be2f))
+* integrate guarded Shift drag and scope Windows modifier tests ([2c28a4c](https://github.com/dcc-mcp/dcc-cua/commit/2c28a4c247883462aa3e710c8868be813890f901))
+* support Windows shortcuts and guarded modifier gestures ([34c9cfd](https://github.com/dcc-mcp/dcc-cua/commit/34c9cfdd8c8b0d6849088bb729f06d9283156b96))
+* verify input through disabled transparent overlays on Windows ([f65f6f7](https://github.com/dcc-mcp/dcc-cua/commit/f65f6f7afd09edd92f725cc059966b8db0173504))
+* verify Windows input through disabled transparent overlays ([eea7712](https://github.com/dcc-mcp/dcc-cua/commit/eea7712c44e51641147f915417116599bedd9a6f))
+* **windows:** gate Shift drag helper import on Windows ([73cc053](https://github.com/dcc-mcp/dcc-cua/commit/73cc053adf7023fcbe8cbf380d5efe809073f221))
+* **windows:** keep skipped held modifiers out of cleanup diagnostics ([ca6dec0](https://github.com/dcc-mcp/dcc-cua/commit/ca6dec0769b30a340f0845d14d6619093d4997dc))
+* **windows:** normalize timeline modifier aliases and preserve held modifiers ([358535d](https://github.com/dcc-mcp/dcc-cua/commit/358535d3d563b57332c1ee68e94b194ce982b52b))
+* **windows:** report unreleased modifiers after partial cleanup ([36be3b3](https://github.com/dcc-mcp/dcc-cua/commit/36be3b37e9085c2dcf3c1c3de38a27890be4332b))
+* **windows:** trim modifier names in timeline recording and align move schema ([e826653](https://github.com/dcc-mcp/dcc-cua/commit/e82665378506bbb4bfa469ef6f52a130ad7d99aa))
+
+
+### Performance Improvements
+
+* **core:** offer sequence-only live observation wake hints ([#643](https://github.com/dcc-mcp/dcc-cua/issues/643)) ([0c6e95a](https://github.com/dcc-mcp/dcc-cua/commit/0c6e95a313524b323649a45b1e2790c3e20c4891))
+* **host:** account for pre-dispatch cost in pixels_only click timing ([#645](https://github.com/dcc-mcp/dcc-cua/issues/645)) ([75a9885](https://github.com/dcc-mcp/dcc-cua/commit/75a9885990044067cc1155c36e99dd34b9a72f12))
+* **shm:** add nonblocking latest-frame mailbox offers ([3fb72fa](https://github.com/dcc-mcp/dcc-cua/commit/3fb72faa7bab8dedc35e6b56eb0267a7133ed1db))
+* **shm:** add nonblocking latest-frame mailbox offers ([eebe97a](https://github.com/dcc-mcp/dcc-cua/commit/eebe97aa5f73a554705901116c4b1f815a7437a6))
+
 ## [1.35.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.34.0...v1.35.0) (2026-12-21)
 
 
