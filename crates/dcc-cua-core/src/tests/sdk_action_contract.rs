@@ -15,7 +15,6 @@ pub(super) async fn native_sdk_inventory() -> Value {
             },
             host_owns_permission_ux: true,
             host_bundle_id: None,
-            claude_code_compatibility: false,
             prepare_desktop_environment: false,
             register_host_tools: None,
             authorization_host: None,
@@ -149,6 +148,51 @@ fn unsupported_linux_character_delay_is_explicitly_refused() {
                 .message
                 .contains("does not support type_chars delay_ms")
         );
+    }
+}
+
+/// Driver 0.85.0 removed the deprecated `capture_scope` argument from
+/// `start_session`; Host-managed sessions must only send schema-backed fields.
+#[rstest]
+#[tokio::test]
+async fn native_sdk_start_session_rejects_deprecated_capture_scope() {
+    let inventory = native_sdk_inventory().await;
+    let schema = tool_schema_from_inventory(&inventory, "start_session").unwrap();
+    let properties = schema["properties"].as_object().unwrap();
+    assert!(!properties.contains_key("capture_scope"));
+    for key in ["session", "cursor_theme", "cursor_motion", "cursor_badge"] {
+        assert!(properties.contains_key(key), "missing start_session.{key}");
+    }
+}
+
+/// Driver 0.85.0 replaced the packed browser engine with an event-driven
+/// BrowserState and a single policy-filtered raw CDP tool. Public browser
+/// methods remain stable through the thin DCC bridge over these three tools.
+#[rstest]
+#[tokio::test]
+async fn sdk_exposes_exact_browser_binding_and_raw_cdp() {
+    let inventory = native_sdk_inventory().await;
+    for (tool, fields) in [
+        (
+            "get_browser_state",
+            &["pid", "window_id", "refresh_target_id"][..],
+        ),
+        (
+            "browser_prepare",
+            &["pid", "window_id", "strategy", "delivery_mode"][..],
+        ),
+        (
+            "browser_cdp",
+            &["target_id", "tab_id", "method", "params", "delivery_mode"][..],
+        ),
+    ] {
+        let schema = tool_schema_from_inventory(&inventory, tool).unwrap();
+        for field in fields {
+            assert!(schema["properties"].get(*field).is_some(), "{tool}.{field}");
+        }
+    }
+    for removed in ["browser_navigate", "browser_activate_tab", "browser_click"] {
+        assert!(tool_schema_from_inventory(&inventory, removed).is_err());
     }
 }
 

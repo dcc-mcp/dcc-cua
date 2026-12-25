@@ -280,3 +280,185 @@ fn batch_move_foreground_loss_between_checks_also_refuses_activation() {
     .unwrap_err();
     assert_eq!(err.code, ComputerUseErrorCode::ForegroundActivationRefused);
 }
+
+#[cfg(windows)]
+#[rstest]
+#[tokio::test]
+async fn perform_batch_key_sequences_validates_action_contract_before_dispatch() {
+    let (mut session, calls) = counting_session();
+    session.pixel_observation_route = Some(PixelObservationRoute::ExplicitPixelsOnly);
+    let observation_id = session.observation.as_ref().unwrap().observation_id.clone();
+    let deadline = Some(Instant::now() + Duration::from_secs(5));
+    let invalid_modifiers = vec![ComputerUseAction {
+        action: "key_sequence".into(),
+        keys: vec!["S".into()],
+        modifiers: vec!["Ctrl".into()],
+        observation_id: Some(observation_id.clone()),
+        ..Default::default()
+    }];
+    let (done, err) = session
+        .perform_batch_key_sequences_with_deadline(&invalid_modifiers, deadline)
+        .await
+        .unwrap_err();
+    assert!(done.is_empty());
+    assert_eq!(err.code, ComputerUseErrorCode::InvalidAction);
+    assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
+
+    let empty_keys = vec![ComputerUseAction {
+        action: "key_sequence".into(),
+        keys: Vec::new(),
+        observation_id: Some(observation_id),
+        ..Default::default()
+    }];
+    let (done, err) = session
+        .perform_batch_key_sequences_with_deadline(&empty_keys, deadline)
+        .await
+        .unwrap_err();
+    assert!(done.is_empty());
+    assert_eq!(err.code, ComputerUseErrorCode::InvalidAction);
+    assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
+}
+
+#[rstest]
+#[case(false)]
+#[case(true)]
+#[tokio::test]
+async fn observed_input_gate_derives_session_status_from_session_state(#[case] active: bool) {
+    let (mut session, _calls) = counting_session();
+    session.active = active;
+    let error = session
+        .finish_observed_input_gate(Err(ComputerUseError::new(
+            ComputerUseErrorCode::InteractiveDesktopUnavailable,
+            "interactive desktop unavailable",
+        )
+        .with_details(ComputerUseErrorDetails {
+            phase: Some(ComputerUseErrorPhase::PreDispatch),
+            action_attempted: Some(false),
+            input_sent: Some(ComputerUseInputState::NotSent),
+            completion: Some(ComputerUseCompletionState::Known),
+            automatic_input: Some(false),
+            blind_retry: Some(false),
+            fresh_observation_required: Some(true),
+            ..Default::default()
+        })))
+        .unwrap_err();
+    let details = error.details.expect("desktop preflight details");
+    assert_eq!(details.session_remains_active, Some(active));
+    assert_eq!(details.local_session_invalidated, Some(false));
+    assert_eq!(details.input_sent, Some(ComputerUseInputState::NotSent));
+}
+
+#[rstest]
+fn local_mutation_attempt_preserves_pre_dispatch_and_post_alt_tap_desktop_details() {
+    let pre_dispatch = local_mutation_attempt_failure(
+        ComputerUseError::new(
+            ComputerUseErrorCode::InteractiveDesktopUnavailable,
+            "drag desktop gate refused",
+        )
+        .with_details(ComputerUseErrorDetails {
+            phase: Some(ComputerUseErrorPhase::PreDispatch),
+            action_attempted: Some(false),
+            input_sent: Some(ComputerUseInputState::NotSent),
+            completion: Some(ComputerUseCompletionState::Known),
+            automatic_input: Some(false),
+            blind_retry: Some(false),
+            fresh_observation_required: Some(true),
+            ..Default::default()
+        }),
+    );
+    let pre_details = pre_dispatch.details.expect("pre-dispatch details");
+    assert_eq!(pre_details.phase, Some(ComputerUseErrorPhase::PreDispatch));
+    assert_eq!(pre_details.action_attempted, Some(false));
+    assert_eq!(pre_details.input_sent, Some(ComputerUseInputState::NotSent));
+    assert_eq!(pre_details.blind_retry, Some(false));
+    assert_eq!(pre_details.fresh_observation_required, Some(true));
+
+    let post_alt_tap = local_mutation_attempt_failure(
+        ComputerUseError::new(
+            ComputerUseErrorCode::InteractiveDesktopUnavailable,
+            "desktop lost after alt tap",
+        )
+        .with_details(ComputerUseErrorDetails {
+            phase: Some(ComputerUseErrorPhase::ActivationDispatch),
+            action_attempted: Some(false),
+            focus_mutation_attempted: Some(true),
+            input_sent: Some(ComputerUseInputState::Sent),
+            completion: Some(ComputerUseCompletionState::Unknown),
+            effect_unknown: Some(true),
+            automatic_input: Some(false),
+            blind_retry: Some(false),
+            fresh_observation_required: Some(true),
+            ..Default::default()
+        }),
+    );
+    let post_details = post_alt_tap.details.expect("post-alt-tap details");
+    assert_eq!(
+        post_details.phase,
+        Some(ComputerUseErrorPhase::ActivationDispatch)
+    );
+    assert_eq!(post_details.input_sent, Some(ComputerUseInputState::Sent));
+    assert_eq!(
+        post_details.completion,
+        Some(ComputerUseCompletionState::Unknown)
+    );
+    assert_eq!(post_details.effect_unknown, Some(true));
+
+    let activation_post_alt_tap = local_activation_attempt_failure(
+        ComputerUseError::new(
+            ComputerUseErrorCode::InteractiveDesktopUnavailable,
+            "desktop lost after alt tap",
+        )
+        .with_details(ComputerUseErrorDetails {
+            phase: Some(ComputerUseErrorPhase::ActivationDispatch),
+            input_sent: Some(ComputerUseInputState::Sent),
+            ..Default::default()
+        }),
+    );
+    let act_details = activation_post_alt_tap
+        .details
+        .expect("activation post-alt-tap details");
+    assert_eq!(act_details.input_sent, Some(ComputerUseInputState::Sent));
+    assert_eq!(
+        act_details.completion,
+        Some(ComputerUseCompletionState::Unknown)
+    );
+    assert_eq!(act_details.effect_unknown, Some(true));
+
+    // Producer-shaped PostInput(ForegroundActivationRefused) without an explicit
+    // action_attempted=false must still retain ActivationDispatch/Sent/Unknown.
+    let mut no_action_attempted = ComputerUseErrorDetails {
+        phase: Some(ComputerUseErrorPhase::ActivationDispatch),
+        focus_mutation_attempted: Some(true),
+        input_sent: Some(ComputerUseInputState::Sent),
+        completion: Some(ComputerUseCompletionState::Unknown),
+        effect_unknown: Some(true),
+        automatic_input: Some(false),
+        blind_retry: Some(false),
+        fresh_observation_required: Some(true),
+        ..Default::default()
+    };
+    no_action_attempted.action_attempted = None;
+    let preserved = local_mutation_attempt_failure(
+        ComputerUseError::new(
+            ComputerUseErrorCode::ForegroundActivationRefused,
+            "target refused activation after alt tap",
+        )
+        .with_details(no_action_attempted),
+    );
+    let preserved_details = preserved
+        .details
+        .expect("post-input activation refusal details");
+    assert_eq!(
+        preserved_details.phase,
+        Some(ComputerUseErrorPhase::ActivationDispatch)
+    );
+    assert_eq!(
+        preserved_details.input_sent,
+        Some(ComputerUseInputState::Sent)
+    );
+    assert_eq!(
+        preserved_details.completion,
+        Some(ComputerUseCompletionState::Unknown)
+    );
+    assert_eq!(preserved_details.effect_unknown, Some(true));
+}

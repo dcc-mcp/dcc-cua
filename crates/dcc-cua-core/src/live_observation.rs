@@ -1,7 +1,7 @@
 #[cfg(any(not(windows), test))]
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use dcc_cua_interrupt::{interrupt_generation, interrupt_generation_changed};
@@ -193,6 +193,8 @@ impl LiveObservationFence {
 
 #[derive(Debug)]
 pub(crate) struct LiveObservationFrame {
+    #[cfg(target_os = "linux")]
+    pub(crate) x11: Option<(crate::window_target::WindowTarget, Value)>,
     sequence: u64,
     bgra: Arc<[u8]>,
     encoded_png: Option<Vec<u8>>,
@@ -201,9 +203,20 @@ pub(crate) struct LiveObservationFrame {
     captured_at_ms: u128,
     captured_at: Instant,
     provenance: FrameCaptureProvenance,
+    rgb_digest: OnceLock<u64>,
 }
 
 impl LiveObservationFrame {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn with_x11_proof(
+        mut self,
+        target: crate::window_target::WindowTarget,
+        proof: Value,
+    ) -> Self {
+        self.x11 = Some((target, proof));
+        self
+    }
+
     pub(crate) fn new(
         sequence: u64,
         bgra: impl Into<Arc<[u8]>>,
@@ -224,6 +237,9 @@ impl LiveObservationFrame {
                 }),
             captured_at,
             provenance: FrameCaptureProvenance::Portable,
+            #[cfg(target_os = "linux")]
+            x11: None,
+            rgb_digest: OnceLock::new(),
         }
     }
 
@@ -260,6 +276,20 @@ impl LiveObservationFrame {
 
     pub(crate) fn encoded_png(&self) -> Option<&[u8]> {
         self.encoded_png.as_deref()
+    }
+
+    pub(crate) fn cached_rgb_digest(&self) -> Option<u64> {
+        self.rgb_digest.get().copied()
+    }
+
+    pub(crate) fn rgb_digest(&self) -> u64 {
+        *self
+            .rgb_digest
+            .get_or_init(|| dcc_cua_protocol::visual_servo::bgra_rgb_digest(&self.bgra))
+    }
+
+    pub(crate) fn seed_rgb_digest(&self, digest: u64) {
+        let _ = self.rgb_digest.set(digest);
     }
 
     pub(crate) fn shared_bgra(&self) -> Arc<[u8]> {
@@ -788,6 +818,7 @@ pub(crate) struct CachedLivePng {
     pub(crate) frame: Arc<LiveObservationFrame>,
     pub(crate) dimensions: (u32, u32),
     pub(crate) rgb: bool,
+    pub(crate) source_digest: u64,
     pub(crate) digest: u64,
     pub(crate) png: Arc<[u8]>,
 }
@@ -798,7 +829,10 @@ pub(crate) type EncodedPngCache = Arc<Mutex<Option<CachedLivePng>>>;
 // withdraw an unconsumed request.
 #[cfg(windows)]
 #[derive(Default, Clone)]
-struct FrameRefresh(Arc<AtomicBool>);
+struct FrameRefresh {
+    requested: Arc<AtomicBool>,
+    wake: Arc<Mutex<Option<dcc_cua_platform_windows::FrameWakeHandle>>>,
+}
 
 #[cfg(windows)]
 impl FrameRefresh {
@@ -817,11 +851,25 @@ impl FrameRefresh {
     }
 
     fn is_requested(&self) -> bool {
-        self.0.load(Ordering::Acquire)
+        self.requested.load(Ordering::Acquire)
     }
 
     fn take(&self) -> bool {
-        self.0.swap(false, Ordering::AcqRel)
+        self.requested.swap(false, Ordering::AcqRel)
+    }
+
+    fn set_wake(&self, sender: Option<dcc_cua_platform_windows::FrameWakeHandle>) {
+        if let Ok(mut guard) = self.wake.lock() {
+            *guard = sender;
+        }
+    }
+
+    fn notify_wake(&self) {
+        if let Ok(guard) = self.wake.lock()
+            && let Some(sender) = guard.as_ref()
+        {
+            sender.notify_wake();
+        }
     }
 
     async fn while_waiting<T>(
@@ -840,8 +888,9 @@ impl FrameRefresh {
             biased;
             result = &mut ready => result,
             _ = tokio::time::sleep(delay) => {
-                self.0.store(true, Ordering::Release);
-                let _guard = Pending(&self.0);
+                self.requested.store(true, Ordering::Release);
+                self.notify_wake();
+                let _guard = Pending(&self.requested);
                 ready.await
             }
         }
@@ -868,6 +917,125 @@ pub(crate) struct LiveObservation {
 }
 
 impl LiveObservation {
+    #[cfg(target_os = "linux")]
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) async fn start_x11<F, Fut>(
+        request: &ComputerUseLiveObservationStartRequest,
+        authorization: Option<Arc<dcc_cua_showcase::RecordingAuthorization>>,
+        capture: F,
+    ) -> ComputerUseResult<Self>
+    where
+        F: Fn(u64, Instant, Option<Arc<dcc_cua_showcase::RecordingAuthorization>>) -> Fut
+            + Send
+            + 'static,
+        Fut: std::future::Future<Output = ComputerUseResult<LiveObservationFrame>> + Send,
+    {
+        let mut stream = Self::start_x11_unchecked(request, authorization, capture)?;
+        match stream.wait_for_first_frame().await {
+            Ok(()) => Ok(stream),
+            Err(error) => {
+                // Never drop the stream here: Drop keeps the worker alive so
+                // an admitted native read can release its authorization.
+                let state = stream.stop().await;
+                if state["cleanup_complete"] != true {
+                    return Err(capture_error(format!(
+                        "{error}; live X11 producer cleanup is pending"
+                    )));
+                }
+                Err(error)
+            }
+        }
+    }
+
+    /// Create the producer without awaiting its first frame.
+    ///
+    /// A session must retain this value before waiting. If the caller's start
+    /// future is canceled while the first native read is in flight, the
+    /// session can then stop the retained producer and report its cleanup
+    /// receipt instead of treating an unowned read as already cleaned up.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn start_x11_unchecked<F, Fut>(
+        request: &ComputerUseLiveObservationStartRequest,
+        authorization: Option<Arc<dcc_cua_showcase::RecordingAuthorization>>,
+        capture: F,
+    ) -> ComputerUseResult<Self>
+    where
+        F: Fn(u64, Instant, Option<Arc<dcc_cua_showcase::RecordingAuthorization>>) -> Fut
+            + Send
+            + 'static,
+        Fut: std::future::Future<Output = ComputerUseResult<LiveObservationFrame>> + Send,
+    {
+        request.validate()?;
+        let stream_id = LIVE_OBSERVATION_STREAM_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let (sender, receiver) = watch::channel(LiveObservationStatus::default());
+        let fps = request.fps;
+        let shutdown = LiveObservationShutdown::default();
+        let stop = shutdown.clone();
+        let generation = interrupt_generation();
+        let task = tokio::spawn(async move {
+            let mut seq = 0;
+            while !stop.is_requested()
+                && !sender.is_closed()
+                && !interrupt_generation_changed(generation, interrupt_generation())
+            {
+                let start = Instant::now();
+                seq += 1;
+                // The native closure owns its admission and drops it before the
+                // blocking thread returns, so revocation cannot deadlock a
+                // current-thread runtime even if the async owner is never polled.
+                let result = capture(seq, start, authorization.clone()).await;
+                if stop.is_requested()
+                    || interrupt_generation_changed(generation, interrupt_generation())
+                {
+                    break;
+                }
+                let frame = match result {
+                    Ok(frame) => frame,
+                    Err(error) => {
+                        sender.send_modify(|state| {
+                            state.record_terminal_error(&error);
+                            state.latest = None;
+                        });
+                        break;
+                    }
+                };
+                // The blocking closure released its admission before returning,
+                // so revalidate before publishing to avoid serving a frame from
+                // a revoked or expired recording authorization.
+                let publish =
+                    with_portable_capture_authorization(authorization.as_deref(), &sender, || {
+                        sender.send_modify(|state| {
+                            state.publish_frame(frame, start.elapsed(), "x11-get-image-exact");
+                        });
+                    });
+                if publish.is_none() {
+                    break;
+                }
+                tokio::select! {
+                    ()=stop.cancelled()=>break,
+                    ()=tokio::time::sleep(frame_interval(fps).saturating_sub(start.elapsed()))=>{}
+                }
+            }
+        });
+        Ok(Self {
+            stream_id,
+            fps,
+            max_dimension: request.max_dimension,
+            decision_boundary: None,
+            receiver,
+            shutdown,
+            task,
+            encoded_cache: Arc::new(Mutex::new(None)),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) async fn wait_for_first_frame(&mut self) -> ComputerUseResult<()> {
+        wait_for_latest_frame(&mut self.receiver, None, FIRST_FRAME_TIMEOUT)
+            .await
+            .map(|_| ())
+    }
+
     pub(crate) async fn start(
         driver: ComputerUseDriver,
         session_id: String,
@@ -1093,6 +1261,123 @@ impl LiveObservation {
         self.select_fresh(sequence, requested_at, false).await
     }
 
+    /// Synchronize a completed input mutation against the first post-input
+    /// compositor frame matching `fence` (`DisplayFrameFence`).
+    #[allow(dead_code)]
+    pub(crate) async fn wait_for_display_fence(
+        &mut self,
+        fence: dcc_cua_protocol::display_fence::DisplayFrameFence,
+        input_completed_at: Instant,
+    ) -> ComputerUseResult<dcc_cua_protocol::display_fence::DisplayFenceOutcome> {
+        use dcc_cua_protocol::display_fence::{
+            DisplayFenceEvaluation, DisplayFenceInvalidation, DisplayFenceOutcome,
+            DisplayFenceWaitReason, DisplayFrameCandidate,
+        };
+        fence.validate().map_err(|error| {
+            ComputerUseError::new(ComputerUseErrorCode::InvalidAction, error.to_string())
+        })?;
+        let started = Instant::now();
+        let deadline = tokio::time::Instant::now() + Duration::from_millis(fence.max_wait_ms);
+        let started_interrupt = interrupt_generation();
+        let mut saw_post_input_unchanged = false;
+        let mut last_sequence = fence.min_sequence;
+
+        loop {
+            if interrupt_generation_changed(started_interrupt, interrupt_generation()) {
+                return Ok(DisplayFenceOutcome::Invalidated {
+                    reason: DisplayFenceInvalidation::UserInterrupted,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                });
+            }
+            let (candidate, invalidated) = {
+                let status = self.receiver.borrow_and_update();
+                if status.terminal_reason.is_some() {
+                    (None, Some(DisplayFenceInvalidation::SourceStopped))
+                } else if status.pause_reason.is_some() {
+                    (None, Some(DisplayFenceInvalidation::SourcePaused))
+                } else if self.stream_id != fence.stream_id {
+                    (None, Some(DisplayFenceInvalidation::StreamReplaced))
+                } else if let Some(frame) = status.latest.as_ref() {
+                    last_sequence = frame.sequence();
+                    let wgc_timing = frame.wgc_timing();
+                    let compositor_time_100ns = wgc_timing.map(|t| t.compositor_time_100ns);
+                    let calibration_uncertainty_100ns =
+                        wgc_timing.map_or(0, |t| (t.capture_uncertainty().as_nanos() / 100) as i64);
+                    let rgb_digest =
+                        if fence.require_pixel_change || fence.baseline_rgb_digest.is_some() {
+                            Some(frame.rgb_digest())
+                        } else {
+                            frame.cached_rgb_digest()
+                        };
+                    (
+                        Some(DisplayFrameCandidate {
+                            stream_id: self.stream_id,
+                            sequence: frame.sequence(),
+                            compositor_time_100ns,
+                            calibration_uncertainty_100ns,
+                            fallback_captured_after_input: frame.captured_after(input_completed_at),
+                            rgb_digest,
+                        }),
+                        None,
+                    )
+                } else {
+                    (None, None)
+                }
+            };
+
+            if let Some(reason) = invalidated {
+                return Ok(DisplayFenceOutcome::Invalidated {
+                    reason,
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                });
+            }
+            if let Some(candidate) = candidate {
+                match fence.evaluate(candidate) {
+                    DisplayFenceEvaluation::Satisfied(receipt) => {
+                        return Ok(DisplayFenceOutcome::Satisfied {
+                            receipt,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                        });
+                    }
+                    DisplayFenceEvaluation::Invalidated { reason } => {
+                        return Ok(DisplayFenceOutcome::Invalidated {
+                            reason,
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                        });
+                    }
+                    DisplayFenceEvaluation::Waiting { reason } => {
+                        if reason == DisplayFenceWaitReason::PixelsUnchanged {
+                            saw_post_input_unchanged = true;
+                        }
+                    }
+                }
+            }
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(DisplayFenceOutcome::TimedOut {
+                    elapsed_ms: started.elapsed().as_millis() as u64,
+                    last_sequence,
+                    saw_post_input_frame_without_change: saw_post_input_unchanged,
+                });
+            }
+            match tokio::time::timeout_at(deadline, self.receiver.changed()).await {
+                Ok(Ok(())) => {}
+                Ok(Err(_)) => {
+                    return Ok(DisplayFenceOutcome::Invalidated {
+                        reason: DisplayFenceInvalidation::SourceStopped,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    });
+                }
+                Err(_) => {
+                    return Ok(DisplayFenceOutcome::TimedOut {
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                        last_sequence,
+                        saw_post_input_frame_without_change: saw_post_input_unchanged,
+                    });
+                }
+            }
+        }
+    }
+
     async fn select_fresh(
         &mut self,
         sequence: Option<u64>,
@@ -1234,6 +1519,11 @@ impl LiveObservation {
         self.max_dimension
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn update_max_dimension(&mut self, max_dimension: u32) {
+        self.max_dimension = max_dimension;
+    }
+
     pub(crate) async fn stop(mut self) -> Value {
         self.shutdown.request();
         let joined = (&mut self.task).await;
@@ -1322,15 +1612,20 @@ fn with_portable_capture_authorization<T>(
         None => Ok(work()),
     };
     if result.is_err() {
-        sender.send_modify(|status| {
-            status.record_terminal_error(&ComputerUseError::new(
-                ComputerUseErrorCode::InvalidAction,
-                "live capture task authorization expired or was revoked",
-            ));
-            status.latest = None;
-        });
+        record_portable_authorization_error(sender);
     }
     result.ok()
+}
+
+#[cfg(any(not(windows), test))]
+fn record_portable_authorization_error(sender: &watch::Sender<LiveObservationStatus>) {
+    sender.send_modify(|status| {
+        status.record_terminal_error(&ComputerUseError::new(
+            ComputerUseErrorCode::InvalidAction,
+            "live capture task authorization expired or was revoked",
+        ));
+        status.latest = None;
+    });
 }
 
 #[cfg(not(windows))]
@@ -1497,7 +1792,10 @@ fn capture_error(error: impl std::fmt::Display) -> ComputerUseError {
 impl Drop for LiveObservation {
     fn drop(&mut self) {
         self.shutdown.request();
-        self.task.abort();
+        // Do not abort the async owner. Its blocking native read owns the
+        // RecordingAdmission and releases it before returning, so lease
+        // revocation cannot acknowledge before that read finishes. The
+        // shutdown flag prevents publication after the owner notices it.
     }
 }
 

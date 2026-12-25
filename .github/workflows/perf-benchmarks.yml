@@ -1,0 +1,118 @@
+name: Performance Benchmarks
+
+on:
+  pull_request:
+    paths:
+      - "crates/**"
+      - "benchmarks/**"
+      - "scripts/cua_latency.py"
+      - "scripts/measure_wgc_input.py"
+      - "scripts/run_perf_benchmarks.py"
+      - "scripts/test_run_perf_benchmarks.py"
+      - ".github/workflows/perf-benchmarks.yml"
+  push:
+    branches: [main]
+    paths:
+      - "crates/**"
+      - "benchmarks/**"
+      - "scripts/cua_latency.py"
+      - "scripts/measure_wgc_input.py"
+      - "scripts/run_perf_benchmarks.py"
+      - "scripts/test_run_perf_benchmarks.py"
+      - ".github/workflows/perf-benchmarks.yml"
+  workflow_dispatch:
+    inputs:
+      trials:
+        description: "Cold protocol trials per platform (default: 30; use 100 for tail p95)"
+        required: false
+        default: "30"
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-benchmarks-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  headless-benchmarks:
+    name: headless-benchmarks (${{ matrix.os }}, ${{ matrix.platform }})
+    # macOS runners can spend most of the job budget in the hosted-runner
+    # queue before the release build starts. Keep the Linux and Windows budget
+    # unchanged while giving the macOS lane enough time to execute its bounded
+    # benchmark suite.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos-') && 60 || 30 }}
+    strategy:
+      fail-fast: false
+      # Hosted macOS benchmark capacity is not deterministic for PR queues, so
+      # the optional macOS benchmark lane is expanded only on main/manual runs.
+      # Core CI still covers macOS arm64 on pull requests.
+      matrix:
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"ubuntu-latest","platform":"linux-x86_64"},{"os":"windows-latest","platform":"windows-x86_64"}]' || '[{"os":"ubuntu-latest","platform":"linux-x86_64"},{"os":"windows-latest","platform":"windows-x86_64"},{"os":"macos-15","platform":"macos-aarch64","arch":"arm64"}]') }}
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - if: startsWith(matrix.os, 'macos-')
+        uses: ./.github/actions/select-macos-toolchain
+        with:
+          expected-runner: ${{ matrix.os }}
+          expected-arch: ${{ matrix.arch }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.95.0
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: perf-benchmarks
+      - if: matrix.os == 'ubuntu-latest'
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libgtk-3-dev libx11-dev libxi-dev libxtst-dev
+      - if: startsWith(matrix.os, 'macos-')
+        shell: bash
+        run: |
+          swiftc_path="$(xcrun --find swiftc)"
+          swift_runtime="$(cd "$(dirname "$swiftc_path")/../lib/swift/macosx" && pwd)"
+          echo "DYLD_LIBRARY_PATH=${swift_runtime}:/usr/lib/swift${DYLD_LIBRARY_PATH:+:$DYLD_LIBRARY_PATH}" >> "$GITHUB_ENV"
+      - name: Verify benchmark and policy gate unit tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          python -B -m unittest scripts.test_cua_latency scripts.test_run_perf_benchmarks
+          PYTHONPATH=scripts python -B -m unittest test_measure_wgc_input
+          python -B -m unittest discover -s benchmarks/cua-bench/bazaar-adaptive-encounter -p "test_*.py"
+      - name: Build release CLI and microbenchmark binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p dcc-cua-cli
+          cargo build --release --locked -p dcc-cua-core --example perf_bench
+          cargo build --release --locked -p dcc-cua-shm --example shm_bench
+      - name: Run headless performance benchmark suite
+        shell: bash
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          TRIALS: ${{ inputs.trials || '30' }}
+        run: |
+          set -euo pipefail
+          ext=""
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            ext=".exe"
+          fi
+          mkdir -p artifacts/perf-benchmarks
+          python -B scripts/run_perf_benchmarks.py \
+            --binary "target/release/dcc-cua${ext}" \
+            --perf-bench "target/release/examples/perf_bench${ext}" \
+            --shm-bench "target/release/examples/shm_bench${ext}" \
+            --trials "$TRIALS" \
+            --warm-samples 10 \
+            --output "artifacts/perf-benchmarks/${PLATFORM}.json" \
+            --markdown-output "artifacts/perf-benchmarks/${PLATFORM}.md"
+          cat "artifacts/perf-benchmarks/${PLATFORM}.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload benchmark results
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: perf-benchmarks-${{ matrix.platform }}
+          path: artifacts/perf-benchmarks/
+          if-no-files-found: error
+          retention-days: 14

@@ -21,6 +21,22 @@ metadata:
 
 # General DCC-CUA router
 
+## Runtime installation prerequisite
+
+This plugin/Skill ships instructions and metadata only — not the `dcc-cua`
+binary. Do not build from source or duplicate installer steps; follow the
+single canonical guides:
+
+- **CLI & runtime (`dccmcp components ensure dcc-cua`)**:
+  [dcc-cua install guide](https://github.com/dcc-mcp/dcc-cua#install-and-enable-the-official-cli)
+- **Shared Agent Skills** (Claude Code, Codex, Antigravity, Cursor, CodeBuddy,
+  WorkBuddy, etc.):
+  [dcc-mcp-agent-plugins install guide](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install)
+
+For in-place runtime updates, use `dcc-cua update --apply` (default policy:
+`ask`). Use `dccmcp` as the primary CLI name (`dcc-mcp-cli` is a compatibility
+alias only).
+
 Use this installed skill as the default entry point for general application UI
 work. It applies to DCC interfaces, browsers, forms, native applications, and
 independent background controls. Workflow-specific skills add guidance only

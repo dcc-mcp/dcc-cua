@@ -454,17 +454,26 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     }
   }
   $children = [Collections.Generic.List[object]]::new()
-  if ($depth -lt $payload.max_depth -and $script:nodeCount -lt $payload.max_nodes) {
+  if ($depth -lt (Snapshot-Max-Depth) -and $script:nodeCount -lt $payload.max_nodes) {
     try {
       $items = $element.FindAll($ChildScope, $TrueCondition)
       for ($i = 0; $i -lt $items.Count; $i++) {
-        if ($script:nodeCount -ge $payload.max_nodes) { break }
+        if ($script:nodeCount -ge $payload.max_nodes) {
+          $script:snapshotTruncated = $true
+          break
+        }
         $child = $items.Item($i)
         # Chrome scope intentionally omits web Document content.
         if ($script:snapshotScope -eq "chrome" -and (Is-Document-Element $child)) { continue }
         $children.Add((Element-Raw $child ($depth + 1) "$path.$i" $effectivePolicyContext))
       }
-    } catch {}
+    } catch {
+      $script:snapshotTruncated = $true
+    }
+  } else {
+    # Do not query children past the budget, even to check for a leaf.
+    # A skipped subtree can contain a duplicate of a projected control.
+    $script:snapshotTruncated = $true
   }
   $policyCategory = Control-Policy-Category-From-Facts $policyFacts
   return [ordered]@{
@@ -851,27 +860,70 @@ function Should-Include-Related-Popup-From-Facts($facts) {
 
 function Find-Related-Popup-Roots([System.Windows.Automation.AutomationElement]$root) {
   $popups = @()
-  if ($null -eq $root) { return $popups }
+  if ($null -eq $root) {
+    $script:snapshotTruncated = $true
+    return $popups
+  }
   try {
     $rootHandle = [IntPtr]::new([long]$root.Current.NativeWindowHandle)
-    if ($rootHandle -eq [IntPtr]::Zero) { return $popups }
+    if ($rootHandle -eq [IntPtr]::Zero) {
+      $script:snapshotTruncated = $true
+      return $popups
+    }
     $expectedPid = [DccMcpNativeUi]::ResolveRealWindowProcessId($rootHandle)
     if ($expectedPid -eq 0) { $expectedPid = [uint32]$root.Current.ProcessId }
-    if ($expectedPid -eq 0) { return $popups }
-    $handles = [DccMcpNativeUi]::EnumRelatedPopupHandles($rootHandle, $expectedPid)
+    if ($expectedPid -eq 0) {
+      $script:snapshotTruncated = $true
+      return $popups
+    }
+    $enumeration = [DccMcpNativeUi]::EnumRelatedPopupHandles($rootHandle, $expectedPid)
+    if ($enumeration.Truncated) { $script:snapshotTruncated = $true }
+    $handles = $enumeration.Handles
     foreach ($popupHandle in $handles) {
       if ($popupHandle -eq [IntPtr]::Zero -or $popupHandle -eq $rootHandle) { continue }
       try {
         $popupEl = [System.Windows.Automation.AutomationElement]::FromHandle($popupHandle)
-        if ($null -eq $popupEl) { continue }
+        if ($null -eq $popupEl) {
+          $script:snapshotTruncated = $true
+          continue
+        }
         $popupRealPid = [DccMcpNativeUi]::ResolveRealWindowProcessId($popupHandle)
+        if ($popupRealPid -eq 0) {
+          $script:snapshotTruncated = $true
+          continue
+        }
         if ($popupRealPid -ne $expectedPid) { continue }
         if ($null -ne (Denied-Target-Reason $popupEl)) { continue }
         $popups += $popupEl
-      } catch {}
+      } catch {
+        $script:snapshotTruncated = $true
+      }
     }
-  } catch {}
+  } catch {
+    $script:snapshotTruncated = $true
+  }
   return $popups
+}
+
+function Get-Raw-Tree-Depth($node) {
+  if ($null -eq $node) { return 0 }
+  $children = @($node.children)
+  if ($children.Count -eq 0) { return 1 }
+  $maxChildDepth = 0
+  foreach ($child in $children) {
+    $maxChildDepth = [Math]::Max($maxChildDepth, (Get-Raw-Tree-Depth $child))
+  }
+  return 1 + $maxChildDepth
+}
+
+function Snapshot-Max-Depth() {
+  if ($null -ne $script:effectiveMaxDepth) { return $script:effectiveMaxDepth }
+  return [int]$payload.max_depth
+}
+
+function Test-Raw-Tree-Serialization-Risk($rawRoot, [int]$rootCount) {
+  $serializationDepth = (2 * (Get-Raw-Tree-Depth $rawRoot)) + $(if ($rootCount -gt 1) { 1 } else { 0 })
+  return $serializationDepth -ge 99
 }
 
 function Find-Scoped-Root() {
@@ -1163,6 +1215,41 @@ function Check-ElementEnabled($element) {
     }
   }
   return @{ ok = $true }
+}
+
+function Get-Native-Edit-Preparation-Route($info, $rootInfo, [long]$expectedHandle, [bool]$valuePatternAvailable, [bool]$canSetNativeEditText) {
+  # Identity drift invalidates the confirmed target. Properties that only make
+  # the fast path unsuitable continue through ordinary UIA.
+  if ([bool]$info.IsPassword -or [string]$info.ClassName -cne "Edit" -or
+      [int]$info.ProcessId -ne [int]$rootInfo.ProcessId -or
+      [long]$info.NativeWindowHandle -ne $expectedHandle) {
+    return @{ok = $false; error = "stale_observation"; message = "Native Edit identity changed."}
+  }
+  if (-not [bool]$info.IsEnabled -or -not [bool]$rootInfo.IsEnabled -or
+      [bool]$info.IsOffscreen -or
+      ($info.ControlType -ne [System.Windows.Automation.ControlType]::Edit -and
+       $info.ControlType -ne [System.Windows.Automation.ControlType]::Pane) -or
+      -not $canSetNativeEditText) {
+    return @{ok = $true; route = "uia_act"}
+  }
+  if ($valuePatternAvailable) {
+    return @{ok = $true; route = "value_pattern"}
+  }
+  return @{ok = $true; route = "native_edit"; handle = [long]$info.NativeWindowHandle; pid = [int]$info.ProcessId}
+}
+
+function Get-Native-Edit-Preparation-Route-From-Facts($facts) {
+  $info = [pscustomobject]@{
+    IsPassword = [bool]$facts.is_password; ClassName = [string]$facts.class_name
+    ProcessId = [int]$facts.process_id; NativeWindowHandle = [long]$facts.native_window_handle
+    IsEnabled = [bool]$facts.enabled; IsOffscreen = [bool]$facts.offscreen
+    ControlType = [string]$facts.control_type
+  }
+  $root = [pscustomobject]@{ ProcessId = [int]$facts.root_process_id; IsEnabled = [bool]$facts.root_enabled }
+  if ($info.ControlType -eq "ControlType.Edit") { $info.ControlType = [System.Windows.Automation.ControlType]::Edit }
+  elseif ($info.ControlType -eq "ControlType.Pane") { $info.ControlType = [System.Windows.Automation.ControlType]::Pane }
+  else { $info.ControlType = [System.Windows.Automation.ControlType]::Document }
+  return Get-Native-Edit-Preparation-Route $info $root ([long]$facts.expected_handle) ([bool]$facts.value_pattern) ([bool]$facts.can_set)
 }
 
 function Format-ActActionResponse($actionResult, $beforeFocus, $target) {
@@ -2015,6 +2102,9 @@ function Invoke-UiaRequest($requestPayload) {
         "native_edit_set_text_allowed" {
           return @{ok = $true; result = Native-Edit-SetText-Allowed-From-Facts $requestPayload.facts}
         }
+        "native_edit_prepare_route" {
+          return @{ok = $true; result = Get-Native-Edit-Preparation-Route-From-Facts $requestPayload.facts}
+        }
         "evaluate_set_text_readback" {
           return @{ok = $true; result = Evaluate-SetText-Readback-From-Facts $requestPayload.facts}
         }
@@ -2052,6 +2142,12 @@ function Invoke-UiaRequest($requestPayload) {
     $script:scopeError = $null
     $script:rootTraversalStarted = $false
     $script:nodeCount = 0
+    $script:snapshotTruncated = $false
+    $requestedMaxDepth = [int]$requestPayload.max_depth
+    $script:effectiveMaxDepth = [Math]::Min($requestedMaxDepth, 40)
+    if ($requestedMaxDepth -gt $script:effectiveMaxDepth) {
+      $script:snapshotTruncated = $true
+    }
     $script:snapshotCached = $false
     $root = Find-Scoped-Root
     if ($null -eq $root) {
@@ -2067,7 +2163,7 @@ function Invoke-UiaRequest($requestPayload) {
     if ($null -ne $deniedTargetReason) {
       return @{ok = $false; error = "permission_denied"; message = $deniedTargetReason}
     }
-    if ($payload.mode -eq "act") {
+    if ($payload.mode -eq "act" -or $payload.mode -eq "prepare_native_edit") {
       $controlId = [string]$payload.action.control_id
       $cacheKey = Control-Cache-Key $controlId
       $cachedPath = $script:controlPathCache[$cacheKey]
@@ -2118,6 +2214,18 @@ function Invoke-UiaRequest($requestPayload) {
       if ($null -ne $deniedActionTargetReason) {
         return @{ok = $false; error = "permission_denied"; message = $deniedActionTargetReason}
       }
+      # No input on this path. Apply all normal live UIA policy checks above,
+      # then authorize only the direct native Edit fallback for this request.
+      if ($payload.mode -eq "prepare_native_edit") {
+        $info = $target.Current
+        $handle = [IntPtr]::new([long]$info.NativeWindowHandle)
+        if ($payload.action.action -ne "set_text" -or $payload.action.delivery_mode -ne "background") {
+          return @{ok = $true; route = "uia_act"}
+        }
+        $pattern = $null
+        $hasValuePattern = $target.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)
+        return Get-Native-Edit-Preparation-Route $info $root.Current ([long]$payload.expected_fence.native_window_handle) $hasValuePattern ([DccMcpNativeUi]::CanSetNativeEditText($handle, [uint32]$info.ProcessId))
+      }
       $actionResult = Invoke-Action -element $target -scopedRoot $root
       return Format-ActActionResponse $actionResult $beforeFocus $target
     }
@@ -2157,6 +2265,7 @@ function Invoke-UiaRequest($requestPayload) {
           $cachedPopup = $relatedPopupRoots[$pIdx].GetUpdatedCache($SnapshotCacheRequest)
           $rawRoots += Element-Raw $cachedPopup 0 ("popup-$pIdx") (Get-Maya-Plugin-Warning-Context $relatedPopupRoots[$pIdx])
         } catch {
+          $script:snapshotTruncated = $true
           continue
         }
       }
@@ -2178,11 +2287,19 @@ function Invoke-UiaRequest($requestPayload) {
         children = $rawRoots
       }
     }
+    # ConvertTo-Json uses two nesting levels per UIA node.  At this boundary a
+    # deep tree can be silently replaced by a string before Rust sees it, so
+    # mark the snapshot incomplete before serialization rather than allowing a
+    # missing duplicate control to pass the fail-closed checks.
+    if (Test-Raw-Tree-Serialization-Risk $rawRoot $rawRoots.Count) {
+      $script:snapshotTruncated = $true
+    }
     $response = @{
       ok = $true
       root = $rawRoot
       focus_runtime_id = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
       node_count = $script:nodeCount
+      truncated = $script:snapshotTruncated
       related_popup_count = $relatedPopupRoots.Count
     }
     foreach ($key in @("document_title", "document_url", "focused_element", "selected_elements")) {
@@ -2234,6 +2351,6 @@ while ($true) {
     $response = @{ok = $false; error = "backend_error"; message = $_.Exception.Message}
   }
   $response.protocol_version = $ProtocolVersion
-  [Console]::Out.WriteLine(($response | ConvertTo-Json -Depth 64 -Compress))
+  [Console]::Out.WriteLine(($response | ConvertTo-Json -Depth 100 -Compress))
   [Console]::Out.Flush()
 }

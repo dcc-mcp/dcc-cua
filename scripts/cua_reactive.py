@@ -88,22 +88,44 @@ class Control:
         )
 
 
-def assess_controls(root: dict, goals: tuple[Control, ...]) -> Step:
+def assess_controls(
+    root: dict, goals: tuple[Control, ...], *, max_nodes: int | None = None
+) -> Step:
     """Check a whole set at once. Never treat an omitted or hidden node as success."""
     if (
         not goals
+        or not isinstance(root, dict)
         or root.get("degraded")
+        or root.get("truncated", False) is not False
+        or (root.get("backend") == "windows_uia" and "truncated" not in root)
         or root.get("accessibility_available") is False
         or "diff" in root
         or not isinstance(root.get("elements"), list)
     ):
         return Step.REVIEW
+    if max_nodes is not None or "projection" in root:
+        # As in the checked-plan reader, the pre-filter count must leave
+        # room below the requested limit. An omitted duplicate could otherwise
+        # make a single projected row look unique.
+        total = root.get("full_node_count")
+        if (
+            root.get("projection") != "control_names"
+            or root.get("accessibility_available") is not True
+            or type(max_nodes) is not int
+            or type(total) is not int
+            or type(root.get("node_count")) is not int
+            or len(root["elements"]) != root["node_count"]
+            or not 0 < root["node_count"] <= total < max_nodes
+        ):
+            return Step.REVIEW
     selected = {}
     for goal in goals:
         if not goal.name.strip() or goal.name in selected:
             return Step.REVIEW
         selected[goal.name] = []
     for node in root["elements"]:
+        if not isinstance(node, dict) or not isinstance(node.get("name"), str):
+            return Step.REVIEW
         if node.get("name") in selected:
             selected[node["name"]].append(node)
     if any(len(rows) != 1 for rows in selected.values()):
@@ -120,15 +142,34 @@ def check_controls(task, goals, *, depth=16, nodes=1000):
     goals = tuple(goals)
     if not goals or len(goals) > 32 or len({g.name for g in goals}) != len(goals):
         raise ValueError("expected 1–32 distinct control names")
-    step = decide(Evidence(bound=bool(task.task_id), controls_available=True))
+    if type(nodes) is not int or not 1 <= nodes <= 5000:
+        raise ValueError("expected a node budget of 1–5000")
+    pid, hwnd = getattr(task, "pid", None), getattr(task, "hwnd", None)
+    bound = bool(task.task_id) and all(type(v) is int and v > 0 for v in (pid, hwnd))
+    step = decide(Evidence(bound=bound, controls_available=True))
     if step is not Step.READ_CONTROLS:
         return {"decision": step.value}
-    result = task.call(
+    response = task.call(
         step.value,
         {"max_depth": depth, "max_nodes": nodes},
         control_names=[g.name for g in goals],
-    )["structuredContent"]
-    status = assess_controls(result["root"], goals)
+    )
+    result = response.get("structuredContent") if isinstance(response, dict) else None
+    target = result.get("target") if isinstance(result, dict) else None
+    if (
+        not isinstance(target, dict)
+        or type(target.get("process_id")) is not int
+        or type(target.get("window_handle")) is not int
+        or target["process_id"] != pid
+        or target["window_handle"] != hwnd
+    ):
+        return {"decision": Step.STOP.value}
+    if result.get("type") != "accessibility_snapshot" or not all(
+        isinstance(result.get(key), str) and result[key].strip()
+        for key in ("observation_id", "accessibility_state_id")
+    ):
+        return {"decision": Step.REVIEW.value}
+    status = assess_controls(result.get("root"), goals, max_nodes=nodes)
     return {"decision": status.value, "controls": len(goals)}
 
 

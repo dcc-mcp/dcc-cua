@@ -7,6 +7,8 @@
 </p>
 
 # dcc-cua
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-dcc-mcp-dcc-cua-8bb2b9b1/badge.svg)](https://www.tensorblock.co/mcp/servers/github-dcc-mcp-dcc-cua-8bb2b9b1)
+
 
 Cross-platform Computer Use Automation runtime and CLI, backed by the
 open-source [CUA SDK](https://github.com/trycua/cua).
@@ -53,6 +55,10 @@ executable named `dcc-cua` for self-update support.
 
 The official DCC-MCP Skill and plugin integration is installed from the
 [agent plugins guide](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install).
+See [transport selection and live observation](docs/design/transport-selection.md)
+for the entry-point policy and the Windows, macOS and Linux X11 live frame
+contract. Use dcc-cua mcp-server for agent integrations. Keep task-jsonl for
+terminal workers and deterministic benchmarks.
 For this runtime, enable the `dccCuaTaskAuthorization` MCP server shipped in
 [`.mcp.json`](.mcp.json). Verify the CLI and that the runtime executable is
 resolvable, then confirm the MCP server is registered in your agent client:
@@ -109,6 +115,15 @@ input uses one shared OS keyboard and mouse stream.
 The installed Blender recipe builds the 230-part design. Maya and Max batch
 use the same 41-part design for comparison.
 [Run the batch recipes](plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/references/rebuild.md) · [Recording intervals and provenance](docs/showcase/README.md#modeling-recordings).
+
+### Pure Computer-Use Architecture Demo (Antigravity + Gemini Neon Extra High + DCC-CUA + StageCut)
+
+Recorded inside **Google Antigravity** with **Gemini Neon (Extra High)** driving **Blender 5.1.1** purely through `dcc-cua` native WGC capture and guarded keyboard/pointer input (zero `bpy` / zero `dcc-mcp-blender` plugin calls), then framed and rendered with **[StageCut](https://github.com/dcc-mcp/stagecut)** (`dusk` Studio Backdrop, camera pan/zoom, restrained spotlights, adaptive captions):
+
+| Pure Computer-Use Modeling & 360° Verification | Multi-Angle Architecture Comparison |
+| --- | --- |
+| ![Pure Computer-Use Blender 5.1.1 architectural modeling recorded with Antigravity, Gemini Neon Extra High, DCC-CUA and StageCut](docs/showcase/blender-architecture-pure-cua.gif) | ![360-degree viewport comparison against architectural reference](docs/showcase/blender-architecture-pure-cua-360.webp) |
+| **126 beveled curved Edit-Mode meshes** (`157,330` verts / `311,964` tris, `0` errors) · [Full StageCut MP4 (43 s)](docs/showcase/blender-architecture-pure-cua.mp4) | Pure GUI modeling + 360° orbit + wireframe topology review · [Benchmarks & CI Report](benchmarks/results/README.md) · [Provenance](docs/showcase/README.md#pure-computer-use-architectural-modeling-in-blender-antigravity--gemini-neon-extra-high--dcc-cua--stagecut) |
 
 ## Voxy Swarm Cursors & Custom Skins
 
@@ -201,7 +216,7 @@ dcc-buddy status --json
 
 Built-in animated skin packs (`voxy`, `mint`, `ember`, `violet`, `blueprint`,
 `orb`, `prism`, `hexie`, `nody`, and the starter `custom-agent-sprite` PNG
-mascot) are bundled with [`dcc-buddy`](https://github.com/dcc-mcp/dcc-buddy):
+mascot) are bundled with [`agent-buddy`](https://github.com/dcc-mcp/agent-buddy):
 
 | Preset alias | Shape / Style |
 | --- | --- |

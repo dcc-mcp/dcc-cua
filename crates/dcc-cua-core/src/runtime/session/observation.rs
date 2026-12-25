@@ -78,8 +78,15 @@ impl ComputerUseSession {
 
     pub(crate) fn finish_observation_sensitive_attempt<T>(
         &mut self,
-        result: ComputerUseResult<T>,
+        mut result: ComputerUseResult<T>,
     ) -> ComputerUseResult<T> {
+        if let Err(error) = &mut result
+            && error.code == ComputerUseErrorCode::InteractiveDesktopUnavailable
+        {
+            let details = error.details.get_or_insert_default();
+            details.local_session_invalidated.get_or_insert(false);
+            details.session_remains_active.get_or_insert(self.active);
+        }
         if result
             .as_ref()
             .is_err_and(|error| error.code == ComputerUseErrorCode::MissingWindow)
@@ -161,6 +168,10 @@ impl ComputerUseSession {
             ComputerUseErrorCode::BackendUnavailable,
             "pixels-only exact native window capture is unavailable on this platform",
         ));
+        #[cfg(target_os = "linux")]
+        if self.unix_pixels.is_some() && self.live_observation.is_some() && !capture_diagnostics {
+            return self.live_observation_screenshot().await;
+        }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         return self.screenshot_unix_pixels(capture_diagnostics).await;
         #[cfg(windows)]
@@ -377,10 +388,10 @@ impl ComputerUseSession {
 
     async fn live_observation_screenshot(&mut self) -> ComputerUseResult<ComputerUseScreenshot> {
         let started = Instant::now();
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "linux"))]
         let physical =
             self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly);
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "linux")))]
         let physical = false;
         let stream_id = self
             .live_observation
@@ -452,6 +463,41 @@ impl ComputerUseSession {
         let target = self
             .revalidate_observed_exact_publication_target(&target)
             .await?;
+        #[cfg(target_os = "linux")]
+        if physical {
+            // Revoke before the X11 proof check and the bounded native publish
+            // await, so a rejection or cancellation never leaves stale evidence.
+            self.invalidate_action_observations();
+        }
+        #[cfg(target_os = "linux")]
+        let x11_proof = if physical {
+            let (captured, proof) = frame.x11.clone().ok_or_else(|| {
+                ComputerUseError::new(
+                    ComputerUseErrorCode::CaptureFailed,
+                    "missing native X11 proof",
+                )
+            })?;
+            if captured != target || target.bounds[2..] != [width as i32, height as i32] {
+                return Err(ComputerUseError::new(
+                    ComputerUseErrorCode::StaleObservation,
+                    "live X11 frame dimensions or binding changed",
+                ));
+            }
+            let handle = self.unix_pixels.clone().ok_or_else(|| {
+                ComputerUseError::new(
+                    ComputerUseErrorCode::InvalidTarget,
+                    "live X11 binding was released",
+                )
+            })?;
+            Some(
+                crate::runtime::unix_pixels::operate(handle, move |bound| {
+                    bound.publish(captured, proof)
+                })
+                .await?,
+            )
+        } else {
+            None
+        };
         self.live_observation
             .as_ref()
             .expect("live observation was checked")
@@ -528,8 +574,29 @@ impl ComputerUseSession {
                 ));
                 #[cfg(any(not(windows), test))]
                 {
-                    capture_provenance["native_capture"] = json!({"kind": "portable"});
-                    ("cua-live-portable-latest-frame", target.bounds)
+                    #[cfg(target_os = "linux")]
+                    if let Some(proof) = x11_proof {
+                        if let Value::Object(fields) = proof {
+                            capture_provenance
+                                .as_object_mut()
+                                .expect("live proof")
+                                .extend(fields);
+                        } else {
+                            return Err(ComputerUseError::new(
+                                ComputerUseErrorCode::CaptureFailed,
+                                "invalid live X11 proof",
+                            ));
+                        }
+                        (crate::runtime::unix_pixels::CAPTURE_BACKEND, target.bounds)
+                    } else {
+                        capture_provenance["native_capture"] = json!({"kind":"portable"});
+                        ("cua-live-portable-latest-frame", target.bounds)
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        capture_provenance["native_capture"] = json!({"kind": "portable"});
+                        ("cua-live-portable-latest-frame", target.bounds)
+                    }
                 }
             }
         };
@@ -614,11 +681,15 @@ impl ComputerUseSession {
         &mut self,
         request: &ComputerUseLiveObservationStartRequest,
     ) -> ComputerUseResult<LiveObservationStartOutcome> {
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(target_os = "macos")]
         self.require_not_read_only_pixels()?;
         self.ensure_active()?;
         request.validate()?;
         self.ensure_local_cleanup_reusable()?;
+        #[cfg(target_os = "linux")]
+        if self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly) {
+            return self.ensure_x11_live(request).await;
+        }
         #[cfg(windows)]
         let prepared_guard = self
             .capture_preparation
@@ -760,37 +831,90 @@ impl ComputerUseSession {
     pub async fn stop_live_observation(&mut self) -> Value {
         self.post_action_live_sequence_fence = None;
         self.observation_transition_live_sequence_fence = None;
-        let result = match self.live_observation.take() {
-            Some(observation) => {
+        // Retain the shutdown drain in session-owned state before its first
+        // await so cancelling this future cannot orphan the live stream and
+        // leave source_pending set with no owner.
+        let result = if let Some(observation) = self.live_observation.take() {
+            let stream_id = observation.stream_id();
+            self.local_cleanup.source_pending = true;
+            self.local_cleanup.last_source = Some(json!({"active":false,
+                "stream_id":stream_id,
+                "cleanup_complete":false,"cleanup_pending":true}));
+            let drain = tokio::spawn(async move { observation.stop().await });
+            self.local_cleanup.live_observation_stop = Some(drain);
+            self.finish_live_observation_stop().await
+        } else if self.local_cleanup.live_observation_stop.is_some() {
+            // A retained drain belongs to a previously canceled stop. Do not
+            // block another stop on an unacknowledged native source; report
+            // the pending receipt immediately and keep the handle owned so a
+            // later stop can still observe its completion.
+            let drain = self
+                .local_cleanup
+                .live_observation_stop
+                .as_ref()
+                .expect("live observation drain was retained");
+            if drain.is_finished() {
+                self.finish_live_observation_stop().await
+            } else {
+                let pending = self.local_cleanup.last_source.clone();
                 self.local_cleanup.source_pending = true;
-                self.local_cleanup.last_source = Some(json!({"active":false,
-                    "stream_id":observation.stream_id(),
-                    "cleanup_complete":false,"cleanup_pending":true}));
-                let result = observation.stop().await;
-                self.local_cleanup.source_pending = result["cleanup_complete"] != true;
-                if self.local_cleanup.source_pending {
-                    self.local_cleanup.remember(
-                        ComputerUseCleanupPhase::LiveObservationStop,
-                        ComputerUseError::new(
-                            ComputerUseErrorCode::CompletionUnknown,
-                            result["cleanup_error"]
-                                .as_str()
-                                .unwrap_or("live observation shutdown has not been acknowledged"),
-                        ),
-                    );
-                }
-                self.local_cleanup.last_source = Some(result.clone());
-                result
+                pending.unwrap_or_else(|| {
+                    json!({
+                        "active":false,
+                        "cleanup_complete":false,
+                        "cleanup_pending":true,
+                    })
+                })
             }
-            None => self.local_cleanup.last_source.clone().unwrap_or_else(|| {
+        } else {
+            self.local_cleanup.last_source.clone().unwrap_or_else(|| {
                 json!({
                     "active":false,
                     "cleanup_complete": !self.local_cleanup.source_pending,
                     "cleanup_pending": self.local_cleanup.source_pending,
                 })
-            }),
+            })
         };
         attach_banner_status(result, self.banner_status())
+    }
+
+    async fn finish_live_observation_stop(&mut self) -> Value {
+        // Keep the JoinHandle in session-owned state across the await so
+        // cancelling this future cannot detach the shutdown drain.
+        let result = match self
+            .local_cleanup
+            .live_observation_stop
+            .as_mut()
+            .expect("live observation drain was retained")
+            .await
+        {
+            Ok(result) => result,
+            Err(error) => json!({
+                "active":false,
+                "cleanup_complete":false,
+                "cleanup_pending":true,
+                "cleanup_error": format!("live observation shutdown drain failed: {error}"),
+            }),
+        };
+        self.local_cleanup.live_observation_stop = None;
+        self.local_cleanup.source_pending = result["cleanup_complete"] != true;
+        if self.local_cleanup.source_pending {
+            self.local_cleanup.remember(
+                ComputerUseCleanupPhase::LiveObservationStop,
+                ComputerUseError::new(
+                    ComputerUseErrorCode::CompletionUnknown,
+                    result["cleanup_error"]
+                        .as_str()
+                        .unwrap_or("live observation shutdown has not been acknowledged"),
+                ),
+            );
+        } else {
+            self.local_cleanup
+                .issues
+                .retain(|issue| issue.phase != ComputerUseCleanupPhase::LiveObservationStop);
+        }
+        self.local_cleanup.last_source = Some(result.clone());
+        result
     }
 
     /// Capture a native-resolution crop from the latest window observation.

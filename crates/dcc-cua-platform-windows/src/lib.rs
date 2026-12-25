@@ -26,6 +26,8 @@ mod exact_window_state;
 #[cfg(windows)]
 mod focused_popup;
 #[cfg(windows)]
+pub mod hardware_encoders;
+#[cfg(windows)]
 mod input;
 #[cfg(windows)]
 mod native_capture_popup;
@@ -51,11 +53,15 @@ pub mod unicode_input;
 #[cfg(windows)]
 mod cadence;
 #[cfg(windows)]
+pub mod virtual_desktop;
+#[cfg(windows)]
 mod visible_capture;
 #[cfg(windows)]
 pub use cadence::with_capture_priority;
 #[cfg(windows)]
 mod wgc;
+#[cfg(windows)]
+pub mod wic_jpeg;
 #[cfg(windows)]
 mod windows;
 
@@ -64,10 +70,12 @@ pub use capture_geometry::{
     resolve_exact_wgc_geometry, validate_native_window_geometry, validate_wgc_frame_geometry,
 };
 pub use contracts::{
-    UiaAction, UiaError, UiaSnapshotScope, UiaTarget, WindowsAttachedFocusDiagnostic,
-    WindowsForegroundActivationAttempt, WindowsForegroundActivationDiagnostic,
-    WindowsForegroundActivationPhase, WindowsForegroundRelation, WindowsPointerButton,
-    WindowsRawInputSnapshot, WindowsSemanticRootFocusDiagnostic, WindowsSemanticRootFocusOutcome,
+    InteractiveDesktopCompletionState, InteractiveDesktopErrorPhase, InteractiveDesktopInputState,
+    InteractiveDesktopRecoveryDetails, UiaAction, UiaError, UiaSnapshotScope, UiaTarget,
+    WindowsAttachedFocusDiagnostic, WindowsForegroundActivationAttempt,
+    WindowsForegroundActivationDiagnostic, WindowsForegroundActivationPhase,
+    WindowsForegroundRelation, WindowsPointerButton, WindowsRawInputSnapshot,
+    WindowsSemanticRootFocusDiagnostic, WindowsSemanticRootFocusOutcome,
     WindowsSemanticRootFocusStatus, WindowsWindowIdentity,
 };
 
@@ -100,7 +108,7 @@ pub use input::{
     inject_mouse_button, inject_relative_mouse_move, move_cursor_desktop,
     post_message_blocked_by_uipi, send_click_exact_foreground_mods,
     send_held_keys_exact_foreground, send_key_synthesized, send_overlay_command,
-    snapshot_left_button_after_up,
+    snapshot_left_button_after_up, timeline_modifier, windows_keyboard_catalog,
 };
 #[cfg(windows)]
 pub use native_capture_popup::{
@@ -114,15 +122,24 @@ pub use native_menu_dismiss::{
 };
 #[cfg(windows)]
 pub use physical_input_fence::{
-    WindowsGuardedInputError, WindowsGuardedInputOperation, WindowsGuardedInputOutcome,
+    DragInput, WindowsGuardedInputError, WindowsGuardedInputOperation, WindowsGuardedInputOutcome,
     WindowsPhysicalInputFailureReason, WindowsPhysicalInputFence,
     send_guarded_capture_popup_keypress, send_guarded_capture_popup_text,
     send_guarded_capture_popup_text_with_delay, send_guarded_click, send_guarded_drag,
-    send_guarded_drag_with_feedback, send_guarded_key_sequence, send_guarded_keypress,
-    send_guarded_scroll, send_guarded_text, send_guarded_text_with_delay,
+    send_guarded_drag_with_feedback, send_guarded_key_sequence, send_guarded_key_sequence_batch,
+    send_guarded_keypress, send_guarded_modified_drag, send_guarded_modified_scroll,
+    send_guarded_move, send_guarded_scroll, send_guarded_text, send_guarded_text_with_delay,
+    valid_pointer_modifiers,
 };
 #[cfg(windows)]
 pub use print_window::{PrintWindowCapture, PrintWindowCaptureError, capture_print_window};
+#[cfg(windows)]
+pub use virtual_desktop::{
+    BackgroundExecutionNotice, BackgroundExecutionRoute, BackgroundRouteDecision,
+    BackgroundRouteRequirements, DisplayKeepAwakeGuard, ExecutionBackgroundPolicy,
+    IsolatedWin32Desktop, VirtualSessionHostCapabilities, plan_background_first_route,
+    probe_virtual_session_capabilities,
+};
 
 #[cfg(windows)]
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,6 +160,11 @@ pub fn desktop_state() -> WindowsDesktopState {
         has_foreground_window,
     }
 }
+#[cfg(windows)]
+pub use hardware_encoders::{
+    HardwareEncoderInfo, HardwareEncoderInventory, HardwareEncoderVendor, HardwareVideoCodec,
+    enumerate_hardware_encoders,
+};
 pub use related_popups::{
     RelatedPopupCandidate, RelatedPopupSnapshotRegion, compute_clamped_union_bounds,
     is_excluded_shell_class, is_related_popup,
@@ -169,14 +191,15 @@ pub use visible_capture::{
 };
 #[cfg(windows)]
 pub use wgc::{
-    HighResolutionTimerGuard, PersistentWgcCapture, PersistentWgcFrame, SharedWgcFrame,
-    SnapshotDevice, WgcCaptureClock, WgcCaptureError, WgcCompositorTiming,
+    FrameWakeHandle, HighResolutionTimerGuard, PersistentWgcCapture, PersistentWgcFrame,
+    SharedWgcFrame, SnapshotDevice, WgcCaptureClock, WgcCaptureError, WgcCompositorTiming,
     WgcCompositorTimingUnavailable, WgcFrameMeasurement, WgcPublishedFrameMeasurement,
 };
 #[cfg(windows)]
 pub use windows::{
-    UiaSession, activate_window, post_close_window, restore_and_activate_window, set_window_frame,
-    snapshot_raw_pointer_input_after_down,
+    UiaSession, activate_window, activate_window_reporting_input,
+    mark_post_input_desktop_unavailable, post_close_window, restore_and_activate_window,
+    set_window_frame, snapshot_raw_pointer_input_after_down,
 };
 
 #[cfg(not(windows))]

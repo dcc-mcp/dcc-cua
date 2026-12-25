@@ -7,6 +7,176 @@ use self_update::update::{Release, ReleaseAsset};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
+#[rstest]
+#[case(Ok(404), Ok(200), "release_archive", "update_asset_missing")]
+#[case(Ok(200), Ok(404), "release_checksum", "update_asset_missing")]
+#[case(Ok(302), Ok(200), "release_archive", "update_http_failed")]
+#[case(Ok(200), Ok(503), "release_checksum", "update_http_failed")]
+#[case(Err(()), Ok(200), "release_archive", "update_network_failed")]
+#[tokio::test]
+async fn fallback_refuses_incomplete_or_unreachable_assets(
+    #[case] archive_status: Result<u16, ()>,
+    #[case] checksum_status: Result<u16, ()>,
+    #[case] request: &str,
+    #[case] code: &str,
+) {
+    let target = self_update::get_target();
+    let archive = release_archive_name("1.33.0", target);
+    let error = super::fallback_release_with("1.33.0", target, |asset| {
+        assert_eq!(
+            asset.download_url,
+            super::official_asset_url("1.33.0", &asset.name)
+        );
+        std::future::ready(if asset.name == archive {
+            archive_status
+        } else {
+            checksum_status
+        })
+    })
+    .await
+    .unwrap_err();
+    let value = crate::failure_output::fatal_error_value(error.as_ref());
+    assert_eq!(value["success"], false);
+    assert_eq!(value["error"]["code"], code);
+    assert_eq!(value["error"]["details"]["request"], request);
+    assert_eq!(value["error"]["details"]["version"], "1.33.0");
+    assert_eq!(
+        value["error"]["details"]["asset"],
+        if request == "release_archive" {
+            archive
+        } else {
+            format!("{archive}.sha256")
+        }
+    );
+    assert!(value.get("update_available").is_none());
+}
+
+#[rstest]
+#[case("x86_64-pc-windows-msvc")]
+#[case("x86_64-unknown-linux-gnu")]
+#[tokio::test]
+async fn fallback_advertises_only_after_both_assets_succeed(#[case] target: &str) {
+    let mut checked = Vec::new();
+    let release = super::fallback_release_with("1.33.0", target, |asset| {
+        checked.push(asset.name.clone());
+        std::future::ready(Ok(200))
+    })
+    .await
+    .unwrap();
+    let archive = release_archive_name("1.33.0", target);
+    assert_eq!(checked, [archive.clone(), format!("{archive}.sha256")]);
+    assert_eq!(release.version, "1.33.0");
+    assert!(latest_release_assets(&[release], target).is_some());
+}
+
+#[rstest]
+#[case(403)]
+#[case(429)]
+fn failed_discovery_retains_both_rate_limit_and_missing_asset_diagnostics(#[case] status: u16) {
+    use super::diagnostics::{Request, UpdateFailure};
+    let archive = release_archive_name("1.33.0", self_update::get_target());
+    let error = super::releases_or_fallback(
+        Err(UpdateFailure::new(Request::ReleaseApi, Some(status))),
+        || {
+            Err(UpdateFailure::new(Request::Checksum, Some(404))
+                .for_asset("1.33.0", &format!("{archive}.sha256"))
+                .into())
+        },
+    )
+    .unwrap_err();
+    let value = crate::failure_output::fatal_error_value(error.as_ref());
+    assert_eq!(value["error"]["code"], "update_asset_missing");
+    assert_eq!(value["error"]["details"]["http_status"], 404);
+    let api = &value["error"]["details"]["api_failure"];
+    assert_eq!(api["code"], "update_api_rate_limited");
+    assert_eq!(api["details"]["request"], "release_api");
+    assert_eq!(api["details"]["http_status"], status);
+    assert!(!value.to_string().contains("private-request-data"));
+}
+
+#[rstest]
+#[case(Some(404), "update_asset_missing")]
+#[case(Some(403), "update_http_failed")]
+#[case(None, "update_network_failed")]
+fn download_failures_use_the_cli_envelope_without_sensitive_transport_text(
+    #[case] status: Option<u16>,
+    #[case] code: &str,
+) {
+    use super::diagnostics::{Request, transport_failure};
+    let private = "sensitive-request-marker";
+    let error = match status {
+        Some(status) => self_update::errors::Error::Update(format!(
+            "Download request failed with status: {status} {private}"
+        )),
+        None => self_update::errors::Error::Network(private.into()),
+    };
+    let archive = release_archive_name("1.33.0", self_update::get_target());
+    let failure = transport_failure(&error, Request::Archive).for_asset("1.33.0", &archive);
+    let line = crate::failure_output::fatal_error_line(&failure);
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["error"]["code"], code);
+    assert_eq!(value["error"]["details"]["asset"], archive);
+    assert_eq!(value["error"]["details"]["request"], "release_archive");
+    assert!(!line.contains(private));
+    let hostile = transport_failure(&error, Request::Archive).for_asset(private, private);
+    let value = crate::failure_output::fatal_error_value(&hostile);
+    assert!(value["error"]["details"].get("version").is_none());
+    assert!(value["error"]["details"].get("asset").is_none());
+}
+
+#[rstest]
+fn successful_api_discovery_does_not_use_the_fallback() {
+    let release = super::release_candidate("1.32.0", self_update::get_target());
+    let releases =
+        super::releases_or_fallback(Ok(vec![release]), || panic!("API succeeded")).unwrap();
+    assert_eq!(releases[0].version, "1.32.0");
+}
+
+#[rstest]
+#[case(404, "update_asset_missing")]
+#[case(403, "update_http_failed")]
+fn real_download_http_failures_reach_the_public_cli_error(#[case] status: u16, #[case] code: &str) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut request = [0; 4096];
+        let request_len = stream.read(&mut request).unwrap();
+        assert!(request_len > 0);
+        write!(
+            stream,
+            "HTTP/1.1 {status} Test\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+    });
+    let name = release_archive_name("1.33.0", self_update::get_target());
+    let asset = ReleaseAsset {
+        name: name.clone(),
+        download_url: format!("http://{address}/sensitive-request-marker"),
+    };
+    let mut destination = tempfile::tempfile().unwrap();
+    let result = super::download_asset(
+        &asset,
+        &mut destination,
+        4096,
+        "1.33.0",
+        super::Request::Archive,
+    );
+    server.join().unwrap();
+    let error = result.unwrap_err();
+    let line = crate::failure_output::fatal_error_line(error.as_ref());
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["error"]["code"], code);
+    assert_eq!(value["error"]["details"]["http_status"], status);
+    assert_eq!(value["error"]["details"]["asset"], name);
+    assert!(!line.contains("sensitive-request-marker"));
+    assert!(!line.contains(&address.to_string()));
+}
+
 fn update_fixture(root: &Path) -> (PathBuf, PathBuf) {
     let name = format!("dcc-cua{}", std::env::consts::EXE_SUFFIX);
     let executable = root.join(&name);

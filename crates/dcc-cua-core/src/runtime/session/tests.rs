@@ -80,7 +80,10 @@ mod linux_pixels;
 mod modal_takeover;
 #[cfg(not(windows))]
 mod native_tool_boundaries;
+#[cfg(windows)]
+mod occlusion;
 mod recording;
+mod remote_lease;
 mod sdk_capture_errors;
 mod sdk_snapshot_fixture;
 #[cfg(not(windows))]
@@ -1427,6 +1430,13 @@ async fn assert_due_refresh_fences_evidence_tool(route: &str) {
         structured_error_details(&error).action_attempted,
         Some(false)
     );
+    assert!(!error.message.contains("browser_"));
+    assert!(error.message.contains("exact-target observation"));
+    assert!(
+        error
+            .message
+            .contains("only after the fresh observation succeeds")
+    );
     assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
     assert!(session.observation.is_none());
 }
@@ -1677,15 +1687,8 @@ async fn direct_core_resume_rebaselines_past_frames_cached_while_input_was_suspe
     BrowserToolDisposition::ReadOnlyEvidence
 )]
 #[case("browser_prepare", json!({}), BrowserToolDisposition::PotentialMutation)]
-#[case("browser_navigate", json!({}), BrowserToolDisposition::PotentialMutation)]
-#[case("browser_click", json!({}), BrowserToolDisposition::PotentialMutation)]
-#[case("browser_type", json!({}), BrowserToolDisposition::PotentialMutation)]
-#[case("browser_pointer", json!({}), BrowserToolDisposition::PotentialMutation)]
-#[case(
-    "browser_set_input_files",
-    json!({}),
-    BrowserToolDisposition::PotentialMutation
-)]
+#[case("browser_cdp", json!({"method": "Page.navigate"}), BrowserToolDisposition::PotentialMutation)]
+#[case("browser_cdp", json!({"method": "Runtime.evaluate"}), BrowserToolDisposition::PotentialMutation)]
 #[case(
     "browser_dialog",
     json!({"action": "accept"}),

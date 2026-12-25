@@ -22,7 +22,9 @@ For topology and UV release checks, use the
 triangulated mesh verifier.
 Resolve the scripts relative to this installed skill. Use a fresh output path and
 an empty modeling document. A new batch process lets the artist keep their
-current document open.
+current document open. For CLI/runtime and shared Skill installation, follow the
+canonical [dcc-cua install guide](https://github.com/dcc-mcp/dcc-cua#install-and-enable-the-official-cli)
+and [dcc-mcp-agent-plugins install guide](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install).
 
 The Blender showcase assembles groups of procedural parts. The Maya and 3ds
 Max recipes build the three shells and their details through native modeling

@@ -54,7 +54,7 @@ pub(crate) fn rebind_confirmed_action_evidence(
     refreshed_action_value["authorization_category"] =
         Value::String(authorization_category.clone());
     let same_action_scope = refreshed_action_value == *confirmed_action_value
-        && action.safety_tier(Some(refreshed_accessibility_root))
+        && action.safety_tier_for_route(Some(refreshed_accessibility_root), None)
             == HostActionSafetyTier::ActionConfirmation
         && matches!(authorization_category.as_str(), "raw_input" | "credential");
     if !same_exact_target || !same_geometry || !same_action_scope {

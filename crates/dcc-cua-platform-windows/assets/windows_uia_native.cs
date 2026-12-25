@@ -167,19 +167,27 @@ public static class DccMcpNativeUi {
     return pid;
   }
 
-  public static IntPtr[] EnumRelatedPopupHandles(IntPtr targetHwnd, uint expectedProcessId) {
+  public sealed class RelatedPopupEnumeration {
+    public readonly IntPtr[] Handles;
+    public readonly bool Truncated;
+
+    public RelatedPopupEnumeration(IntPtr[] handles, bool truncated) {
+      Handles = handles;
+      Truncated = truncated;
+    }
+  }
+
+  public static RelatedPopupEnumeration EnumRelatedPopupHandles(IntPtr targetHwnd, uint expectedProcessId) {
     var results = new System.Collections.Generic.List<IntPtr>();
     if (targetHwnd == IntPtr.Zero || expectedProcessId == 0) {
-      return results.ToArray();
+      return new RelatedPopupEnumeration(results.ToArray(), true);
     }
     NativeRect targetRect;
     if (!GetWindowRect(targetHwnd, out targetRect)) {
-      return results.ToArray();
+      return new RelatedPopupEnumeration(results.ToArray(), true);
     }
-    EnumWindows((hwnd, _) => {
-      if (results.Count >= MaxRelatedPopups) {
-        return false;
-      }
+    bool truncated = false;
+    bool completed = EnumWindows((hwnd, _) => {
       if (hwnd == IntPtr.Zero || hwnd == targetHwnd || !IsWindowVisible(hwnd) || IsIconic(hwnd) || IsWindowCloaked(hwnd)) {
         return true;
       }
@@ -195,19 +203,33 @@ public static class DccMcpNativeUi {
       if (IsExcludedShellClass(className)) {
         return true;
       }
-      NativeRect rect;
-      if (!GetWindowRect(hwnd, out rect) || rect.Right <= rect.Left || rect.Bottom <= rect.Top) {
-        return true;
-      }
       IntPtr owner = GetWindow(hwnd, GetWindowOwner);
       bool isOwned = owner == targetHwnd;
       bool isStandardMenu = String.Equals(className, "#32768", StringComparison.Ordinal);
+      if (!isOwned && !isStandardMenu) {
+        return true;
+      }
+      NativeRect rect;
+      if (!GetWindowRect(hwnd, out rect)) {
+        truncated = true;
+        return true;
+      }
+      if (rect.Right <= rect.Left || rect.Bottom <= rect.Top) {
+        return true;
+      }
       if (isOwned || (isStandardMenu && RectsIntersect(targetRect, rect))) {
-        results.Add(hwnd);
+        if (results.Count >= MaxRelatedPopups) {
+          truncated = true;
+        } else {
+          results.Add(hwnd);
+        }
       }
       return true;
     }, IntPtr.Zero);
-    return results.ToArray();
+    if (!completed) {
+      truncated = true;
+    }
+    return new RelatedPopupEnumeration(results.ToArray(), truncated);
   }
 
   public static bool IsVerifiedChildWindow(IntPtr root, IntPtr child, uint childProcessId) {

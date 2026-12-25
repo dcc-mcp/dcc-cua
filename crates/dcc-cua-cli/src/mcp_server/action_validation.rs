@@ -12,7 +12,10 @@ fn validate_action_object(
         .and_then(Value::as_str)
         .is_none_or(|value| !TrustedTaskActionScope::NATIVE_ACTIONS.contains(&value))
     {
-        return Err(format!("{prefix}.action must be a supported native action"));
+        return Err(format!(
+            "{prefix}.action must be one of: {}",
+            TrustedTaskActionScope::NATIVE_ACTIONS.join(", ")
+        ));
     }
     if !matches!(
         action.get("input_kind").and_then(Value::as_str),
@@ -153,3 +156,6 @@ pub(super) fn validate_execute_batch_params(params: &Value) -> Result<(), String
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

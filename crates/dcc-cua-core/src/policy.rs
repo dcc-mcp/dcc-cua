@@ -23,7 +23,7 @@ pub(crate) fn encode_bgra_to_png_at_size(
     source: (u32, u32),
     output_size: (u32, u32),
 ) -> ComputerUseResult<Vec<u8>> {
-    encode_sampled_png(bgra, source, output_size, false).map(|(bytes, _)| bytes)
+    encode_sampled_png(bgra, source, output_size, false, false).map(|(bytes, _)| bytes)
 }
 
 pub(crate) fn encode_live_decision(
@@ -32,24 +32,9 @@ pub(crate) fn encode_live_decision(
     output_size: (u32, u32),
     rgb: bool,
 ) -> ComputerUseResult<(Vec<u8>, u64)> {
-    let (bytes, columns) = encode_sampled_png(bgra, source, output_size, rgb)?;
-    let (width, height) = output_size;
-    let digest = if source == output_size {
-        dcc_cua_protocol::visual_servo::bgra_rgb_digest(bgra)
-    } else {
-        let pixels = bgra.as_chunks::<4>().0;
-        let sampled = (0..height).flat_map(|y| {
-            let start = (u64::from(y) * u64::from(source.1) / u64::from(height)) as usize
-                * source.0 as usize;
-            let columns = columns.as_ref();
-            (0..width as usize).map(move |x| &pixels[start + columns.map_or(x, |c| c[x])])
-        });
-        dcc_cua_protocol::visual_servo::bgra_rgb_digest_pixels(sampled)
-    };
-    Ok((bytes, digest))
+    let (bytes, digest) = encode_sampled_png(bgra, source, output_size, rgb, true)?;
+    Ok((bytes, digest.expect("digest was requested")))
 }
-
-type SampledPng = (Vec<u8>, Option<Vec<usize>>);
 
 // Whole-image PNG uses the fast deflater. Limit scratch space to a single
 // 4 MP RGBA frame and keep the row-streaming fallback for larger sources.
@@ -59,9 +44,15 @@ fn exact_png_scratch(bytes: usize, exact_size: bool, rgb: bool) -> bool {
     exact_size && !rgb && (256 * 1024..=MAX_EXACT_PNG_SCRATCH).contains(&bytes)
 }
 
-fn encode_exact_rgba(bgra: &[u8], width: u32, height: u32) -> ComputerUseResult<Vec<u8>> {
+fn encode_exact_rgba(
+    bgra: &[u8],
+    width: u32,
+    height: u32,
+    compute_digest: bool,
+) -> ComputerUseResult<(Vec<u8>, Option<u64>)> {
     let mut pixels = vec![0; bgra.len()];
     bgra_to_rgba(bgra, &mut pixels);
+    let digest = compute_digest.then(|| dcc_cua_protocol::visual_servo::bgra_rgb_digest(bgra));
     let mut output = Vec::with_capacity(bgra.len() / 8);
     let mut encoder = png::Encoder::new(&mut output, width, height);
     encoder.set_color(png::ColorType::Rgba);
@@ -74,20 +65,31 @@ fn encode_exact_rgba(bgra: &[u8], width: u32, height: u32) -> ComputerUseResult<
     let mut writer = encoder.write_header().map_err(error)?;
     writer.write_image_data(&pixels).map_err(error)?;
     writer.finish().map_err(error)?;
-    Ok(output)
+    Ok((output, digest))
 }
-
 fn convert_row<const N: usize>(
     source: &[[u8; 4]],
     columns: Option<&[usize]>,
     output: &mut [[u8; N]],
+    hasher: Option<&mut dcc_cua_protocol::visual_servo::RgbDigestHasher>,
     convert: impl Fn([u8; 4]) -> [u8; N],
 ) {
     if let Some(columns) = columns {
-        for (pixel, &x) in output.iter_mut().zip(columns) {
-            *pixel = convert(source[x]);
+        if let Some(hasher) = hasher {
+            for (pixel, &x) in output.iter_mut().zip(columns) {
+                let bgra = source[x];
+                hasher.push_pixel(bgra);
+                *pixel = convert(bgra);
+            }
+        } else {
+            for (pixel, &x) in output.iter_mut().zip(columns) {
+                *pixel = convert(source[x]);
+            }
         }
     } else {
+        if let Some(hasher) = hasher {
+            hasher.push_pixels(source);
+        }
         for (pixel, &bgra) in output.iter_mut().zip(source) {
             *pixel = convert(bgra);
         }
@@ -136,7 +138,8 @@ fn encode_sampled_png(
     source: (u32, u32),
     output_size: (u32, u32),
     rgb: bool,
-) -> ComputerUseResult<SampledPng> {
+    compute_digest: bool,
+) -> ComputerUseResult<(Vec<u8>, Option<u64>)> {
     let (source_width, source_height) = source;
     let (width, height) = output_size;
     if source_width == 0
@@ -167,9 +170,14 @@ fn encode_sampled_png(
         ));
     }
     if exact_png_scratch(expected, source == output_size, rgb) {
-        return encode_exact_rgba(bgra, width, height).map(|png| (png, None));
+        return encode_exact_rgba(bgra, width, height, compute_digest);
     }
-    let mut output = Vec::new();
+    // Pre-reserve an estimated buffer so zlib streaming avoids repeated reallocations.
+    let estimated_capacity = (width as usize)
+        .saturating_mul(height as usize)
+        .saturating_div(4)
+        .clamp(4_096, 1024 * 1024);
+    let mut output = Vec::with_capacity(estimated_capacity);
     let mut encoder = png::Encoder::new(&mut output, width, height);
     encoder.set_color(if rgb {
         png::ColorType::Rgb
@@ -191,6 +199,7 @@ fn encode_sampled_png(
     });
     let mut rgba_row = (!rgb).then(|| vec![[0_u8; 4]; width as usize]);
     let mut rgb_row = rgb.then(|| vec![[0_u8; 3]; width as usize]);
+    let mut hasher = compute_digest.then(dcc_cua_protocol::visual_servo::RgbDigestHasher::new);
     let pixels = bgra.as_chunks::<4>().0;
     {
         // Keep IDAT traffic bounded without flushing a chunk for every wide row.
@@ -202,11 +211,20 @@ fn encode_sampled_png(
             let start = source_y as usize * source_width as usize;
             let row = &pixels[start..start + source_width as usize];
             let data = if let Some(rgb) = &mut rgb_row {
-                convert_row(row, columns.as_deref(), rgb, |[b, g, r, _]| [r, g, b]);
+                convert_row(
+                    row,
+                    columns.as_deref(),
+                    rgb,
+                    hasher.as_mut(),
+                    |[b, g, r, _]| [r, g, b],
+                );
                 rgb.as_flattened()
             } else {
                 let rgba = rgba_row.as_mut().expect("RGBA output has a row buffer");
                 if source == output_size {
+                    if let Some(hasher) = hasher.as_mut() {
+                        hasher.push_pixels(row);
+                    }
                     let dst = rgba.as_flattened_mut();
                     if y == 0 {
                         bgra_to_rgba(row.as_flattened(), dst);
@@ -215,7 +233,13 @@ fn encode_sampled_png(
                         convert_exact_row(row.as_flattened(), above.as_flattened(), dst);
                     }
                 } else {
-                    convert_row(row, columns.as_deref(), rgba, |[b, g, r, a]| [r, g, b, a]);
+                    convert_row(
+                        row,
+                        columns.as_deref(),
+                        rgba,
+                        hasher.as_mut(),
+                        |[b, g, r, a]| [r, g, b, a],
+                    );
                 }
                 rgba.as_flattened()
             };
@@ -230,7 +254,8 @@ fn encode_sampled_png(
     writer.finish().map_err(|error| {
         ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
     })?;
-    Ok((output, columns))
+    let digest = hasher.map(dcc_cua_protocol::visual_servo::RgbDigestHasher::finish);
+    Ok((output, digest))
 }
 
 pub(crate) fn bounded_snapshot_elements(value: u32) -> u32 {
@@ -1491,10 +1516,11 @@ pub(crate) fn ensure_tool_ok(
         };
         let mapped = classify_driver_failure(code, ComputerUseErrorCode::InputFailed);
         let error = ComputerUseError::new(mapped, format!("{context}: {message}"));
-        return Err(with_launch_diagnostic_if_needed(
+        return Err(with_driver_launch_diagnostic(
             context,
             error,
-            launch_failure_category(code, mapped),
+            code,
+            result.structured_json.as_deref(),
         ));
     }
     Ok(())
@@ -1534,60 +1560,43 @@ pub(crate) fn map_driver_error(
         | cua_driver_sdk::DriverError::Worker { .. }
         | cua_driver_sdk::DriverError::Remote { .. } => ComputerUseErrorCode::BackendUnavailable,
     };
-    let mut details = ComputerUseErrorDetails::default();
+    let source_code = match &error {
+        cua_driver_sdk::DriverError::Tool { error_code, .. } => error_code.as_str(),
+        _ => "",
+    };
+    let mut error = ComputerUseError::new(code, format!("{context}: {message}"));
     if observation_timed_out {
-        details.timed_out = Some(true);
+        error.details.get_or_insert_default().timed_out = Some(true);
     }
-    if context.contains("launch_app") && launch_diagnostic_allowed(code) {
-        let source_code = match &error {
-            cua_driver_sdk::DriverError::Tool { error_code, .. } => Some(error_code.as_str()),
-            _ => None,
-        };
-        details.launch = Some(ComputerUseLaunchDiagnostic {
-            category: launch_failure_category(source_code.unwrap_or_default(), code),
-        });
-    }
-    let error = ComputerUseError::new(code, format!("{context}: {message}"));
-    if details != ComputerUseErrorDetails::default() {
-        error.with_details(details)
-    } else {
-        error
-    }
+    with_driver_launch_diagnostic(context, error, source_code, None)
 }
 
 pub(crate) fn launch_failure_category(
     source_code: &str,
     mapped_code: ComputerUseErrorCode,
 ) -> ComputerUseLaunchFailureCategory {
-    match source_code.trim().to_ascii_lowercase().as_str() {
-        "application_not_found"
-        | "app_not_found"
-        | "missing_application"
-        | "application_unavailable"
-        | "target_unavailable"
-        | "missing_window"
-        | "invalid_target" => ComputerUseLaunchFailureCategory::ApplicationResolutionFailed,
-        "interactive_desktop_unavailable"
-        | "interactive_input_surface_unavailable"
-        | "input_gate_stage=foreground_dispatch"
-        | "activation_gate_stage=foreground_dispatch" => {
+    match mapped_code {
+        ComputerUseErrorCode::InteractiveDesktopUnavailable => {
             ComputerUseLaunchFailureCategory::NonInteractiveDesktop
         }
-        "invalid_action" | "invalid_arguments" => ComputerUseLaunchFailureCategory::RequestInvalid,
-        _ if mapped_code == ComputerUseErrorCode::InteractiveDesktopUnavailable => {
-            ComputerUseLaunchFailureCategory::NonInteractiveDesktop
-        }
-        _ if mapped_code == ComputerUseErrorCode::InvalidAction => {
-            ComputerUseLaunchFailureCategory::RequestInvalid
-        }
-        _ if matches!(
-            mapped_code,
-            ComputerUseErrorCode::TargetUnavailable | ComputerUseErrorCode::InvalidTarget
-        ) =>
-        {
+        ComputerUseErrorCode::InvalidAction => ComputerUseLaunchFailureCategory::RequestInvalid,
+        ComputerUseErrorCode::TargetUnavailable
+        | ComputerUseErrorCode::MissingWindow
+        | ComputerUseErrorCode::InvalidTarget => {
             ComputerUseLaunchFailureCategory::ApplicationResolutionFailed
         }
-        _ => ComputerUseLaunchFailureCategory::ProcessStartFailed,
+        _ => match source_code.trim().to_ascii_lowercase().as_str() {
+            "application_not_found"
+            | "app_not_found"
+            | "missing_application"
+            | "application_unavailable"
+            | "app_not_installed"
+            | "app_name_ambiguous" => ComputerUseLaunchFailureCategory::ApplicationResolutionFailed,
+            "app_url_invalid" | "protected_host_entrypoint" => {
+                ComputerUseLaunchFailureCategory::RequestInvalid
+            }
+            _ => ComputerUseLaunchFailureCategory::ProcessStartFailed,
+        },
     }
 }
 
@@ -1596,28 +1605,40 @@ pub(crate) fn launch_diagnostic_allowed(code: ComputerUseErrorCode) -> bool {
         code,
         ComputerUseErrorCode::CompletionUnknown
             | ComputerUseErrorCode::StaleObservation
+            | ComputerUseErrorCode::FreshObservationRequired
             | ComputerUseErrorCode::UserInterrupted
     )
 }
 
-fn with_launch_diagnostic_if_needed(
+fn with_driver_launch_diagnostic(
     context: &str,
-    mut error: ComputerUseError,
-    category: ComputerUseLaunchFailureCategory,
+    error: ComputerUseError,
+    source_code: &str,
+    structured_json: Option<&str>,
 ) -> ComputerUseError {
-    if !context.contains("launch_app") || !launch_diagnostic_allowed(error.code) {
+    if context != "call CUA launch_app" || !launch_diagnostic_allowed(error.code) {
         return error;
     }
-    let mut details = error
-        .details
-        .take()
-        .map(|details| *details)
-        .unwrap_or_default();
-    details.launch = Some(ComputerUseLaunchDiagnostic { category });
-    error.with_details(details)
+    // macOS reports lookup refusals in structuredContent.error. The SDK only
+    // populates error_code from code or refusal.code. Never inspect display text.
+    #[derive(serde::Deserialize)]
+    struct LaunchRefusal<'a> {
+        error: &'a str,
+    }
+    let source_code = match (source_code, structured_json) {
+        ("", Some(json)) => serde_json::from_str::<LaunchRefusal<'_>>(json)
+            .map(|refusal| refusal.error)
+            .unwrap_or_default(),
+        _ => source_code,
+    };
+    let category = launch_failure_category(source_code, error.code);
+    error.with_launch_category(category)
 }
 
-fn classify_driver_failure(code: &str, fallback: ComputerUseErrorCode) -> ComputerUseErrorCode {
+pub(crate) fn classify_driver_failure(
+    code: &str,
+    fallback: ComputerUseErrorCode,
+) -> ComputerUseErrorCode {
     match code.trim().to_ascii_lowercase().as_str() {
         "user_interrupted" | "interrupted" | "cancelled" => ComputerUseErrorCode::UserInterrupted,
         "interactive_desktop_unavailable"
@@ -1643,6 +1664,7 @@ fn classify_driver_failure(code: &str, fallback: ComputerUseErrorCode) -> Comput
         }
         "capture_failed" => ComputerUseErrorCode::CaptureFailed,
         "stale_observation" => ComputerUseErrorCode::StaleObservation,
+        "fresh_observation_required" => ComputerUseErrorCode::FreshObservationRequired,
         "completion_unknown" => ComputerUseErrorCode::CompletionUnknown,
         "invalid_action" | "invalid_arguments" => ComputerUseErrorCode::InvalidAction,
         "input_failed" | "" => fallback,

@@ -6,6 +6,31 @@ use crate::{ComputerUseAction, ComputerUseMarker, ComputerUseToolStatus};
 
 use super::{windows_uia_tool_result, wrap_windows_uia_action_result};
 
+#[rstest]
+fn native_edit_readback_requires_platform_dispatch_proof() {
+    let mut action = ComputerUseAction {
+        action: "set_text".into(),
+        text: Some("fixture".into()),
+        delivery_mode: Some("background".into()),
+        ..Default::default()
+    };
+    let mut result = windows_uia_tool_result(json!({"success":true}));
+    assert!(!super::can_retain_readback(&action, &result));
+    result.value["windows_uia"] = json!({"native_edit_dispatched":true});
+    assert!(super::can_retain_readback(&action, &result));
+    result.value["status"] = json!("pending");
+    assert!(!super::can_retain_readback(&action, &result));
+    result.value["status"] = json!("succeeded");
+    action.expected_file_path = Some("fixture.txt".into());
+    assert!(!super::can_retain_readback(&action, &result));
+    action.expected_file_path = None;
+    action.delivery_mode = Some("foreground".into());
+    assert!(!super::can_retain_readback(&action, &result));
+    action.delivery_mode = Some("background".into());
+    result.value["success"] = json!(false);
+    assert!(!super::can_retain_readback(&action, &result));
+}
+
 fn sample_target() -> WindowTarget {
     WindowTarget {
         window_id: 77,
@@ -161,6 +186,48 @@ fn windows_uia_completion_unknown_maps_with_action_attempted_details() {
         crate::ComputerUseErrorCode::BackendUnavailable
     );
     assert!(unavailable.details.is_none());
+
+    let desktop_unavailable = super::map_error(
+        dcc_cua_platform_windows::UiaError::InteractiveDesktopUnavailable {
+            stage: "native_edit".into(),
+            reason: "secure desktop".into(),
+            recovery: Some(
+                dcc_cua_platform_windows::InteractiveDesktopRecoveryDetails {
+                    phase: Some(
+                        dcc_cua_platform_windows::InteractiveDesktopErrorPhase::PreDispatch,
+                    ),
+                    action_attempted: Some(false),
+                    input_sent: Some(
+                        dcc_cua_platform_windows::InteractiveDesktopInputState::NotSent,
+                    ),
+                    completion: Some(
+                        dcc_cua_platform_windows::InteractiveDesktopCompletionState::Known,
+                    ),
+                    automatic_input: Some(false),
+                    blind_retry: Some(false),
+                    fresh_observation_required: Some(true),
+                    ..Default::default()
+                },
+            ),
+        },
+    );
+    assert_eq!(
+        desktop_unavailable.code,
+        crate::ComputerUseErrorCode::InteractiveDesktopUnavailable
+    );
+    let desktop_details = desktop_unavailable
+        .details
+        .expect("UIA fallback must preserve desktop recovery details");
+    assert_eq!(
+        desktop_details.phase,
+        Some(crate::ComputerUseErrorPhase::PreDispatch)
+    );
+    assert_eq!(
+        desktop_details.input_sent,
+        Some(crate::ComputerUseInputState::NotSent)
+    );
+    assert_eq!(desktop_details.blind_retry, Some(false));
+    assert_eq!(desktop_details.fresh_observation_required, Some(true));
 }
 
 #[rstest]

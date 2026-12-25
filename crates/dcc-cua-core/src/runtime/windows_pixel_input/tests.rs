@@ -211,6 +211,7 @@ fn failed_input_preserves_partial_cursor_and_event_delivery(
     let attempted = cursor_move_attempted || inserted_events > 0;
     let error = input_error(WindowsGuardedInputError {
         reason: WindowsPhysicalInputFailureReason::Interrupted,
+        held_modifiers: Vec::new(),
         overlap_refusal: None,
         native_input_fence: None,
         visibility_failure: None,
@@ -257,6 +258,7 @@ fn rejected_fence_diagnostic_reaches_closed_error_details_with_original_refusal(
     .unwrap();
     let error = input_error(WindowsGuardedInputError {
         reason: WindowsPhysicalInputFailureReason::TargetOccluded,
+        held_modifiers: Vec::new(),
         overlap_refusal: Some("An overlapping layer has nonzero opacity."),
         outcome: WindowsGuardedInputOutcome {
             native_batches: vec![],
@@ -318,6 +320,7 @@ fn popup_proof_refusal_uses_existing_capture_details_and_preserves_zero_input(
     };
     let failure = WindowsGuardedInputError {
         reason: WindowsPhysicalInputFailureReason::TargetOccluded,
+        held_modifiers: Vec::new(),
         overlap_refusal: None,
         outcome: WindowsGuardedInputOutcome {
             native_batches: vec![],
@@ -410,7 +413,7 @@ fn pixel_scroll_requires_an_exact_point_and_a_single_bounded_axis() {
 #[case("type", true)]
 #[case("type_chars", true)]
 #[case("drag", true)]
-#[case("move", false)]
+#[case("move", true)]
 #[case("scroll", false)]
 #[case("set_text", false)]
 fn explicit_pixel_routes_are_closed(#[case] name: &str, #[case] accepted: bool) {
@@ -418,7 +421,10 @@ fn explicit_pixel_routes_are_closed(#[case] name: &str, #[case] accepted: bool) 
         action: name.into(),
         ..Default::default()
     };
-    if matches!(name, "click" | "double_click" | "right_click" | "toggle") {
+    if matches!(
+        name,
+        "move" | "click" | "double_click" | "right_click" | "toggle"
+    ) {
         action.x = Some(1.0);
         action.y = Some(2.0);
     }
@@ -429,6 +435,34 @@ fn explicit_pixel_routes_are_closed(#[case] name: &str, #[case] accepted: bool) 
         ];
     }
     assert_eq!(validate_pixel_action(&action).is_ok(), accepted);
+}
+
+#[rstest]
+#[case("x")]
+#[case("button")]
+#[case("modifiers")]
+#[case("text")]
+#[case("background")]
+#[case("duration")]
+#[case("scroll")]
+fn hover_rejects_mixed_or_incomplete_inputs(#[case] field: &str) {
+    let mut action = ComputerUseAction {
+        action: "move".into(),
+        x: Some(40.0),
+        y: Some(20.0),
+        ..Default::default()
+    };
+    match field {
+        "x" => action.x = None,
+        "button" => action.button = Some("left".into()),
+        "modifiers" => action.modifiers = vec!["Shift".into()],
+        "text" => action.text = Some("typed".into()),
+        "background" => action.delivery_mode = Some("background".into()),
+        "duration" => action.duration_ms = Some(100),
+        "scroll" => action.scroll_y = Some(1),
+        _ => unreachable!(),
+    }
+    assert!(validate_pixel_action(&action).is_err());
 }
 
 fn drag_action() -> ComputerUseAction {
@@ -459,7 +493,7 @@ fn pixel_drag_rejects_unbounded_or_mixed_action_fields(#[case] variant: &str) {
         "empty" => action.path.clear(),
         "coordinates" => action.x = Some(1.0),
         "keys" => action.keys.push("shift".into()),
-        "modifiers" => action.modifiers.push("shift".into()),
+        "modifiers" => action.modifiers.push("unknown".into()),
         "text" => action.text = Some("NoOp".into()),
         "zero_duration" => action.duration_ms = Some(0),
         "long_duration" => action.duration_ms = Some(10_001),
@@ -468,6 +502,40 @@ fn pixel_drag_rejects_unbounded_or_mixed_action_fields(#[case] variant: &str) {
         "nonfinite" => action.path[1].x = f64::INFINITY,
         _ => unreachable!(),
     }
+    assert_eq!(
+        validate_pixel_action(&action).unwrap_err().code,
+        ComputerUseErrorCode::InvalidAction
+    );
+}
+
+#[cfg(windows)]
+#[rstest]
+#[case("shift", "left", Some(20), true)]
+#[case("SHIFT", "left", None, true)]
+#[case("shift", "middle", None, true)]
+#[case("shift", "right", None, true)]
+#[case("ctrl", "left", None, true)]
+#[case("alt", "left", None, true)]
+fn windows_pixel_drag_accepts_supported_pointer_modifiers(
+    #[case] modifier: &str,
+    #[case] button: &str,
+    #[case] steps: Option<u32>,
+    #[case] accepted: bool,
+) {
+    let mut action = drag_action();
+    action.modifiers.push(modifier.into());
+    action.button = Some(button.into());
+    action.steps = steps;
+    assert_eq!(validate_pixel_action(&action).is_ok(), accepted);
+}
+
+#[cfg(windows)]
+#[rstest]
+fn pixel_drag_supports_known_modifiers_and_rejects_repeated_families() {
+    let mut action = drag_action();
+    action.modifiers = vec!["Shift".into(), "Ctrl".into()];
+    validate_pixel_action(&action).unwrap();
+    action.modifiers.push("LShift".into());
     assert_eq!(
         validate_pixel_action(&action).unwrap_err().code,
         ComputerUseErrorCode::InvalidAction
@@ -781,4 +849,160 @@ fn recording_timeline_keeps_observed_relative_points_and_excludes_plain_keys() {
     assert_eq!(chord.modifiers, vec!["alt"]);
     action.action = "type".into();
     assert!(timeline_action(&action, &o, &[(100, None)]).is_none());
+}
+
+#[cfg(windows)]
+#[rstest]
+fn recording_timeline_normalizes_side_specific_windows_modifier_aliases() {
+    let o = observed();
+    let drag = ComputerUseAction {
+        action: "drag".into(),
+        modifiers: vec!["RShift".into(), "LCtrl".into(), "RWin".into()],
+        ..Default::default()
+    };
+    let event = timeline_action(&drag, &o, &[(120, Some((-200, 130)))]).unwrap();
+    assert_eq!(event.modifiers, vec!["shift", "ctrl", "win"]);
+    let scroll = ComputerUseAction {
+        action: "scroll".into(),
+        modifiers: vec!["leftshift".into(), "META".into(), "altgr".into()],
+        ..Default::default()
+    };
+    let event = timeline_action(&scroll, &o, &[(120, Some((-200, 130)))]).unwrap();
+    assert_eq!(event.modifiers, vec!["shift", "win", "alt"]);
+    let shortcut = ComputerUseAction {
+        action: "keyboard_shortcut".into(),
+        modifiers: vec!["LCtrl".into()],
+        keys: vec!["A".into()],
+        ..Default::default()
+    };
+    let event = timeline_action(&shortcut, &o, &[(120, None)]).unwrap();
+    assert_eq!(event.key.as_deref(), Some("A"));
+    assert_eq!(event.modifiers, vec!["ctrl"]);
+    let padded = ComputerUseAction {
+        action: "scroll".into(),
+        modifiers: vec![" Ctrl ".into(), "\tRWin\n".into()],
+        ..Default::default()
+    };
+    let event = timeline_action(&padded, &o, &[(120, Some((-200, 130)))]).unwrap();
+    assert_eq!(event.modifiers, vec!["ctrl", "win"]);
+    let unknown = ComputerUseAction {
+        action: "scroll".into(),
+        modifiers: vec!["unknown".into()],
+        ..Default::default()
+    };
+    assert!(timeline_action(&unknown, &o, &[(120, Some((-200, 130)))]).is_none());
+}
+
+#[cfg(windows)]
+#[rstest]
+fn batch_key_sequence_result_requires_post_dispatch_validation_for_success() {
+    use dcc_cua_platform_windows::{
+        ExactWindowPixelInstanceEvidence, WindowsGuardedInputOperation, WindowsGuardedInputOutcome,
+    };
+    let observation = observed();
+    let target = WindowTarget {
+        pid: 42,
+        window_id: 99,
+        title: String::new(),
+        app_name: String::new(),
+        bounds: [-310, 70, 420, 220],
+        is_on_screen: true,
+        is_minimized: false,
+        z_index: None,
+        is_foreground: true,
+    };
+    let instance = ExactWindowPixelInstanceEvidence {
+        process_creation_time_100ns: 7,
+        window_thread_id: 8,
+        window_class_hash: 9,
+        owner_window_handle: 0,
+    };
+    let action = ComputerUseAction {
+        action: "key_sequence".into(),
+        keys: vec!["A".into(), "CTRL+S".into()],
+        observation_id: Some("pixel-1".into()),
+        ..Default::default()
+    };
+    let validated = WindowsGuardedInputOutcome {
+        native_batches: vec![(100, None), (140, None)],
+        operation: WindowsGuardedInputOperation::KeySequence,
+        mutation_attempted: true,
+        cursor_move_attempted: false,
+        cursor_move_succeeded: false,
+        requested_events: 6,
+        inserted_events: 6,
+        cleanup_requested_events: 0,
+        cleanup_inserted_events: 0,
+        delivery_completed: true,
+        post_dispatch_validated: true,
+        fresh_observation_required: true,
+        key_sequence_timing: None,
+        drag_feedback: None,
+    };
+    let unvalidated = WindowsGuardedInputOutcome {
+        post_dispatch_validated: false,
+        ..validated.clone()
+    };
+
+    let ok_res = build_key_sequence_batch_tool_result(
+        &action,
+        validated,
+        &observation,
+        &target,
+        instance,
+        None,
+    );
+    assert_eq!(ok_res.status, ComputerUseToolStatus::Succeeded);
+    assert_eq!(ok_res.value["success"], json!(true));
+
+    let rejected_res = build_key_sequence_batch_tool_result(
+        &action,
+        unvalidated,
+        &observation,
+        &target,
+        instance,
+        None,
+    );
+    assert_eq!(rejected_res.status, ComputerUseToolStatus::Rejected);
+    assert_eq!(rejected_res.value["success"], json!(false));
+}
+
+#[rstest]
+#[cfg(windows)]
+fn input_error_reports_held_modifiers_for_recovery() {
+    use dcc_cua_platform_windows::{
+        WindowsGuardedInputError, WindowsGuardedInputOperation, WindowsGuardedInputOutcome,
+        WindowsPhysicalInputFailureReason,
+    };
+    let error = input_error(WindowsGuardedInputError {
+        reason: WindowsPhysicalInputFailureReason::ModifierReleaseIncomplete,
+        held_modifiers: vec!["Ctrl"],
+        overlap_refusal: None,
+        outcome: WindowsGuardedInputOutcome {
+            native_batches: vec![],
+            operation: WindowsGuardedInputOperation::Scroll,
+            mutation_attempted: true,
+            cursor_move_attempted: true,
+            cursor_move_succeeded: true,
+            requested_events: 5,
+            inserted_events: 5,
+            cleanup_requested_events: 2,
+            cleanup_inserted_events: 1,
+            delivery_completed: false,
+            post_dispatch_validated: false,
+            fresh_observation_required: true,
+            key_sequence_timing: None,
+            drag_feedback: None,
+        },
+        native_input_fence: None,
+        visibility_failure: None,
+        native_capture_popup: None,
+    });
+    assert_eq!(error.code, ComputerUseErrorCode::InputFailed);
+    assert!(error.message.contains("Ctrl"), "{}", error.message);
+    assert!(
+        error.message.contains("keyboard state"),
+        "{}",
+        error.message
+    );
 }

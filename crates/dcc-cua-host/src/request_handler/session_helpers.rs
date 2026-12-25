@@ -576,13 +576,10 @@ pub(crate) async fn handle_accessibility_snapshot(
     )
     .await;
     let root = host.finish_observation_sensitive_attempt(root)?;
-    let observation_id = host
-        .session
-        .latest_observation_id()
-        .ok_or_else(|| {
-            HostError::Protocol("accessibility snapshot returned no observation".into())
-        })?
-        .to_owned();
+    let observation = host.session.latest_observation().cloned().ok_or_else(|| {
+        HostError::Protocol("accessibility snapshot returned no observation".into())
+    })?;
+    let observation_id = observation.observation_id.clone();
     let state_id = observation_id.clone();
     host.latest_observation_id = Some(observation_id.clone());
     host.latest_accessibility_state_id = Some(state_id.clone());
@@ -593,6 +590,7 @@ pub(crate) async fn handle_accessibility_snapshot(
         .latest_full_accessibility_root()
         .cloned()
         .or_else(|| Some(root.clone()));
+    host.renew_remote_lease(&observation, &root).await;
     let target = host
         .session
         .target()
@@ -611,6 +609,7 @@ pub(crate) async fn handle_accessibility_snapshot(
         "selected_elements":root["selected_elements"].clone(),
         "snapshot_scope":root["snapshot_scope"].clone(),
         "node_count":root["elements"].as_array().map_or(0, Vec::len),
+        "desktop_lease":host.remote_lease,
     });
     response["root"] = root;
     Ok((response, None))

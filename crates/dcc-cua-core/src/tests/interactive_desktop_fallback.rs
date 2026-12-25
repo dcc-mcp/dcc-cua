@@ -28,10 +28,48 @@ fn discovery_context_refuses_unverified_or_mismatched_desktops(
         assert_eq!(report["retry_safe"], false);
         assert_eq!(report["input_surface_error"], json!(surface.err()));
         assert_eq!(report["input_message"], report["message"]);
-        assert!(require_desktop_observation_from(&report).is_err());
-        assert!(require_exact_window_observation_from(&report).is_err());
-        assert!(require_window_activation_from(&report).is_err());
-        assert!(crate::interactive_desktop::require_input_available_from(&report).is_err());
+        for error in [
+            require_desktop_observation_from(&report).unwrap_err(),
+            require_exact_window_observation_from(&report).unwrap_err(),
+            require_window_activation_from(&report).unwrap_err(),
+            crate::interactive_desktop::require_input_available_from(&report).unwrap_err(),
+        ] {
+            let details = error.details.expect("desktop preflight details");
+            assert_eq!(
+                details.phase,
+                Some(crate::ComputerUseErrorPhase::PreDispatch)
+            );
+            assert_eq!(details.action_attempted, Some(false));
+            assert_eq!(
+                details.input_sent,
+                Some(crate::ComputerUseInputState::NotSent)
+            );
+            assert_eq!(
+                details.completion,
+                Some(crate::ComputerUseCompletionState::Known)
+            );
+            assert_eq!(details.local_session_invalidated, None);
+            assert_eq!(details.session_remains_active, None);
+            assert_eq!(details.automatic_input, Some(false));
+            assert_eq!(details.fresh_observation_required, Some(true));
+            assert_eq!(details.blind_retry, Some(false));
+        }
+
+        let startup_error = crate::interactive_desktop::with_session_status(
+            require_desktop_observation_from(&report).unwrap_err(),
+            false,
+        );
+        let startup_details = startup_error.details.expect("startup preflight details");
+        assert_eq!(startup_details.session_remains_active, Some(false));
+        assert_eq!(startup_details.local_session_invalidated, Some(false));
+
+        let active_error = crate::interactive_desktop::with_session_status(
+            require_desktop_observation_from(&report).unwrap_err(),
+            true,
+        );
+        let active_details = active_error.details.expect("active preflight details");
+        assert_eq!(active_details.session_remains_active, Some(true));
+        assert_eq!(active_details.local_session_invalidated, Some(false));
     }
 }
 

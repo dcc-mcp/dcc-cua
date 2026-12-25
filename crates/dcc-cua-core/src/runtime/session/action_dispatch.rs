@@ -122,6 +122,159 @@ impl ComputerUseSession {
         self.invalidate_action_observations();
     }
 
+    /// Returns true when a contiguous slice of `key_sequence` batch steps can
+    /// share a single native Windows pixel input epoch and backend.
+    pub fn can_coalesce_batch_key_sequences(&self, actions: &[ComputerUseAction]) -> bool {
+        #[cfg(windows)]
+        {
+            #[cfg(feature = "test-support")]
+            if self.synthetic_test_session {
+                return false;
+            }
+            actions.len() >= 2
+                && self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly)
+                && self.capture_popup_metadata.is_none()
+                && actions.iter().all(|a| a.action == "key_sequence")
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = actions;
+            false
+        }
+    }
+
+    /// Execute a contiguous run of `pixels_only` `key_sequence` steps under one
+    /// owned execution-fence suppression lease and native backend.
+    pub async fn perform_batch_key_sequences_with_deadline(
+        &mut self,
+        actions: &[ComputerUseAction],
+        authorization_deadline: Option<Instant>,
+    ) -> Result<Vec<ComputerUseToolResult>, (Vec<ComputerUseToolResult>, ComputerUseError)> {
+        #[cfg(not(windows))]
+        {
+            let _ = (actions, authorization_deadline);
+            Err((
+                Vec::new(),
+                ComputerUseError::new(
+                    ComputerUseErrorCode::BackendUnavailable,
+                    "coalesced key-sequence batch is only supported on Windows pixels_only sessions",
+                ),
+            ))
+        }
+        #[cfg(windows)]
+        {
+            if self.pixel_observation_route != Some(PixelObservationRoute::ExplicitPixelsOnly)
+                || self.capture_popup_metadata.is_some()
+                || actions.iter().any(|action| action.action != "key_sequence")
+            {
+                return Err((
+                    Vec::new(),
+                    ComputerUseError::new(
+                        ComputerUseErrorCode::InvalidAction,
+                        "coalesced batch requires explicit-pixels key_sequence actions without pending capture popup metadata",
+                    ),
+                ));
+            }
+            if authorization_deadline.is_none() {
+                return Err((
+                    Vec::new(),
+                    ComputerUseError::new(
+                        ComputerUseErrorCode::InvalidAction,
+                        "key_sequence requires a trusted task deadline",
+                    ),
+                ));
+            }
+            let pixel_started_generation = dcc_cua_interrupt::interrupt_generation();
+            if let Err(err) = self.ensure_active() {
+                return Err((Vec::new(), err));
+            }
+            let observation = match self.observation.clone() {
+                Some(obs) => obs,
+                None => {
+                    return Err((
+                        Vec::new(),
+                        ComputerUseError::new(
+                            ComputerUseErrorCode::StaleObservation,
+                            "take a screenshot before performing Computer Use actions",
+                        ),
+                    ));
+                }
+            };
+            for action in actions {
+                if let Err(err) = validate_action(action)
+                    .and_then(|()| validate_action_route(action, true))
+                    .and_then(|()| validate_window_action_coordinates(action))
+                {
+                    return Err((Vec::new(), err));
+                }
+                if action.observation_id.as_deref() != Some(observation.observation_id.as_str()) {
+                    return Err((
+                        Vec::new(),
+                        ComputerUseError::new(
+                            ComputerUseErrorCode::StaleObservation,
+                            "action observation_id does not match the latest screenshot",
+                        ),
+                    ));
+                }
+                if let Err(err) = validate_action_observation(action, &observation) {
+                    return Err((Vec::new(), err));
+                }
+            }
+            let target = match self.require_observed_target_available().await {
+                Ok(t) => t,
+                Err(err) => return Err((Vec::new(), err)),
+            };
+            if target.window_id != observation.window_handle || target.pid != observation.process_id
+            {
+                return Err((
+                    Vec::new(),
+                    ComputerUseError::new(
+                        ComputerUseErrorCode::StaleObservation,
+                        "the exact target window changed after the screenshot",
+                    ),
+                ));
+            }
+            if let Err(err) = self
+                .reject_owned_modal_takeover(&target)
+                .and_then(|()| self.require_observed_input_available())
+            {
+                return Err((Vec::new(), err));
+            }
+            let owner =
+                match self.pixel_input_owner(pixel_started_generation, authorization_deadline) {
+                    Ok(owner) => owner,
+                    Err(err) => return Err((Vec::new(), err)),
+                };
+            match super::windows_pixel_input::perform_exact_pixel_key_sequence_batch(
+                actions,
+                &observation,
+                &self.scope,
+                &self.session_id,
+                &target,
+                owner,
+            )
+            .await
+            {
+                Ok(results) => {
+                    let completed = results
+                        .into_iter()
+                        .map(|r| self.complete_action(r))
+                        .collect();
+                    Ok(completed)
+                }
+                Err((done, err)) => {
+                    self.invalidate_action_observations();
+                    let completed = done.into_iter().map(|r| self.complete_action(r)).collect();
+                    let err = match self.finish_observation_sensitive_attempt::<()>(Err(err)) {
+                        Ok(()) => unreachable!(),
+                        Err(e) => e,
+                    };
+                    Err((completed, err))
+                }
+            }
+        }
+    }
+
     async fn perform_action_with_deadline_inner(
         &mut self,
         action: &ComputerUseAction,
@@ -319,7 +472,8 @@ impl ComputerUseSession {
             return Ok(self.complete_action(result));
         }
         #[cfg(windows)]
-        let target = if effective_action.delivery_mode.as_deref() == Some("foreground")
+        let (target, implicit_input_sent) = if effective_action.delivery_mode.as_deref()
+            == Some("foreground")
             && !target.is_foreground
         {
             super::action_dispatch::ensure_batch_step_keeps_foreground(
@@ -328,8 +482,8 @@ impl ComputerUseSession {
                 target.is_foreground,
             )?;
             let activation_preflight = self.require_observed_input_available();
-            self.run_gated_implicit_activation_attempt(activation_preflight, || {
-                activate_windows_with_interrupt_gate(
+            let sent = self.run_gated_implicit_activation_attempt(activation_preflight, || {
+                activate_windows_with_interrupt_gate_reporting_input(
                     dcc_cua_platform_windows::UiaTarget {
                         process_id: target.pid,
                         window_handle: target.window_id,
@@ -343,17 +497,37 @@ impl ComputerUseSession {
                     )
                 })
             })?;
-            let target = self.require_observed_target_available().await?;
-            self.require_observed_input_available()?;
+            let target = match self.require_observed_target_available().await {
+                Ok(target) => target,
+                Err(error) => {
+                    return Err(if sent {
+                        interactive_desktop::mark_error_after_input(error)
+                    } else {
+                        error
+                    });
+                }
+            };
+            if let Err(error) = self.require_observed_input_available() {
+                return Err(if sent {
+                    interactive_desktop::mark_error_after_input(error)
+                } else {
+                    error
+                });
+            }
             if !target.is_foreground {
-                return Err(ComputerUseError::new(
+                let error = ComputerUseError::new(
                     ComputerUseErrorCode::InputFailed,
                     "the exact Windows target is not foreground before pointer input",
-                ));
+                );
+                return Err(if sent {
+                    interactive_desktop::mark_error_after_input(error)
+                } else {
+                    error
+                });
             }
-            target
+            (target, sent)
         } else {
-            target
+            (target, false)
         };
         #[cfg(windows)]
         if uses_local_windows_fast_path {
@@ -363,6 +537,7 @@ impl ComputerUseSession {
                 &target,
                 self.suppress_upstream_cursor_marker,
                 preserve_batch_observation,
+                implicit_input_sent,
             )
             .await;
             let fast_result = self.finish_local_mutation_attempt(fast_result);

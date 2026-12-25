@@ -7,6 +7,8 @@
 </p>
 
 # dcc-cua
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-dcc-mcp-dcc-cua-8bb2b9b1/badge.svg)](https://www.tensorblock.co/mcp/servers/github-dcc-mcp-dcc-cua-8bb2b9b1)
+
 
 `dcc-cua` 是基于开源 [CUA SDK](https://github.com/trycua/cua) 的跨平台
 Computer Use Automation 运行时和命令行工具，支持 Windows、Linux 和 macOS。
@@ -83,6 +85,15 @@ Blender 和 Max 串行录像构建的是 Alpine、Transit、Expedition，共 230
 
 安装后的 Blender 配方生成 230 部件版本。Maya 与 Max 的批处理配方使用同一套 41 部件设计，方便比较。
 [运行批处理配方](plugins/dcc-cua-computer-use/skills/dcc-backpack-modeling/references/rebuild.md) · [录制区间与素材来源](docs/showcase/README.md#modeling-recordings)。
+
+### 纯 Computer Use 建筑建模演示（Antigravity + Gemini Neon Extra High + DCC-CUA + StageCut）
+
+本演示在 **Google Antigravity** 中使用 **Gemini Neon (Extra High)** 调用 **`dcc-cua`** 与 **[StageCut](https://github.com/dcc-mcp/stagecut)** 录制完成：全程 **100% 纯 Computer Use** 操控 **Blender 5.1.1** 原生界面（零 `bpy` 脚本、零 `dcc-mcp-blender` 插件调用），仅靠受保护的原生键鼠、编辑模式曲面倒角、自动平滑及 360° 视口巡检完成复杂建筑体块与细节建模，并由 StageCut 以 Studio Backdrop 工作室背景、平滑镜头推拉与克制聚光灯渲染成片：
+
+| 纯 Computer Use 建筑建模与 360°/布线巡检 | 多视角建模结果与参考图对比 |
+| --- | --- |
+| ![在 Antigravity 中由 Gemini Neon Extra High 调用 DCC-CUA 与 StageCut 录制的纯 Computer Use Blender 建筑建模演示](docs/showcase/blender-architecture-pure-cua.gif) | ![360° 多视角与参考图细节对比](docs/showcase/blender-architecture-pure-cua-360.webp) |
+| **126 个曲面倒角编辑模式对象**（`157,330` 顶点 / `311,964` 三角面，`0` 报错）· [完整 StageCut 成片 MP4（43 秒）](docs/showcase/blender-architecture-pure-cua.mp4) | 纯桌面 UI 建模 + 360° 环视 + 线框布线校验 · [完整基准与 CI 报告](benchmarks/results/README.md) · [录制来源](docs/showcase/README.md#pure-computer-use-architectural-modeling-in-blender-antigravity--gemini-neon-extra-high--dcc-cua--stagecut) |
 
 ## Voxy 蜂群光标与自定义皮肤
 

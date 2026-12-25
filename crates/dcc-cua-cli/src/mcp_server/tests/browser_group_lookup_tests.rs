@@ -60,6 +60,13 @@ fn open_tab_control_validates_in_both_stdio_entry_points(#[case] framing: Framin
         ),
         ("activate_tab", json!({"tab_id": 12}), true),
         ("activate_tab", json!({"tab_id": 0}), false),
+        ("close_tab", json!({"tab_id": 12}), true),
+        ("close_tab", json!({"tab_id": 0}), false),
+        (
+            "close_tab",
+            json!({"tab_id": 12, "task_scope": "forged"}),
+            false,
+        ),
     ] {
         let tool_call = json!({"name":"dcc_cua_task_call","arguments":{
             "task_id":"browser-task","method":"browser_extension_call","params":{

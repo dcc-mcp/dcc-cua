@@ -1,0 +1,421 @@
+{
+  "schema": "dcc-cua.perf_benchmark_suite.v1",
+  "generated_at_utc": "2026-12-19T16:28:35Z",
+  "environment": {
+    "os": "win32",
+    "platform": "Windows-11-10.0.26100-SP0",
+    "arch": "AMD64",
+    "cpu_count": 32,
+    "python_version": "3.14.5",
+    "git_revision": "691942670f1d207c711129113a88cb4e35169457"
+  },
+  "protocol": {
+    "binary_sha256": "801274b405b7bb6b62dbd6f95139fa1f1ead69bdd20041f4f4598a0bd310567f",
+    "version": "1.33.0",
+    "trials": 100,
+    "warm_samples_per_trial": 10,
+    "summary": {
+      "schema": "dcc-cua.latency.v1",
+      "boundary": "mcp_protocol",
+      "percentile_method": "nearest_rank",
+      "groups": [
+        {
+          "phase": "cold",
+          "stage": "cleanup",
+          "scenario": "protocol",
+          "binding": {},
+          "attempts": 100,
+          "successes": 100,
+          "errors": 0,
+          "timeouts": 0,
+          "p50_ms": 134.443,
+          "p95_ms": 246.9362,
+          "max_ms": 279.8419,
+          "tail_sample_warning": false
+        },
+        {
+          "phase": "cold",
+          "stage": "startup",
+          "scenario": "protocol",
+          "binding": {},
+          "attempts": 100,
+          "successes": 100,
+          "errors": 0,
+          "timeouts": 0,
+          "p50_ms": 591.4174,
+          "p95_ms": 913.0013,
+          "max_ms": 1543.4946,
+          "tail_sample_warning": false
+        },
+        {
+          "phase": "warm",
+          "stage": "end_to_end",
+          "scenario": "protocol",
+          "binding": {},
+          "attempts": 1000,
+          "successes": 1000,
+          "errors": 0,
+          "timeouts": 0,
+          "p50_ms": 7.3795,
+          "p95_ms": 19.6478,
+          "max_ms": 88.0374,
+          "tail_sample_warning": false
+        }
+      ],
+      "unmeasured_stages": [
+        "queue",
+        "capture",
+        "uia",
+        "action",
+        "verification"
+      ],
+      "notes": [
+        "Percentiles include successful attempts only; inspect errors and timeouts separately.",
+        "Stage percentiles must not be summed or subtracted to infer end-to-end percentiles.",
+        "Cold means a fresh process/task, not a cold OS file cache.",
+        "Fewer than 100 successes provides sparse tail evidence."
+      ]
+    }
+  },
+  "microbench": {
+    "arch": "x86_64",
+    "benchmarks": [
+      {
+        "input_bytes": 8294400,
+        "iterations": 100,
+        "max_us": 2163.9,
+        "mean_us": 791.09,
+        "min_us": 465.6,
+        "name": "bgra_to_rgba_1080p",
+        "p50_us": 650.4,
+        "p95_us": 1390.7,
+        "throughput_mpx_per_sec": 3188.19
+      },
+      {
+        "input_bytes": 8294400,
+        "iterations": 100,
+        "max_us": 10011.0,
+        "mean_us": 1264.36,
+        "min_us": 576.3,
+        "name": "rgb_digest_4lane_1080p",
+        "p50_us": 865.9,
+        "p95_us": 3243.1,
+        "throughput_mpx_per_sec": 2394.73
+      },
+      {
+        "input_bytes": 8294400,
+        "iterations": 100,
+        "max_us": 11109.9,
+        "mean_us": 5652.8,
+        "min_us": 4970.8,
+        "name": "rgb_digest_scalar_baseline_1080p",
+        "p50_us": 5262.5,
+        "p95_us": 7339.3,
+        "throughput_mpx_per_sec": 394.03
+      },
+      {
+        "input_bytes": 8294400,
+        "iterations": 200,
+        "max_us": 246.6,
+        "mean_us": 94.05,
+        "min_us": 53.9,
+        "name": "frame_gate_changed_1080p",
+        "p50_us": 86.8,
+        "p95_us": 162.7,
+        "throughput_mpx_per_sec": 23889.4
+      },
+      {
+        "input_bytes": 8294400,
+        "iterations": 200,
+        "max_us": 259.5,
+        "mean_us": 79.41,
+        "min_us": 52.3,
+        "name": "frame_gate_unchanged_1080p",
+        "p50_us": 75.2,
+        "p95_us": 103.3,
+        "throughput_mpx_per_sec": 27574.47
+      },
+      {
+        "input_bytes": 8294400,
+        "iterations": 160,
+        "max_us": 228.9,
+        "mean_us": 73.24,
+        "min_us": 53.6,
+        "name": "busy_region_suppressor_1080p",
+        "p50_us": 59.8,
+        "p95_us": 139.8,
+        "throughput_mpx_per_sec": 34675.59
+      },
+      {
+        "input_bytes": 307200,
+        "iterations": 200,
+        "max_us": 4.7,
+        "mean_us": 3.7,
+        "min_us": 3.0,
+        "name": "crop_bgra_region_320x240_from_1080p",
+        "p50_us": 3.7,
+        "p95_us": 4.1,
+        "throughput_mpx_per_sec": 20756.76
+      },
+      {
+        "input_bytes": 16,
+        "iterations": 5000,
+        "max_us": 8.9,
+        "mean_us": 0.61,
+        "min_us": 0.5,
+        "name": "fast_path_resolve_hit",
+        "p50_us": 0.6,
+        "p95_us": 1.0
+      },
+      {
+        "input_bytes": 38,
+        "iterations": 5000,
+        "max_us": 38.9,
+        "mean_us": 0.31,
+        "min_us": 0.2,
+        "name": "fast_path_resolve_reject_multistep",
+        "p50_us": 0.3,
+        "p95_us": 0.4
+      },
+      {
+        "input_bytes": 8294400,
+        "iterations": 60,
+        "max_us": 4354.6,
+        "mean_us": 2976.71,
+        "min_us": 2439.5,
+        "name": "nv12_convert_1080p_bt709",
+        "output_bytes": 3110400,
+        "p50_us": 2827.7,
+        "p95_us": 3770.7,
+        "throughput_mpx_per_sec": 733.32
+      },
+      {
+        "input_bytes": 8294400,
+        "iterations": 60,
+        "max_us": 2387.5,
+        "mean_us": 1551.66,
+        "min_us": 1322.3,
+        "name": "nv12_convert_scaled_1262x900_bt709",
+        "output_bytes": 1703700,
+        "p50_us": 1415.6,
+        "p95_us": 2124.5,
+        "throughput_mpx_per_sec": 802.35
+      },
+      {
+        "input_bytes": 8294400,
+        "iterations": 60,
+        "max_us": 1221.2,
+        "mean_us": 917.26,
+        "min_us": 682.0,
+        "name": "i420_convert_parallel_1080p",
+        "output_bytes": 3110400,
+        "p50_us": 882.8,
+        "p95_us": 1149.0,
+        "throughput_mpx_per_sec": 2348.89
+      },
+      {
+        "input_bytes": 8294400,
+        "iterations": 60,
+        "max_us": 5600.7,
+        "mean_us": 1755.26,
+        "min_us": 940.1,
+        "name": "i420_convert_parallel_scaled_1262x900",
+        "output_bytes": 1703700,
+        "p50_us": 1567.2,
+        "p95_us": 2985.9,
+        "throughput_mpx_per_sec": 724.73
+      },
+      {
+        "input_bytes": 8294400,
+        "iterations": 25,
+        "max_us": 9097.9,
+        "mean_us": 6028.88,
+        "min_us": 4063.4,
+        "name": "png_encode_fast_rgba_1080p",
+        "output_bytes": 220198,
+        "p50_us": 5987.9,
+        "p95_us": 7862.4,
+        "throughput_mpx_per_sec": 346.3
+      },
+      {
+        "input_bytes": 8294400,
+        "iterations": 25,
+        "max_us": 12933.8,
+        "mean_us": 9447.17,
+        "min_us": 6735.4,
+        "name": "png_encode_fast_rgb_1080p",
+        "output_bytes": 208913,
+        "p50_us": 8983.4,
+        "p95_us": 12802.8,
+        "throughput_mpx_per_sec": 230.83
+      },
+      {
+        "input_bytes": 0,
+        "iterations": 2000,
+        "max_us": 0.4,
+        "mean_us": 0.05,
+        "min_us": 0.0,
+        "name": "interrupt_broadcast_and_soft_pause",
+        "p50_us": 0.0,
+        "p95_us": 0.1
+      },
+      {
+        "input_bytes": 8294400,
+        "iterations": 30,
+        "max_us": 9222.1,
+        "mean_us": 4634.81,
+        "min_us": 3191.2,
+        "name": "wic_jpeg_encode_1080p_q75",
+        "output_bytes": 66117,
+        "p50_us": 4194.1,
+        "p95_us": 7257.2,
+        "throughput_mpx_per_sec": 494.41
+      },
+      {
+        "input_bytes": 307200,
+        "iterations": 60,
+        "max_us": 313.8,
+        "mean_us": 139.75,
+        "min_us": 117.6,
+        "name": "wic_jpeg_encode_dirty_crop_320x240_q75",
+        "output_bytes": 5250,
+        "p50_us": 124.5,
+        "p95_us": 204.2,
+        "throughput_mpx_per_sec": 616.87
+      }
+    ],
+    "comparisons": {
+      "i420_1080p_vs_nv12_1080p_p50_ratio": 3.2,
+      "png_rgb_vs_rgba_size_ratio": 0.95,
+      "rgb_digest_4lane_vs_scalar_p50_speedup": 6.08,
+      "wic_jpeg_dirty_crop_vs_full_png_rgba_p50_speedup": 48.1,
+      "wic_jpeg_dirty_crop_vs_full_png_rgba_size_reduction_ratio": 41.94,
+      "wic_jpeg_vs_png_rgba_p50_speedup": 1.43,
+      "wic_jpeg_vs_png_rgba_size_reduction_ratio": 3.33
+    },
+    "cpu_threads": 32,
+    "frame_dimensions": [
+      1920,
+      1080
+    ],
+    "os": "windows",
+    "platform_probes": {
+      "hardware_encoders": {
+        "encoders": [
+          {
+            "accepts_nv12": true,
+            "clsid": "adc9bc80-0f41-46c6-ab75-d693d793597d",
+            "codec": "h264",
+            "friendly_name": "AMDh264Encoder",
+            "vendor": "amd_amf"
+          },
+          {
+            "accepts_nv12": true,
+            "clsid": "60f44560-5a20-4857-bfef-d29773cb8040",
+            "codec": "h264",
+            "friendly_name": "NVIDIA H.264 Encoder MFT",
+            "vendor": "nvidia_nvenc"
+          },
+          {
+            "accepts_nv12": true,
+            "clsid": "5fd65104-a924-4835-ab71-09a223e3e37b",
+            "codec": "hevc",
+            "friendly_name": "AMDh265Encoder",
+            "vendor": "amd_amf"
+          },
+          {
+            "accepts_nv12": true,
+            "clsid": "362a74cd-e177-4916-a569-c3d4d99ce786",
+            "codec": "hevc",
+            "friendly_name": "NVIDIA HEVC Encoder MFT",
+            "vendor": "nvidia_nvenc"
+          }
+        ],
+        "media_foundation_available": true,
+        "preferred_h264": {
+          "accepts_nv12": true,
+          "clsid": "60f44560-5a20-4857-bfef-d29773cb8040",
+          "codec": "h264",
+          "friendly_name": "NVIDIA H.264 Encoder MFT",
+          "vendor": "nvidia_nvenc"
+        },
+        "preferred_hevc": {
+          "accepts_nv12": true,
+          "clsid": "362a74cd-e177-4916-a569-c3d4d99ce786",
+          "codec": "hevc",
+          "friendly_name": "NVIDIA HEVC Encoder MFT",
+          "vendor": "nvidia_nvenc"
+        }
+      },
+      "virtual_session": {
+        "current_session_id": 12,
+        "hyperv_vmconnect_available": false,
+        "rdp_client_available": true,
+        "virtual_display_adapters": [
+          "Microsoft Remote Display Adapter [active]",
+          "Microsoft Remote Display Adapter"
+        ],
+        "win32_create_desktop_supported": true,
+        "windows_sandbox_available": false
+      }
+    },
+    "quick_mode": false,
+    "scaled_dimensions": [
+      1262,
+      900
+    ],
+    "schema": "dcc-cua.microbench.v1"
+  },
+  "shm_bench": {
+    "schema": "dcc-cua.shm_bench.v1",
+    "os": "windows",
+    "arch": "x86_64",
+    "quick_mode": false,
+    "benchmarks": [
+      {
+        "name": "shared_image_legacy_256kib",
+        "iterations": 100,
+        "payload_bytes": 262144,
+        "p50_us": 296.0,
+        "p95_us": 481.4,
+        "mean_us": 319.12,
+        "min_us": 196.8,
+        "max_us": 624.4
+      },
+      {
+        "name": "shared_mailbox_ring_256kib",
+        "iterations": 200,
+        "payload_bytes": 262144,
+        "p50_us": 8.1,
+        "p95_us": 15.4,
+        "mean_us": 10.36,
+        "min_us": 6.5,
+        "max_us": 91.4
+      },
+      {
+        "name": "shared_image_legacy_2mib",
+        "iterations": 60,
+        "payload_bytes": 2097152,
+        "p50_us": 2330.4,
+        "p95_us": 3425.3,
+        "mean_us": 2450.02,
+        "min_us": 1592.9,
+        "max_us": 3796.1
+      },
+      {
+        "name": "shared_mailbox_ring_2mib",
+        "iterations": 120,
+        "payload_bytes": 2097152,
+        "p50_us": 512.0,
+        "p95_us": 902.9,
+        "mean_us": 583.36,
+        "min_us": 398.9,
+        "max_us": 2600.0
+      }
+    ],
+    "comparisons": {
+      "mailbox_vs_legacy_256kib_p50_speedup": 36.54,
+      "mailbox_vs_legacy_2mib_p50_speedup": 4.55
+    }
+  }
+}

@@ -1,5 +1,144 @@
 # Changelog
 
+## [1.36.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.35.0...v1.36.0) (2026-12-24)
+
+
+### Features
+
+* add Linux X11 live observation ([#639](https://github.com/dcc-mcp/dcc-cua/issues/639)) ([a07d2c2](https://github.com/dcc-mcp/dcc-cua/commit/a07d2c2d4b0dbd02e9d8a28595ea5d01990f638c))
+* expose Windows keyboard mappings and guarded modifier gestures ([71de33f](https://github.com/dcc-mcp/dcc-cua/commit/71de33fb39ddbdbc5ace3de3f8d5c69b798e3788))
+* support guarded hover without clicks on Windows ([1d9f62e](https://github.com/dcc-mcp/dcc-cua/commit/1d9f62ef28b1bf816a012dc03b0a1c068a89cc3b))
+* **windows:** support guarded Shift + left drag in pixels_only ([85fc72d](https://github.com/dcc-mcp/dcc-cua/commit/85fc72d7b2a86094b580b67a514520b4359aafb2))
+* **windows:** support guarded Shift + left drag in pixels_only ([7d9f958](https://github.com/dcc-mcp/dcc-cua/commit/7d9f9585f1097ef3343c4ac4ab40d671360e64bf))
+
+
+### Bug Fixes
+
+* allow a bounded wait for Windows accessibility snapshots ([#650](https://github.com/dcc-mcp/dcc-cua/issues/650)) ([87ffb18](https://github.com/dcc-mcp/dcc-cua/commit/87ffb183a9532ad4af4b07e90c72201fc43073b7))
+* bound DCC-CUA update checks and release discovery ([efcc676](https://github.com/dcc-mcp/dcc-cua/commit/efcc67624e1042386a1aa7efee7a2257b722e067))
+* bound runtime discovery and stop at the first complete release ([3469871](https://github.com/dcc-mcp/dcc-cua/commit/346987152c942001f2e60b889648624f0b2a808c))
+* **browser-extension:** verify native host executable exists and refresh stale paths ([#660](https://github.com/dcc-mcp/dcc-cua/issues/660)) ([1cd64d0](https://github.com/dcc-mcp/dcc-cua/commit/1cd64d0f740095ebaed45aa19b5d5fda79c547e8))
+* **core:** drop deprecated capture_scope from start_session calls ([deb3bf6](https://github.com/dcc-mcp/dcc-cua/commit/deb3bf676d7854e5aa90fa6fa289eead977d7bfc))
+* emit extended scan codes for the left Windows key ([d36e2e6](https://github.com/dcc-mcp/dcc-cua/commit/d36e2e62d36d9652fab8fa0e47ede9207610a9ef))
+* **host:** keep Shift drag within pointer grant and Windows pixels_only ([c4394e9](https://github.com/dcc-mcp/dcc-cua/commit/c4394e95cd61b3140f842299739eb966db76f381))
+* **host:** scope Shift drag confirmation exemption to Windows pixels_only ([14333b8](https://github.com/dcc-mcp/dcc-cua/commit/14333b86a6f59862c720fd1b197b502c6cb0be2f))
+* integrate guarded Shift drag and scope Windows modifier tests ([2c28a4c](https://github.com/dcc-mcp/dcc-cua/commit/2c28a4c247883462aa3e710c8868be813890f901))
+* support Windows shortcuts and guarded modifier gestures ([34c9cfd](https://github.com/dcc-mcp/dcc-cua/commit/34c9cfdd8c8b0d6849088bb729f06d9283156b96))
+* verify input through disabled transparent overlays on Windows ([f65f6f7](https://github.com/dcc-mcp/dcc-cua/commit/f65f6f7afd09edd92f725cc059966b8db0173504))
+* verify Windows input through disabled transparent overlays ([eea7712](https://github.com/dcc-mcp/dcc-cua/commit/eea7712c44e51641147f915417116599bedd9a6f))
+* **windows:** gate Shift drag helper import on Windows ([73cc053](https://github.com/dcc-mcp/dcc-cua/commit/73cc053adf7023fcbe8cbf380d5efe809073f221))
+* **windows:** keep skipped held modifiers out of cleanup diagnostics ([ca6dec0](https://github.com/dcc-mcp/dcc-cua/commit/ca6dec0769b30a340f0845d14d6619093d4997dc))
+* **windows:** normalize timeline modifier aliases and preserve held modifiers ([358535d](https://github.com/dcc-mcp/dcc-cua/commit/358535d3d563b57332c1ee68e94b194ce982b52b))
+* **windows:** report unreleased modifiers after partial cleanup ([36be3b3](https://github.com/dcc-mcp/dcc-cua/commit/36be3b37e9085c2dcf3c1c3de38a27890be4332b))
+* **windows:** trim modifier names in timeline recording and align move schema ([e826653](https://github.com/dcc-mcp/dcc-cua/commit/e82665378506bbb4bfa469ef6f52a130ad7d99aa))
+
+
+### Performance Improvements
+
+* **core:** offer sequence-only live observation wake hints ([#643](https://github.com/dcc-mcp/dcc-cua/issues/643)) ([0c6e95a](https://github.com/dcc-mcp/dcc-cua/commit/0c6e95a313524b323649a45b1e2790c3e20c4891))
+* **host:** account for pre-dispatch cost in pixels_only click timing ([#645](https://github.com/dcc-mcp/dcc-cua/issues/645)) ([75a9885](https://github.com/dcc-mcp/dcc-cua/commit/75a9885990044067cc1155c36e99dd34b9a72f12))
+* **shm:** add nonblocking latest-frame mailbox offers ([3fb72fa](https://github.com/dcc-mcp/dcc-cua/commit/3fb72faa7bab8dedc35e6b56eb0267a7133ed1db))
+* **shm:** add nonblocking latest-frame mailbox offers ([eebe97a](https://github.com/dcc-mcp/dcc-cua/commit/eebe97aa5f73a554705901116c4b1f815a7437a6))
+
+## [1.35.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.34.0...v1.35.0) (2026-12-21)
+
+
+### Features
+
+* **host:** preserve remote desktop lease continuity ([f5e23f0](https://github.com/dcc-mcp/dcc-cua/commit/f5e23f03bf7dc54cd3ea726c4d02598494b99f95))
+* **mcp-http:** harden loopback /mcp headers and add server/discover ([42c5dd2](https://github.com/dcc-mcp/dcc-cua/commit/42c5dd2bb4dfbe90507623b694283a7d5390a1a4))
+* **mcp-http:** harden loopback /mcp headers and add server/discover ([42c5dd2](https://github.com/dcc-mcp/dcc-cua/commit/42c5dd2bb4dfbe90507623b694283a7d5390a1a4))
+* **mcp-http:** harden loopback /mcp headers and add server/discover ([065d31c](https://github.com/dcc-mcp/dcc-cua/commit/065d31c9234efad4de58dda7d59ded278a91f2e0))
+
+
+### Bug Fixes
+
+* **cua:** close remaining post-alt-tap state gaps ([0a9cfb6](https://github.com/dcc-mcp/dcc-cua/commit/0a9cfb6a733f9ad5e85fb922c4a9c79adec3381e))
+* **mcp-http:** address follow-up review findings for 2026-07-28 results ([371d105](https://github.com/dcc-mcp/dcc-cua/commit/371d105c099e27643d829093973386175dfc6452))
+* **mcp-http:** align discover schema and loopback bind/host validation ([e4f689a](https://github.com/dcc-mcp/dcc-cua/commit/e4f689ada4d424e20fbe87565ff993fc62ace960))
+* **mcp-http:** clear per-request state and pre-acquire all batch writer turns ([7daba83](https://github.com/dcc-mcp/dcc-cua/commit/7daba838f232960a987800b00b17168807b39e05))
+* **mcp-http:** gate window-turn helpers to windows for non-windows builds ([a105aba](https://github.com/dcc-mcp/dcc-cua/commit/a105aba9d55f57b2378825295c5f98101a0c0682))
+* **mcp-http:** harden shared sessionless session lifecycle and isolation ([54e5b56](https://github.com/dcc-mcp/dcc-cua/commit/54e5b562e75dd59b180e12261c1fa4bd06ea4582))
+* **mcp-http:** reject oversized headers and keep discover stateless ([2408fd9](https://github.com/dcc-mcp/dcc-cua/commit/2408fd9f75a57cfbd71e63a3617693f34ec30c18))
+* **mcp-http:** resolve review findings on version errors and sessionless state ([405e96c](https://github.com/dcc-mcp/dcc-cua/commit/405e96cf2171d9d9f4fa5d71b3ed7fbe0b5b789f))
+* retain safe dual-display worker failure diagnostics ([bb0a4c1](https://github.com/dcc-mcp/dcc-cua/commit/bb0a4c12e0638dbb7a313378b0a9b8e679ac5ea6))
+
+## [1.34.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.33.0...v1.34.0) (2026-12-20)
+
+
+### Features
+
+* **browser-extension:** track and safely close task-created tabs ([d6ed728](https://github.com/dcc-mcp/dcc-cua/commit/d6ed7287da7eaebe9301bca2bef8af95b923634e))
+* **browser-extension:** track and safely close task-created tabs ([64e6a20](https://github.com/dcc-mcp/dcc-cua/commit/64e6a20cfdca000d90ceaea0c73da25d5d8be8b2))
+* import and compare local latency benchmark snapshots ([308dbc5](https://github.com/dcc-mcp/dcc-cua/commit/308dbc5471bfe216cf06caa3b423eb916ce33500))
+* import and compare local latency benchmark snapshots ([cc66921](https://github.com/dcc-mcp/dcc-cua/commit/cc6692179155e1c8f43f69c9863991b2d2a1d2b8))
+* **perf:** add FrameGate dirty-rect suppressor, FastPath, WIC JPEG, and zero-alloc pinned clicks ([93f88b0](https://github.com/dcc-mcp/dcc-cua/commit/93f88b071c54ac3545d6338b7a8ab9ab4720cee5))
+* report verified input to Agent Buddy ([b7558ed](https://github.com/dcc-mcp/dcc-cua/commit/b7558edb036c214b5518e6f0108fabf18930b62a))
+* report verified input to Agent Buddy ([#611](https://github.com/dcc-mcp/dcc-cua/issues/611)) ([b7558ed](https://github.com/dcc-mcp/dcc-cua/commit/b7558edb036c214b5518e6f0108fabf18930b62a))
+* run CUA and StageCut on a private X11 display ([b17da6a](https://github.com/dcc-mcp/dcc-cua/commit/b17da6a227732792500d4476bbfd516ee0365608))
+* run CUA and StageCut on a private X11 display ([#612](https://github.com/dcc-mcp/dcc-cua/issues/612)) ([b17da6a](https://github.com/dcc-mcp/dcc-cua/commit/b17da6a227732792500d4476bbfd516ee0365608))
+* **windows:** add BackgroundFirst execution router, isolated Win32 desktop wrapper, virtual session capability probe, and DisplayKeepAwakeGuard ([7bf7258](https://github.com/dcc-mcp/dcc-cua/commit/7bf7258bde679795848367fec33b87f9156a7d8f))
+
+
+### Bug Fixes
+
+* **browser-extension:** enforce tab cleanup authorization and pairing isolation ([b25969f](https://github.com/dcc-mcp/dcc-cua/commit/b25969ff5d6ab5cfcc2aa2adfc073681c42780c5))
+* **browser-extension:** require trusted authorization for tab control ([faf62b3](https://github.com/dcc-mcp/dcc-cua/commit/faf62b34fe43cfcd75aa00cc2eb7355300e00e8d))
+* **ci:** migrate VX actions to vx-org v0.9.40 ([3a2b275](https://github.com/dcc-mcp/dcc-cua/commit/3a2b275a9e9af6bf3bbd190d5fc979de2acf4755))
+* **ci:** migrate VX toolchain to vx-org v0.9.40 ([1a8a43d](https://github.com/dcc-mcp/dcc-cua/commit/1a8a43d365456ba61610cbf7edda02f457bc449a))
+* **ci:** pin reusable toolchain workflow to resolvable commit ([6c50676](https://github.com/dcc-mcp/dcc-cua/commit/6c506768899c8ba80c18b4b578d5cf636e03920c))
+* clarify owned browser task recovery contract ([a9e4334](https://github.com/dcc-mcp/dcc-cua/commit/a9e4334999dc2ab532c3e89991e437145093bb8a))
+* clarify unscoped CLI capability metadata ([1268a8e](https://github.com/dcc-mcp/dcc-cua/commit/1268a8e8e23061c312a44cdb31bd438281a6eb24))
+* clear CI formatting and clippy failures ([422bf58](https://github.com/dcc-mcp/dcc-cua/commit/422bf583fb4bc1a2d4070bec9bf7f7d5ed2b69d1))
+* **core,windows:** raise execution_frame exposure z-order traversal bound from 512 to 4096 ([7aca1d7](https://github.com/dcc-mcp/dcc-cua/commit/7aca1d761770a0ef302d26effd6de40779bc7042))
+* direct window-rejected global tools to the global route ([1ff128c](https://github.com/dcc-mcp/dcc-cua/commit/1ff128c5c9fe0100f9db348ae02b1fd3226aa837))
+* explain unsupported one-shot tool routes ([ce2a52e](https://github.com/dcc-mcp/dcc-cua/commit/ce2a52ecd13607d852c7ed0c9895815776296bca))
+* explain unsupported one-shot tool routes ([12acf14](https://github.com/dcc-mcp/dcc-cua/commit/12acf1448b7f175043ddb3d7dc574360dc4889e9))
+* fail closed on incomplete Windows UIA snapshots ([36d32a9](https://github.com/dcc-mcp/dcc-cua/commit/36d32a90b0d15d9c9b8be9072c4852b10fbfcdf7))
+* handle partial reads in update test server ([f1b2ab9](https://github.com/dcc-mcp/dcc-cua/commit/f1b2ab91f87f3408a73d39a23834121cdd0a8b8f))
+* harden coalesced key sequences and shared mailbox atomics ([08e11cc](https://github.com/dcc-mcp/dcc-cua/commit/08e11cc07d5a9f0730c353ec6f9d6001517a2a5b))
+* harden optimized input and capture paths ([e4e91f1](https://github.com/dcc-mcp/dcc-cua/commit/e4e91f148c1b9662cef9ca4adc21bdc27d696ac9))
+* **host:** finish batch computer-use errors safely ([3bdbb0a](https://github.com/dcc-mcp/dcc-cua/commit/3bdbb0a047fe3eabd3b514b97780237e72524dd9))
+* include private display tests in the policy step list ([53941c0](https://github.com/dcc-mcp/dcc-cua/commit/53941c01751eb95580b41ef317748ed2fa5bb327))
+* preserve dedicated tool rejection guidance ([f8bb16a](https://github.com/dcc-mcp/dcc-cua/commit/f8bb16a17aaf63df684b2b90d36fa71df7359489))
+* preserve UIA fallback for native Edit preflight ([53be900](https://github.com/dcc-mcp/dcc-cua/commit/53be900acdd537222e2a712f12243d506317d5a5))
+* preserve UIA routing for related popup edits ([07d0309](https://github.com/dcc-mcp/dcc-cua/commit/07d0309c79cc715ab1003308b21719345a7b023d))
+* preserve Windows UIA snapshot compatibility ([13d82f1](https://github.com/dcc-mcp/dcc-cua/commit/13d82f10e3db81edbb99204a0eac4768bd59362d))
+* reject incomplete or misdirected named control readbacks ([3426e01](https://github.com/dcc-mcp/dcc-cua/commit/3426e010e48ca199ec046ef5e170c4bdd6ecac47))
+* reject incomplete or misdirected named control readbacks ([f26e10f](https://github.com/dcc-mcp/dcc-cua/commit/f26e10f5d86ffbd9f6a3fd221c66183d5f7b2b58))
+* reject partial Windows control trees before and after input ([d96394e](https://github.com/dcc-mcp/dcc-cua/commit/d96394e8d7603e901db5919d1e69825ab10e509a))
+* remove redundant benchmark mutability ([333ddb3](https://github.com/dcc-mcp/dcc-cua/commit/333ddb3931ec5a22b32cfe5781ebc127ec0f2f3d))
+* **shm,host:** order mailbox dirty reads and drop unreachable batch branch ([9a7612b](https://github.com/dcc-mcp/dcc-cua/commit/9a7612bc5e39206b6d82bfea77d8281a25817c56))
+* synchronize browser readiness policy step contract ([e960003](https://github.com/dcc-mcp/dcc-cua/commit/e960003999b419a58a9a022c8dfb9c3678cd7c37))
+* synchronize CI workflow contract digest ([49f372d](https://github.com/dcc-mcp/dcc-cua/commit/49f372d6b917ec121902136fc3edbfed9695996a))
+* tighten input proof and fence validation ([50db168](https://github.com/dcc-mcp/dcc-cua/commit/50db168e686eea4598863b483a8fb2cbfcb69eae))
+* unify native tool routing diagnostics ([0ac9b95](https://github.com/dcc-mcp/dcc-cua/commit/0ac9b95cec6645e02e5b2dabce853a21b341c28c))
+* validate update assets and preserve failure diagnostics ([823eba0](https://github.com/dcc-mcp/dcc-cua/commit/823eba02939d76ef7b5025fb367a59ce5d87e9d7))
+* validate update assets and preserve failure diagnostics ([952fed3](https://github.com/dcc-mcp/dcc-cua/commit/952fed3a24589524f87b4b70442f578fa84a633b))
+* verify transparent overlays on exact Windows frames ([e1de17e](https://github.com/dcc-mcp/dcc-cua/commit/e1de17e95c6f347c618be177e87bb5dac715098f))
+* verify transparent overlays on exact Windows frames ([#610](https://github.com/dcc-mcp/dcc-cua/issues/610)) ([e1de17e](https://github.com/dcc-mcp/dcc-cua/commit/e1de17e95c6f347c618be177e87bb5dac715098f))
+* **windows:** allow verified disabled topmost click-through overlays ([f23c2d5](https://github.com/dcc-mcp/dcc-cua/commit/f23c2d5030163a1f7113e46df4be7e012b02e82a))
+* **windows:** allow verified disabled topmost click-through overlays ([a1accaa](https://github.com/dcc-mcp/dcc-cua/commit/a1accaa294b6d6f8031a82631f44bcfa32ba5c64))
+* **windows:** populate overlap_refusal on batch key_sequence errors after rebase ([45d9073](https://github.com/dcc-mcp/dcc-cua/commit/45d9073fa8923e8eeeb474f27b2301d74ce75e96))
+* **windows:** restrict topmost overlay exemption ([79baa03](https://github.com/dcc-mcp/dcc-cua/commit/79baa03756cf6107e48fa094288c0576ae51afd1))
+
+
+### Performance Improvements
+
+* add Skydive-inspired 4-lane digest, Notify interrupts, SHM mailbox, and WGC timeout refresh ([0ab6c60](https://github.com/dcc-mcp/dcc-cua/commit/0ab6c6065a0a1c31d3ff586c0d498dfd01c436fa))
+* **bench,windows:** cache WIC factory, add CI headless benchmarks, and archive RTX 5080 results ([f47cce0](https://github.com/dcc-mcp/dcc-cua/commit/f47cce069c98ddb4508499f00444507c32ab3f10))
+* **cua,showcase:** add FrameSignal, NV12/MF GPU encoder discovery, DisplayFrameFence, recording backpressure, and compositor animation layer ([d8a27b4](https://github.com/dcc-mcp/dcc-cua/commit/d8a27b4704b497c720bee2dffdcc27aad2b0b663))
+* **cua,windows,showcase:** add HighResTimer, fast intra-sequence kernel fence, parallel I420, numpad keys, and execute_batch task-auth support ([df8c8d6](https://github.com/dcc-mcp/dcc-cua/commit/df8c8d656ee6441c1fecc919f721422d9c0f6886))
+* **cua,windows,showcase:** skip disjoint DWM ALPC in exposure/visible_capture, hoist batch overlay yield, and parallelize scaled I420 ([20e397a](https://github.com/dcc-mcp/dcc-cua/commit/20e397a27f996540da8e5616cd6f607e36f4492a))
+* **cua,windows:** coalesce execute_batch key_sequence runs, halve cached WTS RPCs, use high-res capture retry timer, and self-heal execution frame z-order ([41adb50](https://github.com/dcc-mcp/dcc-cua/commit/41adb5030cdb5adb4d447467bd51bd08142694d8))
+* **cua,windows:** optimize capture identity/I420/OpenH264 and support passive topmost click-through overlays for pointer and keyboard ([4dc35d0](https://github.com/dcc-mcp/dcc-cua/commit/4dc35d04dda41bb96023d9d033f07f47146be4e1))
+* isolate native Edit delivery from UIA verification ([2ca291e](https://github.com/dcc-mcp/dcc-cua/commit/2ca291e12f01690b042a48632be286ed574a6392))
+* isolate native Edit delivery from UIA verification ([f9a5ab2](https://github.com/dcc-mcp/dcc-cua/commit/f9a5ab2af6b2eb5478a35e8f8fc119ff051b5a95))
+* low-latency capture/input/SHM/WIC-JPEG optimizations, CI performance benchmarks & pure-CUA Blender showcase ([2f09665](https://github.com/dcc-mcp/dcc-cua/commit/2f09665bb21d0d44fea47a2bc8ea500358d9a771))
+* prewarm a clean shell for Windows UIA readback ([411c35b](https://github.com/dcc-mcp/dcc-cua/commit/411c35b9a50912e0d621358f19749574e15ed6fe))
+* skip duplicate window captures for snapshot verifiers ([f756bae](https://github.com/dcc-mcp/dcc-cua/commit/f756bae6754a4c66faf4e1eefb6d779a0a5a16ac))
+* skip duplicate window captures for snapshot verifiers ([17d2bba](https://github.com/dcc-mcp/dcc-cua/commit/17d2bbaf4a8787a3eae3d1c8453026900185d57c))
+
 ## [1.33.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.32.0...v1.33.0) (2026-12-19)
 
 

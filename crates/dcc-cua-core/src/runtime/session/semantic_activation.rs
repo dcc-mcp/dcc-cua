@@ -4,7 +4,7 @@ impl ComputerUseSession {
     pub(super) async fn activate_windows_with_semantic_root(
         &mut self,
         target: &WindowTarget,
-    ) -> ComputerUseResult<Option<ComputerUseSemanticRootFocusDiagnostic>> {
+    ) -> ComputerUseResult<(Option<ComputerUseSemanticRootFocusDiagnostic>, bool)> {
         let expected_pid = target.pid;
         let expected_window = target.window_id;
         let mutation_gate = self
@@ -30,31 +30,48 @@ impl ComputerUseSession {
         let pixels_only =
             self.pixel_observation_route == Some(PixelObservationRoute::ExplicitPixelsOnly);
         self.invalidate_action_observations();
-        let activation = activate_windows_with_interrupt_gate(
+        let activation = activate_windows_with_interrupt_gate_reporting_input(
             dcc_cua_platform_windows::UiaTarget {
                 process_id: expected_pid,
                 window_handle: expected_window,
             },
             || windows_platform_window_activation_gate("explicit_activation"),
         );
-        let root_focus_diagnostic = if let Err(native_error) = activation {
-            let native_diagnostic = match &native_error {
-                dcc_cua_platform_windows::UiaError::ForegroundActivationRefused {
-                    diagnostic,
-                    ..
-                } => diagnostic.as_deref().cloned(),
-                _ => None,
-            };
-            let error = map_windows_window_mutation_error(
-                "activate the exact Windows target",
-                native_error,
-            );
-            let context_matches = root_context
-                .as_ref()
-                .is_some_and(|context| context.matches(expected_pid, expected_window))
-                && native_before.is_some()
-                && native_diagnostic.is_some();
-            crate::semantic_root_activation::recover_semantic_root_activation(
+        let (root_focus_diagnostic, alt_tap_sent) = match activation {
+            Ok(alt_tap_sent) => (None, alt_tap_sent),
+            Err(native_error) => {
+                let prior_input_sent = matches!(
+                    &native_error,
+                    dcc_cua_platform_windows::UiaError::PostInput(_)
+                );
+                let mark = |error: ComputerUseError| {
+                    if prior_input_sent {
+                        interactive_desktop::mark_error_after_input(error)
+                    } else {
+                        error
+                    }
+                };
+                let unwrapped = match &native_error {
+                    dcc_cua_platform_windows::UiaError::PostInput(source) => source.as_ref(),
+                    other => other,
+                };
+                let native_diagnostic = match unwrapped {
+                    dcc_cua_platform_windows::UiaError::ForegroundActivationRefused {
+                        diagnostic,
+                        ..
+                    } => diagnostic.as_deref().cloned(),
+                    _ => None,
+                };
+                let error = map_windows_window_mutation_error(
+                    "activate the exact Windows target",
+                    native_error,
+                );
+                let context_matches = root_context
+                    .as_ref()
+                    .is_some_and(|context| context.matches(expected_pid, expected_window))
+                    && native_before.is_some()
+                    && native_diagnostic.is_some();
+                let recovered = crate::semantic_root_activation::recover_semantic_root_activation(
                 error,
                 pixels_only,
                 activation_observation.as_ref(),
@@ -76,11 +93,11 @@ impl ComputerUseSession {
                             let public_diagnostic = map_foreground_activation_diagnostic(&diagnostic);
                             if dcc_cua_interrupt::interrupt_generation() != activation_generation {
                                 let interrupted = ComputerUseError::new(ComputerUseErrorCode::UserInterrupted, "root activation was interrupted");
-                                return Err(crate::semantic_root_activation::with_semantic_root_activation_diagnostic(interrupted, public_diagnostic));
+                                return Err(mark(crate::semantic_root_activation::with_semantic_root_activation_diagnostic(interrupted, public_diagnostic)));
                             }
                             if let Some(prerequisite_error) = outcome.prerequisite_error {
                                 let prerequisite_error = map_windows_window_mutation_error("semantic root activation prerequisite", prerequisite_error);
-                                return Err(crate::semantic_root_activation::with_semantic_root_activation_diagnostic(prerequisite_error, public_diagnostic));
+                                return Err(mark(crate::semantic_root_activation::with_semantic_root_activation_diagnostic(prerequisite_error, public_diagnostic)));
                             }
                             if activated {
                                 return Ok(public_diagnostic.semantic_root_focus);
@@ -105,12 +122,12 @@ impl ComputerUseSession {
                     } else {
                         error
                     };
-                    Err(crate::semantic_root_activation::with_semantic_root_activation_diagnostic(error, diagnostic))
+                    Err(mark(crate::semantic_root_activation::with_semantic_root_activation_diagnostic(error, diagnostic)))
                 },
-            ).await?
-        } else {
-            None
+            ).await?;
+                (recovered, prior_input_sent)
+            }
         };
-        Ok(root_focus_diagnostic)
+        Ok((root_focus_diagnostic, alt_tap_sent))
     }
 }

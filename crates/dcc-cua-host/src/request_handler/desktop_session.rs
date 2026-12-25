@@ -6,6 +6,21 @@ use agent_buddy_protocol::TargetRef;
 use super::buddy::{self, InteractionGuard, ObserveGuard, OverlayYieldGuard};
 use super::*;
 
+async fn wait_for_desktop_post_snapshot_delay(
+    session: &mut HostDesktopSession,
+    delay: Duration,
+) -> Result<(), HostError> {
+    let deadline = tokio::time::Instant::now() + delay;
+    loop {
+        ensure_desktop_session_not_interrupted(session).await?;
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Ok(());
+        }
+        tokio::time::sleep(remaining.min(Duration::from_millis(50))).await;
+    }
+}
+
 pub(super) async fn handle_desktop_snapshot(
     driver: &ComputerUseDriver,
     mode: SnapshotTransport,
@@ -104,6 +119,7 @@ pub(super) async fn handle_open_desktop_session(
             interrupted: false,
             session,
             latest_shared_image: None,
+            remote_lease: None,
         },
     );
     Ok((
@@ -151,15 +167,20 @@ pub(super) async fn handle_desktop_session_snapshot(
         }
     };
     let current_observation_id = snapshot.observation_id.clone();
-    let (image, attachment) = match mode {
+    // Clear any prior lease before handoff so a packaging failure cannot leave
+    // an older or undelivered observation ID reported as ready by preflight.
+    let previous_sequence = host
+        .remote_lease
+        .take()
+        .map(|lease| lease.transition_sequence);
+    let (image, attachment, next_shared_image) = match mode {
         SnapshotTransport::SharedMemory => {
             let shared = SharedImage::from_bytes(&snapshot.data, "image/png")
                 .map_err(|error| HostError::Protocol(error.to_string()))?;
             let mut descriptor = serde_json::to_value(shared.descriptor())
                 .map_err(|error| HostError::Protocol(error.to_string()))?;
             descriptor["encoding"] = Value::String("shared_memory".into());
-            host.latest_shared_image = Some(shared);
-            (descriptor, None)
+            (descriptor, None, Some(shared))
         }
         SnapshotTransport::BinaryFrame => (
             json!({
@@ -170,8 +191,21 @@ pub(super) async fn handle_desktop_session_snapshot(
                 "encoding": "binary_frame",
             }),
             Some(snapshot.data),
+            None,
         ),
     };
+    let probe = dcc_cua_core::interactive_desktop_diagnostic();
+    let mut lease =
+        crate::remote_lease::DesktopLease::new(&probe, &snapshot.state, current_observation_id);
+    if let Some(sequence) = previous_sequence {
+        lease.transition_sequence = sequence.saturating_add(1);
+    }
+    let lease_value =
+        serde_json::to_value(&lease).map_err(|error| HostError::Protocol(error.to_string()))?;
+    if let Some(shared) = next_shared_image {
+        host.latest_shared_image = Some(shared);
+    }
+    host.remote_lease = Some(lease);
     Ok((
         json!({
             "type":"desktop_snapshot",
@@ -179,6 +213,7 @@ pub(super) async fn handle_desktop_session_snapshot(
             "observation_id":snapshot.observation_id,
             "state":snapshot.state,
             "image":image,
+            "desktop_lease":lease_value,
         }),
         attachment,
     ))
@@ -213,8 +248,13 @@ pub(super) async fn handle_execute_desktop_action(
             "raw input",
         ));
     }
+    if let Some(lease) = host.remote_lease.as_ref() {
+        lease
+            .preflight_desktop(&dcc_cua_core::interactive_desktop_diagnostic())
+            .map_err(HostError::ComputerUse)?;
+    }
     action.validate_secret_source()?;
-    let safety_tier = action.safety_tier(None);
+    let safety_tier = action.safety_tier_for_route(None, None);
     if let Some((policy_tier, code, message)) = safety_tier.rejection() {
         let mut response = json!({
             "type":"action_completed",
@@ -264,6 +304,14 @@ pub(super) async fn handle_execute_desktop_action(
         action.text.zeroize();
         return Err(error);
     }
+    if let Some(lease) = host.remote_lease.as_ref()
+        && let Err(error) = lease
+            .preflight_desktop(&dcc_cua_core::interactive_desktop_diagnostic())
+            .map_err(HostError::ComputerUse)
+    {
+        action.text.zeroize();
+        return Err(error);
+    }
     let interaction =
         InteractionGuard::begin_action(buddy_client, &session_id, TargetRef::default(), &action);
     let result = timed(Phase::NativeAction, host.session.perform_action(&action)).await;
@@ -272,6 +320,13 @@ pub(super) async fn handle_execute_desktop_action(
         guard.finish(result.is_ok());
     }
     let result = result?;
+    // The action consumed the prior observation ID in core. Clear the retained
+    // lease immediately so preflight cannot report readiness with a consumed ID
+    // if capture_after is false or the post-action snapshot fails.
+    let previous_sequence = host
+        .remote_lease
+        .take()
+        .map(|lease| lease.transition_sequence);
     let action_id = format!("cua-desktop-action-{}", Uuid::new_v4());
     if capture_after {
         if let Err(error) = timed(
@@ -309,14 +364,26 @@ pub(super) async fn handle_execute_desktop_action(
                 if let Some(guard) = observe {
                     guard.finish(true);
                 }
-                desktop_action_completed_with_snapshot_response(
+                let observation_id = snapshot.observation_id.clone();
+                let state = snapshot.state.clone();
+                let (mut response, attachment) = desktop_action_completed_with_snapshot_response(
                     &session_id,
                     action_id,
                     result,
                     snapshot,
                     mode,
                     &mut host.latest_shared_image,
-                )
+                )?;
+                let probe = dcc_cua_core::interactive_desktop_diagnostic();
+                let mut lease =
+                    crate::remote_lease::DesktopLease::new(&probe, &state, observation_id);
+                if let Some(sequence) = previous_sequence {
+                    lease.transition_sequence = sequence.saturating_add(1);
+                }
+                response["desktop_lease"] = serde_json::to_value(&lease)
+                    .map_err(|error| HostError::Protocol(error.to_string()))?;
+                host.remote_lease = Some(lease);
+                Ok((response, attachment))
             }
             Err(error) => {
                 if let Some(guard) = observe {
@@ -370,4 +437,60 @@ pub(super) async fn handle_stop_desktop_session(
         json!({"type":"desktop_session_stopped", "session_id":session_id, "result":result}),
         None,
     ))
+}
+
+pub(super) async fn handle_desktop_session_preflight(
+    desktop_sessions: &mut HashMap<String, HostDesktopSession>,
+    session_id: String,
+    task_grant_id: String,
+    desktop_capability: String,
+) -> Result<(Value, Option<Vec<u8>>), HostError> {
+    let host = authorized_desktop_session(
+        desktop_sessions,
+        &session_id,
+        &task_grant_id,
+        &desktop_capability,
+    )
+    .await?;
+    let Some(lease) = host.remote_lease.as_ref() else {
+        return Ok((
+            json!({
+                "type": "desktop_session_preflight",
+                "session_id": session_id,
+                "status": "observation_required",
+                "fresh_observation_required": true,
+            }),
+            None,
+        ));
+    };
+    let result = lease.preflight_desktop(&dcc_cua_core::interactive_desktop_diagnostic())?;
+    Ok((
+        json!({
+            "type": "desktop_session_preflight",
+            "session_id": session_id,
+            "lease": result,
+        }),
+        None,
+    ))
+}
+
+pub(super) async fn handle_rebind_desktop_session(
+    desktop_sessions: &mut HashMap<String, HostDesktopSession>,
+    mode: SnapshotTransport,
+    session_id: String,
+    task_grant_id: String,
+    desktop_capability: String,
+    buddy_client: &BuddyClient,
+) -> Result<(Value, Option<Vec<u8>>), HostError> {
+    let (mut response, attachment) = handle_desktop_session_snapshot(
+        desktop_sessions,
+        mode,
+        session_id,
+        task_grant_id,
+        desktop_capability,
+        buddy_client,
+    )
+    .await?;
+    response["rebound"] = Value::Bool(true);
+    Ok((response, attachment))
 }

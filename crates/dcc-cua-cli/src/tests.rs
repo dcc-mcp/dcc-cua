@@ -1604,7 +1604,7 @@ fn updater_parses_only_the_official_latest_release_redirect(
 fn updater_synthesizes_a_fallback_release_with_exact_official_urls() {
     let target = self_update::get_target();
     let archive = update::release_archive_name("1.3.0", target);
-    let releases = [update::fallback_release("1.3.0", target)];
+    let releases = [update::release_candidate("1.3.0", target)];
     let (_, selected, checksum) = update::latest_release_assets(&releases, target).unwrap();
     assert_eq!(selected.name, archive);
     assert_eq!(

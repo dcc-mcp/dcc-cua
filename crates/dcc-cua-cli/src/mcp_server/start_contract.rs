@@ -127,14 +127,14 @@ pub(super) fn validate_task_start(
         if input
             .allowed_methods
             .iter()
-            .any(|method| method == "execute_action")
+            .any(|method| matches!(method.as_str(), "execute_action" | "execute_batch"))
             && !input
                 .allowed_actions
                 .iter()
                 .any(TrustedTaskActionScope::is_pixels_input)
         {
             return Err(
-                "pixels_only execute_action requires an actual supported raw_input action scope"
+                "pixels_only execute_action/execute_batch requires an actual supported raw_input action scope"
                     .into(),
             );
         }

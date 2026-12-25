@@ -1,4 +1,5 @@
 import { isObject } from "./protocol.ts";
+import type { TabOrigin, TabOwner } from "./task-tabs.ts";
 
 export const CAPABILITY_AUTONOMOUS_TABS = "autonomous_tab_control_v1";
 export const MAX_OPEN_TABS = 128;
@@ -12,6 +13,7 @@ export type OpenTabSummary = {
   url: string;
   active: boolean;
   group_id: number | null;
+  opened_by: TabOrigin;
 };
 
 export type ClaimedTabSnapshot = {
@@ -29,6 +31,9 @@ export type OpenTabsBrowserTabLike = {
   url?: string;
   title?: string;
   active?: boolean;
+  pendingUrl?: string;
+  openerTabId?: number;
+  status?: string;
 };
 
 export type OpenTabsBrowserApi = {
@@ -46,7 +51,7 @@ export type OpenTabsBrowserApi = {
 };
 
 export type OpenTabsController = {
-  listOpenTabs(windowId: number): Promise<{
+  listOpenTabs(windowId: number, owner?: TabOwner): Promise<{
     window_id: number;
     tabs: OpenTabSummary[];
     truncated: boolean;
@@ -162,10 +167,14 @@ function toSummary(tab: OpenTabsBrowserTabLike, windowId: number): OpenTabSummar
     url: truncateCodePoints(typeof tab.url === "string" ? tab.url : "", MAX_TAB_URL_CHARS),
     active: Boolean(tab.active),
     group_id: normalizeGroupId(tab.groupId),
+    opened_by: "user_or_unknown",
   };
 }
 
-export function createOpenTabsController(api: OpenTabsBrowserApi): OpenTabsController {
+export function createOpenTabsController(
+  api: OpenTabsBrowserApi,
+  openedBy?: (tab: OpenTabsBrowserTabLike, owner: TabOwner) => TabOrigin,
+): OpenTabsController {
   const claimedTabs = new Map<number, ClaimRecord>();
   const listedTabIdentities = new Map<number, ListedTabIdentity>();
 
@@ -206,7 +215,7 @@ export function createOpenTabsController(api: OpenTabsBrowserApi): OpenTabsContr
   }
 
   return {
-    async listOpenTabs(windowId) {
+    async listOpenTabs(windowId, owner) {
       await requireTabsPermission(api);
       if (typeof api.tabs?.query !== "function") {
         throw Object.assign(new Error("browser tabs query API is unavailable"), {
@@ -241,6 +250,7 @@ export function createOpenTabsController(api: OpenTabsBrowserApi): OpenTabsContr
         const fullTitle = typeof tab.title === "string" ? tab.title : "";
         const fullUrl = typeof tab.url === "string" ? tab.url : "";
         const summary = toSummary(tab, windowId);
+        if (owner && openedBy) summary.opened_by = openedBy(tab, owner);
         listedTabIdentities.set(summary.tab_id, {
           window_id: windowId,
           full_title: fullTitle,

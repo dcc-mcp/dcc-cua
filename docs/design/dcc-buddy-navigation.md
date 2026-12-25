@@ -16,3 +16,10 @@ This Windows route is opt-in. It supports only the main window and six settings 
 Measure dispatched click time separately from observation and verified readback. The host round trip includes revision checking and the frontend commit. It does not measure compositor presentation. Sample the WGC compositor clock between confirmed input batches, not the replay video framerate. For visible companion layers use first-party presentation traces with the exact target bindings. Count actors separately from rendered patches.
 
 Cold launch defaults remain unchanged. DCC_CUA_WINDOW_START_BUDGET_MS may extend the exact-window startup budget from 15000 up to 90000 milliseconds. No input is delivered until native interrupt and indicator readiness has been confirmed. Action and observation deadlines are unchanged.
+
+On Windows, set `DCC_CUA_UIA_SNAPSHOT_TIMEOUT_MS` in the local runtime process
+when a slow accessibility provider needs more time to enumerate an exact window.
+The default is 15000 ms. Integer overrides are bounded to 15000–60000 ms.
+This changes only the wait for a read-only UI Automation snapshot. Worker
+startup, actions, target checks, session expiry and capture exclusion keep their
+existing limits. A missing or invalid value keeps the default.

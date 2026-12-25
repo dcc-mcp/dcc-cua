@@ -21,6 +21,21 @@ metadata:
 
 # Standalone dcc-cua CLI
 
+## Runtime installation prerequisite
+
+This Skill ships instructions only — not the `dcc-cua` binary. Do not build
+from source or duplicate installer steps; follow the single canonical guides:
+
+- **CLI & runtime (`dccmcp components ensure dcc-cua`)**:
+  [dcc-cua install guide](https://github.com/dcc-mcp/dcc-cua#install-and-enable-the-official-cli)
+- **Shared Agent Skills** (Claude Code, Codex, Antigravity, Cursor, CodeBuddy,
+  WorkBuddy, etc.):
+  [dcc-mcp-agent-plugins install guide](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install)
+
+For in-place runtime updates, use `dcc-cua update --apply` (default policy:
+`ask`). Use `dccmcp` as the primary CLI name (`dcc-mcp-cli` is a compatibility
+alias only).
+
 Use the [decision-driven program interface](references/decision-programs.md) by
 default for complex application work. This includes long dependent sequences,
 browser DOM and form workflows, and coordination across independent windows or
@@ -28,7 +43,8 @@ background controls. Turn observed state into bounded batches, pause at visual
 decisions, and resume only from verified application evidence.
 
 This project is an independent CUA control plane. It does not depend on Maya
-MCP, a DCC adapter, `dcc-mcp-cli`, or generic Computer Use. Use the released
+MCP, a DCC adapter, or generic Computer Use (`dccmcp` is used only as the
+optional CLI/component installer wrapper). Use the released
 `dcc-cua` binary for UI work instead of generic Computer Use or the in-app
 Browser skill. Keep authoritative scene, asset, or engine operations on an
 available typed DCC-MCP route; use dcc-cua for the exact-window UI path that the
@@ -388,6 +404,18 @@ creation** using `browser_extension_call`, method `resolve_tab_in_group`,
 params `{group, url_hint}`. Verify the window, provider and actual URL.
 A different tab requires explicit pairing. Lookup never creates a tab.
 On other routes inspect existing tabs first. Recheck every created URL.
+
+For extension cleanup, inspect read-only `list_open_tabs.opened_by`: `task` or
+`page_from_task_tab` indicates creation proof for this task and pairing session;
+`user_or_unknown` never authorizes closing. Use explicit `browser_extension_call`
+method `close_tab`, params `{tab_id}`, only with its separate exact-origin
+`browser_extension_close_tab` browser/external_effect action grant. The native
+relay supplies the owner scope; never supply or borrow `task_scope`. Claiming or
+pairing a user tab grants no cleanup ownership. Stop/unpair never auto-close.
+Treat `tab_not_owned`, `tab_identity_changed`, and `tab_close_failed` receipts as
+refusals; keep uncertain tabs and do not retry by URL/title. Restart, navigation,
+replacement, human activity during opener attribution, or a new pairing may lose
+proof. See [the cleanup contract](../../docs/design/task-tab-cleanup.md).
 
 Check required controls in one `accessibility_snapshot`. Use advertised
 `control_names` without diff and `compact_text` when consuming structuredContent.
@@ -784,7 +812,8 @@ from the native binary. Route browser work as follows:
    the Extensions menu if unpinned), then verifies the browser-reported
    `pairing.origin` (revoking immediately on mismatch). On the existing
    logical-task Host session, call `browser_extension_status`; select only a
-   provider whose paired `origin` matches the task.
+   provider whose paired `origin` matches the task. This supports user-authorized
+   pairing on an exact logged-in tab without manual toolbar clicks.
 4. Call `browser_extension_call` with that `provider_id`, `expected_origin`,
    method, params, and the exact task session credentials. Reuse the same Host
    connection/session until completion or idle expiry.

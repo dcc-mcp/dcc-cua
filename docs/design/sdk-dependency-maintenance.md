@@ -7,13 +7,28 @@ this contract with `scripts/test_sdk_dependency_contract.py`.
 
 ## Upstream synchronization status
 
-The runtime, adapters and test fixtures use the [Driver 0.76.3 source tag](https://github.com/trycua/cua/tree/c41cbc0c629bcf7eafea959a6ed4919b9717eecf/libs/cua-driver/rust).
-All nine Driver packages resolve to [loonghao/cua@56a1fabf3a39825cd841fe0675894b50ecfbadfe](https://github.com/loonghao/cua/commit/56a1fabf3a39825cd841fe0675894b50ecfbadfe).
-The compatibility branch retains the verified tab activation and cancellable
-Windows browser process query patches. Upstream already preserves typed
-Windows launch arguments. The WPF harness entry point from
-[loonghao/cua#19](https://github.com/loonghao/cua/pull/19) displays the
-`--file` argument so CLI and host checks can verify paths containing spaces.
+The runtime, adapters and test fixtures use the [Driver 0.85.0 source tag](https://github.com/trycua/cua/tree/202c54051f97dd5f1533a4377aa9bb3860662232/libs/cua-driver/rust).
+All nine Driver packages resolve to the same official
+[trycua/cua@202c54051f97dd5f1533a4377aa9bb3860662232](https://github.com/trycua/cua/commit/202c54051f97dd5f1533a4377aa9bb3860662232)
+commit through the `loonghao/cua` mirror.
+Driver 0.85.0 replaces the packed browser engine with an event-driven
+`BrowserState` and one policy-filtered `browser_cdp` tool (upstream #9974).
+The thin DCC bridge preserves the public browser methods on top of
+`get_browser_state`, `browser_prepare` and `browser_cdp`, retaining exact
+PID/window/tab binding, guarded input, refresh before input and the host
+authorization fences. Several 0.85.0 Windows fixes that were previously carried
+on the compatibility branch are now upstream (including #10102, #10198, #10204,
+#10216 and #10220) and are not duplicated. #10239 landed after the tag and is
+excluded. `browser_set_input_files` and `browser_download` are refused explicitly because upstream removed their
+packed browser tool implementations. See
+[Driver 0.85.0 compatibility mapping](driver-0-85-compat-mapping.md) for the
+full fork and upstream-mapping inventory.
+Configured and private workers use the single capability manifest field
+from the 0.85.0 SDK. Permission modes and lifetime limits remain explicit.
+Upstream already preserves typed Windows launch arguments. The WPF harness
+entry point from [loonghao/cua#19](https://github.com/loonghao/cua/pull/19)
+displays the `--file` argument so CLI and host checks can verify paths
+containing spaces.
 
 `scripts/test_sdk_dependency_contract.py` checks the six direct declarations,
 the transitive lockfile identities and versions. Run `cargo hakari generate --diff`

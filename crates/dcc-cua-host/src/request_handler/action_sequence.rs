@@ -69,6 +69,11 @@ pub(super) async fn handle_execute_action_sequence(
         &params.window_capability,
     )
     .await?;
+    let lease_policy = params.actions.iter().map(HostAction::lease_policy).fold(
+        crate::remote_lease::DesktopLeasePolicy::default(),
+        crate::remote_lease::DesktopLeasePolicy::merge,
+    );
+    host.preflight_remote_lease(lease_policy).await?;
     host.require_latest_observation(&params.observation_id)?;
 
     // Fail-closed pre-flight validation of every step before acquiring the queue or dispatching.
@@ -87,7 +92,10 @@ pub(super) async fn handle_execute_action_sequence(
                 )));
             }
         }
-        let safety_tier = step.safety_tier(host.latest_accessibility_root.as_ref());
+        let safety_tier = step.safety_tier_for_route(
+            host.latest_accessibility_root.as_ref(),
+            Some(host.observation_mode),
+        );
         if let Some((policy_tier, code, message)) = safety_tier.rejection() {
             let mut response = json!({
                 "type": "action_sequence_completed",
@@ -129,6 +137,13 @@ pub(super) async fn handle_execute_action_sequence(
                 action.text.zeroize();
             }
         })?;
+    if let Err(error) = host.preflight_remote_lease(lease_policy).await {
+        for action in &mut prepared_actions {
+            action.text.zeroize();
+        }
+        drop(input_turn);
+        return Err(error);
+    }
     let before_frame_digest = host.session.latest_target_frame_digest();
     let before_windows = host.session.capture_window_list_snapshot();
     let mut completed_steps = 0_usize;
@@ -238,6 +253,8 @@ pub(super) async fn handle_execute_action_sequence(
         );
         let observation_id = screenshot.observation.observation_id.clone();
         host.record_snapshot_observation(observation_id, &screenshot.accessibility);
+        host.renew_remote_lease(&screenshot.observation, &screenshot.accessibility)
+            .await;
         let (mut response, attachment) = action_completed_with_snapshot_response(
             &params.session_id,
             sequence_id,
@@ -248,6 +265,7 @@ pub(super) async fn handle_execute_action_sequence(
         )?;
         response["type"] = Value::String("action_sequence_completed".into());
         response["completed_steps"] = json!(completed_steps);
+        response["post_snapshot"]["desktop_lease"] = json!(host.remote_lease);
         return Ok((response, attachment));
     }
 

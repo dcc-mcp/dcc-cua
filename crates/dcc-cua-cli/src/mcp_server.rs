@@ -11,6 +11,7 @@ mod capture_popup;
 mod connection_runner;
 mod control_names;
 mod coordination;
+mod discovery;
 mod error_projection;
 mod form_edit;
 mod frame_recovery;
@@ -36,10 +37,11 @@ use error_projection::{
 pub(crate) use framing::Framing;
 mod welcome;
 mod workflows;
-
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
 
 use async_trait::async_trait;
 use dcc_cua_client::{HostClient, HostClientError, LogicalTaskSession, SnapshotTransport};
@@ -73,7 +75,13 @@ use performance::McpPerformance;
 
 const PERFORMANCE_RESOURCE_URI: &str = "dcc-cua://connection/metrics";
 
-const SERVER_NAME: &str = "dcc-cua-task-automation";
+#[allow(unused_imports)]
+use discovery::SUPPORTED_PROTOCOL_VERSIONS;
+pub(crate) use discovery::{LATEST_PROTOCOL_VERSION, find_supported_protocol_version};
+use discovery::{
+    mcp_instructions, negotiate_protocol_version, server_capabilities, server_discover_result,
+    server_info, with_result_type,
+};
 const MAX_PENDING_TASKS: usize = 64;
 const MAX_TTL_MINUTES: u64 = 24 * 60;
 const DEFAULT_TTL_MINUTES: u64 = 60;
@@ -218,11 +226,9 @@ fn driver_with_browser_prepare_authorization(
 ) -> Result<ComputerUseDriver, String> {
     ComputerUseDriver::create_with_authorization_host(
         ConfiguredDriverOptions {
-            claude_code_compatibility: false,
             authorization: RuntimeAuthorizationOptions {
                 allowed_modes: vec![SessionPermissionMode::Standard],
                 compatibility_mode: SessionPermissionMode::Standard,
-                compatibility_bounded_manifest_path: None,
                 compatibility_capability_manifest_path: None,
                 unrestricted_acknowledged: false,
                 max_session_ttl_seconds: 8 * 60 * 60,
@@ -331,6 +337,11 @@ struct TaskAuthorizationServer {
     owner_exit: Option<sidecarkit::ShutdownSignal>,
     journal: journal::Book,
     client_display_name: Option<String>,
+    negotiated_protocol_version: Option<&'static str>,
+    /// Request-declared HTTP version; frames sessionless modern results.
+    request_protocol_version: Option<&'static str>,
+    #[cfg(windows)]
+    pre_acquired_turns: Vec<coordination::PreAcquiredTurn>,
     host_route: crate::cli_args::HostRouteConfig,
     workflows: crate::workflow::WorkflowManager,
     extension_transport: Option<crate::extension_transport::ProviderListener>,
@@ -344,6 +355,20 @@ struct TaskAuthorizationServer {
 }
 
 impl TaskAuthorizationServer {
+    pub(crate) fn has_active_proposals(&self) -> bool {
+        self.proposals.values().any(|proposal| !proposal.revoked)
+    }
+    #[cfg(windows)]
+    pub(crate) fn holds_window_target(&self, pid: u32, hwnd: u64) -> bool {
+        self.proposals
+            .values()
+            .any(|q| q.admission.target == Some((pid, hwnd)))
+    }
+    pub(crate) fn clear_request_state(&mut self) {
+        self.request_protocol_version = None;
+        #[cfg(windows)]
+        self.pre_acquired_turns.clear();
+    }
     fn automatic() -> Self {
         let (issuer, authorization_host) = dcc_cua_host::trusted_task_authorization_broker();
         Self {
@@ -352,6 +377,10 @@ impl TaskAuthorizationServer {
             owner_exit: None,
             journal: Default::default(),
             client_display_name: None,
+            negotiated_protocol_version: None,
+            request_protocol_version: None,
+            #[cfg(windows)]
+            pre_acquired_turns: Vec::new(),
             host_route: crate::cli_args::HostRouteConfig::default(),
             workflows: crate::workflow::WorkflowManager::disabled(),
             extension_transport: None,
@@ -409,20 +438,19 @@ impl TaskAuthorizationServer {
             self.initialize_client(&params);
         }
         let result = match method {
-            "initialize" => Ok(json!({
-                "protocolVersion": params.get("protocolVersion").cloned().unwrap_or_else(|| json!("2024-11-05")),
-                "capabilities": {
-                    "tools": {"listChanged": false},
-                    "resources": {"subscribe": false, "listChanged": false}
-                },
-                "serverInfo": {
-                    "name": SERVER_NAME,
-                    "title": "DCC-CUA task automation",
-                    "version": env!("CARGO_PKG_VERSION"),
-                    "description": "Start and operate exact bounded DCC-CUA tasks through the connected Agent Host."
-                },
-                "instructions": mcp_instructions()
-            })),
+            "initialize" => {
+                let negotiated = negotiate_protocol_version(
+                    params.get("protocolVersion").and_then(Value::as_str),
+                );
+                self.negotiated_protocol_version = Some(negotiated);
+                Ok(json!({
+                    "protocolVersion": negotiated,
+                    "capabilities": server_capabilities(),
+                    "serverInfo": server_info(),
+                    "instructions": mcp_instructions()
+                }))
+            }
+            "server/discover" => Ok(server_discover_result()),
             "ping" => Ok(json!({})),
             "tools/list" => Ok(json!({"tools": tool_definitions()})),
             "tools/call" => self.call_tool(params).await,
@@ -444,8 +472,13 @@ impl TaskAuthorizationServer {
                 return Some(rpc_error(id, -32601, "Method not found"));
             }
         };
+        // Per-request version wins over a cached one to avoid stale legacy
+        // initialize suppressing modern resultType on a shared session.
+        let version = self
+            .request_protocol_version
+            .or(self.negotiated_protocol_version);
         Some(match result {
-            Ok(result) => rpc_result(id, result),
+            Ok(result) => rpc_result(id, with_result_type(result, version)),
             Err(message) => rpc_error(id, -32602, &message),
         })
     }
@@ -697,14 +730,11 @@ impl TaskAuthorizationServer {
                     .iter()
                     .any(|method| method == "browser_prepare")
                 {
-                    return Err(
-                        "owned browser tasks derive their target internally and cannot grant browser_prepare"
-                            .into(),
-                    );
+                    return Err("owned browser task cannot grant browser_prepare".into());
                 }
                 if allowed_browser_origins.is_empty() {
                     return Err(
-                        "owned browser tasks require at least one exact authorized browser origin"
+                        "owned browser tasks require at least one exact authorized browser origin in allowed_browser_origins"
                             .into(),
                     );
                 }
@@ -1107,6 +1137,8 @@ impl TaskAuthorizationServer {
             .filter(|value| value.is_object())
             .cloned()
             .ok_or_else(|| "task call params must be an object".to_owned())?;
+        // Preserve the established pre-dispatch validation order for all existing
+        // methods. Browser request typing is handled after task authorization.
         validate_task_method_params(&method, &params)?;
         self.validate_workflow_process(&proposal_id).await?;
         let proposal = self
@@ -1161,11 +1193,11 @@ impl TaskAuthorizationServer {
             );
         }
         if proposal.session.is_none() {
-            return Err(
-                "call start_task and report provider/runtime/PID/HWND before the first observation or input"
-                    .into(),
-            );
+            return Err("call start_task and report provider/runtime/PID/HWND first".into());
         }
+        // Browser request typing follows task lifetime, method scope, and start
+        // attestation checks so malformed input cannot hide authorization failures.
+        validate_browser_task_method_params(&method, &params)?;
         if method == "recording_start" {
             recording_audio::bind(
                 &mut params,
@@ -1599,6 +1631,7 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
                     | "browser_extension_call"
                     | "browser_extension_pair"
                     | "browser_prepare"
+                    | "browser_cdp"
                     | "browser_navigate"
                     | "browser_activate_tab"
                     | "browser_click"
@@ -1609,6 +1642,32 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
                     | "browser_dialog"
             )
         )
+}
+
+fn validate_browser_task_method_params(method: &str, params: &Value) -> Result<(), String> {
+    if matches!(
+        method,
+        "browser_snapshot" | "browser_navigate" | "browser_cdp"
+    ) {
+        let request = params
+            .get("request")
+            .filter(|value| value.is_object())
+            .ok_or_else(|| format!("{method} requires params.request object"))?;
+        match method {
+            "browser_snapshot" => {
+                serde_json::from_value::<dcc_cua_browser::BrowserSnapshotRequest>(request.clone())
+                    .map(|_| ())
+            }
+            "browser_cdp" => {
+                serde_json::from_value::<dcc_cua_browser::BrowserCdpRequest>(request.clone())
+                    .map(|_| ())
+            }
+            _ => serde_json::from_value::<dcc_cua_browser::BrowserNavigateRequest>(request.clone())
+                .map(|_| ()),
+        }
+        .map_err(|error| format!("{method} params.request: {error}"))?;
+    }
+    Ok(())
 }
 
 fn validate_task_method_params(method: &str, params: &Value) -> Result<(), String> {
@@ -2133,17 +2192,6 @@ fn rpc_result(id: Value, result: Value) -> Value {
 
 fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
-}
-
-fn mcp_instructions() -> String {
-    let mut instructions = "Call start_task once with the exact target and bounded task scope. The connected Agent Host owns user authorization; DCC-CUA does not show a second confirmation card. Reuse the user's existing task authorization when it covers the target, origins and actions; a bounded runtime lease is not a request for another user approval. Browser preparation and a fresh task lease may be obtained automatically within that authorization. Ask for missing factual information rather than repeating permission questions. Honor Escape and revoked grants, and never blindly replay an action with unknown completion. Report provider/runtime/PID/HWND before the first observation or input, then use dcc_cua_task_call and verify every mutation.".to_owned();
-    instructions.push_str(" For repeated read-decide-act work, prefer one bounded local program and set start_task.decision_mode=program. If unsuitable, declare the actual fallback reason. This hint never grants access. On Windows an exact-window writer may wait for another connection. Do not poll or resubmit. After admission use fresh evidence. Release with stop_task promptly. Use history for local aggregates.");
-    instructions.push_str(" After publicly reporting a new interactive DCC task binding on launch or reconnect, call prepare_workspace on that task before the first edit. Inspection-only tasks proceed directly to their authorized readback.");
-    if let Some(notice) = crate::update_notice::mcp_notice() {
-        instructions.push_str("\n\n");
-        instructions.push_str(&notice);
-    }
-    instructions
 }
 
 #[cfg(test)]

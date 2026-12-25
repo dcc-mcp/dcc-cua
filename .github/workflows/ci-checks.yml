@@ -17,6 +17,8 @@ concurrency:
 
 jobs:
   browser-extension:
+    needs: policy
+    if: needs.policy.outputs.tier != 'docs'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -88,6 +90,9 @@ jobs:
           done
 
   policy:
+    outputs:
+      tier: ${{ steps.lanes.outputs.tier }}
+      matrix: ${{ steps.lanes.outputs.matrix }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -117,6 +122,7 @@ jobs:
         with:
           ref: ${{ steps.ci-source.outputs.sha }}
           persist-credentials: false
+          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       - name: Verify exact CI source checkout
         shell: bash
         env:
@@ -130,6 +136,16 @@ jobs:
           fi
           git show "$EXPECTED_SOURCE_SHA:scripts/verify_ci_source_integrity.py" |
             python -B - --repository . --expected "$EXPECTED_SOURCE_SHA"
+      - name: Plan native CI lanes
+        id: lanes
+        shell: bash
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          SOURCE_SHA: ${{ steps.ci-source.outputs.sha }}
+        run: |
+          set -euo pipefail
+          python -B scripts/plan_ci_lanes.py "$CI_EVENT_NAME" "$PR_BASE_SHA" "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
@@ -158,10 +174,12 @@ jobs:
       - run: python -B -m unittest scripts.test_release_integrity scripts.test_resolve_release_recovery scripts.test_publish_verified_release scripts.test_release_identity_preflight scripts.test_resume_native_publication scripts.test_verify_release_ci
       - run: python -B -m unittest scripts.test_release_workflow
       - run: python -B -m unittest scripts.test_ci_job_budget
+      - run: python -B -m unittest scripts.test_plan_ci_lanes
       - run: python -B -m unittest scripts.test_refresh_release_please_prs
       - run: python -B -m unittest scripts.test_browser_store_readiness
       - run: python -B -m unittest scripts.test_sdk_dependency_contract scripts.test_rust_layout
       - run: python -B -m unittest scripts.test_maya_uv_verify
+      - run: python -B -m unittest scripts.test_cua_reactive
       - run: python -B -m unittest scripts.test_cua_latency
       - run: python -B -m unittest scripts.test_cua_private_display
       - run: |
@@ -171,26 +189,12 @@ jobs:
 
   verify:
     timeout-minutes: ${{ matrix.verify_job_minutes }}
+    needs: policy
+    if: needs.policy.outputs.tier != 'docs'
     name: verify (${{ matrix.os }}, ${{ matrix.platform }}${{ matrix.arch && format(', {0}', matrix.arch) || '' }})
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            platform: windows-x86_64
-            verify_job_minutes: 45
-          - os: ubuntu-latest
-            platform: linux-x86_64
-            verify_job_minutes: 45
-          - os: macos-15
-            platform: macos-aarch64
-            arch: arm64
-            verify_job_minutes: 45
-          - os: macos-26-intel
-            platform: macos-x86_64
-            arch: x86_64
-            # Cold check + Clippy + nextest exceeded the former 45m budget.
-            verify_job_minutes: 60
+      matrix: ${{ fromJSON(needs.policy.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Select immutable CI source SHA
@@ -357,22 +361,15 @@ jobs:
         run: cargo nextest run --locked -p dcc-cua-e2e --features gui-e2e --no-run
 
   e2e:
-    # Cold Intel builds can pass every test and still exceed 90m saving cache.
-    timeout-minutes: ${{ matrix.platform == 'macos-x86_64' && 120 || 90 }}
+    needs: policy
+    if: needs.policy.outputs.tier != 'docs'
+    # Hosted macOS runners can spend a large part of the budget in the queue
+    # before a cold release build starts. Give both macOS lanes the same
+    # recovery window while keeping Linux and Windows bounded at 90 minutes.
+    timeout-minutes: ${{ startsWith(matrix.os, 'macos-') && 120 || 90 }}
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - os: windows-latest
-            platform: windows-x86_64
-          - os: ubuntu-latest
-            platform: linux-x86_64
-          - os: macos-15
-            platform: macos-aarch64
-            arch: arm64
-          - os: macos-26-intel
-            platform: macos-x86_64
-            arch: x86_64
+      matrix: ${{ fromJSON(needs.policy.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Select immutable CI source SHA
@@ -617,3 +614,30 @@ jobs:
             --extract-root "$RUNNER_TEMP/dcc-cua-pr-final-extract-${host}-${GITHUB_RUN_ATTEMPT}" \
             --install-root "$RUNNER_TEMP/dcc-cua-pr-final-install-${host}-${GITHUB_RUN_ATTEMPT}" \
             --allow-ci-build-metadata
+
+  ci-result:
+    name: CI result
+    needs: [policy, browser-extension, verify, e2e]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Require every planned check
+        shell: bash
+        env:
+          POLICY_RESULT: ${{ needs.policy.result }}
+          CI_TIER: ${{ needs.policy.outputs.tier }}
+          BROWSER_RESULT: ${{ needs.browser-extension.result }}
+          VERIFY_RESULT: ${{ needs.verify.result }}
+          E2E_RESULT: ${{ needs.e2e.result }}
+        run: |
+          set -euo pipefail
+          test "$POLICY_RESULT" = success
+          case "$CI_TIER" in
+            docs) expected=skipped ;;
+            windows|full) expected=success ;;
+            *) exit 1 ;;
+          esac
+          test "$BROWSER_RESULT" = "$expected"
+          test "$VERIFY_RESULT" = "$expected"
+          test "$E2E_RESULT" = "$expected"

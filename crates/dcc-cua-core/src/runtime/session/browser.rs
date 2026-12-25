@@ -2,6 +2,26 @@ use super::*;
 
 pub(in crate::runtime) const BROWSER_TOOL_CALL_TIMEOUT: Duration = Duration::from_secs(60);
 
+pub(super) fn is_read_only_cdp_method(method: &Value) -> bool {
+    matches!(
+        method.as_str(),
+        Some(
+            "Accessibility.getFullAXTree"
+                | "Accessibility.getPartialAXTree"
+                | "Accessibility.queryAXTree"
+                | "DOM.getBoxModel"
+                | "DOM.getDocument"
+                | "DOM.getOuterHTML"
+                | "DOM.querySelector"
+                | "DOM.querySelectorAll"
+                | "Page.captureScreenshot"
+                | "Page.getFrameTree"
+                | "Page.getLayoutMetrics"
+                | "Page.getNavigationHistory"
+        )
+    )
+}
+
 pub(super) fn browser_tool_timeout(
     name: &str,
     _arguments: &serde_json::Map<String, Value>,
@@ -21,6 +41,18 @@ pub(super) fn browser_tool_timeout(
 }
 
 impl ComputerUseSession {
+    fn require_current_browser_session(&mut self, method: &str) -> ComputerUseResult<()> {
+        self.require_current_upstream_session_for_evidence()
+            .map_err(|mut error| {
+                if error.code == ComputerUseErrorCode::SessionRefreshRequired {
+                    error.message = format!(
+                        "the upstream session requires a fresh exact-target refresh; call browser_snapshot with params.request, then retry {method} only after the fresh observation succeeds"
+                    );
+                }
+                error
+            })
+    }
+
     /// Call one of CUA's typed browser tools within this exact native window.
     ///
     /// The allow-list is deliberate: browser adapters must not turn the Core
@@ -51,7 +83,7 @@ impl ComputerUseSession {
                     .await?;
             }
             BrowserToolDisposition::PotentialMutation => {
-                self.require_current_upstream_session_for_evidence()?;
+                self.require_current_browser_session(name)?;
             }
         }
         let _ = name;
@@ -59,12 +91,11 @@ impl ComputerUseSession {
         if browser_tool_requires_input(name, &arguments) {
             self.require_observed_input_available()?;
         }
-        let publishes_browser_evidence =
-            route == BrowserToolDisposition::ReadOnlyEvidence || name == "browser_prepare";
+        let publishes_browser_evidence = route == BrowserToolDisposition::ReadOnlyEvidence
+            || name == "browser_prepare"
+            || (name == "browser_cdp" && is_read_only_cdp_method(&object["method"]));
         object.insert("session".into(), json!(self.session_id));
-        if name == "browser_prepare"
-            || (name == "get_browser_state" && !object.contains_key("target_id"))
-        {
+        if name == "browser_prepare" || name == "get_browser_state" {
             object.insert("pid".into(), json!(target.pid));
             object.insert("window_id".into(), json!(target.window_id));
         }
@@ -113,7 +144,7 @@ impl ComputerUseSession {
             }
         };
         let result = self.finish_observation_sensitive_attempt(result)?;
-        if matches!(name, "browser_navigate" | "browser_activate_tab") && result.is_error {
+        if name == "browser_cdp" && result.is_error {
             return Ok(result);
         }
         self.finish_observed_tool_attempt(&context, Ok(result))
@@ -183,7 +214,7 @@ impl ComputerUseSession {
     ) -> ComputerUseResult<Value> {
         validate_native_tool_request("browser_download", &arguments)?;
         self.ensure_active()?;
-        self.require_current_upstream_session_for_evidence()?;
+        self.require_current_browser_session("browser_download")?;
         self.require_observed_target_available().await?;
         self.require_observed_input_available()?;
         let mut object = arguments.as_object().cloned().ok_or_else(|| {

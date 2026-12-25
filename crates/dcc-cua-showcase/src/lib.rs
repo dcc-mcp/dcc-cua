@@ -2,9 +2,15 @@ use std::borrow::Cow;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicU64;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+
+pub mod backpressure;
+pub use backpressure::{
+    BackpressureLevel, BackpressurePolicy, BackpressureSnapshot, RecordingBackpressureTracker,
+};
+pub mod nv12;
+pub use nv12::{Nv12ColorMatrix, Nv12FrameConverter, Nv12FrameView};
 
 use frame_converter::FrameConverter;
 use mp4::{AvcConfig, FourCC, Mp4Config, Mp4Sample, Mp4Writer};
@@ -22,6 +28,7 @@ mod input_timeline;
 mod stage_timer;
 pub use input_timeline::{InputKind, InputSample, InputTimeline, RecordedAction};
 mod frame_converter;
+pub use frame_converter::I420FrameConverter;
 mod master;
 use capture_manifest::CaptureManifest;
 pub mod audio_track;
@@ -32,7 +39,9 @@ use recorder_audio::RecorderAudioFactory;
 
 pub type StartCancellation = Arc<dyn Fn() -> bool + Send + Sync>;
 mod recording_authorization;
-pub use recording_authorization::{RecordingAdmission, RecordingAuthorization};
+pub use recording_authorization::{
+    OwnedRecordingAdmission, RecordingAdmission, RecordingAuthorization,
+};
 mod provenance;
 pub use provenance::{
     FrameCaptureProvenance, NativeCapturePipelineTiming, NativeFrameDelivery, NativeFrameInstance,
@@ -215,6 +224,9 @@ pub enum ShowcaseErrorCode {
     CleanupUnknown,
     InteractiveDesktopUnavailable,
     MissingWindow,
+    RecordingQueueFull,
+    ModelBacklogOverflow,
+    EncoderFallingBehind,
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
@@ -281,7 +293,7 @@ struct ShowcaseProducerStop {
 }
 
 struct ShowcaseProducer {
-    queue_full: Arc<AtomicU64>,
+    backpressure: Arc<RecordingBackpressureTracker>,
     frames: watch::Receiver<LiveObservationStatus>,
     sender: mpsc::Sender<ShowcaseProducerEvent>,
     last_forwarded_sequence: Option<u64>,
@@ -378,12 +390,16 @@ impl ShowcaseProducer {
                 send_latest_guaranteed(status, &self.sender, &mut self.last_forwarded_sequence)
                     .await
             } else {
-                send_latest(
+                if let Err(error) = send_latest(
                     status,
                     &self.sender,
                     &mut self.last_forwarded_sequence,
-                    &self.queue_full,
-                );
+                    &self.backpressure,
+                ) {
+                    *lock_unpoisoned(&self.terminal_reason) =
+                        Some(error.as_reason(status.latest().as_ref()));
+                    return false;
+                }
                 GuaranteedFrameSend::NoNewFrame
             };
             if sent == GuaranteedFrameSend::ReceiverClosed {
@@ -478,13 +494,29 @@ struct ShowcaseSegment {
     finalized: bool,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct ShowcaseProgress {
-    queue_full: Arc<AtomicU64>,
+    backpressure: Arc<RecordingBackpressureTracker>,
     input: Option<InputTimeline>,
     segments: Vec<ShowcaseSegment>,
     current_partial: Option<PathBuf>,
     audio: Option<Value>,
+}
+
+impl Default for ShowcaseProgress {
+    fn default() -> Self {
+        Self {
+            backpressure: Arc::new(RecordingBackpressureTracker::new(
+                2,
+                30,
+                BackpressurePolicy::default(),
+            )),
+            input: None,
+            segments: Vec::new(),
+            current_partial: None,
+            audio: None,
+        }
+    }
 }
 
 /// Evidence acknowledged by the encoder for its actual first media sample.
@@ -637,9 +669,13 @@ impl ShowcaseRecorder {
             && authorization.is_some()
             && std::env::var("DCC_CUA_RECORD_INPUT_TIMELINE").as_deref() == Ok("1"))
         .then(InputTimeline::default);
-        let queue_full = Arc::new(AtomicU64::new(0));
+        let backpressure = Arc::new(RecordingBackpressureTracker::new(
+            queue_slots,
+            fps,
+            BackpressurePolicy::default(),
+        ));
         let progress = Arc::new(Mutex::new(ShowcaseProgress {
-            queue_full: Arc::clone(&queue_full),
+            backpressure: Arc::clone(&backpressure),
             input,
             ..Default::default()
         }));
@@ -704,7 +740,7 @@ impl ShowcaseRecorder {
         let producer_terminal_reason = Arc::clone(&terminal_reason);
         let producer = tokio::spawn(
             ShowcaseProducer {
-                queue_full,
+                backpressure,
                 frames,
                 sender: frame_sender,
                 last_forwarded_sequence: None,
@@ -779,6 +815,12 @@ impl ShowcaseRecorder {
         &self.first_frame
     }
 
+    /// Snapshot live independent recording queue and encoder backpressure.
+    #[must_use]
+    pub fn backpressure(&self) -> BackpressureSnapshot {
+        lock_unpoisoned(&self.progress).backpressure.snapshot()
+    }
+
     pub fn state(&self) -> Value {
         let mut state = self.encoder_state();
         state["first_encoded_frame"] = json!(self.first_frame);
@@ -821,6 +863,7 @@ impl ShowcaseRecorder {
                 "terminal_reason": Value::Null,
                 })
             };
+        state["backpressure"] = progress.backpressure.snapshot().to_json();
         if let Some(audio) = progress.audio {
             state["audio"] = audio;
         }
@@ -973,24 +1016,26 @@ fn send_latest(
     status: &LiveObservationStatus,
     sender: &mpsc::Sender<ShowcaseProducerEvent>,
     last_forwarded_sequence: &mut Option<u64>,
-    queue_full: &AtomicU64,
-) -> bool {
+    backpressure: &RecordingBackpressureTracker,
+) -> ShowcaseResult<bool> {
     let Some(frame) = status.latest() else {
-        return false;
+        return Ok(false);
     };
     if last_forwarded_sequence.is_some_and(|sequence| frame.sequence() <= sequence) {
-        return false;
+        return Ok(false);
     }
     match sender.try_send(ShowcaseProducerEvent::Frame(Arc::clone(&frame))) {
-        Ok(()) => {}
-        Err(mpsc::error::TrySendError::Full(_)) => {
-            queue_full.fetch_add(1, Ordering::Relaxed);
-            return false;
+        Ok(()) => {
+            backpressure.record_enqueued();
         }
-        Err(mpsc::error::TrySendError::Closed(_)) => return false,
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            backpressure.record_queue_full()?;
+            return Ok(false);
+        }
+        Err(mpsc::error::TrySendError::Closed(_)) => return Ok(false),
     }
     *last_forwarded_sequence = Some(frame.sequence());
-    true
+    Ok(true)
 }
 
 async fn send_latest_guaranteed(
@@ -1122,6 +1167,8 @@ fn encode_frames_with_audio_cancelled(
     let (source_width, source_height) = first.dimensions();
     let (width, height) = fit_dimensions(source_width, source_height);
     let video_format = VideoFormat { width, height, fps };
+    let encoder_threads =
+        std::thread::available_parallelism().map_or(2, |n| n.get().clamp(2, 4)) as u16;
     let config = EncoderConfig::new()
         .bitrate(BitRate::from_bps(8_000_000))
         .max_frame_rate(FrameRate::from_hz(fps as f32))
@@ -1129,6 +1176,7 @@ fn encode_frames_with_audio_cancelled(
         .intra_frame_period(IntraFramePeriod::from_num_frames(fps.saturating_mul(2)))
         .adaptive_quantization(false)
         .background_detection(false)
+        .num_threads(encoder_threads)
         // Viewport motion can exceed the bitrate target for several frames.
         // Bound work at the producer queue, never drop admitted samples a
         // second time in rate control. Keep real source timestamps throughout.
@@ -1199,6 +1247,7 @@ fn encode_frames_with_audio_cancelled(
         lock_unpoisoned(progress).audio =
             Some(json!({"mode":"target_process_tree","worker":owner.evidence()}));
     }
+    let backpressure_tracker = Arc::clone(&lock_unpoisoned(progress).backpressure);
     let _ = ready.send(Ok(EncodedFirstFrameEvidence::from_frame(&first)));
 
     let mut frame_count = 1_u64;
@@ -1327,6 +1376,7 @@ fn encode_frames_with_audio_cancelled(
                     }
                 }
                 ShowcaseProducerEvent::Frame(frame) => {
+                    backpressure_tracker.record_dequeued();
                     if active_segment.is_none() {
                         return Err(capture_error(
                             "showcase received an unacknowledged frame while paused",
@@ -1409,7 +1459,9 @@ fn encode_frames_with_audio_cancelled(
                     age_at_encoder.push(frame.captured_at().elapsed());
                     let start = std::time::Instant::now();
                     let stream = encode_frame(&mut encoder, &mut converter, &frame)?;
-                    encoding.push(start.elapsed());
+                    let encode_elapsed = start.elapsed();
+                    encoding.push(encode_elapsed);
+                    backpressure_tracker.record_encoded(encode_elapsed)?;
                     let mux_start = std::time::Instant::now();
                     let segment = active_segment
                         .as_mut()
@@ -1482,9 +1534,11 @@ fn encode_frames_with_audio_cancelled(
     }
     let current_progress = lock_unpoisoned(progress);
     let segments = current_progress.segments.clone();
-    let queue_full = current_progress.queue_full.load(Ordering::Relaxed);
+    let backpressure_snapshot = current_progress.backpressure.snapshot();
+    let queue_full = backpressure_snapshot.queue_full_drops;
     drop(current_progress);
     let mut capture_provenance = capture_manifest.finish(frame_count)?;
+    capture_provenance["backpressure"] = backpressure_snapshot.to_json();
     capture_provenance["frame_delivery"] = json!({
         "missing_source_sequences": source_gaps,
         "empty_encoder_samples": empty_samples,

@@ -963,21 +963,6 @@ use super::windows::{
 };
 
 #[cfg(windows)]
-fn completed_action_result(
-    raw: &serde_json::Value,
-    foreground_restore: Option<Result<(), super::UiaError>>,
-) -> Result<serde_json::Value, super::UiaError> {
-    let foreground =
-        unsafe { windows_sys::Win32::UI::WindowsAndMessaging::GetForegroundWindow() } as usize;
-    super::windows::completed_action_result_with_evidence(
-        raw,
-        "background",
-        foreground,
-        foreground_restore.map(|result| (foreground, false, result)),
-    )
-}
-
-#[cfg(windows)]
 #[rstest]
 #[case(1, ExactWindowCaptureRoute::Wgc)]
 #[case(2, ExactWindowCaptureRoute::VerifiedVisible)]
@@ -1857,11 +1842,11 @@ fn background_action_only_restores_focus_stolen_by_the_controlled_process(
     #[case] expected: usize,
     #[case] current: usize,
     #[case] current_process_id: u32,
-    #[case] controlled_process_id: u32,
+    #[case] controlled_pid: u32,
     #[case] required: bool,
 ) {
     assert_eq!(
-        foreground_restore_required(expected, current, current_process_id, controlled_process_id),
+        foreground_restore_required(expected, current, current_process_id, &[controlled_pid]),
         required
     );
 }
@@ -1991,7 +1976,7 @@ fn locked_desktop_gate_prevents_each_platform_window_mutation() {
 #[cfg(windows)]
 #[rstest]
 fn completed_background_action_reports_restore_failure_without_becoming_retryable() {
-    let result = completed_action_result(
+    let result = set_value_readback::completed_action_result(
         &json!({"ok": true, "message": "clicked", "control": {"name": "OK"}}),
         Some(Err(super::UiaError::OperationFailed(
             "foreground changed".into(),
@@ -2012,7 +1997,7 @@ fn completed_background_action_reports_restore_failure_without_becoming_retryabl
 #[cfg(windows)]
 #[rstest]
 fn backend_action_failure_remains_an_error_even_when_restore_succeeds() {
-    let result = completed_action_result(
+    let result = set_value_readback::completed_action_result(
         &json!({"ok": false, "error": "not_found", "message": "control disappeared"}),
         Some(Ok(())),
     );

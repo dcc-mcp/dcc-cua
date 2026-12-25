@@ -6,6 +6,7 @@ use dcc_cua_core::{
     ComputerUseLaunchFailureCategory, ObservationPoint, ObservationRect,
     observation_point_in_image,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::cli_args::CliUsageError;
@@ -109,7 +110,10 @@ fn remote_unsupported_action_failure(response: &Value) -> Value {
     unsupported_action_failure(details.as_ref())
 }
 
-fn launch_failure(error: &ComputerUseError, category: ComputerUseLaunchFailureCategory) -> Value {
+fn launch_failure(
+    source: ComputerUseErrorCode,
+    category: ComputerUseLaunchFailureCategory,
+) -> Value {
     let (code, message, recovery_hint) = match category {
         ComputerUseLaunchFailureCategory::RequestInvalid => (
             "launch_request_invalid",
@@ -139,10 +143,20 @@ fn launch_failure(error: &ComputerUseError, category: ComputerUseLaunchFailureCa
             "message": message,
             "details": {
                 "recovery_hint": recovery_hint,
-                "launch_error": error.code,
+                "launch_error": source,
             }
         }
     })
+}
+
+fn remote_launch_failure(code: &str, response: &Value) -> Option<Value> {
+    let category = response.pointer("/details/launch/category")?;
+    let category = ComputerUseLaunchFailureCategory::deserialize(category).ok()?;
+    let source = match code {
+        "invalid_request" => ComputerUseErrorCode::InvalidAction,
+        _ => serde_json::from_value(json!(code)).ok()?,
+    };
+    Some(launch_failure(source, category))
 }
 
 fn overlay_exclusion_failure() -> Value {
@@ -199,6 +213,9 @@ pub(super) fn internal_failure_line() -> String {
 }
 
 pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Value {
+    if let Some(error) = error.downcast_ref::<crate::update::UpdateFailure>() {
+        return error.public_value();
+    }
     if let Some(error) = error.downcast_ref::<HostEnsureError>() {
         return json!({
             "success": false,
@@ -314,6 +331,10 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
             return crate::lifetime_diagnostics::one_shot_failure("stale_observation")
                 .expect("stale observation has fixed guidance");
         }
+        if error.code == ComputerUseErrorCode::FreshObservationRequired {
+            return crate::lifetime_diagnostics::one_shot_failure("fresh_observation_required")
+                .expect("fresh observation required has fixed guidance");
+        }
         if error.code != ComputerUseErrorCode::UserInterrupted
             && let Some(category) = error
                 .details
@@ -321,7 +342,7 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
                 .and_then(|details| details.launch.as_ref())
                 .map(|diagnostic| diagnostic.category)
         {
-            return launch_failure(error, category);
+            return launch_failure(error.code, category);
         }
         if error.code == ComputerUseErrorCode::UnsupportedAction {
             return unsupported_action_failure(error.details.as_deref());
@@ -350,7 +371,7 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
     }
     if let Some(error) = error.downcast_ref::<HostClientError>() {
         if let HostClientError::Remote { code, .. } = error
-            && matches!(code.as_str(), "app_launch_not_granted")
+            && code == "app_launch_not_granted"
         {
             return json!({
                 "success": false,
@@ -363,31 +384,18 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
                 }
             });
         }
-        if let HostClientError::Remote { code, response, .. } = error
-            && code != "user_interrupted"
-            && (code == "invalid_request"
-                || crate::lifetime_diagnostics::one_shot_failure(code).is_none())
-            && let Some(launch) = response
-                .get("details")
-                .and_then(|details| details.get("launch"))
-                .and_then(|value| {
-                    serde_json::from_value::<dcc_cua_core::ComputerUseLaunchDiagnostic>(
-                        value.clone(),
-                    )
-                    .ok()
-                })
-            && let Some(code) = if code == "invalid_request" {
-                Some(ComputerUseErrorCode::InvalidAction)
-            } else {
-                serde_json::from_value::<ComputerUseErrorCode>(json!(code)).ok()
+        if let HostClientError::Remote { code, response, .. } = error {
+            let guidance = crate::lifetime_diagnostics::one_shot_failure(code);
+            // Host maps InvalidAction to invalid_request, also used for protocol errors.
+            if code != "user_interrupted"
+                && (code == "invalid_request" || guidance.is_none())
+                && let Some(failure) = remote_launch_failure(code, response)
+            {
+                return failure;
             }
-        {
-            return launch_failure(&ComputerUseError::new(code, ""), launch.category);
-        }
-        if let HostClientError::Remote { code, .. } = error
-            && let Some(value) = crate::lifetime_diagnostics::one_shot_failure(code)
-        {
-            return value;
+            if let Some(value) = guidance {
+                return value;
+            }
         }
         if matches!(
             error,

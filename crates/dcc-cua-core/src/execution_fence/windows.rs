@@ -36,6 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 use windows::core::{BOOL, HRESULT, PCWSTR, w};
 
+mod animation_layer;
 pub(crate) mod capture_exclusion;
 pub(super) mod cooperative_capture;
 pub(crate) mod cursor_registration;
@@ -960,6 +961,7 @@ fn run_fence(
     })?;
 
     let mut cursor_exclusion = capture_exclusion::CursorSuppression::default();
+    let mut anim_layer = animation_layer::AnimationLayerState::new(reduced_cadence);
     let mut last_state: Option<(TargetPresentationPolicy, Option<TargetGeometry>, bool, bool)> =
         None;
     let mut stationary_frames: u8 = 0;
@@ -979,12 +981,32 @@ fn run_fence(
         } else {
             None
         };
+        let active_target =
+            next_target.filter(|_| presentation == TargetPresentationPolicy::ExactTargetForeground);
+        let suppressed = last_state
+            .as_ref()
+            .is_some_and(|(_, _, input_hidden, capture_hidden)| *input_hidden || *capture_hidden);
+        let visual_state = if suppressed {
+            animation_layer::LayerVisualState::Paused
+        } else if active_target.is_some() {
+            animation_layer::LayerVisualState::Acting
+        } else if presentation.is_visible() {
+            animation_layer::LayerVisualState::Observing
+        } else {
+            animation_layer::LayerVisualState::Hidden
+        };
+        let geom_sig = active_target.map(|g| (g.x, g.y, g.width, g.height, g.dpi));
+        let layer_plan = anim_layer.tick(visual_state, geom_sig);
         let exposure = match execution_frame.as_mut() {
-            Some(frame) => frame.update(
-                target_window,
-                next_target
-                    .filter(|_| presentation == TargetPresentationPolicy::ExactTargetForeground),
-            )?,
+            Some(frame) => {
+                let exp = frame.update(target_window, active_target)?;
+                if exp.is_some()
+                    && let Some(alpha) = layer_plan.update_compositor_alpha
+                {
+                    frame.set_compositor_alpha(alpha)?;
+                }
+                exp
+            }
             None => None,
         };
         *input_suppression

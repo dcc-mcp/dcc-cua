@@ -186,7 +186,7 @@ def checked_result(response, method, report):
                                 for field in ("window", "layer", "system_dock", "center_hit")
                             }
                     details = error.get("details") or {}
-                    for field in ("phase", "action_attempted", "input_sent", "completion"):
+                    for field in ("phase", "action_attempted", "input_sent", "completion", "recovery_reason"):
                         if field in details:
                             diagnostic[field] = details[field]
                     fence = details.get("native_input_fence") or {}
@@ -195,7 +195,8 @@ def checked_result(response, method, report):
                             diagnostic[field] = fence[field]
                     break
         report["tool_failure"] = diagnostic
-        raise RuntimeError(f"{method} failed: {diagnostic.get('code')} ({diagnostic.get('reason')})")
+        reason = diagnostic.get("reason") or diagnostic.get("recovery_reason")
+        raise RuntimeError(f"{method} failed: {diagnostic.get('code')} ({reason})")
     return structured(response)
 
 

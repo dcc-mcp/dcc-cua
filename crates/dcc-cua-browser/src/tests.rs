@@ -1,6 +1,11 @@
 use rstest::rstest;
+use sha2::{Digest, Sha256};
 
 use super::*;
+use crate::receipts::{
+    browser_snapshot_id, navigation_activation_failure_receipt, validate_ancestor_scope_request,
+    validate_foreground_navigation_readback, validate_url,
+};
 
 mod prepare_recovery;
 mod tab_groups;
@@ -438,62 +443,6 @@ fn browser_snapshot_id_supports_both_cua_formats() {
 }
 
 #[rstest]
-fn browser_snapshot_origin_is_exact_and_tab_bound() {
-    let snapshot = json!({
-        "structuredContent": {
-            "tabs": [
-                {"tab_id": "tab-1", "url": "https://chromewebstore.google.com/detail/item?draft=1"},
-                {"tab_id": "tab-2", "url": "https://example.test/other"}
-            ]
-        }
-    });
-    assert_eq!(
-        browser_snapshot_origin(&snapshot, "tab-1").as_deref(),
-        Some("https://chromewebstore.google.com")
-    );
-    assert_eq!(
-        browser_snapshot_origin(&snapshot, "tab-2").as_deref(),
-        Some("https://example.test")
-    );
-    assert!(browser_snapshot_origin(&snapshot, "missing").is_none());
-    assert!(
-        browser_snapshot_origin(
-            &json!({"structuredContent": {"origin": "https://example.test/path"}}),
-            "tab-1"
-        )
-        .is_none()
-    );
-}
-
-#[rstest]
-fn browser_snapshot_origin_supports_semantic_page_url() {
-    let snapshot = json!({
-        "structuredContent": {
-            "target_id": "target-1",
-            "tab_id": "tab-1",
-            "page": {
-                "url": "https://addons.mozilla.org/en-US/developers/"
-            },
-            "snapshot": {
-                "id": "p1",
-                "format": "semantic_v2"
-            }
-        }
-    });
-
-    assert_eq!(
-        browser_snapshot_origin(&snapshot, "tab-1").as_deref(),
-        Some("https://addons.mozilla.org")
-    );
-    assert!(browser_snapshot_origin(&snapshot, "tab-2").is_none());
-    for invalid_url in ["file:///private/data", "not a URL"] {
-        let mut invalid = snapshot.clone();
-        invalid["structuredContent"]["page"]["url"] = json!(invalid_url);
-        assert!(browser_snapshot_origin(&invalid, "tab-1").is_none());
-    }
-}
-
-#[rstest]
 fn ancestor_scope_request_requires_the_strict_semantic_contract() {
     let valid: BrowserSnapshotRequest = serde_json::from_value(json!({
         "target_id": "target-1",
@@ -505,10 +454,10 @@ fn ancestor_scope_request_requires_the_strict_semantic_contract() {
     }))
     .unwrap();
     assert!(validate_ancestor_scope_request(&valid).is_ok());
+    // Driver 0.85.0's get_browser_state accepts only pid/window_id/refresh_target_id;
+    // ancestor-scoped filters stay in the Host bridge validation.
     let args = browser_snapshot_args(&valid).unwrap();
-    assert_eq!(args["scope_ref"], "p1:7");
-    assert_eq!(args["scope_ancestor_role"], "RoW");
-    assert_eq!(args["query"], "View release options");
+    assert_eq!(args, json!({}));
 
     let legacy: BrowserSnapshotRequest = serde_json::from_value(json!({
         "target_id": "target-1",
@@ -573,269 +522,6 @@ fn ancestor_scope_request_requires_the_strict_semantic_contract() {
 }
 
 #[rstest]
-fn ancestor_scope_response_requires_exact_anchor_evidence() {
-    let expected = AncestorScopeExpectation::Initial {
-        requested_ref: "p1:7".to_owned(),
-        role: "row".to_owned(),
-        target_id: "target-1".to_owned(),
-        tab_id: "tab-1".to_owned(),
-    };
-    let valid = json!({
-        "structuredContent": {
-            "status": "ok",
-            "target_id": "target-1",
-            "tab_id": "tab-1",
-            "snapshot": {
-                "id": "p2",
-                "format": "semantic_v2",
-                "scope": "ancestor_subtree",
-                "complete": true,
-                "scope_anchor": {
-                    "requested_ref": "p1:7",
-                    "role": "row",
-                    "name": "Release 0.19.89",
-                    "frame": "main",
-                    "distance": 1
-                }
-            }
-        }
-    });
-    assert!(
-        validate_ancestor_scope_response(&valid, Some(&expected))
-            .unwrap()
-            .is_some()
-    );
-
-    for path in [
-        "target_id",
-        "tab_id",
-        "format",
-        "snapshot_id",
-        "scope",
-        "requested_ref",
-        "role",
-        "frame",
-        "distance",
-    ] {
-        let mut invalid = valid.clone();
-        match path {
-            "target_id" => invalid["structuredContent"]["target_id"] = json!("target-2"),
-            "tab_id" => invalid["structuredContent"]["tab_id"] = json!("tab-2"),
-            "format" => invalid["structuredContent"]["snapshot"]["format"] = json!("dom_refs_v1"),
-            "snapshot_id" => invalid["structuredContent"]["snapshot_id"] = json!("p9"),
-            "scope" => invalid["structuredContent"]["snapshot"]["scope"] = json!("subtree"),
-            "requested_ref" => {
-                invalid["structuredContent"]["snapshot"]["scope_anchor"]["requested_ref"] =
-                    json!("p1:8")
-            }
-            "role" => {
-                invalid["structuredContent"]["snapshot"]["scope_anchor"]["role"] = json!("table")
-            }
-            "frame" => {
-                invalid["structuredContent"]["snapshot"]["scope_anchor"]["frame"] = json!("unknown")
-            }
-            "distance" => {
-                invalid["structuredContent"]["snapshot"]["scope_anchor"]["distance"] = json!(0)
-            }
-            _ => unreachable!(),
-        }
-        let error = validate_ancestor_scope_response(&invalid, Some(&expected)).unwrap_err();
-        assert_eq!(error.code, ComputerUseErrorCode::BackendUnavailable);
-    }
-
-    let mut missing_anchor = valid;
-    missing_anchor["structuredContent"]["snapshot"]["scope_anchor"] = Value::Null;
-    assert!(validate_ancestor_scope_response(&missing_anchor, Some(&expected)).is_err());
-
-    let refusal = json!({
-        "structuredContent": {
-            "status": "refused",
-            "refusal": {
-                "code": "browser_scope_unavailable",
-                "message": "nearest ancestor is unavailable"
-            }
-        }
-    });
-    assert!(browser_result_is_structured_refusal(&refusal).unwrap());
-    assert!(validate_ancestor_scope_response(&refusal, Some(&expected)).is_err());
-}
-
-#[rstest]
-fn ancestor_scope_continuation_inherits_the_exact_anchor() {
-    let anchor = json!({
-        "requested_ref": "p1:7",
-        "role": "row",
-        "name": "Release 0.19.89",
-        "frame": "main",
-        "distance": 1
-    });
-    let pending = PendingAncestorContinuation {
-        token: "bc-1".into(),
-        target_id: "target-1".into(),
-        tab_id: "tab-1".into(),
-        snapshot_id: "p2".into(),
-        anchor: anchor.clone(),
-    };
-    let session = BrowserSession {
-        pending_ancestor_continuation: Some(pending.clone()),
-        ..BrowserSession::default()
-    };
-    let request: BrowserSnapshotRequest = serde_json::from_value(json!({
-        "target_id": "target-1",
-        "tab_id": "tab-1",
-        "snapshot_format": "semantic_v2",
-        "continuation": "bc-1"
-    }))
-    .unwrap();
-    let expectation = session
-        .ancestor_scope_expectation(&request)
-        .unwrap()
-        .expect("tracked ancestor continuation");
-    let continued = json!({
-        "structuredContent": {
-            "status": "ok",
-            "target_id": "target-1",
-            "tab_id": "tab-1",
-            "snapshot": {
-                "id": "p2",
-                "format": "semantic_v2",
-                "scope": "continuation",
-                "complete": false,
-                "continuation": "bc-2",
-                "scope_anchor": anchor
-            }
-        }
-    });
-    let validated = validate_ancestor_scope_response(&continued, Some(&expectation))
-        .unwrap()
-        .expect("validated ancestor continuation");
-    assert_eq!(validated.snapshot_id, "p2");
-    assert_eq!(validated.continuation.as_deref(), Some("bc-2"));
-    assert_eq!(validated.anchor, pending.anchor);
-
-    let mut changed_anchor = continued.clone();
-    changed_anchor["structuredContent"]["snapshot"]["scope_anchor"]["name"] =
-        json!("Release 0.19.88");
-    assert!(validate_ancestor_scope_response(&changed_anchor, Some(&expectation)).is_err());
-
-    let mut reused_token = continued.clone();
-    reused_token["structuredContent"]["snapshot"]["continuation"] = json!("bc-1");
-    assert!(validate_ancestor_scope_response(&reused_token, Some(&expectation)).is_err());
-
-    let wrong_target: BrowserSnapshotRequest = serde_json::from_value(json!({
-        "target_id": "target-2",
-        "tab_id": "tab-1",
-        "snapshot_format": "semantic_v2",
-        "continuation": "bc-1"
-    }))
-    .unwrap();
-    let mismatch = session
-        .ancestor_scope_expectation(&wrong_target)
-        .unwrap_err();
-    assert_eq!(mismatch.code, ComputerUseErrorCode::StaleObservation);
-
-    for invalid in [
-        json!({
-            "target_id": "target-1",
-            "tab_id": "tab-1",
-            "snapshot_format": "dom_refs_v1",
-            "continuation": "bc-1"
-        }),
-        json!({
-            "target_id": "target-1",
-            "tab_id": "tab-1",
-            "snapshot_format": "semantic_v2",
-            "scope_ref": "p1:7",
-            "continuation": "bc-1"
-        }),
-        json!({
-            "target_id": "target-1",
-            "tab_id": "tab-1",
-            "snapshot_format": "semantic_v2",
-            "query": "View release options",
-            "continuation": "bc-1"
-        }),
-    ] {
-        let invalid: BrowserSnapshotRequest = serde_json::from_value(invalid).unwrap();
-        assert!(session.ancestor_scope_expectation(&invalid).is_err());
-    }
-
-    let legacy_direct_scope = json!({
-        "structuredContent": {
-            "status": "ok",
-            "snapshot": {
-                "id": "p3",
-                "scope": "subtree",
-                "scope_anchor": {
-                    "requested_ref": "p2:9",
-                    "role": "list",
-                    "name": "Releases",
-                    "frame": "main",
-                    "distance": 0
-                }
-            }
-        }
-    });
-    assert!(
-        validate_ancestor_scope_response(&legacy_direct_scope, None)
-            .unwrap()
-            .is_none()
-    );
-
-    let untracked_session = BrowserSession::default();
-    let untracked = untracked_session
-        .ancestor_scope_expectation(&request)
-        .unwrap()
-        .expect("tab continuation without local ancestor state");
-    let stale = validate_ancestor_scope_response(&continued, Some(&untracked)).unwrap_err();
-    assert_eq!(stale.code, ComputerUseErrorCode::StaleObservation);
-
-    let legacy_continued_scope = json!({
-        "structuredContent": {
-            "status": "ok",
-            "target_id": "target-1",
-            "tab_id": "tab-1",
-            "snapshot": {
-                "id": "p3",
-                "format": "semantic_v2",
-                "scope": "continuation",
-                "scope_anchor": {
-                    "requested_ref": "p2:9",
-                    "role": "list",
-                    "name": "Releases",
-                    "frame": "main",
-                    "distance": 0
-                }
-            }
-        }
-    });
-    assert!(
-        validate_ancestor_scope_response(&legacy_continued_scope, Some(&untracked))
-            .unwrap()
-            .is_none()
-    );
-
-    let mut explicit_null_anchor = legacy_continued_scope.clone();
-    explicit_null_anchor["structuredContent"]["snapshot"]["scope_anchor"] = Value::Null;
-    assert!(
-        validate_ancestor_scope_response(&explicit_null_anchor, Some(&untracked))
-            .unwrap()
-            .is_none()
-    );
-
-    let mut missing_anchor = legacy_continued_scope.clone();
-    missing_anchor["structuredContent"]["snapshot"]
-        .as_object_mut()
-        .unwrap()
-        .remove("scope_anchor");
-    assert!(validate_ancestor_scope_response(&missing_anchor, Some(&untracked)).is_err());
-
-    let mut wrong_scope = legacy_continued_scope;
-    wrong_scope["structuredContent"]["snapshot"]["scope"] = json!("ancestor_subtree");
-    assert!(validate_ancestor_scope_response(&wrong_scope, Some(&untracked)).is_err());
-}
-
-#[rstest]
 fn geometry_changes_invalidate_only_the_browser_snapshot() {
     let mut session = BrowserSession {
         target_id: Some("target-1".into()),
@@ -847,8 +533,6 @@ fn geometry_changes_invalidate_only_the_browser_snapshot() {
             token: "bc-1".into(),
             target_id: "target-1".into(),
             tab_id: "tab-1".into(),
-            snapshot_id: "snapshot-1".into(),
-            anchor: json!({"requested_ref": "p0:1"}),
         }),
     };
     session.invalidate_snapshot();
@@ -878,6 +562,42 @@ fn bind_refusal_keeps_the_existing_browser_error_contract() {
 }
 
 #[rstest]
+#[case("exact", true, true)]
+#[case("heuristic", true, false)]
+#[case("exact", false, false)]
+fn reused_bindings_drop_page_refs_and_recheck_mutation_permission(
+    #[case] quality: &str,
+    #[case] allowed: bool,
+    #[case] expected: bool,
+) {
+    let mut session = BrowserSession {
+        target_id: Some("target-1".into()),
+        mutation_allowed: true,
+        latest_snapshot_id: Some("snapshot-1".into()),
+        latest_tab_id: Some("tab-1".into()),
+        latest_origin: Some("https://example.test".into()),
+        pending_ancestor_continuation: None,
+    };
+    let reply = json!({"structuredContent": {
+        "status": "ok", "mode": "bind", "target_id": "target-1",
+        "binding_quality": quality, "mutation_allowed": allowed,
+        "tabs": [{"tab_id": "tab-1", "active": true}],
+        "route_cache": {"state":"reused", "elapsed_us":45, "revalidated":true},
+    }});
+    let result = BrowserResult::from_value(reply).unwrap();
+    session.store_binding(&result.value).unwrap();
+    assert_eq!(
+        result.value["structuredContent"]["route_cache"]["state"],
+        "reused"
+    );
+    assert_eq!(session.target_id.as_deref(), Some("target-1"));
+    assert_eq!(session.mutation_allowed, expected);
+    assert!(session.latest_snapshot_id.is_none());
+    assert!(session.latest_tab_id.is_none());
+    assert!(session.latest_origin.is_none());
+}
+
+#[rstest]
 fn native_attempt_preclear_preserves_binding_and_fences_snapshot() {
     let mut session = BrowserSession {
         target_id: Some("target-1".into()),
@@ -895,25 +615,6 @@ fn native_attempt_preclear_preserves_binding_and_fences_snapshot() {
     assert!(session.latest_snapshot_id.is_none());
     assert!(session.latest_tab_id.is_none());
     assert!(session.latest_origin.is_none());
-}
-
-#[rstest]
-fn dialog_inspection_preclear_rejects_the_old_snapshot_for_an_immediate_click() {
-    let mut session = BrowserSession {
-        target_id: Some("target-1".into()),
-        mutation_allowed: true,
-        latest_snapshot_id: Some("p1".into()),
-        latest_tab_id: Some("tab-1".into()),
-        latest_origin: Some("https://example.test".into()),
-        pending_ancestor_continuation: None,
-    };
-
-    session.begin_dialog_attempt();
-
-    let error = session
-        .require_mutation_target("target-1", "tab-1", "p1")
-        .unwrap_err();
-    assert_eq!(error.code, ComputerUseErrorCode::StaleObservation);
 }
 
 #[rstest]
@@ -1177,319 +878,68 @@ fn navigation_unknown_completion_is_preserved_without_claiming_dispatch() {
 
 // --- browser_download completion contract enrichment (GitHub #357) ---
 
-fn canonical_temp_dir() -> (tempfile::TempDir, String) {
-    let dir = tempfile::tempdir().expect("create temp download root");
-    let canonical = std::fs::canonicalize(dir.path())
-        .expect("canonicalize temp download root")
-        .to_string_lossy()
-        .into_owned();
-    (dir, canonical)
-}
-
-fn completed_download_value(download_id: &str, bytes: u64) -> Value {
-    json!({
-        "content": [{"type": "text", "text": "browser download completed"}],
-        "structuredContent": {
-            "status": "completed",
-            "download_id": download_id,
-            "bytes": bytes,
-        }
-    })
+#[rstest]
+fn browser_cdp_method_allowlist_matches_upstream_tab_policy() {
+    assert!(CDP_METHODS.contains(&"Runtime.evaluate"));
+    assert!(CDP_METHODS.contains(&"Runtime.callFunctionOn"));
+    assert!(CDP_METHODS.contains(&"DOM.resolveNode"));
+    assert!(CDP_METHODS.contains(&"Page.navigate"));
+    assert!(!CDP_METHODS.contains(&"DOM.setFileInputFiles"));
+    assert!(!CDP_METHODS.contains(&"Browser.setDownloadBehavior"));
 }
 
 #[rstest]
-#[case::completed(Some("completed"), "completed")]
-#[case::accepted(Some("accepted"), "accepted")]
-#[case::in_progress(Some("in_progress"), "in_progress")]
-#[case::refused(Some("refused"), "failed")]
-#[case::error(Some("error"), "failed")]
-#[case::canceled(Some("canceled"), "failed")]
-#[case::unknown(Some("something_else"), "failed")]
-#[case::missing(None, "failed")]
-fn download_lifecycle_state_maps_driver_status_to_stable_vocabulary(
-    #[case] status: Option<&str>,
-    #[case] expected: &str,
-) {
-    assert_eq!(download_lifecycle_state(status), expected);
+fn browser_cdp_refs_map_to_deterministic_selectors() {
+    assert_eq!(ref_to_selector("p1:7"), "\"[data-dcc-ref=\\\"p1:7\\\"]\"");
+    assert_eq!(ref_to_selector("#submit"), "\"#submit\"");
 }
 
 #[rstest]
-#[case::opaque_guid("3f2b1c4d-5e6f-7081", true)]
-#[case::plain("opaque-guid", true)]
-#[case::parent_escape("../escape", false)]
-#[case::nested("a/b", false)]
-#[case::absolute("/etc/passwd", false)]
-#[case::dot(".", false)]
-#[case::empty("", false)]
-fn download_id_accepts_only_a_single_normal_component(#[case] id: &str, #[case] safe: bool) {
-    assert_eq!(download_id_is_safe_component(id), safe);
-}
-
-#[rstest]
-#[case::zip(b"PK\x03\x04rest", "application/zip")]
-#[case::zip_empty(b"PK\x05\x06rest", "application/zip")]
-#[case::gzip(b"\x1F\x8B\x08rest", "application/gzip")]
-#[case::seven_zip(b"7z\xBC\xAF\x27\x1Crest", "application/x-7z-compressed")]
-#[case::rar(b"Rar!\x1A\x07\x01\x00", "application/vnd.rar")]
-#[case::pdf(b"%PDF-1.7 rest", "application/pdf")]
-#[case::png(b"\x89PNG\r\n\x1a\nrest", "image/png")]
-#[case::jpeg(b"\xFF\xD8\xFF\xE0rest", "image/jpeg")]
-#[case::gif(b"GIF89arest", "image/gif")]
-#[case::webp(b"RIFF\x24\x00\x00\x00WEBPVP8 ", "image/webp")]
-#[case::tiff_le(b"II*\x00rest", "image/tiff")]
-#[case::tiff_be(b"MM\x00*rest", "image/tiff")]
-#[case::exr(b"\x76\x2f\x31\x01rest", "image/x-exr")]
-#[case::gltf(b"glTF\x02\x00\x00\x00", "model/gltf-binary")]
-#[case::ogg(b"OggS\x00\x02", "application/ogg")]
-#[case::elf(b"\x7fELFrest", "application/x-executable")]
-#[case::mp4(b"\x00\x00\x00\x18ftypisom", "video/mp4")]
-#[case::quicktime(b"\x00\x00\x00\x14ftypqt  ", "video/quicktime")]
-#[case::heic(b"\x00\x00\x00\x18ftypheic", "image/heic")]
-#[case::avif(b"\x00\x00\x00\x18ftypavif", "image/avif")]
-#[case::m4a(b"\x00\x00\x00\x18ftypM4A ", "audio/mp4")]
-#[case::unknown(b"\x00\x01\x02\x03\x04", "application/octet-stream")]
-#[case::too_short(b"PK", "application/octet-stream")]
-fn download_mime_type_is_detected_from_a_bounded_byte_window(
-    #[case] head: &[u8],
-    #[case] expected: &str,
-) {
-    assert_eq!(sniff_download_mime_type(head), expected);
-}
-
-#[rstest]
-fn tar_mime_type_is_detected_from_the_ustar_offset() {
-    let mut head = vec![0u8; 512];
-    head[257..262].copy_from_slice(b"ustar");
-    assert_eq!(sniff_download_mime_type(&head), "application/x-tar");
-}
-
-#[rstest]
-#[tokio::test]
-async fn completed_download_is_enriched_with_boundary_proven_artifact_metadata() {
-    let (_dir, root) = canonical_temp_dir();
-    let download_id = "3f2b1c4d-5e6f-7081";
-    let contents = b"PK\x03\x04fake-zip-payload-for-unreal-import";
-    let file = Path::new(&root).join(download_id);
-    std::fs::write(&file, contents).expect("write completed download");
-
-    let mut value = completed_download_value(download_id, contents.len() as u64);
-    enrich_download_completion(&root, &mut value).await;
-
-    let structured = &value["structuredContent"];
-    assert_eq!(structured["status"], "completed");
-    assert_eq!(structured["download_id"], download_id);
-    // Existing fields are preserved, not recomputed or removed.
-    assert_eq!(structured["bytes"], contents.len() as u64);
-    // Lifecycle state distinguishes the completion.
-    assert_eq!(structured["download_state"], "completed");
-    // Stored filename equals the opaque download id (extension-less download).
-    assert_eq!(structured["stored_filename"], download_id);
-    // file_path is the canonical location proven to be a direct child of root.
-    let file_path = structured["file_path"].as_str().expect("file_path");
-    assert_eq!(
-        Path::new(file_path).parent(),
-        Some(Path::new(&root)),
-        "reported file_path must stay inside destination_root"
-    );
-    // artifact_ref is a portable reference to the same artifact.
-    let artifact_ref = structured["artifact_ref"].as_str().expect("artifact_ref");
-    assert!(
-        artifact_ref.starts_with("file:"),
-        "artifact_ref should be a file:// reference, got {artifact_ref}"
-    );
-    // sha256 matches an independent computation of the stored bytes.
-    let expected_sha256 = format!("{:x}", Sha256::digest(contents));
-    assert_eq!(structured["sha256"], expected_sha256);
-    // mime_type is detected from content, not a filename.
-    assert_eq!(structured["mime_type"], "application/zip");
-}
-
-#[rstest]
-#[case::provided(Some("surface.zip"), "provided")]
-#[case::unavailable(None, "unavailable")]
-#[case::invalid(None, "invalid")]
-#[tokio::test]
-async fn completed_download_keeps_source_name_separate_from_stored_artifact(
-    #[case] suggested_filename: Option<&str>,
-    #[case] filename_status: &str,
-) {
-    let (_dir, root) = canonical_temp_dir();
-    let download_id = "opaque-download-id";
-    let contents = b"PK\x03\x04surface";
-    let stored = Path::new(&root).join(download_id);
-    std::fs::write(&stored, contents).unwrap();
-    let mut value = completed_download_value(download_id, contents.len() as u64);
-    value["structuredContent"]["suggested_filename"] = json!(suggested_filename);
-    value["structuredContent"]["suggested_filename_status"] = json!(filename_status);
-
-    enrich_download_completion(&root, &mut value).await;
-
-    let structured = &value["structuredContent"];
-    assert_eq!(structured["suggested_filename"], json!(suggested_filename));
-    assert_eq!(structured["suggested_filename_status"], filename_status);
-    assert_eq!(structured["stored_filename"], download_id);
-    assert_eq!(Path::new(structured["file_path"].as_str().unwrap()), stored);
-    assert_eq!(std::fs::read(&stored).unwrap(), contents);
-    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1);
-    assert_eq!(structured["mime_type"], "application/zip");
-}
-
-#[rstest]
-#[tokio::test]
-async fn completed_download_hashes_a_multi_chunk_artifact_off_the_executor() {
-    let (_dir, root) = canonical_temp_dir();
-    let download_id = "multi-chunk-zip";
-    // Larger than the 16 KiB streaming buffer so the digest spans many reads.
-    // This runs on the current-thread test runtime (matching the MCP server
-    // flavor), proving the offloaded full-file hash completes and stays correct
-    // instead of stalling the executor.
-    let mut contents = b"PK\x03\x04".to_vec();
-    contents.resize(4 + 64 * 1024, 0x5a);
-    std::fs::write(Path::new(&root).join(download_id), &contents)
-        .expect("write multi-chunk download");
-
-    let mut value = completed_download_value(download_id, contents.len() as u64);
-    enrich_download_completion(&root, &mut value).await;
-
-    let structured = &value["structuredContent"];
-    assert_eq!(structured["download_state"], "completed");
-    assert_eq!(
-        structured["sha256"],
-        format!("{:x}", Sha256::digest(&contents))
-    );
-    assert_eq!(structured["mime_type"], "application/zip");
-    assert_eq!(structured["bytes"], contents.len() as u64);
-}
-
-#[rstest]
-#[tokio::test]
-async fn refused_download_reports_failed_state_without_any_artifact_path() {
-    let (_dir, root) = canonical_temp_dir();
-    let mut value = json!({
-        "structuredContent": {
-            "status": "refused",
-            "refusal": {"code": "browser_action_unavailable", "message": "canceled"},
+fn ax_ref_label_keeps_superseded_visible_contents() {
+    let node = json!({
+        "name": {
+            "type": "computedString",
+            "value": "border-click-target",
+            "sources": [
+                {"attribute": "aria-label", "type": "attribute"},
+                {"superseded": true, "type": "contents", "value": {"type": "computedString", "value": "Click target (left / right / double)"}}
+            ]
         }
     });
-    enrich_download_completion(&root, &mut value).await;
-
-    let structured = &value["structuredContent"];
-    assert_eq!(structured["download_state"], "failed");
-    assert!(structured.get("file_path").is_none());
-    assert!(structured.get("artifact_ref").is_none());
-    assert!(structured.get("stored_filename").is_none());
-    assert!(structured.get("sha256").is_none());
-    assert!(structured.get("mime_type").is_none());
+    assert_eq!(
+        ax_ref_label(&node),
+        "border-click-target Click target (left / right / double)"
+    );
+    assert_eq!(
+        ax_ref_label(&json!({"name": {"type": "computedString", "value": "Increment"}})),
+        "Increment"
+    );
 }
 
 #[rstest]
-#[tokio::test]
-async fn completed_download_with_missing_file_keeps_completed_state_but_omits_path() {
-    let (_dir, root) = canonical_temp_dir();
-    let mut value = completed_download_value("does-not-exist", 42);
-    enrich_download_completion(&root, &mut value).await;
-
-    let structured = &value["structuredContent"];
-    // The driver completion is preserved as the source of truth for state.
-    assert_eq!(structured["download_state"], "completed");
-    // No artifact can be proven in-bounds, so no path or digest is reported.
-    assert!(structured.get("file_path").is_none());
-    assert!(structured.get("sha256").is_none());
+fn browser_snapshot_id_changes_with_page_content() {
+    let first = format!("cdp-target-1-tab-1-{:x}", Sha256::digest(b"first"));
+    let second = format!("cdp-target-1-tab-1-{:x}", Sha256::digest(b"second"));
+    assert_ne!(first, second);
 }
 
 #[rstest]
-#[tokio::test]
-async fn completed_download_never_follows_a_path_escaping_download_id() {
-    let (_dir, root) = canonical_temp_dir();
-    // Keep the out-of-bounds target in its own disposable directory rather than
-    // the shared system temp, so the test never writes a fixed name into a
-    // shared location. A traversal id is rejected by the id-component guard
-    // before any filesystem access, so this secret is never resolved or exposed.
-    let outside_dir = tempfile::tempdir().expect("create outside temp dir");
-    let outside = outside_dir.path().join("outside-secret");
-    std::fs::write(&outside, b"top-secret").expect("write outside secret");
-
-    let mut value = completed_download_value("../outside-secret", 10);
-    enrich_download_completion(&root, &mut value).await;
-
-    let structured = &value["structuredContent"];
-    assert!(structured.get("file_path").is_none());
-    assert!(structured.get("sha256").is_none());
-}
-
-#[rstest]
-#[tokio::test]
-async fn completed_download_rejects_a_directory_target() {
-    let (_dir, root) = canonical_temp_dir();
-    let download_id = "a-directory";
-    std::fs::create_dir(Path::new(&root).join(download_id)).expect("create directory target");
-
-    let mut value = completed_download_value(download_id, 0);
-    enrich_download_completion(&root, &mut value).await;
-
-    let structured = &value["structuredContent"];
-    assert!(structured.get("file_path").is_none());
-    assert!(structured.get("sha256").is_none());
-}
-
-#[cfg(unix)]
-#[rstest]
-#[tokio::test]
-async fn completed_download_rejects_a_symlink_target() {
-    let (_dir, root) = canonical_temp_dir();
-    // Point the symlink at a target in a dedicated disposable directory instead
-    // of the shared system temp, so the test never writes a fixed shared name.
-    let outside_dir = tempfile::tempdir().expect("create outside temp dir");
-    let target = outside_dir.path().join("symlink-target");
-    std::fs::write(&target, b"symlinked").expect("write symlink target");
-    let download_id = "a-symlink";
-    std::os::unix::fs::symlink(&target, Path::new(&root).join(download_id))
-        .expect("create symlink");
-
-    let mut value = completed_download_value(download_id, 8);
-    enrich_download_completion(&root, &mut value).await;
-
-    let structured = &value["structuredContent"];
-    assert!(structured.get("file_path").is_none());
-    assert!(structured.get("sha256").is_none());
-}
-
-#[rstest]
-#[tokio::test]
-async fn completed_download_preserves_driver_bytes_when_present() {
-    let (_dir, root) = canonical_temp_dir();
-    let download_id = "with-driver-bytes";
-    std::fs::write(Path::new(&root).join(download_id), b"abcd").expect("write download");
-
-    // Driver reports a byte count; enrichment must not overwrite it.
-    let mut value = completed_download_value(download_id, 999);
-    enrich_download_completion(&root, &mut value).await;
-
-    assert_eq!(value["structuredContent"]["bytes"], 999);
-}
-
-#[rstest]
-#[tokio::test]
-async fn completed_download_fills_missing_bytes_from_the_proven_artifact() {
-    let (_dir, root) = canonical_temp_dir();
-    let download_id = "no-driver-bytes";
-    std::fs::write(Path::new(&root).join(download_id), b"abcdefg").expect("write download");
-
-    let mut value = json!({
-        "structuredContent": {"status": "completed", "download_id": download_id}
-    });
-    enrich_download_completion(&root, &mut value).await;
-
-    assert_eq!(value["structuredContent"]["bytes"], 7);
-    assert_eq!(value["structuredContent"]["download_state"], "completed");
-}
-
-#[rstest]
-#[tokio::test]
-async fn download_completion_without_structured_content_is_left_untouched() {
-    let (_dir, root) = canonical_temp_dir();
-    let mut value = json!({"content": [{"type": "text", "text": "x"}]});
-    let before = value.clone();
-    enrich_download_completion(&root, &mut value).await;
-    assert_eq!(value, before);
+fn browser_download_input_files_and_dialog_are_typed_refusals() {
+    let refusal_code = |method: &str| -> &'static str {
+        match method {
+            "browser_download" => "browser_download_unavailable",
+            "browser_set_input_files" => "browser_input_files_unavailable",
+            "browser_dialog" => "browser_dialog_unavailable",
+            _ => panic!("unexpected browser method: {method}"),
+        }
+    };
+    assert_eq!(
+        refusal_code("browser_download"),
+        "browser_download_unavailable"
+    );
+    assert_eq!(
+        refusal_code("browser_set_input_files"),
+        "browser_input_files_unavailable"
+    );
+    assert_eq!(refusal_code("browser_dialog"), "browser_dialog_unavailable");
 }

@@ -26,22 +26,45 @@ pub struct RecordingAdmission<'a> {
     parent: Option<Box<RecordingAdmission<'a>>>,
 }
 
+/// An owned admission that can be dropped on a blocking worker thread without
+/// tying the lease lifetime to an async runtime poll.
+pub struct OwnedRecordingAdmission {
+    authorization: Arc<RecordingAuthorization>,
+    parent: Option<Box<OwnedRecordingAdmission>>,
+}
+
 impl Drop for RecordingAdmission<'_> {
     fn drop(&mut self) {
-        let mut gate = self
-            .authorization
-            .gate
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        gate.revoked |= std::thread::panicking();
-        gate.in_flight -= 1;
-        if gate.in_flight == 0 && gate.revoked {
-            self.authorization.drained.notify_all();
-        }
+        release_admission(self.authorization);
+    }
+}
+
+impl Drop for OwnedRecordingAdmission {
+    fn drop(&mut self) {
+        release_admission(&self.authorization);
+    }
+}
+
+fn release_admission(authorization: &RecordingAuthorization) {
+    let mut gate = authorization.gate.lock().unwrap_or_else(|e| e.into_inner());
+    gate.revoked |= std::thread::panicking();
+    gate.in_flight -= 1;
+    if gate.in_flight == 0 && gate.revoked {
+        authorization.drained.notify_all();
     }
 }
 
 impl RecordingAdmission<'_> {
+    /// Recheck the entire lease chain after bounded native preparation.
+    pub fn validate_current(&self) -> Result<(), &'static str> {
+        if let Some(parent) = &self.parent {
+            parent.validate_current()?;
+        }
+        self.authorization.check_gate().map(drop)
+    }
+}
+
+impl OwnedRecordingAdmission {
     /// Recheck the entire lease chain after bounded native preparation.
     pub fn validate_current(&self) -> Result<(), &'static str> {
         if let Some(parent) = &self.parent {
@@ -142,6 +165,22 @@ impl RecordingAuthorization {
         gate.in_flight += 1;
         Ok(RecordingAdmission {
             authorization: self,
+            parent: parent.map(Box::new),
+        })
+    }
+
+    /// Admit work that releases its lease on a blocking thread independent of
+    /// the async runtime that issued the authorization.
+    pub fn admit_owned(self: &Arc<Self>) -> Result<OwnedRecordingAdmission, &'static str> {
+        let parent = self
+            .parent
+            .as_ref()
+            .map(|parent| parent.admit_owned())
+            .transpose()?;
+        let mut gate = self.check_gate()?;
+        gate.in_flight += 1;
+        Ok(OwnedRecordingAdmission {
+            authorization: Arc::clone(self),
             parent: parent.map(Box::new),
         })
     }

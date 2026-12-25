@@ -15,6 +15,38 @@ Consult `dcc-cua doctor` -> `execution_guidance` before selecting an automation 
 | 5 | `deterministic_task_script` | Depends on the steps | Depends on underlying steps | Check delivery modes before using coordinate or keyboard steps. |
 | 6 | `foreground_physical_input` | **Yes** | No | Last resort only for custom OpenGL/Vulkan viewports, drag-and-drop gestures, or UI without accessibility/DOM bindings on an unlocked console. |
 
+### Background edits in native Windows controls
+
+For repeated non-secret form edits, the local task host can opt in with
+`DCC_CUA_UIA_NATIVE_EDIT=1`. The default is off. This applies to individual
+background `set_text` actions on ordinary native Win32 Edit controls with a
+stable handle-backed UIA identity. The ValuePattern route stays in the UIA
+worker. Password fields, credentials, file assertions, batches and foreground
+input are ineligible for native dispatch.
+
+The UIA worker checks the current control, ancestors and authorization fence
+without receiving the requested text. For the native fallback, the platform
+adapter rechecks interruption, desktop availability, window ownership, class,
+visibility, enabled state and styles before one bounded `WM_SETTEXT`. A
+timeout or unconfirmed delivery must never trigger an automatic retry.
+
+On successful native delivery the same task can keep its verifier for a fresh
+observation. Previous tokens are discarded. Normal observations can contain
+the visible value. No worker or token is shared across tasks.
+
+Measure through independent readback. On a dedicated test window, locate the
+enabled editor using `accessibility_snapshot`, change a known non-secret value
+using the current token, then verify the exact target and value in a new
+`accessibility_snapshot`. Check `result.windows_uia.native_edit_dispatched`,
+cursor and foreground evidence. Separate the first cycle from subsequent
+cycles on that connection. Use `dcc_cua_metrics` for method counts.
+
+For task totals, set `DCC_CUA_TRAFFIC=benchmark` in the test host environment
+before collection. Pass the same absolute `--diagnostics-dir` to `task-jsonl`
+and `history --traffic benchmark --recent 0`. Check that `partial` is false
+before using totals. History retains the latest 64 tasks per connection.
+These aggregates cannot recover exact per-edit percentiles.
+
 ## 2. Deterministic Macro Replay (`dcc-cua task-script`)
 
 Instead of spending an LLM turn per click or writing throwaway driver scripts, package repeatable sequences into one bounded `task-script` invocation:

@@ -107,6 +107,8 @@ struct TaskRemoteErrorDetails {
     bounds_estimated_scale: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     suggested_fallback: Option<TaskRemoteSuggestedFallback>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    recovery_reason: Option<String>,
 }
 
 pub(super) fn remote_error_field<T: serde::de::DeserializeOwned>(
@@ -212,6 +214,7 @@ pub(super) fn project_task_remote_error(
         )
         .filter(|scale| scale.is_finite() && *scale > 0.0),
         suggested_fallback,
+        recovery_reason: remote_error_field(remote_details, "recovery_reason"),
     };
     if method == "set_window_frame" {
         details = native_frame_failure_projection(remote_details)

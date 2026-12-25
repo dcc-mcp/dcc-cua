@@ -20,8 +20,13 @@ mod action_batch;
 pub(crate) mod buddy;
 mod extension_input;
 mod policy_confirmation;
+mod remote_lease;
 mod request_timing;
 use serde_json::Value;
+
+// Tests that assert the state of the process-wide input queue must not
+// acquire each other's turns. This lock is never part of production input.
+pub(crate) static INPUT_QUEUE_FIXTURE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub(crate) async fn handle_request(
     driver: &ComputerUseDriver,
@@ -94,6 +99,7 @@ fn capabilities_follow_the_selected_cursor_runtime() {
         cfg!(windows)
     );
     assert!(capabilities.contains(&"live_observation_latest_frame"));
+    assert!(capabilities.contains(&"live_observation_frame_wake_v1"));
     assert!(capabilities.contains(&"session_input_state_events"));
     assert!(capabilities.contains(&"session_target_state_events"));
     assert!(capabilities.contains(&"session_health"));
@@ -256,6 +262,7 @@ pub(crate) fn cached_host_session(driver: &ComputerUseDriver) -> HostSession {
         latest_accessibility_state_id: Some("accessibility-before-transition".into()),
         latest_accessibility_root: Some(json!({"elements": [{"element_token": "old-token"}]})),
         latest_shared_image: Some(SharedImage::from_bytes(b"old", "image/png").unwrap()),
+        remote_lease: None,
         latest_preparation_image: None,
         input_events: SessionInputEventQueue::new_with_restore_capability(
             dcc_cua_core::ComputerUseInputTarget {
@@ -1635,7 +1642,7 @@ fn sensitive_client_declared_intent_keeps_raw_keypress_on_confirmation_tier() {
         steps: None,
     };
     assert_eq!(
-        action.safety_tier(None),
+        action.safety_tier_for_route(None, None),
         HostActionSafetyTier::ActionConfirmation
     );
 }

@@ -11,6 +11,7 @@ import unittest
 from pathlib import Path
 
 from scripts.ci_job_budget import remaining_minutes
+from scripts.plan_ci_lanes import FULL
 
 WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "release-please.yml"
 RESUME_WORKFLOW = (
@@ -67,7 +68,7 @@ RELEASE_PLEASE_ACTION = (
     "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
 )
 CI_EXECUTABLE_SURFACE_SHA256 = (
-    "09c33793db249557d6c077e2793585f3055b87ce258cfe16e94a4c8adf11eaa0"
+    "8f46e8617c1610cf0270f6a78fe8431c150154b4b7da1c769fb664324272d9c5"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
 PYTHON_BYTECODE_SUFFIXES = {".pyc", ".pyo"}
@@ -286,6 +287,7 @@ def _ci_executable_surface(workflow: str) -> str:
         "policy",
         "verify",
         "e2e",
+        "ci-result",
     }:
         raise AssertionError("CI workflow job graph differs from the reviewed graph")
     return json.dumps(parsed, ensure_ascii=True, sort_keys=True, separators=(",", ":"))
@@ -329,7 +331,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         ).parse()
         self.assertEqual(
             workflow["jobs"]["e2e"]["timeout-minutes"],
-            "${{ matrix.platform == 'macos-x86_64' && 120 || 90 }}",
+            "${{ startsWith(matrix.os, 'macos-') && 120 || 90 }}",
         )
 
     def test_main_push_cannot_silently_skip_release_planning(self):
@@ -490,8 +492,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             "${{ matrix.arch && format(', {0}', matrix.arch) || '' }})",
         )
         self.assertEqual(
-            {row["platform"]: int(row["verify_job_minutes"])
-             for row in verify["strategy"]["matrix"]["include"]},
+            {row["platform"]: row["verify_job_minutes"] for row in FULL},
             {"windows-x86_64": 45, "linux-x86_64": 45,
              "macos-aarch64": 45, "macos-x86_64": 60},
         )
@@ -529,7 +530,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         ).parse()
         verify = workflow["jobs"]["verify"]
         intel = next(
-            row for row in verify["strategy"]["matrix"]["include"]
+            row for row in FULL
             if row["platform"] == "macos-x86_64"
         )
         # Run 43982375067: cold check + Clippy consumed 20m54s; nextest
@@ -681,7 +682,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
         parsed = _RestrictedWorkflowYamlParser(workflow).parse()
         for job in ("verify", "e2e"):
-            lanes = parsed["jobs"][job]["strategy"]["matrix"]["include"]
+            self.assertEqual(parsed["jobs"][job]["strategy"]["matrix"],
+                             "${{ fromJSON(needs.policy.outputs.matrix) }}")
+            lanes = [{key: str(value) for key, value in row.items()
+                      if job == "verify" or key != "verify_job_minutes"} for row in FULL]
             expected = {"os": "macos-26-intel", "platform": "macos-x86_64", "arch": "x86_64"}
             if job == "verify":
                 expected["verify_job_minutes"] = "60"
@@ -719,17 +723,24 @@ class ReleaseWorkflowTests(unittest.TestCase):
             },
         }
         for job, expected_arm in expected_ci.items():
-            lanes = ci["jobs"][job]["strategy"]["matrix"]["include"]
+            self.assertEqual(ci["jobs"][job]["strategy"]["matrix"],
+                             "${{ fromJSON(needs.policy.outputs.matrix) }}")
+            lanes = [{key: str(value) for key, value in row.items()
+                      if job == "verify" or key != "verify_job_minutes"} for row in FULL]
             self.assertEqual(
                 [lane for lane in lanes if lane.get("platform") == "macos-aarch64"],
                 [expected_arm],
             )
 
-        blender_lanes = blender["jobs"]["verify"]["strategy"]["matrix"]["include"]
-        self.assertEqual(
-            [lane for lane in blender_lanes if lane.get("os", "").startswith("macos-")],
-            [{"os": "macos-15", "arch": "arm64"}],
-        )
+        blender_matrix = blender["jobs"]["verify"]["strategy"]["matrix"]["include"]
+        self.assertIsInstance(blender_matrix, str)
+        self.assertIn("fromJSON(", blender_matrix)
+        for lane in (
+            {"os": "windows-latest"},
+            {"os": "ubuntu-latest"},
+            {"os": "macos-15", "arch": "arm64"},
+        ):
+            self.assertIn(json.dumps(lane, separators=(",", ":")), blender_matrix)
 
         release_lanes = release["jobs"]["build"]["strategy"]["matrix"]["include"]
         self.assertEqual(
@@ -768,14 +779,18 @@ class ReleaseWorkflowTests(unittest.TestCase):
         blender = BLENDER_WORKFLOW.read_text(encoding="utf-8")
         action = MACOS_TOOLCHAIN_ACTION.read_text(encoding="utf-8")
 
-        for workflow in (release, ci, blender):
+        for workflow in (release, blender):
             self.assertIn("macos-15", workflow)
             self.assertNotIn("macos-15-intel", workflow)
+        ci_runners = {lane["os"] for lane in FULL}
+        self.assertIn("macos-15", ci_runners)
+        self.assertNotIn("macos-15-intel", ci_runners)
+        for workflow in (release, ci, blender):
             self.assertIn("expected-runner: ${{ matrix.os }}", workflow)
         for workflow in (ci, blender):
             self.assertIn("./.github/actions/select-macos-toolchain", workflow)
-        for workflow in (release, ci):
-            self.assertIn("macos-26-intel", workflow)
+        self.assertIn("macos-26-intel", release)
+        self.assertIn("macos-26-intel", ci_runners)
         self.assertEqual(ci.count("./.github/actions/select-macos-toolchain"), 2)
         self.assertEqual(blender.count("./.github/actions/select-macos-toolchain"), 1)
         reviewed_toolchain = (
@@ -855,7 +870,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
             ("  browser-extension:", "  policy:"),
             ("  policy:", "  verify:"),
             ("  verify:", "  e2e:"),
-            ("  e2e:", None),
+            ("  e2e:", "  ci-result:"),
         )
         checkout_marker = f"      - uses: {CHECKOUT_ACTION}"
         select_marker = "      - name: Select immutable CI source SHA"
@@ -1577,7 +1592,15 @@ class ReleaseWorkflowTests(unittest.TestCase):
             selection_text = " ".join(metadata.group(1).lower().split())
 
             links = re.findall(r"\[[^]]+\]\(([^)]+)\)", router)
-            self.assertEqual(links, ["scripts/checkpoint_plan.py", "references/BROWSER_SETUP.md"])
+            self.assertEqual(
+                links,
+                [
+                    "https://github.com/dcc-mcp/dcc-cua#install-and-enable-the-official-cli",
+                    "https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install",
+                    "scripts/checkpoint_plan.py",
+                    "references/BROWSER_SETUP.md",
+                ],
+            )
             for target in links:
                 relative = target.split("#", 1)[0]
                 if not relative or "://" in relative:

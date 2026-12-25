@@ -12,8 +12,10 @@ mod relay;
 mod update;
 const NATIVE_HOST_NAME: &str = "com.dcc_mcp.dcc_cua";
 
-pub(crate) fn sync_existing_managed_extensions() -> Vec<String> {
-    update::sync_existing_managed_extensions()
+pub(crate) fn sync_existing_managed_extensions(installed_exe: &Path) -> Vec<String> {
+    let mut notes = refresh_stale_native_host_manifests(installed_exe);
+    notes.extend(update::sync_existing_managed_extensions());
+    notes
 }
 
 pub(super) fn native_hello_ack() -> Value {
@@ -142,6 +144,25 @@ fn normalize_native_host_executable(path: &Path) -> std::path::PathBuf {
     path.to_path_buf()
 }
 
+fn write_manifest_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let file_name = path
+        .file_name()
+        .ok_or_else(|| io::Error::other("native messaging manifest path requires a file name"))?
+        .to_string_lossy();
+    let temporary = path.with_file_name(format!(
+        ".{file_name}.dcc-cua-{}-{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    if let Err(error) = std::fs::write(&temporary, bytes) {
+        let _ = std::fs::remove_file(&temporary);
+        return Err(error);
+    }
+    crate::replace_file(&temporary, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporary);
+    })
+}
+
 fn install_native_host(
     browser: BrowserFamily,
     extension_id: &str,
@@ -176,20 +197,43 @@ fn install_native_host(
                 .expect("identity is an object")
                 .clone(),
         );
-    std::fs::write(&manifest_path, serde_json::to_vec_pretty(&manifest)?)?;
+    write_manifest_atomically(&manifest_path, &serde_json::to_vec_pretty(&manifest)?)?;
     register_native_manifest(browser, &manifest_path)?;
     Ok(manifest_path.to_string_lossy().into_owned())
 }
 
-fn native_host_status(
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NativeHostHealth {
+    exact_identity: bool,
+    executable_path: Option<String>,
+    executable_exists: bool,
+    executable_matches_current: bool,
+}
+
+fn normalized_path_eq(left: &Path, right: &Path) -> bool {
+    let normalize = |path: &Path| {
+        let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+        let cleaned = normalize_native_host_executable(&canonical);
+        let text = cleaned.to_string_lossy().into_owned();
+        #[cfg(windows)]
+        {
+            text.to_ascii_lowercase()
+        }
+        #[cfg(not(windows))]
+        {
+            text
+        }
+    };
+    normalize(left) == normalize(right)
+}
+
+fn inspect_native_manifest(
     browser: BrowserFamily,
     extension_id: &str,
-) -> Result<Value, Box<dyn std::error::Error>> {
-    let manifest_path = native_manifest_path(browser)?;
-    let manifest = std::fs::read(&manifest_path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
-    let exact_identity = manifest.as_ref().is_some_and(|manifest| match browser {
+    manifest: Option<&Value>,
+    current_exe: Option<&Path>,
+) -> NativeHostHealth {
+    let exact_identity = manifest.is_some_and(|manifest| match browser {
         BrowserFamily::Firefox => manifest["allowed_extensions"]
             .as_array()
             .is_some_and(|values| values.iter().any(|value| value == extension_id)),
@@ -201,12 +245,122 @@ fn native_host_status(
                     .any(|value| value == &format!("chrome-extension://{extension_id}/"))
             }),
     });
+    let executable_path = manifest
+        .and_then(|manifest| manifest["path"].as_str())
+        .filter(|path| !path.trim().is_empty())
+        .map(str::to_owned);
+    let executable_exists = executable_path
+        .as_deref()
+        .is_some_and(|path| Path::new(path).is_file());
+    let executable_matches_current = executable_exists
+        && executable_path
+            .as_deref()
+            .zip(current_exe)
+            .is_some_and(|(path, current)| normalized_path_eq(Path::new(path), current));
+    NativeHostHealth {
+        exact_identity,
+        executable_path,
+        executable_exists,
+        executable_matches_current,
+    }
+}
+
+/// Repair an already-present native messaging manifest whose recorded `path`
+/// no longer exists on disk, without creating new browser registrations or
+/// changing `allowed_origins` / `allowed_extensions`.
+fn refresh_stale_manifest_file(
+    manifest_path: &Path,
+    current_exe: &Path,
+) -> Result<bool, Box<dyn std::error::Error>> {
+    let Ok(bytes) = std::fs::read(manifest_path) else {
+        return Ok(false);
+    };
+    let Ok(mut manifest) = serde_json::from_slice::<Value>(&bytes) else {
+        return Ok(false);
+    };
+    if manifest["name"].as_str() != Some(NATIVE_HOST_NAME) {
+        return Ok(false);
+    }
+    let existing_path = manifest["path"]
+        .as_str()
+        .filter(|path| !path.trim().is_empty());
+    if existing_path.is_some_and(|path| Path::new(path).is_file()) {
+        return Ok(false);
+    }
+    if !current_exe.is_file() {
+        return Err(format!(
+            "cannot refresh native host manifest: executable does not exist at {}",
+            current_exe.display()
+        )
+        .into());
+    }
+    let Some(object) = manifest.as_object_mut() else {
+        return Ok(false);
+    };
+    let normalized = normalize_native_host_executable(
+        &std::fs::canonicalize(current_exe).unwrap_or_else(|_| current_exe.to_path_buf()),
+    );
+    object.insert(
+        "path".to_owned(),
+        Value::String(normalized.to_string_lossy().into_owned()),
+    );
+    write_manifest_atomically(manifest_path, &serde_json::to_vec_pretty(&manifest)?)?;
+    Ok(true)
+}
+
+fn refresh_stale_native_host_manifests(installed_exe: &Path) -> Vec<String> {
+    let mut notes = Vec::new();
+    for browser in [
+        BrowserFamily::Chrome,
+        BrowserFamily::Edge,
+        BrowserFamily::Firefox,
+    ] {
+        let Ok(manifest_path) = native_manifest_path(browser) else {
+            continue;
+        };
+        match refresh_stale_manifest_file(&manifest_path, installed_exe) {
+            Ok(true) => notes.push(format!(
+                "browser-extension ({}) refreshed stale native host path in {}",
+                browser.name(),
+                manifest_path.display()
+            )),
+            Ok(false) => {}
+            Err(error) => notes.push(format!(
+                "browser-extension ({}) failed to refresh stale native host path in {}: {error}",
+                browser.name(),
+                manifest_path.display()
+            )),
+        }
+    }
+    notes
+}
+
+fn native_host_status(
+    browser: BrowserFamily,
+    extension_id: &str,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let manifest_path = native_manifest_path(browser)?;
+    let manifest = std::fs::read(&manifest_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
+    let current_exe = std::env::current_exe().ok();
+    let health = inspect_native_manifest(
+        browser,
+        extension_id,
+        manifest.as_ref(),
+        current_exe.as_deref(),
+    );
     Ok(json!({
         "type": "browser_extension_native_host_status",
         "browser": browser.name(),
         "extension_id": extension_id,
         "manifest_path": manifest_path,
-        "native_host_registered": exact_identity && native_manifest_registered(browser, &manifest_path),
+        "executable_path": health.executable_path,
+        "executable_exists": health.executable_exists,
+        "executable_matches_current": health.executable_matches_current,
+        "native_host_registered": health.exact_identity
+            && health.executable_exists
+            && native_manifest_registered(browser, &manifest_path),
         "extension_connection": "query Host browser_extension_status after opening the exact logical-task window session",
     }))
 }
@@ -512,3 +666,6 @@ fn browser_process_id() -> Result<u32, io::Error> {
         "browser process discovery is unsupported on this platform",
     ))
 }
+
+#[cfg(test)]
+mod tests;

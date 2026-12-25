@@ -104,6 +104,53 @@ async fn prepared_source_replacement_cancel_keeps_owned_cleanup_pending() {
 
 #[rstest]
 #[tokio::test]
+async fn canceled_live_observation_stop_finishes_on_a_later_stop() {
+    let (mut session, calls) = counting_session();
+    let (source, entered, release) = LiveObservation::from_test_shutdown_gate();
+    session.live_observation = Some(source);
+    {
+        let stop = session.stop_live_observation();
+        tokio::pin!(stop);
+        tokio::select! {
+            result = entered => result.unwrap(),
+            result = &mut stop => panic!("shutdown gate unexpectedly completed: {result:?}"),
+        }
+    }
+    assert!(session.live_observation.is_none());
+    assert!(session.local_cleanup.source_pending);
+    assert!(session.local_cleanup.live_observation_stop.is_some());
+    assert_eq!(
+        session.ensure_local_cleanup_reusable().unwrap_err().code,
+        ComputerUseErrorCode::CompletionUnknown,
+    );
+    let pending = session.stop_live_observation().await;
+    assert_eq!(pending["cleanup_complete"], false);
+    assert_eq!(pending["cleanup_pending"], true);
+    assert!(session.local_cleanup.source_pending);
+    assert!(session.local_cleanup.live_observation_stop.is_some());
+    release.send(()).unwrap();
+    // Wait for the retained drain task to finish before polling the final
+    // stop receipt; non-blocking stop calls never wait on an unacked source.
+    let drain = session
+        .local_cleanup
+        .live_observation_stop
+        .as_ref()
+        .unwrap();
+    while !drain.is_finished() {
+        tokio::task::yield_now().await;
+    }
+    let stopped = session.stop_live_observation().await;
+    assert_eq!(stopped["cleanup_complete"], true);
+    assert_eq!(stopped["cleanup_pending"], false);
+    assert!(!session.local_cleanup.source_pending);
+    assert!(session.local_cleanup.live_observation_stop.is_none());
+    assert!(session.local_cleanup.issues.is_empty());
+    session.ensure_local_cleanup_reusable().unwrap();
+    assert_eq!(calls.load(AtomicOrdering::SeqCst), 0);
+}
+
+#[rstest]
+#[tokio::test]
 async fn prepared_source_replacement_requires_actual_shutdown_ack() {
     let (mut session, calls) = counting_session();
     let (source, _entered, release) = LiveObservation::from_test_shutdown_gate();

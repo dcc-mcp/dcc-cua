@@ -40,11 +40,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: windows-latest
-          - os: ubuntu-latest
-          - os: macos-15
-            arch: arm64
+        include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"os":"windows-latest"},{"os":"ubuntu-latest"}]' || '[{"os":"windows-latest"},{"os":"ubuntu-latest"},{"os":"macos-15","arch":"arm64"}]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -100,5 +96,6 @@ jobs:
             ${{ runner.temp }}/blender-backpacks/result.json
             ${{ runner.temp }}/blender-sleeve/verified.json
             ${{ runner.temp }}/blender-dual-display.json
+            ${{ runner.temp }}/blender-dual-display.diagnostics/*.json
           if-no-files-found: warn
           retention-days: 5

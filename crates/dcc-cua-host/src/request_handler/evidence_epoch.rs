@@ -42,6 +42,7 @@ pub(crate) fn window_evidence_epoch_route(request: &Request) -> Option<WindowEvi
         | Request::CallTool { session_id, .. }
         | Request::BrowserPrepare { session_id, .. }
         | Request::BrowserNavigate { session_id, .. }
+        | Request::BrowserCdp { session_id, .. }
         | Request::BrowserActivateTab { session_id, .. }
         | Request::BrowserClick { session_id, .. }
         | Request::BrowserType { session_id, .. }
@@ -83,6 +84,8 @@ pub(crate) fn window_evidence_epoch_route(request: &Request) -> Option<WindowEvi
         | Request::CursorPosition {}
         | Request::OpenDesktopSession { .. }
         | Request::DesktopSessionSnapshot { .. }
+        | Request::DesktopSessionPreflight { .. }
+        | Request::RebindDesktopSession { .. }
         | Request::ExecuteDesktopAction { .. }
         | Request::StopDesktopSession { .. }
         | Request::LaunchApp { .. }

@@ -2,6 +2,10 @@
 #[path = "support/standard_user_token.rs"]
 mod standard_user_token;
 
+#[cfg(any(test, all(feature = "gui-e2e", windows)))]
+#[path = "support/windows_command_line.rs"]
+mod windows_command_line;
+
 #[cfg(feature = "gui-e2e")]
 use std::path::PathBuf;
 #[cfg(feature = "gui-e2e")]
@@ -352,11 +356,8 @@ async fn windows_cli_and_host_preserve_document_argument_boundaries() {
         let pid = launch_pid(&launched);
         let mut guard = ExactProcessGuard::new(pid);
         standard_user_token::assert_standard_user(pid);
-        let expected_title = format!(
-            "CuaTestHarness WPF [active_document={}]",
-            document.display()
-        );
-        let window_id = wait_for_document_window(&binary, pid, &expected_title);
+        let window_id = wait_for_document_window(&binary, pid, "CuaTestHarness WPF");
+        windows_command_line::assert_document_command_line(pid, &executable, document);
         eprintln!(
             "provider=dcc-cua runtime={} target_pid={pid} target_hwnd={window_id} active_document={}",
             env!("CARGO_PKG_VERSION"),
@@ -396,10 +397,6 @@ async fn windows_cli_and_host_preserve_document_argument_boundaries() {
             .unwrap_or_else(|| panic!("Host launch omitted a valid pid: {}", launched.value));
         let mut guard = ExactProcessGuard::new(pid);
         standard_user_token::assert_standard_user(pid);
-        let expected_title = format!(
-            "CuaTestHarness WPF [active_document={}]",
-            document.display()
-        );
         let ready = host_request(
             &mut host,
             "wait_for_window",
@@ -415,10 +412,11 @@ async fn windows_cli_and_host_preserve_document_argument_boundaries() {
             .and_then(|windows| {
                 windows
                     .iter()
-                    .find(|window| window["title"].as_str() == Some(&expected_title))
+                    .find(|window| window["title"].as_str() == Some("CuaTestHarness WPF"))
             })
-            .unwrap_or_else(|| panic!("Host launch lost document title: {}", ready.value));
+            .unwrap_or_else(|| panic!("Host launch lost WPF main window: {}", ready.value));
         let window_id = window["window_id"].as_u64().expect("window id");
+        windows_command_line::assert_document_command_line(pid, &executable, document);
         eprintln!(
             "provider=dcc-cua runtime={} target_pid={pid} target_hwnd={window_id} active_document={}",
             env!("CARGO_PKG_VERSION"),

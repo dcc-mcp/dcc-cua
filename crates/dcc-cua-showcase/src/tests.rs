@@ -365,22 +365,29 @@ fn showcase_forwards_each_live_frame_sequence_at_most_once() {
     let mut last_forwarded_sequence = None;
     let snapshot = receiver.borrow().clone();
 
-    assert!(send_latest(
-        &snapshot,
-        &frame_sender,
-        &mut last_forwarded_sequence,
-        &AtomicU64::default(),
-    ));
+    let backpressure = RecordingBackpressureTracker::new(2, 30, BackpressurePolicy::default());
+    assert!(
+        send_latest(
+            &snapshot,
+            &frame_sender,
+            &mut last_forwarded_sequence,
+            &backpressure,
+        )
+        .unwrap()
+    );
     let ShowcaseProducerEvent::Frame(frame) = frame_receiver.blocking_recv().unwrap() else {
         panic!("showcase should forward a frame event");
     };
     assert_eq!(frame.sequence(), 7);
-    assert!(!send_latest(
-        &snapshot,
-        &frame_sender,
-        &mut last_forwarded_sequence,
-        &AtomicU64::default(),
-    ));
+    assert!(
+        !send_latest(
+            &snapshot,
+            &frame_sender,
+            &mut last_forwarded_sequence,
+            &backpressure,
+        )
+        .unwrap()
+    );
     assert!(matches!(
         frame_receiver.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
@@ -394,12 +401,15 @@ fn showcase_forwards_each_live_frame_sequence_at_most_once() {
         );
     });
     let snapshot = receiver.borrow().clone();
-    assert!(!send_latest(
-        &snapshot,
-        &frame_sender,
-        &mut last_forwarded_sequence,
-        &AtomicU64::default(),
-    ));
+    assert!(
+        !send_latest(
+            &snapshot,
+            &frame_sender,
+            &mut last_forwarded_sequence,
+            &backpressure,
+        )
+        .unwrap()
+    );
     assert!(matches!(
         frame_receiver.try_recv(),
         Err(mpsc::error::TryRecvError::Empty)
@@ -1206,7 +1216,11 @@ async fn showcase_pause_projection_uses_the_acknowledged_status_snapshot() {
             frames: status_receiver,
             sender: event_sender,
             last_forwarded_sequence: None,
-            queue_full: Arc::default(),
+            backpressure: Arc::new(RecordingBackpressureTracker::new(
+                2,
+                30,
+                BackpressurePolicy::default(),
+            )),
             last_applied_pause_fence: None,
             paused: false,
             pause_reason: producer_pause_reason,
@@ -1488,7 +1502,11 @@ async fn showcase_source_close_flushes_the_retained_latest_frame_after_backpress
             frames: status_receiver,
             sender: event_sender,
             last_forwarded_sequence: None,
-            queue_full: Arc::default(),
+            backpressure: Arc::new(RecordingBackpressureTracker::new(
+                2,
+                30,
+                BackpressurePolicy::default(),
+            )),
             last_applied_pause_fence: None,
             paused: false,
             pause_reason: Arc::new(Mutex::new(None)),

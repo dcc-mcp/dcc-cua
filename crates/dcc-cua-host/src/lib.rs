@@ -18,6 +18,7 @@ mod extension_input;
 mod in_process_qt;
 mod policy_confirmation;
 mod recording_audio;
+mod remote_lease;
 mod request_contract;
 mod request_handler;
 mod secret_vault;
@@ -108,6 +109,7 @@ pub use timing::{
     HOST_TIMING_SCHEMA, HostTimingObserver, HostTimingOutcome, HostTimingPhase,
     HostTimingRequestKind, HostTimingSample, HostTimingStageSummary,
 };
+use wait::wait_for_interrupt_change;
 use wire::*;
 
 pub const HOST_HELLO_TIMEOUT_MS: u64 = 10_000;
@@ -128,8 +130,8 @@ use tokio::task::JoinSet;
 use uuid::Uuid;
 
 use dcc_cua_browser::{
-    BrowserActivateTabRequest, BrowserClickRequest, BrowserDialogRequest, BrowserDownloadRequest,
-    BrowserNavigateRequest, BrowserPointerRequest, BrowserPrepareRequest,
+    BrowserActivateTabRequest, BrowserCdpRequest, BrowserClickRequest, BrowserDialogRequest,
+    BrowserDownloadRequest, BrowserNavigateRequest, BrowserPointerRequest, BrowserPrepareRequest,
     BrowserSetInputFilesRequest, BrowserSnapshotRequest, BrowserTypeRequest,
 };
 use dcc_cua_core::{
@@ -143,7 +145,10 @@ use dcc_cua_core::{
     ComputerUseWindowFrameRequest, ComputerUseWindowQuery, ComputerUseWindowWaitRequest,
     ComputerUseZoomRequest, IndicatorMotionPolicy,
 };
-use dcc_cua_interrupt::{broadcast_interrupt, interrupt_generation, interrupt_generation_changed};
+use dcc_cua_interrupt::{
+    broadcast_interrupt, interrupt_generation, interrupt_generation_changed,
+    register_interrupt_listener,
+};
 use dcc_cua_shm::SharedImage;
 
 // ponytail: one OS input stream is process-global; shard only if platforms gain isolated seats.
@@ -227,6 +232,7 @@ pub const HOST_CAPABILITIES: &[&str] = &[
     "secure_secret_handles",
     "trajectory_recording",
     "live_observation_latest_frame",
+    "live_observation_frame_wake_v1",
     "browser_exact_binding",
     "browser_prepare",
     "browser_semantic_snapshot",
@@ -406,6 +412,16 @@ enum Request {
         grant: TaskGrant,
     },
     DesktopSessionSnapshot {
+        session_id: String,
+        task_grant_id: String,
+        desktop_capability: String,
+    },
+    DesktopSessionPreflight {
+        session_id: String,
+        task_grant_id: String,
+        desktop_capability: String,
+    },
+    RebindDesktopSession {
         session_id: String,
         task_grant_id: String,
         desktop_capability: String,
@@ -626,6 +642,12 @@ enum Request {
         task_grant_id: String,
         window_capability: String,
         request: BrowserNavigateRequest,
+    },
+    BrowserCdp {
+        session_id: String,
+        task_grant_id: String,
+        window_capability: String,
+        request: BrowserCdpRequest,
     },
     BrowserActivateTab {
         session_id: String,
@@ -1409,9 +1431,6 @@ where
                 &cancellation_registry,
                 request,
             ));
-            let mut interrupt_poll =
-                tokio::time::interval(std::time::Duration::from_millis(50));
-            interrupt_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut pending_frame = Box::pin(read_frame(&mut reader, MAX_JSON_FRAME_BYTES));
             loop {
                 let frame_result = tokio::select! {
@@ -1429,26 +1448,22 @@ where
                         ).await?;
                         break;
                     }
-                    _ = interrupt_poll.tick() => {
-                        let current = interrupt_generation();
-                        if interrupt_generation_changed(observed_interrupt_generation, current) {
-                            drop(operation);
-                            stop_connection_control_sessions(&mut sessions).await;
-                            observed_interrupt_generation = current;
-                            write_json_locked(
-                                &writer,
-                                with_request_id(
-                                    host_error_response(&HostError::ComputerUse(ComputerUseError::new(
-                                        ComputerUseErrorCode::UserInterrupted,
-                                        "Escape or a shared Host stop interrupted the in-flight request",
-                                    ))),
-                                    request_id.as_deref(),
-                                ),
-                            )
-                            .await?;
-                            break;
-                        }
-                        continue;
+                    current = wait_for_interrupt_change(observed_interrupt_generation) => {
+                        drop(operation);
+                        stop_connection_control_sessions(&mut sessions).await;
+                        observed_interrupt_generation = current;
+                        write_json_locked(
+                            &writer,
+                            with_request_id(
+                                host_error_response(&HostError::ComputerUse(ComputerUseError::new(
+                                    ComputerUseErrorCode::UserInterrupted,
+                                    "Escape or a shared Host stop interrupted the in-flight request",
+                                ))),
+                                request_id.as_deref(),
+                            ),
+                        )
+                        .await?;
+                        break;
                     }
                     frame = &mut pending_frame => frame,
                 };
@@ -1626,19 +1641,14 @@ where
     R: AsyncRead + Unpin,
 {
     let mut pending_frame = Box::pin(read_frame(reader, MAX_JSON_FRAME_BYTES));
-    let mut interrupt_poll = tokio::time::interval(Duration::from_millis(50));
-    interrupt_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut session_state_poll = tokio::time::interval(Duration::from_millis(250));
     session_state_poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tokio::select! {
             frame = &mut pending_frame => return frame,
-            _ = interrupt_poll.tick() => {
-                let current = interrupt_generation();
-                if interrupt_generation_changed(*observed_generation, current) {
-                    stop_connection_control_sessions(sessions).await;
-                    *observed_generation = current;
-                }
+            current = wait_for_interrupt_change(*observed_generation) => {
+                stop_connection_control_sessions(sessions).await;
+                *observed_generation = current;
             }
             _ = session_state_poll.tick() => {
                 reap_idle_window_sessions(&mut sessions.windows).await;
@@ -2112,6 +2122,7 @@ async fn wait_for_window_post_snapshot_delay(
     session: &mut HostSession,
     delay: Duration,
 ) -> Result<(), HostError> {
+    let started_generation = interrupt_generation();
     let deadline = tokio::time::Instant::now() + delay;
     loop {
         ensure_session_not_interrupted(session).await?;
@@ -2119,7 +2130,10 @@ async fn wait_for_window_post_snapshot_delay(
         if remaining.is_zero() {
             return Ok(());
         }
-        tokio::time::sleep(interrupt_poll_slice(remaining)).await;
+        tokio::select! {
+            _ = wait_for_interrupt_change(started_generation) => {}
+            _ = tokio::time::sleep(interrupt_poll_slice(remaining)) => {}
+        }
     }
 }
 
@@ -2177,21 +2191,6 @@ async fn ensure_desktop_session_not_interrupted(
         .into());
     }
     Ok(())
-}
-
-async fn wait_for_desktop_post_snapshot_delay(
-    session: &mut HostDesktopSession,
-    delay: Duration,
-) -> Result<(), HostError> {
-    let deadline = tokio::time::Instant::now() + delay;
-    loop {
-        ensure_desktop_session_not_interrupted(session).await?;
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        if remaining.is_zero() {
-            return Ok(());
-        }
-        tokio::time::sleep(interrupt_poll_slice(remaining)).await;
-    }
 }
 
 #[cfg(test)]

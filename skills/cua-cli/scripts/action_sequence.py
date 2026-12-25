@@ -61,9 +61,26 @@ def _snapshot_image_meta(snapshot):
     return image_path, image_bytes
 
 
+def _window_task_identity(response, target):
+    context = response.get("task_context") or {}
+    bound = context.get("target") or {}
+    window = (bound.get("process_id"), bound.get("window_handle"))
+    identity = (context.get("runtime_version"), context.get("task_id"))
+    if (context.get("provider") != "dcc-cua" or window != target
+            or not all(type(value) is int and value > 0 for value in window)
+            or not all(isinstance(value, str) and value.strip() for value in identity)):
+        raise RuntimeError("sequence requires the exact window task context")
+    return identity
+
+
 def window_sequence(call, target, initial_snapshot, steps, journal, verify=None, *, capture_final=False,
-                    sash_context=None, milestone_id=None, milestone_summary=None, batch_id=None):
+                    verifier_captures=False, sash_context=None, milestone_id=None, milestone_summary=None,
+                    batch_id=None):
     """Optionally return the final bound snapshot for another plan on this task.
+
+    Set verifier_captures only when verify always takes a fresh snapshot on
+    this task and returns WindowReadback. This replaces the Host's automatic
+    post-capture. The initial and verifier snapshots must include task_context.
 
     When ``sash_context`` (a ``SashObservationContext``) is supplied, each captured
     post-action observation is recorded into the bounded recent window. If the
@@ -73,13 +90,32 @@ def window_sequence(call, target, initial_snapshot, steps, journal, verify=None,
     """
     if milestone_id is not None and sash_context is None:
         raise ValueError("milestone_id requires sash_context")
+    if type(verifier_captures) is not bool:
+        raise ValueError("verifier_captures must be boolean")
+    if verifier_captures and not callable(verify):
+        raise ValueError("verifier_captures requires a verifier")
+    task = _window_task_identity(initial_snapshot, target) if verifier_captures else None
+    seen = set() if verifier_captures else None
 
     def validate_snapshot(snapshot):
+        if not isinstance(snapshot, dict) or not isinstance(snapshot.get("observation"), dict):
+            raise RuntimeError("sequence observation missing")
         observed = snapshot["observation"]
-        if (observed["process_id"], observed["window_handle"]) != target:
+        window = (observed.get("process_id"), observed.get("window_handle"))
+        if window != target:
             raise RuntimeError("sequence observation target changed")
         if not snapshot.get("observation_id"):
             raise RuntimeError("sequence observation ID missing")
+        if seen is not None:
+            token = snapshot["observation_id"]
+            if (snapshot.get("type") != "snapshot" or snapshot.get("success", True) is not True
+                    or snapshot.get("status", "succeeded") != "succeeded"
+                    or not all(type(value) is int for value in window)
+                    or _window_task_identity(snapshot, target) != task
+                    or not isinstance(token, str) or not token.strip()
+                    or token != observed.get("observation_id") or token in seen):
+                raise RuntimeError("expected a fresh snapshot from the same window task")
+            seen.add(token)
 
     current_snapshot = initial_snapshot
     validate_snapshot(current_snapshot)
@@ -101,14 +137,25 @@ def window_sequence(call, target, initial_snapshot, steps, journal, verify=None,
         ))
 
     def dispatch(action, last):
-        receipt = call("execute_action", {"observation_id": current_snapshot["observation_id"], "action": action,
-                                         "capture_after": not last or capture_final})
+        capture = not verifier_captures and (not last or capture_final)
+        receipt = call("execute_action", {"observation_id": current_snapshot["observation_id"],
+                                         "action": action, "capture_after": capture})
         if receipt.get("status") != "succeeded":
             raise RuntimeError("window action did not complete")
+        if verifier_captures and (
+            receipt.get("type") != "action_completed" or receipt.get("success") is not True
+            or receipt.get("observation_required") is not True or "post_snapshot" in receipt
+            or receipt.get("completion_unknown") or receipt.get("completion", "known") != "known"
+            or receipt.get("action_attempted", True) is not True or receipt.get("input_sent", "sent") != "sent"
+            or _window_task_identity(receipt, target) != task
+        ):
+            raise RuntimeError("unconfirmed window action on the bound task")
         return receipt
 
     def next_observation(receipt):
         nonlocal current_snapshot
+        if verifier_captures:
+            return
         post = receipt["post_snapshot"]
         if post.get("success") is False:
             if post.get("action_was_executed") is not True or receipt.get("observation_required") is not True:
@@ -122,6 +169,8 @@ def window_sequence(call, target, initial_snapshot, steps, journal, verify=None,
     def verify_effect(action, receipt):
         nonlocal current_snapshot
         result = verify(action, receipt)
+        if verifier_captures and not isinstance(result, WindowReadback):
+            raise RuntimeError("verifier must return a WindowReadback")
         if isinstance(result, WindowReadback):
             validate_snapshot(result.snapshot)
             current_snapshot = result.snapshot

@@ -101,6 +101,14 @@ fn cache_decision(cache: &EncodedPngCache, next: CachedLivePng) {
     drop(previous);
 }
 
+fn live_rgb_png_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("DCC_CUA_LIVE_RGB_PNG")
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+    })
+}
+
 impl EncodedLiveSnapshot {
     pub(crate) async fn encode(
         frame: Arc<LiveObservationFrame>,
@@ -112,22 +120,26 @@ impl EncodedLiveSnapshot {
         let source = frame.dimensions();
         let dimensions = live_snapshot_dimensions(source, max_dimension, physical)?;
         let (frame, data, reused_png, frame_digest) = tokio::task::spawn_blocking(move || {
-            let rgb = std::env::var("DCC_CUA_LIVE_RGB_PNG")
-                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+            let rgb = live_rgb_png_enabled();
             if source == dimensions
                 && let Some(png) = frame.encoded_png()
             {
-                let digest = dcc_cua_protocol::visual_servo::bgra_rgb_digest(frame.bgra());
+                let digest = frame.rgb_digest();
                 return Ok((Arc::clone(&frame), png.to_vec(), true, digest));
             }
+            let cached_source_digest = frame.cached_rgb_digest();
             let cached = encoded_cache.lock().ok().and_then(|slot| slot.clone());
             if let Some(mut entry) = cached
                 && entry.dimensions == dimensions
                 && entry.rgb == rgb
                 && entry.frame.dimensions() == source
+                && cached_source_digest.is_none_or(|digest| entry.source_digest == digest)
                 && entry.frame.bgra() == frame.bgra()
             {
                 // Reuse bytes only. All evidence comes from this new frame.
+                // Skip full hashing on cache hits: if a digest is already cached
+                // we reject mismatches in O(1); otherwise AVX2 slice equality
+                // proves byte-identity in a single pass with zero collision risk.
                 let data = entry.png.to_vec();
                 let digest = entry.digest;
                 entry.frame = Arc::clone(&frame);
@@ -135,12 +147,19 @@ impl EncodedLiveSnapshot {
                 return Ok((frame, data, true, digest));
             }
             let (png, digest) = encode_live_decision(frame.bgra(), source, dimensions, rgb)?;
+            let source_digest = if source == dimensions {
+                frame.seed_rgb_digest(digest);
+                digest
+            } else {
+                cached_source_digest.unwrap_or_else(|| frame.rgb_digest())
+            };
             cache_decision(
                 &encoded_cache,
                 CachedLivePng {
                     frame: Arc::clone(&frame),
                     dimensions,
                     rgb,
+                    source_digest,
                     digest,
                     png: Arc::from(png.as_slice()),
                 },

@@ -51,6 +51,7 @@ async fn independent_host_handles_contend_then_recover() {
 #[rstest]
 #[tokio::test]
 async fn non_input_work_does_not_queue_behind_a_foreground_action() {
+    let _fixture = crate::tests::INPUT_QUEUE_FIXTURE.lock().await;
     // Hold only the local queue: this checks disabled acquisition stays
     // non-blocking and must not depend on the shared desktop event.
     let _turn = RAW_INPUT_QUEUE.lock().await;

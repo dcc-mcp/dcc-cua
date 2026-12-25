@@ -354,17 +354,28 @@ impl UiaSession {
     }
 
     pub fn perform(&mut self, action: &UiaAction) -> Result<Value, UiaError> {
-        self.perform_inner(action, false)
+        self.perform_inner(action, false, None)
+    }
+
+    /// Opt-in split dispatch. The caller must recheck interruption and the
+    /// desktop immediately before the native Edit mutation.
+    pub fn perform_with_edit_gate(
+        &mut self,
+        action: &UiaAction,
+        gate: &dyn Fn() -> Result<(), UiaError>,
+    ) -> Result<Value, UiaError> {
+        self.perform_inner(action, false, Some(gate))
     }
 
     pub fn perform_batch_step(&mut self, action: &UiaAction) -> Result<Value, UiaError> {
-        self.perform_inner(action, true)
+        self.perform_inner(action, true, None)
     }
 
     fn perform_inner(
         &mut self,
         action: &UiaAction,
         preserve_snapshot: bool,
+        edit_gate: Option<&dyn Fn() -> Result<(), UiaError>>,
     ) -> Result<Value, UiaError> {
         let history = &self.previous_snapshot;
         let state = self.snapshot.as_ref().ok_or_else(|| {
@@ -395,8 +406,13 @@ impl UiaSession {
         reject_app_shell_text_target(action, &fence)?;
         let action_name = normalized_action(&action.action)?;
         let delivery_mode = action.delivery_mode.as_deref().unwrap_or("background");
-        let foreground_before = unsafe { GetForegroundWindow() } as usize;
-        let payload = json!({
+        let background_lease = (delivery_mode == "background")
+            .then(|| BackgroundForegroundLease::acquire(self.target.process_id));
+        let foreground_before = background_lease.as_ref().map_or_else(
+            || unsafe { GetForegroundWindow() } as usize,
+            |lease| lease.saved_foreground,
+        );
+        let mut payload = json!({
             "mode": "act",
             "scope": self.scope(true),
             // Action lookup walks from the window root, while document-scoped
@@ -411,7 +427,6 @@ impl UiaSession {
                 "control_id": fence.control_id,
                 "action": action_name,
                 "delivery_mode": delivery_mode,
-                "text": action.text.as_deref().unwrap_or(""),
                 "checked": action.checked.unwrap_or(false),
                 "expected_file_path": action.expected_file_path,
                 "expected_filter": action.expected_filter,
@@ -421,7 +436,34 @@ impl UiaSession {
         let cursor_before = (delivery_mode == "background")
             .then(physical_cursor_position)
             .flatten();
-        let raw = self.request(&payload);
+        let mut native_edit_sent = false;
+        let raw = if let Some(gate) = edit_gate
+            && native_edit::eligible(self.target, &fence, action)
+            && native_edit::preflight(self.target, fence.native_window_handle as _)
+        {
+            payload["mode"] = json!("prepare_native_edit");
+            self.request(&payload).and_then(|proof| {
+                ensure_ok(&proof)?;
+                if proof["route"] != "native_edit" {
+                    payload["mode"] = json!("act");
+                    payload["action"]["text"] = json!(action.text);
+                    gate()?;
+                    return self.request(&payload);
+                }
+                let response = native_edit::dispatch(
+                    self.target,
+                    &fence,
+                    action.text.as_deref().unwrap(),
+                    &proof,
+                    gate,
+                )?;
+                native_edit_sent = true;
+                Ok(response)
+            })
+        } else {
+            payload["action"]["text"] = json!(action.text.as_deref().unwrap_or(""));
+            self.request(&payload)
+        };
         // Provider implementations may activate their window even when the
         // UIA client suppressed automatic focus. Observe this before restoration.
         let target_took_focus = if delivery_mode == "background" {
@@ -439,16 +481,13 @@ impl UiaSession {
             self.previous_snapshot = None;
             self.root_activation_snapshot = None;
         }
-        let foreground = if delivery_mode == "background" {
-            let (restore_attempted, restore_result) =
-                restore_foreground(foreground_before, self.target.process_id);
-            Some((foreground_before, restore_attempted, restore_result))
-        } else {
-            None
-        };
-        let foreground_restore_failed = foreground
-            .as_ref()
-            .is_some_and(|(_, _, result)| result.is_err());
+        let foreground = background_lease.map(BackgroundForegroundLease::finish);
+        let foreground_restore_failed = foreground.as_ref().is_some_and(|(_, outcome)| {
+            matches!(
+                outcome,
+                ForegroundRestoreOutcome::Completed { result: Err(_), .. }
+            )
+        });
         let raw = match raw.map_err(map_batch_worker_error) {
             Ok(raw) => raw,
             Err(error) => {
@@ -472,6 +511,9 @@ impl UiaSession {
                 return Err(error);
             }
         };
+        if native_edit_sent {
+            result["native_edit_dispatched"] = json!(true);
+        }
         if let Some(taken) = target_took_focus {
             result["target_foreground_before_restore"] = json!(taken);
             // This is an endpoint observation, distinct from the no-SendInput
@@ -776,23 +818,39 @@ pub(crate) fn completed_action_result_with_evidence(
     raw: &Value,
     delivery_mode: &str,
     foreground_before: usize,
-    foreground_restore: Option<(usize, bool, Result<(), UiaError>)>,
+    foreground_restore: Option<(usize, ForegroundRestoreOutcome)>,
 ) -> Result<Value, UiaError> {
     let is_set_value_noop = raw.get("ok").and_then(Value::as_bool) != Some(true)
         && raw.get("error").and_then(Value::as_str) == Some(SET_VALUE_NOOP_ERROR);
     if !is_set_value_noop {
         ensure_ok(raw)?;
     }
-    let restore_attempted = foreground_restore
-        .as_ref()
-        .is_some_and(|(_, attempted, _)| *attempted);
+    let restore_attempted = foreground_restore.as_ref().is_some_and(|(_, outcome)| {
+        matches!(
+            outcome,
+            ForegroundRestoreOutcome::Completed {
+                attempted: true,
+                ..
+            }
+        )
+    });
     let foreground_restore = match foreground_restore {
         None => Value::Null,
-        Some((_, _, Ok(()))) => json!({
+        Some((_, ForegroundRestoreOutcome::Deferred)) => json!({
+            "requested": true,
+            "deferred": true,
+            "status": "deferred",
+        }),
+        Some((_, ForegroundRestoreOutcome::Completed { result: Ok(()), .. })) => json!({
             "requested": true,
             "success": true,
         }),
-        Some((_, _, Err(error))) => json!({
+        Some((
+            _,
+            ForegroundRestoreOutcome::Completed {
+                result: Err(error), ..
+            },
+        )) => json!({
             "requested": true,
             "success": false,
             "message": error_detail(&error),
@@ -873,6 +931,7 @@ fn error_detail(error: &UiaError) -> &str {
         UiaError::ProtocolMismatch { .. } => "UIA worker protocol mismatch",
         UiaError::UserInterrupted => "Windows window activation was interrupted",
         UiaError::Unsupported => "Windows UI Automation fallback is unavailable on this platform",
+        UiaError::PostInput(source) => error_detail(source),
     }
 }
 
@@ -914,8 +973,120 @@ fn activation_diagnostic(
     }
 }
 
-fn restore_foreground(expected: usize, controlled_process_id: u32) -> (bool, Result<(), UiaError>) {
-    if !foreground_restore_still_required(expected, controlled_process_id) {
+#[derive(Debug)]
+pub(crate) enum ForegroundRestoreOutcome {
+    Completed {
+        attempted: bool,
+        result: Result<(), UiaError>,
+    },
+    Deferred,
+}
+
+#[derive(Default)]
+pub(crate) struct BackgroundForegroundState {
+    active_count: usize,
+    saved_foreground: usize,
+    controlled_pids: Vec<u32>,
+}
+
+impl BackgroundForegroundState {
+    pub(crate) fn begin_with_live(
+        &mut self,
+        live_foreground: usize,
+        live_process_id: u32,
+        process_id: u32,
+    ) -> usize {
+        if self.active_count == 0 {
+            self.saved_foreground = live_foreground;
+            self.controlled_pids.clear();
+        } else if live_foreground != 0
+            && live_process_id != 0
+            && live_foreground != self.saved_foreground
+            && !self.controlled_pids.contains(&live_process_id)
+        {
+            // Adopt a user-selected unrelated foreground window when a new lease joins.
+            self.saved_foreground = live_foreground;
+        }
+        self.active_count += 1;
+        if !self.controlled_pids.contains(&process_id) {
+            self.controlled_pids.push(process_id);
+        }
+        self.saved_foreground
+    }
+
+    pub(crate) fn end(&mut self) -> Option<(usize, Vec<u32>)> {
+        self.active_count = self.active_count.saturating_sub(1);
+        if self.active_count > 0 {
+            return None;
+        }
+        let controlled_pids = std::mem::take(&mut self.controlled_pids);
+        let expected = self.saved_foreground;
+        self.saved_foreground = 0;
+        Some((expected, controlled_pids))
+    }
+}
+
+fn background_foreground_state() -> &'static std::sync::Mutex<BackgroundForegroundState> {
+    static STATE: std::sync::OnceLock<std::sync::Mutex<BackgroundForegroundState>> =
+        std::sync::OnceLock::new();
+    STATE.get_or_init(|| std::sync::Mutex::new(BackgroundForegroundState::default()))
+}
+
+struct BackgroundForegroundLease {
+    saved_foreground: usize,
+    finished: bool,
+}
+
+impl BackgroundForegroundLease {
+    fn acquire(process_id: u32) -> Self {
+        let mut state = background_foreground_state()
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let live = (unsafe { GetForegroundWindow() }) as usize;
+        let mut live_pid = 0;
+        if state.active_count > 0 && live != 0 && live != state.saved_foreground {
+            unsafe { GetWindowThreadProcessId(live as _, &mut live_pid) };
+        }
+        let saved_foreground = state.begin_with_live(live, live_pid, process_id);
+        Self {
+            saved_foreground,
+            finished: false,
+        }
+    }
+
+    fn finish(mut self) -> (usize, ForegroundRestoreOutcome) {
+        self.finished = true;
+        finish_background_foreground(self.saved_foreground)
+    }
+}
+
+impl Drop for BackgroundForegroundLease {
+    fn drop(&mut self) {
+        if !self.finished {
+            let _ = finish_background_foreground(self.saved_foreground);
+        }
+    }
+}
+
+fn finish_background_foreground(saved_foreground: usize) -> (usize, ForegroundRestoreOutcome) {
+    let mut state = background_foreground_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Some((expected, controlled_pids)) = state.end() else {
+        return (saved_foreground, ForegroundRestoreOutcome::Deferred);
+    };
+    let (attempted, result) = restore_foreground_for_pids(expected, &controlled_pids);
+    (
+        expected,
+        ForegroundRestoreOutcome::Completed { attempted, result },
+    )
+}
+
+fn restore_foreground_for_pids(
+    expected: usize,
+    controlled_pids: &[u32],
+) -> (bool, Result<(), UiaError>) {
+    if !foreground_restore_still_required_for_pids(expected, controlled_pids) {
         return (false, Ok(()));
     }
     let expected = expected as windows_sys::Win32::Foundation::HWND;
@@ -923,7 +1094,7 @@ fn restore_foreground(expected: usize, controlled_process_id: u32) -> (bool, Res
         return (false, Err(background_delivery_error()));
     }
     unsafe { SetForegroundWindow(expected) };
-    if !foreground_restore_still_required(expected as usize, controlled_process_id) {
+    if !foreground_restore_still_required_for_pids(expected as usize, controlled_pids) {
         return (true, Ok(()));
     }
 
@@ -944,7 +1115,7 @@ fn restore_foreground(expected: usize, controlled_process_id: u32) -> (bool, Res
     }
     let mut preserved = false;
     for _ in 0..20 {
-        if !foreground_restore_still_required(expected as usize, controlled_process_id) {
+        if !foreground_restore_still_required_for_pids(expected as usize, controlled_pids) {
             preserved = true;
             break;
         }
@@ -967,8 +1138,17 @@ fn restore_foreground(expected: usize, controlled_process_id: u32) -> (bool, Res
 
 pub fn activate_window(
     target: UiaTarget,
-    mut activation_available: impl FnMut() -> Result<(), UiaError>,
+    activation_available: impl FnMut() -> Result<(), UiaError>,
 ) -> Result<(), UiaError> {
+    activate_window_reporting_input(target, activation_available).map(|_| ())
+}
+
+/// Activate `target` while reporting whether a bare Alt-tap input event was
+/// inserted into the OS input queue during activation.
+pub fn activate_window_reporting_input(
+    target: UiaTarget,
+    mut activation_available: impl FnMut() -> Result<(), UiaError>,
+) -> Result<bool, UiaError> {
     let expected = require_available_window_handle(target, "activation frame capture")?;
     let mut diagnostic = activation_diagnostic(target, expected);
     activation_available()?;
@@ -977,29 +1157,39 @@ pub fn activate_window(
     let frame_before_activation = before
         .bounds
         .filter(|_| before.visible && !before.minimized);
-    activate_window_after_gate(
+    let alt_tap_sent = activate_window_after_gate(
         target,
         before.instance,
         &mut diagnostic,
         &mut activation_available,
     )?;
-    let instance = before.instance;
-    let expected = require_available_window_handle(target, "activation final validation")?;
-    let state = crate::exact_window_native_state(target.process_id, target.window_handle)?;
-    crate::exact_window_state::validate_instance(target, instance, &state)?;
-    if let Some(frame) = frame_before_activation {
-        restore_window_frame_after_activation(expected, frame, &mut diagnostic)?;
+    let finalize = (|| {
+        let instance = before.instance;
+        let expected = require_available_window_handle(target, "activation final validation")?;
+        let state = crate::exact_window_native_state(target.process_id, target.window_handle)?;
+        crate::exact_window_state::validate_instance(target, instance, &state)?;
+        if let Some(frame) = frame_before_activation {
+            restore_window_frame_after_activation(expected, frame, &mut diagnostic)?;
+        }
+        synchronize_activated_input_queue(expected, &diagnostic)?;
+        let state = crate::exact_window_native_state(target.process_id, target.window_handle)?;
+        crate::exact_window_state::validate_instance(target, instance, &state)?;
+        if unsafe { GetForegroundWindow() } != expected {
+            return Err(foreground_activation_refused(
+                "the exact target was no longer foreground at activation final validation",
+                diagnostic,
+            ));
+        }
+        Ok(())
+    })();
+    if let Err(error) = finalize {
+        return Err(if alt_tap_sent {
+            mark_post_input_desktop_unavailable(error)
+        } else {
+            error
+        });
     }
-    synchronize_activated_input_queue(expected, &diagnostic)?;
-    let state = crate::exact_window_native_state(target.process_id, target.window_handle)?;
-    crate::exact_window_state::validate_instance(target, instance, &state)?;
-    if unsafe { GetForegroundWindow() } != expected {
-        return Err(foreground_activation_refused(
-            "the exact target was no longer foreground at activation final validation",
-            diagnostic,
-        ));
-    }
-    Ok(())
+    Ok(alt_tap_sent)
 }
 
 fn with_activation_frame_coordinates(
@@ -1098,11 +1288,40 @@ fn synchronize_activated_input_queue(
     Ok(())
 }
 
+/// Upgrade an error raised after OS input (such as a bare Alt tap) may already
+/// have been inserted so callers never receive `NotSent`.
+pub fn mark_post_input_desktop_unavailable(error: UiaError) -> UiaError {
+    match error {
+        UiaError::InteractiveDesktopUnavailable {
+            stage,
+            reason,
+            recovery,
+        } => {
+            let mut recovery = recovery.unwrap_or_default();
+            recovery.phase = Some(crate::InteractiveDesktopErrorPhase::ActivationDispatch);
+            recovery.focus_mutation_attempted = Some(true);
+            recovery.input_sent = Some(crate::InteractiveDesktopInputState::Sent);
+            recovery.completion = Some(crate::InteractiveDesktopCompletionState::Unknown);
+            recovery.effect_unknown = Some(true);
+            recovery.automatic_input = Some(false);
+            recovery.blind_retry = Some(false);
+            recovery.fresh_observation_required = Some(true);
+            UiaError::InteractiveDesktopUnavailable {
+                stage,
+                reason,
+                recovery: Some(recovery),
+            }
+        }
+        already @ UiaError::PostInput(_) => already,
+        other => UiaError::PostInput(Box::new(other)),
+    }
+}
+
 fn unlock_foreground_lock_with_bare_alt_tap(
     expected_hwnd: windows_sys::Win32::Foundation::HWND,
     diagnostic: &mut WindowsForegroundActivationDiagnostic,
     activation_available: &mut impl FnMut() -> Result<(), UiaError>,
-) -> Result<(), UiaError> {
+) -> Result<bool, UiaError> {
     activation_available()?;
     let mut alt_tap = [
         INPUT {
@@ -1151,7 +1370,7 @@ fn unlock_foreground_lock_with_bare_alt_tap(
             None,
             os_error,
         ));
-    Ok(())
+    Ok(inserted > 0)
 }
 
 fn activate_window_after_gate(
@@ -1159,11 +1378,11 @@ fn activate_window_after_gate(
     instance: crate::ExactWindowPixelInstanceEvidence,
     diagnostic: &mut WindowsForegroundActivationDiagnostic,
     activation_available: &mut impl FnMut() -> Result<(), UiaError>,
-) -> Result<(), UiaError> {
+) -> Result<bool, UiaError> {
     use WindowsForegroundActivationPhase as Phase;
     let expected = require_available_window_handle(target, "activation")?;
     if unsafe { GetForegroundWindow() } == expected {
-        return Ok(());
+        return Ok(false);
     }
 
     let api_return = unsafe { SetForegroundWindow(expected) };
@@ -1176,7 +1395,7 @@ fn activate_window_after_gate(
             None,
         ));
     if unsafe { GetForegroundWindow() } == expected {
-        return Ok(());
+        return Ok(false);
     }
 
     let expected = require_available_window_handle(target, "fallback activation")?;
@@ -1212,53 +1431,71 @@ fn activate_window_after_gate(
             None,
             None,
         ));
-    if crate::should_retry_with_alt_tap(
+    let mut alt_tap_sent = false;
+    let should_alt_tap = crate::should_retry_with_alt_tap(
         unsafe { GetForegroundWindow() } as usize,
         expected as usize,
         api_return,
-    ) {
-        unlock_foreground_lock_with_bare_alt_tap(expected, diagnostic, activation_available)?;
-        if unsafe { GetForegroundWindow() } != expected {
+    );
+    if should_alt_tap {
+        alt_tap_sent =
+            unlock_foreground_lock_with_bare_alt_tap(expected, diagnostic, activation_available)?;
+    }
+    let post_alt_tap = (|| {
+        if should_alt_tap && unsafe { GetForegroundWindow() } != expected {
+            let mut attached_gate = || {
+                let result = activation_available();
+                if alt_tap_sent {
+                    result.map_err(mark_post_input_desktop_unavailable)
+                } else {
+                    result
+                }
+            };
             activate_with_attached_input(
                 target,
                 instance,
                 expected,
                 diagnostic,
-                activation_available,
+                &mut attached_gate,
             )?;
         }
-    }
-    let reads = std::cell::Cell::new(0u8);
-    let activation = crate::queued_activation::run_queued_activation(
-        target,
-        instance,
-        || {
-            reads.set(reads.get().saturating_add(1));
-            crate::exact_window_native_state(target.process_id, target.window_handle)
-        },
-        || {
-            let api_return = unsafe { ShowWindowAsync(expected, SW_SHOW) };
-            diagnostic
-                .attempts
-                .push(WindowsForegroundActivationAttempt::new(
-                    Phase::QueuedShowWindowRequest,
-                    api_return,
-                    None,
-                    None,
-                ));
-            api_return
-        },
-        || thread::sleep(Duration::from_millis(5)),
-    );
-    diagnostic.foreground_poll_count += reads.get().saturating_sub(1);
-    let activated = activation?;
-    if activated {
-        Ok(())
-    } else {
-        Err(foreground_activation_refused(
-            "Windows could not make the exact target window foreground",
-            diagnostic.clone(),
-        ))
+        let reads = std::cell::Cell::new(0u8);
+        let activation = crate::queued_activation::run_queued_activation(
+            target,
+            instance,
+            || {
+                reads.set(reads.get().saturating_add(1));
+                crate::exact_window_native_state(target.process_id, target.window_handle)
+            },
+            || {
+                let api_return = unsafe { ShowWindowAsync(expected, SW_SHOW) };
+                diagnostic
+                    .attempts
+                    .push(WindowsForegroundActivationAttempt::new(
+                        Phase::QueuedShowWindowRequest,
+                        api_return,
+                        None,
+                        None,
+                    ));
+                api_return
+            },
+            || thread::sleep(Duration::from_millis(5)),
+        );
+        diagnostic.foreground_poll_count += reads.get().saturating_sub(1);
+        let activated = activation?;
+        if activated {
+            Ok(())
+        } else {
+            Err(foreground_activation_refused(
+                "Windows could not make the exact target window foreground",
+                diagnostic.clone(),
+            ))
+        }
+    })();
+    match post_alt_tap {
+        Ok(()) => Ok(alt_tap_sent),
+        Err(error) if alt_tap_sent => Err(mark_post_input_desktop_unavailable(error)),
+        Err(error) => Err(error),
     }
 }
 
@@ -1574,7 +1811,7 @@ pub fn restore_and_activate_window(
     })
 }
 
-fn foreground_restore_still_required(expected: usize, controlled_process_id: u32) -> bool {
+fn foreground_restore_still_required_for_pids(expected: usize, controlled_pids: &[u32]) -> bool {
     let current = unsafe { GetForegroundWindow() };
     let mut current_process_id = 0;
     if !current.is_null() {
@@ -1584,7 +1821,7 @@ fn foreground_restore_still_required(expected: usize, controlled_process_id: u32
         expected,
         current as usize,
         current_process_id,
-        controlled_process_id,
+        controlled_pids,
     )
 }
 
@@ -1592,9 +1829,9 @@ pub(crate) fn foreground_restore_required(
     expected: usize,
     current: usize,
     current_process_id: u32,
-    controlled_process_id: u32,
+    controlled_process_ids: &[u32],
 ) -> bool {
-    current != expected && (current == 0 || current_process_id == controlled_process_id)
+    current != expected && (current == 0 || controlled_process_ids.contains(&current_process_id))
 }
 
 fn background_delivery_error() -> UiaError {
@@ -1662,6 +1899,8 @@ pub(crate) struct UiaWorker {
 }
 
 mod buddy_channel;
+mod native_edit;
+mod snapshot_budget;
 mod uia_shell;
 
 impl UiaWorker {
@@ -1785,10 +2024,20 @@ impl UiaWorker {
         if let Err(error) = writeln!(stdin, "{payload}").and_then(|()| stdin.flush()) {
             return Err(self.fail(format!("send UIA request: {error}")));
         }
-        let response = match self.responses.recv_timeout(REQUEST_TIMEOUT) {
+        let timeout = snapshot_budget::request_timeout(
+            payload.get("mode").and_then(Value::as_str),
+            std::env::var("DCC_CUA_UIA_SNAPSHOT_TIMEOUT_MS")
+                .ok()
+                .as_deref(),
+            REQUEST_TIMEOUT,
+        );
+        let response = match self.responses.recv_timeout(timeout) {
             Ok(response) => response,
             Err(RecvTimeoutError::Timeout) => {
-                return Err(self.fail_reply_lost("UIA request timed out after 15 seconds"));
+                return Err(self.fail_reply_lost(format!(
+                    "UIA request timed out after {} seconds",
+                    timeout.as_secs_f64()
+                )));
             }
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(self.fail_reply_lost("UIA worker closed without a response"));

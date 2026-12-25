@@ -4,6 +4,15 @@ use serde_json::{Value, json};
 use crate::snapshot::{normalize, resolve_index_with_history};
 
 #[rstest]
+#[case(true)]
+#[case(false)]
+fn normalization_preserves_traversal_evidence(#[case] truncated: bool) {
+    let raw = json!({"root":{"children":[]}, "truncated":truncated});
+    let (snapshot, _) = normalize(&raw).unwrap();
+    assert_eq!(snapshot["truncated"], truncated);
+}
+
+#[rstest]
 #[case(json!(true))]
 #[case(json!(false))]
 #[case(Value::Null)]
@@ -116,6 +125,7 @@ fn snapshot_normalization_carries_document_metadata_and_selection() {
 #[rstest]
 fn powershell_backend_supports_document_scope_and_summary_metadata() {
     let backend = include_str!("../../assets/windows_uia_backend.ps1");
+    let native = include_str!("../../assets/windows_uia_native.cs");
     assert!(backend.contains("function Snapshot-Scope-Roots"));
     assert!(backend.contains("function Document-Metadata"));
     assert!(backend.contains("function Find-Documents"));
@@ -140,6 +150,11 @@ fn powershell_backend_supports_document_scope_and_summary_metadata() {
     let windows_source = include_str!("../../src/windows.rs");
     assert!(windows_source.contains("\"max_depth\": 256"));
     assert!(backend.contains("if ($depth -ge $payload.max_depth) { return $null }"));
+    assert!(backend.contains("Get-Raw-Tree-Depth"));
+    assert!(backend.contains("Test-Raw-Tree-Serialization-Risk"));
+    assert!(backend.contains("$enumeration.Truncated"));
+    assert!(native.contains("class RelatedPopupEnumeration"));
+    assert!(native.contains("truncated = true"));
 }
 
 #[rstest]
@@ -204,21 +219,23 @@ fn positional_token_cannot_rebind_even_when_replaced_at_the_same_path() {
 
 #[cfg(windows)]
 #[rstest]
-fn powershell_value_metadata_redacts_secrets_without_provider_reads() {
+#[case::value_metadata("uia_value_metadata.ps1")]
+#[case::popup_discovery("uia_popup_discovery.ps1")]
+fn powershell_snapshot_evidence_without_provider_reads(#[case] script: &str) {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
 
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let output = Command::new("powershell.exe")
         .args(["-NoProfile", "-NonInteractive", "-File"])
-        .arg(root.join("src/tests/uia_value_metadata.ps1"))
+        .arg(root.join("src/tests").join(script))
         .arg(root.join("assets/windows_uia_backend.ps1"))
         .creation_flags(0x0800_0000)
         .output()
-        .expect("run metadata-only PowerShell regression");
+        .expect("run isolated PowerShell regression");
     assert!(
         output.status.success(),
-        "metadata-only fixture failed: {} {}",
+        "snapshot fixture {script} failed: {} {}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr),
     );

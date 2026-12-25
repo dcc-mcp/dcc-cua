@@ -122,12 +122,22 @@ impl WindowsUiaFallback {
             delivery_mode: action.delivery_mode.clone(),
             pattern_timeout_ms: None,
         };
+        let generation = dcc_cua_interrupt::interrupt_generation();
         let value = tokio::task::spawn_blocking(move || {
             let mut session = session
                 .lock()
                 .map_err(|_| backend_error("Windows UIA session lock was poisoned"))?;
             if preserve_snapshot {
                 session.perform_batch_step(&action)
+            } else if std::env::var_os("DCC_CUA_UIA_NATIVE_EDIT").as_deref()
+                == Some(std::ffi::OsStr::new("1"))
+            {
+                session.perform_with_edit_gate(&action, &|| {
+                    if dcc_cua_interrupt::interrupt_generation() != generation {
+                        return Err(UiaError::UserInterrupted);
+                    }
+                    crate::runtime::windows_platform_input_gate("native_edit")
+                })
             } else {
                 session.perform(&action)
             }
@@ -300,6 +310,9 @@ impl ComputerUseSession {
 
 #[cfg(windows)]
 pub(crate) fn map_error(error: UiaError) -> ComputerUseError {
+    if let UiaError::PostInput(source) = error {
+        return crate::interactive_desktop::mark_error_after_input(map_error(*source));
+    }
     if let UiaError::CompletionUnknown(message) = error {
         return ComputerUseError::new(ComputerUseErrorCode::CompletionUnknown, message)
             .with_details(ComputerUseErrorDetails {
@@ -314,13 +327,22 @@ pub(crate) fn map_error(error: UiaError) -> ComputerUseError {
                 ..Default::default()
             });
     }
-    let code = match error {
+    let code = match &error {
         UiaError::UserInterrupted => ComputerUseErrorCode::UserInterrupted,
         UiaError::InvalidTarget(_) => ComputerUseErrorCode::InvalidTarget,
         UiaError::TargetMinimized(_) => ComputerUseErrorCode::TargetMinimized,
         UiaError::StaleSnapshot(_) => ComputerUseErrorCode::StaleObservation,
-        UiaError::InteractiveDesktopUnavailable { .. } => {
-            ComputerUseErrorCode::InteractiveDesktopUnavailable
+        UiaError::InteractiveDesktopUnavailable { recovery, .. } => {
+            let mapped = ComputerUseError::new(
+                ComputerUseErrorCode::InteractiveDesktopUnavailable,
+                error.to_string(),
+            );
+            return match recovery {
+                Some(recovery) => mapped.with_details(
+                    crate::interactive_desktop::from_windows_recovery_details(recovery),
+                ),
+                None => mapped,
+            };
         }
         UiaError::PermissionDenied(_) | UiaError::InvalidAction(_) => {
             ComputerUseErrorCode::InvalidAction
@@ -335,15 +357,19 @@ pub(crate) fn map_error(error: UiaError) -> ComputerUseError {
         | UiaError::ActivationProbeFailed(_)
         | UiaError::ProtocolMismatch { .. }
         | UiaError::ForegroundActivationRefused { .. } => ComputerUseErrorCode::BackendUnavailable,
+        UiaError::PostInput(_) => unreachable!("handled above"),
     };
     ComputerUseError::new(code, error.to_string())
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn can_retain_readback(action: &ComputerUseAction, result: &ComputerUseToolResult) -> bool {
-    // Never retain a process that could have handled text or file paths.
-    matches!(action.action.as_str(), "click" | "toggle")
-        && action.text.is_none()
+    // Retain only a verifier that was never sent the input text or file paths.
+    let non_text = matches!(action.action.as_str(), "click" | "toggle") && action.text.is_none();
+    let native_edit = action.action == "set_text"
+        && action.delivery_mode.as_deref() == Some("background")
+        && result.value["windows_uia"]["native_edit_dispatched"] == true;
+    (non_text || native_edit)
         && action.expected_file_path.is_none()
         && action.expected_filter.is_none()
         && result.status == ComputerUseToolStatus::Succeeded

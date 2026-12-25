@@ -251,6 +251,22 @@ fn typed_one_shot_failures_keep_only_allowlisted_identity() {
 }
 
 #[rstest]
+fn fresh_observation_required_one_shot_failure_has_fixed_recovery_guidance() {
+    let error = ComputerUseError::new(
+        ComputerUseErrorCode::FreshObservationRequired,
+        "REVIEW_PRIVATE_LEASE_MESSAGE",
+    );
+    let line = fatal_error_line(&error);
+    let value: serde_json::Value = serde_json::from_str(&line).expect("valid JSON error line");
+    assert_eq!(value["success"], false);
+    assert_eq!(value["error"]["code"], "fresh_observation_required");
+    let guidance = value["error"]["message"].as_str().unwrap();
+    assert!(guidance.contains("No input was sent"));
+    assert!(guidance.contains("explicitly rebind"));
+    assert!(!line.contains("REVIEW_PRIVATE_"));
+}
+
+#[rstest]
 fn missing_provider_failure_publishes_only_fixed_fallback_guidance() {
     let error = ComputerUseError::new(
         ComputerUseErrorCode::NoAccessibilityProvider,
@@ -517,11 +533,17 @@ fn remote_launch_diagnostics_publish_only_closed_facts(
 }
 
 #[rstest]
-fn unknown_remote_launch_category_is_not_projected() {
+#[case("input_failed", json!({"category": "PRIVATE_CATEGORY"}))]
+#[case("input_failed", json!(["process_start_failed"]))]
+#[case("PRIVATE_CODE", json!({"category": "process_start_failed"}))]
+fn unknown_remote_launch_diagnostics_are_not_projected(
+    #[case] code: &str,
+    #[case] launch: serde_json::Value,
+) {
     let error = HostClientError::Remote {
-        code: "input_failed".into(),
+        code: code.into(),
         message: "PRIVATE_MESSAGE".into(),
-        response: json!({"details": {"launch": {"category": "PRIVATE_CATEGORY"}}}),
+        response: json!({"details": {"launch": launch}}),
     };
     let value = fatal_error_value(&error);
     assert_eq!(value["error"]["code"], "host_remote_failed");
@@ -669,6 +691,10 @@ fn completion_unknown_without_facts_matches_remote_guidance_without_invented_sta
 #[rstest]
 #[case(ComputerUseErrorCode::CompletionUnknown, "completion_unknown")]
 #[case(ComputerUseErrorCode::StaleObservation, "stale_observation")]
+#[case(
+    ComputerUseErrorCode::FreshObservationRequired,
+    "fresh_observation_required"
+)]
 fn launch_metadata_cannot_override_local_or_remote_lifecycle_guidance(
     #[case] code: ComputerUseErrorCode,
     #[case] wire_code: &str,

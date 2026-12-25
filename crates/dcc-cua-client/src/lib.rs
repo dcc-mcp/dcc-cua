@@ -1331,7 +1331,7 @@ fn validate_shared_memory_batch_handoffs(
 fn shared_memory_handoff_slot(method: &str, params: &Value) -> Option<String> {
     let namespace = match method {
         "desktop_snapshot" => return Some("desktop:global".into()),
-        "desktop_session_snapshot" => "desktop",
+        "desktop_session_snapshot" | "rebind_desktop_session" => "desktop",
         "snapshot" | "verify_state" | "browser_snapshot" => "window",
         _ => return None,
     };

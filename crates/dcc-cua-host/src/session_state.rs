@@ -79,6 +79,7 @@ pub(super) struct HostSession {
     pub(super) latest_accessibility_state_id: Option<String>,
     pub(super) latest_accessibility_root: Option<Value>,
     pub(super) latest_shared_image: Option<SharedImage>,
+    pub(super) remote_lease: Option<crate::remote_lease::DesktopLease>,
     /// Passive prepared pixels are never bound to actionable observations.
     pub(super) latest_preparation_image: Option<SharedImage>,
     pub(super) input_events: SessionInputEventQueue,
@@ -142,6 +143,100 @@ pub(super) fn native_frame_lease_matches_binding(
 }
 
 impl HostSession {
+    pub(super) async fn preflight_remote_lease(
+        &mut self,
+        policy: crate::remote_lease::DesktopLeasePolicy,
+    ) -> Result<(), crate::HostError> {
+        let Some(lease) = self.remote_lease.as_ref() else {
+            return Ok(());
+        };
+        let state = match self.session.remote_lease_window_state().await {
+            Ok(state) => state,
+            Err(error)
+                if matches!(
+                    error.code,
+                    dcc_cua_core::ComputerUseErrorCode::TargetUnavailable
+                        | dcc_cua_core::ComputerUseErrorCode::MissingWindow
+                ) =>
+            {
+                return Err(crate::HostError::ComputerUse(lease.stale_target_error()));
+            }
+            Err(error) => return Err(crate::HostError::ComputerUse(error)),
+        };
+        lease
+            .preflight_with_policy(
+                &dcc_cua_core::interactive_desktop_diagnostic(),
+                &state,
+                policy,
+            )
+            .map(|_| ())
+            .map_err(crate::HostError::ComputerUse)
+    }
+
+    pub(super) async fn renew_remote_lease(
+        &mut self,
+        observation: &dcc_cua_core::ComputerUseObservation,
+        state: &Value,
+    ) {
+        let probe = dcc_cua_core::interactive_desktop_diagnostic();
+        let live_window_state = self.session.remote_lease_window_state().await.ok();
+        self.renew_remote_lease_with_state(observation, state, &probe, live_window_state.as_ref());
+    }
+
+    pub(super) fn renew_remote_lease_with_state(
+        &mut self,
+        observation: &dcc_cua_core::ComputerUseObservation,
+        state: &Value,
+        probe: &Value,
+        live_window_state: Option<&Value>,
+    ) {
+        let mut merged = state.clone();
+        if !merged.is_object() {
+            merged = serde_json::json!({});
+        }
+        if let Ok(observation_state) = serde_json::to_value(observation)
+            && let (Some(target), Some(object)) =
+                (observation_state.as_object(), merged.as_object_mut())
+        {
+            object.extend(
+                target
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+        }
+        let captured_instance = observation
+            .capture_provenance
+            .get("native_instance")
+            .filter(|value| !value.is_null());
+        if let Some(instance) = captured_instance {
+            // Keep top-level native_instance aligned with captured observation
+            // evidence if the accessibility payload carried a conflicting value.
+            merged["native_instance"] = instance.clone();
+        }
+        // Only adopt live exact-window state when its identity matches the
+        // captured observation; never overwrite captured identity with a
+        // window replaced between capture and lease renewal.
+        if let Some(window_state) = live_window_state
+            && live_window_state_matches_observation(observation, window_state)
+            && let (Some(target), Some(object)) = (window_state.as_object(), merged.as_object_mut())
+        {
+            object.extend(
+                target
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone())),
+            );
+        }
+        if let Some(lease) = self.remote_lease.as_mut() {
+            lease.rebind(probe, &merged, observation.observation_id.clone());
+        } else {
+            self.remote_lease = Some(crate::remote_lease::DesktopLease::new(
+                probe,
+                &merged,
+                observation.observation_id.clone(),
+            ));
+        }
+    }
+
     pub(super) fn require_native_capture_popup_keyboard_grant(
         &self,
         session_id: &str,
@@ -669,6 +764,7 @@ impl HostSession {
         self.latest_observation_id = None;
         self.latest_accessibility_state_id = None;
         self.latest_accessibility_root = None;
+        self.remote_lease = None;
     }
 
     pub(super) fn discard_browser_evidence(&mut self) {
@@ -688,6 +784,7 @@ pub(super) struct HostDesktopSession {
     pub(super) interrupted: bool,
     pub(super) session: ComputerUseDesktopSession,
     pub(super) latest_shared_image: Option<SharedImage>,
+    pub(super) remote_lease: Option<crate::remote_lease::DesktopLease>,
 }
 
 #[derive(Clone)]
@@ -795,4 +892,53 @@ impl Default for ConnectionSessions {
             sessions
         }
     }
+}
+
+fn live_window_state_matches_observation(
+    observation: &dcc_cua_core::ComputerUseObservation,
+    window_state: &Value,
+) -> bool {
+    let live_pid = window_state
+        .get("process_id")
+        .or_else(|| window_state.get("pid"))
+        .and_then(Value::as_u64);
+    let live_hwnd = window_state
+        .get("window_handle")
+        .or_else(|| window_state.get("window_id"))
+        .and_then(Value::as_u64);
+    if live_pid != Some(u64::from(observation.process_id))
+        || live_hwnd != Some(observation.window_handle)
+    {
+        return false;
+    }
+    let captured_instance = observation
+        .capture_provenance
+        .get("native_instance")
+        .filter(|value| !value.is_null());
+    let live_instance = window_state
+        .get("native_instance")
+        .filter(|value| !value.is_null());
+    if let Some(captured) = captured_instance
+        && live_instance != Some(captured)
+    {
+        return false;
+    }
+    let captured_ctime = captured_instance
+        .and_then(|value| value.get("process_creation_time_100ns"))
+        .or_else(|| {
+            observation
+                .capture_provenance
+                .get("process_creation_time_100ns")
+        })
+        .filter(|value| !value.is_null());
+    let live_ctime = live_instance
+        .and_then(|value| value.get("process_creation_time_100ns"))
+        .or_else(|| window_state.get("process_creation_time_100ns"))
+        .filter(|value| !value.is_null());
+    if let Some(captured_ctime) = captured_ctime
+        && live_ctime != Some(captured_ctime)
+    {
+        return false;
+    }
+    true
 }

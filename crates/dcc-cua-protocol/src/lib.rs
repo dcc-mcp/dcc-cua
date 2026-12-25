@@ -24,7 +24,10 @@ pub mod action_chunk;
 pub mod activation_probe;
 pub mod capture_preparation;
 pub mod continuity;
+pub mod display_fence;
 pub mod external_app_handoff;
+pub mod fast_path;
+pub mod frame_gate;
 pub mod frame_quality;
 pub mod in_process_qt;
 pub mod native_input_diagnostic;
@@ -176,7 +179,11 @@ pub fn host_method_traits(method: &str) -> HostMethodTraits {
     );
     let standalone_snapshot = matches!(
         method,
-        "snapshot" | "desktop_snapshot" | "desktop_session_snapshot" | "browser_snapshot"
+        "snapshot"
+            | "desktop_snapshot"
+            | "desktop_session_snapshot"
+            | "rebind_desktop_session"
+            | "browser_snapshot"
     );
     let semantic_observation = matches!(
         method,
@@ -211,6 +218,8 @@ pub fn host_method_traits(method: &str) -> HostMethodTraits {
                 | "live_observation_state"
                 | "clipboard_read"
                 | "desktop_session_snapshot"
+                | "desktop_session_preflight"
+                | "rebind_desktop_session"
         );
     HostMethodTraits {
         action,

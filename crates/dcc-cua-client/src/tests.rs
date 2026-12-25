@@ -223,6 +223,43 @@ fn shared_memory_batch_rejects_two_global_desktop_publishers() {
     );
 }
 
+#[rstest]
+fn shared_memory_batch_rejects_desktop_snapshot_and_rebind_for_same_session() {
+    let requests = vec![
+        (
+            "request-1".to_owned(),
+            "desktop_session_snapshot".to_owned(),
+            json!({"session_id": "desktop-1"}),
+        ),
+        (
+            "request-2".to_owned(),
+            "rebind_desktop_session".to_owned(),
+            json!({"session_id": "desktop-1"}),
+        ),
+    ];
+
+    assert!(matches!(
+        validate_shared_memory_batch_handoffs(SnapshotTransport::SharedMemory, &requests),
+        Err(HostClientError::Protocol(message)) if message.contains("shared-memory image")
+    ));
+    assert!(
+        validate_shared_memory_batch_handoffs(SnapshotTransport::BinaryFrame, &requests).is_ok()
+    );
+
+    let distinct_sessions = vec![
+        requests[0].clone(),
+        (
+            "request-2".to_owned(),
+            "rebind_desktop_session".to_owned(),
+            json!({"session_id": "desktop-2"}),
+        ),
+    ];
+    assert!(
+        validate_shared_memory_batch_handoffs(SnapshotTransport::SharedMemory, &distinct_sessions)
+            .is_ok()
+    );
+}
+
 #[cfg(windows)]
 #[rstest]
 #[tokio::test]

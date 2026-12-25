@@ -48,6 +48,11 @@ pub(crate) struct LocalSessionCleanup {
     pub(super) cursor_pending: bool,
     pub(super) issues: Vec<ComputerUseCleanupIssue>,
     pub(super) last_source: Option<Value>,
+    /// A stop future can be dropped after taking the live stream out of the
+    /// session but before its shutdown drain finishes. Retaining the drain
+    /// handle lets a later stop complete that obligation instead of leaving
+    /// `source_pending` set forever.
+    pub(super) live_observation_stop: Option<::tokio::task::JoinHandle<serde_json::Value>>,
 }
 
 impl LocalSessionCleanup {

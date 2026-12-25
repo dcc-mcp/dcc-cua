@@ -87,6 +87,15 @@ python -B scripts/package_extension.py --browser firefox --output dist/dcc-cua-b
 
 For later updates keep the same directory. After applying an update, reload in the extensions manager, or use the paired `reload_extension` method if the running version advertises `extension_reload_v1`. Verify the version in extension details and re-pair before starting a task. The updater never silently installs an extension into a browser profile.
 
+## Task-owned tab cleanup
+
+`list_open_tabs` adds the read-only task/session-scoped `opened_by` field.
+Explicit `close_tab` requires the independent `browser_extension_close_tab`
+task action and closes only tabs with matching creation and live identity proof.
+User tabs and claimed user tabs remain open; task stop never triggers cleanup.
+Only the existing optional `tabs` permission is used. See the
+[protocol and refusal contract](../../docs/design/task-tab-cleanup.md).
+
 ## Store publishing
 
 See the [submission checklist and draft listing assets](store/README.md) for

@@ -12,6 +12,10 @@ use crate::cli_args::has_flag;
 
 pub(crate) mod automatic;
 mod backup;
+mod diagnostics;
+mod discovery;
+pub(crate) use diagnostics::UpdateFailure;
+use diagnostics::{Request, transport_failure};
 pub(crate) mod policy;
 mod receipt;
 mod skill_sync;
@@ -22,7 +26,7 @@ const REPOSITORY: &str = "dcc-cua";
 const BINARY: &str = "dcc-cua";
 const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_BINARY_BYTES: u64 = 128 * 1024 * 1024;
-const RELEASE_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(30);
+const RELEASE_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
 type UpdateResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
 
@@ -67,7 +71,8 @@ pub fn run(flags: &[String]) -> UpdateResult<()> {
         running: current,
         target: &release.version,
     };
-    let skills = install_release(&std::env::current_exe()?, &asset, &checksum, versions, None)?;
+    let installed_exe = std::env::current_exe()?;
+    let skills = install_release(&installed_exe, &asset, &checksum, versions, None)?;
     let skill_version = skills.version().map(str::to_owned);
     let skills_refreshed = skills.refreshed();
     let skills_unchanged = skills.unchanged();
@@ -75,7 +80,8 @@ pub fn run(flags: &[String]) -> UpdateResult<()> {
         "dcc-cua v{} installed. Reconnect MCP clients and reload the agent session to load the updated runtime and Skills.",
         release.version
     );
-    let extension_notes = crate::browser_extension::sync_existing_managed_extensions();
+    let extension_notes =
+        crate::browser_extension::sync_existing_managed_extensions(&installed_exe);
     for note in &extension_notes {
         stdoutln!("{note}");
     }
@@ -185,35 +191,29 @@ pub(crate) fn update_mode(flags: &[String]) -> UpdateResult<UpdateMode> {
     }
 }
 
-/// Query GitHub for the available releases.
-///
-/// The primary source is the GitHub REST API via `self_update`, which returns
-/// the full release list and lets the updater pick the newest release that
-/// ships a complete bundle for this platform. The API allows only 60
-/// unauthenticated requests per hour per IP address, and shared or proxied
-/// networks routinely exhaust that quota (GitHub answers HTTP 403), so release
-/// discovery falls back to the rate-limit-free public web endpoint:
-/// `GET https://github.com/{owner}/{repo}/releases/latest` redirects to the
-/// latest release tag page. Asset names follow a deterministic layout, so the
-/// exact official download URLs can be rebuilt from the tag alone.
+/// Stop at the newest complete platform bundle. Loading every historical
+/// release lets slow pagination delay even an up-to-date installation.
 fn fetch_releases() -> UpdateResult<Vec<Release>> {
-    let mut builder = self_update::backends::github::ReleaseList::configure();
-    builder.repo_owner(OWNER).repo_name(REPOSITORY);
-    if let Some(token) = github_token() {
-        builder.auth_token(&token);
-    }
-    let api_result = builder.build()?.fetch();
+    let handle = tokio::runtime::Handle::try_current()?;
+    let api_result = handle.block_on(discovery::fetch(self_update::get_target()));
+    releases_or_fallback(api_result, latest_release_fallback)
+}
+
+fn releases_or_fallback(
+    api_result: Result<Vec<Release>, UpdateFailure>,
+    fallback: impl FnOnce() -> UpdateResult<Release>,
+) -> UpdateResult<Vec<Release>> {
     match api_result {
         Ok(releases) => Ok(releases),
-        Err(api_error) => match latest_release_fallback() {
+        Err(api_error) => match fallback() {
             Ok(release) => Ok(vec![release]),
-            Err(fallback_error) => Err(format!(
-                "GitHub release query failed: {api_error}; public release-page \
-                 fallback failed: {fallback_error}. The GitHub REST API allows \
-                 60 unauthenticated requests per hour per IP address; set \
-                 GITHUB_TOKEN (or GH_TOKEN) to raise that limit, or retry later."
-            )
-            .into()),
+            Err(fallback_error) => {
+                let failure = fallback_error
+                    .downcast::<UpdateFailure>()
+                    .map(|failure| *failure)
+                    .unwrap_or_else(|_| UpdateFailure::invalid_response(Request::LatestRelease));
+                Err(failure.with_api_failure(api_error).into())
+            }
         },
     }
 }
@@ -230,10 +230,21 @@ pub(crate) fn github_token() -> Option<String> {
 fn latest_release_fallback() -> UpdateResult<Release> {
     let handle = tokio::runtime::Handle::try_current()
         .map_err(|_| "release discovery requires a running tokio runtime")?;
-    let location = handle.block_on(latest_release_location(RELEASE_DISCOVERY_TIMEOUT))?;
-    let version = version_from_release_location(&location)
-        .ok_or_else(|| format!("unexpected latest-release redirect target: {location}"))?;
-    Ok(fallback_release(&version, self_update::get_target()))
+    handle.block_on(async {
+        tokio::time::timeout(RELEASE_DISCOVERY_TIMEOUT, async {
+            let location = latest_release_location(RELEASE_DISCOVERY_TIMEOUT).await?;
+            let version = version_from_release_location(&location)
+                .ok_or_else(|| UpdateFailure::invalid_response(Request::LatestRelease))?;
+            fallback_release(
+                &version,
+                self_update::get_target(),
+                RELEASE_DISCOVERY_TIMEOUT,
+            )
+            .await
+        })
+        .await
+        .map_err(|_| UpdateFailure::new(Request::LatestRelease, None))?
+    })
 }
 
 /// Request `releases/latest` without following redirects and return its
@@ -243,9 +254,14 @@ pub(crate) async fn latest_release_location(timeout: Duration) -> UpdateResult<S
     let client = reqwest::Client::builder()
         .timeout(timeout)
         .redirect(reqwest::redirect::Policy::none())
-        .build()?;
+        .build()
+        .map_err(|_| UpdateFailure::new(Request::LatestRelease, None))?;
     let latest_url = format!("https://github.com/{OWNER}/{REPOSITORY}/releases/latest");
-    let response = client.get(latest_url).send().await?;
+    let response = client
+        .get(latest_url)
+        .send()
+        .await
+        .map_err(|_| UpdateFailure::new(Request::LatestRelease, None))?;
     if !matches!(
         response.status(),
         reqwest::StatusCode::MOVED_PERMANENTLY
@@ -254,24 +270,70 @@ pub(crate) async fn latest_release_location(timeout: Duration) -> UpdateResult<S
             | reqwest::StatusCode::TEMPORARY_REDIRECT
             | reqwest::StatusCode::PERMANENT_REDIRECT
     ) {
-        return Err(format!(
-            "latest-release query returned HTTP {}",
-            response.status().as_u16()
-        )
-        .into());
+        return Err(
+            UpdateFailure::new(Request::LatestRelease, Some(response.status().as_u16())).into(),
+        );
     }
     response
         .headers()
         .get(reqwest::header::LOCATION)
         .and_then(|value| value.to_str().ok())
         .map(str::to_owned)
-        .ok_or_else(|| "latest-release query returned no Location header".into())
+        .ok_or_else(|| UpdateFailure::invalid_response(Request::LatestRelease).into())
 }
 
-/// Synthesize the release entry the updater expects from a validated version.
+/// Verify both official assets before advertising a public-page fallback.
+pub(crate) async fn fallback_release(
+    version: &str,
+    target: &str,
+    timeout: Duration,
+) -> UpdateResult<Release> {
+    let client = reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .map_err(|_| UpdateFailure::new(Request::LatestRelease, None))?;
+    fallback_release_with(version, target, |asset| {
+        let request = client.head(&asset.download_url);
+        async move {
+            request
+                .send()
+                .await
+                .map(|response| response.status().as_u16())
+                .map_err(|_| ())
+        }
+    })
+    .await
+}
+
+async fn fallback_release_with<F, Fut>(
+    version: &str,
+    target: &str,
+    mut probe: F,
+) -> UpdateResult<Release>
+where
+    F: FnMut(&ReleaseAsset) -> Fut,
+    Fut: std::future::Future<Output = Result<u16, ()>>,
+{
+    let release = release_candidate(version, target);
+    for (asset, request) in release
+        .assets
+        .iter()
+        .zip([Request::Archive, Request::Checksum])
+    {
+        let status = probe(asset).await.ok();
+        if !status.is_some_and(|status| (200..300).contains(&status)) {
+            return Err(UpdateFailure::new(request, status)
+                .for_asset(version, &asset.name)
+                .into());
+        }
+    }
+    Ok(release)
+}
+
+/// Build a download candidate, not evidence that a release is installable.
 /// Asset names follow the deterministic release layout and the URLs are the
 /// exact official `releases/download` locations the updater requires.
-pub(crate) fn fallback_release(version: &str, target: &str) -> Release {
+pub(crate) fn release_candidate(version: &str, target: &str) -> Release {
     let archive = release_archive_name(version, target);
     let checksum = format!("{archive}.sha256");
     Release {
@@ -394,17 +456,23 @@ fn install_release(
     let transaction = self_update::TempDir::new_in(install_root)?;
     let checksum_path = transaction.path().join(&checksum_asset.name);
     let mut checksum_file = File::create(&checksum_path)?;
-    download_asset(checksum_asset, &mut checksum_file, 4096).map_err(|error| {
-        format!(
-            "{} release checksum download failed: {error}",
-            checksum_asset.name
-        )
-    })?;
+    download_asset(
+        checksum_asset,
+        &mut checksum_file,
+        4096,
+        versions.target,
+        Request::Checksum,
+    )?;
     checksum_file.sync_all()?;
     let archive_path = transaction.path().join(&asset.name);
     let mut archive = File::create(&archive_path)?;
-    download_asset(asset, &mut archive, MAX_ARCHIVE_BYTES)
-        .map_err(|error| format!("{} release archive download failed: {error}", asset.name))?;
+    download_asset(
+        asset,
+        &mut archive,
+        MAX_ARCHIVE_BYTES,
+        versions.target,
+        Request::Archive,
+    )?;
     archive.sync_all()?;
     if archive.metadata()?.len() > MAX_ARCHIVE_BYTES {
         return Err("release archive exceeds the 256 MiB update limit".into());
@@ -708,7 +776,13 @@ impl<W: Write> Write for LimitedAsset<'_, W> {
     }
 }
 
-fn download_asset(asset: &ReleaseAsset, destination: &mut File, limit: u64) -> UpdateResult<()> {
+fn download_asset(
+    asset: &ReleaseAsset,
+    destination: &mut File,
+    limit: u64,
+    version: &str,
+    request: Request,
+) -> UpdateResult<()> {
     let mut download = self_update::Download::from_url(&asset.download_url);
     download
         .show_progress(true)
@@ -721,7 +795,8 @@ fn download_asset(asset: &ReleaseAsset, destination: &mut File, limit: u64) -> U
         .download_to(LimitedAsset {
             sink: destination,
             remaining: limit,
-        })?;
+        })
+        .map_err(|error| transport_failure(&error, request).for_asset(version, &asset.name))?;
     Ok(())
 }
 

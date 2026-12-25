@@ -10,6 +10,7 @@ import { PairingLifecycle } from "../pairing.ts";
 import { navigatePairedTab } from "../navigation.ts";
 import { createTabGroupsController } from "../tab-groups.ts";
 import { createOpenTabsController, type OpenTabsBrowserApi } from "../open-tabs.ts";
+import { createTaskTabs } from "../task-tabs.ts";
 import {
   createCdpEnhancedController,
   normalizeHttpOrigin,
@@ -70,14 +71,15 @@ function fixture() {
     }, onChanged: event() },
     scripting: { executeScript: async () => {} },
     windows: { get: async () => ({ focused }) },
-    tabs: { get: async () => ({ active: true, windowId: 2 }), update: async (tab: number, value: { url: string }) => { navigations.push(value.url); if (fireLoadingOnUpdate) browser.tabs.onUpdated.fire(tab, { status: "loading" }); const gate = navigationGate; navigationGate = null; if (gate) await gate; }, onUpdated: event(), onRemoved: event(), sendMessage: async (_tab: number, value: any) => { commands += 1; return { ok: true, result: value.command.method === "prepare_navigation" ? { invalidated: true } : { document: { origin: "https://example.com", id: "doc" } } }; } },
+    tabs: { get: async () => ({ active: true, windowId: 2 }), update: async (tab: number, value: { url: string }) => { navigations.push(value.url); if (fireLoadingOnUpdate) browser.tabs.onUpdated.fire(tab, { status: "loading" }); const gate = navigationGate; navigationGate = null; if (gate) await gate; }, onUpdated: event(), onRemoved: event(), onCreated: event(), onDetached: event(), onReplaced: event(), sendMessage: async (_tab: number, value: any) => { commands += 1; return { ok: true, result: value.command.method === "prepare_navigation" ? { invalidated: true } : { document: { origin: "https://example.com", id: "doc" } } }; } },
   };
   const source = readFileSync(new URL("../entrypoints/background.ts", import.meta.url), "utf8")
     .replace(/^import[\s\S]*?;\r?\n/gm, "").replace(/export default /g, "").replace(/export /g, "");
-  runInNewContext(stripTypeScriptTypes(source), { ...protocol, ...content, PairingLifecycle, navigatePairedTab, createTabGroupsController, createOpenTabsController, createCdpEnhancedController, normalizeHttpOrigin, shouldPreservePairingOnNavigation, browser, defineBackground: (run: () => void) => run(), crypto: { randomUUID }, URL,
+  runInNewContext(stripTypeScriptTypes(source), { ...protocol, ...content, PairingLifecycle, navigatePairedTab, createTabGroupsController, createOpenTabsController, createTaskTabs, createCdpEnhancedController, normalizeHttpOrigin, shouldPreservePairingOnNavigation, browser, defineBackground: (run: () => void) => run(), crypto: { randomUUID }, URL,
     setTimeout: (callback: () => void) => timers.push(callback),
   });
   return {
+    browser,
     sendOptionsMessage(message: unknown) {
       return new Promise<any>((resolve) => {
         onMessage.fire(
@@ -449,4 +451,126 @@ test("same-origin reload rebinds content session before dispatching next snapsho
   assert.equal(f.responses.at(-1).request_id, "cdp-files-paused");
   assert.equal(f.responses.at(-1).ok, false);
   assert.equal(f.responses.at(-1).error.code, "paused_by_human");
+});
+
+
+test("native task cleanup tracks creation and click children while keeping claimed and user tabs", async () => {
+  const f = fixture();
+  await flush();
+  await f.pair();
+  const port = f.ports[0];
+  port.onMessage.fire({ schema: protocol.PROTOCOL_SCHEMA, type: "hello_ack", protocol: 1, capabilities: ["task_owned_pairing_v1"] });
+  await flush();
+  const pairing = f.stored() as protocol.Pairing;
+  const api = f.browser as any;
+  const liveTabs = new Map<number, any>([
+    [1, { id: 1, windowId: 2, url: "https://example.com/", title: "User", active: true }],
+  ]);
+  const local: Record<string, unknown> = {};
+  const removed: number[] = [];
+  api.permissions = { contains: async ({ permissions }: { permissions: string[] }) => permissions[0] === "tabs" };
+  api.storage.local = { get: async () => local, set: async (items: object) => Object.assign(local, items) };
+  api.tabs.query = async () => [...liveTabs.values()];
+  api.tabs.get = async (id: number) => liveTabs.get(id);
+  api.tabs.create = async ({ url }: { url: string }) => {
+    const created = { id: 12, windowId: 2, url, title: "Created", active: false };
+    liveTabs.set(12, created);
+    api.tabs.onCreated.fire(created);
+    return created;
+  };
+  api.tabs.remove = async (id: number) => {
+    removed.push(id);
+    liveTabs.delete(id);
+    api.tabs.onRemoved.fire(id);
+  };
+  async function call(method: string, params: object = {}, task_scope = "owner-a") {
+    port.onMessage.fire({ schema: protocol.PROTOCOL_SCHEMA, request_id: method,
+      session_nonce: pairing.session_nonce, tab_id: 1, task_scope, method, ...params });
+    await flush();
+    const reply = f.responses.at(-1);
+    assert.equal(reply.ok, true, JSON.stringify(reply));
+    return reply.result;
+  }
+  const created = await call("resolve_tab_in_group", {
+    group: "Workspace", url_hint: "https://example.com/result", create_if_missing: true,
+  });
+  assert.equal(created.created, true);
+  let listing = await call("list_open_tabs");
+  assert.equal(listing.tabs.find((tab: any) => tab.tab_id === 12).opened_by, "task");
+  listing = await call("list_open_tabs", {}, "owner-b");
+  assert.equal(listing.tabs.find((tab: any) => tab.tab_id === 12).opened_by, "user_or_unknown");
+  assert.equal((await call("close_tab", { target_tab_id: 12 }, "owner-b")).reason, "tab_not_owned");
+  await call("claim_tab", { target_tab_id: 1, title: "User", url: "https://example.com/" });
+  assert.equal((await call("close_tab", { target_tab_id: 1 })).reason, "tab_not_owned");
+  const send = api.tabs.sendMessage;
+  api.tabs.sendMessage = async (id: number, message: any) => {
+    if (message.command.method === "click") {
+      const child = { id: 13, windowId: 2, openerTabId: 1, url: "https://example.com/popup" };
+      liveTabs.set(13, child);
+      api.tabs.onCreated.fire(child);
+    }
+    return await send(id, message);
+  };
+  await call("click", { snapshot_id: "fresh", ref: "link" });
+  const userChild = { id: 14, windowId: 2, openerTabId: 1, url: "https://example.com/user" };
+  liveTabs.set(14, userChild);
+  api.tabs.onCreated.fire(userChild);
+  listing = await call("list_open_tabs");
+  assert.equal(listing.tabs.find((tab: any) => tab.tab_id === 13).opened_by, "page_from_task_tab");
+  assert.equal(listing.tabs.find((tab: any) => tab.tab_id === 14).opened_by, "user_or_unknown");
+  assert.equal((await call("close_tab", { target_tab_id: 12 })).reason, "closed");
+  await call("unpair");
+  assert.deepEqual(removed, [12]);
+  assert.ok(liveTabs.has(1));
+  assert.ok(liveTabs.has(13), "unpair must not auto-close a task child");
+  assert.ok(liveTabs.has(14));
+});
+
+test("replaced port's in-flight click cannot clear the current click interval", async () => {
+  for (const oldSucceeded of [true, false]) {
+    const f = fixture();
+    await flush(); await f.pair();
+    const oldPort = f.ports[0];
+    const acknowledge = (port: any) => port.onMessage.fire({ schema: protocol.PROTOCOL_SCHEMA,
+      type: "hello_ack", protocol: 1, capabilities: ["task_owned_pairing_v1"] });
+    acknowledge(oldPort); await flush();
+    const oldPairing = f.stored() as protocol.Pairing;
+    const api = f.browser as any;
+    const child = { id: 12, windowId: 2, openerTabId: 1, url: "https://example.com/child" };
+    api.permissions = { contains: async () => true };
+    api.tabs.query = async () => [child];
+    const completions: Array<() => void> = [];
+    const send = api.tabs.sendMessage;
+    api.tabs.sendMessage = async (id: number, message: any) => {
+      if (message.command.method === "click") {
+        await new Promise<void>((resolve, reject) => {
+          const old = completions.length === 0;
+          completions.push(() => old && !oldSucceeded ? reject(new Error("old click failed")) : resolve());
+        });
+      }
+      return send(id, message);
+    };
+    const click = (port: any, pairing: protocol.Pairing, request_id: string) => port.onMessage.fire({
+      schema: protocol.PROTOCOL_SCHEMA, method: "click", request_id,
+      session_nonce: pairing.session_nonce, tab_id: 1, task_scope: "owner-a", snapshot_id: "fresh", ref: "link",
+    });
+    click(oldPort, oldPairing, "old-click"); await flush();
+    assert.equal(completions.length, 1);
+    await f.pair();
+    const port = f.ports[1];
+    acknowledge(port); await flush();
+    const pairing = f.stored() as protocol.Pairing;
+    click(port, pairing, "current-click"); await flush();
+    assert.equal(completions.length, 2);
+    completions[0]!(); await flush();
+    api.tabs.onCreated.fire(child);
+    completions[1]!(); await flush();
+    port.onMessage.fire({ schema: protocol.PROTOCOL_SCHEMA, method: "list_open_tabs", request_id: "list",
+      session_nonce: pairing.session_nonce, tab_id: 1, task_scope: "owner-a" });
+    await flush();
+    const reply = f.responses.at(-1);
+    assert.equal(reply.request_id, "list");
+    assert.equal(reply.ok, true);
+    assert.equal(reply.result.tabs[0].opened_by, "page_from_task_tab");
+  }
 });

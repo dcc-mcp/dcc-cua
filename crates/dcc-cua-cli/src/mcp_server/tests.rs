@@ -1,10 +1,9 @@
 mod browser_group_lookup_tests;
+use super::frame_recovery::add_frame_recovery_guidance;
+use super::*;
 use rstest::rstest;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
-
-use super::frame_recovery::add_frame_recovery_guidance;
-use super::*;
 
 mod action_contract_tests;
 mod activation_probe_projection_tests;
@@ -476,6 +475,9 @@ fn native_recording_public_scope_requires_operator_owned_output_and_complete_lif
 #[case("live_observation_start", json!({"request":{"max_dimension":4097}}), false)]
 #[case("live_observation_start", json!({"request":{"capture_backend":"unguarded"}}), false)]
 #[case("live_observation_stop", json!({"session_id":"other"}), false)]
+#[case("live_observation_state", json!({"wait_for_change":{"stream_id":1,"after_sequence":7,"timeout_ms":200,"wake_on":"frame"}}), true)]
+#[case("live_observation_state", json!({"wait_for_change":{"stream_id":1,"after_sequence":7,"timeout_ms":200,"wake_on":"frame","region":{"source_width":1,"source_height":1,"x":0,"y":0,"width":1,"height":1}}}), false)]
+#[case("live_observation_state", json!({"wait_for_change":{"stream_id":1,"after_sequence":7,"timeout_ms":200,"wake_on":"unknown"}}), false)]
 fn native_recording_requests_are_bounded(
     #[case] method: &str,
     #[case] params: Value,
@@ -1615,7 +1617,7 @@ fn public_tool_schema_advertises_closed_pixel_actions_and_exact_window_only() {
         "click",
         #[cfg(windows)]
         "scroll",
-        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
         "move",
         "double_click",
         "right_click",
@@ -2179,3 +2181,17 @@ async fn task_call_scope_rejects_methods_not_declared_by_the_agent() {
 mod batch_actions_tests;
 mod capture_diagnostics_tests;
 mod resident_host_tests;
+
+#[rstest]
+fn browser_cdp_requires_origin_bound_navigation_and_is_writer_scoped() {
+    assert!(method_allowed(TaskSurface::Browser, "browser_cdp"));
+    assert!(!method_allowed(TaskSurface::Window, "browser_cdp"));
+    assert!(validate_browser_task_method_params("browser_cdp", &json!({"request": {"target_id": "t", "tab_id": "b", "snapshot_id": "s", "method": "Runtime.evaluate"}})).is_ok());
+    assert!(
+        validate_browser_task_method_params(
+            "browser_cdp",
+            &json!({"request": {"method": "Runtime.evaluate"}})
+        )
+        .is_err()
+    );
+}

@@ -4,8 +4,10 @@
 
 mod capture_popup;
 mod drag_pacing;
+mod hover;
 use drag_pacing::Backpressure;
 pub use drag_pacing::DragFeedback;
+pub use hover::send_guarded_move;
 mod diagnostic;
 pub use capture_popup::{
     send_guarded_capture_popup_keypress, send_guarded_capture_popup_text,
@@ -15,19 +17,24 @@ use diagnostic::RejectedFenceDiagnostic;
 use serde::Serialize;
 use std::time::{Duration, Instant};
 use thiserror::Error;
+use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE,
-    MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VK_RETURN, VK_TAB,
+    GetAsyncKeyState, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_KEYUP,
+    KEYEVENTF_UNICODE, MOUSEEVENTF_HWHEEL, MOUSEEVENTF_WHEEL, MOUSEINPUT, SendInput, VK_RETURN,
+    VK_TAB,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
-    SetCursorPos,
+    ClipCursor, GetClipCursor, GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+    SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SetCursorPos,
 };
 
 use crate::{
     ExactWindowNativeState, ExactWindowPixelEvidence, ExactWindowPixelInstanceEvidence, UiaError,
     UiaTarget, WindowsPointerButton, exact_window_native_state,
-    input::{click_input_batch, keyboard_input, modifier_virtual_key, virtual_key},
+    input::{
+        click_input_batch, keyboard::modifier_name, keyboard_input, modifier_virtual_key,
+        virtual_key,
+    },
     visible_capture::{ThreadDpiAwarenessGuard, physical_rectangle_within_desktop},
 };
 
@@ -56,6 +63,8 @@ pub enum WindowsPhysicalInputFailureReason {
     TargetOutsideDesktop,
     DesktopUnavailable,
     InjectionIncomplete,
+    /// At least one inserted modifier key has no confirmed release.
+    ModifierReleaseIncomplete,
     Interrupted,
     ExecutionFrameUnavailable,
 }
@@ -63,6 +72,7 @@ pub enum WindowsPhysicalInputFailureReason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WindowsGuardedInputOperation {
+    Move,
     Click,
     Scroll,
     Drag,
@@ -129,6 +139,9 @@ impl WindowsGuardedInputOutcome {
 pub struct WindowsGuardedInputError {
     pub reason: WindowsPhysicalInputFailureReason,
     pub outcome: WindowsGuardedInputOutcome,
+    /// Catalog names of modifiers whose release was not inserted, in press order.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub held_modifiers: Vec<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_input_fence:
         Option<Box<dcc_cua_protocol::native_input_diagnostic::NativeInputFenceDiagnostic>>,
@@ -167,6 +180,26 @@ fn validate_physical_metadata(
     desktop: [i32; 4],
     point: Option<(i32, i32)>,
     point_unobscured: bool,
+) -> Result<(), Reason> {
+    validate_physical_metadata_with_keyboard_overlay(
+        fence,
+        evidence,
+        state,
+        desktop,
+        point,
+        point_unobscured,
+        false,
+    )
+}
+
+fn validate_physical_metadata_with_keyboard_overlay(
+    fence: WindowsPhysicalInputFence,
+    evidence: ExactWindowPixelEvidence,
+    state: ExactWindowNativeState,
+    desktop: [i32; 4],
+    point: Option<(i32, i32)>,
+    point_unobscured: bool,
+    keyboard_pass_through: bool,
 ) -> Result<(), Reason> {
     if fence.target.process_id == 0
         || fence.target.window_handle == 0
@@ -208,14 +241,15 @@ fn validate_physical_metadata(
     if !state.foreground {
         return Err(Reason::TargetNotForeground);
     }
-    let proven_point = point_unobscured
-        && evidence
-            .visibility_failure
-            .is_some_and(|proof| proof.reason == crate::VisibleWindowCaptureReason::RootOverlap);
+    let root_overlap = evidence
+        .visibility_failure
+        .is_some_and(|proof| proof.reason == crate::VisibleWindowCaptureReason::RootOverlap);
+    let proven_point = point_unobscured && root_overlap;
+    let proven_keyboard = keyboard_pass_through && root_overlap;
     let visible = if point.is_some() {
         point_unobscured && (evidence.unobscured || proven_point)
     } else {
-        evidence.unobscured
+        evidence.unobscured || proven_keyboard
     };
     if !visible {
         return Err(Reason::TargetOccluded);
@@ -307,6 +341,13 @@ trait InputBackend {
         fence: WindowsPhysicalInputFence,
         point: Option<(i32, i32)>,
     ) -> Result<(), Reason>;
+    fn check_final(
+        &mut self,
+        fence: WindowsPhysicalInputFence,
+        point: Option<(i32, i32)>,
+    ) -> Result<(), Reason> {
+        self.check(fence, point)
+    }
     fn mutate(
         &mut self,
         fence: WindowsPhysicalInputFence,
@@ -318,29 +359,39 @@ trait InputBackend {
     fn interrupted(&mut self) -> bool;
     fn elapsed_ms(&self) -> u64;
     fn pause(&mut self, milliseconds: u64);
+    /// Whether a modifier virtual key is already physically held by the user.
+    /// Native backends use `GetAsyncKeyState`; test backends can inject state.
+    fn modifier_already_down(&mut self, _key: u16) -> bool {
+        false
+    }
 }
 
 struct NativeBackend<G, I> {
     gate: G,
     interrupted: I,
     started: Instant,
+    timer: crate::cadence::HighResTimer,
     rejection: Option<RejectedFenceDiagnostic>,
 }
 
-fn check_physical_fence(
+#[allow(clippy::too_many_arguments)]
+fn check_physical_fence_with_pre_gate(
     fence: WindowsPhysicalInputFence,
     point: Option<(i32, i32)>,
+    pre_proof_gate: bool,
     mut gate: impl FnMut() -> Result<(), UiaError>,
     mut interrupted: impl FnMut() -> bool,
-    read_proof: impl FnOnce() -> Result<(ExactWindowPixelEvidence, bool), Reason>,
+    read_proof: impl FnOnce() -> Result<(ExactWindowPixelEvidence, bool, bool), Reason>,
     read_desktop: impl FnOnce() -> [i32; 4],
     read_final_state: impl FnOnce() -> Result<ExactWindowNativeState, Reason>,
 ) -> Result<(), Reason> {
     if interrupted() {
         return Err(Reason::Interrupted);
     }
-    gate().map_err(|_| Reason::DesktopUnavailable)?;
-    let (evidence, point_unobscured) = read_proof()?;
+    if pre_proof_gate {
+        gate().map_err(|_| Reason::DesktopUnavailable)?;
+    }
+    let (evidence, point_unobscured, keyboard_pass_through) = read_proof()?;
     gate().map_err(|_| Reason::DesktopUnavailable)?;
     let desktop = read_desktop();
     // This full native identity/physical state read follows proof enumeration.
@@ -348,7 +399,15 @@ fn check_physical_fence(
     if interrupted() {
         return Err(Reason::Interrupted);
     }
-    validate_physical_metadata(fence, evidence, state, desktop, point, point_unobscured)
+    validate_physical_metadata_with_keyboard_overlay(
+        fence,
+        evidence,
+        state,
+        desktop,
+        point,
+        point_unobscured,
+        keyboard_pass_through,
+    )
 }
 
 impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> NativeBackend<G, I> {
@@ -356,6 +415,7 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> NativeBackend<G, I>
         &mut self,
         fence: WindowsPhysicalInputFence,
         points: &[(i32, i32)],
+        _force_full_proof: bool,
     ) -> Result<(), Reason> {
         // Point delivery requires fresh native recipient evidence. Full-window
         // keyboard visibility and capture redactions remain independent.
@@ -366,19 +426,24 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> NativeBackend<G, I>
         }) {
             return Err(Reason::PointOutsideTarget);
         }
+        // Keyboard injection must re-enumerate the target's full proof at the
+        // mutation boundary. A TTL cache cannot prove that a new inactive
+        // window has not covered the target between checks.
         let mut diagnostic = None;
-        let result = check_physical_fence(
+        let result = check_physical_fence_with_pre_gate(
             fence,
             point,
+            true,
             &mut self.gate,
             &mut self.interrupted,
             || {
-                let (evidence, hit) = crate::visible_capture::exact_evidence_for_input(
-                    fence.target.process_id,
-                    fence.target.window_handle,
-                    points,
-                )
-                .map_err(|_| Reason::TargetUnavailable)?;
+                let (evidence, hit, keyboard_pass_through) =
+                    crate::visible_capture::exact_evidence_for_input(
+                        fence.target.process_id,
+                        fence.target.window_handle,
+                        points,
+                    )
+                    .map_err(|_| Reason::TargetUnavailable)?;
                 let mut sample = RejectedFenceDiagnostic::new(
                     fence,
                     hit.as_ref().map(|(p, _)| *p).or(point),
@@ -389,7 +454,7 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> NativeBackend<G, I>
                     sample.attach_point(proof);
                 }
                 diagnostic = Some(sample);
-                Ok((evidence, visible))
+                Ok((evidence, visible, keyboard_pass_through))
             },
             || unsafe {
                 [
@@ -404,7 +469,11 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> NativeBackend<G, I>
                     .map_err(|_| Reason::TargetUnavailable)
             },
         );
-        self.rejection = if result.is_err() { diagnostic } else { None };
+        if result.is_ok() {
+            self.rejection = None;
+        } else {
+            self.rejection = diagnostic;
+        }
         result
     }
 }
@@ -419,7 +488,15 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
         fence: WindowsPhysicalInputFence,
         point: Option<(i32, i32)>,
     ) -> Result<(), Reason> {
-        self.check_route(fence, point.as_slice())
+        self.check_route(fence, point.as_slice(), false)
+    }
+
+    fn check_final(
+        &mut self,
+        fence: WindowsPhysicalInputFence,
+        point: Option<(i32, i32)>,
+    ) -> Result<(), Reason> {
+        self.check_route(fence, point.as_slice(), true)
     }
 
     fn preflight(
@@ -427,7 +504,7 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
         fence: WindowsPhysicalInputFence,
         points: &[(i32, i32)],
     ) -> Result<(), Reason> {
-        self.check_route(fence, points)
+        self.check_route(fence, points, true)
     }
 
     fn mutate(
@@ -440,18 +517,33 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
     ) -> Result<MutationReceipt, Reason> {
         // A held drag emits standalone moves. Preserve them under UI thread
         // pressure; click batches still use their original move/down/up flags.
-        // Convert before the fence and avoid a heap allocation per waypoint.
-        let waypoint;
-        let batch;
+        // Convert before the fence and avoid heap allocations for all chords
+        // and click batches (<= 8 events) on the hot keystroke path.
+        let mut inline_buf: [INPUT; 8] = unsafe { std::mem::zeroed() };
+        let heap_buf: Vec<INPUT>;
         let inputs: &[INPUT] = match events {
             [Event::Move(x, y)] => {
-                waypoint = crate::input::drag_waypoint((*x, *y));
-                std::slice::from_ref(&waypoint)
+                inline_buf[0] = crate::input::drag_waypoint((*x, *y));
+                &inline_buf[..1]
+            }
+            _ if events.len() <= inline_buf.len() => {
+                for (slot, &event) in inline_buf.iter_mut().zip(events.iter()) {
+                    *slot = native_event(event);
+                }
+                &inline_buf[..events.len()]
             }
             _ => {
-                batch = events.iter().copied().map(native_event).collect::<Vec<_>>();
-                &batch
+                heap_buf = events.iter().copied().map(native_event).collect::<Vec<_>>();
+                &heap_buf
             }
+        };
+        let pin_click_point = match events {
+            [
+                Event::Move(x, y),
+                Event::Mouse(_, false),
+                Event::Mouse(_, true),
+            ] => Some((*x, *y)),
+            _ => None,
         };
         let releases_only =
             cursor.is_none() && !events.is_empty() && events.iter().all(|event| event.is_release());
@@ -469,6 +561,46 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
                     cursor_succeeded: unsafe { SetCursorPos(x, y) } != 0,
                 },
                 None => {
+                    // RAII 1px cursor pin during a click SendInput batch prevents
+                    // micro-drift from moving the pointer off target mid-click.
+                    struct PointerPinGuard {
+                        pinned: bool,
+                        previous: RECT,
+                    }
+                    impl Drop for PointerPinGuard {
+                        fn drop(&mut self) {
+                            if self.pinned {
+                                unsafe {
+                                    ClipCursor(&self.previous);
+                                }
+                            }
+                        }
+                    }
+                    let _pin = pin_click_point.map(|(x, y)| {
+                        let rect = RECT {
+                            left: x,
+                            top: y,
+                            right: x.saturating_add(1),
+                            bottom: y.saturating_add(1),
+                        };
+                        let mut previous = RECT::default();
+                        let had_previous = unsafe { GetClipCursor(&mut previous) } != 0;
+                        PointerPinGuard {
+                            pinned: unsafe { ClipCursor(&rect) } != 0,
+                            previous: if had_previous {
+                                previous
+                            } else {
+                                RECT {
+                                    left: unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) },
+                                    top: unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) },
+                                    right: unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) }
+                                        + unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) },
+                                    bottom: unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) }
+                                        + unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) },
+                                }
+                            },
+                        }
+                    });
                     let requested = inputs.len() as u32;
                     let inserted = unsafe {
                         SendInput(
@@ -499,7 +631,14 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> InputBackend for Na
             .unwrap_or(u64::MAX)
     }
     fn pause(&mut self, milliseconds: u64) {
-        std::thread::sleep(Duration::from_millis(milliseconds));
+        self.timer.sleep_ms(milliseconds);
+    }
+
+    fn modifier_already_down(&mut self, key: u16) -> bool {
+        // GetAsyncKeyState indexes the low-byte virtual key, so a held left or
+        // right modifier is reported for both its side-specific and generic VK.
+        let key = i32::from(key & 0xff);
+        (unsafe { GetAsyncKeyState(key) }) as u16 & 0x8000 != 0
     }
 }
 
@@ -553,9 +692,28 @@ struct Transaction<'a, B> {
     point: Option<(i32, i32)>,
     outcome: WindowsGuardedInputOutcome,
     pending_releases: Vec<Event>,
+    pending_modifier_keys: Vec<u16>,
 }
 
 impl<B: InputBackend> Transaction<'_, B> {
+    /// Press only the requested modifiers that the user is not already holding.
+    /// The transaction releases exactly the inserted keys in reverse order,
+    /// including after partial input or a stop.
+    fn press_modifiers(&mut self, keys: &[u16]) -> Result<(), Reason> {
+        // Sample the physical key state immediately before press; skip both
+        // the press and its cleanup release for keys the user already holds.
+        let down = keys
+            .iter()
+            .copied()
+            .filter(|key| !self.backend.modifier_already_down(*key))
+            .map(|key| Event::Key(key, false))
+            .collect::<Vec<_>>();
+        if !down.is_empty() {
+            self.mutate(&down, None)?;
+        }
+        Ok(())
+    }
+
     fn mutate(&mut self, events: &[Event], cursor: Option<(i32, i32)>) -> Result<(), Reason> {
         let receipt = self
             .backend
@@ -568,6 +726,11 @@ impl<B: InputBackend> Transaction<'_, B> {
         for event in events.iter().copied().take(receipt.inserted as usize) {
             if let Some(release) = event.release() {
                 self.pending_releases.push(release);
+                if let Event::Key(key, false) = event
+                    && modifier_name(key).is_some()
+                {
+                    self.pending_modifier_keys.push(key);
+                }
             } else if event.is_release()
                 && let Some(index) = self
                     .pending_releases
@@ -575,6 +738,12 @@ impl<B: InputBackend> Transaction<'_, B> {
                     .rposition(|pending| *pending == event)
             {
                 self.pending_releases.remove(index);
+                if let Event::Key(key, true) = event
+                    && let Some(position) =
+                        self.pending_modifier_keys.iter().rposition(|k| *k == key)
+                {
+                    self.pending_modifier_keys.remove(position);
+                }
             }
         }
         if receipt.inserted != receipt.requested
@@ -625,7 +794,15 @@ impl<B: InputBackend> Transaction<'_, B> {
         self.outcome.cleanup_requested_events += receipt.requested;
         self.outcome.cleanup_inserted_events += receipt.inserted;
         // One bounded release-only batch, no retry and no new down/move/text.
-        self.pending_releases.clear();
+        // Keep the ledger consistent with the events SendInput actually inserted.
+        let inserted = events.into_iter().take(receipt.inserted as usize);
+        for event in inserted {
+            if let Event::Key(key, true) = event
+                && let Some(position) = self.pending_modifier_keys.iter().rposition(|k| *k == key)
+            {
+                self.pending_modifier_keys.remove(position);
+            }
+        }
         if receipt.requested != receipt.inserted {
             return Err(Reason::InjectionIncomplete);
         }
@@ -639,7 +816,7 @@ impl<B: InputBackend> Transaction<'_, B> {
         let cleanup = self.cleanup();
         let result = result
             .and(cleanup)
-            .and_then(|()| self.backend.check(self.fence, self.point));
+            .and_then(|()| self.backend.check_final(self.fence, self.point));
         match result {
             Ok(()) => {
                 self.outcome.delivery_completed = true;
@@ -648,10 +825,21 @@ impl<B: InputBackend> Transaction<'_, B> {
             }
             Err(reason) => {
                 let diagnostic = self.backend.rejection_diagnostic();
+                let held_modifiers = self
+                    .pending_modifier_keys
+                    .iter()
+                    .filter_map(|key| modifier_name(*key))
+                    .collect::<Vec<_>>();
+                let reason = if held_modifiers.is_empty() {
+                    reason
+                } else {
+                    Reason::ModifierReleaseIncomplete
+                };
                 Err(WindowsGuardedInputError {
                     reason,
                     overlap_refusal: diagnostic.as_ref().and_then(|d| d.overlap_refusal),
                     outcome: self.outcome,
+                    held_modifiers,
                     native_input_fence: diagnostic
                         .as_ref()
                         .map(|diagnostic| Box::new(diagnostic.sample.clone())),
@@ -665,6 +853,11 @@ impl<B: InputBackend> Transaction<'_, B> {
     }
 }
 
+/// Same vocabulary and duplicate checks for preflight and native dispatch.
+pub fn valid_pointer_modifiers(names: &[String]) -> bool {
+    checked_keys(names, true).is_ok()
+}
+
 fn checked_keys(keys: &[String], modifiers_only: bool) -> Result<Vec<u16>, Reason> {
     if keys.len() > 16 || (!modifiers_only && keys.is_empty()) {
         return Err(Reason::InvalidRequest);
@@ -674,7 +867,10 @@ fn checked_keys(keys: &[String], modifiers_only: bool) -> Result<Vec<u16>, Reaso
         let value = modifier_virtual_key(key)
             .or_else(|| (!modifiers_only).then(|| virtual_key(key).ok()).flatten())
             .ok_or(Reason::InvalidRequest)?;
-        if result.contains(&value) {
+        if result.iter().any(|k| {
+            crate::input::keyboard::modifier_family(*k)
+                == crate::input::keyboard::modifier_family(value)
+        }) {
             return Err(Reason::InvalidRequest);
         }
         result.push(value);
@@ -696,6 +892,7 @@ fn run_click<B: InputBackend>(
         point: Some(point),
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Click),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = (|| {
         if !(1..=2).contains(&count) {
@@ -703,15 +900,7 @@ fn run_click<B: InputBackend>(
         }
         let modifiers = checked_keys(modifiers, true)?;
         transaction.mutate(&[], Some(point))?;
-        if !modifiers.is_empty() {
-            transaction.mutate(
-                &modifiers
-                    .iter()
-                    .map(|key| Event::Key(*key, false))
-                    .collect::<Vec<_>>(),
-                None,
-            )?;
-        }
+        transaction.press_modifiers(&modifiers)?;
         let batch = [
             Event::Move(point.0, point.1),
             Event::Mouse(button, false),
@@ -733,6 +922,7 @@ fn run_scroll<B: InputBackend>(
     fence: WindowsPhysicalInputFence,
     point: (i32, i32),
     delta: (i32, i32),
+    modifiers: &[String],
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     let mut tx = Transaction {
         backend,
@@ -740,6 +930,7 @@ fn run_scroll<B: InputBackend>(
         point: Some(point),
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Scroll),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = (|| {
         let (amount, horizontal) = match delta {
@@ -747,7 +938,9 @@ fn run_scroll<B: InputBackend>(
             (0, y) if (1..=12).contains(&y.unsigned_abs()) => (-y, false),
             _ => return Err(Reason::InvalidRequest),
         };
+        let modifiers = checked_keys(modifiers, true)?;
         tx.mutate(&[], Some(point))?;
+        tx.press_modifiers(&modifiers)?;
         // One detent per guarded mutation. Blender counts separate wheel messages.
         for _ in 0..amount.unsigned_abs() {
             tx.mutate(&[Event::Wheel(amount.signum() * 120, horizontal)], None)?;
@@ -828,8 +1021,17 @@ fn run_drag<B: InputBackend>(
     points: &[(i32, i32)],
     duration_ms: u64,
     button: WindowsPointerButton,
+    modifiers: &[String],
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
-    run_drag_with_feedback(backend, fence, points, duration_ms, button, || None)
+    run_drag_with_feedback(
+        backend,
+        fence,
+        points,
+        duration_ms,
+        button,
+        modifiers,
+        || None,
+    )
 }
 
 fn run_drag_with_feedback<B: InputBackend>(
@@ -838,6 +1040,7 @@ fn run_drag_with_feedback<B: InputBackend>(
     points: &[(i32, i32)],
     duration_ms: u64,
     button: WindowsPointerButton,
+    modifiers: &[String],
     mut frame_age: impl FnMut() -> Option<(u64, u64)>,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     let mut transaction = Transaction {
@@ -846,6 +1049,7 @@ fn run_drag_with_feedback<B: InputBackend>(
         point: points.first().copied(),
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Drag),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = (|| {
         if !(2..=201).contains(&points.len())
@@ -856,11 +1060,28 @@ fn run_drag_with_feedback<B: InputBackend>(
         }
         // Prove the complete bounded path before even moving the cursor. These
         // checks do not replace the final check before every actual mutation.
+        let modifiers = checked_keys(modifiers, true)?;
         transaction.backend.preflight(fence, points)?;
         let start = points[0];
         transaction.mutate(&[], Some(start))?;
         let press_began = transaction.backend.elapsed_ms();
-        transaction.mutate(&[Event::Mouse(button, false)], None)?;
+        // Sample held modifiers immediately before the drag press; skip both
+        // press and cleanup release for keys the user already holds.
+        let held = modifiers
+            .iter()
+            .copied()
+            .filter(|key| transaction.backend.modifier_already_down(*key))
+            .collect::<Vec<_>>();
+        let mut press = Vec::with_capacity(modifiers.len() + 1);
+        press.extend(
+            modifiers
+                .iter()
+                .copied()
+                .filter(|key| !held.contains(key))
+                .map(|key| Event::Key(key, false)),
+        );
+        press.push(Event::Mouse(button, false));
+        transaction.mutate(&press, None)?;
         let mut pacer = DragPacer::after_press(
             press_began,
             transaction.backend.elapsed_ms(),
@@ -905,7 +1126,15 @@ fn run_drag_with_feedback<B: InputBackend>(
         if feedback.stats.sampled_moves > 0 {
             transaction.outcome.drag_feedback = Some(feedback.stats);
         }
-        transaction.mutate(&[Event::Mouse(button, true)], None)
+        let mut release = vec![Event::Mouse(button, true)];
+        release.extend(
+            modifiers
+                .iter()
+                .rev()
+                .filter(|key| !held.contains(key))
+                .map(|key| Event::Key(*key, true)),
+        );
+        transaction.mutate(&release, None)
     })();
     transaction.finish(result)
 }
@@ -922,6 +1151,7 @@ fn run_keypress<B: InputBackend>(
         point: None,
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Keypress),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = (|| {
         let keys = checked_keys(keys, false)?;
@@ -964,13 +1194,17 @@ fn sequence_chord(step: &str) -> Result<Vec<Event>, Reason> {
     let mut parts = step.split('+').map(str::trim).collect::<Vec<_>>();
     let key = virtual_key(parts.pop().ok_or(Reason::InvalidRequest)?)
         .map_err(|_| Reason::InvalidRequest)?;
-    if parts.len() > 3 {
+    if parts.len() > crate::input::keyboard::MODIFIER_LIMIT {
         return Err(Reason::InvalidRequest);
     }
     let mut keys = Vec::new();
     for part in parts {
         let modifier = modifier_virtual_key(part).ok_or(Reason::InvalidRequest)?;
-        if keys.contains(&modifier) || modifier == key {
+        if keys.iter().any(|k| {
+            crate::input::keyboard::modifier_family(*k)
+                == crate::input::keyboard::modifier_family(modifier)
+        }) || modifier == key
+        {
             return Err(Reason::InvalidRequest);
         }
         keys.push(modifier);
@@ -996,6 +1230,7 @@ fn run_key_sequence<B: InputBackend>(
         point: None,
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::KeySequence),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = (|| {
         if !(1..=64).contains(&steps.len()) || delay_ms > 200 {
@@ -1126,6 +1361,7 @@ fn run_text_with_delay<B: InputBackend>(
         point: None,
         outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::Text),
         pending_releases: Vec::new(),
+        pending_modifier_keys: Vec::new(),
     };
     let result = if delay_ms == 0 {
         send_unpaced_text_chunks(&mut transaction, text)
@@ -1212,6 +1448,7 @@ fn with_native_backend<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool>(
     let _dpi = ThreadDpiAwarenessGuard::per_monitor_v2().map_err(|_| WindowsGuardedInputError {
         reason: Reason::TargetUnavailable,
         outcome: WindowsGuardedInputOutcome::new(operation),
+        held_modifiers: Vec::new(),
         native_input_fence: None,
         visibility_failure: None,
         native_capture_popup: None,
@@ -1221,6 +1458,7 @@ fn with_native_backend<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool>(
         gate,
         interrupted,
         started: Instant::now(),
+        timer: crate::cadence::HighResTimer::new(),
         rejection: None,
     };
     run(&mut backend)
@@ -1253,11 +1491,22 @@ pub fn send_guarded_scroll(
     input_available: impl FnMut() -> Result<(), UiaError>,
     interrupted: impl FnMut() -> bool,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
+    send_guarded_modified_scroll(fence, point, delta, &[], input_available, interrupted)
+}
+
+pub fn send_guarded_modified_scroll(
+    fence: WindowsPhysicalInputFence,
+    point: (i32, i32),
+    delta: (i32, i32),
+    modifiers: &[String],
+    input_available: impl FnMut() -> Result<(), UiaError>,
+    interrupted: impl FnMut() -> bool,
+) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
     with_native_backend(
         WindowsGuardedInputOperation::Scroll,
         input_available,
         interrupted,
-        |backend| run_scroll(backend, fence, point, delta),
+        |backend| run_scroll(backend, fence, point, delta, modifiers),
     )
 }
 
@@ -1268,6 +1517,7 @@ pub fn send_guarded_drag(
     points: &[(i32, i32)],
     duration_ms: u64,
     button: WindowsPointerButton,
+    modifiers: &[String],
     input_available: impl FnMut() -> Result<(), UiaError>,
     interrupted: impl FnMut() -> bool,
 ) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
@@ -1276,6 +1526,7 @@ pub fn send_guarded_drag(
         points,
         duration_ms,
         button,
+        modifiers,
         input_available,
         interrupted,
         || None,
@@ -1284,11 +1535,39 @@ pub fn send_guarded_drag(
 
 /// As for send_guarded_drag. The optional clock returns (sequence, age in
 /// milliseconds) from the owning capture session, never an authorization.
+/// The native fence validates every modifier before any pointer movement.
+#[allow(clippy::too_many_arguments)]
 pub fn send_guarded_drag_with_feedback(
     fence: WindowsPhysicalInputFence,
     points: &[(i32, i32)],
     duration_ms: u64,
     button: WindowsPointerButton,
+    modifiers: &[String],
+    input_available: impl FnMut() -> Result<(), UiaError>,
+    interrupted: impl FnMut() -> bool,
+    frame_age: impl FnMut() -> Option<(u64, u64)>,
+) -> Result<WindowsGuardedInputOutcome, WindowsGuardedInputError> {
+    send_guarded_modified_drag(
+        fence,
+        points,
+        duration_ms,
+        DragInput { button, modifiers },
+        input_available,
+        interrupted,
+        frame_age,
+    )
+}
+
+pub struct DragInput<'a> {
+    pub button: WindowsPointerButton,
+    pub modifiers: &'a [String],
+}
+
+pub fn send_guarded_modified_drag(
+    fence: WindowsPhysicalInputFence,
+    points: &[(i32, i32)],
+    duration_ms: u64,
+    input: DragInput<'_>,
     input_available: impl FnMut() -> Result<(), UiaError>,
     interrupted: impl FnMut() -> bool,
     frame_age: impl FnMut() -> Option<(u64, u64)>,
@@ -1301,7 +1580,15 @@ pub fn send_guarded_drag_with_feedback(
             // Keep input deadlines competitive with the recorder, including
             // the final owned-button release. All dispatch fences stay live.
             crate::cadence::with_capture_priority(|| {
-                run_drag_with_feedback(backend, fence, points, duration_ms, button, frame_age)
+                run_drag_with_feedback(
+                    backend,
+                    fence,
+                    points,
+                    duration_ms,
+                    input.button,
+                    input.modifiers,
+                    frame_age,
+                )
             })
         },
     )
@@ -1322,6 +1609,105 @@ pub fn send_guarded_keypress(
     )
 }
 
+fn run_key_sequence_batch<B: InputBackend>(
+    backend: &mut B,
+    fence: WindowsPhysicalInputFence,
+    sequences: &[(&[String], u64)],
+    mut frame_visible: impl FnMut() -> bool,
+) -> Result<
+    Vec<WindowsGuardedInputOutcome>,
+    (Vec<WindowsGuardedInputOutcome>, WindowsGuardedInputError),
+> {
+    if sequences.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut timelines = Vec::with_capacity(sequences.len());
+    for &(steps, delay_ms) in sequences {
+        if !(1..=64).contains(&steps.len()) || delay_ms > 200 {
+            return Err((
+                Vec::new(),
+                WindowsGuardedInputError {
+                    reason: Reason::InvalidRequest,
+                    outcome: WindowsGuardedInputOutcome::new(
+                        WindowsGuardedInputOperation::KeySequence,
+                    ),
+                    held_modifiers: Vec::new(),
+                    native_input_fence: None,
+                    visibility_failure: None,
+                    native_capture_popup: None,
+                    overlap_refusal: None,
+                },
+            ));
+        }
+        let timeline = match steps
+            .iter()
+            .map(|step| sequence_chord(step))
+            .collect::<Result<Vec<_>, _>>()
+        {
+            Ok(timeline) => timeline,
+            Err(reason) => {
+                return Err((
+                    Vec::new(),
+                    WindowsGuardedInputError {
+                        reason,
+                        outcome: WindowsGuardedInputOutcome::new(
+                            WindowsGuardedInputOperation::KeySequence,
+                        ),
+                        held_modifiers: Vec::new(),
+                        native_input_fence: None,
+                        visibility_failure: None,
+                        native_capture_popup: None,
+                        overlap_refusal: None,
+                    },
+                ));
+            }
+        };
+        timelines.push((timeline, delay_ms));
+    }
+
+    let mut completed = Vec::with_capacity(timelines.len());
+    for (seq_idx, (timeline, delay_ms)) in timelines.iter().enumerate() {
+        let mut transaction = Transaction {
+            backend,
+            fence,
+            point: None,
+            outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::KeySequence),
+            pending_releases: Vec::new(),
+            pending_modifier_keys: Vec::new(),
+        };
+        let step_result = (|| {
+            let started = transaction.backend.elapsed_ms();
+            let mut inter_step_wait_ms = 0;
+            for (index, chord) in timeline.iter().enumerate() {
+                if (index > 0 || seq_idx > 0) && *delay_ms != 0 {
+                    let before_pause = transaction.backend.elapsed_ms();
+                    transaction.backend.pause(*delay_ms);
+                    inter_step_wait_ms += transaction.backend.elapsed_ms() - before_pause;
+                }
+                if !frame_visible() {
+                    return Err(Reason::ExecutionFrameUnavailable);
+                }
+                transaction.mutate(chord, None)?;
+            }
+            transaction.outcome.key_sequence_timing = Some(KeySequenceTiming {
+                steps: timeline.len(),
+                dispatch_ms: transaction.backend.elapsed_ms() - started,
+                inter_step_wait_ms,
+            });
+            Ok(())
+        })();
+
+        // Run a full `cleanup + check_final` after every sequence so each step
+        // carries a validated post-dispatch outcome and mid-batch focus or
+        // visibility loss halts subsequent sequences immediately.
+        match transaction.finish(step_result) {
+            Ok(outcome) => completed.push(outcome),
+            Err(error) => return Err((completed, error)),
+        }
+    }
+    Ok(completed)
+}
+
 pub fn send_guarded_key_sequence(
     fence: WindowsPhysicalInputFence,
     steps: &[String],
@@ -1334,8 +1720,51 @@ pub fn send_guarded_key_sequence(
         WindowsGuardedInputOperation::KeySequence,
         input_available,
         interrupted,
-        |backend| run_key_sequence(backend, fence, steps, delay_ms, frame_visible),
+        |backend| {
+            crate::cadence::with_capture_priority(|| {
+                run_key_sequence(backend, fence, steps, delay_ms, frame_visible)
+            })
+        },
     )
+}
+
+/// Deliver a contiguous batch of key-sequence steps on one native backend and
+/// high-resolution timer, preserving per-key live kernel + execution-frame
+/// checks and a full `check_final` after every sequence.
+pub fn send_guarded_key_sequence_batch(
+    fence: WindowsPhysicalInputFence,
+    sequences: &[(&[String], u64)],
+    frame_visible: impl FnMut() -> bool,
+    input_available: impl FnMut() -> Result<(), UiaError>,
+    interrupted: impl FnMut() -> bool,
+) -> Result<
+    Vec<WindowsGuardedInputOutcome>,
+    (Vec<WindowsGuardedInputOutcome>, WindowsGuardedInputError),
+> {
+    let _dpi = ThreadDpiAwarenessGuard::per_monitor_v2().map_err(|_| {
+        (
+            Vec::new(),
+            WindowsGuardedInputError {
+                reason: Reason::TargetUnavailable,
+                outcome: WindowsGuardedInputOutcome::new(WindowsGuardedInputOperation::KeySequence),
+                held_modifiers: Vec::new(),
+                native_input_fence: None,
+                visibility_failure: None,
+                native_capture_popup: None,
+                overlap_refusal: None,
+            },
+        )
+    })?;
+    let mut backend = NativeBackend {
+        gate: input_available,
+        interrupted,
+        started: Instant::now(),
+        timer: crate::cadence::HighResTimer::new(),
+        rejection: None,
+    };
+    crate::cadence::with_capture_priority(|| {
+        run_key_sequence_batch(&mut backend, fence, sequences, frame_visible)
+    })
 }
 
 pub fn send_guarded_text(

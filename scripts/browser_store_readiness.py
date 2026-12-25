@@ -125,9 +125,14 @@ EXPECTED_CI_CONCURRENCY = (
     "  cancel-in-progress: true",
 )
 EXPECTED_POLICY_JOB_FIELDS = {
+    "outputs": "",
     "runs-on": "ubuntu-latest",
     "timeout-minutes": "10",
     "steps": "",
+}
+EXPECTED_POLICY_JOB_OUTPUTS = {
+    "tier": "${{ steps.lanes.outputs.tier }}",
+    "matrix": "${{ steps.lanes.outputs.matrix }}",
 }
 EXPECTED_HAKARI_COMMAND = (
     "cargo hakari generate --diff\n"
@@ -164,6 +169,19 @@ EXPECTED_REVERIFY_CI_SOURCE_COMMAND = (
     'git show "$EXPECTED_SOURCE_SHA:scripts/verify_ci_source_integrity.py" |\n'
     '  python -B - --repository . --expected "$EXPECTED_SOURCE_SHA"\n'
 )
+EXPECTED_PLAN_CI_LANES_COMMAND = (
+    "set -euo pipefail\n"
+    'python -B scripts/plan_ci_lanes.py "$CI_EVENT_NAME" "$PR_BASE_SHA" '
+    '"$SOURCE_SHA" >> "$GITHUB_OUTPUT"\n'
+)
+EXPECTED_PLAN_CI_LANES_ENV = {
+    "CI_EVENT_NAME": "${{ github.event_name }}",
+    "PR_BASE_SHA": "${{ github.event.pull_request.base.sha }}",
+    "SOURCE_SHA": "${{ steps.ci-source.outputs.sha }}",
+}
+EXPECTED_CHECKOUT_FETCH_DEPTH = (
+    "${{ github.event_name == 'pull_request' && '0' || '1' }}"
+)
 EXPECTED_CI_SOURCE_ENV = {
     "CI_EVENT_NAME": "${{ github.event_name }}",
     "CI_EVENT_SHA": "${{ github.sha }}",
@@ -185,6 +203,7 @@ EXPECTED_POLICY_STEPS = (
         "with": {
             "ref": "${{ steps.ci-source.outputs.sha }}",
             "persist-credentials": "false",
+            "fetch-depth": EXPECTED_CHECKOUT_FETCH_DEPTH,
         },
     },
     {
@@ -192,6 +211,13 @@ EXPECTED_POLICY_STEPS = (
         "shell": "bash",
         "env": EXPECTED_CI_REVERIFY_ENV,
         "run": EXPECTED_VERIFY_CI_SOURCE_COMMAND,
+    },
+    {
+        "name": "Plan native CI lanes",
+        "id": "lanes",
+        "shell": "bash",
+        "env": EXPECTED_PLAN_CI_LANES_ENV,
+        "run": EXPECTED_PLAN_CI_LANES_COMMAND,
     },
     {
         "uses": "dtolnay/rust-toolchain@stable",
@@ -217,10 +243,12 @@ EXPECTED_POLICY_STEPS = (
     {"run": "python -B -m unittest scripts.test_release_integrity scripts.test_resolve_release_recovery scripts.test_publish_verified_release scripts.test_release_identity_preflight scripts.test_resume_native_publication scripts.test_verify_release_ci"},
     {"run": "python -B -m unittest scripts.test_release_workflow"},
     {"run": "python -B -m unittest scripts.test_ci_job_budget"},
+    {"run": "python -B -m unittest scripts.test_plan_ci_lanes"},
     {"run": "python -B -m unittest scripts.test_refresh_release_please_prs"},
     {"run": CI_RECEIPT_COMMAND},
     {"run": "python -B -m unittest scripts.test_sdk_dependency_contract scripts.test_rust_layout"},
     {"run": "python -B -m unittest scripts.test_maya_uv_verify"},
+    {"run": "python -B -m unittest scripts.test_cua_reactive"},
     {"run": "python -B -m unittest scripts.test_cua_latency"},
     {"run": "python -B -m unittest scripts.test_cua_private_display"},
     {"run": EXPECTED_HAKARI_COMMAND},
@@ -230,6 +258,7 @@ EXPECTED_POLICY_ACTION_INPUTS = {
     "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1": {
         "ref": "${{ steps.ci-source.outputs.sha }}",
         "persist-credentials": "false",
+        "fetch-depth": EXPECTED_CHECKOUT_FETCH_DEPTH,
     },
     "dtolnay/rust-toolchain@stable": {
         "toolchain": "1.95.0",
@@ -923,6 +952,7 @@ def audit_ci_contract(
     lines = workflow.splitlines()
     reasons: list[str] = []
     parsed_policy_steps: object = None
+    parsed_policy_outputs: object = None
     try:
         parsed_workflow = _load_workflow_yaml(workflow)
         parsed_jobs = parsed_workflow.get("jobs")
@@ -930,10 +960,13 @@ def audit_ci_contract(
             parsed_policy = parsed_jobs.get(CI_POLICY_JOB)
             if isinstance(parsed_policy, Mapping):
                 parsed_policy_steps = parsed_policy.get("steps")
+                parsed_policy_outputs = parsed_policy.get("outputs")
     except ValueError:
         reasons.append("workflow_yaml_invalid")
     if parsed_policy_steps != list(EXPECTED_POLICY_STEPS):
         reasons.append("ci_policy_steps_mapping_not_closed")
+    if parsed_policy_outputs != EXPECTED_POLICY_JOB_OUTPUTS:
+        reasons.append("ci_policy_outputs_mapping_not_closed")
 
     def result() -> dict[str, object]:
         return {
