@@ -1,7 +1,10 @@
 import unittest
 
+from scripts import retry_macos_ci as retry
 from scripts.verify_release_ci import (
     REQUIRED_WORKFLOWS,
+    REQUIRED_JOBS,
+    verify_coverage,
     evaluate_workflow_runs,
     fetch_workflow_runs,
     wait_for_success,
@@ -16,6 +19,7 @@ def run(path, *, status="completed", conclusion="success", event="push", attempt
         "id": run_id,
         "path": path,
         "head_sha": SOURCE,
+        "head_branch": "main",
         "event": event,
         "status": status,
         "conclusion": conclusion,
@@ -24,6 +28,18 @@ def run(path, *, status="completed", conclusion="success", event="push", attempt
         "updated_at": f"2026-12-01T00:{run_id:02d}:00Z",
         "html_url": f"https://example.invalid/runs/{run_id}",
     }
+
+
+def job_response(url, _token):
+    run_id = int(url.split("/runs/")[1].split("/")[0])
+    label = REQUIRED_WORKFLOWS[run_id - 1][1]
+    jobs = [
+        dict(name=name[:-1] + ", 45)" if name.startswith("e2e (") else name,
+             head_sha=SOURCE, run_id=run_id, run_attempt=1, status="completed",
+             labels=[runner], conclusion="success")
+        for name, runner in REQUIRED_JOBS[label].items()
+    ]
+    return {"total_count": len(jobs), "jobs": jobs}
 
 
 class EvaluateWorkflowRunsTests(unittest.TestCase):
@@ -52,6 +68,35 @@ class EvaluateWorkflowRunsTests(unittest.TestCase):
         runs.append(run(REQUIRED_WORKFLOWS[0][0], event="workflow_dispatch", run_id=10))
         self.assertEqual(evaluate_workflow_runs(SOURCE, runs)["state"], "ready")
 
+    def test_pr_or_non_main_push_cannot_supply_release_evidence(self):
+        for index in range(len(REQUIRED_WORKFLOWS)):
+            for change in (dict(event="pull_request"), dict(head_branch="other")):
+                runs = self.successful_runs()
+                runs[index].update(change)
+                self.assertEqual(evaluate_workflow_runs(SOURCE, runs)["state"], "pending")
+
+    def test_successful_but_reduced_or_unbound_jobs_cannot_release(self):
+        result = evaluate_workflow_runs(SOURCE, self.successful_runs())
+        for index in range(1, 4):
+            for change in (dict(conclusion="skipped"), dict(labels=["other"]),
+                           dict(head_sha="b"*40), dict(run_id=999), dict(run_attempt=2)):
+                def response(url, token):
+                    payload = job_response(url, token)
+                    if f"/runs/{index}/" in url:
+                        payload["jobs"][-1].update(change)
+                    return payload
+                with self.subTest(index=index, change=change), self.assertRaises(ValueError):
+                    verify_coverage("owner/repo", result, "token", "https://api.github.com", response)
+
+    def test_missing_arm_or_intel_job_blocks_even_with_green_summary(self):
+        result = evaluate_workflow_runs(SOURCE, self.successful_runs())
+        for runner in ("macos-15", "macos-26-intel"):
+            def response(url, token):
+                jobs = [job for job in job_response(url, token)["jobs"] if runner not in job["labels"]]
+                return dict(jobs=jobs, total_count=len(jobs))
+            with self.assertRaisesRegex(ValueError, "required job"):
+                verify_coverage("owner/repo", result, "token", "https://api.github.com", response)
+
     def test_queued_and_cancelled_runs_are_not_success(self):
         runs = self.successful_runs()
         runs[0].update(status="queued", conclusion=None)
@@ -77,6 +122,51 @@ class EvaluateWorkflowRunsTests(unittest.TestCase):
             run(path, status="completed", conclusion="failure", attempt=3, run_id=11)
         )
         self.assertEqual(evaluate_workflow_runs(SOURCE, runs)["state"], "failed")
+
+
+class RetryMacosTests(unittest.TestCase):
+    def setUp(self):
+        self.run_info = dict(run(REQUIRED_WORKFLOWS[0][0], conclusion="failure"),
+                             head_repository={"full_name": retry.REPOSITORY})
+        self.job = dict(id=123, run_id=1, head_sha=SOURCE, run_attempt=1, status="completed",
+                        name="verify (macos-15, macos-aarch64, arm64)", labels=["macos-15"],
+                        runner_id=0, steps=[], conclusion="cancelled")
+        self.jobs = [self.job, dict(self.job, name="CI result", conclusion="failure",
+                                   steps=[dict(name="Require every planned check", conclusion="failure")])]
+        self.message = retry.ALLOCATION_FAILURE
+
+    def request(self, url, _token=None):
+        if "/annotations?" in url:
+            self.assertIn("/check-runs/123/", url)
+            return [dict(annotation_level="failure", message=self.message)]
+        if "/jobs?" in url:
+            return dict(total_count=len(self.jobs), jobs=self.jobs)
+        self.assertTrue(url.endswith("/actions/runs/1"))
+        return self.run_info
+
+    def test_only_a_proven_unassigned_job_is_eligible(self):
+        self.assertEqual(retry.retry_candidate(1, SOURCE, self.request), 123)
+        self.message = "The operation was canceled."
+        with self.assertRaises(ValueError):
+            retry.retry_candidate(1, SOURCE, self.request)
+
+    def test_real_failure_alongside_cancellation_blocks_retry(self):
+        self.jobs.append(dict(self.job, name="e2e (macos-26-intel, macos-x86_64, x86_64, 60)",
+                              conclusion="failure", runner_id=1234))
+        with self.assertRaises(ValueError):
+            retry.retry_candidate(1, SOURCE, self.request)
+
+    def test_no_repeat_foreign_source_unrelated_workflow_or_started_job(self):
+        for change in (dict(run_attempt=2), dict(head_sha="b"*40), dict(event="pull_request"),
+                       dict(path=".github/workflows/release-please.yml"), dict(status="queued")):
+            original = self.run_info
+            self.run_info = dict(original, **change)
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                retry.retry_candidate(1, SOURCE, self.request)
+            self.run_info = original
+        self.job["runner_id"] = 42
+        with self.assertRaises(ValueError):
+            retry.retry_candidate(1, SOURCE, self.request)
 
 
 class GitHubApiTests(unittest.TestCase):
@@ -126,6 +216,7 @@ class GitHubApiTests(unittest.TestCase):
             timeout_seconds=10,
             poll_seconds=1,
             fetch_runs=lambda **_kwargs: next(payloads),
+            request_json=job_response,
             sleep=self.assert_sleep,
             monotonic=lambda: next(times),
         )

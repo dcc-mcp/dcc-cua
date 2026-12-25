@@ -20,10 +20,30 @@ REQUIRED_WORKFLOWS = (
     (".github/workflows/blender-workflows.yml", "Blender workflows"),
     (".github/workflows/vx-just-toolchain.yml", "VX + just toolchain"),
 )
-ACCEPTED_EVENTS = frozenset({"pull_request", "push", "workflow_dispatch"})
-# Pull request CI can use a reduced matrix; production needs an exact-source
-# full run from main or from a manual dispatch.
-FULL_CI_EVENTS = frozenset({"push", "workflow_dispatch"})
+# Release evidence is independent of the planner. Even a successful push
+# can be a documentation-only run with every platform skipped.
+RELEASE_EVENTS = frozenset({"push", "workflow_dispatch"})
+PLATFORMS = {
+    "windows-latest": "windows-x86_64",
+    "ubuntu-latest": "linux-x86_64",
+    "macos-15": "macos-aarch64, arm64",
+    "macos-26-intel": "macos-x86_64, x86_64",
+}
+REQUIRED_JOBS = {
+    "CI": {
+        "policy": "ubuntu-latest",
+        "browser-extension": "ubuntu-latest",
+        "CI result": "ubuntu-latest",
+        **{f"{kind} ({os_label}, {target})": os_label
+           for os_label, target in PLATFORMS.items() for kind in ("verify", "e2e")},
+    },
+    "Blender workflows": {
+        "verify (windows-latest)": "windows-latest",
+        "verify (ubuntu-latest)": "ubuntu-latest",
+        "verify (macos-15, arm64)": "macos-15",
+    },
+    "VX + just toolchain": {"toolchain / VX + just contract": "ubuntu-latest"},
+}
 TERMINAL_STATES = frozenset({"ready", "failed"})
 
 
@@ -53,7 +73,6 @@ def evaluate_workflow_runs(source_sha: str, runs: object) -> dict:
     workflows = []
     overall = "ready"
     for path, label in REQUIRED_WORKFLOWS:
-        accepted_events = FULL_CI_EVENTS if label == "CI" else ACCEPTED_EVENTS
         candidates = []
         for run in runs:
             if not isinstance(run, dict):
@@ -62,7 +81,9 @@ def evaluate_workflow_runs(source_sha: str, runs: object) -> dict:
                 continue
             if run.get("head_sha") != source_sha:
                 continue
-            if run.get("event") not in accepted_events:
+            if run.get("event") not in RELEASE_EVENTS:
+                continue
+            if run["event"] == "push" and run.get("head_branch") != "main":
                 continue
             candidates.append(run)
 
@@ -163,6 +184,41 @@ def fetch_workflow_runs(
     return runs
 
 
+def job_name(job: dict) -> str:
+    # The implicit e2e matrix name includes the verify timeout as its last axis.
+    name = job["name"]
+    return re.sub(r", [0-9]+\)$", ")", name) if name.startswith("e2e (") else name
+
+
+def read_jobs(repository, workflow, source_sha, token, api_url, request_json=_request_json):
+    run_id, attempt = workflow["run_id"], workflow["run_attempt"]
+    if not all(type(n) is int and n > 0 for n in (run_id, attempt)):
+        raise ValueError("invalid run identity")
+    # filter=latest retains successful siblings when only failed jobs were rerun.
+    url = f"{api_url.rstrip('/')}/repos/{repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100"
+    payload = request_json(url, token)
+    jobs = payload.get("jobs")
+    if not isinstance(jobs, list) or not 0 < len(jobs) <= 100 or len(jobs) != payload.get("total_count"):
+        raise ValueError("incomplete workflow job inventory")
+    indexed = {}
+    for job in jobs:
+        if (job.get("head_sha") != source_sha or job.get("run_id") != run_id
+                or type(job.get("run_attempt")) is not int or not 1 <= job["run_attempt"] <= attempt
+                or job.get("status") != "completed" or job_name(job) in indexed):
+            raise ValueError("ambiguous or mismatched workflow job")
+        indexed[job_name(job)] = job
+    return indexed
+
+
+def verify_coverage(repository, result, token, api_url, request_json=_request_json):
+    for workflow in result["workflows"]:
+        jobs = read_jobs(repository, workflow, result["source_sha"], token, api_url, request_json)
+        for name, runner in REQUIRED_JOBS[workflow["name"]].items():
+            job = jobs.get(name, {})
+            if job.get("conclusion") != "success" or job.get("labels") != [runner]:
+                raise ValueError(f"{workflow['name']} omitted or failed required job {name}")
+
+
 def wait_for_success(
     *,
     repository: str,
@@ -172,6 +228,7 @@ def wait_for_success(
     poll_seconds: int,
     api_url: str = "https://api.github.com",
     fetch_runs: Callable[..., list[dict]] = fetch_workflow_runs,
+    request_json: Callable = _request_json,
     sleep: Callable[[float], None] = time.sleep,
     monotonic: Callable[[], float] = time.monotonic,
 ) -> dict:
@@ -189,6 +246,8 @@ def wait_for_success(
                 api_url=api_url,
             ),
         )
+        if result["state"] == "ready":
+            verify_coverage(repository, result, token, api_url, request_json)
         print(json.dumps(result, sort_keys=True), flush=True)
         if result["state"] in TERMINAL_STATES:
             return result

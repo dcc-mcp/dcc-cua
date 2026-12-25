@@ -1,0 +1,55 @@
+name: Plan checks
+
+on:
+  workflow_call:
+    outputs:
+      tier:
+        value: ${{ jobs.paths.outputs.tier }}
+      browser:
+        value: ${{ jobs.paths.outputs.browser }}
+      matrix:
+        value: ${{ jobs.paths.outputs.matrix }}
+      blender:
+        value: ${{ jobs.paths.outputs.blender }}
+      benchmarks:
+        value: ${{ jobs.paths.outputs.benchmarks }}
+
+permissions:
+  contents: read
+
+jobs:
+  paths:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      tier: ${{ steps.lanes.outputs.tier }}
+      browser: ${{ steps.lanes.outputs.browser }}
+      matrix: ${{ steps.lanes.outputs.matrix }}
+      blender: ${{ steps.lanes.outputs.blender }}
+      benchmarks: ${{ steps.lanes.outputs.benchmarks }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /scripts/plan_ci_lanes.py
+            *.md
+            *.mdx
+            *.rst
+            *.txt
+      - name: Check documents and plan affected jobs
+        id: lanes
+        shell: bash
+        env:
+          CI_EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || (!github.event.forced && github.event.before) || '' }}
+          SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse --verify 'HEAD^{commit}')" = "$SOURCE_SHA"
+          python -B scripts/plan_ci_lanes.py "$CI_EVENT_NAME" "$BASE_SHA" "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
+          grep -Ex 'tier=(docs|browser|native|full)' "$GITHUB_OUTPUT"
+          grep -Ex 'browser=(true|false)' "$GITHUB_OUTPUT"

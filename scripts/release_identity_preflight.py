@@ -2,7 +2,7 @@
 
 The pinned release-please action tolerates createRef's existing-tag 422 and then
 creates its draft. Only an authenticated release lookup's explicit 404 admits
-that tag-only recovery; authorization/server/transport failures remain failures.
+tag-only recovery after a complete authenticated draft listing also finds no match.
 """
 
 import argparse
@@ -11,6 +11,26 @@ import os
 import re
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
+
+
+def find_draft(repository, tag, headers):
+    # The tag endpoint may hide drafts even from a writer. Never create another
+    # release if the authenticated inventory is ambiguous or incomplete.
+    matches = []
+    for page in range(1, 11):
+        url = f"https://api.github.com/repos/{repository}/releases?per_page=100&page={page}"
+        with urlopen(Request(url, headers=headers), timeout=30) as response:
+            entries = json.load(response)
+        if not isinstance(entries, list) or len(entries) > 100:
+            raise ValueError("invalid release inventory")
+        matches.extend(item for item in entries if item["tag_name"] == tag)
+        if len(entries) < 100:
+            break
+    else:
+        raise ValueError("release inventory exceeded pagination bound")
+    if len(matches) > 1:
+        raise ValueError("ambiguous release identity")
+    return matches[0] if matches else None
 
 
 def existing_release(repository: str, tag: str, source_sha: str) -> str:
@@ -29,9 +49,11 @@ def existing_release(repository: str, tag: str, source_sha: str) -> str:
         with urlopen(request, timeout=30) as response:
             document = json.load(response)
     except HTTPError as error:
-        if error.code == 404:
+        if error.code != 404:
+            raise
+        document = find_draft(repository, tag, request.headers)
+        if document is None:
             return "missing"
-        raise
     if document.get("tag_name") != tag or document.get("target_commitish") != source_sha:
         raise ValueError("existing release does not match its immutable tag/source")
     return "present"

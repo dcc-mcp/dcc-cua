@@ -17,8 +17,8 @@ concurrency:
 
 jobs:
   browser-extension:
-    needs: policy
-    if: needs.policy.outputs.tier != 'docs'
+    needs: plan
+    if: needs.plan.outputs.browser == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -89,10 +89,12 @@ jobs:
               --output "dist/dcc-cua-browser-extension-${browser}.zip"
           done
 
+  plan:
+    uses: ./.github/workflows/plan-checks.yml
+
   policy:
-    outputs:
-      tier: ${{ steps.lanes.outputs.tier }}
-      matrix: ${{ steps.lanes.outputs.matrix }}
+    needs: plan
+    if: needs.plan.outputs.tier == 'native' || needs.plan.outputs.tier == 'full'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -122,7 +124,6 @@ jobs:
         with:
           ref: ${{ steps.ci-source.outputs.sha }}
           persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}
       - name: Verify exact CI source checkout
         shell: bash
         env:
@@ -136,16 +137,6 @@ jobs:
           fi
           git show "$EXPECTED_SOURCE_SHA:scripts/verify_ci_source_integrity.py" |
             python -B - --repository . --expected "$EXPECTED_SOURCE_SHA"
-      - name: Plan native CI lanes
-        id: lanes
-        shell: bash
-        env:
-          CI_EVENT_NAME: ${{ github.event_name }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          SOURCE_SHA: ${{ steps.ci-source.outputs.sha }}
-        run: |
-          set -euo pipefail
-          python -B scripts/plan_ci_lanes.py "$CI_EVENT_NAME" "$PR_BASE_SHA" "$SOURCE_SHA" >> "$GITHUB_OUTPUT"
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: 1.95.0
@@ -189,12 +180,12 @@ jobs:
 
   verify:
     timeout-minutes: ${{ matrix.verify_job_minutes }}
-    needs: policy
-    if: needs.policy.outputs.tier != 'docs'
+    needs: [plan, policy]
+    if: needs.plan.outputs.tier == 'native' || needs.plan.outputs.tier == 'full'
     name: verify (${{ matrix.os }}, ${{ matrix.platform }}${{ matrix.arch && format(', {0}', matrix.arch) || '' }})
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.policy.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Select immutable CI source SHA
@@ -248,6 +239,7 @@ jobs:
       - uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           shared-key: verify
       - if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y xvfb xauth libgtk-3-dev python3-gi gir1.2-gtk-3.0 libx11-dev libxi-dev libxtst-dev
@@ -361,15 +353,15 @@ jobs:
         run: cargo nextest run --locked -p dcc-cua-e2e --features gui-e2e --no-run
 
   e2e:
-    needs: policy
-    if: needs.policy.outputs.tier != 'docs'
+    needs: [plan, policy]
+    if: needs.plan.outputs.tier == 'native' || needs.plan.outputs.tier == 'full'
     # Hosted macOS runners can spend a large part of the budget in the queue
     # before a cold release build starts. Give both macOS lanes the same
     # recovery window while keeping Linux and Windows bounded at 90 minutes.
     timeout-minutes: ${{ startsWith(matrix.os, 'macos-') && 120 || 90 }}
     strategy:
       fail-fast: false
-      matrix: ${{ fromJSON(needs.policy.outputs.matrix) }}
+      matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - name: Select immutable CI source SHA
@@ -422,6 +414,7 @@ jobs:
       - uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
           shared-key: release
       - if: matrix.os == 'ubuntu-latest'
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y xvfb xauth dbus-x11 at-spi2-core openbox picom libgtk-3-dev python3-gi gir1.2-gtk-3.0 libx11-dev libxi-dev libxtst-dev
@@ -617,7 +610,7 @@ jobs:
 
   ci-result:
     name: CI result
-    needs: [policy, browser-extension, verify, e2e]
+    needs: [plan, policy, browser-extension, verify, e2e]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 2
@@ -625,19 +618,24 @@ jobs:
       - name: Require every planned check
         shell: bash
         env:
+          PLAN_RESULT: ${{ needs.plan.result }}
+          BROWSER_PLANNED: ${{ needs.plan.outputs.browser }}
           POLICY_RESULT: ${{ needs.policy.result }}
-          CI_TIER: ${{ needs.policy.outputs.tier }}
+          CI_TIER: ${{ needs.plan.outputs.tier }}
           BROWSER_RESULT: ${{ needs.browser-extension.result }}
           VERIFY_RESULT: ${{ needs.verify.result }}
           E2E_RESULT: ${{ needs.e2e.result }}
         run: |
           set -euo pipefail
-          test "$POLICY_RESULT" = success
-          case "$CI_TIER" in
-            docs) expected=skipped ;;
-            windows|full) expected=success ;;
+          test "$PLAN_RESULT" = success
+          case "$CI_TIER:$BROWSER_PLANNED" in
+            docs:false) native=skipped; browser=skipped ;;
+            browser:true) native=skipped; browser=success ;;
+            native:false) native=success; browser=skipped ;;
+            native:true|full:true) native=success; browser=success ;;
             *) exit 1 ;;
           esac
-          test "$BROWSER_RESULT" = "$expected"
-          test "$VERIFY_RESULT" = "$expected"
-          test "$E2E_RESULT" = "$expected"
+          test "$POLICY_RESULT" = "$native"
+          test "$BROWSER_RESULT" = "$browser"
+          test "$VERIFY_RESULT" = "$native"
+          test "$E2E_RESULT" = "$native"

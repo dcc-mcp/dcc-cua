@@ -15,5 +15,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  plan:
+    uses: ./.github/workflows/plan-checks.yml
+
   toolchain:
+    needs: plan
+    if: needs.plan.outputs.tier == 'full'
     uses: dcc-mcp/.github/.github/workflows/vx-just-toolchain.yml@afabf373064d23beca1355e1168d953895b32e72

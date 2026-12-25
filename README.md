@@ -1837,7 +1837,7 @@ both MIT license notices. A newly created tag, its peeled commit, the checked-ou
 HEAD, and the GitHub Release target must resolve to the same commit. Each native
 target is built once; a single workflow artifact then binds the complete asset
 set to one artifact ID and content digest before create-only GitHub Release
-attachment. Existing tags, releases, or assets are never rebuild targets.
+attachment. Recovery preserves existing tags and never overwrites assets.
 Every consumer verifies the SHA-256 of the exact raw workflow artifact ZIP
 before extracting it; the action-managed download is quarantined and is not the
 published source. After create-only upload, the workflow reads the release back
@@ -1850,12 +1850,20 @@ publication recovery poll the exact source SHA for successful `CI`, three-platfo
 or failed runs fail closed. A release source therefore remains a draft until the
 complete checks for that immutable commit succeed.
 
-The Blender workflow runs for every push to `main`, so a release source also has
-an exact-SHA three-platform run when it is a merge commit. This release gate
-cannot prevent a pull request from merging because merge enforcement is
-repository configuration. Administrators must require the CI, Blender, and
-toolchain checks on `main` for pre-merge enforcement as well as this in-workflow
-post-merge publication gate.
+PRs and pushes to `main` use the same path planner. README and documentation
+edits get lightweight text checks. Browser-only source changes run the extension
+suite. Native changes select affected platforms and shared browser contracts.
+Mixed changes combine checks. Release anchors, build inputs, unknown changes and
+manual checks use full coverage. The release gate verifies the actual successful
+jobs for the tagged SHA, including both Mac architectures and all three Blender
+platforms. A reduced run cannot authorize publication.
+
+For a single unassigned hosted Mac job on a first main CI or Blender run, inspect
+`python scripts/retry_macos_ci.py --run-id RUN_ID --source-sha FULL_SHA`.
+With `--apply` it retries only that job and its dependents in the original run.
+It refuses started jobs, other failures and repeat attempts. After checks pass,
+use the existing Release recovery for an empty draft or Resume native publication
+for a complete native draft with the original artifact evidence.
 
 The native release contract contains one archive, SHA-256 sidecar, and install
 manifest for each supported Rust target:
@@ -1878,7 +1886,7 @@ Xcode 26.3 from `macos-15`; the Intel lane selects Xcode 26.6 from
 SDK match. The runner and release contract must change together if either
 hosted image or pinned toolchain is retired.
 
-Every push to `main` runs Release Please after release configuration validation.
+Non-documentation pushes to `main` run Release Please after validation.
 Release Please owns the manifest version and conventional-commit changelog.
 The retired bootstrap variable `DCC_CUA_RELEASE_READY` no longer suppresses
 release planning or explicitly requested publication recovery. Publication still

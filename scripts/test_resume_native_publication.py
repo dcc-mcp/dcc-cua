@@ -130,6 +130,32 @@ class ResumeTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.validate_producer()
 
+        planned_jobs = copy.deepcopy(original_jobs)
+        planned_jobs["jobs"].extend([
+            dict(
+                id=200, name="verify-source-ci", run_id=RUN_ID, run_attempt=1,
+                head_sha=SOURCE_SHA, status="completed", conclusion="success",
+            ),
+            dict(
+                id=201, name="plan / paths", run_id=RUN_ID, run_attempt=1,
+                head_sha=SOURCE_SHA, status="completed", conclusion="success",
+            ),
+        ])
+        planned_jobs["total_count"] = 15
+        self.jobs = planned_jobs
+        self.assertEqual(len(self.validate_producer()), 15)
+        for conclusion in ("failure", "cancelled", "skipped"):
+            self.jobs["jobs"][-1]["conclusion"] = conclusion
+            with self.subTest(plan_conclusion=conclusion), self.assertRaises(ValueError):
+                self.validate_producer()
+        self.jobs["jobs"][-1]["conclusion"] = "success"
+        self.jobs["jobs"] = [
+            row for row in self.jobs["jobs"] if row["name"] != "verify-source-ci"
+        ]
+        self.jobs["total_count"] = 14
+        with self.assertRaises(ValueError):
+            self.validate_producer()
+
     def test_aggregate_is_separate_from_exact_four_original_builds(self):
         self.assertEqual(self.validate_bundle(), self.provenance)
         self.assertEqual(self.provenance["workflow_run_id"], RUN_ID)

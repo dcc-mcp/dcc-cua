@@ -616,7 +616,18 @@ pwsh -NoProfile -File scripts/run-gui-e2e.ps1 -Binary target/debug/dcc-cua.exe
 
 ## CI/CD 与发布
 
-CI 在 Windows、Linux 和 macOS 上检查代码布局、格式、工作区测试、锁定 release
+PR 和 `main` 推送共用变更判断。只改 README 或文档时执行轻量文本检查。只改扩展
+源码时运行扩展测试。原生代码按平台和共享协议选择检查，混合改动取并集。发布版本、
+构建输入、未知改动及手动运行保留完整验证。发布前会核对原提交实际成功的任务，
+包括两种 Mac 架构和三个平台的 Blender 测试，轻量检查不能作为发布凭据。
+
+若首次主分支 CI 或 Blender 运行中仅有一个 Mac 任务未获分配，可用
+`python scripts/retry_macos_ci.py --run-id RUN_ID --source-sha FULL_SHA` 只读检查。
+加 `--apply` 可在原运行中重试该任务和依赖它的任务。已启动、混有其他失败或已重试
+的任务会被拒绝。验证通过后，空草稿使用 Release 恢复入口。已有完整原生附件的草稿
+使用 Resume native publication，并提供原始产物凭据。
+
+完整 CI 在 Windows、Linux 和 macOS 上检查代码布局、格式、工作区测试、锁定 release
 构建和真实发布二进制 E2E。发布归档包含 单个 `dcc-cua`、assets、Skills、
 英文/简体中文 README 以及项目和上游许可证。
 
@@ -631,7 +642,7 @@ CI 在 Windows、Linux 和 macOS 上检查代码布局、格式、工作区测�
 
 新建 tag、该 tag 解析到的 commit、构建 HEAD 和 GitHub Release target 必须绑定同一
 commit。每个 target 只构建一次，完整资产集合随后绑定到一个 workflow artifact ID
-和内容 digest；已有 tag、release 或 asset 不能作为重建或覆盖目标。
+和内容 digest；恢复时保留原 tag 和发行身份，已有附件不得覆盖。
 每个消费 job 都先校验 exact raw workflow artifact ZIP 的真实 SHA-256，再解包使用；
 action 自身的下载只进入隔离目录，不作为发布源。create-only 上传完成后会执行发布后回读，
 严格核对 release target、asset 名称、大小、digest、无额外文件，并确认原生 release 的
@@ -645,8 +656,8 @@ Latest 身份没有被扩展 release 污染。
 Xcode 26.6，并在 runner 架构或 macOS 26 SDK 不匹配时 fail closed；若任一托管镜像
 或固定工具链退役，必须同时调整 runner 和发布契约。
 
-发布门槛在产品验收前保持关闭；不要提前设置
-`DCC_CUA_RELEASE_READY=true`。Release Please 负责版本和变更日志，不发布 crates。
+Release Please 创建草稿并维护版本和变更日志。附件齐全后，工作流先通过预发布核对
+公开下载的字节，再将稳定的原生版本设为 Latest。扩展发布保留原生 Latest。
 
 CUA SDK revision 固定在 `Cargo.toml` 和 `Cargo.lock`。发布完整性检查不会操作用户桌面，
 也不能证明真实用户环境中的 raw-input 行为。真实截图和输入仍要求当前操作系统具有原生

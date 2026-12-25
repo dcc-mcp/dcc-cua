@@ -143,6 +143,31 @@ class UploadedArtifactDownloadTests(unittest.TestCase):
         self.assertEqual(list(self.root.glob("*.part-*")), [])
         self.assertEqual((self.root / "artifact.zip").read_bytes(), self.api.payload)
 
+    def test_inventory_503_replays_only_the_read_before_proving_identity(self):
+        self.api.listings.insert(0, reader.HttpFailure("run_artifacts", 503))
+        self.run_download()
+        self.assertEqual(self.delays, [1])
+        self.assertEqual([call[0] for call in self.api.calls],
+                         ["repository", "run_artifacts", "run_artifacts", "metadata", "bundle"])
+        self.assertEqual(self.api.calls[1][1], self.api.calls[2][1])
+
+    def test_service_unavailable_retries_reprove_the_exact_upload(self):
+        self.api.metadata_reads = [reader.HttpFailure("metadata", 503), self.api.metadata]
+        self.api.bundles = [reader.HttpFailure("bundle", 503), self.api.payload]
+        self.run_download()
+        self.assertEqual(self.delays, [1, 1])
+        self.assertEqual([c[0] for c in self.api.calls].count("run_artifacts"), 3)
+        self.assertEqual(list(self.root.glob("*.part-*")), [])
+        self.assertEqual((self.root / "artifact.zip").read_bytes(), self.api.payload)
+
+    def test_persistent_503_is_bounded_and_never_promoted(self):
+        self.api.bundles = [reader.HttpFailure("bundle", 503)]
+        with self.assertRaises(reader.HttpFailure):
+            self.run_download()
+        self.assertEqual(self.delays, [1, 2])
+        self.assertEqual([c[0] for c in self.api.calls].count("bundle"), 3)
+        self.assertFalse((self.root / "artifact.zip").exists())
+
     def test_permanent_inventory_loss_after_metadata_404_blocks_retry(self):
         self.api.listings = [
             {"total_count": 1, "artifacts": [self.api.metadata]},

@@ -36,6 +36,7 @@ JOB_CONCLUSIONS = {
                      "publish-edge-addons", "publish-chrome-web-store", "publish-firefox-addons"), "skipped"),
 }
 GATED_JOB_CONCLUSIONS = {**JOB_CONCLUSIONS, "verify-source-ci": "success"}
+PLANNED_JOB_CONCLUSIONS = {**GATED_JOB_CONCLUSIONS, "plan / paths": "success"}
 
 
 def positive_id(value):
@@ -86,7 +87,7 @@ def validate_producer(run, jobs, request, repository, repository_id):
     if jobs.get("total_count") != len(rows):
         raise ValueError("producer job listing is incomplete")
     by_name = {row["name"]: row for row in rows}
-    expected_graphs = (JOB_CONCLUSIONS, GATED_JOB_CONCLUSIONS)
+    expected_graphs = (JOB_CONCLUSIONS, GATED_JOB_CONCLUSIONS, PLANNED_JOB_CONCLUSIONS)
     expected = next(
         (graph for graph in expected_graphs if set(by_name) == set(graph)), None
     )
