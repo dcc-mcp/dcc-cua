@@ -125,6 +125,37 @@ publication checks and may be newer. A timeout has no `frame_hint`. A pause,
 stop or stream replacement invalidates the old cursor; acquire a fresh
 authorized observation rather than treating the hint as an input token.
 
+### Keep software encoder input current
+
+For an authorized, silent, exact-window video recording, set
+`DCC_CUA_RECORDING_FRAME_POLICY=latest` in the recording Host environment
+before starting it. Leave the variable unset or set it to `buffered` for
+the default queue that absorbs short stalls. The Host rejects unknown
+policies. The latest policy requires a recording lease and native window
+evidence and rejects audio recording.
+
+While OpenH264 is busy, the producer remembers only the pending sequence.
+When the encoder finishes, the producer reads the current frame from the
+existing live watch, even if the source has since gone idle. A pause
+discards the pending sequence. Resume still requires a fresh frame and an
+acknowledged segment boundary. An orderly stop drains the last eligible
+frame through the existing encoder authorization check. A terminal source
+error ends delivery. This policy can omit brief intermediate changes.
+
+The active recording reports `frame_policy` and `pending_frames_replaced`.
+The final manifest puts these under `capture_provenance.frame_delivery`.
+The replacement count covers distinct pending frames seen and superseded
+by this producer. `missing_source_sequences` already includes gaps caused
+by replacements within a segment. Do not add the counts. A replacement
+can occur with zero `queue_full_offers`.
+
+Run `vx cargo test --locked -p dcc-cua-showcase --lib latest_frame:: -- --nocapture --test-threads=1`
+to compare both policies over 100 synthetic bursts of eight frames each
+and exercise the local encoder with a stalled consumer. The comparison
+measures lag in source sequences. This option changes only recording
+input. It creates no capture loop, actionable observation, external video
+endpoint or GPU texture subscription.
+
 ## Use the live frame locally
 
 Use `wait_for_change.region` to ignore irrelevant activity elsewhere in the

@@ -29,6 +29,8 @@ mod stage_timer;
 pub use input_timeline::{InputKind, InputSample, InputTimeline, RecordedAction};
 mod frame_converter;
 pub use frame_converter::I420FrameConverter;
+mod latest_frame;
+use latest_frame::LatestFrame;
 mod master;
 use capture_manifest::CaptureManifest;
 pub mod audio_track;
@@ -294,6 +296,7 @@ struct ShowcaseProducerStop {
 
 struct ShowcaseProducer {
     backpressure: Arc<RecordingBackpressureTracker>,
+    latest: Option<LatestFrame>,
     frames: watch::Receiver<LiveObservationStatus>,
     sender: mpsc::Sender<ShowcaseProducerEvent>,
     last_forwarded_sequence: Option<u64>,
@@ -305,7 +308,7 @@ struct ShowcaseProducer {
 
 impl ShowcaseProducer {
     async fn run(mut self, mut stop_requested: oneshot::Receiver<ShowcaseProducerStop>) {
-        if !self.initialize().await {
+        if !self.synchronize_changed_status().await {
             return;
         }
         loop {
@@ -318,22 +321,21 @@ impl ShowcaseProducer {
                     }
                     return;
                 }
+                () = self.sender.closed(), if self.latest.is_some() => return,
+                () = LatestFrame::wait_for_demand(self.latest.as_ref()) => {}
                 changed = self.frames.changed() => {
                     if changed.is_err() {
                         self.flush_for_stop().await;
                         return;
                     }
-                    if !self.synchronize_changed_status().await {
-                        return;
-                    }
                 }
             }
+            // Re-read the source on encoder demand so a concurrent pause,
+            // newer frame or terminal state wins over the deferred sequence.
+            if !self.synchronize_changed_status().await {
+                return;
+            }
         }
-    }
-
-    async fn initialize(&mut self) -> bool {
-        let status = self.frames.borrow_and_update().clone();
-        self.apply_status(&status, false).await
     }
 
     async fn synchronize_changed_status(&mut self) -> bool {
@@ -352,6 +354,21 @@ impl ShowcaseProducer {
             self.last_applied_pause_fence
                 .is_none_or(|applied| fence > applied)
         });
+        if let Some(latest) = &mut self.latest {
+            if status.terminal_reason.is_some() {
+                self.latch_terminal_reason(status);
+                return false;
+            }
+            if let Err(error) = latest.observe_status(
+                status,
+                new_pause_fence,
+                self.last_forwarded_sequence.is_none(),
+            ) {
+                *lock_unpoisoned(&self.terminal_reason) =
+                    Some(error.as_reason(status.latest.as_ref()));
+                return false;
+            }
+        }
         if new_pause_fence && self.last_forwarded_sequence.is_none() {
             // A pause predating the recorder's first sample has no media to close.
             self.last_applied_pause_fence = status.pause_sequence_fence;
@@ -386,9 +403,13 @@ impl ShowcaseProducer {
                 GuaranteedFrameSend::ReceiverClosed => return false,
             }
         } else {
+            if let Some(latest) = &mut self.latest
+                && latest.defer(self.last_forwarded_sequence, guaranteed)
+            {
+                return true;
+            }
             let sent = if guaranteed {
-                send_latest_guaranteed(status, &self.sender, &mut self.last_forwarded_sequence)
-                    .await
+                self.forward_final_frame(status).await
             } else {
                 if let Err(error) = send_latest(
                     status,
@@ -411,11 +432,23 @@ impl ShowcaseProducer {
         true
     }
 
+    async fn forward_final_frame(&mut self, status: &LiveObservationStatus) -> GuaranteedFrameSend {
+        send_latest_guaranteed(
+            status,
+            &self.sender,
+            &mut self.last_forwarded_sequence,
+            &self.backpressure,
+        )
+        .await
+    }
+
     async fn enter_pause(&mut self, status: &LiveObservationStatus) -> bool {
-        if send_latest_guaranteed(status, &self.sender, &mut self.last_forwarded_sequence).await
-            == GuaranteedFrameSend::ReceiverClosed
-            || !send_pause_boundary(&self.sender).await
+        if self.latest.is_none()
+            && self.forward_final_frame(status).await == GuaranteedFrameSend::ReceiverClosed
         {
+            return false;
+        }
+        if !send_pause_boundary(&self.sender).await {
             return false;
         }
         self.paused = true;
@@ -497,6 +530,7 @@ struct ShowcaseSegment {
 #[derive(Clone)]
 struct ShowcaseProgress {
     backpressure: Arc<RecordingBackpressureTracker>,
+    latest: Option<Arc<latest_frame::EncoderProgress>>,
     input: Option<InputTimeline>,
     segments: Vec<ShowcaseSegment>,
     current_partial: Option<PathBuf>,
@@ -506,6 +540,7 @@ struct ShowcaseProgress {
 impl Default for ShowcaseProgress {
     fn default() -> Self {
         Self {
+            latest: None,
             backpressure: Arc::new(RecordingBackpressureTracker::new(
                 2,
                 30,
@@ -633,6 +668,28 @@ impl ShowcaseRecorder {
         audio: Option<Box<dyn RecorderAudioFactory>>,
         startup_cancelled: StartCancellation,
     ) -> Result<Self, (ShowcaseError, Value)> {
+        let policy = std::env::var_os("DCC_CUA_RECORDING_FRAME_POLICY");
+        Self::start_with_frame_policy(
+            frames,
+            output_dir,
+            fps,
+            authorization,
+            audio,
+            startup_cancelled,
+            policy.as_ref().map(|value| value.to_str().unwrap_or("")),
+        )
+        .await
+    }
+
+    async fn start_with_frame_policy(
+        frames: watch::Receiver<LiveObservationStatus>,
+        output_dir: &str,
+        fps: u32,
+        authorization: Option<Arc<RecordingAuthorization>>,
+        audio: Option<Box<dyn RecorderAudioFactory>>,
+        startup_cancelled: StartCancellation,
+        policy: Option<&str>,
+    ) -> Result<Self, (ShowcaseError, Value)> {
         let authorization = authorization.map(RecordingAuthorization::recording_local);
         if audio.is_some() && authorization.is_none() {
             return Err((
@@ -654,10 +711,17 @@ impl ShowcaseRecorder {
             }
         }
         let path = Path::new(output_dir).join("showcase.mp4");
-        let queue_slots = frames
-            .borrow()
-            .latest()
-            .map_or(2, |frame| recording_queue_slots(frame.bgra().len(), fps));
+        let latest = latest_frame::requested(policy, authorization.is_some(), audio.is_some())
+            .map_err(|error| (error, json!({"active":false,"finalized":false})))?
+            .then(LatestFrame::default);
+        let queue_slots = if latest.is_some() {
+            1
+        } else {
+            frames
+                .borrow()
+                .latest()
+                .map_or(2, |frame| recording_queue_slots(frame.bgra().len(), fps))
+        };
         let (frame_sender, frame_receiver) = mpsc::channel(queue_slots);
         let (ready_sender, ready_receiver) = oneshot::channel();
         let (stop_producer, stop_requested) = oneshot::channel::<ShowcaseProducerStop>();
@@ -676,6 +740,7 @@ impl ShowcaseRecorder {
         ));
         let progress = Arc::new(Mutex::new(ShowcaseProgress {
             backpressure: Arc::clone(&backpressure),
+            latest: latest.as_ref().map(|input| Arc::clone(&input.encoder)),
             input,
             ..Default::default()
         }));
@@ -741,6 +806,7 @@ impl ShowcaseRecorder {
         let producer = tokio::spawn(
             ShowcaseProducer {
                 backpressure,
+                latest,
                 frames,
                 sender: frame_sender,
                 last_forwarded_sequence: None,
@@ -864,6 +930,10 @@ impl ShowcaseRecorder {
                 })
             };
         state["backpressure"] = progress.backpressure.snapshot().to_json();
+        if let Some(latest) = &progress.latest {
+            state["frame_policy"] = json!("latest");
+            state["pending_frames_replaced"] = json!(latest.replaced());
+        }
         if let Some(audio) = progress.audio {
             state["audio"] = audio;
         }
@@ -1024,9 +1094,10 @@ fn send_latest(
     if last_forwarded_sequence.is_some_and(|sequence| frame.sequence() <= sequence) {
         return Ok(false);
     }
-    match sender.try_send(ShowcaseProducerEvent::Frame(Arc::clone(&frame))) {
-        Ok(()) => {
+    match sender.try_reserve() {
+        Ok(permit) => {
             backpressure.record_enqueued();
+            permit.send(ShowcaseProducerEvent::Frame(Arc::clone(&frame)));
         }
         Err(mpsc::error::TrySendError::Full(_)) => {
             backpressure.record_queue_full()?;
@@ -1042,6 +1113,7 @@ async fn send_latest_guaranteed(
     status: &LiveObservationStatus,
     sender: &mpsc::Sender<ShowcaseProducerEvent>,
     last_forwarded_sequence: &mut Option<u64>,
+    backpressure: &RecordingBackpressureTracker,
 ) -> GuaranteedFrameSend {
     let Some(frame) = status.latest() else {
         return GuaranteedFrameSend::NoNewFrame;
@@ -1050,13 +1122,11 @@ async fn send_latest_guaranteed(
         return GuaranteedFrameSend::NoNewFrame;
     }
     let sequence = frame.sequence();
-    if sender
-        .send(ShowcaseProducerEvent::Frame(frame))
-        .await
-        .is_err()
-    {
+    let Ok(permit) = sender.reserve().await else {
         return GuaranteedFrameSend::ReceiverClosed;
-    }
+    };
+    backpressure.record_enqueued();
+    permit.send(ShowcaseProducerEvent::Frame(frame));
     *last_forwarded_sequence = Some(sequence);
     GuaranteedFrameSend::Forwarded
 }
@@ -1154,6 +1224,11 @@ fn encode_frames_with_audio_cancelled(
         frame: first,
         resumed_acknowledgement: first_frame_acknowledgement,
     } = receive_first_frame(&mut frames, &startup_cancelled)?;
+    let (backpressure_tracker, latest) = {
+        let progress = lock_unpoisoned(progress);
+        (Arc::clone(&progress.backpressure), progress.latest.clone())
+    };
+    backpressure_tracker.record_dequeued();
     let first_admission = authorization
         .map(RecordingAuthorization::admit)
         .transpose()
@@ -1247,7 +1322,6 @@ fn encode_frames_with_audio_cancelled(
         lock_unpoisoned(progress).audio =
             Some(json!({"mode":"target_process_tree","worker":owner.evidence()}));
     }
-    let backpressure_tracker = Arc::clone(&lock_unpoisoned(progress).backpressure);
     let _ = ready.send(Ok(EncodedFirstFrameEvidence::from_frame(&first)));
 
     let mut frame_count = 1_u64;
@@ -1262,7 +1336,16 @@ fn encode_frames_with_audio_cancelled(
     let mut media_anchor_ms = 0_u64;
     let mut media_duration_ms = 0_u64;
     let video_result = (|| -> ShowcaseResult<()> {
-        while let Some(event) = frames.blocking_recv() {
+        loop {
+            if let Some(latest) = &latest {
+                latest.complete(source_sequence);
+            }
+            let Some(event) = frames.blocking_recv() else {
+                break;
+            };
+            if matches!(&event, ShowcaseProducerEvent::Frame(_)) {
+                backpressure_tracker.record_dequeued();
+            }
             if startup_cancelled() {
                 *lock_unpoisoned(terminal_reason) =
                     Some(json!({"code":"recording_startup_cancelled"}));
@@ -1376,7 +1459,6 @@ fn encode_frames_with_audio_cancelled(
                     }
                 }
                 ShowcaseProducerEvent::Frame(frame) => {
-                    backpressure_tracker.record_dequeued();
                     if active_segment.is_none() {
                         return Err(capture_error(
                             "showcase received an unacknowledged frame while paused",
@@ -1547,6 +1629,10 @@ fn encode_frames_with_audio_cancelled(
         "convert_and_encode": encoding.report(),
         "manifest_and_mux": mux.report(),
     });
+    if let Some(latest) = latest {
+        capture_provenance["frame_delivery"]["frame_policy"] = json!("latest");
+        capture_provenance["frame_delivery"]["pending_frames_replaced"] = json!(latest.replaced());
+    }
     let timeline = lock_unpoisoned(progress).input.take();
     if let Some(timeline) = timeline {
         capture_provenance["input_timeline"] = timeline.finish(path)?;
