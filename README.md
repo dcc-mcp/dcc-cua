@@ -7,6 +7,8 @@
 </p>
 
 # dcc-cua
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-dcc-mcp-dcc-cua-8bb2b9b1/badge.svg)](https://www.tensorblock.co/mcp/servers/github-dcc-mcp-dcc-cua-8bb2b9b1)
+
 
 Cross-platform Computer Use Automation runtime and CLI, backed by the
 open-source [CUA SDK](https://github.com/trycua/cua).
