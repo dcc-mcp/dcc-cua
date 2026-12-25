@@ -18,12 +18,13 @@ before running. It does not read credentials or desktop CLI profiles.
 Usage:
   DCC_CUA_BENCH_BINARY=/path/to/dcc-cua DCC_CUA_ACTION_PROFILE=1 \
     python measure_action_latency.py --pid PID --hwnd HWND \
-      --pads 'x1,y1;x2,y2;...' --rounds 6 --output result.json
+      --pads 'x1,y1;x2,y2;...;x6,y6' --cycles 6 --output result.json
 """
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import statistics
 import subprocess
@@ -32,6 +33,13 @@ from pathlib import Path
 
 DEFAULT_BINARY = "dcc-cua"
 RESPONSE_PROJECTION = "full"
+PAD_COUNT = 6
+HOST_PHASES = (
+    "returned", "session_authorization", "input_queue", "batch_lease", "pre_dispatch",
+    "overlay_yield", "overlay_restore", "native_action", "post_wait", "post_observation",
+    "initial_target", "capture_exclusion", "validation_capture", "target_refresh",
+    "publication_target", "publication_capture", "verification", "pixel_projection",
+)
 
 
 def binary_path() -> str:
@@ -56,7 +64,7 @@ class Mcp:
             "clientInfo": {"name": "dcc-cua-action-latency", "version": "1.0"},
         })
         if not isinstance(init.get("protocolVersion"), str):
-            raise RuntimeError(f"MCP initialize failed: {init}")
+            raise RuntimeError("MCP initialize failed")
         self.notify("notifications/initialized")
 
     def notify(self, method: str, params: dict | None = None) -> None:
@@ -83,7 +91,7 @@ class Mcp:
                 continue
             elapsed_ms = (time.perf_counter() - started) * 1000
             if "error" in resp:
-                raise RuntimeError(resp["error"])
+                raise RuntimeError("MCP request failed")
             return resp["result"], elapsed_ms
 
     def rpc(self, method: str, params: dict | None = None) -> dict:
@@ -99,6 +107,8 @@ class Mcp:
         payload = {"jsonrpc": "2.0", "id": self.seq, "method": "tools/call",
                    "params": {"name": tool, "arguments": arguments or {}}}
         result, elapsed_ms = self.send(payload)
+        if result.get("isError"):
+            raise RuntimeError(f"{tool} returned an error")
         body = result.get("structuredContent")
         if body is None:
             text = next(
@@ -106,6 +116,10 @@ class Mcp:
                 "{}",
             )
             body = json.loads(text)
+        if tool == "dcc_cua_task_call" and body.get("success") is not False:
+            if not any(block.get("type") == "image" and block.get("mimeType") == "image/png"
+                       and block.get("data") for block in result.get("content", [])):
+                raise RuntimeError("full response missing the PNG readback")
         return body, elapsed_ms
 
     def close(self, task_id: str | None = None) -> None:
@@ -121,20 +135,14 @@ class Mcp:
             self.p.kill()
 
 
-def percentile(values: list[float], q: float) -> float:
-    ordered = sorted(values)
-    index = round((len(ordered) - 1) * q)
-    return ordered[max(0, min(len(ordered) - 1, index))]
-
-
 def summarize(samples: list[float]) -> dict:
     if not samples:
         return {}
     return {
         "n": len(samples),
         "min_ms": round(min(samples), 1),
-        "p50_ms": round(percentile(samples, 0.5), 1),
-        "p95_ms": round(percentile(samples, 0.95), 1),
+        "p50_ms": round(statistics.median(samples), 1),
+        "p95_ms": round(sorted(samples)[math.ceil(len(samples) * 0.95) - 1], 1),
         "max_ms": round(max(samples), 1),
         "mean_ms": round(statistics.mean(samples), 1),
     }
@@ -156,7 +164,15 @@ def start_window_task(mcp: Mcp, pid: int, hwnd: int) -> str:
         }],
     })
     if not body.get("ok"):
-        raise RuntimeError(f"start_task refused: {body}")
+        raise RuntimeError("start_task refused")
+    target = body.get("target") or {}
+    version = body.get("runtime_version")
+    if (body.get("provider") != "dcc-cua" or not isinstance(version, str) or not version.strip()
+            or not isinstance(target, dict)
+            or target.get("process_id") != pid or target.get("window_handle") != hwnd):
+        mcp.call("stop_task", {"task_id": body["task_id"]})
+        raise RuntimeError("start_task did not bind the requested runtime and exact window")
+    print(f"provider=dcc-cua runtime_version={version} PID={pid} HWND={hwnd}", flush=True)
     return body["task_id"]
 
 
@@ -164,8 +180,7 @@ def phase_deltas(before: dict, after: dict) -> dict:
     a = before.get("action_profile") or {}
     b = after.get("action_profile") or {}
     out = {}
-    for key in ("returned", "pre_dispatch", "input_queue", "native_action",
-                "post_wait", "post_observation", "verification", "pixel_projection"):
+    for key in HOST_PHASES:
         ca = a.get(key, {}).get("count", 0)
         cb = b.get(key, {}).get("count", 0)
         na = a.get(key, {}).get("total_ns", 0)
@@ -179,29 +194,69 @@ def phase_deltas(before: dict, after: dict) -> dict:
     return out
 
 
-def post_observation_id(body: dict, mode: str, round_index: int) -> str:
-    if not body.get("success"):
-        raise RuntimeError(f"{mode} failed at round {round_index}: {json.dumps(body)[:800]}")
+def post_observation_id(body: dict, mode: str, round_index: int, previous: str) -> str:
+    if body.get("success") is not True or body.get("observation_required"):
+        raise RuntimeError(f"{mode} failed at round {round_index}")
+    if mode == "batch":
+        results = body.get("results") or []
+        if (body.get("completed_steps") != PAD_COUNT or len(results) != PAD_COUNT
+                or any(step.get("step_index") != index or step.get("success") is not True
+                       for index, step in enumerate(results))):
+            raise RuntimeError(f"incomplete or unordered batch receipt at round {round_index}")
     snapshot = body.get("post_snapshot") or {}
-    if snapshot.get("success") is False or not snapshot.get("observation_id"):
-        raise RuntimeError(
-            f"{mode} post_snapshot failed at round {round_index}: {json.dumps(snapshot)[:800]}"
-        )
-    return snapshot["observation_id"]
+    obs = snapshot.get("observation_id")
+    if (snapshot.get("success") is not True or not isinstance(obs, str)
+            or not obs or obs == previous):
+        raise RuntimeError(f"{mode} missing fresh post_snapshot at round {round_index}")
+    return obs
+
+
+def verify_events(events: list[dict], modes: dict) -> dict:
+    """Validate the fixture's entire trusted event stream, independently of Host receipts."""
+    if len(events) != 2 * sum(mode["clicks"] for mode in modes.values()):
+        raise ValueError("missing or extra target events")
+    previous = -1
+    offset = 0
+    verified = {}
+    for name, mode in modes.items():
+        spans = []
+        for click in range(mode["clicks"]):
+            pad = click % PAD_COUNT + 1
+            for kind in ("pointerdown", "click"):
+                event = events[offset]
+                stamp = event.get("t_ms")
+                if (event.get("type") != kind or type(event.get("pad")) is not int
+                        or event["pad"] != pad
+                        or event.get("trusted") is not True
+                        or type(stamp) not in (float, int) or not math.isfinite(stamp)
+                        or stamp < 0 or stamp < previous):
+                    raise ValueError(f"{name} invalid target event at index {offset}")
+                if kind == "pointerdown" and pad == 1:
+                    first_down = stamp
+                if kind == "click" and pad == PAD_COUNT:
+                    spans.append(stamp - first_down)
+                previous = stamp
+                offset += 1
+        verified[name] = {"ordered_clicks": mode["clicks"], "six_pad_span_ms": summarize(spans)}
+    return verified
 
 
 def run_mode(mcp: Mcp, tid: str, pads: list[tuple[int, int]], mode: str,
              rounds: int, delay_ms: int) -> dict:
-    snap, _ = mcp.call("dcc_cua_task_call", {
+    snap, snapshot_ms = mcp.call("dcc_cua_task_call", {
         "task_id": tid, "method": "snapshot", "params": {},
         "response_projection": RESPONSE_PROJECTION,
     })
     obs = snap.get("observation_id")
-    if not obs:
-        raise RuntimeError(f"initial snapshot failed: {snap}")
+    if not isinstance(obs, str) or not obs or snap.get("success") is False:
+        raise RuntimeError("initial snapshot failed")
     before, _ = mcp.call("dcc_cua_metrics", {})
     samples = []
+    cycle_times = []
+    calls_per_cycle = PAD_COUNT if mode == "serial" else 1
     for i in range(rounds):
+        if i % calls_per_cycle == 0:
+            cycle_start = time.perf_counter()
         idx = i % len(pads)
         if mode == "serial":
             x, y = pads[idx]
@@ -221,8 +276,7 @@ def run_mode(mcp: Mcp, tid: str, pads: list[tuple[int, int]], mode: str,
             body, elapsed = mcp.call("dcc_cua_task_call", args)
         else:
             actions = []
-            for j in range(len(pads)):
-                x, y = pads[(idx + j) % len(pads)]
+            for x, y in pads:
                 actions.append({"action": "click", "x": x, "y": y,
                                 "input_kind": "raw_input", "intent": "ordinary_edit",
                                 "delivery_mode": "foreground", "modifiers": []})
@@ -236,21 +290,30 @@ def run_mode(mcp: Mcp, tid: str, pads: list[tuple[int, int]], mode: str,
                     "post_snapshot": {"mode": "full"},
                 },
             })
-        obs = post_observation_id(body, mode, i)
+        obs = post_observation_id(body, mode, i, obs)
         samples.append(elapsed)
+        if (i + 1) % calls_per_cycle == 0:
+            cycle_times.append((time.perf_counter() - cycle_start) * 1000)
     after, _ = mcp.call("dcc_cua_metrics", {})
+    phases = phase_deltas(before, after)
+    clicks = rounds if mode == "serial" else rounds * len(pads)
+    if "action_profile" in before or "action_profile" in after:
+        for key, expected in (("returned", rounds), ("native_action", clicks),
+                              ("post_observation", rounds)):
+            if phases.get(key, {}).get("count") != expected:
+                raise RuntimeError(f"{mode} unexpected {key} count in Host profile")
     return {
         "mode": mode,
         "post_snapshot_delay_ms": delay_ms,
         "response_projection": RESPONSE_PROJECTION,
         "rounds": rounds,
-        "clicks": rounds if mode == "serial" else rounds * len(pads),
+        "clicks": clicks,
+        "initial_snapshot_ms": round(snapshot_ms, 1),
+        "six_pad_wall_ms": summarize(cycle_times),
         "rpc_ms": samples,
         "rpc_summary": summarize(samples),
         "total_rpc_ms": round(sum(samples), 1),
-        "host_phases": phase_deltas(before, after),
-        "task_methods": after.get("task_methods"),
-        "observations": after.get("observations"),
+        "host_phases": phases,
     }
 
 
@@ -259,8 +322,8 @@ def parse_pads(raw: str) -> list[tuple[int, int]]:
     for token in raw.split(";"):
         x, y = token.split(",")
         pads.append((int(x), int(y)))
-    if not pads:
-        raise ValueError("--pads must contain at least one x,y pair")
+    if len(pads) != PAD_COUNT or len(set(pads)) != PAD_COUNT or any(min(pad) < 0 for pad in pads):
+        raise ValueError("--pads requires six distinct nonnegative centers in order")
     return pads
 
 
@@ -270,25 +333,32 @@ def main() -> None:
     ap.add_argument("--hwnd", type=int, required=True)
     ap.add_argument("--pads", required=True,
                     help="semicolon-separated x,y observation-pixel centers")
-    ap.add_argument("--rounds", type=int, default=6)
+    count = ap.add_mutually_exclusive_group()
+    count.add_argument("--rounds", type=int, default=6, help="legacy RPC count per mode")
+    count.add_argument("--cycles", type=int, help="complete six-pad runs per mode")
+    ap.add_argument("--events", type=Path, help="fresh JSONL event log written by the fixture")
     ap.add_argument("--output", required=True)
     ap.add_argument("--modes", nargs="+",
                     default=["serial0", "serial75", "batch0"],
                     choices=["serial0", "serial75", "batch0"])
     args = ap.parse_args()
-    if args.rounds < 1:
-        ap.error("--rounds must be at least 1")
-
-    pads = parse_pads(args.pads)
+    if args.rounds < 1 or (args.cycles is not None and args.cycles < 1):
+        ap.error("counts must be positive")
+    if args.pid <= 0 or args.hwnd <= 0 or len(set(args.modes)) != len(args.modes):
+        ap.error("expected a positive PID/HWND and unique modes")
+    if args.events and (args.events.exists() or args.events.resolve() == Path(args.output).resolve()):
+        ap.error("--events requires a new, separate fixture log")
+    try:
+        pads = parse_pads(args.pads)
+    except ValueError as exc:
+        ap.error(str(exc))
     mcp = Mcp(binary_path())
     tid = None
     try:
         tid = start_window_task(mcp, args.pid, args.hwnd)
         report = {
-            "schema": "dcc-cua.action-latency.v1",
-            "pid": args.pid,
-            "hwnd": args.hwnd,
-            "pads": pads,
+            "schema": "dcc-cua.action-latency.v2",
+            "target_events": None,
             "response_projection": RESPONSE_PROJECTION,
             "profile_enabled": "action_profile" in mcp.call("dcc_cua_metrics", {})[0],
             "modes": {},
@@ -296,13 +366,19 @@ def main() -> None:
         for mode in args.modes:
             delay = 75 if mode == "serial75" else 0
             kind = "batch" if mode == "batch0" else "serial"
-            result = run_mode(mcp, tid, pads, kind, args.rounds, delay)
+            rounds = args.rounds
+            if args.cycles is not None:
+                rounds = args.cycles * (PAD_COUNT if kind == "serial" else 1)
+            result = run_mode(mcp, tid, pads, kind, rounds, delay)
             report["modes"][mode] = result
             print(mode, result["rpc_summary"], result["host_phases"], flush=True)
-        Path(args.output).write_text(json.dumps(report, indent=2), encoding="utf-8")
-        print(f"wrote {args.output}")
     finally:
         mcp.close(tid)
+    if args.events:
+        with args.events.open(encoding="utf-8") as log:
+            report["target_events"] = verify_events([json.loads(line) for line in log], report["modes"])
+    Path(args.output).write_text(json.dumps(report, indent=2), encoding="utf-8")
+    print(f"wrote {args.output}")
 
 
 if __name__ == "__main__":

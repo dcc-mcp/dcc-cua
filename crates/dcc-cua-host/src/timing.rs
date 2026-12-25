@@ -26,7 +26,8 @@ pub const HOST_TIMING_SCHEMA: &str = "dcc-cua.host-request-timing.v1";
 pub enum HostTimingPhase {
     SessionPreparation,
     /// Revalidation of the task lease, interruption state and exact target
-    /// that runs after the input queue is acquired but before native input.
+    /// after acquiring the input queue. Batches check the lease separately
+    /// and record one pre-dispatch phase per attempted step.
     PreDispatch,
     RawInputQueue,
     Snapshot,
@@ -36,9 +37,19 @@ pub enum HostTimingPhase {
     ConditionWait,
     Verification,
     SessionCleanup,
+    SessionAuthorization,
+    BatchLease,
+    OverlayYield,
+    OverlayRestore,
+    InitialTarget,
+    CaptureExclusion,
+    ValidationCapture,
+    TargetRefresh,
+    PublicationTarget,
+    PublicationCapture,
 }
 
-const PHASES: [HostTimingPhase; 10] = [
+const PHASES: [HostTimingPhase; 20] = [
     HostTimingPhase::SessionPreparation,
     HostTimingPhase::PreDispatch,
     HostTimingPhase::RawInputQueue,
@@ -49,7 +60,22 @@ const PHASES: [HostTimingPhase; 10] = [
     HostTimingPhase::ConditionWait,
     HostTimingPhase::Verification,
     HostTimingPhase::SessionCleanup,
+    HostTimingPhase::SessionAuthorization,
+    HostTimingPhase::BatchLease,
+    HostTimingPhase::OverlayYield,
+    HostTimingPhase::OverlayRestore,
+    HostTimingPhase::InitialTarget,
+    HostTimingPhase::CaptureExclusion,
+    HostTimingPhase::ValidationCapture,
+    HostTimingPhase::TargetRefresh,
+    HostTimingPhase::PublicationTarget,
+    HostTimingPhase::PublicationCapture,
 ];
+
+impl HostTimingPhase {
+    /// Fixed storage bound for observers indexing by phase discriminant.
+    pub const COUNT: usize = PHASES.len();
+}
 
 /// A closed classification, independent of arbitrary method or action strings.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -93,7 +119,7 @@ pub struct HostTimingStageSummary {
 /// Sequence is process-local diagnostic correlation, not an identity or
 /// authorization token. Elapsed_ns starts when the enabled wrapper is first
 /// polled and ends after its inner future has been destroyed, before delivery
-/// to the observer. At most ten stage summaries can be emitted.
+/// to the observer. At most one summary per fixed phase is emitted.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct HostTimingSample {
     pub schema: &'static str,
@@ -183,6 +209,18 @@ struct PhaseGuard {
     returned: bool,
 }
 
+impl PhaseGuard {
+    fn start(phase: HostTimingPhase) -> Option<Self> {
+        let collector = ACTIVE_TIMING.try_with(Clone::clone).ok().flatten()?;
+        Some(Self {
+            collector,
+            phase,
+            started: now(),
+            returned: false,
+        })
+    }
+}
+
 impl Drop for PhaseGuard {
     fn drop(&mut self) {
         let returned_ns = self.returned.then(|| elapsed_ns(self.started));
@@ -193,17 +231,56 @@ impl Drop for PhaseGuard {
     }
 }
 
+/// Synchronous work, including the actual companion calls in guard setup/drop.
+pub(crate) fn measure_sync<T>(phase: HostTimingPhase, operation: impl FnOnce() -> T) -> T {
+    let Some(mut guard) = PhaseGuard::start(phase) else {
+        return operation();
+    };
+    let result = operation();
+    guard.returned = true;
+    result
+}
+
+/// Bind only the post-action readback, so unrelated snapshots and native
+/// dispatch internals cannot leak into the observation breakdown.
+#[cfg(windows)]
+pub(crate) fn pixel_observation_timer() -> dcc_cua_core::pixel_timing::PixelObservationTimer<'static>
+{
+    use dcc_cua_core::pixel_timing::{PixelObservationPhase as Pixel, PixelObservationTimer};
+
+    fn record(phase: Pixel, duration: std::time::Duration) {
+        let phase = match phase {
+            Pixel::InitialTarget => HostTimingPhase::InitialTarget,
+            Pixel::CaptureExclusion => HostTimingPhase::CaptureExclusion,
+            Pixel::ValidationCapture => HostTimingPhase::ValidationCapture,
+            Pixel::TargetRefresh => HostTimingPhase::TargetRefresh,
+            Pixel::PublicationTarget => HostTimingPhase::PublicationTarget,
+            Pixel::PublicationCapture => HostTimingPhase::PublicationCapture,
+        };
+        let _ = ACTIVE_TIMING.try_with(|collector| {
+            if let Some(collector) = collector {
+                collector
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .record(
+                        phase,
+                        Some(duration.as_nanos().try_into().unwrap_or(u64::MAX)),
+                    );
+            }
+        });
+    }
+
+    if ACTIVE_TIMING.try_with(Option::is_some).unwrap_or(false) {
+        PixelObservationTimer::new(&record)
+    } else {
+        PixelObservationTimer::default()
+    }
+}
+
 /// Measure a phase only when this task is inside an enabled request.
 pub(crate) async fn measure_phase<F: Future>(phase: HostTimingPhase, operation: F) -> F::Output {
-    let collector = ACTIVE_TIMING.try_with(Clone::clone).ok().flatten();
-    let Some(collector) = collector else {
+    let Some(mut guard) = PhaseGuard::start(phase) else {
         return operation.await;
-    };
-    let mut guard = PhaseGuard {
-        collector,
-        phase,
-        started: now(),
-        returned: false,
     };
     let result = operation.await;
     guard.returned = true;

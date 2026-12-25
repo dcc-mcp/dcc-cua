@@ -28,12 +28,7 @@ impl Counter {
 #[derive(Default)]
 pub(super) struct ActionProfile {
     requested: Counter,
-    pre_dispatch: Counter,
-    native: Counter,
-    queue: Counter,
-    post_wait: Counter,
-    post_observation: Counter,
-    verification: Counter,
+    phases: [Counter; HostTimingPhase::COUNT],
     projection: Counter,
 }
 
@@ -46,16 +41,7 @@ impl HostTimingObserver for ActionProfile {
         }
         self.requested.add(1, sample.elapsed_ns);
         for stage in sample.stages {
-            let counter = match stage.phase {
-                HostTimingPhase::PreDispatch => &self.pre_dispatch,
-                HostTimingPhase::RawInputQueue => &self.queue,
-                HostTimingPhase::NativeAction => &self.native,
-                HostTimingPhase::PostActionWait => &self.post_wait,
-                HostTimingPhase::PostObservation => &self.post_observation,
-                HostTimingPhase::Verification => &self.verification,
-                _ => continue,
-            };
-            counter.add(stage.count, stage.total_ns);
+            self.phases[stage.phase as usize].add(stage.count, stage.total_ns);
         }
     }
 }
@@ -67,11 +53,31 @@ impl ActionProfile {
     }
 
     pub(super) fn report(&self) -> Value {
-        json!({"scope":"local_host_execute_action_and_mcp_probes",
-            "returned":self.requested.summary(),"pre_dispatch":self.pre_dispatch.summary(),
-            "input_queue":self.queue.summary(),
-            "native_action":self.native.summary(),"post_wait":self.post_wait.summary(),
-            "post_observation":self.post_observation.summary(),"verification":self.verification.summary(),
-            "pixel_projection":self.projection.summary()})
+        use HostTimingPhase as Phase;
+        let summary = |phase: Phase| self.phases[phase as usize].summary();
+        json!({
+            "scope": "local_host_execute_action_and_mcp_probes",
+            "returned": self.requested.summary(),
+            "session_authorization": summary(Phase::SessionAuthorization),
+            "input_queue": summary(Phase::RawInputQueue),
+            "batch_lease": summary(Phase::BatchLease),
+            "pre_dispatch": summary(Phase::PreDispatch),
+            "overlay_yield": summary(Phase::OverlayYield),
+            "overlay_restore": summary(Phase::OverlayRestore),
+            "native_action": summary(Phase::NativeAction),
+            "post_wait": summary(Phase::PostActionWait),
+            "post_observation": summary(Phase::PostObservation),
+            "initial_target": summary(Phase::InitialTarget),
+            "capture_exclusion": summary(Phase::CaptureExclusion),
+            "validation_capture": summary(Phase::ValidationCapture),
+            "target_refresh": summary(Phase::TargetRefresh),
+            "publication_target": summary(Phase::PublicationTarget),
+            "publication_capture": summary(Phase::PublicationCapture),
+            "verification": summary(Phase::Verification),
+            "pixel_projection": self.projection.summary(),
+        })
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -1,6 +1,7 @@
 // Test-only model of OS acquisition, provider/target reads and the PNG sink.
 // The capture function, validation bodies and both publication prefixes are
 // compiled unchanged from production. No native API/Host is linked or run.
+use crate::pixel_timing::{PixelObservationPhase as PixelPhase, PixelObservationTimer};
 use rstest::rstest;
 use std::cell::RefCell;
 use std::collections::VecDeque;
@@ -249,11 +250,19 @@ fn owned_pixel_mode_switch_discards_the_pair_and_recaptures_two_strict_frames() 
             trace: vec![],
         });
         let (mut session, target) = session();
+        session.execution_fence = Some(SessionExecutionFence);
+        let phases = std::sync::Mutex::new(Vec::new());
         let result = block_on(session.capture_window_pixels_with_diagnostics(
             &target,
             PixelObservationRoute::ExplicitPixelsOnly,
             true,
+            PixelObservationTimer::new(&|phase, _| phases.lock().unwrap().push(phase)),
         ));
+        use PixelPhase::*;
+        assert_eq!(*phases.lock().unwrap(), [
+            CaptureExclusion, ValidationCapture, TargetRefresh, PublicationTarget, PublicationCapture,
+            PublicationTarget, ValidationCapture, TargetRefresh, PublicationTarget, PublicationCapture,
+        ]);
         let capture = result.expect("the original mixed-mode pair must be discarded");
         assert_eq!(session.publications, 1);
         assert_eq!(
@@ -624,12 +633,18 @@ fn opt_in_diagnostics_use_only_the_existing_two_fenced_captures() {
                 trace: vec![],
             });
             let (mut session, target) = session();
+            let phases = std::sync::Mutex::new(Vec::new());
             let captured = block_on(session.capture_window_pixels_with_diagnostics(
                 &target,
                 PixelObservationRoute::ExplicitPixelsOnly,
                 enabled,
+                PixelObservationTimer::new(&|phase, _| phases.lock().unwrap().push(phase)),
             ))
             .unwrap();
+            use PixelPhase::*;
+            assert_eq!(*phases.lock().unwrap(), [
+                ValidationCapture, TargetRefresh, PublicationTarget, PublicationCapture,
+            ]);
             assert_eq!(captured.diagnostics.is_some(), enabled);
             assert_eq!(session.publications, 1);
             assert_eq!(
@@ -653,6 +668,7 @@ fn diagnostics_cannot_enable_a_semantic_degraded_capture() {
         &target,
         PixelObservationRoute::AccessibilityUnavailableDegraded,
         true,
+        PixelObservationTimer::default(),
     ));
     assert_eq!(
         result.err().unwrap().code,
@@ -674,11 +690,16 @@ fn diagnostic_opt_in_never_publishes_after_native_instance_drift() {
                 trace: vec![],
             });
             let (mut session, target) = session();
+            let phases = std::sync::Mutex::new(Vec::new());
             let result = block_on(session.capture_window_pixels_with_diagnostics(
                 &target,
                 PixelObservationRoute::ExplicitPixelsOnly,
                 true,
+                PixelObservationTimer::new(&|phase, _| phases.lock().unwrap().push(phase)),
             ));
+            let phases = phases.into_inner().unwrap();
+            assert_eq!(phases[0], PixelPhase::ValidationCapture);
+            assert_eq!(phases.contains(&PixelPhase::PublicationCapture), sequence[0] == sequence[1]);
             assert_eq!(
                 result.err().unwrap().code,
                 ComputerUseErrorCode::StaleObservation

@@ -313,3 +313,66 @@ async fn request_timing_records_stateful_refusal_without_request_content() {
         }
     }
 }
+
+#[rstest]
+#[tokio::test]
+async fn batch_timing_stops_at_first_refusal_without_changing_the_receipt() {
+    let _queue = INPUT_QUEUE_FIXTURE.lock().await;
+    let (driver, exchanges) = observation_only_test_driver();
+    let observer = Arc::new(MemoryTimingObserver::default());
+    let action = json!({
+        "action":"move", "input_kind":"raw_input", "intent":"ordinary_edit", "x":10.0, "y":20.0
+    });
+    let request = json!({
+        "method":"execute_batch",
+        "params":{
+            "session_id":"session-1", "task_grant_id":"grant-1", "window_capability":"capability-1",
+            "observation_id":"observation-before-transition", "accessibility_state_id":"accessibility-before-transition",
+            "actions":[action, action], "settle_ms":0
+        }
+    });
+    let mut receipts = Vec::new();
+    for services in [
+        HostSecurityServices::default(),
+        HostSecurityServices::default().with_timing_observer(observer.clone()),
+    ] {
+        let mut host = cached_host_session(&driver);
+        // Inactive synthetic session: no native inventory, input or readback.
+        host.session
+            .set_synthetic_remote_lease_window_state(json!({}));
+        let mut sessions = ConnectionSessions::default();
+        sessions.windows.insert("session-1".into(), host);
+        let (receipt, _) = request_handler::handle_request_with_security_services(
+            &driver,
+            &services,
+            &mut sessions,
+            &mut Some(SnapshotTransport::BinaryFrame),
+            &mut None,
+            &Arc::new(Mutex::new(HashMap::new())),
+            serde_json::from_value(request.clone()).unwrap(),
+        )
+        .await
+        .unwrap();
+        receipts.push(receipt);
+    }
+    assert_eq!(exchanges.load(Ordering::Relaxed), 0);
+    assert_eq!(receipts[0], receipts[1]);
+    assert_eq!(receipts[0]["failed_index"], 0);
+    assert_eq!(receipts[0]["completed_steps"], 0);
+    assert_eq!(receipts[0]["observation_required"], true);
+    let samples = observer.samples.lock().unwrap();
+    assert_eq!(samples.len(), 1);
+    let count = |phase| {
+        samples[0]
+            .stages
+            .iter()
+            .find(|s| s.phase == phase)
+            .map(|s| s.count)
+    };
+    assert_eq!(count(HostTimingPhase::SessionAuthorization), Some(1));
+    assert_eq!(count(HostTimingPhase::BatchLease), Some(1));
+    assert_eq!(count(HostTimingPhase::PreDispatch), Some(1));
+    assert_eq!(count(HostTimingPhase::Verification), Some(1));
+    assert_eq!(count(HostTimingPhase::NativeAction), Some(1));
+    assert_eq!(count(HostTimingPhase::PostObservation), None);
+}

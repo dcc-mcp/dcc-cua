@@ -5,6 +5,7 @@
 //! and zero blocking I/O.
 
 use crate::AgentContext;
+use crate::timing::{HostTimingPhase as Phase, measure_sync};
 use std::borrow::Cow;
 use std::time::Duration;
 
@@ -453,7 +454,9 @@ impl<'a> OverlayYieldGuard<'a> {
         // A busy multi-window presenter can take more than one vsync to
         // hide its last patch. A timeout races the capture with restoration.
         // This is an upper bound on the handshake, never a fixed sleep.
-        let ack = buddy.yield_overlay(hwnd, Duration::from_millis(160));
+        let ack = measure_sync(Phase::OverlayYield, || {
+            buddy.yield_overlay(hwnd, Duration::from_millis(160))
+        });
         ack.yielded.then_some(Self {
             buddy,
             token: Some(ack.token),
@@ -464,7 +467,7 @@ impl<'a> OverlayYieldGuard<'a> {
 impl Drop for OverlayYieldGuard<'_> {
     fn drop(&mut self) {
         if let Some(token) = self.token.take() {
-            let _ = self.buddy.restore_overlay(token);
+            let _ = measure_sync(Phase::OverlayRestore, || self.buddy.restore_overlay(token));
         }
     }
 }

@@ -24,13 +24,20 @@ a panic.
 | --- | --- | --- |
 | request `elapsed_ns` | Entry to Host handling through evidence finalization, or destruction of that handling future | Excludes frame reading, response rewriting/writing and observer delivery |
 | `session_preparation` | Existing granted window-session construction/start call | Excludes preauthorization and final authorization; desktop-session startup is not instrumented |
-| `raw_input_queue` | Waiting for the action helper's OS-input FIFO guard | ExecuteAction and ExecuteDesktopAction only; excludes lock ownership time and other direct lock sites |
+| `session_authorization` | Session and capability lookup, task validation and interruption gate | Window action and batch handlers only. Excludes subsequent policy and lease checks |
+| `raw_input_queue` | Waiting for the action helper's OS-input FIFO guard | Includes window batches. Excludes lock ownership time and other direct lock sites |
+| `batch_lease` | Post-queue batch lease preflight | Once before the step loop |
+| `pre_dispatch` | Queued revalidation and deadline check | Per attempted step. A single action includes its post-queue lease check here |
+| `overlay_yield`, `overlay_restore` | Companion yield and restore calls | Excludes guard lifetime. Skipped calls contribute no samples |
 | `snapshot` | Explicit window/popup capture orchestration, or accessibility-only provider observation | Includes provider checks/encoding performed by that route; not a separate GPU or PNG measurement |
-| `native_action` | Existing session `perform_action` call | A driver operation including its internal checks, not just OS input injection |
+| `native_action` | Session action or individual batch step | Includes internal checks |
 | `post_action_wait` | Existing explicit post-action-delay helper | Includes its interruption checks; does not add or change a delay |
 | `post_observation` | Existing post-action accessibility or screenshot call | Does not add an observation or change its mode |
+| `initial_target`, `target_refresh`, `publication_target` | Initial availability, post-validation refresh and pre-publication identity checks | Nested inside one-shot Windows pixel readback |
+| `capture_exclusion` | Execution fence exclusion acquisition | Only with an execution fence. Excludes the time holding and releasing it |
+| `validation_capture`, `publication_capture` | Gated initial and final frames, including their native visibility checks | Nested inside one-shot Windows pixel readback. Strict retries count separately |
 | `condition_wait` | Existing `wait_for` handler or `wait_for_window` provider call | Includes polling and predicate work; retains the original deadline and cancellation rules |
-| `verification` | Existing provider `verify_state` call | Excludes image response preparation and Host evidence finalization |
+| `verification` | Provider `verify_state` or before/after window list snapshots | Excludes image response preparation and Host evidence finalization |
 | `session_cleanup` | Existing explicit window `stop_session` call | Excludes automatic idle/disconnect cleanup and desktop-session cleanup |
 
 Stages are aggregated per request in a fixed-size collector. Missing stages are
@@ -41,6 +48,12 @@ native work stopped or an effect occurred. Request outcomes `returned`, `error`
 and `dropped` describe handling, not business success, rollback or input release.
 An `Ok` response may contain a refusal, timeout, unknown effect or failed
 post-observation. Preserve and inspect the original response contract.
+
+The six Windows readback subphases report completed calls only, including
+returned errors. Cancellation is tracked by the enclosing `post_observation`
+guard. The Host observer still receives one sample after request cleanup.
+For the local MCP profile and per-mode counter deltas, see the
+[Windows click benchmark](../../benchmarks/results/action-latency-windows.md).
 
 All durations use a monotonic clock. The request total contains stage time and
 other work; stages and request totals must not be added into an end-to-end total.

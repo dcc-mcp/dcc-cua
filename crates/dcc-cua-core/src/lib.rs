@@ -24,6 +24,8 @@ pub mod macos_frame;
 mod native_task_authorization;
 mod observation;
 pub mod observation_bounds;
+#[cfg(windows)]
+pub mod pixel_timing;
 mod platform_process;
 mod policy;
 mod private_worker;
