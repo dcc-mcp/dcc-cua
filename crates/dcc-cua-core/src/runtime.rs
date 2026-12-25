@@ -114,15 +114,19 @@ pub(crate) use interactive_desktop::{
 impl ComputerUseSession {
     #[cfg(windows)]
     fn action_uses_local_window_coordinates(action: &ComputerUseAction) -> bool {
-        action.input_backend_id.is_some()
-            || action.action == "move"
-            || uses_windows_local_foreground_path(action)
+        action.input_backend_id.is_some() || uses_windows_local_foreground_path(action)
     }
 
     #[cfg(not(windows))]
-    fn action_uses_local_window_coordinates(_action: &ComputerUseAction) -> bool {
-        _action.input_backend_id.is_some()
-            || (cfg!(not(target_os = "macos")) && _action.action == "move")
+    fn action_uses_local_window_coordinates(action: &ComputerUseAction) -> bool {
+        // On Linux X11, Driver 0.86.0's window-bound click(button="none")
+        // ignores delivery_mode="foreground" and refuses occluded targets as
+        // a background virtual-pointer hover. Route foreground move through
+        // the windowless overlay hover branch to preserve pre-0.86.0 parity.
+        action.input_backend_id.is_some()
+            || (cfg!(target_os = "linux")
+                && action.action == "move"
+                && action.delivery_mode.as_deref() == Some("foreground"))
     }
 
     #[cfg(windows)]
@@ -1159,11 +1163,13 @@ impl ComputerUseDriver {
     }
 
     pub async fn screen_size(&self) -> ComputerUseResult<Value> {
-        self.call_tool_value("get_screen_size", json!({})).await
+        self.call_tool_value("get_desktop_state", json!({"metadata_only": "display"}))
+            .await
     }
 
     pub async fn cursor_position(&self) -> ComputerUseResult<Value> {
-        self.call_tool_value("get_cursor_position", json!({})).await
+        self.call_tool_value("get_desktop_state", json!({"metadata_only": "pointer"}))
+            .await
     }
 
     async fn call_tool_value(&self, name: &str, arguments: Value) -> ComputerUseResult<Value> {
@@ -1575,7 +1581,7 @@ async fn disable_session_marker_without_cleanup(
     }
     let result = call_driver_tool(
         &driver.driver,
-        "set_agent_cursor_enabled",
+        "set_agent_cursor",
         json!({"session": session_id, "enabled": false}).to_string(),
         context,
     )
@@ -1595,16 +1601,13 @@ async fn enable_session_marker_without_cleanup(
 
     let result = call_driver_tool(
         &driver.driver,
-        "set_agent_cursor_enabled",
-        json!({"session": session_id, "enabled": true}).to_string(),
-        context,
-    )
-    .await?;
-    ensure_tool_ok(context, &result)?;
-    let result = call_driver_tool(
-        &driver.driver,
-        "set_agent_cursor_motion",
-        json!({"session": session_id, "glide_duration_ms": CURSOR_GLIDE_MS}).to_string(),
+        "set_agent_cursor",
+        json!({
+            "session": session_id,
+            "enabled": true,
+            "motion": {"glide_duration_ms": CURSOR_GLIDE_MS},
+        })
+        .to_string(),
         context,
     )
     .await?;
@@ -1690,6 +1693,7 @@ pub struct ComputerUseSession {
     target: Option<WindowTarget>,
     pub(crate) observation: Option<ComputerUseObservation>,
     pub(crate) latest_target_frame_digest: Option<u64>,
+    pub(crate) latest_target_frame_png: Option<(String, Vec<u8>)>,
     /// Full accessibility root from the most recent snapshot, retained for
     /// semantic-action authorization. Cleared whenever observations are
     /// invalidated, so actions never authorize against a stale tree.

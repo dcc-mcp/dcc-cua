@@ -218,6 +218,56 @@ async fn native_sdk_advertises_bounded_full_observation_shape() {
     }
 }
 
+/// Driver 0.86.0 (contract 0.10.0) consolidated desktop tools, replacing
+/// `hotkey`, `move_cursor`, `zoom`, `get_screen_size`, `get_cursor_position`,
+/// and the split cursor setters.
+#[rstest]
+#[tokio::test]
+async fn sdk_exposes_086_consolidated_tools_and_retires_legacy_ones() {
+    let inventory = native_sdk_inventory().await;
+    for (tool, fields) in [
+        (
+            "set_agent_cursor",
+            &["session", "enabled", "motion", "theme"][..],
+        ),
+        ("get_desktop_state", &["metadata_only"][..]),
+        ("press_key", &["key", "modifiers"][..]),
+        ("click", &["button", "count"][..]),
+    ] {
+        let schema = tool_schema_from_inventory(&inventory, tool).unwrap();
+        for field in fields {
+            assert!(schema["properties"].get(*field).is_some(), "{tool}.{field}");
+        }
+    }
+    let metadata_enum =
+        tool_schema_from_inventory(&inventory, "get_desktop_state").unwrap()["properties"]
+            ["metadata_only"]["enum"]
+            .clone();
+    for mode in ["display", "pointer"] {
+        assert!(
+            metadata_enum
+                .as_array()
+                .is_some_and(|values| values.contains(&json!(mode))),
+            "missing get_desktop_state.metadata_only={mode}: {metadata_enum}"
+        );
+    }
+    for retired in [
+        "hotkey",
+        "move_cursor",
+        "zoom",
+        "get_screen_size",
+        "get_cursor_position",
+        "set_agent_cursor_enabled",
+        "set_agent_cursor_motion",
+        "set_agent_cursor_theme",
+    ] {
+        assert!(
+            tool_schema_from_inventory(&inventory, retired).is_err(),
+            "retired tool {retired} unexpectedly present in 0.86.0 inventory"
+        );
+    }
+}
+
 /// Adjacent native menu calls keep the public owner/path shape. The trusted
 /// `_session_id` is injected separately by the embedded SDK, not its public schema.
 #[rstest]
@@ -243,4 +293,138 @@ async fn native_sdk_accepts_exact_menu_request_shape() {
             "unmapped menu requirement: {required}"
         );
     }
+}
+
+/// Real embedded SDK regression check for Driver 0.86.0 hover semantics:
+/// window-bound `click(button="none", pid, window_id)` enters window target
+/// resolution and SnapshotStore screenshot validation, whereas windowless
+/// overlay hover (`click(button="none", scope="window", x, y)`) bypasses both.
+#[rstest]
+#[tokio::test]
+async fn embedded_sdk_hover_overlay_bypasses_window_and_screenshot_gates() {
+    let driver =
+        cua_driver_sdk::CuaDriver::try_create_for_host(cua_driver_sdk::DriverHostOptions {
+            cursor: cursor_overlay::CursorConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            host_owns_permission_ux: true,
+            host_bundle_id: None,
+            prepare_desktop_environment: false,
+            register_host_tools: None,
+            authorization_host: None,
+            activity_observer: None,
+        })
+        .expect("embedded sdk driver");
+
+    let window_bound = driver
+        .call_tool(
+            "click".into(),
+            json!({
+                "session": "hover-contract-test",
+                "pid": 42,
+                "window_id": 77,
+                "x": 64.0,
+                "y": 48.0,
+                "button": "none",
+                "delivery_mode": "background",
+            })
+            .to_string(),
+        )
+        .await
+        .expect("window-bound hover call returns structured refusal");
+    assert!(
+        window_bound.is_error,
+        "window-bound hover without an SDK screenshot/window must fail in 0.86.0: {window_bound:?}"
+    );
+    let window_bound_structured = window_bound
+        .structured_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .unwrap_or(Value::Null);
+    let window_bound_code = window_bound_structured["code"]
+        .as_str()
+        .or_else(|| window_bound_structured["refusal"]["code"].as_str());
+    #[cfg(target_os = "linux")]
+    if window_bound_code == Some("security_prompt_protected")
+        && window_bound_structured["refusal"]["owner"].as_str()
+            == Some("linux_security_prompt_enumeration_unavailable")
+    {
+        // Headless Linux CI has no display server for upstream's window
+        // enumeration guard, so every `click` call fails closed before
+        // reaching window binding or SnapshotStore.
+        let overlay = driver
+            .call_tool(
+                "click".into(),
+                json!({
+                    "session": "hover-contract-test",
+                    "scope": "window",
+                    "x": 164.0,
+                    "y": 248.0,
+                    "button": "none",
+                })
+                .to_string(),
+            )
+            .await
+            .expect("windowless overlay hover call returns structured refusal");
+        assert!(overlay.is_error, "{overlay:?}");
+        let overlay_structured = overlay
+            .structured_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .unwrap_or(Value::Null);
+        assert_eq!(
+            overlay_structured["refusal"]["code"].as_str(),
+            Some("security_prompt_protected"),
+            "unexpected headless Linux refusal payload: {overlay:?}"
+        );
+        assert_eq!(
+            overlay_structured["refusal"]["owner"].as_str(),
+            Some("linux_security_prompt_enumeration_unavailable"),
+            "unexpected headless Linux refusal owner: {overlay:?}"
+        );
+        return;
+    }
+    assert!(
+        matches!(
+            window_bound_code,
+            Some("screenshot_context_missing" | "window_target_not_found")
+        ),
+        "unexpected refusal payload: {window_bound:?}"
+    );
+
+    let overlay = driver
+        .call_tool(
+            "click".into(),
+            json!({
+                "session": "hover-contract-test",
+                "scope": "window",
+                "x": 164.0,
+                "y": 248.0,
+                "button": "none",
+            })
+            .to_string(),
+        )
+        .await
+        .expect("windowless overlay hover call returns result");
+    let overlay_structured = overlay
+        .structured_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .unwrap_or(Value::Null);
+    assert_ne!(
+        overlay_structured["code"],
+        json!("screenshot_context_missing"),
+        "windowless overlay hover must bypass SnapshotStore: {overlay:?}"
+    );
+    assert_ne!(
+        overlay_structured["code"],
+        json!("window_target_not_found"),
+        "windowless overlay hover must not require window binding: {overlay:?}"
+    );
+    #[cfg(not(target_os = "macos"))]
+    assert!(
+        !overlay.is_error,
+        "windowless overlay hover must succeed without a screenshot: {overlay:?}"
+    );
 }

@@ -17,6 +17,7 @@ mod banner;
 mod browser;
 pub(super) use browser::BROWSER_TOOL_CALL_TIMEOUT;
 mod capture_preparation;
+mod cursor_tool;
 mod error_contracts;
 mod native_recording;
 #[cfg(any(windows, test))]
@@ -157,6 +158,7 @@ impl ComputerUseSession {
             target: None,
             observation: None,
             latest_target_frame_digest: None,
+            latest_target_frame_png: None,
             last_accessibility_snapshot: None,
             diff_baseline: None,
             sdk_element_tokens: None,
@@ -885,6 +887,7 @@ impl ComputerUseSession {
         }
         self.observation = None;
         self.latest_target_frame_digest = None;
+        self.latest_target_frame_png = None;
         self.last_accessibility_snapshot = None;
         // Action authorization state is discarded, but the diff baseline is
         // deliberately preserved so a follow-up snapshot can still be
@@ -1351,92 +1354,6 @@ impl ComputerUseSession {
             .await?;
         let state = super::session_status::window_session_state(lifecycle, &self.session_id)?;
         Ok(attach_banner_status(state, self.banner_status()))
-    }
-
-    /// Control or inspect the visible CUA mouse marker for this session.
-    pub async fn cursor_tool(&mut self, name: &str, arguments: Value) -> ComputerUseResult<Value> {
-        if !cursor_tool_allowed(name) {
-            return Err(ComputerUseError::new(
-                ComputerUseErrorCode::InvalidAction,
-                format!("cursor tool {name:?} is not exposed by this host"),
-            ));
-        }
-        validate_native_tool_request(name, &arguments)?;
-        let mut object = arguments.as_object().cloned().ok_or_else(|| {
-            ComputerUseError::new(
-                ComputerUseErrorCode::InvalidAction,
-                "cursor tool arguments must be a JSON object",
-            )
-        })?;
-        if object.contains_key("session") {
-            return Err(ComputerUseError::new(
-                ComputerUseErrorCode::InvalidAction,
-                "cursor tool session is host-owned",
-            ));
-        }
-        let moves_cursor = name == "move_cursor";
-        if moves_cursor {
-            validate_window_cursor_move(&object)?;
-        }
-        let enabled = if name == "set_agent_cursor_enabled" {
-            Some(
-                object
-                    .get("enabled")
-                    .and_then(Value::as_bool)
-                    .ok_or_else(|| {
-                        ComputerUseError::new(
-                            ComputerUseErrorCode::InvalidAction,
-                            "set_agent_cursor_enabled requires enabled",
-                        )
-                    })?,
-            )
-        } else {
-            None
-        };
-        self.ensure_active()?;
-        let input_availability = if moves_cursor {
-            self.require_observed_input_available()
-        } else {
-            Ok(())
-        };
-        gated_cursor_operation(
-            moves_cursor,
-            || input_availability,
-            || async move {
-                let target = if moves_cursor {
-                    self.preflight_mutating_bound_tool().await?
-                } else {
-                    self.revalidate_observed_target().await?
-                };
-                if moves_cursor {
-                    map_window_cursor_move(&mut object, &target)?;
-                }
-                let result = if moves_cursor {
-                    let result = self
-                        .call_mutating_bound_tool_without_refresh(name, Value::Object(object))
-                        .await;
-                    let result = self.finish_observation_sensitive_attempt(result)?;
-                    self.require_observed_target_available().await?;
-                    if let Err(error) = self.require_observed_input_available() {
-                        return Err(interactive_desktop::mark_post_dispatch_known_error(error));
-                    }
-                    serde_json::from_str(&result.raw_json).map_err(|error| {
-                        ComputerUseError::new(
-                            ComputerUseErrorCode::BackendUnavailable,
-                            format!("CUA {name} returned invalid JSON: {error}"),
-                        )
-                    })?
-                } else {
-                    self.call_bound_tool_value(name, Value::Object(object))
-                        .await?
-                };
-                if let Some(enabled) = enabled {
-                    self.marker.visible = enabled;
-                }
-                Ok(result)
-            },
-        )
-        .await
     }
 
     /// Explicitly approve pixel fallback after the window accessibility ladder is exhausted.

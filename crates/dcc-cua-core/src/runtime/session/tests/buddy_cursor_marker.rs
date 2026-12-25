@@ -42,7 +42,7 @@ async fn a_confirmed_companion_can_take_over_and_fall_back_in_the_same_session()
             .lock()
             .unwrap()
             .iter()
-            .any(|name| name == "set_agent_cursor_enabled")
+            .any(|name| name == "set_agent_cursor")
     );
 }
 
@@ -59,10 +59,7 @@ async fn disable_session_marker_propagates_tool_failure_and_cleans_up_session() 
     let recorded = names.lock().expect("read remote tool names").clone();
     assert_eq!(
         recorded,
-        vec![
-            "set_agent_cursor_enabled".to_string(),
-            "end_session".to_string()
-        ]
+        vec!["set_agent_cursor".to_string(), "end_session".to_string()]
     );
 }
 
@@ -90,7 +87,7 @@ async fn live_delegate_failure_keeps_session_active_and_retryable() {
         !recorded.iter().any(|name| name == "end_session"),
         "live handoff must never end the active upstream session: {recorded:?}"
     );
-    assert_eq!(recorded, vec!["set_agent_cursor_enabled".to_string()]);
+    assert_eq!(recorded, vec!["set_agent_cursor".to_string()]);
 }
 
 #[rstest]
@@ -111,11 +108,198 @@ async fn restore_upstream_cursor_marker_reenables_native_marker() {
     assert!(session.marker.visible);
     assert_eq!(session.banner_status()["managed_by"], "dcc-cua");
     let recorded = names.lock().expect("read remote tool names").clone();
-    assert_eq!(
-        recorded,
-        vec![
-            "set_agent_cursor_enabled".to_string(),
-            "set_agent_cursor_motion".to_string()
-        ]
-    );
+    assert_eq!(recorded, vec!["set_agent_cursor".to_string()]);
+}
+
+#[cfg(any(not(windows), feature = "test-support"))]
+#[derive(Clone)]
+struct RecordingCursorMoveChannel {
+    calls: Arc<Mutex<Vec<(String, Value)>>>,
+}
+
+#[cfg(any(not(windows), feature = "test-support"))]
+impl DriverEnvelopeChannel for RecordingCursorMoveChannel {
+    fn negotiate<'life0, 'async_trait>(
+        &'life0 self,
+    ) -> Pin<
+        Box<dyn Future<Output = Result<DriverChannelCapabilities, String>> + Send + 'async_trait>,
+    >
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move {
+            Ok(DriverChannelCapabilities {
+                minimum_envelope_version: DRIVER_ENVELOPE_VERSION,
+                maximum_envelope_version: DRIVER_ENVELOPE_VERSION,
+                supports_cancellation: true,
+            })
+        })
+    }
+
+    fn exchange<'life0, 'async_trait>(
+        &'life0 self,
+        request: DriverRequestEnvelope,
+    ) -> Pin<Box<dyn Future<Output = Result<DriverResponseEnvelope, String>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move {
+            let name = request.name.clone().unwrap_or_default();
+            let args = request.arguments.clone().unwrap_or_else(|| json!({}));
+            self.calls
+                .lock()
+                .expect("record cursor tool call")
+                .push((name.clone(), args));
+            let structured = if name == "list_windows" {
+                json!({
+                    "windows": [{
+                        "pid": 42,
+                        "window_id": 77,
+                        "title": "Test DCC",
+                        "app_name": "test.exe",
+                        "bounds": {"x": 100, "y": 200, "width": 800, "height": 600},
+                        "is_on_screen": true,
+                        "minimized": false,
+                        "is_foreground": true,
+                    }]
+                })
+            } else {
+                json!({"effect":"unverifiable", "route":"accessibility"})
+            };
+            Ok(DriverResponseEnvelope {
+                envelope_version: DRIVER_ENVELOPE_VERSION,
+                request_id: request.request_id,
+                ok: true,
+                result: Some(json!({
+                    "content": [{"type": "text", "text": "ok"}],
+                    "structuredContent": structured,
+                    "isError": false,
+                })),
+                error: None,
+                error_code: None,
+                completion_known: true,
+            })
+        })
+    }
+
+    fn bind_session<'life0, 'async_trait>(
+        &'life0 self,
+        _options: TrustedSessionOptions,
+    ) -> Pin<
+        Box<
+            dyn Future<Output = Result<Arc<dyn DriverEnvelopeChannel>, String>>
+                + Send
+                + 'async_trait,
+        >,
+    >
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move { Ok(Arc::new(self.clone()) as Arc<dyn DriverEnvelopeChannel>) })
+    }
+
+    fn close<'life0, 'async_trait>(
+        &'life0 self,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn cancel<'life0, 'life1, 'async_trait>(
+        &'life0 self,
+        _request_id: &'life1 str,
+    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + 'async_trait>>
+    where
+        'life0: 'async_trait,
+        'life1: 'async_trait,
+        Self: 'async_trait,
+    {
+        Box::pin(async move { Ok(()) })
+    }
+
+    fn authenticated_principal(&self) -> &str {
+        "cursor-hover-test"
+    }
+
+    fn connection_generation(&self) -> &str {
+        "generation-1"
+    }
+}
+
+#[cfg(any(not(windows), feature = "test-support"))]
+#[rstest]
+#[tokio::test]
+async fn cursor_move_dispatches_windowless_overlay_hover_with_screen_coordinates() {
+    let calls = Arc::new(Mutex::new(Vec::new()));
+    let driver = CuaDriver::connect_remote(Arc::new(RecordingCursorMoveChannel {
+        calls: Arc::clone(&calls),
+    }))
+    .expect("recording remote driver");
+    let driver = ComputerUseDriver::from_driver((driver, false));
+    let mut session = driver
+        .session(
+            ComputerUseTargetScope {
+                process_id: Some(42),
+                window_handle: Some(77),
+                window_title: None,
+            },
+            "Test DCC",
+            "cursor-hover-session",
+        )
+        .expect("test session");
+    #[cfg(all(windows, feature = "test-support"))]
+    {
+        session.synthetic_test_session = true;
+    }
+    session.active = true;
+    session.upstream_session_state = UpstreamSessionState::Active;
+    session.target = Some(WindowTarget {
+        pid: 42,
+        window_id: 77,
+        title: "Test DCC".into(),
+        app_name: "test.exe".into(),
+        bounds: [100, 200, 800, 600],
+        is_foreground: true,
+        is_minimized: false,
+        is_on_screen: true,
+        z_index: None,
+    });
+    session.observation = Some(ComputerUseObservation {
+        observation_id: "obs-1".into(),
+        window_handle: 77,
+        process_id: 42,
+        window_title: "Test DCC".into(),
+        width: 400,
+        height: 300,
+        source_rect: [100, 200, 800, 600],
+        capture_backend: "test".into(),
+        capture_provenance: json!({"pixels_captured": true}),
+        session_id: "cursor-hover-session".into(),
+    });
+    session.live_observation = Some(LiveObservation::from_test_frame(7, 12));
+    session.last_upstream_session_refresh = Some(Instant::now());
+
+    session
+        .cursor_tool("move_cursor", json!({"x": 64.0, "y": 48.0}))
+        .await
+        .expect("windowless overlay hover should succeed");
+
+    let recorded = calls.lock().expect("read cursor tool calls").clone();
+    let click = recorded
+        .iter()
+        .find(|(name, _)| name == "click")
+        .expect("expected click hover dispatch");
+    assert_eq!(click.1["x"], 164.0);
+    assert_eq!(click.1["y"], 248.0);
+    assert_eq!(click.1["scope"], "window");
+    assert_eq!(click.1["button"], "none");
+    assert!(click.1.get("pid").is_none());
+    assert!(click.1.get("window_id").is_none());
+    assert!(click.1.get("delivery_mode").is_none());
 }

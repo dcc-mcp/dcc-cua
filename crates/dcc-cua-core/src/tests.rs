@@ -1161,6 +1161,7 @@ fn native_tool_boundary_rejects_reserved_and_dedicated_routes() {
         assert!(escalation_error.message.contains(reason.value));
     }
     assert!(cursor_tool_allowed("get_agent_cursor_state"));
+    assert!(cursor_tool_allowed("set_agent_cursor"));
     assert!(cursor_tool_allowed("move_cursor"));
 }
 
@@ -1708,8 +1709,9 @@ fn keyboard_shortcuts_merge_explicit_modifiers_for_every_input_route() {
         action_arguments(&action, "session", &test_window_target()).unwrap(),
         desktop_action_arguments(&action, "session").unwrap(),
     ] {
-        assert_eq!(arguments.tool, "hotkey");
-        assert_eq!(arguments.arguments["keys"], json!(["CTRL", "T"]));
+        assert_eq!(arguments.tool, "press_key");
+        assert_eq!(arguments.arguments["key"], json!("T"));
+        assert_eq!(arguments.arguments["modifiers"], json!(["CTRL"]));
     }
 }
 
@@ -1965,21 +1967,16 @@ fn window_visual_fallback_maps_capture_pixels_to_the_exact_target() {
     )
     .unwrap();
     assert_eq!((validated.x, validated.y), (Some(1560.0), Some(240.0)));
-    let args = action_arguments(&validated, "session", &target)
-        .unwrap()
-        .arguments;
-    if cfg!(target_os = "macos") {
-        assert_eq!(
-            args["target"],
-            json!({"kind":"window", "pid":42, "window_id":7})
-        );
-    } else {
-        assert_eq!(args["scope"], "window");
-        assert_eq!(args["x"], 1561.0);
-        assert_eq!(args["y"], 241.0);
-    }
-    assert!(args.get("pid").is_none());
-    assert!(args.get("window_id").is_none());
+    let command = action_arguments(&validated, "session", &target).unwrap();
+    assert_eq!(command.tool, "click");
+    let args = command.arguments;
+    assert_eq!(args["pid"], 42);
+    assert_eq!(args["window_id"], 7);
+    assert_eq!(args["x"], 1560.0);
+    assert_eq!(args["y"], 240.0);
+    assert_eq!(args["button"], "none");
+    assert_eq!(args["delivery_mode"], "background");
+    assert!(args.get("scope").is_none());
     assert!(
         action_for_window_visual_fallback(
             &ComputerUseAction {

@@ -396,6 +396,7 @@ impl ComputerUseSession {
         self.target = Some(target);
         self.observation = Some(observation.clone());
         self.latest_target_frame_digest = Some(crate::action_effect::frame_bytes_digest(&data));
+        self.latest_target_frame_png = Some((observation.observation_id.clone(), data.clone()));
         Ok(ComputerUseScreenshot {
             data,
             observation,
@@ -670,6 +671,8 @@ impl ComputerUseSession {
         self.target = Some(target);
         self.observation = Some(observation.clone());
         self.latest_target_frame_digest = Some(snapshot.frame_digest);
+        self.latest_target_frame_png =
+            Some((observation.observation_id.clone(), snapshot.data.clone()));
         Ok(ComputerUseScreenshot {
             data: snapshot.data,
             observation,
@@ -956,23 +959,46 @@ impl ComputerUseSession {
             ));
         }
         self.require_observed_exact_window_observation_available()?;
-        let result = self
-            .call_bound_tool(
-                "zoom",
-                json!({
-                    "pid": target.pid,
-                    "window_id": target.window_id,
-                    "x1": request.x1,
-                    "y1": request.y1,
-                    "x2": request.x2,
-                    "y2": request.y2,
-                }),
-            )
-            .await;
+        let png_bytes = self
+            .latest_target_frame_png
+            .as_ref()
+            .filter(|(observation_id, _)| observation_id == &observation.observation_id)
+            .map(|(_, bytes)| bytes.as_slice())
+            .ok_or_else(|| {
+                ComputerUseError::new(
+                    ComputerUseErrorCode::StaleObservation,
+                    "no cached screenshot image is available for local zoom; take a fresh screenshot first",
+                )
+            })?;
+        // Driver 0.86.0 retired the native `zoom` tool; crop locally from the
+        // exact cached observation screenshot so coordinates remain bound.
+        let (cropped, width, height) =
+            crop_png_region(png_bytes, request.x1, request.y1, request.x2, request.y2)?;
         self.require_observed_exact_window_observation_available()?;
         self.require_observed_target_available().await?;
-        let result = self.finish_observation_sensitive_attempt(result)?;
-        native_tool_result(result)
+        Ok(ComputerUseToolResult {
+            status: ComputerUseToolStatus::Succeeded,
+            value: json!({
+                "observation_id": observation.observation_id,
+                "window_id": target.window_id,
+                "pid": target.pid,
+                "x1": request.x1,
+                "y1": request.y1,
+                "x2": request.x2,
+                "y2": request.y2,
+                "width": width,
+                "height": height,
+                "source_width": observation.width,
+                "source_height": observation.height,
+                "crop_source": "local_observation_png",
+            }),
+            text: String::new(),
+            images: vec![ComputerUseImage {
+                data: cropped,
+                mime_type: "image/png".into(),
+            }],
+            degraded: false,
+        })
     }
 
     async fn capture_window_visually(
@@ -1140,6 +1166,7 @@ impl ComputerUseSession {
         {
             self.latest_target_frame_digest = Some(crate::action_effect::frame_bytes_digest(&data));
         }
+        self.latest_target_frame_png = Some((observation.observation_id.clone(), data.clone()));
         Ok(ComputerUseScreenshot {
             data,
             observation,
@@ -1428,6 +1455,10 @@ impl ComputerUseSession {
         self.target = Some(after);
         self.observation = Some(observation.clone());
         self.latest_target_frame_digest = final_capture.frame_digest;
+        self.latest_target_frame_png = Some((
+            observation.observation_id.clone(),
+            final_capture.data.clone(),
+        ));
         Ok(ComputerUseScreenshot {
             data: final_capture.data,
             observation,
@@ -1522,6 +1553,7 @@ impl ComputerUseSession {
         let cached = Arc::new(cached);
         self.diff_baseline = Some((window.0, window.1, Arc::clone(&cached)));
         self.last_accessibility_snapshot = Some(cached);
+        self.latest_target_frame_png = None;
         self.observation = Some(observation);
         self.target = Some(target);
         Ok(response)
@@ -1582,6 +1614,70 @@ impl ComputerUseSession {
         })?;
         Ok(ComputerUseVerification { value, image })
     }
+}
+
+fn crop_png_region(
+    png_bytes: &[u8],
+    x1: f64,
+    y1: f64,
+    x2: f64,
+    y2: f64,
+) -> ComputerUseResult<(Vec<u8>, u32, u32)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png_bytes));
+    decoder.set_transformations(png::Transformations::normalize_to_color8());
+    let mut reader = decoder.read_info().map_err(|error| {
+        ComputerUseError::new(
+            ComputerUseErrorCode::CaptureFailed,
+            format!("failed to decode cached screenshot PNG for zoom: {error}"),
+        )
+    })?;
+    let mut buffer = vec![0; reader.output_buffer_size()];
+    let info = reader.next_frame(&mut buffer).map_err(|error| {
+        ComputerUseError::new(
+            ComputerUseErrorCode::CaptureFailed,
+            format!("failed to read cached screenshot PNG frame for zoom: {error}"),
+        )
+    })?;
+    let pixels = &buffer[..info.buffer_size()];
+    let left = x1.floor() as u32;
+    let top = y1.floor() as u32;
+    let right = (x2.ceil() as u32).min(info.width);
+    let bottom = (y2.ceil() as u32).min(info.height);
+    if right <= left || bottom <= top || left >= info.width || top >= info.height {
+        return Err(ComputerUseError::new(
+            ComputerUseErrorCode::InvalidAction,
+            "zoom region must stay within the cached screenshot dimensions",
+        ));
+    }
+    let crop_w = right - left;
+    let crop_h = bottom - top;
+    let bpp = info.color_type.samples();
+    let src_stride = info.width as usize * bpp;
+    let dst_stride = crop_w as usize * bpp;
+    let mut cropped = Vec::with_capacity(dst_stride * crop_h as usize);
+    for row in top..bottom {
+        let start = row as usize * src_stride + left as usize * bpp;
+        cropped.extend_from_slice(&pixels[start..start + dst_stride]);
+    }
+    let mut out = Vec::new();
+    {
+        let mut encoder = png::Encoder::new(&mut out, crop_w, crop_h);
+        encoder.set_color(info.color_type);
+        encoder.set_depth(info.bit_depth);
+        let mut writer = encoder.write_header().map_err(|error| {
+            ComputerUseError::new(
+                ComputerUseErrorCode::CaptureFailed,
+                format!("failed to initialize zoom PNG encoder: {error}"),
+            )
+        })?;
+        writer.write_image_data(&cropped).map_err(|error| {
+            ComputerUseError::new(
+                ComputerUseErrorCode::CaptureFailed,
+                format!("failed to encode zoomed PNG region: {error}"),
+            )
+        })?;
+    }
+    Ok((out, crop_w, crop_h))
 }
 
 #[cfg(test)]

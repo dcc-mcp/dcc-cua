@@ -669,7 +669,7 @@ async fn host_launches_records_and_terminates_one_exact_application() {
     let action: Value =
         serde_json::from_slice(&std::fs::read(&action_path).expect("read recording action"))
             .expect("parse recording action");
-    assert_eq!(action["tool"], "set_agent_cursor_enabled");
+    assert_eq!(action["tool"], "set_agent_cursor");
     assert_eq!(action["arguments"]["enabled"], false);
 
     host_request(

@@ -452,6 +452,7 @@ pub(crate) fn cursor_tool_allowed(name: &str) -> bool {
     matches!(
         name,
         "move_cursor"
+            | "set_agent_cursor"
             | "set_agent_cursor_enabled"
             | "set_agent_cursor_motion"
             | "get_agent_cursor_state"
@@ -616,6 +617,7 @@ pub(crate) fn native_tool_allowed_in_window_session(name: &str) -> bool {
         "clipboard_write",
         "get_desktop_state",
         "get_accessibility_tree",
+        "set_agent_cursor",
         "set_agent_cursor_enabled",
         "set_agent_cursor_motion",
         "get_agent_cursor_state",
@@ -1019,6 +1021,12 @@ pub(crate) fn validate_zoom_request(
             "zoom observation_id does not match the latest screenshot",
         ));
     }
+    if observation.capture_provenance["pixels_captured"] == false {
+        return Err(ComputerUseError::new(
+            ComputerUseErrorCode::StaleObservation,
+            "zoom requires a pixel screenshot observation; take a fresh screenshot first",
+        ));
+    }
     if [request.x1, request.y1, request.x2, request.y2]
         .into_iter()
         .any(|coordinate| !coordinate.is_finite() || coordinate < 0.0)
@@ -1047,6 +1055,19 @@ pub(crate) fn validate_zoom_request(
         ));
     }
     Ok(())
+}
+
+pub(crate) fn split_keyboard_shortcut(
+    action: &ComputerUseAction,
+) -> ComputerUseResult<(String, Vec<String>)> {
+    let combined = keyboard_shortcut_keys(action);
+    let Some((key, modifiers)) = combined.split_last() else {
+        return Err(ComputerUseError::new(
+            ComputerUseErrorCode::InvalidAction,
+            "keyboard_shortcut requires at least one key",
+        ));
+    };
+    Ok((key.clone(), modifiers.to_vec()))
 }
 
 pub(crate) fn keyboard_shortcut_keys(action: &ComputerUseAction) -> Vec<String> {
@@ -1189,8 +1210,8 @@ fn driver_action_command(
         "type" | "type_chars" => "type_text",
         "set_text" | "set_value" if matches!(scope, DriverActionScope::Window(_)) => "set_value",
         "keypress" => "press_key",
-        "keyboard_shortcut" => "hotkey",
-        "move" => "move_cursor",
+        "keyboard_shortcut" => "press_key",
+        "move" => "click",
         _ => {
             return Err(ComputerUseError::new(
                 ComputerUseErrorCode::InvalidAction,
@@ -1215,19 +1236,6 @@ fn driver_action_command(
     }
     let mut object = serde_json::Map::from_iter([("session".into(), json!(session))]);
     match scope {
-        DriverActionScope::Window(target) if tool == "move_cursor" => {
-            // macOS implements window-local screenshot targeting. The other
-            // native adapters expose only a screen-coordinate agent overlay.
-            #[cfg(target_os = "macos")]
-            object.insert(
-                "target".into(),
-                json!({
-                    "kind": "window", "pid": target.pid, "window_id": target.window_id
-                }),
-            );
-            #[cfg(not(target_os = "macos"))]
-            let _ = target;
-        }
         DriverActionScope::Window(target) => {
             object.insert("pid".into(), json!(target.pid));
             object.insert("window_id".into(), json!(target.window_id));
@@ -1248,12 +1256,8 @@ fn driver_action_command(
         "move" => {
             object.insert("x".into(), json!(action.x));
             object.insert("y".into(), json!(action.y));
-            #[cfg(not(target_os = "macos"))]
-            if let DriverActionScope::Window(target) = scope {
-                // perform_action already converts screenshot pixels to native
-                // window units before this bounded screen-offset translation.
-                map_window_cursor_move(&mut object, target)?;
-            }
+            // Driver 0.86.0 retired move_cursor in favor of hover via click(button="none").
+            object.insert("button".into(), json!("none"));
         }
         "click" | "double_click" | "right_click" | "toggle" => {
             object.insert("x".into(), json!(action.x));
@@ -1348,7 +1352,11 @@ fn driver_action_command(
             }
         }
         "keyboard_shortcut" => {
-            object.insert("keys".into(), json!(keyboard_shortcut_keys(action)));
+            let (key, modifiers) = split_keyboard_shortcut(action)?;
+            object.insert("key".into(), json!(key));
+            if !modifiers.is_empty() {
+                object.insert("modifiers".into(), json!(modifiers));
+            }
             if matches!(scope, DriverActionScope::Window(_))
                 && let (Some(x), Some(y)) = (action.x, action.y)
             {

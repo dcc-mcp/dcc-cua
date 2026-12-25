@@ -295,6 +295,7 @@ impl ComputerUseSession {
         self.target = Some(target);
         self.observation = Some(observation.clone());
         self.latest_target_frame_digest = Some(crate::action_effect::frame_bytes_digest(&data));
+        self.latest_target_frame_png = Some((observation.observation_id.clone(), data.clone()));
         Ok(ComputerUseScreenshot {
             data,
             observation,
