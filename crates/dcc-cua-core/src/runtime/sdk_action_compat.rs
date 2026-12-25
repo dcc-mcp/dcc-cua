@@ -16,18 +16,9 @@ impl ComputerUseSession {
         action: &ComputerUseAction,
         session: &str,
         target: &WindowTarget,
-        local_coordinates: bool,
+        _local_coordinates: bool,
     ) -> ComputerUseResult<DriverActionCommand> {
-        let mut command = action_arguments(action, session, target)?;
-        if cfg!(target_os = "macos") && local_coordinates && action.action == "move" {
-            // A visual/live fallback has already converted screenshot pixels
-            // to native window units. It has no matching SDK screenshot-scale
-            // evidence: use the window-scoped overlay route, never scale twice.
-            let arguments = command.arguments.as_object_mut().expect("action arguments");
-            arguments.remove("target");
-            map_window_cursor_move(arguments, target)?;
-        }
-        Ok(command)
+        action_arguments(action, session, target)
     }
 
     pub(super) fn remember_sdk_element_tokens(

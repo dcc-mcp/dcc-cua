@@ -7,22 +7,26 @@ this contract with `scripts/test_sdk_dependency_contract.py`.
 
 ## Upstream synchronization status
 
-The runtime, adapters and test fixtures use the [Driver 0.85.0 source tag](https://github.com/trycua/cua/tree/202c54051f97dd5f1533a4377aa9bb3860662232/libs/cua-driver/rust).
+The runtime, adapters and test fixtures use the [Driver 0.86.0 source tag](https://github.com/trycua/cua/tree/c0d4b49c851fc27859d9ecf39e6e3782900fb264/libs/cua-driver/rust).
 All nine Driver packages resolve to the same official
-[trycua/cua@202c54051f97dd5f1533a4377aa9bb3860662232](https://github.com/trycua/cua/commit/202c54051f97dd5f1533a4377aa9bb3860662232)
+[trycua/cua@c0d4b49c851fc27859d9ecf39e6e3782900fb264](https://github.com/trycua/cua/commit/c0d4b49c851fc27859d9ecf39e6e3782900fb264)
 commit through the `loonghao/cua` mirror.
-Driver 0.85.0 replaces the packed browser engine with an event-driven
-`BrowserState` and one policy-filtered `browser_cdp` tool (upstream #9974).
-The thin DCC bridge preserves the public browser methods on top of
-`get_browser_state`, `browser_prepare` and `browser_cdp`, retaining exact
+Driver 0.86.0 upgrades the upstream contract from `0.9.0` to `0.10.0` (#10280),
+retiring the legacy `page` stack and consolidating redundant desktop tools
+(`hotkey` -> `press_key`, `move_cursor` -> `click` with `button: "none"`,
+`zoom` -> local observation PNG crop, `get_screen_size`/`get_cursor_position`
+-> `get_desktop_state` with `metadata_only`, and the cursor setters ->
+`set_agent_cursor`). The thin DCC bridge preserves the public browser methods on
+top of `get_browser_state`, `browser_prepare` and `browser_cdp`, retaining exact
 PID/window/tab binding, guarded input, refresh before input and the host
-authorization fences. Several 0.85.0 Windows fixes that were previously carried
-on the compatibility branch are now upstream (including #10102, #10198, #10204,
-#10216 and #10220) and are not duplicated. #10239 landed after the tag and is
-excluded. `browser_set_input_files` and `browser_download` are refused explicitly because upstream removed their
-packed browser tool implementations. See
+authorization fences. `browser_set_input_files` and `browser_download` remain
+explicit typed refusals because upstream removed their packed browser tool
+implementations. Post-tag `main` commits (#10380, #10338, #9548, #10377, #10369,
+#9525) are not included in 0.86.0. See
+[Driver 0.86.0 compatibility mapping](driver-0-86-compat-mapping.md) for the
+full fork, upstream, and post-tag inventory, and
 [Driver 0.85.0 compatibility mapping](driver-0-85-compat-mapping.md) for the
-full fork and upstream-mapping inventory.
+previous baseline.
 Configured and private workers use the single capability manifest field
 from the 0.85.0 SDK. Permission modes and lifetime limits remain explicit.
 Upstream already preserves typed Windows launch arguments. The WPF harness

@@ -42,7 +42,7 @@ async fn a_confirmed_companion_can_take_over_and_fall_back_in_the_same_session()
             .lock()
             .unwrap()
             .iter()
-            .any(|name| name == "set_agent_cursor_enabled")
+            .any(|name| name == "set_agent_cursor")
     );
 }
 
@@ -59,10 +59,7 @@ async fn disable_session_marker_propagates_tool_failure_and_cleans_up_session() 
     let recorded = names.lock().expect("read remote tool names").clone();
     assert_eq!(
         recorded,
-        vec![
-            "set_agent_cursor_enabled".to_string(),
-            "end_session".to_string()
-        ]
+        vec!["set_agent_cursor".to_string(), "end_session".to_string()]
     );
 }
 
@@ -90,7 +87,7 @@ async fn live_delegate_failure_keeps_session_active_and_retryable() {
         !recorded.iter().any(|name| name == "end_session"),
         "live handoff must never end the active upstream session: {recorded:?}"
     );
-    assert_eq!(recorded, vec!["set_agent_cursor_enabled".to_string()]);
+    assert_eq!(recorded, vec!["set_agent_cursor".to_string()]);
 }
 
 #[rstest]
@@ -111,11 +108,5 @@ async fn restore_upstream_cursor_marker_reenables_native_marker() {
     assert!(session.marker.visible);
     assert_eq!(session.banner_status()["managed_by"], "dcc-cua");
     let recorded = names.lock().expect("read remote tool names").clone();
-    assert_eq!(
-        recorded,
-        vec![
-            "set_agent_cursor_enabled".to_string(),
-            "set_agent_cursor_motion".to_string()
-        ]
-    );
+    assert_eq!(recorded, vec!["set_agent_cursor".to_string()]);
 }

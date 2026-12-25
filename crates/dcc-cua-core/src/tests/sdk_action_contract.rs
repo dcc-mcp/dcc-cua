@@ -218,6 +218,56 @@ async fn native_sdk_advertises_bounded_full_observation_shape() {
     }
 }
 
+/// Driver 0.86.0 (contract 0.10.0) consolidated desktop tools, replacing
+/// `hotkey`, `move_cursor`, `zoom`, `get_screen_size`, `get_cursor_position`,
+/// and the split cursor setters.
+#[rstest]
+#[tokio::test]
+async fn sdk_exposes_086_consolidated_tools_and_retires_legacy_ones() {
+    let inventory = native_sdk_inventory().await;
+    for (tool, fields) in [
+        (
+            "set_agent_cursor",
+            &["session", "enabled", "motion", "theme"][..],
+        ),
+        ("get_desktop_state", &["metadata_only"][..]),
+        ("press_key", &["key", "modifiers"][..]),
+        ("click", &["button", "count"][..]),
+    ] {
+        let schema = tool_schema_from_inventory(&inventory, tool).unwrap();
+        for field in fields {
+            assert!(schema["properties"].get(*field).is_some(), "{tool}.{field}");
+        }
+    }
+    let metadata_enum =
+        tool_schema_from_inventory(&inventory, "get_desktop_state").unwrap()["properties"]
+            ["metadata_only"]["enum"]
+            .clone();
+    for mode in ["display", "pointer"] {
+        assert!(
+            metadata_enum
+                .as_array()
+                .is_some_and(|values| values.contains(&json!(mode))),
+            "missing get_desktop_state.metadata_only={mode}: {metadata_enum}"
+        );
+    }
+    for retired in [
+        "hotkey",
+        "move_cursor",
+        "zoom",
+        "get_screen_size",
+        "get_cursor_position",
+        "set_agent_cursor_enabled",
+        "set_agent_cursor_motion",
+        "set_agent_cursor_theme",
+    ] {
+        assert!(
+            tool_schema_from_inventory(&inventory, retired).is_err(),
+            "retired tool {retired} unexpectedly present in 0.86.0 inventory"
+        );
+    }
+}
+
 /// Adjacent native menu calls keep the public owner/path shape. The trusted
 /// `_session_id` is injected separately by the embedded SDK, not its public schema.
 #[rstest]

@@ -157,6 +157,7 @@ impl ComputerUseSession {
             target: None,
             observation: None,
             latest_target_frame_digest: None,
+            latest_target_frame_png: None,
             last_accessibility_snapshot: None,
             diff_baseline: None,
             sdk_element_tokens: None,
@@ -885,6 +886,7 @@ impl ComputerUseSession {
         }
         self.observation = None;
         self.latest_target_frame_digest = None;
+        self.latest_target_frame_png = None;
         self.last_accessibility_snapshot = None;
         // Action authorization state is discarded, but the diff baseline is
         // deliberately preserved so a follow-up snapshot can still be
@@ -1362,7 +1364,7 @@ impl ComputerUseSession {
             ));
         }
         validate_native_tool_request(name, &arguments)?;
-        let mut object = arguments.as_object().cloned().ok_or_else(|| {
+        let object = arguments.as_object().cloned().ok_or_else(|| {
             ComputerUseError::new(
                 ComputerUseErrorCode::InvalidAction,
                 "cursor tool arguments must be a JSON object",
@@ -1378,8 +1380,8 @@ impl ComputerUseSession {
         if moves_cursor {
             validate_window_cursor_move(&object)?;
         }
-        let enabled = if name == "set_agent_cursor_enabled" {
-            Some(
+        let enabled = match name {
+            "set_agent_cursor_enabled" => Some(
                 object
                     .get("enabled")
                     .and_then(Value::as_bool)
@@ -1389,9 +1391,21 @@ impl ComputerUseSession {
                             "set_agent_cursor_enabled requires enabled",
                         )
                     })?,
-            )
-        } else {
-            None
+            ),
+            "set_agent_cursor" => object.get("enabled").and_then(Value::as_bool),
+            _ => None,
+        };
+        let (driver_tool, driver_object) = match name {
+            "set_agent_cursor_enabled" => ("set_agent_cursor", object),
+            "set_agent_cursor_motion" => (
+                "set_agent_cursor",
+                serde_json::Map::from_iter([("motion".into(), Value::Object(object))]),
+            ),
+            "set_agent_cursor_theme" => (
+                "set_agent_cursor",
+                serde_json::Map::from_iter([("theme".into(), Value::Object(object))]),
+            ),
+            _ => (name, object),
         };
         self.ensure_active()?;
         let input_availability = if moves_cursor {
@@ -1408,12 +1422,27 @@ impl ComputerUseSession {
                 } else {
                     self.revalidate_observed_target().await?
                 };
-                if moves_cursor {
-                    map_window_cursor_move(&mut object, &target)?;
-                }
                 let result = if moves_cursor {
+                    let x = driver_object["x"].as_f64().expect("validated cursor x");
+                    let y = driver_object["y"].as_f64().expect("validated cursor y");
+                    let [_, _, width, height] = target.bounds;
+                    if x >= f64::from(width) || y >= f64::from(height) {
+                        return Err(ComputerUseError::new(
+                            ComputerUseErrorCode::InvalidAction,
+                            "move_cursor coordinates must stay inside the target window",
+                        ));
+                    }
+                    // Driver 0.86.0 retired move_cursor in favor of hover via click(button="none").
+                    let hover_args = json!({
+                        "pid": target.pid,
+                        "window_id": target.window_id,
+                        "x": x,
+                        "y": y,
+                        "button": "none",
+                        "delivery_mode": "background",
+                    });
                     let result = self
-                        .call_mutating_bound_tool_without_refresh(name, Value::Object(object))
+                        .call_mutating_bound_tool_without_refresh("click", hover_args)
                         .await;
                     let result = self.finish_observation_sensitive_attempt(result)?;
                     self.require_observed_target_available().await?;
@@ -1427,7 +1456,7 @@ impl ComputerUseSession {
                         )
                     })?
                 } else {
-                    self.call_bound_tool_value(name, Value::Object(object))
+                    self.call_bound_tool_value(driver_tool, Value::Object(driver_object))
                         .await?
                 };
                 if let Some(enabled) = enabled {

@@ -1159,11 +1159,13 @@ impl ComputerUseDriver {
     }
 
     pub async fn screen_size(&self) -> ComputerUseResult<Value> {
-        self.call_tool_value("get_screen_size", json!({})).await
+        self.call_tool_value("get_desktop_state", json!({"metadata_only": "display"}))
+            .await
     }
 
     pub async fn cursor_position(&self) -> ComputerUseResult<Value> {
-        self.call_tool_value("get_cursor_position", json!({})).await
+        self.call_tool_value("get_desktop_state", json!({"metadata_only": "pointer"}))
+            .await
     }
 
     async fn call_tool_value(&self, name: &str, arguments: Value) -> ComputerUseResult<Value> {
@@ -1575,7 +1577,7 @@ async fn disable_session_marker_without_cleanup(
     }
     let result = call_driver_tool(
         &driver.driver,
-        "set_agent_cursor_enabled",
+        "set_agent_cursor",
         json!({"session": session_id, "enabled": false}).to_string(),
         context,
     )
@@ -1595,16 +1597,13 @@ async fn enable_session_marker_without_cleanup(
 
     let result = call_driver_tool(
         &driver.driver,
-        "set_agent_cursor_enabled",
-        json!({"session": session_id, "enabled": true}).to_string(),
-        context,
-    )
-    .await?;
-    ensure_tool_ok(context, &result)?;
-    let result = call_driver_tool(
-        &driver.driver,
-        "set_agent_cursor_motion",
-        json!({"session": session_id, "glide_duration_ms": CURSOR_GLIDE_MS}).to_string(),
+        "set_agent_cursor",
+        json!({
+            "session": session_id,
+            "enabled": true,
+            "motion": {"glide_duration_ms": CURSOR_GLIDE_MS},
+        })
+        .to_string(),
         context,
     )
     .await?;
@@ -1690,6 +1689,7 @@ pub struct ComputerUseSession {
     target: Option<WindowTarget>,
     pub(crate) observation: Option<ComputerUseObservation>,
     pub(crate) latest_target_frame_digest: Option<u64>,
+    pub(crate) latest_target_frame_png: Option<Vec<u8>>,
     /// Full accessibility root from the most recent snapshot, retained for
     /// semantic-action authorization. Cleared whenever observations are
     /// invalidated, so actions never authorize against a stale tree.
