@@ -229,8 +229,9 @@ fn exact_source_semantic_snapshot_routing() {
         observation,
         "pub async fn screenshot_pixels_only_with_diagnostics(",
     );
+    let timed_pixels = item(observation, "pub async fn screenshot_pixels_only_timed(");
     let source = format!(
-        "#![allow(dead_code, unused_variables)]\nmod actual {{ {model}\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n{route}\nimpl ComputerUseSession {{ {pixels} {diagnostic_pixels} {prefix} self.semantic_snapshot(&target, max_elements, max_depth) }} }} }}"
+        "#![allow(dead_code, unused_variables)]\nmod actual {{ {model}\n#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n{route}\nimpl ComputerUseSession {{ {pixels} {diagnostic_pixels} {timed_pixels} {prefix} self.semantic_snapshot(&target, max_elements, max_depth) }} }} }}"
     )
     // This model exercises Windows UIA routing on every test host. Keep
     // the independent Unix route excluded just as it is on Windows.
@@ -256,7 +257,12 @@ fn run_boundary(source: &str) {
     } else {
         "boundary"
     });
-    std::fs::write(&input, source).unwrap();
+    let timer = include_str!("../src/pixel_timing.rs");
+    std::fs::write(
+        &input,
+        format!("{source}\nmod pixel_timing {{\n{timer}\n}}"),
+    )
+    .unwrap();
     println!("preserved exact-source harness: {}", input.display());
     let compile = Command::new("rustc")
         .args(["--edition=2024", "--test"])

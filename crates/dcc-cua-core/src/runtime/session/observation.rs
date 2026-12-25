@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(windows)]
+use crate::pixel_timing::{PixelObservationPhase as PixelPhase, PixelObservationTimer};
 
 pub(crate) mod live_snapshot;
 use live_snapshot::EncodedLiveSnapshot;
@@ -175,37 +177,52 @@ impl ComputerUseSession {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         return self.screenshot_unix_pixels(capture_diagnostics).await;
         #[cfg(windows)]
-        {
-            self.ensure_active()?;
-            self.require_capture_preparation_settled()?;
-            if self.pixel_observation_route != Some(PixelObservationRoute::ExplicitPixelsOnly) {
-                return Err(ComputerUseError::new(
-                    ComputerUseErrorCode::InvalidAction,
-                    "pixels-only capture requires start_pixels_only on the same exact-window session",
-                ));
-            }
-            if self
-                .live_observation
-                .as_ref()
-                .is_some_and(|live| live.use_for_pixel_snapshot(capture_diagnostics))
-            {
-                return self.live_observation_screenshot().await;
-            }
-            let target = self.require_observed_target_available().await?;
-            let snapshot = self
-                .capture_window_pixels_with_diagnostics(
-                    &target,
-                    PixelObservationRoute::ExplicitPixelsOnly,
-                    capture_diagnostics,
-                )
-                .await?;
-            // A diagnostic or oversized physical snapshot supersedes any
-            // prefetched pixels from before the one-shot capture.
-            if let Some(live) = &mut self.live_observation {
-                live.mark_decision_boundary();
-            }
-            Ok(snapshot)
+        self.screenshot_pixels_only_timed(capture_diagnostics, PixelObservationTimer::default())
+            .await
+    }
+
+    /// Same exact-window capture path, with optional content-free phase timing.
+    #[cfg(windows)]
+    pub async fn screenshot_pixels_only_timed(
+        &mut self,
+        capture_diagnostics: bool,
+        timer: PixelObservationTimer<'_>,
+    ) -> ComputerUseResult<ComputerUseScreenshot> {
+        self.ensure_active()?;
+        self.require_capture_preparation_settled()?;
+        if self.pixel_observation_route != Some(PixelObservationRoute::ExplicitPixelsOnly) {
+            return Err(ComputerUseError::new(
+                ComputerUseErrorCode::InvalidAction,
+                "pixels-only capture requires start_pixels_only on the same exact-window session",
+            ));
         }
+        if self
+            .live_observation
+            .as_ref()
+            .is_some_and(|live| live.use_for_pixel_snapshot(capture_diagnostics))
+        {
+            return self.live_observation_screenshot().await;
+        }
+        let target = timer
+            .measure(
+                PixelPhase::InitialTarget,
+                self.require_observed_target_available(),
+            )
+            .await?;
+        let snapshot = self
+            .capture_window_pixels_with_diagnostics(
+                &target,
+                PixelObservationRoute::ExplicitPixelsOnly,
+                capture_diagnostics,
+                timer,
+            )
+            .await?;
+        // A diagnostic or oversized physical snapshot supersedes any
+        // prefetched pixels from before the one-shot capture.
+        if let Some(live) = &mut self.live_observation {
+            live.mark_decision_boundary();
+        }
+        Ok(snapshot)
     }
 
     /// Capture a fresh observation with bounded semantic-tree context.
@@ -1136,8 +1153,13 @@ impl ComputerUseSession {
         target: &WindowTarget,
         route: PixelObservationRoute,
     ) -> ComputerUseResult<ComputerUseScreenshot> {
-        self.capture_window_pixels_with_diagnostics(target, route, false)
-            .await
+        self.capture_window_pixels_with_diagnostics(
+            target,
+            route,
+            false,
+            PixelObservationTimer::default(),
+        )
+        .await
     }
 
     #[cfg(windows)]
@@ -1146,6 +1168,7 @@ impl ComputerUseSession {
         target: &WindowTarget,
         capture_diagnostics: bool,
         strict_visible_after: Option<(dcc_cua_platform_windows::ExactWindowPixelEvidence, u64)>,
+        timer: PixelObservationTimer<'_>,
     ) -> ComputerUseResult<(ExactWindowCapture, WindowTarget, ExactWindowCapture)> {
         let capture = gated_exact_window_observation(
             interactive_desktop::require_exact_window_observation_available,
@@ -1159,10 +1182,15 @@ impl ComputerUseSession {
                     self.snapshot_device.clone(),
                 )
             },
-        )
-        .await;
+        );
+        let capture = timer.measure(PixelPhase::ValidationCapture, capture).await;
         let capture = self.finish_observation_sensitive_attempt(capture)?;
-        let after = self.require_observed_target_available().await?;
+        let after = timer
+            .measure(
+                PixelPhase::TargetRefresh,
+                self.require_observed_target_available(),
+            )
+            .await?;
         if target.pid != after.pid
             || target.window_id != after.window_id
             || (strict_visible_after.is_some() && !after.is_foreground)
@@ -1174,8 +1202,11 @@ impl ComputerUseSession {
                 "native inventory bounds and exact pixel capture bounds do not match",
             ));
         }
-        let after = self
-            .revalidate_observed_exact_publication_target(target)
+        let after = timer
+            .measure(
+                PixelPhase::PublicationTarget,
+                self.revalidate_observed_exact_publication_target(target),
+            )
             .await?;
         if strict_visible_after.is_some() && !after.is_foreground {
             return Err(ComputerUseError::new(
@@ -1195,8 +1226,10 @@ impl ComputerUseSession {
                     self.snapshot_device.clone(),
                 )
             },
-        )
-        .await;
+        );
+        let final_capture = timer
+            .measure(PixelPhase::PublicationCapture, final_capture)
+            .await;
         let final_capture = self.finish_observation_sensitive_attempt(final_capture)?;
         validate_redaction_fence(&capture.redacted_regions, &final_capture.redacted_regions)?;
         validate_native_exact_window_pixel_evidence(
@@ -1213,6 +1246,7 @@ impl ComputerUseSession {
         target: &WindowTarget,
         route: PixelObservationRoute,
         capture_diagnostics: bool,
+        timer: PixelObservationTimer<'_>,
     ) -> ComputerUseResult<ComputerUseScreenshot> {
         if capture_diagnostics && route != PixelObservationRoute::ExplicitPixelsOnly {
             return Err(ComputerUseError::new(
@@ -1222,20 +1256,26 @@ impl ComputerUseSession {
         }
         let capture_operation_started = std::time::Instant::now();
         validate_exact_window_pixel_target_state(target, true)?;
-        let _capture_exclusion = self
-            .execution_fence
-            .as_ref()
-            .map(SessionExecutionFence::begin_capture_exclusion)
-            .transpose()
-            .map_err(|error| {
-                map_indicator_error(
-                    "exclude the execution fence from exact-window capture",
-                    error,
-                )
-            })?;
+        let _capture_exclusion = if let Some(fence) = &self.execution_fence {
+            Some(
+                timer
+                    .measure(PixelPhase::CaptureExclusion, async {
+                        fence.begin_capture_exclusion()
+                    })
+                    .await
+                    .map_err(|error| {
+                        map_indicator_error(
+                            "exclude the execution fence from exact-window capture",
+                            error,
+                        )
+                    })?,
+            )
+        } else {
+            None
+        };
         let exclusion_acknowledged = std::time::Instant::now();
         let (mut capture, mut after, mut final_capture) = self
-            .acquire_exact_pixel_pair(target, capture_diagnostics, None)
+            .acquire_exact_pixel_pair(target, capture_diagnostics, None, timer)
             .await?;
         // Independent WGC attempts may yield window content on one pass and
         // a verified crop on the other. Never publish a mixed pair. Only an
@@ -1258,8 +1298,11 @@ impl ComputerUseSession {
             )?;
             let anchor = (final_capture.native_evidence, final_capture.generation);
             drop((capture, final_capture));
-            let current = self
-                .revalidate_observed_exact_publication_target(target)
+            let current = timer
+                .measure(
+                    PixelPhase::PublicationTarget,
+                    self.revalidate_observed_exact_publication_target(target),
+                )
                 .await?;
             if !current.is_foreground || current.bounds != target.bounds {
                 return Err(ComputerUseError::new(
@@ -1268,7 +1311,7 @@ impl ComputerUseSession {
                 ));
             }
             (capture, after, final_capture) = self
-                .acquire_exact_pixel_pair(target, capture_diagnostics, Some(anchor))
+                .acquire_exact_pixel_pair(target, capture_diagnostics, Some(anchor), timer)
                 .await?;
         }
         validate_final_exact_window_pixel_publication(

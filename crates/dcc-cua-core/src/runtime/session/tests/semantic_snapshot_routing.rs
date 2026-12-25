@@ -1,5 +1,6 @@
 // Provider sinks for the unchanged production screenshot dispatch prefix.
 // No native API, worker, Host, capture or input is started by these tests.
+use crate::pixel_timing::{PixelObservationPhase as PixelPhase, PixelObservationTimer};
 use rstest::rstest;
 use std::future::Future;
 use std::task::{Context, Poll, Waker};
@@ -97,6 +98,7 @@ impl ComputerUseSession {
         target: &WindowTarget,
         route: PixelObservationRoute,
         _: bool,
+        _: PixelObservationTimer<'_>,
     ) -> ComputerUseResult<ComputerUseScreenshot> {
         self.capture_window_pixels(target, route).await
     }
@@ -171,12 +173,18 @@ fn live_pixel_decisions_use_the_same_route_for_snapshot_and_capture_after() {
     session.pixel_observation_route = Some(route);
     session.live_observation = Some(LiveObservation::default());
     let native = ComputerUseScreenshot::Pixels(session.target.unwrap(), route);
+    let phases = std::sync::Mutex::new(Vec::new());
+    let record = |phase, _| phases.lock().unwrap().push(phase);
+    let timer = PixelObservationTimer::new(&record);
+    assert_eq!(ready(session.screenshot_pixels_only_timed(false, timer)).unwrap(), native);
     assert_eq!(ready(session.screenshot_pixels_only()).unwrap(), native);
     session.live_observation.as_mut().unwrap().enabled = true;
+    assert_eq!(ready(session.screenshot_pixels_only_timed(false, timer)).unwrap(), ComputerUseScreenshot::Live);
+    assert_eq!(*phases.lock().unwrap(), [PixelPhase::InitialTarget]);
     assert_eq!(ready(session.screenshot_pixels_only()).unwrap(), ComputerUseScreenshot::Live);
     assert_eq!(ready(session.screenshot_with_bounds(50, 5)).unwrap(), ComputerUseScreenshot::Live);
     assert_eq!(ready(session.screenshot_pixels_only_with_diagnostics(true)).unwrap(), native);
-    assert_eq!(session.live_observation.as_ref().unwrap().boundaries, 2);
+    assert_eq!(session.live_observation.as_ref().unwrap().boundaries, 3);
     session.capture_preparation_settled = false;
     assert!(ready(session.screenshot_pixels_only()).is_err());
     assert_eq!((session.semantic_calls, session.visual_calls), (0, 0));

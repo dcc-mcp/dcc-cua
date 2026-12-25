@@ -1,48 +1,127 @@
-# Windows `pixels_only` action latency (baseline instrumentation)
+# Windows `pixels_only` click latency
 
-This note records a bounded investigation of the roughly 0.5 s cost of one
-foreground `pixels_only` click with `capture_after`, and the fixed cost that
-remains when actions cannot be grouped. **This is the first step: diagnostic
-instrumentation and a repeatable benchmark, not a reduction in fixed latency
-and not the acceptance of #638.** The `observation.rs` capture and occlusion
-synchronization breakdown suggested by #638 remains future work.
+[Issue #638](https://github.com/dcc-mcp/dcc-cua/issues/638) remains open.
+This change measures the Windows one-shot post-action capture, shared batch
+work and companion calls. There is no new live timing, verified click trace,
+StageCut recording or demonstrated speedup for this revision.
 
-## Measurement contract
+## Repeatable six-pad comparison
 
-One visible, unobscured target window bound to an exact PID/HWND, one
-`dcc-cua mcp-server --via local` connection, fixed observation-pixel click
-centers, and a `pixels_only` task granting a raw `click`. `snapshot` and three
-modes are compared:
+Use an authorized isolated foreground test window with six numbered,
+non-navigating pads. Keep the window size, DPI, capture route, companion state,
+warm-up, recording rate and machine load fixed across builds. Confirm
+`provider=dcc-cua`, runtime version, PID and HWND before observation or input.
+Use the project UI-control route for the exact window and record that window
+continuously with StageCut from before the trigger through the visible result.
+Do not automate a personal browser or use another input provider.
 
-- `serial0`  - six single `execute_action` calls, `post_snapshot_delay_ms: 0`
-- `serial75` - six single calls, `post_snapshot_delay_ms: 75`
-- `batch0`   - six-click `execute_batch`, `settle_ms: 0`, `post_snapshot.mode: full`
+Collect six distinct observation-pixel centers in pad order with the same
+binding. The fixture must log every trusted and untrusted `pointerdown` and
+`click` in delivery order, including misses. Have it create a new JSONL file
+on the first event and flush before the benchmark exits. Log the pad number
+(1–6, or 0 on a miss), DOM `isTrusted`, and a monotonic timestamp in ms
+relative to a single page time origin. Each line has this form.
 
-Each call reuses the returned post-action `observation_id`. Client wall time is
-measured around the MCP tool call with `response_projection: "full"`
-(including the native post-action image block) in all three modes; `snapshot`
-and `execute_action` pass it explicitly, and `execute_batch` omits it because
-the field is only accepted on those two methods and defaults to `full`.
-Host phase totals come from the opt-in
-`DCC_CUA_ACTION_PROFILE=1` diagnostic. DOM `pointerdown`/`click` events on the
-target page confirm that each click reached the intended control in order.
+```json
+{"type":"pointerdown","pad":1,"trusted":true,"t_ms":123.5}
+```
 
-`measure_action_latency.py` reproduces these numbers; it performs a real JSON-RPC
-`initialize` handshake, verifies `post_snapshot.success` and a non-empty
-`observation_id` in both `execute_action` and `execute_batch`, and calls
-`stop_task` before exiting. `action-latency-windows-sample.json` is a recorded
-pre-instrumentation sample captured with the release binary before `PreDispatch`
-was added; it has no `pre_dispatch` phase and is kept only as the before/after
-instrumentation reference. Run the script with the instrumented binary to obtain
-an updated JSON sample with `pre_dispatch`.
+Run from the repository root. Supply the bound PID/HWND, the six centers
+(`x1,y1;x2,y2;...;x6,y6`), and new paths for each run. Use the same harness
+against both release builds. The script checks the returned binding before
+the first snapshot and only issues input through the authorized local MCP task.
 
-## Reference result (Windows, exact-window Chrome, six pads)
+```powershell
+$env:DCC_CUA_BENCH_BINARY = $binary
+$env:DCC_CUA_ACTION_PROFILE = "1"
+vx python benchmarks/results/measure_action_latency.py --pid $targetPid --hwnd $targetHwnd --pads $centers --cycles 6 --events $eventLog --output $report
+```
 
-Numbers are single-pass observation-pixel timings, not a controlled benchmark
-suite. They describe where time goes, not a guaranteed SLA. Before this change
-`PreDispatch` was not a separate phase, so it was folded into the residual of
-`Returned (Host)`; the phase column below is the previously hidden remainder
-computed from the sample (not a measured `pre_dispatch` value).
+One connection runs all selected modes. Each starts with its own snapshot.
+`--cycles 6` gives **36 clicks per mode**. The legacy `--rounds` option
+(default 6) counts RPCs, which gives unequal click counts across modes.
+Batch order now always starts at pad 1. A complete cycle visits 1 through 6
+exactly once in both cases.
+
+| Mode | Calls per cycle | Requested wait | Required full readbacks per cycle |
+|---|---:|---|---:|
+| `serial0` | 6 × `execute_action` | 0 ms after each | 6 |
+| `serial75` | 6 × `execute_action` | 75 ms after each | 6 |
+| `batch0` | 1 × `execute_batch` | 0 ms settle | 1 |
+
+Each action uses foreground raw input. The harness checks for an image block,
+a successful post-snapshot and a new observation ID, then uses that ID on the
+next request. It checks each batch receipt for six successful steps in order.
+`execute_batch` uses `post_snapshot.mode: full` and the default full response.
+Single calls request `capture_after: true` and full projection explicitly.
+
+* Compare `rpc_summary` p50/p95 per request and `six_pad_wall_ms` p50/p95
+  per complete cycle. The latter includes client processing between requests.
+  Initial snapshots, metrics queries and event verification are outside
+  cycle timing. The v2 report uses the median and nearest-rank p95.
+  Report sample counts and repeat with more cycles for tails.
+* With `--events`, missing, extra, untrusted, out-of-order or time-reversed
+  events fail verification. `target_events` reports the ordered click count
+  and the span from first pointerdown to sixth click per cycle. Without a
+  fixture log it is null. A Host receipt alone cannot establish delivery.
+* The v2 benchmark report omits PID, HWND, coordinates, task payloads and
+  images. Keep the binding and raw logs local. Record build revisions and
+  whether profiling was enabled alongside any published aggregate.
+* Repeat with `DCC_CUA_ACTION_PROFILE` unset to check the unprofiled path.
+  Keep profiled and unprofiled runs separate. Reject any run with a failed
+  readback or a target change. Never retry an uncertain click blindly.
+
+## Reading the optional Host profile
+
+The local MCP server exposes cumulative counts and nanoseconds through
+`dcc_cua_metrics.action_profile` when `DCC_CUA_ACTION_PROFILE=1`. The harness
+subtracts counters around each mode and reports counts, means and totals.
+It requires one return and post-observation per request and one native step
+per click when profiling is enabled.
+No per-click profiling request is added. `returned` includes returned action
+handlers, including structured refusals. It excludes transport and MCP output
+encoding. Profile counts alone cannot prove application success.
+
+| Phase | Boundary |
+|---|---|
+| `session_authorization` | Handler session, capability, active task and interruption checks before queueing. Other policy checks and the initial remote lease check are outside this phase. |
+| `input_queue` | Waiting for the physical input turn. |
+| `batch_lease` | One post-queue remote lease preflight per batch. |
+| `pre_dispatch` | Queued action revalidation and deadline, once per attempted step. A single request also includes its post-queue lease check here. |
+| `overlay_yield`, `overlay_restore` | Actual companion yield and restore calls. A disconnected or already excluded layer can skip them. Yield duration includes waiting for acknowledgement and does not attest success. |
+| `native_action` | Each native step, including its internal safeguards. |
+| `verification` | Window list snapshots before and after execution. |
+| `post_wait`, `post_observation` | Requested wait and the entire post-action observation, respectively. |
+| `pixel_projection` | Optional MCP pixel probes only. Full image encoding and transport are outside this counter. |
+
+These Windows one-shot subphases are **inside `post_observation`**.
+Do not add them to their parent. No byte summaries, image hashes or window
+identifiers are collected by these timers.
+
+| Subphase | Boundary |
+|---|---|
+| `initial_target` | Initial exact-target availability check before one-shot acquisition. |
+| `capture_exclusion` | Execution fence exclusion acquisition when a fence exists. Excludes the time holding or releasing the guard. |
+| `validation_capture` | Gated validation frame, including desktop and native visibility checks. |
+| `target_refresh` | Re-read target availability after validation. |
+| `publication_target` | Desktop, availability and identity checks before publication or a strict retry. |
+| `publication_capture` | Gated final frame, including native proof, PNG encoding and digest work. |
+
+For one ordinary successful pair, expect one validation and one publication
+capture. A permitted mixed-mode retry contributes two of each and three
+publication-target checks, with a single exclusion lease. Failed phases that
+return an error can still count. Live snapshots skip the one-shot breakdown.
+An absent counter does not establish zero cost. Native occlusion proof remains
+inside each capture. The activity preamble, feedback, remaining checks and
+response packaging can still contribute to the unassigned time.
+
+## Historical reference only
+
+[`action-latency-windows-sample.json`](action-latency-windows-sample.json)
+predates [#645](https://github.com/dcc-mcp/dcc-cua/pull/645) and has no
+`pre_dispatch` values. This is the original single-pass Chrome reference.
+The residual subtracts only phases available in that sample. It cannot be
+assigned to any newly instrumented phase.
 
 | Mode | RPC p50 | Returned (Host) | Native action | Post wait | Post observation | Verification (total) | Pre-instrumentation residual |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -50,53 +129,22 @@ computed from the sample (not a measured `pre_dispatch` value).
 | serial75 | ~650 ms | 651.1 ms | 40.1 ms | 84.7 ms | 208.1 ms | 7.6 ms (3.8 ms x 2) | 310.6 ms |
 | batch0 (6 clicks) | ~680 ms total | 720.1 ms | 31.1 ms x 6 = 186.6 ms | 0.0 ms | 208.1 ms | - | 325.4 ms |
 
-The residual is `Returned (Host)` minus the phases recorded in the sample
-(`input_queue` and `pixel_projection` are 0/absent). For `serial0` and
-`serial75` it covers the newly instrumented `PreDispatch` block (lease,
-interruption and exact-target revalidation) plus still-unmeasured work in
-`handle_execute_action`: the two `OverlayYieldGuard::yield_if_pixels_only`
-hide/restore IPC calls around native input, pre-queue authorization, and
-response encoding. For `batch0` it covers the six per-step pre-dispatch and
-authorization cycles because `handle_execute_batch` has no `PreDispatch`
-wrapper; the sample's `native_action` aggregate (`mean_ms: 31.1`, `count: 36`)
-already sums the six native steps (186.6 ms total).
+The original batch sample had six batches and 36 native actions. Its Host
+values above are per batch. #645 separately reported about 104–107 ms for
+single-action pre-dispatch on that setup. No new measurement of these phases
+is included here.
 
-`HostTimingPhase::PreDispatch` now isolates the lease/interruption/target
-revalidation portion for `execute_action` and publishes it as
-`action_profile.pre_dispatch`. An instrumented single-pass check on the same
-setup reads ~104-107 ms for that phase; the rest of the residual above remains
-unattributed to a phase and should not be reported as `pre_dispatch`.
-`handle_execute_batch` is not instrumented with `PreDispatch`, so no batch
-`pre_dispatch` measurement exists yet.
+## Choosing the action boundary
 
-## Findings
+* For independent fixed targets, use a zero-settle batch with one final full
+  readback when no intermediate decision needs pixels.
+* For a single click, start with `capture_after: true` and
+  `post_snapshot_delay_ms: 0`. The 75 ms variant measures a client-selected wait.
+* When the next target depends on the image, **inspect every fresh readback**
+  before choosing the next action. Wait for evidence of readiness if needed.
+  The fixed-pad serial modes measure readback cost only. A separate dependent
+  fixture must reveal the next target from the previous result and validate
+  each decision before input. Report that workflow separately.
 
-- The native input itself is a small fraction of a single click. The dominant
-  fixed costs are the guarded post-action pixel publication and the
-  pre-dispatch lease/interruption/target revalidation.
-- Adding a client-selected 75 ms post-snapshot delay adds roughly 80 ms of
-  wait and does not reduce the post-observation capture; it is pure added
-  latency for independent clicks.
-- Grouping independent clicks into one `execute_batch` amortizes the
-  per-action observation and pre-dispatch cost. Steps that depend on fresh
-  pixels still need a single action with `capture_after`.
-- Before this change, pre-dispatch revalidation had no diagnostic phase, so
-  roughly half of a single click's wall time was invisible to the profiler.
-  `HostTimingPhase::PreDispatch` now measures that block for single actions;
-  completing the phase ledger for batches and the remaining unmeasured
-  intervals is a follow-up.
-
-## Recommended low-latency settings
-
-- Independent clicks that do not need intermediate pixels: one
-  `execute_batch` with `settle_ms: 0` and a single `post_snapshot.mode: full`.
-- A single click that must be followed by a fresh observation: `execute_action`
-  with `capture_after: true` and `post_snapshot_delay_ms: 0`. Do not add a
-  fixed delay for independent clicks; use a `wait` step only when the
-  application genuinely needs time to react.
-- Keep the exact target foreground and unobscured. Occlusion proof and
-  foreground revalidation remain mandatory and are not bypassed by these
-  settings.
-
-All authorization, target-freshness, focus, occlusion, interruption and
-post-action readback guarantees are unchanged.
+All routes require authorization, fresh target evidence, foreground and
+occlusion checks, interruption handling and the applicable readbacks.

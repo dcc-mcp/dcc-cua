@@ -30,7 +30,18 @@ use crate::action_confirmation::{
     TrustedActionConfirmationRequest,
 };
 use crate::request_handler::confirmation_evidence::ConfirmedActionEvidenceRefresh;
-use crate::timing::{HostTimingPhase as Phase, measure_phase as timed};
+use crate::timing::{HostTimingPhase as Phase, measure_phase as timed, measure_sync};
+
+async fn post_action_pixels(
+    session: &mut dcc_cua_core::ComputerUseSession,
+) -> Result<dcc_cua_core::ComputerUseScreenshot, ComputerUseError> {
+    #[cfg(windows)]
+    return session
+        .screenshot_pixels_only_timed(false, crate::timing::pixel_observation_timer())
+        .await;
+    #[cfg(not(windows))]
+    session.screenshot_pixels_only().await
+}
 
 pub(crate) const DEFAULT_BATCH_SETTLE_MS: u64 = 150;
 pub(crate) const MAX_BATCH_SETTLE_MS: u64 = 2_000;
@@ -160,8 +171,11 @@ pub(super) async fn handle_execute_action(
 ) -> Result<(Value, Option<Vec<u8>>), HostError> {
     let post_snapshot_delay = post_snapshot_delay(capture_after, post_snapshot_delay_ms)?;
     validate_post_snapshot_mode(capture_after, post_snapshot_mode)?;
-    let host =
-        authorized_session(sessions, &session_id, &task_grant_id, &window_capability).await?;
+    let host = timed(
+        Phase::SessionAuthorization,
+        authorized_session(sessions, &session_id, &task_grant_id, &window_capability),
+    )
+    .await?;
     require_raw_input_grant(&action, host.allow_raw_input)?;
     let lease_policy = action.lease_policy();
     host.preflight_remote_lease(lease_policy).await?;
@@ -471,7 +485,7 @@ pub(super) async fn handle_execute_action(
         );
         let screenshot = timed(Phase::PostObservation, async {
             if host.observation_mode == TaskObservationMode::PixelsOnly {
-                host.session.screenshot_pixels_only().await
+                post_action_pixels(&mut host.session).await
             } else {
                 host.session
                     .screenshot_with_bounds(post_snapshot_max_nodes, post_snapshot_max_depth)
@@ -743,11 +757,14 @@ pub(super) async fn handle_execute_batch(
         }
     };
 
-    let host = authorized_session(
-        sessions,
-        &params.session_id,
-        &params.task_grant_id,
-        &params.window_capability,
+    let host = timed(
+        Phase::SessionAuthorization,
+        authorized_session(
+            sessions,
+            &params.session_id,
+            &params.task_grant_id,
+            &params.window_capability,
+        ),
     )
     .await?;
     let lease_policy = params.actions.iter().map(HostAction::lease_policy).fold(
@@ -875,7 +892,7 @@ pub(super) async fn handle_execute_batch(
                 action.text.zeroize();
             }
         })?;
-    if let Err(error) = host.preflight_remote_lease(lease_policy).await {
+    if let Err(error) = timed(Phase::BatchLease, host.preflight_remote_lease(lease_policy)).await {
         for action in &mut prepared_actions {
             action.text.zeroize();
         }
@@ -883,7 +900,9 @@ pub(super) async fn handle_execute_batch(
         return Err(error);
     }
     let before_frame_digest = host.session.latest_target_frame_digest();
-    let before_windows = host.session.capture_window_list_snapshot();
+    let before_windows = measure_sync(Phase::Verification, || {
+        host.session.capture_window_list_snapshot()
+    });
     let mut completed_steps = 0_usize;
     let mut step_results = Vec::with_capacity(prepared_actions.len());
     let mut last_result: Option<ComputerUseToolResult> = None;
@@ -922,25 +941,11 @@ pub(super) async fn handle_execute_batch(
             .take()
             .expect("prepared batch feedback");
         cursor += 1;
-        if let Err(error) = revalidate_queued_action(host, &mut step_action).await {
-            step_action.text.zeroize();
-            for action in &mut prepared_actions[cursor..] {
-                action.text.zeroize();
-            }
-            drop(input_turn);
-            drop(batch_yield_guard);
-            host.session.finish_batch_observations();
-            host.invalidate_observations();
-            if completed_steps == 0 {
-                return Err(error);
-            }
-            return Ok((
-                batch_step_error(index, completed_steps, &step_results, &error, false),
-                None,
-            ));
-        }
-        let deadline = match step_deadline(host, &params.session_id, "execute_batch", &step_action)
-        {
+        let preflight = async {
+            revalidate_queued_action(host, &mut step_action).await?;
+            step_deadline(host, &params.session_id, "execute_batch", &step_action)
+        };
+        let deadline = match timed(Phase::PreDispatch, preflight).await {
             Ok(deadline) => deadline,
             Err(error) => {
                 step_action.text.zeroize();
@@ -1077,7 +1082,9 @@ pub(super) async fn handle_execute_batch(
     .await
     {
         drop(input_turn);
-        let after_windows = host.session.capture_window_list_snapshot();
+        let after_windows = measure_sync(Phase::Verification, || {
+            host.session.capture_window_list_snapshot()
+        });
         attach_action_effect(
             &mut last_result,
             host.target_window_handle,
@@ -1133,7 +1140,9 @@ pub(super) async fn handle_execute_batch(
         .await;
         let accessibility = host.finish_observation_sensitive_attempt(accessibility);
         drop(input_turn);
-        let after_windows = host.session.capture_window_list_snapshot();
+        let after_windows = measure_sync(Phase::Verification, || {
+            host.session.capture_window_list_snapshot()
+        });
         attach_action_effect(
             &mut last_result,
             host.target_window_handle,
@@ -1229,7 +1238,7 @@ pub(super) async fn handle_execute_batch(
     );
     let screenshot = timed(Phase::PostObservation, async {
         if host.observation_mode == TaskObservationMode::PixelsOnly {
-            host.session.screenshot_pixels_only().await
+            post_action_pixels(&mut host.session).await
         } else {
             host.session
                 .screenshot_with_bounds(post_cfg.max_nodes, post_cfg.max_depth)
@@ -1243,7 +1252,9 @@ pub(super) async fn handle_execute_batch(
         guard.finish(screenshot.is_ok());
     }
     drop(input_turn);
-    let after_windows = host.session.capture_window_list_snapshot();
+    let after_windows = measure_sync(Phase::Verification, || {
+        host.session.capture_window_list_snapshot()
+    });
     let after_frame_digest = screenshot
         .is_ok()
         .then(|| host.session.latest_target_frame_digest())

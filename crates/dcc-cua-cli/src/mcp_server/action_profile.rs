@@ -28,12 +28,7 @@ impl Counter {
 #[derive(Default)]
 pub(super) struct ActionProfile {
     requested: Counter,
-    pre_dispatch: Counter,
-    native: Counter,
-    queue: Counter,
-    post_wait: Counter,
-    post_observation: Counter,
-    verification: Counter,
+    phases: [Counter; HostTimingPhase::COUNT],
     projection: Counter,
 }
 
@@ -46,16 +41,7 @@ impl HostTimingObserver for ActionProfile {
         }
         self.requested.add(1, sample.elapsed_ns);
         for stage in sample.stages {
-            let counter = match stage.phase {
-                HostTimingPhase::PreDispatch => &self.pre_dispatch,
-                HostTimingPhase::RawInputQueue => &self.queue,
-                HostTimingPhase::NativeAction => &self.native,
-                HostTimingPhase::PostActionWait => &self.post_wait,
-                HostTimingPhase::PostObservation => &self.post_observation,
-                HostTimingPhase::Verification => &self.verification,
-                _ => continue,
-            };
-            counter.add(stage.count, stage.total_ns);
+            self.phases[stage.phase as usize].add(stage.count, stage.total_ns);
         }
     }
 }
@@ -67,11 +53,88 @@ impl ActionProfile {
     }
 
     pub(super) fn report(&self) -> Value {
-        json!({"scope":"local_host_execute_action_and_mcp_probes",
-            "returned":self.requested.summary(),"pre_dispatch":self.pre_dispatch.summary(),
-            "input_queue":self.queue.summary(),
-            "native_action":self.native.summary(),"post_wait":self.post_wait.summary(),
-            "post_observation":self.post_observation.summary(),"verification":self.verification.summary(),
-            "pixel_projection":self.projection.summary()})
+        use HostTimingPhase as Phase;
+        let summary = |phase: Phase| self.phases[phase as usize].summary();
+        json!({
+            "scope": "local_host_execute_action_and_mcp_probes",
+            "returned": self.requested.summary(),
+            "session_authorization": summary(Phase::SessionAuthorization),
+            "input_queue": summary(Phase::RawInputQueue),
+            "batch_lease": summary(Phase::BatchLease),
+            "pre_dispatch": summary(Phase::PreDispatch),
+            "overlay_yield": summary(Phase::OverlayYield),
+            "overlay_restore": summary(Phase::OverlayRestore),
+            "native_action": summary(Phase::NativeAction),
+            "post_wait": summary(Phase::PostActionWait),
+            "post_observation": summary(Phase::PostObservation),
+            "initial_target": summary(Phase::InitialTarget),
+            "capture_exclusion": summary(Phase::CaptureExclusion),
+            "validation_capture": summary(Phase::ValidationCapture),
+            "target_refresh": summary(Phase::TargetRefresh),
+            "publication_target": summary(Phase::PublicationTarget),
+            "publication_capture": summary(Phase::PublicationCapture),
+            "verification": summary(Phase::Verification),
+            "pixel_projection": self.projection.summary(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dcc_cua_host::{HOST_TIMING_SCHEMA, HostTimingStageSummary};
+    use rstest::rstest;
+
+    #[rstest]
+    fn action_profile_keeps_returned_action_totals_and_nested_counts_separate() {
+        use HostTimingPhase as Phase;
+        let profile = ActionProfile::default();
+        let sample = HostTimingSample {
+            schema: HOST_TIMING_SCHEMA,
+            sequence: 1,
+            kind: HostTimingRequestKind::ExecuteAction,
+            outcome: HostTimingOutcome::Returned,
+            elapsed_ns: 100,
+            stages: [
+                (Phase::BatchLease, 1, 3),
+                (Phase::PreDispatch, 6, 12),
+                (Phase::OverlayYield, 2, 20),
+                (Phase::OverlayRestore, 2, 5),
+                (Phase::PostObservation, 1, 50),
+                (Phase::ValidationCapture, 2, 8),
+                (Phase::PublicationCapture, 2, 23),
+            ]
+            .into_iter()
+            .map(|(phase, count, total_ns)| HostTimingStageSummary {
+                phase,
+                count,
+                total_ns,
+                dropped_count: 0,
+            })
+            .collect(),
+        };
+        profile.record(HostTimingSample {
+            kind: HostTimingRequestKind::Snapshot,
+            ..sample.clone()
+        });
+        profile.record(HostTimingSample {
+            outcome: HostTimingOutcome::Error,
+            ..sample.clone()
+        });
+        profile.record(sample);
+        let report = profile.report();
+        for (name, count, total_ns) in [
+            ("returned", 1, 100),
+            ("batch_lease", 1, 3),
+            ("pre_dispatch", 6, 12),
+            ("overlay_yield", 2, 20),
+            ("overlay_restore", 2, 5),
+            ("post_observation", 1, 50),
+            ("validation_capture", 2, 8),
+            ("publication_capture", 2, 23),
+            ("capture_exclusion", 0, 0),
+        ] {
+            assert_eq!(report[name], json!({"count": count, "total_ns": total_ns}));
+        }
     }
 }
