@@ -52,3 +52,54 @@ fn crop_png_region_extracts_exact_subimage_pixels() {
     assert_eq!(&out[8..12], &[40, 120, 100, 255]);
     assert_eq!(&out[12..16], &[80, 120, 100, 255]);
 }
+
+#[rstest]
+fn validate_zoom_request_rejects_semantic_observation_without_pixels() {
+    let observation = ComputerUseObservation {
+        observation_id: "semantic-obs-1".into(),
+        window_handle: 77,
+        process_id: 42,
+        window_title: "test".into(),
+        width: 800,
+        height: 600,
+        source_rect: [0, 0, 800, 600],
+        capture_backend: "cua-driver-sdk".into(),
+        capture_provenance: json!({"pixels_captured": false}),
+        session_id: "session-1".into(),
+    };
+    let request = ComputerUseZoomRequest {
+        observation_id: "semantic-obs-1".into(),
+        x1: 0.0,
+        y1: 0.0,
+        x2: 10.0,
+        y2: 10.0,
+    };
+    let error = validate_zoom_request(&request, &observation).unwrap_err();
+    assert_eq!(error.code, ComputerUseErrorCode::StaleObservation);
+    assert!(error.message.contains("pixel screenshot"));
+}
+
+#[cfg(any(not(windows), feature = "test-support"))]
+#[rstest]
+#[tokio::test]
+async fn zoom_rejects_stale_cached_png_from_previous_observation() {
+    let (mut session, _) = crate::runtime::session::tests::counting_session();
+    #[cfg(all(windows, feature = "test-support"))]
+    {
+        session.synthetic_test_session = true;
+    }
+    session.last_upstream_session_refresh = Some(Instant::now());
+    session.latest_target_frame_png = Some(("older-obs".into(), vec![0x89, b'P', b'N', b'G']));
+    let obs = session.observation.as_ref().unwrap().clone();
+    assert_ne!(obs.observation_id, "older-obs");
+    let request = ComputerUseZoomRequest {
+        observation_id: obs.observation_id,
+        x1: 0.0,
+        y1: 0.0,
+        x2: 10.0,
+        y2: 10.0,
+    };
+    let error = session.zoom(&request).await.unwrap_err();
+    assert_eq!(error.code, ComputerUseErrorCode::StaleObservation);
+    assert!(error.message.contains("no cached screenshot image"));
+}

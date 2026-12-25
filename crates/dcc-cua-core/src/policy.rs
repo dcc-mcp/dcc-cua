@@ -1021,6 +1021,12 @@ pub(crate) fn validate_zoom_request(
             "zoom observation_id does not match the latest screenshot",
         ));
     }
+    if observation.capture_provenance["pixels_captured"] == false {
+        return Err(ComputerUseError::new(
+            ComputerUseErrorCode::StaleObservation,
+            "zoom requires a pixel screenshot observation; take a fresh screenshot first",
+        ));
+    }
     if [request.x1, request.y1, request.x2, request.y2]
         .into_iter()
         .any(|coordinate| !coordinate.is_finite() || coordinate < 0.0)

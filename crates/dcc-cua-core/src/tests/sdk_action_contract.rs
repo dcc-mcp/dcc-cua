@@ -294,3 +294,94 @@ async fn native_sdk_accepts_exact_menu_request_shape() {
         );
     }
 }
+
+/// Real embedded SDK regression check for Driver 0.86.0 hover semantics:
+/// window-bound `click(button="none", pid, window_id)` enters window target
+/// resolution and SnapshotStore screenshot validation, whereas windowless
+/// overlay hover (`click(button="none", scope="window", x, y)`) bypasses both.
+#[rstest]
+#[tokio::test]
+async fn embedded_sdk_hover_overlay_bypasses_window_and_screenshot_gates() {
+    let driver =
+        cua_driver_sdk::CuaDriver::try_create_for_host(cua_driver_sdk::DriverHostOptions {
+            cursor: cursor_overlay::CursorConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            host_owns_permission_ux: true,
+            host_bundle_id: None,
+            prepare_desktop_environment: false,
+            register_host_tools: None,
+            authorization_host: None,
+            activity_observer: None,
+        })
+        .expect("embedded sdk driver");
+
+    let window_bound = driver
+        .call_tool(
+            "click".into(),
+            json!({
+                "session": "hover-contract-test",
+                "pid": 42,
+                "window_id": 77,
+                "x": 64.0,
+                "y": 48.0,
+                "button": "none",
+                "delivery_mode": "background",
+            })
+            .to_string(),
+        )
+        .await
+        .expect("window-bound hover call returns structured refusal");
+    assert!(
+        window_bound.is_error,
+        "window-bound hover without an SDK screenshot/window must fail in 0.86.0: {window_bound:?}"
+    );
+    let window_bound_structured = window_bound
+        .structured_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .unwrap_or(Value::Null);
+    assert!(
+        matches!(
+            window_bound_structured["code"].as_str(),
+            Some("screenshot_context_missing" | "window_target_not_found")
+        ),
+        "unexpected refusal payload: {window_bound:?}"
+    );
+
+    let overlay = driver
+        .call_tool(
+            "click".into(),
+            json!({
+                "session": "hover-contract-test",
+                "scope": "window",
+                "x": 164.0,
+                "y": 248.0,
+                "button": "none",
+            })
+            .to_string(),
+        )
+        .await
+        .expect("windowless overlay hover call returns result");
+    let overlay_structured = overlay
+        .structured_json
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+        .unwrap_or(Value::Null);
+    assert_ne!(
+        overlay_structured["code"],
+        json!("screenshot_context_missing"),
+        "windowless overlay hover must bypass SnapshotStore: {overlay:?}"
+    );
+    assert_ne!(
+        overlay_structured["code"],
+        json!("window_target_not_found"),
+        "windowless overlay hover must not require window binding: {overlay:?}"
+    );
+    #[cfg(not(target_os = "macos"))]
+    assert!(
+        !overlay.is_error,
+        "windowless overlay hover must succeed without a screenshot: {overlay:?}"
+    );
+}

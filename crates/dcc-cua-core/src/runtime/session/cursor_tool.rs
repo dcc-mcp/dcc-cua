@@ -41,7 +41,7 @@ impl ComputerUseSession {
             "set_agent_cursor" => object.get("enabled").and_then(Value::as_bool),
             _ => None,
         };
-        let (driver_tool, driver_object) = match name {
+        let (driver_tool, mut driver_object) = match name {
             "set_agent_cursor_enabled" => ("set_agent_cursor", object),
             "set_agent_cursor_motion" => (
                 "set_agent_cursor",
@@ -69,23 +69,16 @@ impl ComputerUseSession {
                     self.revalidate_observed_target().await?
                 };
                 let result = if moves_cursor {
-                    let x = driver_object["x"].as_f64().expect("validated cursor x");
-                    let y = driver_object["y"].as_f64().expect("validated cursor y");
-                    let [_, _, width, height] = target.bounds;
-                    if x >= f64::from(width) || y >= f64::from(height) {
-                        return Err(ComputerUseError::new(
-                            ComputerUseErrorCode::InvalidAction,
-                            "move_cursor coordinates must stay inside the target window",
-                        ));
-                    }
-                    // Driver 0.86.0 retired move_cursor in favor of hover via click(button="none").
+                    map_window_cursor_move(&mut driver_object, &target)?;
+                    // Driver 0.86.0 retired move_cursor; use the windowless overlay hover
+                    // branch (click button="none", scope="window", no pid/window_id) so
+                    // native window coordinates are never rejected without an SDK screenshot
+                    // or scaled twice after a downscaled screenshot.
                     let hover_args = json!({
-                        "pid": target.pid,
-                        "window_id": target.window_id,
-                        "x": x,
-                        "y": y,
+                        "x": driver_object["x"],
+                        "y": driver_object["y"],
+                        "scope": driver_object["scope"],
                         "button": "none",
-                        "delivery_mode": "background",
                     });
                     let result = self
                         .call_mutating_bound_tool_without_refresh("click", hover_args)

@@ -396,7 +396,7 @@ impl ComputerUseSession {
         self.target = Some(target);
         self.observation = Some(observation.clone());
         self.latest_target_frame_digest = Some(crate::action_effect::frame_bytes_digest(&data));
-        self.latest_target_frame_png = Some(data.clone());
+        self.latest_target_frame_png = Some((observation.observation_id.clone(), data.clone()));
         Ok(ComputerUseScreenshot {
             data,
             observation,
@@ -671,7 +671,8 @@ impl ComputerUseSession {
         self.target = Some(target);
         self.observation = Some(observation.clone());
         self.latest_target_frame_digest = Some(snapshot.frame_digest);
-        self.latest_target_frame_png = Some(snapshot.data.clone());
+        self.latest_target_frame_png =
+            Some((observation.observation_id.clone(), snapshot.data.clone()));
         Ok(ComputerUseScreenshot {
             data: snapshot.data,
             observation,
@@ -958,12 +959,17 @@ impl ComputerUseSession {
             ));
         }
         self.require_observed_exact_window_observation_available()?;
-        let png_bytes = self.latest_target_frame_png.as_deref().ok_or_else(|| {
-            ComputerUseError::new(
-                ComputerUseErrorCode::StaleObservation,
-                "no cached screenshot image is available for local zoom; take a fresh screenshot first",
-            )
-        })?;
+        let png_bytes = self
+            .latest_target_frame_png
+            .as_ref()
+            .filter(|(observation_id, _)| observation_id == &observation.observation_id)
+            .map(|(_, bytes)| bytes.as_slice())
+            .ok_or_else(|| {
+                ComputerUseError::new(
+                    ComputerUseErrorCode::StaleObservation,
+                    "no cached screenshot image is available for local zoom; take a fresh screenshot first",
+                )
+            })?;
         // Driver 0.86.0 retired the native `zoom` tool; crop locally from the
         // exact cached observation screenshot so coordinates remain bound.
         let (cropped, width, height) =
@@ -1160,7 +1166,7 @@ impl ComputerUseSession {
         {
             self.latest_target_frame_digest = Some(crate::action_effect::frame_bytes_digest(&data));
         }
-        self.latest_target_frame_png = Some(data.clone());
+        self.latest_target_frame_png = Some((observation.observation_id.clone(), data.clone()));
         Ok(ComputerUseScreenshot {
             data,
             observation,
@@ -1449,7 +1455,10 @@ impl ComputerUseSession {
         self.target = Some(after);
         self.observation = Some(observation.clone());
         self.latest_target_frame_digest = final_capture.frame_digest;
-        self.latest_target_frame_png = Some(final_capture.data.clone());
+        self.latest_target_frame_png = Some((
+            observation.observation_id.clone(),
+            final_capture.data.clone(),
+        ));
         Ok(ComputerUseScreenshot {
             data: final_capture.data,
             observation,
@@ -1544,6 +1553,7 @@ impl ComputerUseSession {
         let cached = Arc::new(cached);
         self.diff_baseline = Some((window.0, window.1, Arc::clone(&cached)));
         self.last_accessibility_snapshot = Some(cached);
+        self.latest_target_frame_png = None;
         self.observation = Some(observation);
         self.target = Some(target);
         Ok(response)

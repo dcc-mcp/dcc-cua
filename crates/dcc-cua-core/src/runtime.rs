@@ -114,15 +114,12 @@ pub(crate) use interactive_desktop::{
 impl ComputerUseSession {
     #[cfg(windows)]
     fn action_uses_local_window_coordinates(action: &ComputerUseAction) -> bool {
-        action.input_backend_id.is_some()
-            || action.action == "move"
-            || uses_windows_local_foreground_path(action)
+        action.input_backend_id.is_some() || uses_windows_local_foreground_path(action)
     }
 
     #[cfg(not(windows))]
-    fn action_uses_local_window_coordinates(_action: &ComputerUseAction) -> bool {
-        _action.input_backend_id.is_some()
-            || (cfg!(not(target_os = "macos")) && _action.action == "move")
+    fn action_uses_local_window_coordinates(action: &ComputerUseAction) -> bool {
+        action.input_backend_id.is_some()
     }
 
     #[cfg(windows)]
@@ -1689,7 +1686,7 @@ pub struct ComputerUseSession {
     target: Option<WindowTarget>,
     pub(crate) observation: Option<ComputerUseObservation>,
     pub(crate) latest_target_frame_digest: Option<u64>,
-    pub(crate) latest_target_frame_png: Option<Vec<u8>>,
+    pub(crate) latest_target_frame_png: Option<(String, Vec<u8>)>,
     /// Full accessibility root from the most recent snapshot, retained for
     /// semantic-action authorization. Cleared whenever observations are
     /// invalidated, so actions never authorize against a stale tree.

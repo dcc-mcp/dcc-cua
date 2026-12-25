@@ -49,8 +49,8 @@ publishes them yet. They are tracked for a future official release instead of pi
 | Previous SDK call | 0.86.0 adaptation in DCC-CUA |
 | --- | --- |
 | `hotkey` (`keys`) | `policy::driver_action_command` translates `keyboard_shortcut` to `press_key` with `key` and `modifiers`. |
-| `move_cursor` | `policy::driver_action_command` and `ComputerUseSession::cursor_tool` translate hover/cursor moves to `click` with `button: "none"` on exact `pid`/`window_id`. |
-| `zoom` | `ComputerUseSession::zoom` crops locally from the cached exact observation PNG (`latest_target_frame_png`) with the `png` crate, preserving observation ID, target identity, bounds, and refresh fences. |
+| `move_cursor` | Ordinary background `move` sends screenshot coordinates to `click` with `button: "none"` on exact `pid`/`window_id` without pre-scaling (upstream applies `screenshot_scale` on all platforms). Already-scaled visual/live fallback `move` and `cursor_tool("move_cursor")` map native window coordinates via `map_window_cursor_move` to the windowless overlay hover branch (`click` with `button: "none"`, `scope: "window"`, screen `x`/`y`, and no `pid`/`window_id`/`delivery_mode`) so they neither fail without an SDK screenshot nor scale twice. |
+| `zoom` | `ComputerUseSession::zoom` crops locally from the cached observation PNG (`latest_target_frame_png`, bound to `observation_id`) with the `png` crate. `accessibility_snapshot()` clears the cached PNG and `validate_zoom_request` rejects `pixels_captured: false` or mismatched observation IDs. |
 | `get_screen_size` / `get_cursor_position` | `ComputerUseDriver::screen_size` and `cursor_position` call `get_desktop_state` with `metadata_only: "display"` / `"pointer"`. |
 | `set_agent_cursor_enabled`, `set_agent_cursor_motion`, `set_agent_cursor_theme` | Internal marker lifecycle calls consolidated `set_agent_cursor`; `cursor_tool` retains the legacy names and translates them into `set_agent_cursor` payloads. |
 | `Cargo.lock` | Drops transitive `openssl`, `openssl-sys`, `native-tls`, `tokio-native-tls`, and `vcpkg` after upstream retired the second CDP websocket client. |

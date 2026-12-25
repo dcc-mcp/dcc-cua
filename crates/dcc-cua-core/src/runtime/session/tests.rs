@@ -395,7 +395,7 @@ impl DriverEnvelopeChannel for CountingRemoteChannel {
     }
 }
 
-fn counting_session() -> (ComputerUseSession, Arc<AtomicUsize>) {
+pub(super) fn counting_session() -> (ComputerUseSession, Arc<AtomicUsize>) {
     let (session, calls, _) = counting_session_with_names();
     (session, calls)
 }

@@ -16,9 +16,21 @@ impl ComputerUseSession {
         action: &ComputerUseAction,
         session: &str,
         target: &WindowTarget,
-        _local_coordinates: bool,
+        local_coordinates: bool,
     ) -> ComputerUseResult<DriverActionCommand> {
-        action_arguments(action, session, target)
+        let mut command = action_arguments(action, session, target)?;
+        if local_coordinates && action.action == "move" {
+            // A visual/live fallback has already converted screenshot pixels to
+            // native window units and has no matching SDK screenshot-scale
+            // evidence. Route through the windowless overlay hover branch so
+            // upstream never rejects a missing snapshot or rescales twice.
+            let arguments = command.arguments.as_object_mut().expect("action arguments");
+            arguments.remove("pid");
+            arguments.remove("window_id");
+            arguments.remove("delivery_mode");
+            map_window_cursor_move(arguments, target)?;
+        }
+        Ok(command)
     }
 
     pub(super) fn remember_sdk_element_tokens(

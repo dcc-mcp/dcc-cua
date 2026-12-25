@@ -134,7 +134,7 @@ fn explicit_token_keeps_the_existing_precedence_over_an_index() {
 }
 
 #[rstest]
-fn overlay_move_scales_screenshot_coordinates_exactly_once_on_native_overlay_adapters() {
+fn overlay_move_leaves_screenshot_coordinates_unscaled_for_window_bound_hover() {
     let (_, mut observation) = fixture();
     observation.width = 400;
     observation.height = 300;
@@ -155,38 +155,31 @@ fn overlay_move_scales_screenshot_coordinates_exactly_once_on_native_overlay_ada
         y: Some(150.0),
         ..Default::default()
     };
-    if cfg!(target_os = "macos") {
-        assert!(!ComputerUseSession::action_uses_local_window_coordinates(
-            &action
-        ));
-        let args = action_arguments(&action, "session", &target)
-            .unwrap()
-            .arguments;
-        assert_eq!(
-            (args["x"].as_f64(), args["y"].as_f64()),
-            (Some(200.0), Some(150.0))
-        );
-        assert_eq!(args["pid"], 42);
-        assert_eq!(args["window_id"], 77);
-        assert_eq!(args["button"], "none");
-        assert!(args.get("scope").is_none());
-    } else {
+    assert!(!ComputerUseSession::action_uses_local_window_coordinates(
+        &action
+    ));
+    let command = action_arguments(&action, "session", &target).unwrap();
+    assert_eq!(command.tool, "click");
+    let args = command.arguments;
+    assert_eq!(
+        (args["x"].as_f64(), args["y"].as_f64()),
+        (Some(200.0), Some(150.0))
+    );
+    assert_eq!(args["pid"], 42);
+    assert_eq!(args["window_id"], 77);
+    assert_eq!(args["button"], "none");
+    assert_eq!(args["delivery_mode"], "background");
+    assert!(args.get("scope").is_none());
+
+    #[cfg(windows)]
+    {
+        let foreground = ComputerUseAction {
+            delivery_mode: Some("foreground".into()),
+            ..action
+        };
         assert!(ComputerUseSession::action_uses_local_window_coordinates(
-            &action
+            &foreground
         ));
-        let local = action_for_window_visual_fallback(&action, &observation).unwrap();
-        let command = action_arguments(&local, "session", &target).unwrap();
-        assert_eq!(command.tool, "click");
-        let args = command.arguments;
-        assert_eq!(
-            (args["x"].as_f64(), args["y"].as_f64()),
-            (Some(400.0), Some(300.0))
-        );
-        assert_eq!(args["pid"], 42);
-        assert_eq!(args["window_id"], 77);
-        assert_eq!(args["button"], "none");
-        assert_eq!(args["delivery_mode"], "background");
-        assert!(args.get("scope").is_none());
     }
 }
 
@@ -249,11 +242,11 @@ fn already_scaled_visual_overlay_move_uses_screen_points_without_sdk_rescaling()
         ComputerUseSession::sdk_action_command(&local, "session", &target, local_coordinates)
             .unwrap();
     assert_eq!(command.tool, "click");
-    assert_eq!(command.arguments["x"], 400.0);
-    assert_eq!(command.arguments["y"], 300.0);
-    assert_eq!(command.arguments["pid"], 42);
-    assert_eq!(command.arguments["window_id"], 77);
+    assert_eq!(command.arguments["x"], 500.0);
+    assert_eq!(command.arguments["y"], 500.0);
+    assert_eq!(command.arguments["scope"], "window");
     assert_eq!(command.arguments["button"], "none");
-    assert_eq!(command.arguments["delivery_mode"], "background");
-    assert!(command.arguments.get("scope").is_none());
+    assert!(command.arguments.get("pid").is_none());
+    assert!(command.arguments.get("window_id").is_none());
+    assert!(command.arguments.get("delivery_mode").is_none());
 }
