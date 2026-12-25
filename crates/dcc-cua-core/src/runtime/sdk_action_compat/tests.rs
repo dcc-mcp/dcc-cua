@@ -171,7 +171,7 @@ fn overlay_move_leaves_screenshot_coordinates_unscaled_for_window_bound_hover() 
     assert_eq!(args["delivery_mode"], "background");
     assert!(args.get("scope").is_none());
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     {
         let foreground = ComputerUseAction {
             delivery_mode: Some("foreground".into()),
@@ -180,6 +180,20 @@ fn overlay_move_leaves_screenshot_coordinates_unscaled_for_window_bound_hover() 
         assert!(ComputerUseSession::action_uses_local_window_coordinates(
             &foreground
         ));
+        #[cfg(target_os = "linux")]
+        {
+            let local = action_for_window_visual_fallback(&foreground, &observation).unwrap();
+            let command =
+                ComputerUseSession::sdk_action_command(&local, "session", &target, true).unwrap();
+            assert_eq!(command.tool, "click");
+            assert_eq!(command.arguments["scope"], "window");
+            assert_eq!(command.arguments["button"], "none");
+            assert_eq!(command.arguments["x"], 500.0);
+            assert_eq!(command.arguments["y"], 500.0);
+            assert!(command.arguments.get("pid").is_none());
+            assert!(command.arguments.get("window_id").is_none());
+            assert!(command.arguments.get("delivery_mode").is_none());
+        }
     }
 }
 

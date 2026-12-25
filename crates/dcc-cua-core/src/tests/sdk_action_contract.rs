@@ -342,9 +342,52 @@ async fn embedded_sdk_hover_overlay_bypasses_window_and_screenshot_gates() {
         .as_deref()
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         .unwrap_or(Value::Null);
+    let window_bound_code = window_bound_structured["code"]
+        .as_str()
+        .or_else(|| window_bound_structured["refusal"]["code"].as_str());
+    #[cfg(target_os = "linux")]
+    if window_bound_code == Some("security_prompt_protected")
+        && window_bound_structured["refusal"]["owner"].as_str()
+            == Some("linux_security_prompt_enumeration_unavailable")
+    {
+        // Headless Linux CI has no display server for upstream's window
+        // enumeration guard, so every `click` call fails closed before
+        // reaching window binding or SnapshotStore.
+        let overlay = driver
+            .call_tool(
+                "click".into(),
+                json!({
+                    "session": "hover-contract-test",
+                    "scope": "window",
+                    "x": 164.0,
+                    "y": 248.0,
+                    "button": "none",
+                })
+                .to_string(),
+            )
+            .await
+            .expect("windowless overlay hover call returns structured refusal");
+        assert!(overlay.is_error, "{overlay:?}");
+        let overlay_structured = overlay
+            .structured_json
+            .as_deref()
+            .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+            .unwrap_or(Value::Null);
+        assert_eq!(
+            overlay_structured["refusal"]["code"].as_str(),
+            Some("security_prompt_protected"),
+            "unexpected headless Linux refusal payload: {overlay:?}"
+        );
+        assert_eq!(
+            overlay_structured["refusal"]["owner"].as_str(),
+            Some("linux_security_prompt_enumeration_unavailable"),
+            "unexpected headless Linux refusal owner: {overlay:?}"
+        );
+        return;
+    }
     assert!(
         matches!(
-            window_bound_structured["code"].as_str(),
+            window_bound_code,
             Some("screenshot_context_missing" | "window_target_not_found")
         ),
         "unexpected refusal payload: {window_bound:?}"

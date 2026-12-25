@@ -119,7 +119,14 @@ impl ComputerUseSession {
 
     #[cfg(not(windows))]
     fn action_uses_local_window_coordinates(action: &ComputerUseAction) -> bool {
+        // On Linux X11, Driver 0.86.0's window-bound click(button="none")
+        // ignores delivery_mode="foreground" and refuses occluded targets as
+        // a background virtual-pointer hover. Route foreground move through
+        // the windowless overlay hover branch to preserve pre-0.86.0 parity.
         action.input_backend_id.is_some()
+            || (cfg!(target_os = "linux")
+                && action.action == "move"
+                && action.delivery_mode.as_deref() == Some("foreground"))
     }
 
     #[cfg(windows)]
