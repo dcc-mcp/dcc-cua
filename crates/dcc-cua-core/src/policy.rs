@@ -1515,9 +1515,12 @@ pub(crate) fn ensure_tool_ok(
             result.text.clone()
         };
         let mapped = classify_driver_failure(code, ComputerUseErrorCode::InputFailed);
-        return Err(ComputerUseError::new(
-            mapped,
-            format!("{context}: {message}"),
+        let error = ComputerUseError::new(mapped, format!("{context}: {message}"));
+        return Err(with_driver_launch_diagnostic(
+            context,
+            error,
+            code,
+            result.structured_json.as_deref(),
         ));
     }
     Ok(())
@@ -1557,15 +1560,79 @@ pub(crate) fn map_driver_error(
         | cua_driver_sdk::DriverError::Worker { .. }
         | cua_driver_sdk::DriverError::Remote { .. } => ComputerUseErrorCode::BackendUnavailable,
     };
-    let error = ComputerUseError::new(code, format!("{context}: {message}"));
+    let source_code = match &error {
+        cua_driver_sdk::DriverError::Tool { error_code, .. } => error_code.as_str(),
+        _ => "",
+    };
+    let mut error = ComputerUseError::new(code, format!("{context}: {message}"));
     if observation_timed_out {
-        error.with_details(ComputerUseErrorDetails {
-            timed_out: Some(true),
-            ..Default::default()
-        })
-    } else {
-        error
+        error.details.get_or_insert_default().timed_out = Some(true);
     }
+    with_driver_launch_diagnostic(context, error, source_code, None)
+}
+
+pub(crate) fn launch_failure_category(
+    source_code: &str,
+    mapped_code: ComputerUseErrorCode,
+) -> ComputerUseLaunchFailureCategory {
+    match mapped_code {
+        ComputerUseErrorCode::InteractiveDesktopUnavailable => {
+            ComputerUseLaunchFailureCategory::NonInteractiveDesktop
+        }
+        ComputerUseErrorCode::InvalidAction => ComputerUseLaunchFailureCategory::RequestInvalid,
+        ComputerUseErrorCode::TargetUnavailable
+        | ComputerUseErrorCode::MissingWindow
+        | ComputerUseErrorCode::InvalidTarget => {
+            ComputerUseLaunchFailureCategory::ApplicationResolutionFailed
+        }
+        _ => match source_code.trim().to_ascii_lowercase().as_str() {
+            "application_not_found"
+            | "app_not_found"
+            | "missing_application"
+            | "application_unavailable"
+            | "app_not_installed"
+            | "app_name_ambiguous" => ComputerUseLaunchFailureCategory::ApplicationResolutionFailed,
+            "app_url_invalid" | "protected_host_entrypoint" => {
+                ComputerUseLaunchFailureCategory::RequestInvalid
+            }
+            _ => ComputerUseLaunchFailureCategory::ProcessStartFailed,
+        },
+    }
+}
+
+pub(crate) fn launch_diagnostic_allowed(code: ComputerUseErrorCode) -> bool {
+    !matches!(
+        code,
+        ComputerUseErrorCode::CompletionUnknown
+            | ComputerUseErrorCode::StaleObservation
+            | ComputerUseErrorCode::FreshObservationRequired
+            | ComputerUseErrorCode::UserInterrupted
+    )
+}
+
+fn with_driver_launch_diagnostic(
+    context: &str,
+    error: ComputerUseError,
+    source_code: &str,
+    structured_json: Option<&str>,
+) -> ComputerUseError {
+    if context != "call CUA launch_app" || !launch_diagnostic_allowed(error.code) {
+        return error;
+    }
+    // macOS reports lookup refusals in structuredContent.error. The SDK only
+    // populates error_code from code or refusal.code. Never inspect display text.
+    #[derive(serde::Deserialize)]
+    struct LaunchRefusal<'a> {
+        error: &'a str,
+    }
+    let source_code = match (source_code, structured_json) {
+        ("", Some(json)) => serde_json::from_str::<LaunchRefusal<'_>>(json)
+            .map(|refusal| refusal.error)
+            .unwrap_or_default(),
+        _ => source_code,
+    };
+    let category = launch_failure_category(source_code, error.code);
+    error.with_launch_category(category)
 }
 
 pub(crate) fn classify_driver_failure(

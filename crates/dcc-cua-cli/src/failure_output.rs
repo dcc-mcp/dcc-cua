@@ -3,8 +3,10 @@
 use dcc_cua_client::HostClientError;
 use dcc_cua_core::{
     BoundsConfidence, ComputerUseError, ComputerUseErrorCode, ComputerUseErrorDetails,
-    ObservationPoint, ObservationRect, observation_point_in_image,
+    ComputerUseLaunchFailureCategory, ObservationPoint, ObservationRect,
+    observation_point_in_image,
 };
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::cli_args::CliUsageError;
@@ -16,6 +18,7 @@ const NO_ACCESSIBILITY_PROVIDER_MESSAGE: &str =
     "The exact window has no usable accessibility provider.";
 const NATIVE_TOOL_ROUTE_MESSAGE: &str =
     "This tool cannot be called through one-shot call --tool on the selected route.";
+const LAUNCH_NON_INTERACTIVE_MESSAGE: &str = "Application launch requires an interactive desktop. Run on an interactive desktop or use the supported owned-browser route for browser automation.";
 pub(super) const OVERLAY_EXCLUSION_MESSAGE: &str =
     "Another DCC-CUA cursor overlay did not acknowledge capture exclusion.";
 pub(super) const CAPTURE_PROOF_MESSAGE: &str =
@@ -105,6 +108,55 @@ fn remote_unsupported_action_failure(response: &Value) -> Value {
         .get("details")
         .and_then(|value| serde_json::from_value::<ComputerUseErrorDetails>(value.clone()).ok());
     unsupported_action_failure(details.as_ref())
+}
+
+fn launch_failure(
+    source: ComputerUseErrorCode,
+    category: ComputerUseLaunchFailureCategory,
+) -> Value {
+    let (code, message, recovery_hint) = match category {
+        ComputerUseLaunchFailureCategory::RequestInvalid => (
+            "launch_request_invalid",
+            "The application launch request is invalid.",
+            "Provide exactly one supported application selector or URL and retry.",
+        ),
+        ComputerUseLaunchFailureCategory::ApplicationResolutionFailed => (
+            "launch_application_not_found",
+            "The selected application could not be resolved.",
+            "Run dcc-cua apps, then retry with an available application name or identifier.",
+        ),
+        ComputerUseLaunchFailureCategory::ProcessStartFailed => (
+            "launch_process_start_failed",
+            "The application process could not be started.",
+            "Check the launch entry and permissions, then retry.",
+        ),
+        ComputerUseLaunchFailureCategory::NonInteractiveDesktop => (
+            "launch_non_interactive_desktop",
+            LAUNCH_NON_INTERACTIVE_MESSAGE,
+            "Use an interactive desktop, or use the supported owned-browser route for browser automation.",
+        ),
+    };
+    json!({
+        "success": false,
+        "error": {
+            "code": code,
+            "message": message,
+            "details": {
+                "recovery_hint": recovery_hint,
+                "launch_error": source,
+            }
+        }
+    })
+}
+
+fn remote_launch_failure(code: &str, response: &Value) -> Option<Value> {
+    let category = response.pointer("/details/launch/category")?;
+    let category = ComputerUseLaunchFailureCategory::deserialize(category).ok()?;
+    let source = match code {
+        "invalid_request" => ComputerUseErrorCode::InvalidAction,
+        _ => serde_json::from_value(json!(code)).ok()?,
+    };
+    Some(launch_failure(source, category))
 }
 
 fn overlay_exclusion_failure() -> Value {
@@ -283,6 +335,15 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
             return crate::lifetime_diagnostics::one_shot_failure("fresh_observation_required")
                 .expect("fresh observation required has fixed guidance");
         }
+        if error.code != ComputerUseErrorCode::UserInterrupted
+            && let Some(category) = error
+                .details
+                .as_ref()
+                .and_then(|details| details.launch.as_ref())
+                .map(|diagnostic| diagnostic.category)
+        {
+            return launch_failure(error.code, category);
+        }
         if error.code == ComputerUseErrorCode::UnsupportedAction {
             return unsupported_action_failure(error.details.as_deref());
         }
@@ -310,9 +371,31 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
     }
     if let Some(error) = error.downcast_ref::<HostClientError>() {
         if let HostClientError::Remote { code, .. } = error
-            && let Some(value) = crate::lifetime_diagnostics::one_shot_failure(code)
+            && code == "app_launch_not_granted"
         {
-            return value;
+            return json!({
+                "success": false,
+                "error": {
+                    "code": "launch_host_route_failed",
+                    "message": "The selected Host rejected the application launch route.",
+                    "details": {
+                        "recovery_hint": "Use an authorized Host session with application launch enabled, or use the supported owned-browser route for browser automation."
+                    }
+                }
+            });
+        }
+        if let HostClientError::Remote { code, response, .. } = error {
+            let guidance = crate::lifetime_diagnostics::one_shot_failure(code);
+            // Host maps InvalidAction to invalid_request, also used for protocol errors.
+            if code != "user_interrupted"
+                && (code == "invalid_request" || guidance.is_none())
+                && let Some(failure) = remote_launch_failure(code, response)
+            {
+                return failure;
+            }
+            if let Some(value) = guidance {
+                return value;
+            }
         }
         if matches!(
             error,

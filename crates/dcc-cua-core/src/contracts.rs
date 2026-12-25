@@ -836,6 +836,21 @@ pub struct ComputerUseNativeToolRouteDiagnostic {
     pub recommended_entrypoint: ComputerUseNativeToolRouteEntrypoint,
 }
 
+/// Closed, content-free diagnostics for the dedicated application launch path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUseLaunchFailureCategory {
+    RequestInvalid,
+    ApplicationResolutionFailed,
+    ProcessStartFailed,
+    NonInteractiveDesktop,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputerUseLaunchDiagnostic {
+    pub category: ComputerUseLaunchFailureCategory,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ComputerUseErrorDetails {
     /// Incomplete discovery candidates are diagnostic only, never target authority.
@@ -844,6 +859,9 @@ pub struct ComputerUseErrorDetails {
     /// Closed routing guidance for tools that cannot cross the one-shot CLI boundary.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_tool_route: Option<ComputerUseNativeToolRouteDiagnostic>,
+    /// Closed diagnostic category for a failed dedicated application launch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launch: Option<ComputerUseLaunchDiagnostic>,
     /// Runtime-owned acknowledgement for cleanup after a failed session start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_cleanup_confirmed: Option<bool>,
@@ -1183,6 +1201,15 @@ impl ComputerUseError {
     #[must_use]
     pub fn with_details(mut self, details: ComputerUseErrorDetails) -> Self {
         self.details = Some(Box::new(details));
+        self
+    }
+
+    pub(crate) fn with_launch_category(
+        mut self,
+        category: ComputerUseLaunchFailureCategory,
+    ) -> Self {
+        self.details.get_or_insert_default().launch =
+            Some(ComputerUseLaunchDiagnostic { category });
         self
     }
 }

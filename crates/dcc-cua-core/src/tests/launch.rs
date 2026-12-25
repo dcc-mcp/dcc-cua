@@ -194,3 +194,332 @@ fn launch_never_discards_an_explicit_unsupported_option(
         assert!(error.message.contains(key));
     }
 }
+
+#[rstest]
+fn launch_request_validation_carries_a_closed_diagnostic_category() {
+    let error = validate_launch_request(&ComputerUseLaunchRequest::default())
+        .expect_err("an empty launch request must be rejected");
+
+    assert_eq!(
+        error
+            .details
+            .as_ref()
+            .and_then(|details| details.launch)
+            .map(|diagnostic| diagnostic.category),
+        Some(crate::ComputerUseLaunchFailureCategory::RequestInvalid)
+    );
+}
+
+fn failed_tool_result(code: Option<&str>) -> cua_driver_sdk::ToolResult {
+    cua_driver_sdk::ToolResult {
+        is_error: true,
+        error_code: code.map(str::to_owned),
+        raw_json: "{}".into(),
+        text: "private backend text".into(),
+        structured_json: None,
+        images: Vec::new(),
+        degraded: false,
+        action: None,
+        verification: None,
+    }
+}
+
+#[rstest]
+#[case(
+    "invalid_arguments",
+    crate::ComputerUseLaunchFailureCategory::RequestInvalid
+)]
+#[case(
+    "app_not_found",
+    crate::ComputerUseLaunchFailureCategory::ApplicationResolutionFailed
+)]
+#[case(
+    "target_unavailable",
+    crate::ComputerUseLaunchFailureCategory::ApplicationResolutionFailed
+)]
+#[case(
+    "interactive_desktop_unavailable",
+    crate::ComputerUseLaunchFailureCategory::NonInteractiveDesktop
+)]
+#[case(
+    "input_failed",
+    crate::ComputerUseLaunchFailureCategory::ProcessStartFailed
+)]
+#[case(
+    "backend_unavailable",
+    crate::ComputerUseLaunchFailureCategory::ProcessStartFailed
+)]
+fn launch_tool_errors_have_diagnostics_only_for_launch(
+    #[case] code: &str,
+    #[case] expected: crate::ComputerUseLaunchFailureCategory,
+) {
+    let result = failed_tool_result(Some(code));
+    for tool in ["launch_app", "list_apps", "relaunch_app"] {
+        let context = format!("call CUA {tool}");
+        let tool_error = crate::policy::ensure_tool_ok(&context, &result).unwrap_err();
+        let driver_error = crate::policy::map_driver_error(
+            &context,
+            cua_driver_sdk::DriverError::Tool {
+                tool: tool.into(),
+                message: result.text.clone(),
+                error_code: code.into(),
+            },
+        );
+        for error in [tool_error, driver_error] {
+            assert_eq!(
+                error
+                    .details
+                    .as_ref()
+                    .and_then(|details| details.launch)
+                    .map(|diagnostic| diagnostic.category),
+                (tool == "launch_app").then_some(expected)
+            );
+        }
+    }
+}
+
+#[rstest]
+#[case(
+    "APP_NOT_INSTALLED",
+    crate::ComputerUseLaunchFailureCategory::ApplicationResolutionFailed
+)]
+#[case(
+    "APP_NAME_AMBIGUOUS",
+    crate::ComputerUseLaunchFailureCategory::ApplicationResolutionFailed
+)]
+#[case(
+    "APP_URL_INVALID",
+    crate::ComputerUseLaunchFailureCategory::RequestInvalid
+)]
+#[case(
+    "PROTECTED_HOST_ENTRYPOINT",
+    crate::ComputerUseLaunchFailureCategory::RequestInvalid
+)]
+fn macos_launch_refusals_use_structured_codes_only_when_the_sdk_code_is_absent(
+    #[case] code: &str,
+    #[case] expected: crate::ComputerUseLaunchFailureCategory,
+) {
+    let mut result = failed_tool_result(None);
+    result.structured_json = Some(
+        serde_json::json!({
+            "error": code, "name": "PRIVATE_APP", "suggestions": ["PRIVATE_SUGGESTION"]
+        })
+        .to_string(),
+    );
+    let error = crate::policy::ensure_tool_ok("call CUA launch_app", &result).unwrap_err();
+    let error = crate::runtime::application::diagnose_launch_error(
+        error,
+        &serde_json::json!({"input_ready": false}),
+    );
+    let details = error.details.unwrap();
+    assert_eq!(details.launch.unwrap().category, expected);
+    assert!(
+        !serde_json::to_string(&details)
+            .unwrap()
+            .contains("PRIVATE_")
+    );
+
+    result.error_code = Some("user_interrupted".into());
+    let interrupted = crate::policy::ensure_tool_ok("call CUA launch_app", &result).unwrap_err();
+    assert_eq!(
+        interrupted.code,
+        crate::ComputerUseErrorCode::UserInterrupted
+    );
+    assert!(interrupted.details.is_none());
+}
+
+#[rstest]
+fn launch_never_classifies_backend_text_as_a_lookup_code() {
+    let mut result = failed_tool_result(None);
+    result.text = "APP_NOT_INSTALLED".into();
+    result.structured_json = Some(r#"{"message":"APP_NAME_AMBIGUOUS"}"#.into());
+    let error = crate::policy::ensure_tool_ok("call CUA launch_app", &result).unwrap_err();
+    assert_eq!(
+        error.details.unwrap().launch.unwrap().category,
+        crate::ComputerUseLaunchFailureCategory::ProcessStartFailed
+    );
+}
+
+#[rstest]
+#[case(
+    crate::ComputerUseErrorCode::InvalidAction,
+    crate::ComputerUseLaunchFailureCategory::RequestInvalid
+)]
+#[case(
+    crate::ComputerUseErrorCode::InvalidTarget,
+    crate::ComputerUseLaunchFailureCategory::ApplicationResolutionFailed
+)]
+#[case(
+    crate::ComputerUseErrorCode::TargetUnavailable,
+    crate::ComputerUseLaunchFailureCategory::ApplicationResolutionFailed
+)]
+fn launch_classification_falls_back_to_the_mapped_error(
+    #[case] code: crate::ComputerUseErrorCode,
+    #[case] category: crate::ComputerUseLaunchFailureCategory,
+) {
+    assert_eq!(crate::policy::launch_failure_category("", code), category);
+}
+
+#[rstest]
+#[case(crate::ComputerUseErrorCode::InputFailed)]
+#[case(crate::ComputerUseErrorCode::BackendUnavailable)]
+fn launch_session_and_timeout_errors_use_desktop_readiness(
+    #[case] code: crate::ComputerUseErrorCode,
+) {
+    for input_ready in [true, false] {
+        let error = crate::ComputerUseError::new(code, "start_session or launch timeout")
+            .with_details(crate::ComputerUseErrorDetails {
+                timed_out: Some(true),
+                ..Default::default()
+            });
+        let error = crate::runtime::application::diagnose_launch_error(
+            error,
+            &serde_json::json!({"input_ready": input_ready}),
+        );
+        let details = error.details.unwrap();
+        assert_eq!(details.timed_out, Some(true));
+        assert_eq!(
+            details.launch.unwrap().category,
+            if input_ready {
+                crate::ComputerUseLaunchFailureCategory::ProcessStartFailed
+            } else {
+                crate::ComputerUseLaunchFailureCategory::NonInteractiveDesktop
+            }
+        );
+    }
+}
+
+#[rstest]
+fn unsupported_about_url_is_a_launch_request_error() {
+    let error = validate_launch_request(&ComputerUseLaunchRequest {
+        name: Some("Microsoft Edge".into()),
+        urls: vec!["about:blank".into()],
+        ..Default::default()
+    })
+    .unwrap_err();
+    let error = crate::runtime::application::diagnose_launch_error(
+        error,
+        &serde_json::json!({"input_ready": false}),
+    );
+    assert_eq!(
+        error.details.unwrap().launch.unwrap().category,
+        crate::ComputerUseLaunchFailureCategory::RequestInvalid
+    );
+}
+
+#[rstest]
+fn launch_sdk_configuration_and_argument_errors_remain_request_errors() {
+    for driver_error in [
+        cua_driver_sdk::DriverError::Configuration {
+            reason: "invalid configuration".into(),
+        },
+        cua_driver_sdk::DriverError::InvalidArguments {
+            tool: "launch_app".into(),
+            reason: "invalid arguments".into(),
+        },
+    ] {
+        let error = crate::policy::map_driver_error("call CUA launch_app", driver_error);
+        let error = crate::runtime::application::diagnose_launch_error(
+            error,
+            &serde_json::json!({"input_ready": false}),
+        );
+        assert_eq!(error.code, crate::ComputerUseErrorCode::InvalidAction);
+        assert_eq!(
+            error.details.unwrap().launch.unwrap().category,
+            crate::ComputerUseLaunchFailureCategory::RequestInvalid
+        );
+    }
+}
+
+#[rstest]
+#[tokio::test]
+async fn launch_timeout_diagnostic_preserves_the_timeout_fact() {
+    let error = crate::runtime::await_input_call(
+        std::future::pending::<()>(),
+        Duration::from_millis(1),
+        "launch_app",
+    )
+    .await
+    .unwrap_err();
+    let error = crate::runtime::application::diagnose_launch_error(
+        error,
+        &serde_json::json!({"input_ready": false}),
+    );
+    let details = error.details.unwrap();
+    assert_eq!(details.timed_out, Some(true));
+    assert_eq!(
+        details.launch.unwrap().category,
+        crate::ComputerUseLaunchFailureCategory::NonInteractiveDesktop
+    );
+}
+
+#[rstest]
+#[case("completion_unknown", crate::ComputerUseErrorCode::CompletionUnknown)]
+#[case("stale_observation", crate::ComputerUseErrorCode::StaleObservation)]
+#[case(
+    "fresh_observation_required",
+    crate::ComputerUseErrorCode::FreshObservationRequired
+)]
+#[case("user_interrupted", crate::ComputerUseErrorCode::UserInterrupted)]
+fn launch_lifecycle_errors_keep_their_original_contract(
+    #[case] marker: &str,
+    #[case] expected: crate::ComputerUseErrorCode,
+) {
+    let result = failed_tool_result(Some(marker));
+    let tool_error = crate::policy::ensure_tool_ok("call CUA launch_app", &result).unwrap_err();
+    let driver_error = crate::policy::map_driver_error(
+        "call CUA launch_app",
+        cua_driver_sdk::DriverError::Tool {
+            tool: "launch_app".into(),
+            message: result.text.clone(),
+            error_code: marker.into(),
+        },
+    );
+    for error in [tool_error, driver_error] {
+        assert_eq!(error.code, expected);
+        assert!(
+            error
+                .details
+                .as_ref()
+                .and_then(|details| details.launch)
+                .is_none()
+        );
+        let error = error.with_details(crate::ComputerUseErrorDetails {
+            timed_out: Some(true),
+            action_attempted: Some(true),
+            ..Default::default()
+        });
+        let error = crate::runtime::application::diagnose_launch_error(
+            error,
+            &serde_json::json!({"input_ready": false}),
+        );
+        assert_eq!(error.code, expected);
+        let details = error.details.unwrap();
+        assert!(details.launch.is_none());
+        assert_eq!(details.timed_out, Some(true));
+        assert_eq!(details.action_attempted, Some(true));
+    }
+}
+
+#[rstest]
+fn interrupted_launch_with_unknown_completion_has_no_launch_diagnostic() {
+    let error = crate::policy::map_driver_error(
+        "call CUA launch_app",
+        cua_driver_sdk::DriverError::ActionInterrupted {
+            completion: cua_driver_sdk::worker::ActionCompletion::Unknown,
+            reason: "private interruption".into(),
+        },
+    );
+    let error = crate::runtime::application::diagnose_launch_error(
+        error,
+        &serde_json::json!({"input_ready": false}),
+    );
+    assert_eq!(error.code, crate::ComputerUseErrorCode::CompletionUnknown);
+    assert!(
+        error
+            .details
+            .as_ref()
+            .and_then(|details| details.launch)
+            .is_none()
+    );
+}
