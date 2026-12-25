@@ -1765,39 +1765,39 @@ jobs:
                 "  contents: read", "  contents: write", 1
             ),
             "self_hosted_runner": workflow.replace(
-                "      matrix: ${{ steps.lanes.outputs.matrix }}\n"
+                "    if: needs.plan.outputs.tier == 'native' || needs.plan.outputs.tier == 'full'\n"
                 "    runs-on: ubuntu-latest",
-                "      matrix: ${{ steps.lanes.outputs.matrix }}\n"
+                "    if: needs.plan.outputs.tier == 'native' || needs.plan.outputs.tier == 'full'\n"
                 "    runs-on: self-hosted",
                 1,
             ),
             "unavailable_hosted_runner": workflow.replace(
-                "      matrix: ${{ steps.lanes.outputs.matrix }}\n"
+                "    if: needs.plan.outputs.tier == 'native' || needs.plan.outputs.tier == 'full'\n"
                 "    runs-on: ubuntu-latest",
-                "      matrix: ${{ steps.lanes.outputs.matrix }}\n"
+                "    if: needs.plan.outputs.tier == 'native' || needs.plan.outputs.tier == 'full'\n"
                 "    runs-on: ubuntu-2099",
                 1,
             ),
             "job_dependency": workflow.replace(
-                "      matrix: ${{ steps.lanes.outputs.matrix }}\n"
+                "    if: needs.plan.outputs.tier == 'native' || needs.plan.outputs.tier == 'full'\n"
                 "    runs-on: ubuntu-latest",
-                "      matrix: ${{ steps.lanes.outputs.matrix }}\n"
+                "    if: needs.plan.outputs.tier == 'native' || needs.plan.outputs.tier == 'full'\n"
                 "    needs: browser-extension\n"
                 "    runs-on: ubuntu-latest",
                 1,
             ),
             "job_permissions": workflow.replace(
-                "      matrix: ${{ steps.lanes.outputs.matrix }}\n"
+                "    if: needs.plan.outputs.tier == 'native' || needs.plan.outputs.tier == 'full'\n"
                 "    runs-on: ubuntu-latest",
-                "      matrix: ${{ steps.lanes.outputs.matrix }}\n"
+                "    if: needs.plan.outputs.tier == 'native' || needs.plan.outputs.tier == 'full'\n"
                 "    permissions:\n      contents: read\n"
                 "    runs-on: ubuntu-latest",
                 1,
             ),
             "job_timeout_changed": workflow.replace(
-                "      matrix: ${{ steps.lanes.outputs.matrix }}\n"
+                "    if: needs.plan.outputs.tier == 'native' || needs.plan.outputs.tier == 'full'\n"
                 "    runs-on: ubuntu-latest\n    timeout-minutes: 10",
-                "      matrix: ${{ steps.lanes.outputs.matrix }}\n"
+                "    if: needs.plan.outputs.tier == 'native' || needs.plan.outputs.tier == 'full'\n"
                 "    runs-on: ubuntu-latest\n    timeout-minutes: 1",
                 1,
             ),
@@ -1853,35 +1853,20 @@ jobs:
                 2,
             ),
             "checkout_fetch_depth_input": workflow.replace(
-                "          fetch-depth: ${{ github.event_name == 'pull_request' && '0' || '1' }}",
-                "          fetch-depth: 0",
-                1,
+                "          persist-credentials: false",
+                "          persist-credentials: false\n          fetch-depth: 0",
+                2,
             ),
-            "lane_plan_step_removed": workflow.replace(
-                "      - name: Plan native CI lanes\n"
-                "        id: lanes\n"
-                "        shell: bash\n"
-                "        env:\n"
-                "          CI_EVENT_NAME: ${{ github.event_name }}\n"
-                "          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}\n"
-                "          SOURCE_SHA: ${{ steps.ci-source.outputs.sha }}\n"
-                "        run: |\n"
-                "          set -euo pipefail\n"
-                '          python -B scripts/plan_ci_lanes.py "$CI_EVENT_NAME" "$PR_BASE_SHA" "$SOURCE_SHA" >> "$GITHUB_OUTPUT"\n',
-                "",
-                1,
+            "lane_plan_job_replaced": workflow.replace(
+                "./.github/workflows/plan-checks.yml", "./.github/workflows/other.yml", 1,
             ),
             "lane_test_step_removed": workflow.replace(
                 "      - run: python -B -m unittest scripts.test_plan_ci_lanes\n",
                 "",
                 1,
             ),
-            "policy_outputs_removed": workflow.replace(
-                "    outputs:\n"
-                "      tier: ${{ steps.lanes.outputs.tier }}\n"
-                "      matrix: ${{ steps.lanes.outputs.matrix }}\n",
-                "",
-                1,
+            "plan_dependency_removed": workflow.replace(
+                "  policy:\n    needs: plan\n", "  policy:\n", 1,
             ),
             "toolchain_input_changed": workflow.replace(
                 "          toolchain: 1.95.0",

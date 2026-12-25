@@ -2,7 +2,7 @@
 
 An isolated 404 is not proof of transient failure. Retries require the same job
 credential to list the exact artifact in this run with matching identity first.
-The inventory proof may briefly lag the upload, so every 404 recheck uses the
+The inventory proof may briefly lag the upload, so every 404/503 recheck uses the
 same bounded visibility retry as the initial proof. No credential, response
 body, redirect URL, or raw stderr is logged.
 """
@@ -122,7 +122,20 @@ def download(api, *, repository, root, identity, sleep=time.sleep):
     if root.is_symlink() or not root.is_dir() or any(root.iterdir()):
         raise ValueError("download root must be a newly created empty owned directory")
     prefix = f"repos/{repository}"
-    repository_document = api.json("repository", prefix)
+
+    def discover(stage, endpoint):
+        # Before the upload can be proven, only replay this exact read on 503.
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                return api.json(stage, endpoint, attempt)
+            except HttpFailure as error:
+                if error.status != 503 or attempt == MAX_ATTEMPTS:
+                    raise
+                emit(stage=stage, attempt=attempt, retry_reason="service_unavailable",
+                     delay_seconds=attempt)
+                sleep(attempt)
+
+    repository_document = discover("repository", prefix)
     if repository_document.get("full_name", "").casefold() != repository.casefold():
         raise ValueError("repository response does not match the requested repository")
 
@@ -142,7 +155,7 @@ def download(api, *, repository, root, identity, sleep=time.sleep):
         seen = set()
         found = []
         for page in range(1, MAX_PAGES + 1):
-            listing = api.json(
+            listing = discover(
                 "run_artifacts",
                 f"{prefix}/actions/runs/{identity['run_id']}/artifacts?per_page=100&page={page}",
             )
@@ -238,7 +251,7 @@ def download(api, *, repository, root, identity, sleep=time.sleep):
             try:
                 return operation(attempt)
             except HttpFailure as error:
-                if error.status != 404 or attempt == MAX_ATTEMPTS:
+                if error.status not in (404, 503) or attempt == MAX_ATTEMPTS:
                     raise
                 confirm_uploaded_in_run()
                 emit(

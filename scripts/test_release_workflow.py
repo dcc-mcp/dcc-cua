@@ -11,7 +11,7 @@ import unittest
 from pathlib import Path
 
 from scripts.ci_job_budget import remaining_minutes
-from scripts.plan_ci_lanes import FULL
+from scripts.plan_ci_lanes import FULL, plan_checks
 
 WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "release-please.yml"
 RESUME_WORKFLOW = (
@@ -68,7 +68,7 @@ RELEASE_PLEASE_ACTION = (
     "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
 )
 CI_EXECUTABLE_SURFACE_SHA256 = (
-    "8f46e8617c1610cf0270f6a78fe8431c150154b4b7da1c769fb664324272d9c5"
+    "a4d10282ed93411011392f3b5e2138373a7eb8ac9a5d6231f06b7a449def2f2f"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
 PYTHON_BYTECODE_SUFFIXES = {".pyc", ".pyo"}
@@ -284,6 +284,7 @@ def _ci_executable_surface(workflow: str) -> str:
     jobs = parsed["jobs"]
     if not isinstance(jobs, dict) or set(jobs) != {
         "browser-extension",
+        "plan",
         "policy",
         "verify",
         "e2e",
@@ -333,6 +334,38 @@ class ReleaseWorkflowTests(unittest.TestCase):
             workflow["jobs"]["e2e"]["timeout-minutes"],
             "${{ startsWith(matrix.os, 'macos-') && 120 || 90 }}",
         )
+
+    def test_check_selection_is_shared_and_results_fail_closed(self):
+        for name, job in (("ci-checks", "policy"), ("blender-workflows", "verify"),
+                          ("perf-benchmarks", "headless-benchmarks"),
+                          ("vx-just-toolchain", "toolchain"), ("release-please", "validate")):
+            path = ROOT / ".github/workflows" / (name + ".yml")
+            jobs = _RestrictedWorkflowYamlParser(path.read_text(encoding="utf-8")).parse()["jobs"]
+            self.assertEqual(jobs["plan"]["uses"], "./.github/workflows/plan-checks.yml")
+            self.assertEqual(jobs[job]["needs"], "plan")
+            self.assertIn("needs.plan.outputs.tier", jobs[job]["if"])
+
+        ci = _RestrictedWorkflowYamlParser(CI_WORKFLOW.read_text(encoding="utf-8")).parse()
+        summary = ci["jobs"]["ci-result"]
+        self.assertEqual(summary["if"], "always()")
+        script = summary["steps"][0]["run"]["text"]
+        bash = (shutil.which("bash", path=str(Path(os.environ.get("ProgramFiles", "C:/Program Files"),
+                                                   "Git/bin"))) if os.name == "nt" else shutil.which("bash"))
+        if bash is None:
+            self.skipTest("bash is required to exercise the CI result")
+        for tier, browser, native in (("docs", False, False), ("browser", True, False),
+                                      ("native", False, True), ("native", True, True),
+                                      ("full", True, True)):
+            expected = "success" if native else "skipped"
+            env = dict(os.environ, PLAN_RESULT="success", CI_TIER=tier, BROWSER_PLANNED=str(browser).lower(),
+                       POLICY_RESULT=expected, VERIFY_RESULT=expected, E2E_RESULT=expected,
+                       BROWSER_RESULT="success" if browser else "skipped")
+            for change in ({}, {"PLAN_RESULT": "failure"}, {"E2E_RESULT": "cancelled"},
+                           {"BROWSER_RESULT": "failure"}, {"CI_TIER": "unknown"}):
+                with self.subTest(tier=tier, change=change):
+                    status = subprocess.run([bash, "--noprofile", "--norc", "-c", script],
+                                            env={**env, **change}, timeout=10)
+                    self.assertEqual(status.returncode == 0, not change)
 
     def test_main_push_cannot_silently_skip_release_planning(self):
         workflow = _RestrictedWorkflowYamlParser(WORKFLOW.read_text(encoding="utf-8")).parse()
@@ -683,7 +716,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         parsed = _RestrictedWorkflowYamlParser(workflow).parse()
         for job in ("verify", "e2e"):
             self.assertEqual(parsed["jobs"][job]["strategy"]["matrix"],
-                             "${{ fromJSON(needs.policy.outputs.matrix) }}")
+                             "${{ fromJSON(needs.plan.outputs.matrix) }}")
             lanes = [{key: str(value) for key, value in row.items()
                       if job == "verify" or key != "verify_job_minutes"} for row in FULL]
             expected = {"os": "macos-26-intel", "platform": "macos-x86_64", "arch": "x86_64"}
@@ -724,7 +757,7 @@ class ReleaseWorkflowTests(unittest.TestCase):
         }
         for job, expected_arm in expected_ci.items():
             self.assertEqual(ci["jobs"][job]["strategy"]["matrix"],
-                             "${{ fromJSON(needs.policy.outputs.matrix) }}")
+                             "${{ fromJSON(needs.plan.outputs.matrix) }}")
             lanes = [{key: str(value) for key, value in row.items()
                       if job == "verify" or key != "verify_job_minutes"} for row in FULL]
             self.assertEqual(
@@ -732,15 +765,13 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 [expected_arm],
             )
 
-        blender_matrix = blender["jobs"]["verify"]["strategy"]["matrix"]["include"]
-        self.assertIsInstance(blender_matrix, str)
-        self.assertIn("fromJSON(", blender_matrix)
-        for lane in (
-            {"os": "windows-latest"},
-            {"os": "ubuntu-latest"},
-            {"os": "macos-15", "arch": "arm64"},
-        ):
-            self.assertIn(json.dumps(lane, separators=(",", ":")), blender_matrix)
+        self.assertEqual(blender["jobs"]["verify"]["strategy"]["matrix"],
+                         "${{ fromJSON(needs.plan.outputs.blender) }}")
+        self.assertEqual(
+            plan_checks(["version.txt"], "push")["blender"]["include"],
+            [{"os": "windows-latest"}, {"os": "ubuntu-latest"},
+             {"os": "macos-15", "arch": "arm64"}],
+        )
 
         release_lanes = release["jobs"]["build"]["strategy"]["matrix"]["include"]
         self.assertEqual(
@@ -779,9 +810,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
         blender = BLENDER_WORKFLOW.read_text(encoding="utf-8")
         action = MACOS_TOOLCHAIN_ACTION.read_text(encoding="utf-8")
 
-        for workflow in (release, blender):
-            self.assertIn("macos-15", workflow)
-            self.assertNotIn("macos-15-intel", workflow)
+        self.assertIn("macos-15", release)
+        self.assertNotIn("macos-15-intel", release)
         ci_runners = {lane["os"] for lane in FULL}
         self.assertIn("macos-15", ci_runners)
         self.assertNotIn("macos-15-intel", ci_runners)
@@ -1643,9 +1673,13 @@ class ReleaseWorkflowTests(unittest.TestCase):
             self.assertIn(
                 "`dcc-backpack-modeling` skill's `references/native-ui.md`", router
             )
-            self.assertIn(
-                "plugins/dcc-cua-computer-use/skills/cua-cli/**",
-                BLENDER_WORKFLOW.read_text(encoding="utf-8"),
+            blender = _RestrictedWorkflowYamlParser(
+                BLENDER_WORKFLOW.read_text(encoding="utf-8")
+            ).parse()
+            self.assertFalse(blender["on"]["pull_request"])
+            self.assertEqual(
+                plan_checks(["plugins/dcc-cua-computer-use/skills/cua-cli/SKILL.md"],
+                            "pull_request")["tier"], "full",
             )
 
         for trigger in (
@@ -1869,7 +1903,8 @@ class ReleaseWorkflowTests(unittest.TestCase):
     def test_only_verified_public_assets_can_become_stable_latest(self):
         workflow = WORKFLOW.read_text(encoding="utf-8")
         config = json.loads((ROOT / "release-please-config.json").read_text(encoding="utf-8"))
-        self.assertIs(config["draft"], False)
+        self.assertIs(config["draft"], True)
+        self.assertIn("releases must start as drafts with immutable tags", workflow)
         self.assertIs(config["force-tag-creation"], True)
         for package in config["packages"].values():
             self.assertNotIn("draft", package)

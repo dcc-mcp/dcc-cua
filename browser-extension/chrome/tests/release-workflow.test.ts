@@ -250,7 +250,7 @@ const EXTENSION_PUBLICATION_STATEMENTS = [
 ];
 
 const RUN_STATEMENT_DIGESTS: Record<string, string> = {
-  "validate|Validate release configuration": "a318e1f03c34e779e13f4cce26bcf7331300b1e20a151d8ea440af9506a98174",
+  "validate|Validate release configuration": "9f1fb49966965c0d92b7a8febe16fb2cc8f39b5552965a07cfdc4b82653f9069",
   "validate|#3": "007b41ff968a7d8b2e96752351831db1ab9ff3248cf5215b5fa2e6b19ed1234e",
   "validate|#4": "ce5ddbb1b237a03a5028b67f7ac67b6d255855f58213cabae6927c525c7de84e",
   "release-please|Resolve immutable release recovery": "3f6abfb9d7ee8be152c7c8c89f0b4af58126dd4d57eafbb635b78c6ffb9a9650",
@@ -417,7 +417,14 @@ function validateReleaseWorkflow(source: string): void {
       },
     },
   });
-  const jobs = workflow.jobs ?? {};
+  const { plan, ...jobs } = workflow.jobs ?? {};
+  assert.deepEqual(plan, {
+    uses: "./.github/workflows/plan-checks.yml",
+    permissions: { contents: "read" },
+  });
+  const validation = requiredJob(jobs, "validate");
+  assertNeeds(validation, ["plan"]);
+  assert.equal(validation.if, "needs.plan.outputs.tier != 'docs'");
   for (const jobName of ["consolidate-native", "attach-assets"]) {
     const job = requiredJob(jobs, jobName);
     assert.equal(steps(job)[0]?.with?.ref, "${{ needs.release-please.outputs.source_sha }}");
