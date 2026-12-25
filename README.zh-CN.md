@@ -7,6 +7,8 @@
 </p>
 
 # dcc-cua
+[![Indexed on TensorBlock MCP Index](https://mcp-index.tensorblock.co/v1/servers/github-dcc-mcp-dcc-cua-8bb2b9b1/badge.svg)](https://www.tensorblock.co/mcp/servers/github-dcc-mcp-dcc-cua-8bb2b9b1)
+
 
 `dcc-cua` 是基于开源 [CUA SDK](https://github.com/trycua/cua) 的跨平台
 Computer Use Automation 运行时和命令行工具，支持 Windows、Linux 和 macOS。
