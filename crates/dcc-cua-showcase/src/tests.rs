@@ -431,7 +431,13 @@ async fn guaranteed_showcase_forwarding_rejects_a_cached_sequence() {
     let snapshot = receiver.borrow().clone();
 
     assert_eq!(
-        send_latest_guaranteed(&snapshot, &frame_sender, &mut last_forwarded_sequence).await,
+        send_latest_guaranteed(
+            &snapshot,
+            &frame_sender,
+            &mut last_forwarded_sequence,
+            &RecordingBackpressureTracker::new(2, 30, BackpressurePolicy::default()),
+        )
+        .await,
         GuaranteedFrameSend::NoNewFrame
     );
     assert!(matches!(
@@ -1213,6 +1219,7 @@ async fn showcase_pause_projection_uses_the_acknowledged_status_snapshot() {
     let producer_pause_reason = Arc::clone(&pause_reason);
     let producer = tokio::spawn(
         ShowcaseProducer {
+            latest: None,
             frames: status_receiver,
             sender: event_sender,
             last_forwarded_sequence: None,
@@ -1499,6 +1506,7 @@ async fn showcase_source_close_flushes_the_retained_latest_frame_after_backpress
     let producer_terminal_reason = Arc::clone(&terminal_reason);
     let producer = tokio::spawn(
         ShowcaseProducer {
+            latest: None,
             frames: status_receiver,
             sender: event_sender,
             last_forwarded_sequence: None,
