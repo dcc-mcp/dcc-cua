@@ -19,6 +19,12 @@ mod tests;
 pub struct NativeMenuProof {
     pub popup: ExactWindowNativeState,
     pub owner: ExactWindowNativeState,
+    /// When `GetGUIThreadInfo.hwndMenuOwner` is a verified same-process,
+    /// same-thread child HWND resolved via `GA_ROOT`, pin the exact child
+    /// handle so swaps between sibling children under the same root invalidate
+    /// the authority token and `WM_CANCELMODE` targets that exact child.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub child_menu_owner_window_handle: Option<u64>,
     pub flags: u32,
     pub active_window_handle: u64,
     pub capture_window_handle: u64,
@@ -54,7 +60,10 @@ pub(super) fn refused(reason: &str) -> UiaError {
     UiaError::InvalidTarget(format!("native_menu_inactive_or_unproven: {reason}"))
 }
 
-#[cfg(test)]
+/// Validates a native menu proof. When `proof.child_menu_owner_window_handle`
+/// is `Some(raw)`, the caller has already verified that `raw` is a live
+/// same-process, same-thread child HWND whose Win32 `GA_ROOT` ancestor is
+/// `proof.owner.window_handle`, allowing `hwndCapture` to refer to that child.
 pub(super) fn validate_proof(
     target: UiaTarget,
     proof: &NativeMenuProof,
@@ -62,33 +71,16 @@ pub(super) fn validate_proof(
     unique_popups: &[u64],
     move_size_window: u64,
 ) -> Result<(), UiaError> {
-    validate_proof_with_menu_owner(
-        target,
-        proof,
-        standard_popup,
-        unique_popups,
-        move_size_window,
-        None,
-    )
-}
-
-/// Validates a native menu proof. When `raw_menu_owner` is `Some(raw)`, the
-/// caller has already verified that `raw` is a live same-process, same-thread
-/// child HWND whose Win32 `GA_ROOT` ancestor is `proof.owner.window_handle`,
-/// allowing `hwndCapture` to refer to that child owner.
-pub(super) fn validate_proof_with_menu_owner(
-    target: UiaTarget,
-    proof: &NativeMenuProof,
-    standard_popup: bool,
-    unique_popups: &[u64],
-    move_size_window: u64,
-    raw_menu_owner: Option<u64>,
-) -> Result<(), UiaError> {
     let popup = proof.popup;
     let owner = proof.owner;
+    let child_owner_ok = proof
+        .child_menu_owner_window_handle
+        .is_none_or(|raw| raw != 0 && raw != popup.window_handle && raw != owner.window_handle);
     let capture_ok = [0, popup.window_handle, owner.window_handle]
         .contains(&proof.capture_window_handle)
-        || raw_menu_owner.is_some_and(|raw| raw != 0 && proof.capture_window_handle == raw);
+        || proof
+            .child_menu_owner_window_handle
+            .is_some_and(|raw| raw != 0 && proof.capture_window_handle == raw);
     if target.process_id == 0
         || target.window_handle == 0
         || popup.process_id != target.process_id
@@ -108,6 +100,7 @@ pub(super) fn validate_proof_with_menu_owner(
         || owner.instance.window_thread_id != popup.instance.window_thread_id
         || owner.instance.window_class_hash == 0
         || ![0, owner.window_handle].contains(&popup.instance.owner_window_handle)
+        || !child_owner_ok
         || proof.flags & (GUI_INMENUMODE | GUI_POPUPMENUMODE) != GUI_INMENUMODE | GUI_POPUPMENUMODE
         || proof.flags & (GUI_SYSTEMMENUMODE | GUI_INMOVESIZE) != 0
         || move_size_window != 0
@@ -221,19 +214,11 @@ pub fn dismiss_exact_native_menu(
     // fresh thread. There is no caller-permit channel whose queue could outlive
     // the identity or stop check, and no inherited input-queue attachment.
     run_on_sender(|| {
-        let dispatch_target = std::cell::Cell::new(expected.owner.window_handle);
         run_sequence(
             expected,
             gate,
-            || {
-                let (proof, target_hwnd) = native::read_with_dispatch_target(target)?;
-                dispatch_target.set(target_hwnd);
-                Ok(proof)
-            },
-            |_| {
-                native::send_once(expected, dispatch_target.get())
-                    .map_err(NativeMenuDismissError::AfterDispatch)
-            },
+            || native::read(target),
+            |_| native::send_once(expected),
             |gate| native::confirm(expected, gate),
         )
     })

@@ -69,6 +69,7 @@ fn metadata() -> NativeMenuMetadata {
                 visible: false,
                 ..popup
             },
+            child_menu_owner_window_handle: None,
             flags: 20,
             active_window_handle: 0,
             capture_window_handle: 0,

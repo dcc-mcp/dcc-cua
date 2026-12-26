@@ -285,4 +285,19 @@ fn bounded_visible_capture_times_out_caps_in_flight_and_recovers() {
     )
     .expect("slot recovers after worker exit");
     assert_eq!(recovered, 99);
+
+    let panicked = super::run_bounded_visible_capture_with_slot(
+        &TEST_IN_FLIGHT,
+        1,
+        Duration::from_secs(2),
+        || -> Result<u32, super::VisibleWindowCaptureError> { panic!("boom") },
+    )
+    .expect_err("panicking worker must report disconnected");
+    assert!(
+        panicked
+            .to_string()
+            .contains("terminated before returning a frame"),
+        "unexpected error: {panicked}"
+    );
+    assert_eq!(TEST_IN_FLIGHT.load(Ordering::Acquire), 0);
 }

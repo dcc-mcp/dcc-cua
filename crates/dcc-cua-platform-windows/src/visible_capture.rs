@@ -1650,24 +1650,29 @@ where
         .name("dcc-cua-visible-capture".into())
         .spawn(move || {
             // A timeout cannot cancel DwmFlush/BitBlt/GetDIBits. Keep the slot
-            // held until this worker actually exits so callers fail fast
-            // instead of spawning unbounded stuck threads.
-            let _slot = slot;
+            // held until the operation and its scoped cleanup return (or unwind),
+            // and drop it before sending so callers immediately observe the free slot.
+            let slot = slot;
             let result = with_trusted_buddy_overlay_pid(trusted_buddy_pid, || {
                 let _dpi_scope = ThreadDpiAwarenessGuard::per_monitor_v2()?;
                 operation()
             });
+            drop(slot);
             let _ = tx.send(result);
         })
         .map_err(|error| capture_error(format!("start visible desktop capture worker: {error}")))?;
-    rx.recv_timeout(timeout).map_err(|_| {
-        proof_error(
+    rx.recv_timeout(timeout).map_err(|error| match error {
+        mpsc::RecvTimeoutError::Timeout => proof_error(
             VisibleWindowCaptureReason::NativeReadFailed,
             format!(
                 "visible desktop capture timed out after {} ms",
                 timeout.as_millis()
             ),
-        )
+        ),
+        mpsc::RecvTimeoutError::Disconnected => proof_error(
+            VisibleWindowCaptureReason::NativeReadFailed,
+            "visible desktop capture worker terminated before returning a frame",
+        ),
     })?
 }
 

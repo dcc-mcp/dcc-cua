@@ -30,6 +30,7 @@ fn proof() -> NativeMenuProof {
     NativeMenuProof {
         popup,
         owner,
+        child_menu_owner_window_handle: None,
         flags: GUI_INMENUMODE | GUI_POPUPMENUMODE,
         active_window_handle: 0,
         capture_window_handle: 99,
@@ -389,9 +390,35 @@ fn child_menu_owner_capture_handle_is_allowed_only_when_explicitly_verified() {
         window_handle: 99,
     };
     assert!(validate_proof(target, &actual, true, &[99], 0).is_err());
-    assert!(validate_proof_with_menu_owner(target, &actual, true, &[99], 0, Some(200)).is_ok());
-    assert!(validate_proof_with_menu_owner(target, &actual, true, &[99], 0, Some(201)).is_err());
-    assert!(validate_proof_with_menu_owner(target, &actual, true, &[99], 0, Some(0)).is_err());
+    actual.child_menu_owner_window_handle = Some(200);
+    assert!(validate_proof(target, &actual, true, &[99], 0).is_ok());
+
+    let mut swapped_child = actual.clone();
+    swapped_child.child_menu_owner_window_handle = Some(201);
+    assert_ne!(actual, swapped_child);
+    assert!(validate_proof(target, &swapped_child, true, &[99], 0).is_err());
+
+    for invalid in [0, 99, 100] {
+        let mut bad = proof();
+        bad.child_menu_owner_window_handle = Some(invalid);
+        assert!(
+            validate_proof(target, &bad, true, &[99], 0).is_err(),
+            "child_menu_owner_window_handle={invalid}"
+        );
+    }
+}
+
+#[rstest]
+fn send_once_classifies_invalid_child_owner_as_before_dispatch() {
+    let mut actual = proof();
+    // Non-existent / invalid child handle must fail before SendMessageTimeoutW
+    // and therefore report BeforeDispatch, never AfterDispatch.
+    actual.child_menu_owner_window_handle = Some(actual.popup.window_handle);
+    let err = native::send_once(&actual).expect_err("invalid child owner must be refused");
+    assert!(
+        matches!(err, NativeMenuDismissError::BeforeDispatch(_)),
+        "expected BeforeDispatch, got {err:?}"
+    );
 }
 
 #[rstest]
@@ -550,6 +577,37 @@ fn real_child_window_menu_owner_resolves_to_same_thread_root_and_dismisses() {
 
     let (root_hwnd, child_hwnd, thread_id) =
         rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+
+    struct FixtureGuard {
+        child_hwnd: u64,
+        thread_id: u32,
+        worker: Option<std::thread::JoinHandle<()>>,
+    }
+    impl Drop for FixtureGuard {
+        fn drop(&mut self) {
+            unsafe {
+                SendMessageTimeoutW(
+                    self.child_hwnd as usize as HWND,
+                    WM_CANCELMODE,
+                    0,
+                    0,
+                    SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                    250,
+                    std::ptr::null_mut(),
+                );
+                PostThreadMessageW(self.thread_id, WM_QUIT, 0, 0);
+            }
+            if let Some(worker) = self.worker.take() {
+                let _ = worker.join();
+            }
+        }
+    }
+    let _guard = FixtureGuard {
+        child_hwnd,
+        thread_id,
+        worker: Some(worker),
+    };
+
     assert_ne!(
         unsafe { PostMessageW(child_hwnd as usize as HWND, WM_OPEN_CHILD_MENU, 0, 0) },
         0
@@ -574,29 +632,11 @@ fn real_child_window_menu_owner_resolves_to_same_thread_root_and_dismisses() {
     };
 
     assert_eq!(proof.owner.window_handle, root_hwnd);
-    let dismiss = dismiss_exact_native_menu(&proof, |_| Ok(()));
-    if dismiss.is_err() {
-        unsafe {
-            SendMessageTimeoutW(
-                child_hwnd as usize as HWND,
-                WM_CANCELMODE,
-                0,
-                0,
-                SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
-                250,
-                std::ptr::null_mut(),
-            );
-            PostThreadMessageW(thread_id, WM_QUIT, 0, 0);
-        }
-        let _ = worker.join();
-        panic!("dismiss_exact_native_menu failed for child-owned menu: {dismiss:?}");
-    }
-    let outcome = dismiss.unwrap();
+    assert_eq!(proof.child_menu_owner_window_handle, Some(child_hwnd));
+    let outcome = dismiss_exact_native_menu(&proof, |_| Ok(()))
+        .expect("dismiss_exact_native_menu must succeed for child-owned menu");
     assert!(outcome.popup_hidden_or_gone && outcome.menu_inactive && outcome.owner_alive);
     assert_eq!(state.selected.load(Ordering::SeqCst), 0);
     assert_eq!(state.returned.load(Ordering::SeqCst), 1);
     assert_eq!(state.cancel_seen_on_child.load(Ordering::SeqCst), 1);
-
-    unsafe { PostThreadMessageW(thread_id, WM_QUIT, 0, 0) };
-    worker.join().unwrap();
 }
