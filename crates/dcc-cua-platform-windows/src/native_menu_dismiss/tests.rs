@@ -379,3 +379,224 @@ fn actual_sender_rechecks_authority_after_thread_scheduling(#[case] scenario: &'
     ));
     assert_eq!(messages.load(Ordering::SeqCst), 0);
 }
+
+#[rstest]
+fn child_menu_owner_capture_handle_is_allowed_only_when_explicitly_verified() {
+    let mut actual = proof();
+    actual.capture_window_handle = 200;
+    let target = UiaTarget {
+        process_id: 42,
+        window_handle: 99,
+    };
+    assert!(validate_proof(target, &actual, true, &[99], 0).is_err());
+    assert!(validate_proof_with_menu_owner(target, &actual, true, &[99], 0, Some(200)).is_ok());
+    assert!(validate_proof_with_menu_owner(target, &actual, true, &[99], 0, Some(201)).is_err());
+    assert!(validate_proof_with_menu_owner(target, &actual, true, &[99], 0, Some(0)).is_err());
+}
+
+#[rstest]
+fn unprovable_menu_owner_error_reports_numeric_diagnostics() {
+    let error = native::resolve_menu_owner(std::process::id(), 1, std::ptr::null_mut())
+        .expect_err("null menu owner must be refused");
+    let message = error.to_string();
+    for expected in [
+        "native_menu_inactive_or_unproven",
+        "menu_owner=0",
+        "root=0",
+        "owner_pid=0",
+        "owner_thread=0",
+        "detail=",
+    ] {
+        assert!(
+            message.contains(expected),
+            "missing {expected} in {message}"
+        );
+    }
+}
+
+#[cfg(windows)]
+#[rstest]
+fn real_child_window_menu_owner_resolves_to_same_thread_root_and_dismisses() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+        mpsc,
+    };
+    use windows_sys::Win32::{
+        Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+        System::{LibraryLoader::GetModuleHandleW, Threading::GetCurrentThreadId},
+        UI::WindowsAndMessaging::*,
+    };
+
+    const WM_OPEN_CHILD_MENU: u32 = WM_APP + 51;
+
+    #[derive(Default)]
+    struct State {
+        returned: AtomicUsize,
+        selected: AtomicUsize,
+        cancel_seen_on_child: AtomicUsize,
+    }
+
+    unsafe extern "system" fn root_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        unsafe { DefWindowProcW(hwnd, msg, w, l) }
+    }
+
+    unsafe extern "system" fn child_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if msg == WM_NCCREATE {
+            let create = unsafe { &*(l as *const CREATESTRUCTW) };
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_USERDATA, create.lpCreateParams as isize) };
+        }
+        let state = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *const State;
+        if !state.is_null() && msg == WM_CANCELMODE {
+            unsafe { (*state).cancel_seen_on_child.fetch_add(1, Ordering::SeqCst) };
+        }
+        if !state.is_null() && msg == WM_OPEN_CHILD_MENU {
+            unsafe {
+                let menu = CreatePopupMenu();
+                assert!(!menu.is_null());
+                let label: Vec<u16> = "Child menu item".encode_utf16().chain([0]).collect();
+                assert_ne!(AppendMenuW(menu, MF_STRING, 7, label.as_ptr()), 0);
+                let selected = TrackPopupMenu(
+                    menu,
+                    TPM_RETURNCMD | TPM_NONOTIFY,
+                    40,
+                    40,
+                    0,
+                    hwnd,
+                    std::ptr::null(),
+                );
+                (*state).selected.store(selected as usize, Ordering::SeqCst);
+                (*state).returned.fetch_add(1, Ordering::SeqCst);
+                DestroyMenu(menu);
+            }
+            return 0;
+        }
+        unsafe { DefWindowProcW(hwnd, msg, w, l) }
+    }
+
+    let state = Arc::new(State::default());
+    let worker_state = Arc::clone(&state);
+    let (tx, rx) = mpsc::sync_channel(1);
+    let worker = std::thread::spawn(move || unsafe {
+        let instance = GetModuleHandleW(std::ptr::null());
+        let root_class: Vec<u16> = format!("DccCuaMenuRootTest{}", GetCurrentThreadId())
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let child_class: Vec<u16> = format!("DccCuaMenuChildTest{}", GetCurrentThreadId())
+            .encode_utf16()
+            .chain([0])
+            .collect();
+        let root_wc = WNDCLASSW {
+            lpfnWndProc: Some(root_proc),
+            hInstance: instance,
+            lpszClassName: root_class.as_ptr(),
+            ..Default::default()
+        };
+        let child_wc = WNDCLASSW {
+            lpfnWndProc: Some(child_proc),
+            hInstance: instance,
+            lpszClassName: child_class.as_ptr(),
+            ..Default::default()
+        };
+        assert_ne!(RegisterClassW(&root_wc), 0);
+        assert_ne!(RegisterClassW(&child_wc), 0);
+        let root = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            root_class.as_ptr(),
+            root_class.as_ptr(),
+            WS_POPUP,
+            10,
+            10,
+            120,
+            80,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            instance,
+            Arc::as_ptr(&worker_state).cast(),
+        );
+        assert!(!root.is_null());
+        let child = CreateWindowExW(
+            0,
+            child_class.as_ptr(),
+            child_class.as_ptr(),
+            WS_CHILD | WS_VISIBLE,
+            0,
+            0,
+            100,
+            24,
+            root,
+            std::ptr::null_mut(),
+            instance,
+            Arc::as_ptr(&worker_state).cast(),
+        );
+        assert!(!child.is_null());
+        tx.send((
+            root as usize as u64,
+            child as usize as u64,
+            GetCurrentThreadId(),
+        ))
+        .unwrap();
+        let mut msg: MSG = std::mem::zeroed();
+        while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+        DestroyWindow(child);
+        DestroyWindow(root);
+        UnregisterClassW(child_class.as_ptr(), instance);
+        UnregisterClassW(root_class.as_ptr(), instance);
+    });
+
+    let (root_hwnd, child_hwnd, thread_id) =
+        rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+    assert_ne!(
+        unsafe { PostMessageW(child_hwnd as usize as HWND, WM_OPEN_CHILD_MENU, 0, 0) },
+        0
+    );
+
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let proof = loop {
+        let found = native::popups(std::process::id(), thread_id).unwrap_or_default();
+        if let [popup_hwnd] = found.as_slice()
+            && let Ok(proof) = read_exact_native_menu(UiaTarget {
+                process_id: std::process::id(),
+                window_handle: *popup_hwnd,
+            })
+        {
+            break proof;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "child-owned #32768 popup never established native menu proof"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
+
+    assert_eq!(proof.owner.window_handle, root_hwnd);
+    let dismiss = dismiss_exact_native_menu(&proof, |_| Ok(()));
+    if dismiss.is_err() {
+        unsafe {
+            SendMessageTimeoutW(
+                child_hwnd as usize as HWND,
+                WM_CANCELMODE,
+                0,
+                0,
+                SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
+                250,
+                std::ptr::null_mut(),
+            );
+            PostThreadMessageW(thread_id, WM_QUIT, 0, 0);
+        }
+        let _ = worker.join();
+        panic!("dismiss_exact_native_menu failed for child-owned menu: {dismiss:?}");
+    }
+    let outcome = dismiss.unwrap();
+    assert!(outcome.popup_hidden_or_gone && outcome.menu_inactive && outcome.owner_alive);
+    assert_eq!(state.selected.load(Ordering::SeqCst), 0);
+    assert_eq!(state.returned.load(Ordering::SeqCst), 1);
+    assert_eq!(state.cancel_seen_on_child.load(Ordering::SeqCst), 1);
+
+    unsafe { PostThreadMessageW(thread_id, WM_QUIT, 0, 0) };
+    worker.join().unwrap();
+}
