@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.10.1](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.10.0...dcc-cua-browser-extension-v0.10.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* preserve launch diagnostics and recovery on latest main ([a609df0](https://github.com/dcc-mcp/dcc-cua/commit/a609df053efe3488eab314d656845cf27f3243aa))
+* scope CI checks and verify assets before release ([#662](https://github.com/dcc-mcp/dcc-cua/issues/662)) ([f4ead67](https://github.com/dcc-mcp/dcc-cua/commit/f4ead67f6fa07b4262e79c785dc7072a9cd2278b))
+
 ## [0.10.0](https://github.com/dcc-mcp/dcc-cua/compare/dcc-cua-browser-extension-v0.9.0...dcc-cua-browser-extension-v0.10.0) (2026-12-21)
 
 
