@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.36.2](https://github.com/dcc-mcp/dcc-cua/compare/v1.36.1...v1.36.2) (2026-12-26)
+
+
+### Bug Fixes
+
+* **windows:** resolve child [#32768](https://github.com/dcc-mcp/dcc-cua/issues/32768) menu owners and bound visible desktop captures ([#668](https://github.com/dcc-mcp/dcc-cua/issues/668)) ([b928f42](https://github.com/dcc-mcp/dcc-cua/commit/b928f4253ec55276c22326ba79884d8a025c06e1))
+
 ## [1.36.1](https://github.com/dcc-mcp/dcc-cua/compare/v1.36.0...v1.36.1) (2026-12-25)
 
 
