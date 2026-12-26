@@ -217,3 +217,87 @@ fn a_visible_style_cannot_authorize_an_absent_desktop_surface() {
     }));
     assert_eq!(calls, 1);
 }
+
+#[rstest]
+fn bounded_visible_capture_times_out_caps_in_flight_and_recovers() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    };
+    use std::time::Duration;
+
+    static TEST_IN_FLIGHT: AtomicUsize = AtomicUsize::new(0);
+    let release = Arc::new(AtomicBool::new(false));
+    let worker_release = Arc::clone(&release);
+
+    let ok = super::run_bounded_visible_capture_with_slot(
+        &TEST_IN_FLIGHT,
+        1,
+        Duration::from_secs(2),
+        || Ok(42_u32),
+    )
+    .expect("fast capture succeeds");
+    assert_eq!(ok, 42);
+    assert_eq!(TEST_IN_FLIGHT.load(Ordering::Acquire), 0);
+
+    let timed_out = super::run_bounded_visible_capture_with_slot(
+        &TEST_IN_FLIGHT,
+        1,
+        Duration::from_millis(50),
+        move || {
+            while !worker_release.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            Ok(7_u32)
+        },
+    )
+    .expect_err("stalled capture must time out");
+    assert_eq!(
+        timed_out.diagnostic.reason,
+        super::VisibleWindowCaptureReason::NativeReadFailed
+    );
+    assert!(timed_out.to_string().contains("timed out"));
+
+    let saturated = super::run_bounded_visible_capture_with_slot(
+        &TEST_IN_FLIGHT,
+        1,
+        Duration::from_millis(50),
+        || Ok(9_u32),
+    )
+    .expect_err("saturated slot must fail fast without spawning");
+    assert!(saturated.to_string().contains("still blocked"));
+
+    release.store(true, Ordering::Release);
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while TEST_IN_FLIGHT.load(Ordering::Acquire) != 0 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "released worker must free its capture slot"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let recovered = super::run_bounded_visible_capture_with_slot(
+        &TEST_IN_FLIGHT,
+        1,
+        Duration::from_secs(2),
+        || Ok(99_u32),
+    )
+    .expect("slot recovers after worker exit");
+    assert_eq!(recovered, 99);
+
+    let panicked = super::run_bounded_visible_capture_with_slot(
+        &TEST_IN_FLIGHT,
+        1,
+        Duration::from_secs(2),
+        || -> Result<u32, super::VisibleWindowCaptureError> { panic!("boom") },
+    )
+    .expect_err("panicking worker must report disconnected");
+    assert!(
+        panicked
+            .to_string()
+            .contains("terminated before returning a frame"),
+        "unexpected error: {panicked}"
+    );
+    assert_eq!(TEST_IN_FLIGHT.load(Ordering::Acquire), 0);
+}

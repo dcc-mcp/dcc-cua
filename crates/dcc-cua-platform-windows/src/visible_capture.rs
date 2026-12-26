@@ -1572,7 +1572,123 @@ fn any_target_hit([x, y, w, h]: [i32; 4], mut owns: impl FnMut(i32, i32) -> bool
     })
 }
 
+pub(super) const VISIBLE_CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+const MAX_IN_FLIGHT_VISIBLE_CAPTURES: usize = 4;
+
+static VISIBLE_CAPTURE_IN_FLIGHT: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+struct VisibleCaptureSlot(&'static std::sync::atomic::AtomicUsize);
+
+impl VisibleCaptureSlot {
+    fn acquire_from(
+        counter: &'static std::sync::atomic::AtomicUsize,
+        limit: usize,
+    ) -> Option<Self> {
+        use std::sync::atomic::Ordering;
+        let mut current = counter.load(Ordering::Acquire);
+        loop {
+            if current >= limit {
+                return None;
+            }
+            match counter.compare_exchange_weak(
+                current,
+                current + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self(counter)),
+                Err(observed) => current = observed,
+            }
+        }
+    }
+}
+
+impl Drop for VisibleCaptureSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+pub(super) fn run_bounded_visible_capture<T, F>(
+    timeout: std::time::Duration,
+    operation: F,
+) -> Result<T, VisibleWindowCaptureError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, VisibleWindowCaptureError> + Send + 'static,
+{
+    run_bounded_visible_capture_with_slot(
+        &VISIBLE_CAPTURE_IN_FLIGHT,
+        MAX_IN_FLIGHT_VISIBLE_CAPTURES,
+        timeout,
+        operation,
+    )
+}
+
+fn run_bounded_visible_capture_with_slot<T, F>(
+    counter: &'static std::sync::atomic::AtomicUsize,
+    limit: usize,
+    timeout: std::time::Duration,
+    operation: F,
+) -> Result<T, VisibleWindowCaptureError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, VisibleWindowCaptureError> + Send + 'static,
+{
+    use std::sync::mpsc;
+
+    let slot = VisibleCaptureSlot::acquire_from(counter, limit).ok_or_else(|| {
+        proof_error(
+            VisibleWindowCaptureReason::NativeReadFailed,
+            "too many visible desktop capture workers are still blocked",
+        )
+    })?;
+    let trusted_buddy_pid = current_trusted_buddy_overlay_pid();
+    let (tx, rx) = mpsc::sync_channel(1);
+    std::thread::Builder::new()
+        .name("dcc-cua-visible-capture".into())
+        .spawn(move || {
+            // A timeout cannot cancel DwmFlush/BitBlt/GetDIBits. Keep the slot
+            // held until the operation and its scoped cleanup return (or unwind),
+            // and drop it before sending so callers immediately observe the free slot.
+            let slot = slot;
+            let result = with_trusted_buddy_overlay_pid(trusted_buddy_pid, || {
+                let _dpi_scope = ThreadDpiAwarenessGuard::per_monitor_v2()?;
+                operation()
+            });
+            drop(slot);
+            let _ = tx.send(result);
+        })
+        .map_err(|error| capture_error(format!("start visible desktop capture worker: {error}")))?;
+    rx.recv_timeout(timeout).map_err(|error| match error {
+        mpsc::RecvTimeoutError::Timeout => proof_error(
+            VisibleWindowCaptureReason::NativeReadFailed,
+            format!(
+                "visible desktop capture timed out after {} ms",
+                timeout.as_millis()
+            ),
+        ),
+        mpsc::RecvTimeoutError::Disconnected => proof_error(
+            VisibleWindowCaptureReason::NativeReadFailed,
+            "visible desktop capture worker terminated before returning a frame",
+        ),
+    })?
+}
+
 pub(super) fn bitblt_desktop_region(
+    process_id: u32,
+    window_handle: u64,
+    physical_rect: RECT,
+    redacted_regions: Vec<[i32; 4]>,
+) -> Result<VisibleWindowCapture, VisibleWindowCaptureError> {
+    let physical_rect = physical_capture_rect(physical_rect)?;
+    run_bounded_visible_capture(VISIBLE_CAPTURE_TIMEOUT, move || {
+        bitblt_desktop_region_sync(process_id, window_handle, physical_rect, redacted_regions)
+    })
+}
+
+fn bitblt_desktop_region_sync(
     process_id: u32,
     window_handle: u64,
     physical_rect: RECT,

@@ -5,8 +5,10 @@ use windows_sys::Win32::{
     UI::WindowsAndMessaging::*,
 };
 
-use super::{NativeMenuProof, popup_hidden_or_gone, refused, validate_proof};
-use crate::{UiaError, UiaTarget, exact_window_native_state};
+use super::{
+    NativeMenuDismissError, NativeMenuProof, popup_hidden_or_gone, refused, validate_proof,
+};
+use crate::{ExactWindowNativeState, UiaError, UiaTarget, exact_window_native_state};
 
 fn hwnd(raw: u64) -> HWND {
     raw as usize as HWND
@@ -61,7 +63,7 @@ unsafe extern "system" fn visit(window: HWND, parameter: LPARAM) -> i32 {
     1
 }
 
-fn popups(pid: u32, thread: u32) -> Result<Vec<u64>, UiaError> {
+pub(super) fn popups(pid: u32, thread: u32) -> Result<Vec<u64>, UiaError> {
     let mut roots = Roots {
         pid,
         thread,
@@ -74,6 +76,59 @@ fn popups(pid: u32, thread: u32) -> Result<Vec<u64>, UiaError> {
         return Err(refused("native popup enumeration was incomplete"));
     }
     Ok(roots.popups)
+}
+
+pub(super) fn resolve_menu_owner(
+    process_id: u32,
+    thread_id: u32,
+    raw_owner: HWND,
+) -> Result<(ExactWindowNativeState, bool), UiaError> {
+    let raw_handle = raw_owner as usize as u64;
+    let direct_error = match exact_window_native_state(process_id, raw_handle) {
+        Ok(owner) => return Ok((owner, false)),
+        Err(error) => error,
+    };
+    let owner_alive = !raw_owner.is_null() && unsafe { IsWindow(raw_owner) } != 0;
+    let mut owner_pid = 0_u32;
+    let owner_thread = if owner_alive {
+        unsafe { GetWindowThreadProcessId(raw_owner, &mut owner_pid) }
+    } else {
+        0
+    };
+    let root = if owner_alive {
+        unsafe { GetAncestor(raw_owner, GA_ROOT) }
+    } else {
+        std::ptr::null_mut()
+    };
+    let root_handle = root as usize as u64;
+    // Frameworks such as Photoshop/OWL/MFC/Qt frequently pass a child menu-bar
+    // or panel HWND to TrackPopupMenu while the #32768 popup reports GW_OWNER=0.
+    // Accept only the deterministic Win32 GA_ROOT ancestor when the child itself
+    // belongs to the exact same process and GUI thread.
+    let root_error = if owner_alive
+        && owner_pid == process_id
+        && owner_thread == thread_id
+        && !root.is_null()
+        && root != raw_owner
+        && !standard_popup(root)
+    {
+        match exact_window_native_state(process_id, root_handle) {
+            Ok(owner) if owner.instance.window_thread_id == thread_id => {
+                return Ok((owner, true));
+            }
+            Ok(owner) => Some(format!(
+                "root_thread_mismatch={}",
+                owner.instance.window_thread_id
+            )),
+            Err(error) => Some(error.to_string()),
+        }
+    } else {
+        None
+    };
+    let detail = root_error.unwrap_or_else(|| direct_error.to_string());
+    Err(refused(&format!(
+        "native GUI thread has no verifiable menu owner (menu_owner={raw_handle}, root={root_handle}, owner_pid={owner_pid}, owner_thread={owner_thread}, target_pid={process_id}, target_thread={thread_id}, detail={detail})"
+    )))
 }
 
 pub(super) fn read(target: UiaTarget) -> Result<NativeMenuProof, UiaError> {
@@ -100,16 +155,22 @@ pub(super) fn read(target: UiaTarget) -> Result<NativeMenuProof, UiaError> {
             popup.visible, info.flags, info.hwndMenuOwner as usize as u64,
         )));
     }
-    let owner = exact_window_native_state(target.process_id, info.hwndMenuOwner as usize as u64)
-        .map_err(|_| refused("native GUI thread has no verifiable menu owner"))?;
+    let (owner, used_root_ancestor) = resolve_menu_owner(
+        target.process_id,
+        popup.instance.window_thread_id,
+        info.hwndMenuOwner,
+    )?;
     if standard_popup(hwnd(owner.window_handle)) {
         return Err(refused(
             "derived menu owner cannot itself be a standard menu popup",
         ));
     }
+    let child_menu_owner_window_handle =
+        used_root_ancestor.then_some(info.hwndMenuOwner as usize as u64);
     let proof = NativeMenuProof {
         popup,
         owner,
+        child_menu_owner_window_handle,
         flags: info.flags,
         active_window_handle: info.hwndActive as usize as u64,
         capture_window_handle: info.hwndCapture as usize as u64,
@@ -126,10 +187,13 @@ pub(super) fn read(target: UiaTarget) -> Result<NativeMenuProof, UiaError> {
     let after_popup = exact_window_native_state(target.process_id, target.window_handle)?;
     let after_owner = exact_window_native_state(target.process_id, owner.window_handle)?;
     let after = thread_info(popup.instance.window_thread_id)?;
+    let root_stable = !used_root_ancestor
+        || unsafe { GetAncestor(after.hwndMenuOwner, GA_ROOT) } == hwnd(owner.window_handle);
     if popup != after_popup
         || owner != after_owner
         || info.flags != after.flags
         || info.hwndMenuOwner != after.hwndMenuOwner
+        || !root_stable
         || info.hwndActive != after.hwndActive
         || info.hwndCapture != after.hwndCapture
         || info.hwndMoveSize != after.hwndMoveSize
@@ -146,12 +210,44 @@ pub(super) fn is_owner_thread(proof: &NativeMenuProof) -> bool {
     (unsafe { GetCurrentThreadId() }) == proof.owner.instance.window_thread_id
 }
 
-pub(super) fn send_once(proof: &NativeMenuProof) -> Result<(), UiaError> {
+pub(super) fn verified_dispatch_target(proof: &NativeMenuProof) -> Result<HWND, UiaError> {
+    let Some(child_handle) = proof.child_menu_owner_window_handle else {
+        return Ok(hwnd(proof.owner.window_handle));
+    };
+    if child_handle == 0
+        || child_handle == proof.popup.window_handle
+        || child_handle == proof.owner.window_handle
+    {
+        return Err(refused(
+            "child menu owner handle is invalid before WM_CANCELMODE dispatch",
+        ));
+    }
+    // Re-verify child menu owner still belongs to the exact same process,
+    // thread, and GA_ROOT before dispatching WM_CANCELMODE.
+    let candidate = hwnd(child_handle);
+    let mut pid = 0_u32;
+    let thread = unsafe { GetWindowThreadProcessId(candidate, &mut pid) };
+    if unsafe { IsWindow(candidate) } == 0
+        || pid != proof.owner.process_id
+        || thread != proof.owner.instance.window_thread_id
+        || unsafe { GetAncestor(candidate, GA_ROOT) } != hwnd(proof.owner.window_handle)
+    {
+        return Err(refused(
+            "verified child menu owner changed before WM_CANCELMODE dispatch",
+        ));
+    }
+    Ok(candidate)
+}
+
+pub(super) fn send_once(proof: &NativeMenuProof) -> Result<(), NativeMenuDismissError> {
+    // Pre-dispatch verification has sent no window message.
+    let target_window =
+        verified_dispatch_target(proof).map_err(NativeMenuDismissError::BeforeDispatch)?;
     let mut result = 0;
     unsafe { SetLastError(0) };
     let delivered = unsafe {
         SendMessageTimeoutW(
-            hwnd(proof.owner.window_handle),
+            target_window,
             WM_CANCELMODE,
             0,
             0,
@@ -162,9 +258,11 @@ pub(super) fn send_once(proof: &NativeMenuProof) -> Result<(), UiaError> {
     };
     let error = unsafe { GetLastError() };
     if delivered == 0 {
-        return Err(UiaError::OperationFailed(format!(
-            "single WM_CANCELMODE attempt failed or timed out; os_error={error}; dismissal unconfirmed"
-        )));
+        return Err(NativeMenuDismissError::AfterDispatch(
+            UiaError::OperationFailed(format!(
+                "single WM_CANCELMODE attempt failed or timed out; os_error={error}; dismissal unconfirmed"
+            )),
+        ));
     }
     // WM_CANCELMODE's normal result is zero. Neither this result nor successful
     // delivery proves that the application honored cancellation.

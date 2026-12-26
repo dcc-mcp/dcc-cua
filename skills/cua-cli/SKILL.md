@@ -624,9 +624,18 @@ authorize this operation. Reading an ordinary or inactive window cannot mint a
 menu token and sends no cancellation. Never guess another owner or target.
 
 The native proof requires one unique active standard popup and its exact
-same-process, same-thread menu owner from native GUI thread metadata. The
-operation sends at most one bounded standard `WM_CANCELMODE` to that owner,
-without selecting a menu item. A zero native message result can be normal;
+same-process, same-thread menu owner from native GUI thread metadata. When a
+host passes a same-process, same-thread child HWND as `hwndMenuOwner` (common
+in toolbars/menu bars where the `#32768` popup reports `GW_OWNER == 0`), the
+runtime resolves its deterministic Win32 `GA_ROOT` ancestor and still verifies
+the same process, birth time, thread, and non-popup class. If `get_window_state`
+still refuses with `native_menu_inactive_or_unproven`, treat the popup as
+unproven: do not guess an owner, inspect the returned numeric diagnostic
+(`menu_owner`, `root`, `owner_pid`, `owner_thread`), and reobserve or use an
+explicit foreground menu-dismiss interaction only after verifying the target.
+The operation sends at most one bounded standard `WM_CANCELMODE` to the verified
+`hwndMenuOwner` (including the re-verified child HWND when resolved via
+`GA_ROOT`), without selecting a menu item. A zero native message result can be normal;
 delivery alone is not confirmation. Confirmed success requires all three
 native readbacks: `popup_hidden_or_gone=true`, `menu_inactive=true`, and
 `owner_alive=true`. This never claims that the application closed.
