@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.36.1](https://github.com/dcc-mcp/dcc-cua/compare/v1.36.0...v1.36.1) (2026-12-25)
+
+
+### Bug Fixes
+
+* avoid hover double scaling and bind zoom cache to observation id ([b093f5f](https://github.com/dcc-mcp/dcc-cua/commit/b093f5fe2156631e3380aca8bc400090c99c7929))
+* classify application launch failures ([3ab8dcc](https://github.com/dcc-mcp/dcc-cua/commit/3ab8dccaee1dc97519ce53d47db29cf9fa3f03c7))
+* **linux:** route foreground move via overlay hover and handle headless hover guard ([46b5520](https://github.com/dcc-mcp/dcc-cua/commit/46b55205a185c6cdbec3c1c5d9f87f94bdd4db20))
+* preserve launch diagnostics and recovery on latest main ([a609df0](https://github.com/dcc-mcp/dcc-cua/commit/a609df053efe3488eab314d656845cf27f3243aa))
+* scope CI checks and verify assets before release ([#662](https://github.com/dcc-mcp/dcc-cua/issues/662)) ([f4ead67](https://github.com/dcc-mcp/dcc-cua/commit/f4ead67f6fa07b4262e79c785dc7072a9cd2278b))
+
+
+### Performance Improvements
+
+* offer latest frames to the software encoder on demand ([#664](https://github.com/dcc-mcp/dcc-cua/issues/664)) ([579b3eb](https://github.com/dcc-mcp/dcc-cua/commit/579b3ebffa00d0df330f460e019da222030532de))
+* profile Windows pixel capture and batch click latency ([#663](https://github.com/dcc-mcp/dcc-cua/issues/663)) ([10e6596](https://github.com/dcc-mcp/dcc-cua/commit/10e659614886a7b0b294be6e08847c3a91884223))
+
 ## [1.36.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.35.0...v1.36.0) (2026-12-24)
 
 
