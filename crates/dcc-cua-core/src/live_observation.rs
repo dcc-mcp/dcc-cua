@@ -253,6 +253,43 @@ impl LiveObservationFrame {
         &self.provenance
     }
 
+    pub(crate) fn scoped_frame_metadata(&self) -> Option<crate::ScopedFrameMetadata> {
+        let FrameCaptureProvenance::NativeExactWindow(proof) = &self.provenance else {
+            return None;
+        };
+        if proof.process_id == 0
+            || proof.window_handle == 0
+            || proof.capture_generation == 0
+            || proof.window_dpi == 0
+        {
+            return None;
+        }
+        let coordinate_mapping = crate::FrameCoordinateMapping::new(
+            proof.source_rect,
+            self.width,
+            self.height,
+            proof.window_dpi,
+        )
+        .ok()?;
+        Some(crate::ScopedFrameMetadata {
+            source: crate::ScopedFrameSource::LiveFrame,
+            timestamp_unix_ms: u64::try_from(self.captured_at_ms).unwrap_or(u64::MAX),
+            sequence: self.sequence,
+            target_process_id: proof.process_id,
+            target_window_handle: proof.window_handle,
+            target_generation: proof.capture_generation,
+            coordinate_mapping,
+            capabilities: crate::ScopedCaptureCapabilities::clean_only(true),
+            layers: crate::ScopedFrameLayerReport::excluded(
+                crate::ScopedFramePurpose::Observation,
+                crate::LayerInclusionStatus::ExcludedDefault,
+                None,
+                None,
+            ),
+            annotation_sequence: None,
+        })
+    }
+
     #[cfg(any(not(windows), test))]
     pub(crate) fn from_png(
         sequence: u64,
@@ -744,6 +781,7 @@ impl LiveObservationStatus {
             "pause_reason": self.pause_reason(),
             "pause_sequence_fence": self.pause_sequence_fence,
             "terminal_reason": self.terminal_reason(),
+            "scoped_frame": self.latest.as_ref().and_then(|frame| frame.scoped_frame_metadata()),
         })
     }
 }

@@ -2034,7 +2034,7 @@ fn snapshot_scoped_frame_metadata_reports_clean_default_and_capabilities() {
         height: 600,
         source_rect: [100, 50, 800, 600],
         capture_backend: "windows.wgc".into(),
-        capture_provenance: json!({"dpi": 144}),
+        capture_provenance: json!({"window_dpi": 144, "capture_generation": 42}),
         session_id: "sess-1".into(),
     };
     let metadata =
@@ -2042,8 +2042,10 @@ fn snapshot_scoped_frame_metadata_reports_clean_default_and_capabilities() {
             .expect("valid snapshot scoped frame metadata");
 
     assert_eq!(metadata.source, dcc_cua_core::ScopedFrameSource::Snapshot);
+    assert_eq!(metadata.sequence, 42);
     assert_eq!(metadata.target_process_id, 4200);
     assert_eq!(metadata.target_window_handle, 0x0010_2030);
+    assert_eq!(metadata.target_generation, 42);
     assert_eq!(metadata.coordinate_mapping.dpi, 144);
     assert_eq!(metadata.coordinate_mapping.dpi_scale, 1.5);
     assert!(metadata.capabilities.supports_clean_snapshot);
@@ -2057,4 +2059,27 @@ fn snapshot_scoped_frame_metadata_reports_clean_default_and_capabilities() {
     assert!(!metadata.layers.desktop_capture_widened);
     assert_eq!(metadata.annotation_sequence, None);
     assert!(!HOST_CAPABILITIES.contains(&dcc_cua_core::SCOPED_FRAME_GUIDE_CAPABILITY));
+
+    // Never fall back to fabricated 96 DPI or generation 1 when authoritative
+    // provenance fields are absent or invalid.
+    let mut legacy_dpi = observation.clone();
+    legacy_dpi.capture_provenance = json!({"dpi": 144, "capture_generation": 42});
+    assert!(
+        request_handler::snapshot_scoped_frame_metadata(&legacy_dpi, true, 1_735_000_000_000)
+            .is_none()
+    );
+
+    let mut missing_gen = observation.clone();
+    missing_gen.capture_provenance = json!({"window_dpi": 144});
+    assert!(
+        request_handler::snapshot_scoped_frame_metadata(&missing_gen, true, 1_735_000_000_000)
+            .is_none()
+    );
+
+    let mut zero_gen = observation;
+    zero_gen.capture_provenance = json!({"window_dpi": 144, "capture_generation": 0});
+    assert!(
+        request_handler::snapshot_scoped_frame_metadata(&zero_gen, true, 1_735_000_000_000)
+            .is_none()
+    );
 }

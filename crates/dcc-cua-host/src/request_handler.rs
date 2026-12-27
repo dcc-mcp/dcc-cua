@@ -2000,6 +2000,8 @@ async fn handle_request_inner(
 
 /// Build clean-by-default scoped frame metadata for a host snapshot response.
 ///
+/// Requires authoritative `window_dpi` and non-zero `capture_generation` from
+/// `capture_provenance` so the host never fabricates DPI or generation values.
 /// Hosts currently advertise clean target capture only until a native guide
 /// presenter compositor is wired into the runtime.
 pub(super) fn snapshot_scoped_frame_metadata(
@@ -2009,11 +2011,21 @@ pub(super) fn snapshot_scoped_frame_metadata(
 ) -> Option<dcc_cua_core::ScopedFrameMetadata> {
     let dpi = observation
         .capture_provenance
-        .get("dpi")
+        .get("window_dpi")
         .and_then(Value::as_u64)
         .and_then(|value| u32::try_from(value).ok())
+        .filter(|value| *value > 0)?;
+    let capture_generation = observation
+        .capture_provenance
+        .get("capture_generation")
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0)?;
+    let sequence = observation
+        .capture_provenance
+        .get("sequence")
+        .and_then(Value::as_u64)
         .filter(|value| *value > 0)
-        .unwrap_or(96);
+        .unwrap_or(capture_generation);
     let coordinate_mapping = dcc_cua_core::FrameCoordinateMapping::new(
         observation.source_rect,
         observation.width,
@@ -2024,10 +2036,10 @@ pub(super) fn snapshot_scoped_frame_metadata(
     Some(dcc_cua_core::ScopedFrameMetadata {
         source: dcc_cua_core::ScopedFrameSource::Snapshot,
         timestamp_unix_ms,
-        sequence: 1,
+        sequence,
         target_process_id: observation.process_id,
         target_window_handle: observation.window_handle,
-        target_generation: 1,
+        target_generation: capture_generation,
         coordinate_mapping,
         capabilities: dcc_cua_core::ScopedCaptureCapabilities::clean_only(supports_live_frames),
         layers: dcc_cua_core::ScopedFrameLayerReport::excluded(

@@ -1147,6 +1147,25 @@ fn showcase_projection_preserves_immutable_native_provenance_and_shared_pixels()
     assert_eq!(projected.provenance(), &provenance);
     assert!(Arc::ptr_eq(&shared, &projected.shared_bgra()));
     assert_eq!(projected.sequence(), 9);
+    let state_json = status.as_json(true, 30);
+    let scoped = &state_json["scoped_frame"];
+    assert_eq!(scoped["source"], "live_frame");
+    assert_eq!(scoped["sequence"], 9);
+    assert_eq!(scoped["target_process_id"], 42);
+    assert_eq!(scoped["target_window_handle"], 500);
+    assert_eq!(scoped["target_generation"], 5);
+    assert_eq!(scoped["coordinate_mapping"]["dpi"], 144);
+    assert_eq!(scoped["coordinate_mapping"]["dpi_scale"], 1.5);
+    assert_eq!(
+        scoped["coordinate_mapping"]["source_rect"],
+        json!([-98, 21, 96, 86])
+    );
+    assert_eq!(scoped["layers"]["status"], "excluded_default");
+    assert_eq!(
+        scoped["capabilities"]["layer_composition_mode"],
+        "clean_target_only"
+    );
+    assert!(scoped["timestamp_unix_ms"].as_u64().is_some());
 }
 
 #[rstest]

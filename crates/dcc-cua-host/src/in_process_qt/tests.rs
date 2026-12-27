@@ -253,6 +253,12 @@ async fn host_ipc_registers_discovers_captures_rejects_blank_and_cleans_up_on_dr
         ok_resp["in_process_qt"]["widget"]["geometry"],
         json!([0, 0, 4, 4])
     );
+    assert!(ok_resp.get("scoped_frame").is_none());
+    assert_eq!(
+        ok_resp["scoped_frame_capabilities"]["layer_composition_mode"],
+        "clean_target_only"
+    );
+    assert_eq!(ok_resp["layers"]["status"], "excluded_default");
     assert!(attachment.is_some());
     assert!(sessions.windows["sess-qt"].latest_observation_id.is_some());
 
