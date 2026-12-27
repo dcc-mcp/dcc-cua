@@ -234,19 +234,31 @@ impl FrameCoordinateMapping {
         if rect[2] <= 0 || rect[3] <= 0 {
             return None;
         }
-        let target_right = self.source_rect[0].checked_add(self.source_rect[2])?;
-        let target_bottom = self.source_rect[1].checked_add(self.source_rect[3])?;
-        let rect_right = rect[0].checked_add(rect[2])?;
-        let rect_bottom = rect[1].checked_add(rect[3])?;
+        let target_left = i64::from(self.source_rect[0]);
+        let target_top = i64::from(self.source_rect[1]);
+        let target_right = target_left + i64::from(self.source_rect[2]);
+        let target_bottom = target_top + i64::from(self.source_rect[3]);
+        let rect_left = i64::from(rect[0]);
+        let rect_top = i64::from(rect[1]);
+        let rect_right = rect_left + i64::from(rect[2]);
+        let rect_bottom = rect_top + i64::from(rect[3]);
 
-        let left = self.source_rect[0].max(rect[0]);
-        let top = self.source_rect[1].max(rect[1]);
+        let left = target_left.max(rect_left);
+        let top = target_top.max(rect_top);
         let right = target_right.min(rect_right);
         let bottom = target_bottom.min(rect_bottom);
 
         let width = right.checked_sub(left)?;
         let height = bottom.checked_sub(top)?;
-        (width > 0 && height > 0).then_some([left, top, width, height])
+        if width <= 0 || height <= 0 {
+            return None;
+        }
+        Some([
+            i32::try_from(left).ok()?,
+            i32::try_from(top).ok()?,
+            i32::try_from(width).ok()?,
+            i32::try_from(height).ok()?,
+        ])
     }
 }
 
@@ -589,13 +601,14 @@ pub fn compose_scoped_frame(
         input.target.dpi,
     )?;
 
-    if input.purpose == ScopedFramePurpose::Presentation {
-        if let Some(auth) = input.authorization {
-            auth.validate()?;
-        }
-        if let Some(layer) = input.guide_layer {
-            layer.validate()?;
-        }
+    let auth_valid = input
+        .authorization
+        .is_some_and(|auth| auth.validate().is_ok());
+    if input.purpose == ScopedFramePurpose::Presentation
+        && auth_valid
+        && let Some(layer) = input.guide_layer
+    {
+        layer.validate()?;
     }
 
     let layer_matches_auth = match (input.authorization, input.guide_layer) {

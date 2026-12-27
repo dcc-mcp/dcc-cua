@@ -2043,6 +2043,7 @@ fn snapshot_scoped_frame_metadata_reports_clean_default_and_capabilities() {
 
     assert_eq!(metadata.source, dcc_cua_core::ScopedFrameSource::Snapshot);
     assert_eq!(metadata.sequence, 42);
+    assert_eq!(metadata.timestamp_unix_ms, 1_735_000_000_000);
     assert_eq!(metadata.target_process_id, 4200);
     assert_eq!(metadata.target_window_handle, 0x0010_2030);
     assert_eq!(metadata.target_generation, 42);
@@ -2059,6 +2060,22 @@ fn snapshot_scoped_frame_metadata_reports_clean_default_and_capabilities() {
     assert!(!metadata.layers.desktop_capture_widened);
     assert_eq!(metadata.annotation_sequence, None);
     assert!(!HOST_CAPABILITIES.contains(&dcc_cua_core::SCOPED_FRAME_GUIDE_CAPABILITY));
+
+    // Live-backed snapshots prefer `live_frame_sequence` and `captured_at_ms`
+    // from provenance over generation and response assembly time.
+    let mut live_backed = observation.clone();
+    live_backed.capture_provenance = json!({
+        "window_dpi": 144,
+        "capture_generation": 42,
+        "live_frame_sequence": 77,
+        "captured_at_ms": 1_735_000_000_123_u64,
+    });
+    let live_metadata =
+        request_handler::snapshot_scoped_frame_metadata(&live_backed, true, 1_735_000_009_999)
+            .expect("live-backed snapshot metadata");
+    assert_eq!(live_metadata.sequence, 77);
+    assert_eq!(live_metadata.target_generation, 42);
+    assert_eq!(live_metadata.timestamp_unix_ms, 1_735_000_000_123);
 
     // Never fall back to fabricated 96 DPI or generation 1 when authoritative
     // provenance fields are absent or invalid.

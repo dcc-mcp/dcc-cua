@@ -2002,12 +2002,15 @@ async fn handle_request_inner(
 ///
 /// Requires authoritative `window_dpi` and non-zero `capture_generation` from
 /// `capture_provenance` so the host never fabricates DPI or generation values.
+/// Prefers `live_frame_sequence` and `captured_at_ms` from provenance when
+/// present; falls back to `capture_generation` and `fallback_timestamp_unix_ms`
+/// (response assembly time) only for discrete snapshots that omit those keys.
 /// Hosts currently advertise clean target capture only until a native guide
 /// presenter compositor is wired into the runtime.
 pub(super) fn snapshot_scoped_frame_metadata(
     observation: &dcc_cua_core::ComputerUseObservation,
     supports_live_frames: bool,
-    timestamp_unix_ms: u64,
+    fallback_timestamp_unix_ms: u64,
 ) -> Option<dcc_cua_core::ScopedFrameMetadata> {
     let dpi = observation
         .capture_provenance
@@ -2022,10 +2025,17 @@ pub(super) fn snapshot_scoped_frame_metadata(
         .filter(|value| *value > 0)?;
     let sequence = observation
         .capture_provenance
-        .get("sequence")
+        .get("live_frame_sequence")
+        .or_else(|| observation.capture_provenance.get("sequence"))
         .and_then(Value::as_u64)
         .filter(|value| *value > 0)
         .unwrap_or(capture_generation);
+    let timestamp_unix_ms = observation
+        .capture_provenance
+        .get("captured_at_ms")
+        .and_then(Value::as_u64)
+        .filter(|value| *value > 0)
+        .unwrap_or(fallback_timestamp_unix_ms);
     let coordinate_mapping = dcc_cua_core::FrameCoordinateMapping::new(
         observation.source_rect,
         observation.width,

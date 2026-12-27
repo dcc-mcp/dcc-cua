@@ -528,3 +528,47 @@ fn revocation_during_final_row_rolls_back_to_clean_frame() {
     assert_eq!(frame.metadata.annotation_sequence, None);
     assert_eq!(frame.bgra, clean);
 }
+
+#[rstest]
+fn invalid_presentation_authorization_returns_clean_frame_and_not_authorized_status() {
+    let target = base_target();
+    let caps = ScopedCaptureCapabilities::with_guide_composition(true);
+    let clean = solid_bgra(16, 12, [45, 45, 45, 255]);
+    let mut invalid_auth = valid_auth(&target);
+    invalid_auth.grant_id = String::new();
+    let layer = animated_stroke_layer(&target, 2, 4, target.bounds, 16, 12);
+
+    let frame = compose_scoped_frame(ComposeScopedFrameInput {
+        source: ScopedFrameSource::Snapshot,
+        purpose: ScopedFramePurpose::Presentation,
+        timestamp_unix_ms: 1_735_000_000_700,
+        sequence: 22,
+        target: &target,
+        capabilities: &caps,
+        clean_bgra: &clean,
+        frame_width: 16,
+        frame_height: 12,
+        authorization: Some(&invalid_auth),
+        guide_layer: Some(&layer),
+        private_control_rects: &[],
+        is_revoked: &|| false,
+    })
+    .expect("invalid presentation authorization falls back to clean frame");
+
+    assert_eq!(
+        frame.metadata.layers.status,
+        LayerInclusionStatus::ExcludedNotAuthorized
+    );
+    assert_eq!(frame.metadata.annotation_sequence, None);
+    assert_eq!(frame.bgra, clean);
+}
+
+#[rstest]
+fn clip_desktop_rect_handles_i32_max_edges_without_overflow() {
+    let mapping = FrameCoordinateMapping::new([i32::MAX - 10, 0, 10, 10], 10, 10, 96)
+        .expect("valid mapping near i32::MAX");
+    assert_eq!(
+        mapping.clip_desktop_rect_to_target([i32::MAX - 5, 2, 10, 6]),
+        Some([i32::MAX - 5, 2, 5, 6])
+    );
+}
