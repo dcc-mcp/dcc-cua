@@ -785,14 +785,14 @@ impl ComputerUseDriver {
         suppress_upstream_cursor_marker: bool,
     ) -> ComputerUseResult<(ComputerUseSession, Value)> {
         if start_request.activate_before {
-            return Err(ComputerUseError::new(
+            return Err(session::pre_session_error(
                 ComputerUseErrorCode::InvalidTarget,
                 "owned-browser bootstrap derives its exact target and cannot activate a caller-nominated window",
             ));
         }
         let session_id = session_id.into();
         if session_id.trim().is_empty() {
-            return Err(ComputerUseError::new(
+            return Err(session::pre_session_error(
                 ComputerUseErrorCode::InvalidAction,
                 "owned-browser session_id must not be empty",
             ));

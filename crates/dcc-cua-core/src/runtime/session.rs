@@ -32,6 +32,7 @@ mod tests;
 mod unix_pixels;
 mod window_restore;
 use error_contracts::*;
+pub(super) use error_contracts::{confirm_startup_cleanup_not_needed, pre_session_error};
 
 impl std::fmt::Debug for ComputerUseSession {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -216,6 +217,14 @@ impl ComputerUseSession {
             .await
     }
 
+    pub(super) fn confirm_pre_session_error(&self, error: ComputerUseError) -> ComputerUseError {
+        if self.local_cleanup.startup_unconfirmed {
+            error
+        } else {
+            confirm_startup_cleanup_not_needed(error)
+        }
+    }
+
     /// Start one bounded window session with explicit bootstrap options.
     ///
     /// `activate_before` is deliberately opt-in. It restores and activates
@@ -237,14 +246,33 @@ impl ComputerUseSession {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.drain_unix_pixels().await;
         self.pixel_observation_route = None;
-        request.validate_for_scope(&self.scope)?;
-        let target = self.resolve_target().await?;
+        request
+            .validate_for_scope(&self.scope)
+            .map_err(|error| self.confirm_pre_session_error(error))?;
+        let target = self
+            .resolve_target()
+            .await
+            .map_err(|error| self.confirm_pre_session_error(error))?;
+        self.start_after_target_resolution(target, request).await
+    }
+
+    async fn start_after_target_resolution(
+        &mut self,
+        target: WindowTarget,
+        request: &ComputerUseSessionStartRequest,
+    ) -> ComputerUseResult<Value> {
         let (target, activation) = if request.activate_before {
-            let (target, activation) = self.bootstrap_activate(&target).await?;
+            let (target, activation) = self
+                .bootstrap_activate(&target)
+                .await
+                .map_err(|error| self.confirm_pre_session_error(error))?;
             (target, Some(activation))
         } else {
             (target, None)
         };
+        // Mark before awaiting so a cancelled or ambiguous start_session cannot
+        // later masquerade as a clean pre-session rejection on this object.
+        self.local_cleanup.startup_unconfirmed = true;
         self.upstream_session_state = match self.start_upstream_session("start CUA session").await {
             Ok(()) => {
                 self.last_upstream_session_refresh = Some(Instant::now());
@@ -1243,7 +1271,13 @@ impl ComputerUseSession {
             )
             .await
             {
-                Ok(result) => ensure_tool_ok("stop CUA session", &result),
+                Ok(result) => {
+                    let ended = ensure_tool_ok("stop CUA session", &result);
+                    if ended.is_ok() {
+                        self.local_cleanup.startup_unconfirmed = false;
+                    }
+                    ended
+                }
                 Err(error) => Err(error),
             }
         } else {

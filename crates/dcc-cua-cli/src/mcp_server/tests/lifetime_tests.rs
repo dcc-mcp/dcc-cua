@@ -193,6 +193,44 @@ async fn failed_start_keeps_the_runtime_cleanup_receipt_separate_from_host_compl
 }
 
 #[rstest]
+#[case(json!({"type":"error","code":"invalid_target","message":"InvalidTarget: restricted","details":{"startup_cleanup_confirmed":true}}), "stopped", true, Some(false), false)]
+#[case(json!({"type":"error","code":"invalid_target","message":"InvalidTarget: restricted","details":{"startup_cleanup_confirmed":false}}), "cleanup_unknown", false, None, true)]
+#[case(json!({"type":"error","code":"invalid_target","message":"InvalidTarget: restricted"}), "cleanup_unknown", false, None, true)]
+#[tokio::test]
+async fn invalid_target_startup_receipt_distinguishes_uncreated_from_unconfirmed_cleanup(
+    #[case] response: Value,
+    #[case] expected_status: &str,
+    #[case] expected_ok: bool,
+    #[case] expected_active: Option<bool>,
+    #[case] expected_pending: bool,
+) {
+    let mut server = test_server();
+    let prepared = server.prepare_task(pixels_task()).unwrap();
+    let id = prepared["task_id"].as_str().unwrap();
+    let proposal = server.proposals.get_mut(id).unwrap();
+    proposal.session_open_attempted = true;
+    proposal.cleanup = startup_cleanup_receipt(&response);
+    proposal.host_task = Some(OwnedHostTask::spawn(async { Ok(()) }));
+    let stopped = server.revoke_task(json!({"task_id":id})).await.unwrap();
+    assert_eq!(stopped["status"], expected_status);
+    assert_eq!(stopped["ok"], expected_ok);
+    assert_eq!(stopped["cleanup"]["success"], expected_ok);
+    assert_eq!(
+        stopped["cleanup"]["active"],
+        expected_active.map(Value::Bool).unwrap_or(Value::Null)
+    );
+    assert_eq!(stopped["cleanup"]["cleanup_pending"], expected_pending);
+    assert_eq!(
+        stopped["cleanup"]["host_connection_completion"]["success"],
+        true
+    );
+    assert_eq!(
+        server.revoke_task(json!({"task_id":id})).await.unwrap(),
+        stopped
+    );
+}
+
+#[rstest]
 #[tokio::test]
 async fn host_failure_overrides_a_successful_session_cleanup_acknowledgement() {
     let mut server = test_server();

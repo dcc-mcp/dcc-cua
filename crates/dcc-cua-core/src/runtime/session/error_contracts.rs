@@ -1,5 +1,22 @@
 use super::*;
 
+pub(in crate::runtime) fn confirm_startup_cleanup_not_needed(
+    mut error: ComputerUseError,
+) -> ComputerUseError {
+    error
+        .details
+        .get_or_insert_default()
+        .startup_cleanup_confirmed = Some(true);
+    error
+}
+
+pub(in crate::runtime) fn pre_session_error(
+    code: ComputerUseErrorCode,
+    message: impl Into<String>,
+) -> ComputerUseError {
+    confirm_startup_cleanup_not_needed(ComputerUseError::new(code, message))
+}
+
 pub(super) fn parse_bound_tool_value(
     name: &str,
     result: &cua_driver_sdk::ToolResult,

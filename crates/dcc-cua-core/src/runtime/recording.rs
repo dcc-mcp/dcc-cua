@@ -46,6 +46,9 @@ pub(crate) struct LocalSessionCleanup {
     pub(super) recorder_pending: bool,
     pub(super) source_pending: bool,
     pub(super) cursor_pending: bool,
+    /// Set before attempting upstream session creation; cleared only when an
+    /// upstream `end_session` succeeds.
+    pub(super) startup_unconfirmed: bool,
     pub(super) issues: Vec<ComputerUseCleanupIssue>,
     pub(super) last_source: Option<Value>,
     /// A stop future can be dropped after taking the live stream out of the
