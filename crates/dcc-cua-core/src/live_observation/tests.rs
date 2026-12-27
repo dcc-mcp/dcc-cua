@@ -1166,6 +1166,55 @@ fn showcase_projection_preserves_immutable_native_provenance_and_shared_pixels()
         "clean_target_only"
     );
     assert!(scoped["timestamp_unix_ms"].as_u64().is_some());
+    assert_eq!(state_json["scoped_frame_status"], "available");
+    assert_eq!(
+        state_json["scoped_frame_capabilities"]["layer_composition_mode"],
+        "clean_target_only"
+    );
+    assert_eq!(state_json["layers"]["status"], "excluded_default");
+    assert_eq!(state_json["scoped_frame_sequence"], 9);
+    assert!(
+        state_json["scoped_frame_timestamp_unix_ms"]
+            .as_u64()
+            .is_some()
+    );
+}
+
+#[rstest]
+fn portable_and_empty_live_status_report_explicit_scoped_frame_status() {
+    let empty_json = LiveObservationStatus::default().as_json(true, 30);
+    assert!(empty_json["scoped_frame"].is_null());
+    assert_eq!(empty_json["scoped_frame_status"], "unavailable_no_frame");
+    assert_eq!(
+        empty_json["scoped_frame_capabilities"]["layer_composition_mode"],
+        "clean_target_only"
+    );
+    assert_eq!(empty_json["layers"]["status"], "excluded_default");
+    assert!(empty_json["scoped_frame_sequence"].is_null());
+
+    let mut portable_status = LiveObservationStatus::default();
+    portable_status.publish_frame(
+        LiveObservationFrame::new(12, vec![7; 4], 1, 1, Instant::now()),
+        Duration::ZERO,
+        "portable",
+    );
+    let portable_json = portable_status.as_json(true, 30);
+    assert!(portable_json["scoped_frame"].is_null());
+    assert_eq!(
+        portable_json["scoped_frame_status"],
+        "unavailable_missing_native_provenance"
+    );
+    assert_eq!(
+        portable_json["scoped_frame_capabilities"]["layer_composition_mode"],
+        "clean_target_only"
+    );
+    assert_eq!(portable_json["layers"]["status"], "excluded_default");
+    assert_eq!(portable_json["scoped_frame_sequence"], 12);
+    assert!(
+        portable_json["scoped_frame_timestamp_unix_ms"]
+            .as_u64()
+            .is_some()
+    );
 }
 
 #[rstest]

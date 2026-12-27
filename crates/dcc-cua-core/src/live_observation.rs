@@ -254,30 +254,55 @@ impl LiveObservationFrame {
     }
 
     pub(crate) fn scoped_frame_metadata(&self) -> Option<crate::ScopedFrameMetadata> {
-        let FrameCaptureProvenance::NativeExactWindow(proof) = &self.provenance else {
-            return None;
-        };
-        if proof.process_id == 0
-            || proof.window_handle == 0
-            || proof.capture_generation == 0
-            || proof.window_dpi == 0
-        {
+        let (process_id, window_handle, capture_generation, source_rect, window_dpi) =
+            match &self.provenance {
+                FrameCaptureProvenance::NativeExactWindow(proof) => (
+                    proof.process_id,
+                    proof.window_handle,
+                    proof.capture_generation,
+                    proof.source_rect,
+                    proof.window_dpi,
+                ),
+                FrameCaptureProvenance::Portable => {
+                    #[cfg(target_os = "linux")]
+                    {
+                        let (target, proof) = self.x11.as_ref()?;
+                        let capture_generation = proof
+                            .get("capture_generation")
+                            .and_then(Value::as_u64)
+                            .filter(|value| *value > 0)?;
+                        let window_dpi = proof
+                            .get("window_dpi")
+                            .and_then(Value::as_u64)
+                            .and_then(|value| u32::try_from(value).ok())
+                            .filter(|value| *value > 0)?;
+                        (
+                            target.process_id,
+                            target.window_handle,
+                            capture_generation,
+                            target.bounds,
+                            window_dpi,
+                        )
+                    }
+                    #[cfg(not(target_os = "linux"))]
+                    {
+                        return None;
+                    }
+                }
+            };
+        if process_id == 0 || window_handle == 0 || capture_generation == 0 || window_dpi == 0 {
             return None;
         }
-        let coordinate_mapping = crate::FrameCoordinateMapping::new(
-            proof.source_rect,
-            self.width,
-            self.height,
-            proof.window_dpi,
-        )
-        .ok()?;
+        let coordinate_mapping =
+            crate::FrameCoordinateMapping::new(source_rect, self.width, self.height, window_dpi)
+                .ok()?;
         Some(crate::ScopedFrameMetadata {
             source: crate::ScopedFrameSource::LiveFrame,
             timestamp_unix_ms: u64::try_from(self.captured_at_ms).unwrap_or(u64::MAX),
             sequence: self.sequence,
-            target_process_id: proof.process_id,
-            target_window_handle: proof.window_handle,
-            target_generation: proof.capture_generation,
+            target_process_id: process_id,
+            target_window_handle: window_handle,
+            target_generation: capture_generation,
             coordinate_mapping,
             capabilities: crate::ScopedCaptureCapabilities::clean_only(true),
             layers: crate::ScopedFrameLayerReport::excluded(
@@ -782,6 +807,23 @@ impl LiveObservationStatus {
             "pause_sequence_fence": self.pause_sequence_fence,
             "terminal_reason": self.terminal_reason(),
             "scoped_frame": self.latest.as_ref().and_then(|frame| frame.scoped_frame_metadata()),
+            "scoped_frame_status": match self.latest.as_ref() {
+                None => "unavailable_no_frame",
+                Some(frame) if frame.scoped_frame_metadata().is_some() => "available",
+                Some(_) => "unavailable_missing_native_provenance",
+            },
+            "scoped_frame_capabilities": crate::ScopedCaptureCapabilities::clean_only(true),
+            "layers": crate::ScopedFrameLayerReport::excluded(
+                crate::ScopedFramePurpose::Observation,
+                crate::LayerInclusionStatus::ExcludedDefault,
+                None,
+                None,
+            ),
+            "scoped_frame_sequence": self.latest.as_ref().map(|frame| frame.sequence()),
+            "scoped_frame_timestamp_unix_ms": self
+                .latest
+                .as_ref()
+                .map(|frame| u64::try_from(frame.captured_at_ms()).unwrap_or(u64::MAX)),
         })
     }
 }
