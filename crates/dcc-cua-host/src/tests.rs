@@ -2022,3 +2022,39 @@ fn capture_diagnostics_remain_explicit_pixels_only(
         allowed
     );
 }
+
+#[rstest]
+fn snapshot_scoped_frame_metadata_reports_clean_default_and_capabilities() {
+    let observation = dcc_cua_core::ComputerUseObservation {
+        observation_id: "obs-1".into(),
+        window_handle: 0x0010_2030,
+        process_id: 4200,
+        window_title: "Viewport".into(),
+        width: 800,
+        height: 600,
+        source_rect: [100, 50, 800, 600],
+        capture_backend: "windows.wgc".into(),
+        capture_provenance: json!({"dpi": 144}),
+        session_id: "sess-1".into(),
+    };
+    let metadata =
+        request_handler::snapshot_scoped_frame_metadata(&observation, true, 1_735_000_000_000)
+            .expect("valid snapshot scoped frame metadata");
+
+    assert_eq!(metadata.source, dcc_cua_core::ScopedFrameSource::Snapshot);
+    assert_eq!(metadata.target_process_id, 4200);
+    assert_eq!(metadata.target_window_handle, 0x0010_2030);
+    assert_eq!(metadata.coordinate_mapping.dpi, 144);
+    assert_eq!(metadata.coordinate_mapping.dpi_scale, 1.5);
+    assert!(metadata.capabilities.supports_clean_snapshot);
+    assert!(metadata.capabilities.supports_live_frames);
+    assert!(!metadata.capabilities.supports_authorized_guide_layer);
+    assert!(!metadata.capabilities.desktop_capture_widening_allowed);
+    assert_eq!(
+        metadata.layers.status,
+        dcc_cua_core::LayerInclusionStatus::ExcludedDefault
+    );
+    assert!(!metadata.layers.desktop_capture_widened);
+    assert_eq!(metadata.annotation_sequence, None);
+    assert!(!HOST_CAPABILITIES.contains(&dcc_cua_core::SCOPED_FRAME_GUIDE_CAPABILITY));
+}

@@ -435,6 +435,15 @@ pub fn evaluate_guide_layer(
         );
     };
 
+    if auth.validate().is_err() {
+        return ScopedFrameLayerReport::excluded(
+            purpose,
+            LayerInclusionStatus::ExcludedNotAuthorized,
+            None,
+            guide_layer_id,
+        );
+    }
+
     if auth.revoked || revoked_during_capture {
         return ScopedFrameLayerReport::excluded(
             purpose,
@@ -555,8 +564,12 @@ pub struct ComposeScopedFrameInput<'a> {
 ///   guide layer with `target.bounds`, skipping any `private_control_rects`.
 /// - Unrelated overlapping windows are excluded by construction because only
 ///   the target-only buffer is read.
-/// - If authorization is revoked before or during compositing, the clean buffer
-///   is returned with `LayerInclusionStatus::ExcludedRevoked`.
+/// - If authorization is revoked before, per-row during, or immediately after
+///   compositing, the clean buffer is returned with
+///   `LayerInclusionStatus::ExcludedRevoked`. Callers needing strict atomic
+///   revocation-with-publication must still re-verify the grant state at
+///   publication time because checking inside this function narrows rather than
+///   eliminates the race window.
 pub fn compose_scoped_frame(
     input: ComposeScopedFrameInput<'_>,
 ) -> Result<ComposedScopedFrame, ScopedFrameError> {
@@ -576,11 +589,13 @@ pub fn compose_scoped_frame(
         input.target.dpi,
     )?;
 
-    if let Some(auth) = input.authorization {
-        auth.validate()?;
-    }
-    if let Some(layer) = input.guide_layer {
-        layer.validate()?;
+    if input.purpose == ScopedFramePurpose::Presentation {
+        if let Some(auth) = input.authorization {
+            auth.validate()?;
+        }
+        if let Some(layer) = input.guide_layer {
+            layer.validate()?;
+        }
     }
 
     let layer_matches_auth = match (input.authorization, input.guide_layer) {
@@ -661,13 +676,13 @@ pub fn compose_scoped_frame(
     })
 }
 
-fn rect_contains(rect: [i32; 4], x: i32, y: i32) -> bool {
+fn rect_contains(rect: [i32; 4], x: i64, y: i64) -> bool {
     rect[2] > 0
         && rect[3] > 0
-        && x >= rect[0]
-        && y >= rect[1]
-        && x < rect[0].saturating_add(rect[2])
-        && y < rect[1].saturating_add(rect[3])
+        && x >= i64::from(rect[0])
+        && y >= i64::from(rect[1])
+        && x < i64::from(rect[0]) + i64::from(rect[2])
+        && y < i64::from(rect[1]) + i64::from(rect[3])
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -684,14 +699,19 @@ fn blend_clipped_guide_bgra(
     let (start_fx, start_fy) =
         mapping.map_desktop_to_frame(f64::from(clipped_desktop[0]), f64::from(clipped_desktop[1]));
     let (end_fx, end_fy) = mapping.map_desktop_to_frame(
-        f64::from(clipped_desktop[0].saturating_add(clipped_desktop[2])),
-        f64::from(clipped_desktop[1].saturating_add(clipped_desktop[3])),
+        f64::from(clipped_desktop[0]) + f64::from(clipped_desktop[2]),
+        f64::from(clipped_desktop[1]) + f64::from(clipped_desktop[3]),
     );
 
-    let x0 = (start_fx.floor() as i32).clamp(0, frame_width as i32);
-    let y0 = (start_fy.floor() as i32).clamp(0, frame_height as i32);
-    let x1 = (end_fx.ceil() as i32).clamp(0, frame_width as i32);
-    let y1 = (end_fy.ceil() as i32).clamp(0, frame_height as i32);
+    let frame_w = i64::from(frame_width);
+    let frame_h = i64::from(frame_height);
+    let layer_w = i64::from(layer.width);
+    let layer_h = i64::from(layer.height);
+
+    let x0 = (start_fx.floor() as i64).clamp(0, frame_w);
+    let y0 = (start_fy.floor() as i64).clamp(0, frame_h);
+    let x1 = (end_fx.ceil() as i64).clamp(0, frame_w);
+    let y1 = (end_fy.ceil() as i64).clamp(0, frame_h);
 
     let layer_scale_x = f64::from(layer.width) / f64::from(layer.desktop_bounds[2]);
     let layer_scale_y = f64::from(layer.height) / f64::from(layer.desktop_bounds[3]);
@@ -700,9 +720,9 @@ fn blend_clipped_guide_bgra(
         if is_revoked() {
             return true;
         }
-        let desktop_y = f64::from(mapping.source_rect[1]) + (f64::from(fy) + 0.5) / mapping.scale_y;
-        let ly = ((desktop_y - f64::from(layer.desktop_bounds[1])) * layer_scale_y).floor() as i32;
-        if ly < 0 || ly >= layer.height as i32 {
+        let desktop_y = f64::from(mapping.source_rect[1]) + (fy as f64 + 0.5) / mapping.scale_y;
+        let ly = ((desktop_y - f64::from(layer.desktop_bounds[1])) * layer_scale_y).floor() as i64;
+        if ly < 0 || ly >= layer_h {
             continue;
         }
 
@@ -713,11 +733,10 @@ fn blend_clipped_guide_bgra(
             {
                 continue;
             }
-            let desktop_x =
-                f64::from(mapping.source_rect[0]) + (f64::from(fx) + 0.5) / mapping.scale_x;
+            let desktop_x = f64::from(mapping.source_rect[0]) + (fx as f64 + 0.5) / mapping.scale_x;
             let lx =
-                ((desktop_x - f64::from(layer.desktop_bounds[0])) * layer_scale_x).floor() as i32;
-            if lx < 0 || lx >= layer.width as i32 {
+                ((desktop_x - f64::from(layer.desktop_bounds[0])) * layer_scale_x).floor() as i64;
+            if lx < 0 || lx >= layer_w {
                 continue;
             }
 
@@ -736,7 +755,9 @@ fn blend_clipped_guide_bgra(
             dst_bgra[dst_idx + 3] = 255;
         }
     }
-    false
+    // Recheck after the final row so revocation during the last row still rolls
+    // back to the clean target buffer.
+    is_revoked()
 }
 
 #[cfg(test)]

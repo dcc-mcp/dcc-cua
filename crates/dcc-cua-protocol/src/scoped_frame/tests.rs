@@ -1,5 +1,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use rstest::rstest;
+
 use super::*;
 
 fn base_target() -> ScopedTargetSnapshot {
@@ -67,7 +69,7 @@ fn pixel_at(bgra: &[u8], width: u32, x: u32, y: u32) -> [u8; 4] {
     [bgra[idx], bgra[idx + 1], bgra[idx + 2], bgra[idx + 3]]
 }
 
-#[test]
+#[rstest]
 fn observation_frame_stays_clean_even_with_authorized_guide_layer() {
     let target = base_target();
     let caps = ScopedCaptureCapabilities::with_guide_composition(true);
@@ -105,7 +107,7 @@ fn observation_frame_stays_clean_even_with_authorized_guide_layer() {
     assert_eq!(frame.metadata.timestamp_unix_ms, 1_735_000_000_001);
 }
 
-#[test]
+#[rstest]
 fn animated_stroke_updates_presentation_frames_without_mutating_clean_buffer() {
     let target = base_target();
     let caps = ScopedCaptureCapabilities::with_guide_composition(true);
@@ -168,7 +170,7 @@ fn animated_stroke_updates_presentation_frames_without_mutating_clean_buffer() {
     assert_eq!(pixel_at(&clean, 16, 9, 5), [20, 20, 20, 255]);
 }
 
-#[test]
+#[rstest]
 fn presentation_frame_clips_to_target_and_excludes_private_controls_and_unrelated_windows() {
     let target = base_target();
     let caps = ScopedCaptureCapabilities::with_guide_composition(true);
@@ -238,7 +240,7 @@ fn presentation_frame_clips_to_target_and_excludes_private_controls_and_unrelate
     assert_eq!(foreign_frame.bgra, clean);
 }
 
-#[test]
+#[rstest]
 fn invalidates_stale_annotations_on_resize_dpi_change_and_target_replacement() {
     let target = base_target();
     let caps = ScopedCaptureCapabilities::with_guide_composition(true);
@@ -321,7 +323,7 @@ fn invalidates_stale_annotations_on_resize_dpi_change_and_target_replacement() {
     );
 }
 
-#[test]
+#[rstest]
 fn reports_unavailable_and_missing_layers_explicitly() {
     let target = base_target();
     let auth = valid_auth(&target);
@@ -362,7 +364,7 @@ fn reports_unavailable_and_missing_layers_explicitly() {
     );
 }
 
-#[test]
+#[rstest]
 fn mid_capture_revocation_aborts_composite_and_returns_clean_frame() {
     let target = base_target();
     let caps = ScopedCaptureCapabilities::with_guide_composition(true);
@@ -399,7 +401,7 @@ fn mid_capture_revocation_aborts_composite_and_returns_clean_frame() {
     assert_eq!(frame.bgra, clean);
 }
 
-#[test]
+#[rstest]
 fn coordinate_mapping_and_metadata_roundtrip_json() {
     let mapping =
         FrameCoordinateMapping::new([200, 100, 800, 600], 1600, 1200, 144).expect("valid mapping");
@@ -434,4 +436,95 @@ fn coordinate_mapping_and_metadata_roundtrip_json() {
     let json = serde_json::to_string(&metadata).expect("serialize metadata");
     let decoded: ScopedFrameMetadata = serde_json::from_str(&json).expect("deserialize metadata");
     assert_eq!(decoded, metadata);
+}
+
+#[rstest]
+fn evaluate_guide_layer_rejects_invalid_authorization_as_not_authorized() {
+    let target = base_target();
+    let caps = ScopedCaptureCapabilities::with_guide_composition(true);
+    let mut auth = valid_auth(&target);
+    auth.grant_id = "   ".into();
+
+    let report = evaluate_guide_layer(
+        ScopedFramePurpose::Presentation,
+        &caps,
+        &target,
+        Some(&auth),
+        true,
+        false,
+    );
+    assert_eq!(report.status, LayerInclusionStatus::ExcludedNotAuthorized);
+}
+
+#[rstest]
+fn observation_frame_skips_validation_of_unused_malformed_guide_payload() {
+    let target = base_target();
+    let caps = ScopedCaptureCapabilities::with_guide_composition(true);
+    let clean = solid_bgra(16, 12, [25, 25, 25, 255]);
+    let mut invalid_auth = valid_auth(&target);
+    invalid_auth.grant_id = String::new();
+    let mut malformed_layer = animated_stroke_layer(&target, 1, 2, target.bounds, 16, 12);
+    malformed_layer.bgra.clear();
+
+    let frame = compose_scoped_frame(ComposeScopedFrameInput {
+        source: ScopedFrameSource::Snapshot,
+        purpose: ScopedFramePurpose::Observation,
+        timestamp_unix_ms: 1_735_000_000_500,
+        sequence: 20,
+        target: &target,
+        capabilities: &caps,
+        clean_bgra: &clean,
+        frame_width: 16,
+        frame_height: 12,
+        authorization: Some(&invalid_auth),
+        guide_layer: Some(&malformed_layer),
+        private_control_rects: &[],
+        is_revoked: &|| false,
+    })
+    .expect("observation frame ignores unused malformed guide payload");
+
+    assert_eq!(frame.bgra, clean);
+    assert_eq!(
+        frame.metadata.layers.status,
+        LayerInclusionStatus::ExcludedDefault
+    );
+}
+
+#[rstest]
+fn revocation_during_final_row_rolls_back_to_clean_frame() {
+    let target = base_target();
+    let caps = ScopedCaptureCapabilities::with_guide_composition(true);
+    let clean = solid_bgra(16, 12, [60, 60, 60, 255]);
+    let auth = valid_auth(&target);
+    let layer = animated_stroke_layer(&target, 9, 4, target.bounds, 16, 12);
+
+    // 1 initial check + 12 row-entry checks = 13 false calls; return true on
+    // the post-loop check simulating revocation during the final row.
+    let checks = AtomicUsize::new(0);
+    let is_revoked = || checks.fetch_add(1, Ordering::SeqCst) >= 13;
+
+    let frame = compose_scoped_frame(ComposeScopedFrameInput {
+        source: ScopedFrameSource::LiveFrame,
+        purpose: ScopedFramePurpose::Presentation,
+        timestamp_unix_ms: 1_735_000_000_600,
+        sequence: 21,
+        target: &target,
+        capabilities: &caps,
+        clean_bgra: &clean,
+        frame_width: 16,
+        frame_height: 12,
+        authorization: Some(&auth),
+        guide_layer: Some(&layer),
+        private_control_rects: &[],
+        is_revoked: &is_revoked,
+    })
+    .expect("final-row revocation rolls back cleanly");
+
+    assert_eq!(checks.load(Ordering::SeqCst), 14);
+    assert_eq!(
+        frame.metadata.layers.status,
+        LayerInclusionStatus::ExcludedRevoked
+    );
+    assert_eq!(frame.metadata.annotation_sequence, None);
+    assert_eq!(frame.bgra, clean);
 }

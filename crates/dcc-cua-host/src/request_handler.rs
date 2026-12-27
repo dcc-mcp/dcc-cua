@@ -592,7 +592,18 @@ async fn handle_request_inner(
                 host.session.live_observation_state()
             };
             Ok((
-                json!({"type":"live_observation_state", "session_id":session_id, "result":result}),
+                json!({
+                    "type": "live_observation_state",
+                    "session_id": session_id,
+                    "result": result,
+                    "scoped_frame_capabilities": dcc_cua_core::ScopedCaptureCapabilities::clean_only(true),
+                    "layers": dcc_cua_core::ScopedFrameLayerReport::excluded(
+                        dcc_cua_core::ScopedFramePurpose::Observation,
+                        dcc_cua_core::LayerInclusionStatus::ExcludedDefault,
+                        None,
+                        None,
+                    ),
+                }),
                 None,
             ))
         }
@@ -1239,6 +1250,13 @@ async fn handle_request_inner(
             if !prepared.attachments.is_empty() {
                 response["attachments"] = json!(prepared.attachments);
                 response["native_capture_popup_observation"] = popup_observation;
+            }
+            if let Some(scoped_frame) = snapshot_scoped_frame_metadata(
+                &screenshot.observation,
+                host.allow_live_observation,
+                crate::task_authorization::unix_time_millis(),
+            ) {
+                response["scoped_frame"] = json!(scoped_frame);
             }
             Ok((response, prepared.attachment))
         }
@@ -1978,4 +1996,46 @@ async fn handle_request_inner(
             Ok((session_stopped_response(&session_id, result), None))
         }
     }
+}
+
+/// Build clean-by-default scoped frame metadata for a host snapshot response.
+///
+/// Hosts currently advertise clean target capture only until a native guide
+/// presenter compositor is wired into the runtime.
+pub(super) fn snapshot_scoped_frame_metadata(
+    observation: &dcc_cua_core::ComputerUseObservation,
+    supports_live_frames: bool,
+    timestamp_unix_ms: u64,
+) -> Option<dcc_cua_core::ScopedFrameMetadata> {
+    let dpi = observation
+        .capture_provenance
+        .get("dpi")
+        .and_then(Value::as_u64)
+        .and_then(|value| u32::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .unwrap_or(96);
+    let coordinate_mapping = dcc_cua_core::FrameCoordinateMapping::new(
+        observation.source_rect,
+        observation.width,
+        observation.height,
+        dpi,
+    )
+    .ok()?;
+    Some(dcc_cua_core::ScopedFrameMetadata {
+        source: dcc_cua_core::ScopedFrameSource::Snapshot,
+        timestamp_unix_ms,
+        sequence: 1,
+        target_process_id: observation.process_id,
+        target_window_handle: observation.window_handle,
+        target_generation: 1,
+        coordinate_mapping,
+        capabilities: dcc_cua_core::ScopedCaptureCapabilities::clean_only(supports_live_frames),
+        layers: dcc_cua_core::ScopedFrameLayerReport::excluded(
+            dcc_cua_core::ScopedFramePurpose::Observation,
+            dcc_cua_core::LayerInclusionStatus::ExcludedDefault,
+            None,
+            None,
+        ),
+        annotation_sequence: None,
+    })
 }
