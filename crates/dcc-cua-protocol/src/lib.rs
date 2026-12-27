@@ -32,6 +32,7 @@ pub mod frame_quality;
 pub mod in_process_qt;
 pub mod native_input_diagnostic;
 pub mod recording_audio;
+pub mod scoped_frame;
 pub mod stage_cadence;
 pub mod swarm_cursors;
 pub mod user_policy;

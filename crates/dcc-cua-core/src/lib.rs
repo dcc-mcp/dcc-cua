@@ -101,6 +101,14 @@ where
     let pid = current_task_trusted_buddy_overlay_pid();
     tokio::task::spawn_blocking(move || with_trusted_buddy_overlay_pid(pid, f)).await
 }
+pub use dcc_cua_protocol::scoped_frame::{
+    AnnotationInvalidationReason, ComposeScopedFrameInput, ComposedScopedFrame,
+    FrameCoordinateMapping, GuideAnnotationFrame, GuideLayerAuthorization, LayerCompositionMode,
+    LayerInclusionStatus, MAX_GUIDE_ID_CHARS, SCOPED_FRAME_GUIDE_CAPABILITY,
+    ScopedCaptureCapabilities, ScopedFrameError, ScopedFrameLayerReport, ScopedFrameMetadata,
+    ScopedFramePurpose, ScopedFrameSource, ScopedTargetSnapshot, compose_scoped_frame,
+    evaluate_guide_layer,
+};
 pub use dcc_cua_showcase::RecordingAuthorization;
 pub use diagnostics_only::diagnostics_only;
 pub use execution_fence::{
