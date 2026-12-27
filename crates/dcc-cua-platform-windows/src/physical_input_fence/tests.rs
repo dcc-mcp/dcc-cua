@@ -1340,6 +1340,58 @@ fn fence_diagnostic_is_reported_only_on_the_rejected_attempt(#[case] accepted: b
 }
 
 #[rstest]
+#[case(Some(123), Some(456), Some(789), false)]
+#[case(None, None, None, false)]
+#[case(Some(99), Some(42), Some(99), true)]
+fn unobscured_window_with_rejected_point_refuses_click_before_dispatch(
+    #[case] hit_hwnd: Option<u64>,
+    #[case] hit_pid: Option<u32>,
+    #[case] hit_root: Option<u64>,
+    #[case] hit_is_target_or_child: bool,
+) {
+    let mut backend = FakeBackend::new();
+    backend.evidence.unobscured = true;
+    backend.evidence.visibility_failure = None;
+    backend.point_visible = false;
+    let mut diagnostic = RejectedFenceDiagnostic::new(fence(), Some((100, 100)), backend.evidence);
+    diagnostic.attach_point(crate::visible_capture::ExactWindowPointEvidence {
+        visible: false,
+        hit_window_handle: hit_hwnd,
+        hit_process_id: hit_pid,
+        hit_root_window_handle: hit_root,
+        hit_is_target_or_child,
+        overlap_refusal: None,
+        redacted_regions: Vec::new(),
+    });
+    backend.rejection = Some(diagnostic);
+
+    let error = run_click(
+        &mut backend,
+        fence(),
+        (100, 100),
+        1,
+        WindowsPointerButton::Left,
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(error.reason, Reason::TargetOccluded);
+    assert!(error.is_pre_dispatch());
+    assert!(!error.outcome.mutation_attempted);
+    assert_eq!(error.outcome.inserted_events, 0);
+    assert!(backend.mutations.is_empty());
+    assert_eq!(error.overlap_refusal, None);
+    let sample = error.native_input_fence.unwrap();
+    assert!(!sample.authorizes_input);
+    assert!(sample.unobscured);
+    assert!(sample.point_proof_complete);
+    assert_eq!(sample.point_visible, Some(false));
+    assert_eq!(sample.hit_window_handle, hit_hwnd);
+    assert_eq!(sample.hit_process_id, hit_pid);
+    assert_eq!(sample.hit_root_window_handle, hit_root);
+    assert_eq!(sample.hit_is_target_or_child, Some(hit_is_target_or_child));
+}
+
+#[rstest]
 fn key_sequence_releases_each_tap_and_orders_modifier_chords() {
     let mut backend = FakeBackend::new();
     let steps = ["A", "A", "CTRL+A"].map(String::from);
