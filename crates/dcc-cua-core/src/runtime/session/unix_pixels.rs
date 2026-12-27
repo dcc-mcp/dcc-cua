@@ -145,7 +145,7 @@ impl ComputerUseSession {
         let request = ComputerUseSessionStartRequest::default();
         request
             .validate_for_scope(&self.scope)
-            .map_err(confirm_startup_cleanup_not_needed)?;
+            .map_err(|error| self.confirm_pre_session_error(error))?;
         let scope = self.scope.clone();
         let authorization = self
             .native_task_authorization
@@ -160,7 +160,7 @@ impl ComputerUseSession {
                         error.to_string(),
                     )
                 })?
-                .map_err(confirm_startup_cleanup_not_needed)?;
+                .map_err(|error| self.confirm_pre_session_error(error))?;
         self.upstream_session_state = UpstreamSessionState::UnixPixelsOnly {
             input_available: false,
         };

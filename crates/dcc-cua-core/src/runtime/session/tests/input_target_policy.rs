@@ -303,3 +303,33 @@ async fn start_with_request_upstream_start_failure_keeps_cleanup_unconfirmed() {
     assert!(!session.active);
     assert_eq!(*calls.lock().unwrap(), vec!["start_session"]);
 }
+
+#[rstest]
+#[tokio::test]
+async fn retry_after_unconfirmed_start_failure_keeps_cleanup_unconfirmed() {
+    let (mut session, calls) = startup_policy_session("notepad.exe", true);
+    let _ = session
+        .start_after_target_resolution(
+            target("notepad.exe"),
+            &ComputerUseSessionStartRequest::default(),
+        )
+        .await
+        .expect_err("failed start_session must fail startup");
+    let retry_error = session
+        .start_with_request(&ComputerUseSessionStartRequest {
+            activate_before: true,
+            ..ComputerUseSessionStartRequest::default()
+        })
+        .await
+        .expect_err("PID-only scope must reject activate_before");
+    assert_eq!(retry_error.code, ComputerUseErrorCode::InvalidTarget);
+    assert_eq!(
+        retry_error
+            .details
+            .as_ref()
+            .and_then(|details| details.startup_cleanup_confirmed),
+        None
+    );
+    assert!(!session.active);
+    assert_eq!(*calls.lock().unwrap(), vec!["start_session"]);
+}

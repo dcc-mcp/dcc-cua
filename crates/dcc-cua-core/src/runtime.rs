@@ -785,17 +785,17 @@ impl ComputerUseDriver {
         suppress_upstream_cursor_marker: bool,
     ) -> ComputerUseResult<(ComputerUseSession, Value)> {
         if start_request.activate_before {
-            return Err(confirm_startup_cleanup_not_needed(ComputerUseError::new(
+            return Err(session::pre_session_error(
                 ComputerUseErrorCode::InvalidTarget,
                 "owned-browser bootstrap derives its exact target and cannot activate a caller-nominated window",
-            )));
+            ));
         }
         let session_id = session_id.into();
         if session_id.trim().is_empty() {
-            return Err(confirm_startup_cleanup_not_needed(ComputerUseError::new(
+            return Err(session::pre_session_error(
                 ComputerUseErrorCode::InvalidAction,
                 "owned-browser session_id must not be empty",
-            )));
+            ));
         }
         let app_name = app_name.into();
         let agent_name = agent_name.into();
@@ -1625,14 +1625,6 @@ async fn enable_session_marker(
         return Err(error);
     }
     Ok(())
-}
-
-fn confirm_startup_cleanup_not_needed(mut error: ComputerUseError) -> ComputerUseError {
-    error
-        .details
-        .get_or_insert_default()
-        .startup_cleanup_confirmed = Some(true);
-    error
 }
 
 async fn cleanup_started_session(driver: &ComputerUseDriver, session_id: &str) -> bool {

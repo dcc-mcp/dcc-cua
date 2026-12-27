@@ -26,11 +26,11 @@ impl ComputerUseSession {
             let request = ComputerUseSessionStartRequest::default();
             request
                 .validate_for_scope(&self.scope)
-                .map_err(confirm_startup_cleanup_not_needed)?;
+                .map_err(|error| self.confirm_pre_session_error(error))?;
             let target = self
                 .resolve_target()
                 .await
-                .map_err(confirm_startup_cleanup_not_needed)?;
+                .map_err(|error| self.confirm_pre_session_error(error))?;
             self.upstream_session_state = UpstreamSessionState::VisualOnly {
                 reason: "explicit pixels-only observation; accessibility provider was not started"
                     .into(),
