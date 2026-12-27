@@ -237,10 +237,26 @@ impl ComputerUseSession {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
         self.drain_unix_pixels().await;
         self.pixel_observation_route = None;
-        request.validate_for_scope(&self.scope)?;
-        let target = self.resolve_target().await?;
+        request
+            .validate_for_scope(&self.scope)
+            .map_err(confirm_startup_cleanup_not_needed)?;
+        let target = self
+            .resolve_target()
+            .await
+            .map_err(confirm_startup_cleanup_not_needed)?;
+        self.start_after_target_resolution(target, request).await
+    }
+
+    async fn start_after_target_resolution(
+        &mut self,
+        target: WindowTarget,
+        request: &ComputerUseSessionStartRequest,
+    ) -> ComputerUseResult<Value> {
         let (target, activation) = if request.activate_before {
-            let (target, activation) = self.bootstrap_activate(&target).await?;
+            let (target, activation) = self
+                .bootstrap_activate(&target)
+                .await
+                .map_err(confirm_startup_cleanup_not_needed)?;
             (target, Some(activation))
         } else {
             (target, None)

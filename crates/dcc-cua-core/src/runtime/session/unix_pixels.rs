@@ -143,7 +143,9 @@ impl ComputerUseSession {
             ));
         }
         let request = ComputerUseSessionStartRequest::default();
-        request.validate_for_scope(&self.scope)?;
+        request
+            .validate_for_scope(&self.scope)
+            .map_err(confirm_startup_cleanup_not_needed)?;
         let scope = self.scope.clone();
         let authorization = self
             .native_task_authorization
@@ -157,7 +159,8 @@ impl ComputerUseSession {
                         ComputerUseErrorCode::BackendUnavailable,
                         error.to_string(),
                     )
-                })??;
+                })?
+                .map_err(confirm_startup_cleanup_not_needed)?;
         self.upstream_session_state = UpstreamSessionState::UnixPixelsOnly {
             input_available: false,
         };
