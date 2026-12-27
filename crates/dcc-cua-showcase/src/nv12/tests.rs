@@ -50,3 +50,122 @@ fn nv12_converter_scales_and_reuses_buffer_across_frames() {
     assert_eq!(view2.raw.as_ptr(), ptr1);
     assert_eq!(view2.y_plane[0], 235);
 }
+
+#[rstest]
+#[case(Nv12ColorMatrix::Bt601)]
+#[case(Nv12ColorMatrix::Bt709)]
+fn parallel_unscaled_and_scaled_match_single_band_byte_for_byte(#[case] matrix: Nv12ColorMatrix) {
+    let (w, h) = (1024, 514);
+    let mut bgra = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            bgra.push(((x * 3 + y * 5) & 0xff) as u8);
+            bgra.push(((x * 7 + y * 11) & 0xff) as u8);
+            bgra.push(((x * 13 + y * 17) & 0xff) as u8);
+            bgra.push(255);
+        }
+    }
+    let (pixels, tail) = bgra.as_chunks::<4>();
+    assert!(tail.is_empty());
+
+    let columns: Vec<usize> = (0..w).collect();
+    let mut ref_luma = vec![0u8; w * h];
+    let mut ref_uv = vec![0u8; w * h / 2];
+    convert_scaled_band(
+        pixels,
+        &mut ref_luma,
+        &mut ref_uv,
+        &columns,
+        w,
+        h,
+        w,
+        h,
+        0,
+        h / 2,
+        matrix,
+    );
+
+    let mut par_luma = vec![0u8; w * h];
+    let mut par_uv = vec![0u8; w * h / 2];
+    convert_unscaled_parallel(pixels, &mut par_luma, &mut par_uv, w, h, 4, matrix);
+
+    assert_eq!(par_luma, ref_luma);
+    assert_eq!(par_uv, ref_uv);
+
+    let mut par_scaled_luma = vec![0u8; w * h];
+    let mut par_scaled_uv = vec![0u8; w * h / 2];
+    convert_scaled_parallel(
+        pixels,
+        &mut par_scaled_luma,
+        &mut par_scaled_uv,
+        &columns,
+        w,
+        h,
+        w,
+        h,
+        4,
+        matrix,
+    );
+    assert_eq!(par_scaled_luma, ref_luma);
+    assert_eq!(par_scaled_uv, ref_uv);
+}
+
+#[rstest]
+fn nv12_1080p_unscaled_before_after_p50_p95() {
+    use std::time::Instant;
+
+    let (w, h) = (1920, 1080);
+    let mut bgra = Vec::with_capacity(w * h * 4);
+    for y in 0..h {
+        for x in 0..w {
+            bgra.push(((x * 3 + y * 5) & 0xff) as u8);
+            bgra.push(((x * 7 + y * 11) & 0xff) as u8);
+            bgra.push(((x * 13 + y * 17) & 0xff) as u8);
+            bgra.push(255);
+        }
+    }
+    let (pixels, tail) = bgra.as_chunks::<4>();
+    assert!(tail.is_empty());
+
+    let columns: Vec<usize> = (0..w).collect();
+    let mut luma = vec![0u8; w * h];
+    let mut uv = vec![0u8; w * h / 2];
+    let matrix = Nv12ColorMatrix::Bt709;
+    let runs = 20;
+
+    let mut before_us = Vec::with_capacity(runs);
+    for _ in 0..runs {
+        let start = Instant::now();
+        convert_scaled_band(
+            pixels,
+            &mut luma,
+            &mut uv,
+            &columns,
+            w,
+            h,
+            w,
+            h,
+            0,
+            h / 2,
+            matrix,
+        );
+        before_us.push(start.elapsed().as_micros());
+    }
+    before_us.sort_unstable();
+
+    let mut after_us = Vec::with_capacity(runs);
+    for _ in 0..runs {
+        let start = Instant::now();
+        convert_unscaled_parallel(pixels, &mut luma, &mut uv, w, h, 4, matrix);
+        after_us.push(start.elapsed().as_micros());
+    }
+    after_us.sort_unstable();
+
+    eprintln!(
+        "nv12 1080p unscaled (n={runs}): before p50={}us p95={}us | after p50={}us p95={}us",
+        before_us[runs / 2],
+        before_us[(runs * 95) / 100],
+        after_us[runs / 2],
+        after_us[(runs * 95) / 100],
+    );
+}
