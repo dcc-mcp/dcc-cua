@@ -110,7 +110,7 @@ fn parallel_unscaled_and_scaled_match_single_band_byte_for_byte(#[case] matrix: 
     assert_eq!(par_scaled_uv, ref_uv);
 }
 
-#[test]
+#[rstest]
 fn nv12_1080p_unscaled_before_after_p50_p95() {
     use std::time::Instant;
 
