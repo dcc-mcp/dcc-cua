@@ -277,8 +277,8 @@ impl LiveObservationFrame {
                             .and_then(|value| u32::try_from(value).ok())
                             .filter(|value| *value > 0)?;
                         (
-                            target.process_id,
-                            target.window_handle,
+                            target.pid,
+                            target.window_id,
                             capture_generation,
                             target.bounds,
                             window_dpi,
