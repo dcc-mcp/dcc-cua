@@ -306,6 +306,176 @@ fn rejected_fence_diagnostic_reaches_closed_error_details_with_original_refusal(
     );
 }
 
+#[cfg(windows)]
+fn occluded_pre_dispatch_error(
+    overlap_refusal: Option<&'static str>,
+    sample: serde_json::Value,
+    visibility_failure: Option<dcc_cua_platform_windows::VisibleWindowCaptureDiagnostic>,
+) -> ComputerUseError {
+    use dcc_cua_platform_windows::{
+        WindowsGuardedInputError, WindowsGuardedInputOperation, WindowsGuardedInputOutcome,
+        WindowsPhysicalInputFailureReason,
+    };
+    input_error(WindowsGuardedInputError {
+        reason: WindowsPhysicalInputFailureReason::TargetOccluded,
+        held_modifiers: Vec::new(),
+        overlap_refusal,
+        outcome: WindowsGuardedInputOutcome {
+            native_batches: vec![],
+            operation: WindowsGuardedInputOperation::Click,
+            mutation_attempted: false,
+            cursor_move_attempted: false,
+            cursor_move_succeeded: false,
+            requested_events: 0,
+            inserted_events: 0,
+            cleanup_requested_events: 0,
+            cleanup_inserted_events: 0,
+            delivery_completed: false,
+            post_dispatch_validated: false,
+            fresh_observation_required: true,
+            key_sequence_timing: None,
+            drag_feedback: None,
+        },
+        native_input_fence: Some(Box::new(serde_json::from_value(sample).unwrap())),
+        native_capture_popup: None,
+        visibility_failure: visibility_failure.map(Box::new),
+    })
+}
+
+#[cfg(windows)]
+#[rstest]
+fn unobscured_window_cross_process_hit_explains_mismatch_without_sending_input() {
+    let error = occluded_pre_dispatch_error(
+        None,
+        serde_json::json!({
+            "schema_version":1,"authorizes_input":false,"target_process_id":42,
+            "target_window_handle":99,"point":[1461,1060],"unobscured":true,
+            "point_proof_complete":true,"point_visible":false,"hit_window_handle":123,
+            "hit_process_id":456,"hit_root_window_handle":789,"hit_is_target_or_child":false,
+            "redacted_rectangles":[],"redaction_count":0,"redactions_complete":true
+        }),
+        None,
+    );
+    assert_eq!(error.code, ComputerUseErrorCode::TargetUnavailable);
+    assert!(error.message.contains("unobscured=true"));
+    assert!(error.message.contains("WindowFromPoint"));
+    assert!(error.message.contains("hit_process_id=456"));
+    assert!(error.message.contains("hit_window_handle=123"));
+    assert!(error.message.contains("do not assume the occlusion cause"));
+    assert!(error.message.contains("Do not retry blindly"));
+    let details = error.details.unwrap();
+    assert_eq!(details.phase, Some(ComputerUseErrorPhase::PreDispatch));
+    assert_eq!(details.action_attempted, Some(false));
+    assert_eq!(details.input_sent, Some(ComputerUseInputState::NotSent));
+    assert_eq!(details.blind_retry, Some(false));
+    assert_eq!(details.fresh_observation_required, Some(true));
+    assert!(!details.native_input_fence.unwrap().authorizes_input);
+}
+
+#[cfg(windows)]
+#[rstest]
+fn unobscured_window_missing_hit_handle_does_not_infer_occlusion_cause() {
+    let error = occluded_pre_dispatch_error(
+        None,
+        serde_json::json!({
+            "schema_version":1,"authorizes_input":false,"target_process_id":42,
+            "target_window_handle":99,"point":[1461,1060],"unobscured":true,
+            "point_proof_complete":true,"point_visible":false,"hit_window_handle":null,
+            "hit_process_id":null,"hit_root_window_handle":null,"hit_is_target_or_child":false,
+            "redacted_rectangles":[],"redaction_count":0,"redactions_complete":true
+        }),
+        None,
+    );
+    assert!(error.message.contains("unobscured=true"));
+    assert!(
+        error
+            .message
+            .contains("did not resolve to the target or a known window handle")
+    );
+    assert!(error.message.contains("do not assume the occlusion cause"));
+    assert!(!error.message.contains("hit_process_id="));
+    let details = error.details.unwrap();
+    assert_eq!(details.input_sent, Some(ComputerUseInputState::NotSent));
+    assert_eq!(details.action_attempted, Some(false));
+}
+
+#[cfg(windows)]
+#[rstest]
+fn unobscured_window_same_process_other_hwnd_reports_exact_handle_without_sending_input() {
+    let error = occluded_pre_dispatch_error(
+        None,
+        serde_json::json!({
+            "schema_version":1,"authorizes_input":false,"target_process_id":42,
+            "target_window_handle":99,"point":[1461,1060],"unobscured":true,
+            "point_proof_complete":true,"point_visible":false,"hit_window_handle":200,
+            "hit_process_id":42,"hit_root_window_handle":200,"hit_is_target_or_child":false,
+            "redacted_rectangles":[],"redaction_count":0,"redactions_complete":true
+        }),
+        None,
+    );
+    assert!(error.message.contains("same process"));
+    assert!(error.message.contains("hit_process_id=42"));
+    assert!(error.message.contains("hit_window_handle=200"));
+    assert!(error.message.contains("do not assume the occlusion cause"));
+    assert_eq!(
+        error.details.unwrap().input_sent,
+        Some(ComputerUseInputState::NotSent)
+    );
+}
+
+#[cfg(windows)]
+#[rstest]
+fn unobscured_window_target_hit_rejected_does_not_blame_passive_overlays() {
+    let error = occluded_pre_dispatch_error(
+        None,
+        serde_json::json!({
+            "schema_version":1,"authorizes_input":false,"target_process_id":42,
+            "target_window_handle":99,"point":[1461,1060],"unobscured":true,
+            "point_proof_complete":true,"point_visible":false,"hit_window_handle":99,
+            "hit_process_id":42,"hit_root_window_handle":99,"hit_is_target_or_child":true,
+            "redacted_rectangles":[],"redaction_count":0,"redactions_complete":true
+        }),
+        None,
+    );
+    assert!(error.message.contains("unobscured=true"));
+    assert!(
+        error
+            .message
+            .contains("state changing after the window check")
+    );
+    assert!(!error.message.contains("could not be proven passive"));
+    assert_eq!(
+        error.details.unwrap().input_sent,
+        Some(ComputerUseInputState::NotSent)
+    );
+}
+
+#[cfg(windows)]
+#[rstest]
+fn occluded_window_non_target_hit_keeps_obstruction_hint() {
+    let error = occluded_pre_dispatch_error(
+        None,
+        serde_json::json!({
+            "schema_version":1,"authorizes_input":false,"target_process_id":42,
+            "target_window_handle":99,"point":[1461,1060],"unobscured":false,
+            "point_proof_complete":true,"point_visible":false,"hit_window_handle":123,
+            "hit_process_id":456,"hit_root_window_handle":123,"hit_is_target_or_child":false,
+            "redacted_rectangles":[[1211,260,1778,1039]],"redaction_count":1,"redactions_complete":true
+        }),
+        None,
+    );
+    assert!(
+        error
+            .message
+            .contains("Another window may receive the pointer.")
+    );
+    assert!(!error.message.contains("unobscured=true"));
+    assert_eq!(
+        error.details.unwrap().input_sent,
+        Some(ComputerUseInputState::NotSent)
+    );
+}
+
 #[rstest]
 #[cfg(windows)]
 #[case(false)]

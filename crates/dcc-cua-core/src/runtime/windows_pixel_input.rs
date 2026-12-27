@@ -226,6 +226,51 @@ fn capture_popup_input_diagnostic(
 }
 
 #[cfg(windows)]
+fn target_occluded_hint(
+    overlap_refusal: Option<&'static str>,
+    sample: Option<&dcc_cua_protocol::native_input_diagnostic::NativeInputFenceDiagnostic>,
+) -> String {
+    if let Some(refusal) = overlap_refusal {
+        return refusal.to_owned();
+    }
+    match sample {
+        Some(p)
+            if p.unobscured
+                && p.point_proof_complete
+                && p.point_visible == Some(false)
+                && p.hit_is_target_or_child == Some(false) =>
+        {
+            match (p.hit_process_id, p.hit_window_handle) {
+                (Some(hit_pid), Some(hit_hwnd)) if hit_pid != p.target_process_id => format!(
+                    "Window-level z-order check reported clear (unobscured=true), but the live point hit test (WindowFromPoint) resolved to a different process (hit_process_id={hit_pid}, hit_window_handle={hit_hwnd}). Available metadata cannot distinguish between a cross-process visible overlay, an invisible/system window, or state changing after the window check; do not assume the occlusion cause. Do not retry blindly or move unrelated windows; refresh observations for the target and hit window, or use a supported semantic/UIA action, or verify the desktop state before capturing again."
+                ),
+                (Some(hit_pid), Some(hit_hwnd)) => format!(
+                    "Window-level z-order check reported clear (unobscured=true), but the live point hit test (WindowFromPoint) resolved to another window in the same process (hit_process_id={hit_pid}, hit_window_handle={hit_hwnd}). Available metadata cannot distinguish between a transient/invisible window and state changing after the window check; do not assume the occlusion cause. Do not retry blindly; refresh observations and inspect same-process popups or overlays before capturing again."
+                ),
+                _ => "Window-level z-order check reported clear (unobscured=true), but the live point hit test (WindowFromPoint) did not resolve to the target or a known window handle. Available metadata cannot distinguish between an invisible/system window and state changing after the window check; do not assume the occlusion cause. Do not retry blindly; refresh observations before attempting input again.".to_owned(),
+            }
+        }
+        Some(p)
+            if p.unobscured
+                && p.point_proof_complete
+                && p.point_visible == Some(false)
+                && p.hit_is_target_or_child == Some(true) =>
+        {
+            "Window-level z-order check reported clear (unobscured=true) and the point hit matched the target or its child, but point visibility still failed (for example due to state changing after the window check or a redacted region). Do not retry blindly; capture a fresh observation and verify the target point before attempting input again.".to_owned()
+        }
+        Some(p) if p.hit_is_target_or_child == Some(false) => {
+            "Another window may receive the pointer. Clear the obstruction and observe the target again.".to_owned()
+        }
+        Some(p) if p.hit_is_target_or_child == Some(true) => {
+            "The hit matches the target but the overlapping windows could not be proven passive. Check overlay controls and mouse capture.".to_owned()
+        }
+        _ => {
+            "The target requires full visibility. Clear overlapping windows and take a fresh observation.".to_owned()
+        }
+    }
+}
+
+#[cfg(windows)]
 fn input_error(failure: dcc_cua_platform_windows::WindowsGuardedInputError) -> ComputerUseError {
     use dcc_cua_platform_windows::WindowsPhysicalInputFailureReason as Reason;
     let code = match failure.reason {
@@ -273,17 +318,10 @@ fn input_error(failure: dcc_cua_platform_windows::WindowsGuardedInputError) -> C
             failure.held_modifiers.join(", ")
         )
     } else if failure.reason == Reason::TargetOccluded {
-        let hint = failure.overlap_refusal.unwrap_or_else(|| match failure.native_input_fence.as_deref() {
-            Some(p) if p.hit_is_target_or_child == Some(false) => {
-                "Another window may receive the pointer. Clear the obstruction and observe the target again."
-            }
-            Some(p) if p.hit_is_target_or_child == Some(true) => {
-                "The hit matches the target but the overlapping windows could not be proven passive. Check overlay controls and mouse capture."
-            }
-            _ => {
-                "The target requires full visibility. Clear overlapping windows and take a fresh observation."
-            }
-        });
+        let hint = target_occluded_hint(
+            failure.overlap_refusal,
+            failure.native_input_fence.as_deref(),
+        );
         format!("{failure}. {hint}")
     } else {
         failure.to_string()
