@@ -564,6 +564,40 @@ fn invalid_presentation_authorization_returns_clean_frame_and_not_authorized_sta
 }
 
 #[rstest]
+fn revoked_presentation_with_malformed_guide_layer_returns_clean_frame() {
+    let target = base_target();
+    let caps = ScopedCaptureCapabilities::with_guide_composition(true);
+    let clean = solid_bgra(16, 12, [40, 40, 40, 255]);
+    let auth = valid_auth(&target);
+    let mut malformed_layer = animated_stroke_layer(&target, 3, 5, target.bounds, 16, 12);
+    malformed_layer.bgra.clear();
+
+    let frame = compose_scoped_frame(ComposeScopedFrameInput {
+        source: ScopedFrameSource::LiveFrame,
+        purpose: ScopedFramePurpose::Presentation,
+        timestamp_unix_ms: 1_735_000_000_800,
+        sequence: 23,
+        target: &target,
+        capabilities: &caps,
+        clean_bgra: &clean,
+        frame_width: 16,
+        frame_height: 12,
+        authorization: Some(&auth),
+        guide_layer: Some(&malformed_layer),
+        private_control_rects: &[],
+        is_revoked: &|| true,
+    })
+    .expect("revoked presentation falls back to clean frame even with malformed guide buffer");
+
+    assert_eq!(
+        frame.metadata.layers.status,
+        LayerInclusionStatus::ExcludedRevoked
+    );
+    assert_eq!(frame.metadata.annotation_sequence, None);
+    assert_eq!(frame.bgra, clean);
+}
+
+#[rstest]
 fn clip_desktop_rect_handles_i32_max_edges_without_overflow() {
     let mapping = FrameCoordinateMapping::new([i32::MAX - 10, 0, 10, 10], 10, 10, 96)
         .expect("valid mapping near i32::MAX");

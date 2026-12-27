@@ -601,16 +601,6 @@ pub fn compose_scoped_frame(
         input.target.dpi,
     )?;
 
-    let auth_valid = input
-        .authorization
-        .is_some_and(|auth| auth.validate().is_ok());
-    if input.purpose == ScopedFramePurpose::Presentation
-        && auth_valid
-        && let Some(layer) = input.guide_layer
-    {
-        layer.validate()?;
-    }
-
     let layer_matches_auth = match (input.authorization, input.guide_layer) {
         (Some(auth), Some(layer)) => {
             layer.layer_id == auth.layer_id
@@ -637,6 +627,7 @@ pub fn compose_scoped_frame(
     if layers.status == LayerInclusionStatus::Included
         && let Some(layer) = input.guide_layer
     {
+        layer.validate()?;
         if let Some(clipped) = coordinate_mapping.clip_desktop_rect_to_target(layer.desktop_bounds)
         {
             let aborted = blend_clipped_guide_bgra(
