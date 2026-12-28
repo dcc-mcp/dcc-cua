@@ -672,60 +672,146 @@ fn is_valid_target_not_visible_capture(
     {
         return false;
     }
-    if let Some(detail) = object.get("desktop_target_failure") {
-        let Some(detail) = detail.as_object() else {
+    if let Some(detail_value) = object.get("desktop_target_failure") {
+        let Some(detail) = detail_value.as_object() else {
             return false;
         };
-        let forbidden_keys = [
-            "title",
-            "window_title",
-            "hit_process_id",
-            "hit_window_handle",
-            "foreground_window_handle",
-            "foreground_process_id",
-            "executable",
-            "class_name",
+        let allowed_detail_keys = [
+            "phase",
+            "target_visible",
+            "target_minimized",
+            "target_cloaked",
+            "target_is_foreground",
+            "foreground_same_process",
+            "root_occlusion_check",
+            "redacted_region_count",
+            "thread_dpi_context",
+            "target_dpi",
+            "virtual_desktop",
+            "target_bounds",
+            "target_inside_virtual_desktop",
+            "probe_points_tested",
+            "target_or_child_hits",
+            "null_hits",
+            "same_process_other_window_hits",
+            "foreign_process_window_hits",
+            "owner_unavailable_hits",
+            "sample_point",
+            "sample_hit_class",
+            "authorizes_capture_or_input",
+            "readback_hit_test_required",
         ];
-        if forbidden_keys.iter().any(|key| detail.contains_key(*key)) {
+        if detail
+            .keys()
+            .any(|key| !allowed_detail_keys.contains(&key.as_str()))
+        {
             return false;
         }
-        let phase_ok = matches!(
-            detail.get("phase").and_then(Value::as_str),
-            Some("before_readback" | "after_readback")
-        );
-        let probe_tested = detail.get("probe_points_tested").and_then(Value::as_u64);
-        let null_hits = detail.get("null_hits").and_then(Value::as_u64);
-        let same_process_hits = detail
-            .get("same_process_other_window_hits")
-            .and_then(Value::as_u64);
-        let foreign_hits = detail
-            .get("foreign_process_window_hits")
-            .and_then(Value::as_u64);
-        let owner_unavailable_hits = detail
-            .get("owner_unavailable_hits")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        let counts_ok = match (probe_tested, null_hits, same_process_hits, foreign_hits) {
-            (Some(tested), Some(nulls), Some(same), Some(foreign)) => {
-                tested > 0 && tested == nulls + same + foreign + owner_unavailable_hits
-            }
-            _ => false,
+        let Ok(parsed) = serde_json::from_value::<
+            dcc_cua_core::ComputerUseDesktopTargetFailureDiagnostic,
+        >(detail_value.clone()) else {
+            return false;
         };
-        if !phase_ok
-            || !counts_ok
-            || detail.get("target_or_child_hits").and_then(Value::as_u64) != Some(0)
-            || detail.get("target_bounds") != Some(&json!(expected_bounds))
-            || detail
-                .get("authorizes_capture_or_input")
-                .and_then(Value::as_bool)
-                != Some(false)
-            || detail
-                .get("readback_hit_test_required")
-                .and_then(Value::as_bool)
-                != Some(true)
+        let sum = u16::from(parsed.null_hits)
+            + u16::from(parsed.same_process_other_window_hits)
+            + u16::from(parsed.foreign_process_window_hits)
+            + u16::from(parsed.owner_unavailable_hits);
+        if parsed.probe_points_tested == 0
+            || parsed.probe_points_tested > 9
+            || u16::from(parsed.probe_points_tested) != sum
+            || parsed.target_or_child_hits != 0
+            || parsed.target_bounds != expected_bounds
+            || parsed.authorizes_capture_or_input
+            || !parsed.readback_hit_test_required
         {
             return false;
         }
     }
     true
+}
+
+#[rstest]
+fn target_not_visible_capture_validator_enforces_closed_schema_and_probe_bound() {
+    let bounds = [80, 100, 280, 220];
+    let without_detail = json!({
+        "stage": "visible_desktop_proof",
+        "reason": "target_not_visible",
+        "target_process_id": 7480,
+        "target_window_handle": 327792
+    });
+    assert!(is_valid_target_not_visible_capture(
+        &without_detail,
+        7480,
+        327792,
+        bounds
+    ));
+
+    let valid_detail = json!({
+        "phase": "before_readback",
+        "target_visible": true,
+        "target_minimized": false,
+        "target_cloaked": 0,
+        "target_is_foreground": false,
+        "foreground_same_process": false,
+        "root_occlusion_check": "redacted_regions_present",
+        "redacted_region_count": 1,
+        "thread_dpi_context": "per_monitor_aware_v2",
+        "target_dpi": 96,
+        "virtual_desktop": [0, 0, 1024, 768],
+        "target_bounds": bounds,
+        "target_inside_virtual_desktop": true,
+        "probe_points_tested": 9,
+        "target_or_child_hits": 0,
+        "null_hits": 0,
+        "same_process_other_window_hits": 8,
+        "foreign_process_window_hits": 0,
+        "owner_unavailable_hits": 1,
+        "sample_point": [220, 210],
+        "sample_hit_class": "same_process_other_window",
+        "authorizes_capture_or_input": false,
+        "readback_hit_test_required": true
+    });
+    let with_detail = json!({
+        "stage": "visible_desktop_proof",
+        "reason": "target_not_visible",
+        "target_process_id": 7480,
+        "target_window_handle": 327792,
+        "cloaked": 0,
+        "target_bounds": bounds,
+        "desktop_target_failure": valid_detail
+    });
+    assert!(is_valid_target_not_visible_capture(
+        &with_detail,
+        7480,
+        327792,
+        bounds
+    ));
+
+    let mut extra_content = with_detail.clone();
+    extra_content["desktop_target_failure"]["pixels"] = json!([1, 2, 3]);
+    assert!(!is_valid_target_not_visible_capture(
+        &extra_content,
+        7480,
+        327792,
+        bounds
+    ));
+
+    let mut invalid_hit_class = with_detail.clone();
+    invalid_hit_class["desktop_target_failure"]["sample_hit_class"] = json!("PRIVATE_TITLE");
+    assert!(!is_valid_target_not_visible_capture(
+        &invalid_hit_class,
+        7480,
+        327792,
+        bounds
+    ));
+
+    let mut inflated_probes = with_detail;
+    inflated_probes["desktop_target_failure"]["probe_points_tested"] = json!(10);
+    inflated_probes["desktop_target_failure"]["same_process_other_window_hits"] = json!(9);
+    assert!(!is_valid_target_not_visible_capture(
+        &inflated_probes,
+        7480,
+        327792,
+        bounds
+    ));
 }
