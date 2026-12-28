@@ -15,6 +15,7 @@ mod diagnostics_only;
 mod driver_factory;
 mod execution_fence;
 pub mod file_dialog;
+pub mod human_pointer_takeover;
 pub mod in_process_qt;
 mod input_state;
 mod interactive_desktop;
@@ -48,9 +49,11 @@ pub use context_only::context_only_diagnostics;
 pub use contracts::*;
 #[cfg(windows)]
 pub use dcc_cua_platform_windows::{
-    current_trusted_buddy_overlay_pid, is_trusted_buddy_overlay_pid,
-    set_connection_trusted_buddy_overlay_pid, trusted_buddy_overlay_pid_for_connection,
-    with_trusted_buddy_overlay_pid,
+    ObservedPointerActivity, PointerActivityKind, PointerButton, PointerButtonMask,
+    PointerEventProvenance, PointerObserverError, WindowsPointerObserver,
+    controller_pointer_provenance_tag, current_trusted_buddy_overlay_pid,
+    is_trusted_buddy_overlay_pid, set_connection_trusted_buddy_overlay_pid,
+    trusted_buddy_overlay_pid_for_connection, with_trusted_buddy_overlay_pid,
 };
 #[cfg(windows)]
 tokio::task_local! {

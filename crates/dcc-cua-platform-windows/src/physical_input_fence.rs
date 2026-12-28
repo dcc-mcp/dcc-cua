@@ -670,7 +670,7 @@ fn native_event(event: Event) -> INPUT {
                         MOUSEEVENTF_WHEEL
                     },
                     time: 0,
-                    dwExtraInfo: 0,
+                    dwExtraInfo: crate::controller_pointer_provenance_tag(),
                 },
             },
         },
