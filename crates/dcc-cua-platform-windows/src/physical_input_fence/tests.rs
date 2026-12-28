@@ -69,6 +69,7 @@ fn partial_occlusion_click_requires_an_observed_and_current_native_target(
         cloaked: Some(0),
         os_error: None,
         root_bounds_failure: None,
+        desktop_target_failure: None,
     });
     match scenario {
         "covered" => backend.point_visible = false,

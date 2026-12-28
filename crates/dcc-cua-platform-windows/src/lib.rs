@@ -188,14 +188,15 @@ pub use unicode_input::{
 };
 #[cfg(windows)]
 pub use visible_capture::{
-    ExactWindowPixelEvidence, ExactWindowPixelInstanceEvidence, RootBoundsClass,
-    RootBoundsFailureDiagnostic, RootBoundsRole, VisibleWindowCapture,
-    VisibleWindowCaptureDiagnostic, VisibleWindowCaptureError, VisibleWindowCaptureReason,
-    WgcOverlayMask, capture_redacted_visible_window, capture_visible_window,
-    current_trusted_buddy_overlay_pid, exact_window_pixel_evidence, exact_window_point_visible,
-    is_trusted_buddy_overlay_pid, set_connection_trusted_buddy_overlay_pid,
-    trusted_buddy_overlay_pid_for_connection, verified_buddy_layer_for_target,
-    verified_buddy_presenter, with_trusted_buddy_overlay_pid,
+    DesktopHitClass, DesktopRootOcclusionCheck, DesktopTargetFailureDiagnostic,
+    DesktopTargetVerificationPhase, ExactWindowPixelEvidence, ExactWindowPixelInstanceEvidence,
+    NativeDpiContext, RootBoundsClass, RootBoundsFailureDiagnostic, RootBoundsRole,
+    VisibleWindowCapture, VisibleWindowCaptureDiagnostic, VisibleWindowCaptureError,
+    VisibleWindowCaptureReason, WgcOverlayMask, capture_redacted_visible_window,
+    capture_visible_window, current_trusted_buddy_overlay_pid, exact_window_pixel_evidence,
+    exact_window_point_visible, is_trusted_buddy_overlay_pid,
+    set_connection_trusted_buddy_overlay_pid, trusted_buddy_overlay_pid_for_connection,
+    verified_buddy_layer_for_target, verified_buddy_presenter, with_trusted_buddy_overlay_pid,
 };
 #[cfg(windows)]
 pub use wgc::{

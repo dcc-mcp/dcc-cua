@@ -400,6 +400,7 @@ fn native_capture_failure_preserves_only_typed_content_free_proof() {
             cloaked: Some(0),
             os_error: None,
             root_bounds_failure: None,
+            desktop_target_failure: None,
         }),
         suggested_delivery_mode: Some("PRIVATE_SECRET_DETAIL".into()),
         ..Default::default()
@@ -447,6 +448,7 @@ fn blank_capture_with_capture_proof_preserves_frame_quality_and_redacts_message(
             cloaked: Some(0),
             os_error: None,
             root_bounds_failure: None,
+            desktop_target_failure: None,
         }),
         frame_quality: Some(FrameAssessment::BlankCapture {
             attempted_mode: CaptureMode::VisibleDesktopCrop,
@@ -830,6 +832,7 @@ fn completion_unknown_guidance_precedes_unrelated_capture_proof() {
                 cloaked: None,
                 os_error: None,
                 root_bounds_failure: None,
+                desktop_target_failure: None,
             }),
             suggested_delivery_mode: Some("PRIVATE_DETAIL".into()),
             ..Default::default()

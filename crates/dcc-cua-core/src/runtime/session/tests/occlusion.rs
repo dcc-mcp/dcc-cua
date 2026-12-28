@@ -115,6 +115,7 @@ fn attach_window_occlusion_preserves_third_party_root_overlap() {
         cloaked: Some(0),
         os_error: None,
         root_bounds_failure: None,
+        desktop_target_failure: None,
     };
 
     attach_window_occlusion_with(

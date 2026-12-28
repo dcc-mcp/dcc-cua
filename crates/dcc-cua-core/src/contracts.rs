@@ -1155,6 +1155,78 @@ pub struct ComputerUseRootBoundsFailureDiagnostic {
     pub zero_area_status_mismatch: Option<bool>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUseNativeDpiContext {
+    Unavailable,
+    Unaware,
+    UnawareGdiScaled,
+    SystemAware,
+    PerMonitorAware,
+    PerMonitorAwareV2,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUseDesktopTargetVerificationPhase {
+    BeforeReadback,
+    AfterReadback,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUseDesktopHitClass {
+    Null,
+    TargetOrChild,
+    SameProcessOtherWindow,
+    ForeignProcessWindow,
+    OwnerUnavailable,
+}
+
+/// Capture-time root occlusion state recorded before readback (not re-enumerated on hit-test
+/// failure). A transient occluder appearing during readback can still report `unobscured` in
+/// the `after_readback` phase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUseDesktopRootOcclusionCheck {
+    Unobscured,
+    RedactedRegionsPresent,
+}
+
+/// Sanitized, content-free metadata for a failed desktop hit test during
+/// `visible_desktop_proof / target_not_visible`. Foreign handles and PIDs are read transiently
+/// during classification only and are never retained in or serialized with the diagnostic.
+/// Window titles and pixels are never read, and this receipt never authorizes capture or input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputerUseDesktopTargetFailureDiagnostic {
+    pub phase: ComputerUseDesktopTargetVerificationPhase,
+    pub target_visible: bool,
+    pub target_minimized: bool,
+    pub target_cloaked: Option<u32>,
+    pub target_is_foreground: bool,
+    pub foreground_same_process: Option<bool>,
+    /// Pre-readback capture-time root occlusion state (not re-enumerated on hit-test failure).
+    pub root_occlusion_check: ComputerUseDesktopRootOcclusionCheck,
+    pub redacted_region_count: u32,
+    pub thread_dpi_context: ComputerUseNativeDpiContext,
+    pub target_dpi: u32,
+    pub virtual_desktop: [i32; 4],
+    pub target_bounds: [i32; 4],
+    pub target_inside_virtual_desktop: bool,
+    pub probe_points_tested: u8,
+    pub target_or_child_hits: u8,
+    pub null_hits: u8,
+    pub same_process_other_window_hits: u8,
+    pub foreign_process_window_hits: u8,
+    #[serde(default)]
+    pub owner_unavailable_hits: u8,
+    pub sample_point: [i32; 2],
+    pub sample_hit_class: ComputerUseDesktopHitClass,
+    pub authorizes_capture_or_input: bool,
+    pub readback_hit_test_required: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ComputerUseCaptureDiagnostic {
     pub stage: ComputerUseCaptureStage,
@@ -1175,6 +1247,8 @@ pub struct ComputerUseCaptureDiagnostic {
     pub os_error: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub root_bounds_failure: Option<ComputerUseRootBoundsFailureDiagnostic>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desktop_target_failure: Option<ComputerUseDesktopTargetFailureDiagnostic>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

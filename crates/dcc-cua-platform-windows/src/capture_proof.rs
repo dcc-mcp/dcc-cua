@@ -9,60 +9,18 @@ use windows::Win32::{
     UI::{HiDpi::*, WindowsAndMessaging::*},
 };
 
+pub use crate::visible_capture::NativeDpiContext;
 use crate::{
     capture_identity::validate_exact_window_owner,
     display_color::{NativeDisplayColorProof, exact_window_display_color},
     visible_capture::{
         ExactWindowPixelInstanceEvidence, MAX_ROOT_WINDOWS, RootProofTraceEntry,
         ThreadDpiAwarenessGuard, VisibleWindowCaptureDiagnostic, VisibleWindowCaptureReason,
-        enumerate_target_root_proof, exact_window_instance_evidence,
+        dpi_context, enumerate_target_root_proof, exact_window_instance_evidence,
         physical_rectangle_within_desktop, physical_root_bounds, physical_window_rect,
         root_or_self,
     },
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum NativeDpiContext {
-    Unavailable,
-    Unaware,
-    UnawareGdiScaled,
-    SystemAware,
-    PerMonitorAware,
-    PerMonitorAwareV2,
-    Other,
-}
-
-fn dpi_context() -> NativeDpiContext {
-    let context = unsafe { GetThreadDpiAwarenessContext() };
-    if context.0.is_null() {
-        return NativeDpiContext::Unavailable;
-    }
-    for (known, value) in [
-        (DPI_AWARENESS_CONTEXT_UNAWARE, NativeDpiContext::Unaware),
-        (
-            DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED,
-            NativeDpiContext::UnawareGdiScaled,
-        ),
-        (
-            DPI_AWARENESS_CONTEXT_SYSTEM_AWARE,
-            NativeDpiContext::SystemAware,
-        ),
-        (
-            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE,
-            NativeDpiContext::PerMonitorAware,
-        ),
-        (
-            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
-            NativeDpiContext::PerMonitorAwareV2,
-        ),
-    ] {
-        if unsafe { AreDpiAwarenessContextsEqual(context, known) }.as_bool() {
-            return value;
-        }
-    }
-    NativeDpiContext::Other
-}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NativeProofPhase {
@@ -131,6 +89,7 @@ fn diagnostic(reason: VisibleWindowCaptureReason) -> VisibleWindowCaptureDiagnos
         cloaked: None,
         os_error: None,
         root_bounds_failure: None,
+        desktop_target_failure: None,
     }
 }
 

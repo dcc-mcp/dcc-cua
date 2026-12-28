@@ -373,16 +373,22 @@ async fn external_pixels_only_cli_covers_provider_free_capture_failure_and_clean
             "message":"Exact-window capture was refused; see the content-free native proof details.",
             "details":{"capture":blocked_capture, "whole_desktop_fallback":false}
         }});
-        let target_not_visible = json!({"success":false, "error":{
-            "code":"capture_failed",
-            "message":"Exact-window capture was refused; see the content-free native proof details.",
-            "details":{"capture":{
-                "stage":"visible_desktop_proof", "reason":"target_not_visible",
-                "target_process_id":pid, "target_window_handle":fixture.target
-            }, "whole_desktop_fallback":false}
-        }});
+        let is_safe_target_not_visible = actual["success"] == false
+            && actual["error"]["code"] == "capture_failed"
+            && actual["error"]["message"]
+                == "Exact-window capture was refused; see the content-free native proof details."
+            && actual["error"]["details"]["whole_desktop_fallback"] == false
+            && actual["error"]["details"]
+                .as_object()
+                .is_some_and(|details| details.len() == 2)
+            && is_valid_target_not_visible_capture(
+                &actual["error"]["details"]["capture"],
+                pid,
+                fixture.target,
+                target_bounds,
+            );
         assert!(
-            actual == root_overlap || actual == target_not_visible,
+            actual == root_overlap || is_safe_target_not_visible,
             "unexpected safe capture refusal: {actual}"
         );
         assert_eq!(
@@ -560,12 +566,14 @@ async fn external_pixels_only_cli_covers_provider_free_capture_failure_and_clean
                 .and_then(|details| details.capture.as_ref())
                 .expect("same-proof blocked-capture diagnostic");
             let actual = serde_json::to_value(capture).unwrap();
-            let target_not_visible = json!({
-                "stage":"visible_desktop_proof", "reason":"target_not_visible",
-                "target_process_id":pid, "target_window_handle":fixture.target
-            });
             assert!(
-                actual == blocked_capture || actual == target_not_visible,
+                actual == blocked_capture
+                    || is_valid_target_not_visible_capture(
+                        &actual,
+                        pid,
+                        fixture.target,
+                        target_bounds
+                    ),
                 "unexpected safe session capture refusal: {actual}"
             );
         }
@@ -621,4 +629,189 @@ async fn external_pixels_only_cli_covers_provider_free_capture_failure_and_clean
     owned_indicator_input::verify(&fixture, &driver).await;
     window_layout::verify(&fixture, &driver).await;
     native_menu_dismiss::verify(&binary, &fixture);
+}
+
+fn is_valid_target_not_visible_capture(
+    capture: &Value,
+    pid: u32,
+    target: u64,
+    expected_bounds: [i32; 4],
+) -> bool {
+    let Some(object) = capture.as_object() else {
+        return false;
+    };
+    let allowed_keys = [
+        "stage",
+        "reason",
+        "target_process_id",
+        "target_window_handle",
+        "cloaked",
+        "target_bounds",
+        "desktop_target_failure",
+    ];
+    if object
+        .keys()
+        .any(|key| !allowed_keys.contains(&key.as_str()))
+    {
+        return false;
+    }
+    if object.get("stage").and_then(Value::as_str) != Some("visible_desktop_proof")
+        || object.get("reason").and_then(Value::as_str) != Some("target_not_visible")
+        || object.get("target_process_id").and_then(Value::as_u64) != Some(u64::from(pid))
+        || object.get("target_window_handle").and_then(Value::as_u64) != Some(target)
+    {
+        return false;
+    }
+    if let Some(cloaked) = object.get("cloaked")
+        && cloaked.as_u64() != Some(0)
+    {
+        return false;
+    }
+    if let Some(bounds) = object.get("target_bounds")
+        && *bounds != json!(expected_bounds)
+    {
+        return false;
+    }
+    if let Some(detail_value) = object.get("desktop_target_failure") {
+        let Some(detail) = detail_value.as_object() else {
+            return false;
+        };
+        let allowed_detail_keys = [
+            "phase",
+            "target_visible",
+            "target_minimized",
+            "target_cloaked",
+            "target_is_foreground",
+            "foreground_same_process",
+            "root_occlusion_check",
+            "redacted_region_count",
+            "thread_dpi_context",
+            "target_dpi",
+            "virtual_desktop",
+            "target_bounds",
+            "target_inside_virtual_desktop",
+            "probe_points_tested",
+            "target_or_child_hits",
+            "null_hits",
+            "same_process_other_window_hits",
+            "foreign_process_window_hits",
+            "owner_unavailable_hits",
+            "sample_point",
+            "sample_hit_class",
+            "authorizes_capture_or_input",
+            "readback_hit_test_required",
+        ];
+        if detail
+            .keys()
+            .any(|key| !allowed_detail_keys.contains(&key.as_str()))
+        {
+            return false;
+        }
+        let Ok(parsed) = serde_json::from_value::<
+            dcc_cua_core::ComputerUseDesktopTargetFailureDiagnostic,
+        >(detail_value.clone()) else {
+            return false;
+        };
+        let sum = u16::from(parsed.null_hits)
+            + u16::from(parsed.same_process_other_window_hits)
+            + u16::from(parsed.foreign_process_window_hits)
+            + u16::from(parsed.owner_unavailable_hits);
+        if parsed.probe_points_tested == 0
+            || parsed.probe_points_tested > 9
+            || u16::from(parsed.probe_points_tested) != sum
+            || parsed.target_or_child_hits != 0
+            || parsed.target_bounds != expected_bounds
+            || parsed.authorizes_capture_or_input
+            || !parsed.readback_hit_test_required
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[rstest]
+fn target_not_visible_capture_validator_enforces_closed_schema_and_probe_bound() {
+    let bounds = [80, 100, 280, 220];
+    let without_detail = json!({
+        "stage": "visible_desktop_proof",
+        "reason": "target_not_visible",
+        "target_process_id": 7480,
+        "target_window_handle": 327792
+    });
+    assert!(is_valid_target_not_visible_capture(
+        &without_detail,
+        7480,
+        327792,
+        bounds
+    ));
+
+    let valid_detail = json!({
+        "phase": "before_readback",
+        "target_visible": true,
+        "target_minimized": false,
+        "target_cloaked": 0,
+        "target_is_foreground": false,
+        "foreground_same_process": false,
+        "root_occlusion_check": "redacted_regions_present",
+        "redacted_region_count": 1,
+        "thread_dpi_context": "per_monitor_aware_v2",
+        "target_dpi": 96,
+        "virtual_desktop": [0, 0, 1024, 768],
+        "target_bounds": bounds,
+        "target_inside_virtual_desktop": true,
+        "probe_points_tested": 9,
+        "target_or_child_hits": 0,
+        "null_hits": 0,
+        "same_process_other_window_hits": 8,
+        "foreign_process_window_hits": 0,
+        "owner_unavailable_hits": 1,
+        "sample_point": [220, 210],
+        "sample_hit_class": "same_process_other_window",
+        "authorizes_capture_or_input": false,
+        "readback_hit_test_required": true
+    });
+    let with_detail = json!({
+        "stage": "visible_desktop_proof",
+        "reason": "target_not_visible",
+        "target_process_id": 7480,
+        "target_window_handle": 327792,
+        "cloaked": 0,
+        "target_bounds": bounds,
+        "desktop_target_failure": valid_detail
+    });
+    assert!(is_valid_target_not_visible_capture(
+        &with_detail,
+        7480,
+        327792,
+        bounds
+    ));
+
+    let mut extra_content = with_detail.clone();
+    extra_content["desktop_target_failure"]["pixels"] = json!([1, 2, 3]);
+    assert!(!is_valid_target_not_visible_capture(
+        &extra_content,
+        7480,
+        327792,
+        bounds
+    ));
+
+    let mut invalid_hit_class = with_detail.clone();
+    invalid_hit_class["desktop_target_failure"]["sample_hit_class"] = json!("PRIVATE_TITLE");
+    assert!(!is_valid_target_not_visible_capture(
+        &invalid_hit_class,
+        7480,
+        327792,
+        bounds
+    ));
+
+    let mut inflated_probes = with_detail;
+    inflated_probes["desktop_target_failure"]["probe_points_tested"] = json!(10);
+    inflated_probes["desktop_target_failure"]["same_process_other_window_hits"] = json!(9);
+    assert!(!is_valid_target_not_visible_capture(
+        &inflated_probes,
+        7480,
+        327792,
+        bounds
+    ));
 }
