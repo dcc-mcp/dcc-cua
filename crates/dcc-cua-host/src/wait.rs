@@ -85,6 +85,9 @@ pub(super) async fn handle_wait_for(
         };
         let root = host.finish_observation_sensitive_attempt(root)?;
         ensure_session_not_interrupted(host).await?;
+        if condition.kind == "target_foreground" {
+            host.observe_target_state(&root);
+        }
         if wait_condition_matches(&root, condition) {
             return Ok((
                 json!({

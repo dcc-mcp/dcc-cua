@@ -1724,12 +1724,15 @@ impl ComputerUseSession {
             } else {
                 crate::ComputerUseTargetStatus::Unavailable
             },
-            code: if target.is_minimized {
-                "target_minimized"
-            } else if target.is_on_screen {
-                "target_available"
-            } else {
-                "target_unavailable"
+            code: match (
+                target.is_minimized,
+                target.is_on_screen,
+                target.is_foreground,
+            ) {
+                (true, _, _) => "target_minimized",
+                (false, true, true) => "target_available",
+                (false, true, false) => "target_not_foreground",
+                (false, false, _) => "target_unavailable",
             }
             .into(),
             visible: target.is_on_screen,
