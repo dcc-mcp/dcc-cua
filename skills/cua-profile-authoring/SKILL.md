@@ -21,7 +21,7 @@ This Skill ships instructions only — not the `dcc-cua` binary. To install or
 update the runtime and shared Skills, follow the canonical guides instead of
 duplicating installer steps:
 [dcc-cua install guide](https://github.com/dcc-mcp/dcc-cua#install-and-enable-the-official-cli)
-(`dccmcp components ensure dcc-cua` / `dcc-cua update --apply`) and
+(`dccmcp components ensure dcc-cua --yes` / `dcc-cua update --apply`) and
 [dcc-mcp-agent-plugins install guide](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install).
 
 Profiles are application vocabulary and route hints. They do not replace the

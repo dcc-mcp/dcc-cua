@@ -34,11 +34,20 @@ Windows 安装器会把 `%LOCALAPPDATA%\dcc-mcp\bin` 加入用户 `PATH`，并�
 下，如果当前 shell 未包含 `~/.local/bin`，请自行将其加入 `PATH`。
 
 `dccmcp` 安装器只提供 CLI 及其兼容别名。下面的 `.mcp.json` MCP 服务启动的是
-**独立的 `dcc-cua` 运行时可执行文件**，需要单独安装。请从
-[正式发布资产](https://github.com/dcc-mcp/dcc-cua/releases/latest)获取与 Rust target
-匹配的归档及校验文件，验证 SHA-256 后把解压得到的 `dcc-cua` 可执行文件放入
-`PATH`。自更新要求文件名仍为 `dcc-cua`，请勿重命名；之后运行时可就地修复或更新，
-见 [CLI 章节](README.md#cli)与[发布契约](README.md#cicd-and-release)。
+**独立的 `dcc-cua` 运行时可执行文件**。得到用户授权后，使用同一组件管理器安装并
+校验官方运行时：
+
+```powershell
+dccmcp components ensure dcc-cua --yes
+```
+
+这里必须显式提供 `--yes`，因为该命令会修改共享安装目录。省略它会在写入前失败。
+组件管理器会验证官方发布并协调默认用户目录中的运行时。开发构建请放在发布目录之外。
+如果使用自定义布局，可从[正式发布资产](https://github.com/dcc-mcp/dcc-cua/releases/latest)
+获取与 Rust target 匹配的归档，验证 SHA-256 后将 `dcc-cua` 放入自定义目录，并设置
+`DCC_MCP_CUA_BINARY` 为绝对路径。还要把该自定义目录加入启动 Agent 客户端继承的
+`PATH`，这样 `dcc-cua --version` 和 `.mcp.json` 中的 `command: dcc-cua`
+才会解析到同一运行时。自更新要求文件名仍为 `dcc-cua`，请勿重命名。
 
 官方 DCC-MCP Skill 与插件集成按照
 [Agent 插件安装指南](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install)启用；

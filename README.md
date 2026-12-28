@@ -42,9 +42,11 @@ executable**. After installation authorization, use the same component manager
 and default user directory for every Agent:
 
 ```bash
-dccmcp components ensure dcc-cua
+dccmcp components ensure dcc-cua --yes
 ```
 
+The explicit `--yes` is required because this command mutates the shared
+installation directory. Without it, the command fails before changing files.
 The component manager verifies the official release and reconciles its shared
 installation. Keep development builds outside this release directory. When
 diagnosing multiple versions, record the resolved executable path and content

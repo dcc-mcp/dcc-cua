@@ -18,7 +18,7 @@ the single canonical install route in
    runtime via the shared component manager:
 
    ```bash
-   dccmcp components ensure dcc-cua
+   dccmcp components ensure dcc-cua --yes
    ```
 
 3. **Shared Agent Skills** — install once into `~/.agents/skills` and link

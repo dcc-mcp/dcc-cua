@@ -26,7 +26,7 @@ metadata:
 This Skill ships instructions only — not the `dcc-cua` binary. Do not build
 from source or duplicate installer steps; follow the single canonical guides:
 
-- **CLI & runtime (`dccmcp components ensure dcc-cua`)**:
+- **CLI & runtime (`dccmcp components ensure dcc-cua --yes`)**:
   [dcc-cua install guide](https://github.com/dcc-mcp/dcc-cua#install-and-enable-the-official-cli)
 - **Shared Agent Skills** (Claude Code, Codex, Antigravity, Cursor, CodeBuddy,
   WorkBuddy, etc.):

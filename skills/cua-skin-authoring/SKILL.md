@@ -31,7 +31,7 @@ zero Rust recompilation.
 
 > **Runtime & Skill installation**: Follow the canonical
 > [dcc-cua install guide](https://github.com/dcc-mcp/dcc-cua#install-and-enable-the-official-cli)
-> (`dccmcp components ensure dcc-cua`) and
+> (`dccmcp components ensure dcc-cua --yes`) and
 > [dcc-mcp-agent-plugins install guide](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install).
 > In headless CI/Docker/SSH environments without a display, do not install or start `dcc-buddy-daemon`
 > unless the user explicitly requests `dcc-buddy-daemon --headless` for HTTP/SSE state aggregation or CI smoke tests.
