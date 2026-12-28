@@ -472,7 +472,18 @@ async fn cli_requires_explicit_acknowledgement_to_terminate_an_external_process(
         "standard termination unexpectedly accepted an external process"
     );
     let denied: Value = serde_json::from_slice(&denied.stdout).expect("parse denied termination");
-    assert_eq!(denied["error"]["code"], "input_failed", "{denied}");
+    assert_eq!(
+        denied["error"]["code"], "foreign_process_termination_denied",
+        "{denied}"
+    );
+    assert_eq!(
+        denied["error"]["details"]["category"], "ownership_denied",
+        "{denied}"
+    );
+    assert_eq!(
+        denied["error"]["details"]["widen_scope_recommended"], false,
+        "{denied}"
+    );
     assert!(
         fixture.try_wait().expect("query fixture process").is_none(),
         "standard termination killed the external process"

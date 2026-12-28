@@ -46,7 +46,10 @@ impl DriverEnvelopeChannel for TerminateTestChannel {
                     "content": [{
                         "type": "text",
                         "text": self.windows_json.to_string(),
-                    }]
+                    }],
+                    "structuredContent": {
+                        "windows": self.windows_json,
+                    }
                 })),
                 error_code: None,
                 error: None,
