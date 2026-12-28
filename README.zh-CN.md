@@ -45,7 +45,9 @@ dccmcp components ensure dcc-cua --yes
 组件管理器会验证官方发布并协调默认用户目录中的运行时。开发构建请放在发布目录之外。
 如果使用自定义布局，可从[正式发布资产](https://github.com/dcc-mcp/dcc-cua/releases/latest)
 获取与 Rust target 匹配的归档，验证 SHA-256 后将 `dcc-cua` 放入自定义目录，并设置
-`DCC_MCP_CUA_BINARY` 为绝对路径。自更新要求文件名仍为 `dcc-cua`，请勿重命名。
+`DCC_MCP_CUA_BINARY` 为绝对路径。还要把该自定义目录加入启动 Agent 客户端继承的
+`PATH`，这样 `dcc-cua --version` 和 `.mcp.json` 中的 `command: dcc-cua`
+才会解析到同一运行时。自更新要求文件名仍为 `dcc-cua`，请勿重命名。
 
 官方 DCC-MCP Skill 与插件集成按照
 [Agent 插件安装指南](https://github.com/dcc-mcp/dcc-mcp-agent-plugins#install)启用；
