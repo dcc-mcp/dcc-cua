@@ -145,8 +145,13 @@ pub enum DesktopHitClass {
     TargetOrChild,
     SameProcessOtherWindow,
     ForeignProcessWindow,
+    OwnerUnavailable,
 }
 
+/// Capture-time root occlusion state passed into `verify_desktop_target` before readback.
+/// Reflects the pre-readback redaction set rather than a fresh root-window enumeration at
+/// the moment of hit-test failure, so a transient occluder appearing during readback can
+/// still report `unobscured` in the `after_readback` phase.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DesktopRootOcclusionCheck {
@@ -155,8 +160,9 @@ pub enum DesktopRootOcclusionCheck {
 }
 
 /// Failed desktop hit-test metadata for `visible_desktop_proof / target_not_visible`.
-/// Never reads window titles, foreign handles, foreign PIDs, or pixels, and never
-/// authorizes capture or input.
+/// Foreign handles and PIDs are read transiently during classification only and are never
+/// retained in or serialized with the diagnostic. Window titles and pixels are never read,
+/// and this receipt never authorizes capture or input.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct DesktopTargetFailureDiagnostic {
     pub phase: DesktopTargetVerificationPhase,
@@ -165,6 +171,7 @@ pub struct DesktopTargetFailureDiagnostic {
     pub target_cloaked: Option<u32>,
     pub target_is_foreground: bool,
     pub foreground_same_process: Option<bool>,
+    /// Pre-readback capture-time root occlusion state (not re-enumerated on hit-test failure).
     pub root_occlusion_check: DesktopRootOcclusionCheck,
     pub redacted_region_count: u32,
     pub thread_dpi_context: NativeDpiContext,
@@ -177,6 +184,7 @@ pub struct DesktopTargetFailureDiagnostic {
     pub null_hits: u8,
     pub same_process_other_window_hits: u8,
     pub foreign_process_window_hits: u8,
+    pub owner_unavailable_hits: u8,
     pub sample_point: [i32; 2],
     pub sample_hit_class: DesktopHitClass,
     pub authorizes_capture_or_input: bool,
@@ -1667,8 +1675,10 @@ fn verify_desktop_target(
             DesktopHitClass::TargetOrChild
         } else {
             let mut hit_pid = 0_u32;
-            unsafe { GetWindowThreadProcessId(hit, Some(&mut hit_pid)) };
-            if hit_pid == process_id {
+            let hit_thread = unsafe { GetWindowThreadProcessId(hit, Some(&mut hit_pid)) };
+            if hit_thread == 0 || hit_pid == 0 {
+                DesktopHitClass::OwnerUnavailable
+            } else if hit_pid == process_id {
                 DesktopHitClass::SameProcessOtherWindow
             } else {
                 DesktopHitClass::ForeignProcessWindow
@@ -1690,8 +1700,12 @@ fn verify_desktop_target(
             None
         } else {
             let mut fg_pid = 0_u32;
-            unsafe { GetWindowThreadProcessId(foreground, Some(&mut fg_pid)) };
-            Some(fg_pid == process_id)
+            let fg_thread = unsafe { GetWindowThreadProcessId(foreground, Some(&mut fg_pid)) };
+            if fg_thread == 0 || fg_pid == 0 {
+                None
+            } else {
+                Some(fg_pid == process_id)
+            }
         };
         let target_visible = unsafe { IsWindowVisible(window) }.as_bool();
         let target_minimized = unsafe { IsIconic(window) }.as_bool();
@@ -1729,6 +1743,7 @@ fn verify_desktop_target(
             null_hits: probe.null_hits,
             same_process_other_window_hits: probe.same_process_other_window_hits,
             foreign_process_window_hits: probe.foreign_process_window_hits,
+            owner_unavailable_hits: probe.owner_unavailable_hits,
             sample_point: probe.sample_point,
             sample_hit_class: probe.sample_hit_class,
             authorizes_capture_or_input: false,
@@ -1746,6 +1761,7 @@ struct DesktopHitProbeSummary {
     null_hits: u8,
     same_process_other_window_hits: u8,
     foreign_process_window_hits: u8,
+    owner_unavailable_hits: u8,
     sample_point: [i32; 2],
     sample_hit_class: DesktopHitClass,
 }
@@ -1760,6 +1776,7 @@ fn probe_target_hits(
         null_hits: 0,
         same_process_other_window_hits: 0,
         foreign_process_window_hits: 0,
+        owner_unavailable_hits: 0,
         sample_point: [x.saturating_add(w / 2), y.saturating_add(h / 2)],
         sample_hit_class: DesktopHitClass::Null,
     };
@@ -1786,6 +1803,10 @@ fn probe_target_hits(
                 DesktopHitClass::ForeignProcessWindow => {
                     summary.foreign_process_window_hits =
                         summary.foreign_process_window_hits.saturating_add(1);
+                }
+                DesktopHitClass::OwnerUnavailable => {
+                    summary.owner_unavailable_hits =
+                        summary.owner_unavailable_hits.saturating_add(1);
                 }
             }
         }

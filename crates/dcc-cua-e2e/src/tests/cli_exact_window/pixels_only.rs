@@ -701,9 +701,13 @@ fn is_valid_target_not_visible_capture(
         let foreign_hits = detail
             .get("foreign_process_window_hits")
             .and_then(Value::as_u64);
+        let owner_unavailable_hits = detail
+            .get("owner_unavailable_hits")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
         let counts_ok = match (probe_tested, null_hits, same_process_hits, foreign_hits) {
             (Some(tested), Some(nulls), Some(same), Some(foreign)) => {
-                tested > 0 && tested == nulls + same + foreign
+                tested > 0 && tested == nulls + same + foreign + owner_unavailable_hits
             }
             _ => false,
         };

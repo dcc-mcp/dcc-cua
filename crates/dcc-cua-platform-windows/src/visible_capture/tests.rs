@@ -326,6 +326,7 @@ fn probe_target_hits_classifies_all_miss_categories_without_leaking_identity() {
                 super::DesktopHitClass::ForeignProcessWindow
             }
             1 | 2 => super::DesktopHitClass::SameProcessOtherWindow,
+            3 => super::DesktopHitClass::OwnerUnavailable,
             _ => super::DesktopHitClass::Null,
         }
     })
@@ -334,7 +335,8 @@ fn probe_target_hits_classifies_all_miss_categories_without_leaking_identity() {
     assert_eq!(summary.target_or_child_hits, 0);
     assert_eq!(summary.foreign_process_window_hits, 1);
     assert_eq!(summary.same_process_other_window_hits, 2);
-    assert_eq!(summary.null_hits, 6);
+    assert_eq!(summary.owner_unavailable_hits, 1);
+    assert_eq!(summary.null_hits, 5);
     assert_eq!(summary.sample_point, [-600, 400]);
     assert_eq!(
         summary.sample_hit_class,
@@ -378,7 +380,8 @@ fn desktop_target_failure_diagnostic_is_sanitized_and_never_authorizes_input() {
         target_or_child_hits: 0,
         null_hits: 0,
         same_process_other_window_hits: 3,
-        foreign_process_window_hits: 6,
+        foreign_process_window_hits: 5,
+        owner_unavailable_hits: 1,
         sample_point: [960, 540],
         sample_hit_class: super::DesktopHitClass::ForeignProcessWindow,
         authorizes_capture_or_input: false,

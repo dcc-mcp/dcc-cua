@@ -293,6 +293,7 @@ pub(crate) fn map_desktop_target_failure(
         null_hits: failure.null_hits,
         same_process_other_window_hits: failure.same_process_other_window_hits,
         foreign_process_window_hits: failure.foreign_process_window_hits,
+        owner_unavailable_hits: failure.owner_unavailable_hits,
         sample_point: failure.sample_point,
         sample_hit_class: match failure.sample_hit_class {
             DesktopHitClass::Null => ComputerUseDesktopHitClass::Null,
@@ -303,6 +304,7 @@ pub(crate) fn map_desktop_target_failure(
             DesktopHitClass::ForeignProcessWindow => {
                 ComputerUseDesktopHitClass::ForeignProcessWindow
             }
+            DesktopHitClass::OwnerUnavailable => ComputerUseDesktopHitClass::OwnerUnavailable,
         },
         authorizes_capture_or_input: false,
         readback_hit_test_required: failure.readback_hit_test_required,

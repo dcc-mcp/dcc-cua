@@ -680,9 +680,10 @@ fn desktop_target_failure_native_to_public_mapping_is_lossless_and_fail_closed()
         target_or_child_hits: 0,
         null_hits: 1,
         same_process_other_window_hits: 2,
-        foreign_process_window_hits: 6,
+        foreign_process_window_hits: 5,
+        owner_unavailable_hits: 1,
         sample_point: [960, 540],
-        sample_hit_class: DesktopHitClass::SameProcessOtherWindow,
+        sample_hit_class: DesktopHitClass::OwnerUnavailable,
         // Even if a caller passed true, mapping must force fail-closed false.
         authorizes_capture_or_input: true,
         readback_hit_test_required: true,
@@ -695,7 +696,8 @@ fn desktop_target_failure_native_to_public_mapping_is_lossless_and_fail_closed()
     assert_eq!(encoded["redacted_region_count"], 2);
     assert_eq!(encoded["thread_dpi_context"], "per_monitor_aware_v2");
     assert_eq!(encoded["target_dpi"], 192);
-    assert_eq!(encoded["sample_hit_class"], "same_process_other_window");
+    assert_eq!(encoded["owner_unavailable_hits"], 1);
+    assert_eq!(encoded["sample_hit_class"], "owner_unavailable");
     assert_eq!(encoded["authorizes_capture_or_input"], false);
     assert_eq!(encoded["readback_hit_test_required"], true);
     assert_eq!(
@@ -735,7 +737,8 @@ fn desktop_target_failure_contract_has_only_closed_types(
         "target_or_child_hits": 0,
         "null_hits": 0,
         "same_process_other_window_hits": 3,
-        "foreign_process_window_hits": 6,
+        "foreign_process_window_hits": 5,
+        "owner_unavailable_hits": 1,
         "sample_point": [960, 540],
         "sample_hit_class": "foreign_process_window",
         "authorizes_capture_or_input": false,
