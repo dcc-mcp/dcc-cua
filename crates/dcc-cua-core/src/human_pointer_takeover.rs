@@ -71,6 +71,7 @@ pub struct PointerTakeoverEvent {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResumeGateEvidence {
     pub lease: SharedPointerLeaseIdentity,
+    pub yield_cycle: u64,
     pub fresh_observation_valid: bool,
     pub effect_reconciled: bool,
 }
@@ -101,6 +102,7 @@ pub struct PointerTakeoverStatus {
     pub quiet_config: TakeoverQuietWindow,
     pub controller_events_ignored: u64,
     pub human_yield_count: u64,
+    pub yield_cycle: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unsupported_reason: Option<String>,
 }
@@ -130,10 +132,10 @@ pub struct HumanPointerTakeoverGuard {
     stop_latched: bool,
     held_button_bits: u8,
     active_lease: Option<SharedPointerLeaseIdentity>,
-    last_human_activity_ms: Option<u64>,
-    last_activity_channel: QuietChannel,
+    quiet_deadline_ms: Option<u64>,
     controller_events_ignored: u64,
     human_yield_count: u64,
+    yield_cycle: u64,
     unsupported_reason: Option<String>,
 }
 
@@ -153,18 +155,19 @@ impl HumanPointerTakeoverGuard {
             stop_latched: false,
             held_button_bits: 0,
             active_lease: None,
-            last_human_activity_ms: None,
-            last_activity_channel: QuietChannel::Pointer,
+            quiet_deadline_ms: None,
             controller_events_ignored: 0,
             human_yield_count: 0,
+            yield_cycle: 0,
             unsupported_reason: None,
         }
     }
 
     /// Activate shared-pointer guarding for an exact lease.
     ///
-    /// If an explicit stop/pause/revoke is latched, activation keeps the latch
-    /// intact and denies admission until explicitly cleared by the host.
+    /// If an explicit stop/pause/revoke is latched, monitoring is unsupported,
+    /// or the same lease is currently yielded/idle-eligible, activation keeps
+    /// those gates intact and denies admission until explicitly resolved.
     pub fn activate(
         &mut self,
         lease: SharedPointerLeaseIdentity,
@@ -179,10 +182,51 @@ impl HumanPointerTakeoverGuard {
                 now_ms,
             );
         }
+        if self.state == PointerTakeoverState::Unsupported {
+            self.admission_open = false;
+            let reason = self
+                .unsupported_reason
+                .clone()
+                .or_else(|| Some("monitoring remains unsupported".into()));
+            return self.event(
+                PointerTakeoverEventKind::MonitoringUnsupported,
+                reason,
+                now_ms,
+            );
+        }
+        let same_lease = self
+            .active_lease
+            .as_ref()
+            .is_some_and(|active| active.matches(&lease));
+        if same_lease {
+            match self.state {
+                PointerTakeoverState::YieldedHumanActive => {
+                    self.admission_open = false;
+                    return self.event(
+                        PointerTakeoverEventKind::HumanActivityObserved,
+                        Some("yield remains active".into()),
+                        now_ms,
+                    );
+                }
+                PointerTakeoverState::IdleEligible => {
+                    self.admission_open = false;
+                    return self.event(
+                        PointerTakeoverEventKind::IdleEligibilityReached,
+                        Some("resume requires try_resume evidence".into()),
+                        now_ms,
+                    );
+                }
+                PointerTakeoverState::Active => {
+                    return self.event(PointerTakeoverEventKind::LeaseActivated, None, now_ms);
+                }
+                PointerTakeoverState::Inactive
+                | PointerTakeoverState::StoppedLatched
+                | PointerTakeoverState::Unsupported => {}
+            }
+        }
         self.active_lease = Some(lease);
         self.held_button_bits = 0;
-        self.last_human_activity_ms = None;
-        self.last_activity_channel = QuietChannel::Pointer;
+        self.quiet_deadline_ms = None;
         self.unsupported_reason = None;
         self.state = PointerTakeoverState::Active;
         self.admission_open = true;
@@ -233,7 +277,7 @@ impl HumanPointerTakeoverGuard {
         self.admission_open = false;
         self.active_lease = None;
         self.held_button_bits = 0;
-        self.last_human_activity_ms = None;
+        self.quiet_deadline_ms = None;
         if !self.stop_latched {
             self.state = PointerTakeoverState::Inactive;
         }
@@ -270,17 +314,24 @@ impl HumanPointerTakeoverGuard {
         self.admission_open = false;
         self.state = PointerTakeoverState::YieldedHumanActive;
         self.held_button_bits = held_button_bits;
-        self.last_human_activity_ms = Some(now_ms);
-        self.last_activity_channel = if is_button_transition {
+        let channel = if is_button_transition {
             QuietChannel::Click
         } else {
             QuietChannel::Pointer
         };
+        let candidate_deadline = now_ms.saturating_add(self.quiet_config.for_channel(channel));
+        self.quiet_deadline_ms = Some(
+            self.quiet_deadline_ms
+                .map_or(candidate_deadline, |current| {
+                    current.max(candidate_deadline)
+                }),
+        );
 
         let kind = if was_yielded {
             PointerTakeoverEventKind::HumanActivityObserved
         } else {
             self.human_yield_count = self.human_yield_count.saturating_add(1);
+            self.yield_cycle = self.yield_cycle.saturating_add(1);
             PointerTakeoverEventKind::HumanYieldStarted
         };
         Some(self.event(kind, None, now_ms))
@@ -297,12 +348,8 @@ impl HumanPointerTakeoverGuard {
         if self.held_button_bits != 0 {
             return None;
         }
-        let last_ms = self.last_human_activity_ms?;
-        let elapsed_ms = now_ms.saturating_sub(last_ms);
-        if !self
-            .quiet_config
-            .is_quiet(self.last_activity_channel, elapsed_ms)
-        {
+        let deadline_ms = self.quiet_deadline_ms?;
+        if now_ms < deadline_ms {
             return None;
         }
         self.state = PointerTakeoverState::IdleEligible;
@@ -316,8 +363,8 @@ impl HumanPointerTakeoverGuard {
     /// Attempt to resume admission after idle eligibility.
     ///
     /// Enforces every safety invariant: no latched stop, idle-eligible state,
-    /// no held human button, exact same active lease/target, fresh valid
-    /// observation, and reconciled effect.
+    /// no held human button, exact same active lease/target, matching yield
+    /// cycle, fresh valid observation, and reconciled effect.
     pub fn try_resume(
         &mut self,
         evidence: &ResumeGateEvidence,
@@ -341,7 +388,7 @@ impl HumanPointerTakeoverGuard {
         if !active.matches(&evidence.lease) {
             return Err(ResumeDeniedReason::LeaseOrTargetChanged);
         }
-        if !evidence.fresh_observation_valid {
+        if evidence.yield_cycle != self.yield_cycle || !evidence.fresh_observation_valid {
             return Err(ResumeDeniedReason::FreshObservationRequired);
         }
         if !evidence.effect_reconciled {
@@ -370,6 +417,7 @@ impl HumanPointerTakeoverGuard {
             quiet_config: self.quiet_config.into(),
             controller_events_ignored: self.controller_events_ignored,
             human_yield_count: self.human_yield_count,
+            yield_cycle: self.yield_cycle,
             unsupported_reason: self.unsupported_reason.clone(),
         }
     }

@@ -11,7 +11,7 @@
 //! `dwExtraInfo` matches this process's unique non-zero provenance tag. Every
 //! other event (physical, remote/RDP, or unknown injector) yields safely.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -20,11 +20,15 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use uuid::Uuid;
 use windows_sys::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_LBUTTON, VK_MBUTTON, VK_RBUTTON, VK_XBUTTON1, VK_XBUTTON2,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, DispatchMessageW, GetMessageW, MSG, MSLLHOOKSTRUCT, PostThreadMessageW,
-    SetWindowsHookExW, TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
+    CallNextHookEx, DispatchMessageW, GetMessageW, GetSystemMetrics, MSG, MSLLHOOKSTRUCT,
+    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, SM_SWAPBUTTON, SetWindowsHookExW,
+    TranslateMessage, UnhookWindowsHookEx, WH_MOUSE_LL, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_QUIT,
+    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDOWN, WM_XBUTTONUP,
 };
 
 const LLMHF_INJECTED: u32 = 0x0000_0001;
@@ -32,21 +36,49 @@ const LLMHF_LOWER_IL_INJECTED: u32 = 0x0000_0002;
 const XBUTTON1: u16 = 0x0001;
 const XBUTTON2: u16 = 0x0002;
 const OBSERVER_START_TIMEOUT: Duration = Duration::from_secs(2);
+const CALLBACK_QUEUE_CAPACITY: usize = 256;
 
 static CONTROLLER_TAG: OnceLock<usize> = OnceLock::new();
 static ACTIVE_SLOT: OnceLock<Mutex<Option<ObserverDispatch>>> = OnceLock::new();
-static OBSERVER_RUNNING: AtomicBool = AtomicBool::new(false);
+static NEXT_OBSERVER_ID: AtomicU64 = AtomicU64::new(1);
+static OBSERVER_RUNNING_ID: AtomicU64 = AtomicU64::new(0);
 
 type ActivityCallback = Arc<dyn Fn(ObservedPointerActivity) + Send + Sync>;
 
 struct ObserverDispatch {
-    callback: ActivityCallback,
+    id: u64,
+    event_tx: mpsc::SyncSender<ObservedPointerActivity>,
     expected_tag: usize,
     held_buttons: PointerButtonMask,
+    running: Arc<AtomicBool>,
+    handoff_failed: Arc<AtomicBool>,
 }
 
 fn active_slot() -> &'static Mutex<Option<ObserverDispatch>> {
     ACTIVE_SLOT.get_or_init(|| Mutex::new(None))
+}
+
+fn query_initial_held_buttons() -> PointerButtonMask {
+    let swapped = unsafe { GetSystemMetrics(SM_SWAPBUTTON) != 0 };
+    let (left_vk, right_vk) = if swapped {
+        (VK_RBUTTON, VK_LBUTTON)
+    } else {
+        (VK_LBUTTON, VK_RBUTTON)
+    };
+    let mut mask = PointerButtonMask::EMPTY;
+    for (vkey, button) in [
+        (left_vk, PointerButton::Left),
+        (right_vk, PointerButton::Right),
+        (VK_MBUTTON, PointerButton::Middle),
+        (VK_XBUTTON1, PointerButton::X1),
+        (VK_XBUTTON2, PointerButton::X2),
+    ] {
+        let down = unsafe { (GetAsyncKeyState(i32::from(vkey)) as u16 & 0x8000) != 0 };
+        if down {
+            mask = mask.with_button(button, true);
+        }
+    }
+    mask
 }
 
 /// Process-local non-zero provenance tag embedded into `MOUSEINPUT.dwExtraInfo`
@@ -251,47 +283,85 @@ pub enum PointerObserverError {
 
 /// RAII handle for an active opt-in `WH_MOUSE_LL` pointer observer.
 ///
-/// Always unhooks and joins its message-pump thread when stopped or dropped.
+/// Always unhooks and joins its message-pump and callback threads when stopped
+/// or dropped.
 pub struct WindowsPointerObserver {
+    observer_id: u64,
     thread_id: Arc<AtomicU32>,
+    cancelled: Arc<AtomicBool>,
     running: Arc<AtomicBool>,
+    handoff_failed: Arc<AtomicBool>,
     join_handle: Option<JoinHandle<()>>,
+    callback_handle: Option<JoinHandle<()>>,
 }
 
 impl WindowsPointerObserver {
     /// Start observing transient pointer activity for the duration of an active
     /// shared-pointer control lease.
     pub fn start(callback: ActivityCallback) -> Result<Self, PointerObserverError> {
-        if OBSERVER_RUNNING
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        let observer_id = NEXT_OBSERVER_ID.fetch_add(1, Ordering::Relaxed);
+        if OBSERVER_RUNNING_ID
+            .compare_exchange(0, observer_id, Ordering::AcqRel, Ordering::Acquire)
             .is_err()
         {
             return Err(PointerObserverError::AlreadyActive);
         }
 
+        let (event_tx, event_rx) =
+            mpsc::sync_channel::<ObservedPointerActivity>(CALLBACK_QUEUE_CAPACITY);
+        let callback_handle = match thread::Builder::new()
+            .name("dcc-cua-pointer-callback".into())
+            .spawn(move || {
+                while let Ok(event) = event_rx.recv() {
+                    callback(event);
+                }
+            }) {
+            Ok(handle) => handle,
+            Err(err) => {
+                clear_observer_global_state(observer_id);
+                return Err(PointerObserverError::SpawnFailed(err.to_string()));
+            }
+        };
+
         let expected_tag = controller_pointer_provenance_tag();
+        let running = Arc::new(AtomicBool::new(false));
+        let handoff_failed = Arc::new(AtomicBool::new(false));
+        let cancelled = Arc::new(AtomicBool::new(false));
         {
             let mut slot = active_slot()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             *slot = Some(ObserverDispatch {
-                callback,
+                id: observer_id,
+                event_tx,
                 expected_tag,
                 held_buttons: PointerButtonMask::EMPTY,
+                running: Arc::clone(&running),
+                handoff_failed: Arc::clone(&handoff_failed),
             });
         }
 
         let thread_id = Arc::new(AtomicU32::new(0));
-        let running = Arc::new(AtomicBool::new(false));
         let thread_id_bg = Arc::clone(&thread_id);
+        let cancelled_bg = Arc::clone(&cancelled);
         let running_bg = Arc::clone(&running);
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(), PointerObserverError>>();
 
         let spawn_result = thread::Builder::new()
             .name("dcc-cua-pointer-observer".into())
             .spawn(move || {
+                let mut msg = MSG::default();
+                // Force creation of the thread message queue before publishing thread_id.
+                unsafe {
+                    let _ = PeekMessageW(&raw mut msg, std::ptr::null_mut(), 0, 0, PM_NOREMOVE);
+                }
                 let tid = unsafe { windows_sys::Win32::System::Threading::GetCurrentThreadId() };
                 thread_id_bg.store(tid, Ordering::Release);
+
+                if cancelled_bg.load(Ordering::Acquire) {
+                    clear_observer_global_state(observer_id);
+                    return;
+                }
 
                 let hook = unsafe {
                     SetWindowsHookExW(
@@ -303,17 +373,43 @@ impl WindowsPointerObserver {
                 };
                 if hook.is_null() {
                     let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0) as u32;
-                    clear_active_dispatch();
-                    OBSERVER_RUNNING.store(false, Ordering::Release);
+                    clear_observer_global_state(observer_id);
                     let _ = ready_tx.send(Err(PointerObserverError::HookInstallFailed(code)));
                     return;
                 }
 
-                running_bg.store(true, Ordering::Release);
-                let _ = ready_tx.send(Ok(()));
+                let initial_buttons = query_initial_held_buttons();
+                {
+                    let mut slot = active_slot()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if let Some(dispatch) = slot.as_mut().filter(|d| d.id == observer_id) {
+                        dispatch.held_buttons = initial_buttons;
+                    }
+                }
 
-                let mut msg = MSG::default();
+                if cancelled_bg.load(Ordering::Acquire) {
+                    unsafe {
+                        let _ = UnhookWindowsHookEx(hook);
+                    }
+                    clear_observer_global_state(observer_id);
+                    return;
+                }
+
+                running_bg.store(true, Ordering::Release);
+                if ready_tx.send(Ok(())).is_err() || cancelled_bg.load(Ordering::Acquire) {
+                    running_bg.store(false, Ordering::Release);
+                    unsafe {
+                        let _ = UnhookWindowsHookEx(hook);
+                    }
+                    clear_observer_global_state(observer_id);
+                    return;
+                }
+
                 loop {
+                    if cancelled_bg.load(Ordering::Acquire) {
+                        break;
+                    }
                     let ret = unsafe { GetMessageW(&raw mut msg, std::ptr::null_mut(), 0, 0) };
                     if ret <= 0 {
                         break;
@@ -328,30 +424,36 @@ impl WindowsPointerObserver {
                     let _ = UnhookWindowsHookEx(hook);
                 }
                 running_bg.store(false, Ordering::Release);
-                clear_active_dispatch();
-                OBSERVER_RUNNING.store(false, Ordering::Release);
+                clear_observer_global_state(observer_id);
             });
 
         let join_handle = match spawn_result {
             Ok(handle) => handle,
             Err(err) => {
-                clear_active_dispatch();
-                OBSERVER_RUNNING.store(false, Ordering::Release);
+                clear_observer_global_state(observer_id);
+                let _ = callback_handle.join();
                 return Err(PointerObserverError::SpawnFailed(err.to_string()));
             }
         };
 
         match ready_rx.recv_timeout(OBSERVER_START_TIMEOUT) {
             Ok(Ok(())) => Ok(Self {
+                observer_id,
                 thread_id,
+                cancelled,
                 running,
+                handoff_failed,
                 join_handle: Some(join_handle),
+                callback_handle: Some(callback_handle),
             }),
             Ok(Err(err)) => {
                 let _ = join_handle.join();
+                clear_observer_global_state(observer_id);
+                let _ = callback_handle.join();
                 Err(err)
             }
             Err(_) => {
+                cancelled.store(true, Ordering::Release);
                 let tid = thread_id.load(Ordering::Acquire);
                 if tid != 0 {
                     unsafe {
@@ -359,8 +461,8 @@ impl WindowsPointerObserver {
                     }
                 }
                 let _ = join_handle.join();
-                clear_active_dispatch();
-                OBSERVER_RUNNING.store(false, Ordering::Release);
+                clear_observer_global_state(observer_id);
+                let _ = callback_handle.join();
                 Err(PointerObserverError::StartTimedOut)
             }
         }
@@ -368,7 +470,12 @@ impl WindowsPointerObserver {
 
     #[must_use]
     pub fn is_running(&self) -> bool {
-        self.running.load(Ordering::Acquire)
+        self.running.load(Ordering::Acquire) && !self.handoff_failed.load(Ordering::Acquire)
+    }
+
+    #[must_use]
+    pub fn handoff_failed(&self) -> bool {
+        self.handoff_failed.load(Ordering::Acquire)
     }
 
     /// Stop the hook thread, unhook `WH_MOUSE_LL`, and wait for thread exit.
@@ -376,6 +483,7 @@ impl WindowsPointerObserver {
         let Some(handle) = self.join_handle.take() else {
             return;
         };
+        self.cancelled.store(true, Ordering::Release);
         let tid = self.thread_id.load(Ordering::Acquire);
         if tid != 0 {
             unsafe {
@@ -384,8 +492,10 @@ impl WindowsPointerObserver {
         }
         let _ = handle.join();
         self.running.store(false, Ordering::Release);
-        clear_active_dispatch();
-        OBSERVER_RUNNING.store(false, Ordering::Release);
+        clear_observer_global_state(self.observer_id);
+        if let Some(cb_handle) = self.callback_handle.take() {
+            let _ = cb_handle.join();
+        }
     }
 }
 
@@ -395,11 +505,15 @@ impl Drop for WindowsPointerObserver {
     }
 }
 
-fn clear_active_dispatch() {
+fn clear_observer_global_state(observer_id: u64) {
     let mut slot = active_slot()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    *slot = None;
+    if slot.as_ref().is_some_and(|d| d.id == observer_id) {
+        *slot = None;
+    }
+    let _ =
+        OBSERVER_RUNNING_ID.compare_exchange(observer_id, 0, Ordering::AcqRel, Ordering::Acquire);
 }
 
 unsafe extern "system" fn low_level_mouse_proc(
@@ -409,31 +523,24 @@ unsafe extern "system" fn low_level_mouse_proc(
 ) -> LRESULT {
     if code >= 0 && lparam != 0 {
         let info = unsafe { &*(lparam as *const MSLLHOOKSTRUCT) };
-        let event_and_cb = {
-            let mut slot = active_slot()
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(dispatch) = slot.as_mut() {
-                let observed = classify_mouse_message(
-                    wparam as u32,
-                    info.mouseData,
-                    info.flags,
-                    info.dwExtraInfo,
-                    dispatch.expected_tag,
-                    dispatch.held_buttons,
-                );
-                if let Some(event) = observed {
-                    dispatch.held_buttons = event.held_buttons;
-                    Some((event, Arc::clone(&dispatch.callback)))
-                } else {
-                    None
-                }
-            } else {
-                None
+        let mut slot = active_slot()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(dispatch) = slot.as_mut()
+            && let Some(event) = classify_mouse_message(
+                wparam as u32,
+                info.mouseData,
+                info.flags,
+                info.dwExtraInfo,
+                dispatch.expected_tag,
+                dispatch.held_buttons,
+            )
+        {
+            dispatch.held_buttons = event.held_buttons;
+            if dispatch.event_tx.try_send(event).is_err() {
+                dispatch.handoff_failed.store(true, Ordering::Release);
+                dispatch.running.store(false, Ordering::Release);
             }
-        };
-        if let Some((event, callback)) = event_and_cb {
-            callback(event);
         }
     }
     // Never consume or suppress pointer events.
