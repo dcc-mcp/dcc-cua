@@ -89,6 +89,7 @@ mod sdk_snapshot_fixture;
 #[cfg(not(windows))]
 mod sdk_snapshot_format;
 mod session_state;
+mod termination_classification;
 mod visual_only;
 
 #[cfg(windows)]

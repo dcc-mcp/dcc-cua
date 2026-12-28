@@ -1018,3 +1018,87 @@ fn unsupported_action_drops_stale_pixel_click_suggestion_for_out_of_image_center
             .is_none()
     );
 }
+
+#[rstest]
+fn termination_failures_distinguish_all_four_categories_without_widening_scope() {
+    use dcc_cua_core::ComputerUseTerminationFailureCategory;
+
+    let cases = [
+        (
+            ComputerUseErrorCode::ForeignProcessTerminationDenied,
+            ComputerUseTerminationFailureCategory::OwnershipDenied,
+            None,
+            "foreign_process_termination_denied",
+            "ownership_denied",
+        ),
+        (
+            ComputerUseErrorCode::AmbiguousWindowSelector,
+            ComputerUseTerminationFailureCategory::SelectorAmbiguous,
+            Some(2),
+            "ambiguous_window_selector",
+            "selector_ambiguous",
+        ),
+        (
+            ComputerUseErrorCode::MissingWindow,
+            ComputerUseTerminationFailureCategory::TargetDisappeared,
+            None,
+            "missing_window",
+            "target_disappeared",
+        ),
+        (
+            ComputerUseErrorCode::InputFailed,
+            ComputerUseTerminationFailureCategory::TerminationFailed,
+            None,
+            "input_failed",
+            "termination_failed",
+        ),
+    ];
+
+    for (code, category, matched_count, expected_code, expected_category) in cases {
+        let error = ComputerUseError::new(code, "PRIVATE_PATH_MUST_NOT_LEAK")
+            .with_termination_diagnostic(category, matched_count);
+        let value = fatal_error_value(&error);
+        assert_eq!(value["success"], false);
+        assert_eq!(value["error"]["code"], expected_code);
+        assert_eq!(value["error"]["details"]["category"], expected_category);
+        assert_eq!(value["error"]["details"]["widen_scope_recommended"], false);
+        assert!(
+            value["error"]["details"]["recheck_required"]
+                .as_array()
+                .is_some_and(|items| !items.is_empty()),
+            "must report conditions to re-verify: {value}"
+        );
+        let hint = value["error"]["details"]["recovery_hint"]
+            .as_str()
+            .expect("recovery hint string");
+        assert!(hint.contains("do not widen") || hint.contains("Do not widen"));
+        assert!(!value.to_string().contains("PRIVATE_PATH_MUST_NOT_LEAK"));
+        if let Some(count) = matched_count {
+            assert_eq!(value["error"]["details"]["matched_window_count"], count);
+        }
+    }
+
+    // Bare codes without attached details still classify clearly.
+    let bare_ownership = fatal_error_value(&ComputerUseError::new(
+        ComputerUseErrorCode::ForeignProcessTerminationDenied,
+        "denied",
+    ));
+    assert_eq!(
+        bare_ownership["error"]["code"],
+        "foreign_process_termination_denied"
+    );
+    assert_eq!(
+        bare_ownership["error"]["details"]["category"],
+        "ownership_denied"
+    );
+
+    let bare_ambiguous = fatal_error_value(&ComputerUseError::new(
+        ComputerUseErrorCode::AmbiguousWindowSelector,
+        "ambiguous",
+    ));
+    assert_eq!(bare_ambiguous["error"]["code"], "ambiguous_window_selector");
+    assert_eq!(
+        bare_ambiguous["error"]["details"]["category"],
+        "selector_ambiguous"
+    );
+}

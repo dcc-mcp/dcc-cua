@@ -856,6 +856,10 @@ fn unsupported_input_backend_is_a_structured_non_fallback_result() {
 #[case("target_unavailable", ComputerUseErrorCode::TargetUnavailable)]
 #[case("missing_window", ComputerUseErrorCode::TargetUnavailable)]
 #[case(
+    "foreign_process_termination_denied",
+    ComputerUseErrorCode::ForeignProcessTerminationDenied
+)]
+#[case(
     "interactive_desktop_unavailable",
     ComputerUseErrorCode::InteractiveDesktopUnavailable
 )]

@@ -79,6 +79,7 @@ use dcc_cua_core::{
     ComputerUseErrorCode, ComputerUseLaunchRequest, ComputerUseMenuRequest, ComputerUseObservation,
     ComputerUseTargetScope, ComputerUseToolResult, ComputerUseWindowFrameRequest,
     ComputerUseWindowQuery, ComputerUseWindowWaitRequest, ComputerUseZoomRequest,
+    classify_terminate_error,
 };
 use dcc_cua_host::{
     HostSecurityServices, HostTransport, MAX_PARALLEL_DISCOVERY_REQUESTS,
@@ -1910,8 +1911,11 @@ async fn terminate_app(
     let app = application_label(flags);
     let session_id = flag_value(flags, "--session").unwrap_or_else(|| "dcc-cua-cli".into());
     let mut session = driver.session(scope, app, session_id)?;
-    session.start().await?;
-    let result = session.terminate_app().await;
+    session.start().await.map_err(classify_terminate_error)?;
+    let result = session
+        .terminate_app()
+        .await
+        .map_err(classify_terminate_error);
     if result.is_err() {
         let _ = session.stop().await;
     }
