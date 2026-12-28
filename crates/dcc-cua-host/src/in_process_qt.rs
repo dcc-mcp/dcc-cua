@@ -545,6 +545,16 @@ async fn capture_and_prepare_qt_snapshot(
             "node_count": 0,
             "image": prepared.primary,
             "activation": Value::Null,
+            // Widget-local Qt grabs do not carry verified desktop source_rect,
+            // window_dpi, or capture_generation, so omit desktop scoped_frame
+            // metadata rather than fabricating those fields.
+            "scoped_frame_capabilities": dcc_cua_core::ScopedCaptureCapabilities::clean_only(false),
+            "layers": dcc_cua_core::ScopedFrameLayerReport::excluded(
+                dcc_cua_core::ScopedFramePurpose::Observation,
+                dcc_cua_core::LayerInclusionStatus::ExcludedDefault,
+                None,
+                None,
+            ),
         }),
         prepared.attachment,
     ))

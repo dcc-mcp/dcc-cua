@@ -30,6 +30,7 @@ mod platform_process;
 mod policy;
 mod private_worker;
 pub(crate) mod runtime;
+mod scoped_frame_support;
 pub mod semantic_memory;
 #[cfg(any(windows, test))]
 mod semantic_root_activation;
@@ -101,6 +102,14 @@ where
     let pid = current_task_trusted_buddy_overlay_pid();
     tokio::task::spawn_blocking(move || with_trusted_buddy_overlay_pid(pid, f)).await
 }
+pub use dcc_cua_protocol::scoped_frame::{
+    AnnotationInvalidationReason, ComposeScopedFrameInput, ComposedScopedFrame,
+    FrameCoordinateMapping, GuideAnnotationFrame, GuideLayerAuthorization, LayerCompositionMode,
+    LayerInclusionStatus, MAX_GUIDE_ID_CHARS, SCOPED_FRAME_GUIDE_CAPABILITY,
+    ScopedCaptureCapabilities, ScopedFrameError, ScopedFrameLayerReport, ScopedFrameMetadata,
+    ScopedFramePurpose, ScopedFrameSnapshotRequest, ScopedFrameSource, ScopedTargetSnapshot,
+    compose_scoped_frame, evaluate_guide_layer,
+};
 pub use dcc_cua_showcase::RecordingAuthorization;
 pub use diagnostics_only::diagnostics_only;
 pub use execution_fence::{
@@ -124,6 +133,7 @@ pub use private_worker::run_private_worker;
 #[cfg(target_os = "macos")]
 pub use private_worker::run_private_worker_with_appkit;
 pub use runtime::*;
+pub use scoped_frame_support::{compose_scoped_presentation_png, stable_target_generation};
 pub use semantic_memory::{
     CheapVerifyVerdict, DEFAULT_ELEMENT_TTL_SECS, DEFAULT_MAX_CONSECUTIVE_MISSES,
     DEFAULT_MAX_ELEMENT_ENTRIES, DEFAULT_MAX_FILE_BYTES, DEFAULT_MAX_PROCEDURE_ENTRIES,

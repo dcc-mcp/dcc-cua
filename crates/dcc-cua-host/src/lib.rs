@@ -156,6 +156,7 @@ static RAW_INPUT_QUEUE: AsyncMutex<()> = AsyncMutex::const_new(());
 /// Capabilities this implementation actually provides.
 pub const HOST_CAPABILITIES: &[&str] = &[
     "exact_window_capabilities",
+    dcc_cua_core::SCOPED_FRAME_GUIDE_CAPABILITY,
     "in_process_qt_capture_v1",
     "exact_window_state",
     "exact_window_capture_preparation_v1",
@@ -571,6 +572,8 @@ enum Request {
         widget: Option<dcc_cua_core::InProcessQtWidgetSelector>,
         #[serde(default)]
         capture_timeout_ms: Option<u64>,
+        #[serde(default)]
+        scoped_frame: Option<dcc_cua_core::ScopedFrameSnapshotRequest>,
     },
     Zoom {
         session_id: String,
