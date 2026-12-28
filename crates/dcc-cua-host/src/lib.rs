@@ -46,7 +46,8 @@ use action_policy::HostActionSafetyTier;
 use action_response::*;
 pub use browser_extension::{
     ResidentBrowserExtensionState, is_browser_open_tab_command, is_browser_task_group_lookup,
-    valid_extension_tab_id, validate_browser_open_tab_command, validate_browser_task_group_lookup,
+    is_cdp_enhanced_command, valid_extension_tab_id, validate_browser_open_tab_command,
+    validate_browser_task_group_lookup, validate_cdp_enhanced_command,
 };
 pub use cross_client_task_authorization::{
     CROSS_CLIENT_TASK_AUTHORIZATION_CHALLENGE_SCHEMA,
@@ -87,7 +88,7 @@ pub use secret_vault::{HostSecretVault, HostSecretVaultError, HostSecurityServic
 use session_identity::{new_runtime_session_id, rewrite_session_aliases};
 use session_state::{
     ConnectionSessions, HostDesktopSession, HostEvidencePublication, HostLaunchSession,
-    HostSession, task_authorization_response, task_browser_session,
+    HostSession, stopped_banner_failure, task_authorization_response, task_browser_session,
 };
 use task_authorization::authorize_window_confirmation;
 pub use task_authorization::{
@@ -2138,16 +2139,6 @@ async fn wait_for_window_post_snapshot_delay(
             _ = tokio::time::sleep(interrupt_poll_slice(remaining)) => {}
         }
     }
-}
-
-fn stopped_banner_failure(failure: ComputerUseError, cleanup_note: &str) -> ComputerUseError {
-    ComputerUseError::new(
-        failure.code,
-        format!(
-            "the visible control banner failed and the session was stopped: {}{cleanup_note}",
-            failure.message
-        ),
-    )
 }
 
 async fn authorized_desktop_session<'a>(

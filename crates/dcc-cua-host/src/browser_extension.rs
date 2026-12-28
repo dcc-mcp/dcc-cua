@@ -12,9 +12,12 @@ use crate::{
     Request, authorized_session,
 };
 
+mod cdp_enhanced;
 mod open_tabs;
 mod tab_group_lookup;
 
+use cdp_enhanced::CdpEnhancedCommand;
+pub use cdp_enhanced::{is_cdp_enhanced_command, validate_cdp_enhanced_command};
 use open_tabs::TaskOpenTabCommand;
 pub use open_tabs::{is_browser_open_tab_command, validate_browser_open_tab_command};
 use tab_group_lookup::TaskTabGroupLookup;
@@ -318,6 +321,40 @@ impl ResidentBrowserExtensionState {
             }
             return Ok(());
         }
+        if is_cdp_enhanced_command(method) {
+            let command = CdpEnhancedCommand::parse(method, params)?;
+            if command.requires_browser_input() && !self.allow_browser_input {
+                return Err(HostError::coded_protocol(
+                    HostProtocolErrorCode::BrowserInputNotGranted,
+                    "browser input is not granted for the logical task session",
+                ));
+            }
+            if command.requires_file_upload_authorization() {
+                cdp_enhanced::authorize_cdp_file_upload_scope(
+                    Some(authorization_host),
+                    None,
+                    false,
+                    Some(&self.lease),
+                    &self.session_id,
+                    &self.task_grant_id,
+                    &self.window_capability,
+                    self.target_process_id,
+                    self.target_window_handle,
+                    expected_origin,
+                )
+                .await?;
+            } else if command.requires_browser_input() {
+                crate::task_authorization::validate_active_task_authorization(
+                    Some(authorization_host),
+                    Some(&self.lease),
+                )
+                .await?;
+            }
+            if command.requires_browser_input() {
+                self.observation = None;
+            }
+            return Ok(());
+        }
         if !matches!(
             method,
             "snapshot" | "click" | "type" | "navigate" | "set_input_files" | "reload_extension"
@@ -450,6 +487,55 @@ impl ResidentBrowserExtensionState {
                     &self.window_capability,
                     method,
                     &lookup,
+                    timeout_ms.min(remaining),
+                )
+                .await;
+        }
+        if is_cdp_enhanced_command(method) {
+            let command = CdpEnhancedCommand::parse(method, params)?;
+            if command.requires_browser_input() && !self.allow_browser_input {
+                return Err(HostError::coded_protocol(
+                    HostProtocolErrorCode::BrowserInputNotGranted,
+                    "browser input is not granted for the logical task session",
+                ));
+            }
+            if command.requires_file_upload_authorization() {
+                cdp_enhanced::authorize_cdp_file_upload_scope(
+                    Some(authorization_host),
+                    None,
+                    false,
+                    Some(&self.lease),
+                    &self.session_id,
+                    &self.task_grant_id,
+                    &self.window_capability,
+                    self.target_process_id,
+                    self.target_window_handle,
+                    expected_origin,
+                )
+                .await?;
+            } else if command.requires_browser_input() {
+                crate::task_authorization::validate_active_task_authorization(
+                    Some(authorization_host),
+                    Some(&self.lease),
+                )
+                .await?;
+            }
+            if command.requires_browser_input() {
+                self.observation = None;
+            }
+            let remaining = self
+                .lease
+                .expires_at_unix_ms
+                .saturating_sub(crate::session_events::observed_at_millis());
+            return browser_extension_registry()
+                .execute_cdp_enhanced_command(
+                    provider_id,
+                    self.target_process_id,
+                    self.target_window_handle,
+                    expected_origin,
+                    &self.window_capability,
+                    method,
+                    &command,
                     timeout_ms.min(remaining),
                 )
                 .await;
@@ -894,6 +980,63 @@ pub(super) async fn route_host_request(
                         host.invalidate_observations();
                     }
                     result
+                }
+                .await;
+                return RoutedBrowserExtensionRequest::Handled(outcome.map(|value| (value, None)));
+            }
+            if is_cdp_enhanced_command(&method) {
+                let outcome = async {
+                    let command = CdpEnhancedCommand::parse(&method, &params)?;
+                    if command.requires_browser_input() && !host.allow_browser_input {
+                        return Err(HostError::coded_protocol(
+                            HostProtocolErrorCode::BrowserInputNotGranted,
+                            "browser input is not granted for the logical task session",
+                        ));
+                    }
+                    if command.requires_file_upload_authorization() {
+                        let resident_preauthorized = host.task_authorization.is_none()
+                            && services.task_authorization_host.is_none()
+                            && services.confirmation_host.is_none()
+                            && host.allow_browser_extension;
+                        if !resident_preauthorized {
+                            cdp_enhanced::authorize_cdp_file_upload_scope(
+                                services.task_authorization_host.as_deref(),
+                                services.confirmation_host.as_deref(),
+                                host.allow_trusted_confirmation,
+                                host.task_authorization.as_ref(),
+                                &session_id,
+                                &task_grant_id,
+                                &window_capability,
+                                host.target_process_id,
+                                host.target_window_handle,
+                                &expected_origin,
+                            )
+                            .await?;
+                        }
+                    }
+                    let remaining = host
+                        .task_authorization
+                        .as_ref()
+                        .map_or(timeout_ms, |lease| {
+                            lease
+                                .expires_at_unix_ms
+                                .saturating_sub(crate::session_events::observed_at_millis())
+                        });
+                    if command.requires_browser_input() {
+                        host.invalidate_observations();
+                    }
+                    browser_extension_registry()
+                        .execute_cdp_enhanced_command(
+                            &provider_id,
+                            host.target_process_id,
+                            host.target_window_handle,
+                            &expected_origin,
+                            &host.capability,
+                            &method,
+                            &command,
+                            timeout_ms.min(remaining),
+                        )
+                        .await
                 }
                 .await;
                 return RoutedBrowserExtensionRequest::Handled(outcome.map(|value| (value, None)));

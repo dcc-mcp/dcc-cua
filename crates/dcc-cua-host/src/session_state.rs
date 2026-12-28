@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use dcc_cua_browser::BrowserSession;
 use dcc_cua_core::{
-    ActionEvidenceEpoch, ComputerUseDesktopSession, ComputerUseErrorCode,
+    ActionEvidenceEpoch, ComputerUseDesktopSession, ComputerUseError, ComputerUseErrorCode,
     ComputerUseInputReadiness, ComputerUseInputStatus, ComputerUseResult, ComputerUseSession,
     ComputerUseTargetAvailability, ComputerUseTargetStatus,
 };
@@ -941,4 +941,17 @@ fn live_window_state_matches_observation(
         return false;
     }
     true
+}
+
+pub(super) fn stopped_banner_failure(
+    failure: ComputerUseError,
+    cleanup_note: &str,
+) -> ComputerUseError {
+    ComputerUseError::new(
+        failure.code,
+        format!(
+            "the visible control banner failed and the session was stopped: {}{cleanup_note}",
+            failure.message
+        ),
+    )
 }
