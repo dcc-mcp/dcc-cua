@@ -6,7 +6,7 @@ use dcc_cua_browser::BrowserSession;
 use dcc_cua_core::{
     ActionEvidenceEpoch, ComputerUseDesktopSession, ComputerUseErrorCode,
     ComputerUseInputReadiness, ComputerUseInputStatus, ComputerUseResult, ComputerUseSession,
-    ComputerUseTargetAvailability, ComputerUseTargetStatus,
+    ComputerUseSessionTargetEventKind, ComputerUseTargetAvailability, ComputerUseTargetStatus,
 };
 use dcc_cua_shm::SharedImage;
 use serde_json::Value;
@@ -25,6 +25,13 @@ pub(super) struct HostEvidenceEpochSyncPlan {
     pub(super) epoch_changed: bool,
     pub(super) invalidate_browser_snapshot: bool,
     pub(super) bind_browser_snapshot: bool,
+}
+
+fn should_invalidate_action_observations(kind: ComputerUseSessionTargetEventKind) -> bool {
+    !matches!(
+        kind,
+        ComputerUseSessionTargetEventKind::TargetForegroundRestored
+    )
 }
 
 pub(super) fn evidence_epoch_sync_plan(
@@ -629,14 +636,14 @@ impl HostSession {
         &mut self,
         availability: ComputerUseTargetAvailability,
     ) -> bool {
-        let transitioned = crate::session_events::refresh_target_availability(
+        let transition = crate::session_events::refresh_target_availability(
             &mut self.input_events,
             availability,
         );
-        if transitioned {
+        if transition.is_some_and(should_invalidate_action_observations) {
             self.invalidate_action_observations();
         }
-        transitioned
+        transition.is_some()
     }
 
     pub(super) fn observe_target_state(&mut self, state: &Value) -> bool {
@@ -645,11 +652,11 @@ impl HostSession {
             .get("menu_dismiss_window_state_id")
             .and_then(Value::as_str)
         {
-            let transitioned = crate::session_events::refresh_target_availability(
+            let transition = crate::session_events::refresh_target_availability(
                 &mut self.input_events,
                 ComputerUseTargetAvailability::from_window_state(state),
             );
-            if transitioned {
+            if transition.is_some_and(should_invalidate_action_observations) {
                 self.session
                     .invalidate_action_observations_preserving_native_menu_state(
                         menu_id,
@@ -657,20 +664,20 @@ impl HostSession {
                     );
                 self.synchronize_action_evidence_epoch();
             }
-            return transitioned;
+            return transition.is_some();
         }
         #[cfg(windows)]
         if let Some(state_id) = state.get("window_state_id").and_then(Value::as_str) {
-            let transitioned = crate::session_events::refresh_target_availability(
+            let transition = crate::session_events::refresh_target_availability(
                 &mut self.input_events,
                 ComputerUseTargetAvailability::from_window_state(state),
             );
-            if transitioned {
+            if transition.is_some_and(should_invalidate_action_observations) {
                 self.session
                     .invalidate_action_observations_preserving_native_state(state_id);
                 self.synchronize_action_evidence_epoch();
             }
-            return transitioned;
+            return transition.is_some();
         }
         self.observe_target_availability(ComputerUseTargetAvailability::from_window_state(state))
     }

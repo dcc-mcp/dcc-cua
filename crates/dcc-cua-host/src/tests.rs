@@ -467,6 +467,36 @@ async fn material_target_transition_invalidates_old_raw_and_accessibility_refere
 }
 
 #[rstest]
+fn foreground_loss_invalidates_observations_while_restore_keeps_current_epoch() {
+    let driver = ComputerUseDriver::create().unwrap();
+    let mut host = cached_host_session(&driver);
+    let initial_epoch = host.session.action_evidence_epoch();
+
+    assert!(
+        host.observe_target_availability(dcc_cua_core::ComputerUseTargetAvailability {
+            status: dcc_cua_core::ComputerUseTargetStatus::Available,
+            code: "target_not_foreground".into(),
+            visible: true,
+            minimized: false,
+            foreground: false,
+        })
+    );
+    let after_loss_epoch = host.session.action_evidence_epoch();
+    assert_ne!(after_loss_epoch, initial_epoch);
+
+    assert!(
+        host.observe_target_availability(dcc_cua_core::ComputerUseTargetAvailability {
+            status: dcc_cua_core::ComputerUseTargetStatus::Available,
+            code: "target_available".into(),
+            visible: true,
+            minimized: false,
+            foreground: true,
+        })
+    );
+    assert_eq!(host.session.action_evidence_epoch(), after_loss_epoch);
+}
+
+#[rstest]
 #[tokio::test]
 async fn get_window_state_material_transition_invalidates_old_raw_and_accessibility_references() {
     let driver = ComputerUseDriver::create().unwrap();
