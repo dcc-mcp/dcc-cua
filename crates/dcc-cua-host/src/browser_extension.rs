@@ -343,6 +343,12 @@ impl ResidentBrowserExtensionState {
                     expected_origin,
                 )
                 .await?;
+            } else if command.requires_browser_input() {
+                crate::task_authorization::validate_active_task_authorization(
+                    Some(authorization_host),
+                    Some(&self.lease),
+                )
+                .await?;
             }
             if command.requires_browser_input() {
                 self.observation = None;
@@ -505,6 +511,12 @@ impl ResidentBrowserExtensionState {
                     self.target_process_id,
                     self.target_window_handle,
                     expected_origin,
+                )
+                .await?;
+            } else if command.requires_browser_input() {
+                crate::task_authorization::validate_active_task_authorization(
+                    Some(authorization_host),
+                    Some(&self.lease),
                 )
                 .await?;
             }

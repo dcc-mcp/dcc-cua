@@ -446,3 +446,118 @@ async fn resident_state_authorizes_cdp_enhanced_scopes() {
             .is_err()
     );
 }
+
+#[rstest]
+#[tokio::test]
+async fn focus_emulation_rejects_revoked_lease_without_dispatch() {
+    use crate::{
+        ResidentBrowserExtensionState, TrustedTaskAuthorizationRegistration,
+        TrustedTaskAuthorizationTarget, trusted_task_authorization_broker,
+    };
+
+    let registry = crate::browser_extension::browser_extension_registry();
+    let registered = registry
+        .register_with_window(
+            &cdp_hello(true),
+            "chrome-extension://published-extension/",
+            5153,
+            Some(8890),
+            None,
+        )
+        .await
+        .unwrap();
+    let provider_id = registered["provider_id"].as_str().unwrap().to_owned();
+    let provider_secret = registered["provider_secret"].as_str().unwrap().to_owned();
+
+    let (issuer, authority) = trusted_task_authorization_broker();
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+        + 60_000;
+    let receipt = issuer
+        .register(TrustedTaskAuthorizationRegistration {
+            connection_id: None,
+            task_id: None,
+            task_grant_id: "grant-cdp-revoke".into(),
+            application_label: "CDP Revoke Test".into(),
+            target: TrustedTaskAuthorizationTarget::ExactWindow {
+                process_id: 5153,
+                window_handle: 8890,
+            },
+            allowed_host_methods: vec!["browser_extension_call".into()],
+            allowed_actions: vec![],
+            allowed_browser_origins: vec!["https://example.test".into()],
+            browser_scope: None,
+            recording_output_dir: None,
+            recording_audio_grant: None,
+            capture_preparation: None,
+            expires_at_unix_ms: expires,
+        })
+        .unwrap();
+
+    let mut state = ResidentBrowserExtensionState::new(
+        authority.as_ref(),
+        "conn-cdp-revoke",
+        &receipt.authorization_id,
+        "session-cdp-revoke".into(),
+        "grant-cdp-revoke".into(),
+        "CDP Revoke Test",
+        receipt.window_capability.clone(),
+        5153,
+        8890,
+        true,
+        vec!["https://example.test".into()],
+    )
+    .await
+    .unwrap();
+
+    issuer.revoke(&receipt.authorization_id).unwrap();
+
+    let remote_err = state
+        .authorize_remote_call(
+            authority.as_ref(),
+            &provider_id,
+            "https://example.test",
+            "cdp_set_focus_emulation",
+            &json!({"enabled": true}),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        remote_err,
+        HostError::CodedProtocol {
+            code: HostProtocolErrorCode::TaskAuthorizationRevoked,
+            ..
+        }
+    ));
+
+    let call_err = state
+        .call(
+            authority.as_ref(),
+            true,
+            &provider_id,
+            "https://example.test",
+            "cdp_set_focus_emulation",
+            &json!({"enabled": true}),
+            1_000,
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        call_err,
+        HostError::CodedProtocol {
+            code: HostProtocolErrorCode::TaskAuthorizationRevoked,
+            ..
+        }
+    ));
+
+    // Confirm no command was queued for the provider.
+    let polled = registry
+        .next_command(&provider_id, &provider_secret, 100)
+        .await
+        .unwrap();
+    assert!(polled["command"].is_null(), "unexpected dispatch: {polled}");
+
+    let _ = registry.unregister(&provider_id, &provider_secret).await;
+}
