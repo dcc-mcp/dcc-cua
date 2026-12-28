@@ -939,7 +939,11 @@ impl WaitCondition {
         const MAX_INTERVAL_MS: u64 = 1_000;
         if !matches!(
             self.kind.as_str(),
-            "element_present" | "text_contains" | "text_equals" | "value_equals"
+            "element_present"
+                | "text_contains"
+                | "text_equals"
+                | "value_equals"
+                | "target_foreground"
         ) {
             return Err(HostError::Protocol(
                 "wait condition kind is unsupported".into(),
@@ -2005,6 +2009,10 @@ fn find_elements(root: &Value, query: &FindQuery, max_results: usize) -> Vec<Val
 }
 
 fn wait_condition_matches(root: &Value, condition: &WaitCondition) -> bool {
+    if condition.kind == "target_foreground" {
+        return root["foreground"].as_bool() == Some(true)
+            || root["is_foreground"].as_bool() == Some(true);
+    }
     root["elements"].as_array().is_some_and(|elements| {
         elements.iter().any(|element| {
             if let Some(index) = condition.element_index {

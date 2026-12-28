@@ -64,11 +64,13 @@ pub(super) async fn handle_wait_for(
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
     loop {
         ensure_session_not_interrupted(host).await?;
-        let root = match wait_for_probe_until(
-            cancellation,
-            deadline,
-            host.session.accessibility_snapshot(5_000, 25),
-        )
+        let root = match wait_for_probe_until(cancellation, deadline, async {
+            if condition.kind == "target_foreground" {
+                host.session.window_state().await
+            } else {
+                host.session.accessibility_snapshot(5_000, 25).await
+            }
+        })
         .await
         {
             WaitProbeOutcome::Cancelled => {
