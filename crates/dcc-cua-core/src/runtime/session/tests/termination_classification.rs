@@ -1,4 +1,5 @@
 use super::*;
+use rstest::rstest;
 use std::sync::atomic::AtomicBool;
 
 #[derive(Clone)]
@@ -205,6 +206,7 @@ fn two_windows_inventory(pid: u32, hwnd_a: u64, hwnd_b: u64) -> Value {
 }
 
 #[cfg(not(windows))]
+#[rstest]
 #[tokio::test]
 async fn resolve_target_distinguishes_ambiguous_two_windows_from_missing_window() {
     let pid = 4242_u32;
@@ -393,6 +395,7 @@ impl Drop for TwoNativeWindows {
 }
 
 #[cfg(windows)]
+#[rstest]
 #[tokio::test]
 async fn two_native_windows_remain_alive_across_all_rejected_terminate_categories() {
     let fixture = TwoNativeWindows::spawn();
