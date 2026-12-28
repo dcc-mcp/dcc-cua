@@ -1793,18 +1793,6 @@ fn probe_target_hits(
     Err(summary)
 }
 
-#[cfg(test)]
-fn any_target_hit(bounds: [i32; 4], mut owns: impl FnMut(i32, i32) -> bool) -> bool {
-    probe_target_hits(bounds, |x, y| {
-        if owns(x, y) {
-            DesktopHitClass::TargetOrChild
-        } else {
-            DesktopHitClass::Null
-        }
-    })
-    .is_ok()
-}
-
 pub(super) const VISIBLE_CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 const MAX_IN_FLIGHT_VISIBLE_CAPTURES: usize = 4;
 

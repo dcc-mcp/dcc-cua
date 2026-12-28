@@ -204,14 +204,25 @@ fn drag_preflight_checks_every_hit_and_stops_on_the_first_blocker() {
     }
 }
 
+fn any_target_hit(bounds: [i32; 4], mut owns: impl FnMut(i32, i32) -> bool) -> bool {
+    super::probe_target_hits(bounds, |x, y| {
+        if owns(x, y) {
+            super::DesktopHitClass::TargetOrChild
+        } else {
+            super::DesktopHitClass::Null
+        }
+    })
+    .is_ok()
+}
+
 #[rstest]
 fn a_visible_style_cannot_authorize_an_absent_desktop_surface() {
     assert!(!super::root_is_composited(true, || Ok(2)).unwrap());
     assert!(super::root_is_composited(true, || Err(-1)).is_err());
-    assert!(!super::any_target_hit([-1440, 20, 1200, 800], |_, _| false));
-    assert!(super::any_target_hit([-1440, 20, 1200, 800], |x, y| (x, y) == (-1140, 620)));
+    assert!(!any_target_hit([-1440, 20, 1200, 800], |_, _| false));
+    assert!(any_target_hit([-1440, 20, 1200, 800], |x, y| (x, y) == (-1140, 620)));
     let mut calls = 0;
-    assert!(super::any_target_hit([0, 0, 1600, 1024], |_, _| {
+    assert!(any_target_hit([0, 0, 1600, 1024], |_, _| {
         calls += 1;
         true
     }));
