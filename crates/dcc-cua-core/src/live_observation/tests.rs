@@ -1153,7 +1153,9 @@ fn showcase_projection_preserves_immutable_native_provenance_and_shared_pixels()
     assert_eq!(scoped["sequence"], 9);
     assert_eq!(scoped["target_process_id"], 42);
     assert_eq!(scoped["target_window_handle"], 500);
-    assert_eq!(scoped["target_generation"], 5);
+    let expected_generation = crate::stable_target_generation(42, 500, [-98, 21, 96, 86], 144);
+    assert!(expected_generation > 0);
+    assert_eq!(scoped["target_generation"], expected_generation);
     assert_eq!(scoped["coordinate_mapping"]["dpi"], 144);
     assert_eq!(scoped["coordinate_mapping"]["dpi_scale"], 1.5);
     assert_eq!(

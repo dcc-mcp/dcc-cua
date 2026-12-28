@@ -293,6 +293,11 @@ impl LiveObservationFrame {
         if process_id == 0 || window_handle == 0 || capture_generation == 0 || window_dpi == 0 {
             return None;
         }
+        let target_generation =
+            crate::stable_target_generation(process_id, window_handle, source_rect, window_dpi);
+        if target_generation == 0 {
+            return None;
+        }
         let coordinate_mapping =
             crate::FrameCoordinateMapping::new(source_rect, self.width, self.height, window_dpi)
                 .ok()?;
@@ -302,7 +307,7 @@ impl LiveObservationFrame {
             sequence: self.sequence,
             target_process_id: process_id,
             target_window_handle: window_handle,
-            target_generation: capture_generation,
+            target_generation,
             coordinate_mapping,
             capabilities: crate::ScopedCaptureCapabilities::clean_only(true),
             layers: crate::ScopedFrameLayerReport::excluded(

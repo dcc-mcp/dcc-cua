@@ -366,7 +366,8 @@ pub struct ScopedFrameMetadata {
 
 /// A transparent, click-through guide annotation layer frame in physical
 /// desktop coordinates. Pixels are tightly packed BGRA (straight alpha).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct GuideAnnotationFrame {
     pub layer_id: String,
     pub animation_sequence: u64,
@@ -406,6 +407,23 @@ impl GuideAnnotationFrame {
         }
         Ok(())
     }
+}
+
+/// Optional presentation-frame guide request carried by a scoped snapshot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopedFrameSnapshotRequest {
+    #[serde(default)]
+    pub purpose: ScopedFramePurpose,
+    #[serde(default)]
+    pub authorization: Option<GuideLayerAuthorization>,
+    #[serde(default)]
+    pub guide_layer: Option<GuideAnnotationFrame>,
+    /// Private control rectangles in frame-local pixel coordinates `[x, y, w, h]`.
+    #[serde(default)]
+    pub private_control_rects: Vec<[i32; 4]>,
+    #[serde(default)]
+    pub revoked: bool,
 }
 
 /// Outcome of evaluating and optionally compositing a guide annotation layer
@@ -630,7 +648,7 @@ pub fn compose_scoped_frame(
         layer.validate()?;
         if let Some(clipped) = coordinate_mapping.clip_desktop_rect_to_target(layer.desktop_bounds)
         {
-            let aborted = blend_clipped_guide_bgra(
+            match blend_clipped_guide_bgra(
                 &mut out_bgra,
                 input.frame_width,
                 input.frame_height,
@@ -639,18 +657,29 @@ pub fn compose_scoped_frame(
                 clipped,
                 input.private_control_rects,
                 input.is_revoked,
-            );
-            if aborted {
-                // Discard partial composite immediately on mid-capture revocation.
-                out_bgra.copy_from_slice(input.clean_bgra);
-                layers = ScopedFrameLayerReport::excluded(
-                    input.purpose,
-                    LayerInclusionStatus::ExcludedRevoked,
-                    None,
-                    layers.guide_layer_id,
-                );
-            } else {
-                annotation_sequence = Some(layer.animation_sequence);
+            ) {
+                BlendOutcome::Revoked => {
+                    // Discard partial composite immediately on mid-capture revocation.
+                    out_bgra.copy_from_slice(input.clean_bgra);
+                    layers = ScopedFrameLayerReport::excluded(
+                        input.purpose,
+                        LayerInclusionStatus::ExcludedRevoked,
+                        None,
+                        layers.guide_layer_id,
+                    );
+                }
+                BlendOutcome::NoVisiblePixels => {
+                    // Layer was fully transparent or completely occluded by private controls.
+                    layers = ScopedFrameLayerReport::excluded(
+                        input.purpose,
+                        LayerInclusionStatus::Missing,
+                        None,
+                        layers.guide_layer_id,
+                    );
+                }
+                BlendOutcome::Composited => {
+                    annotation_sequence = Some(layer.animation_sequence);
+                }
             }
         } else {
             // Guide layer lies completely outside the target window bounds.
@@ -689,6 +718,12 @@ fn rect_contains(rect: [i32; 4], x: i64, y: i64) -> bool {
         && y < i64::from(rect[1]) + i64::from(rect[3])
 }
 
+enum BlendOutcome {
+    Revoked,
+    NoVisiblePixels,
+    Composited,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn blend_clipped_guide_bgra(
     dst_bgra: &mut [u8],
@@ -699,7 +734,7 @@ fn blend_clipped_guide_bgra(
     clipped_desktop: [i32; 4],
     private_control_rects: &[[i32; 4]],
     is_revoked: &dyn Fn() -> bool,
-) -> bool {
+) -> BlendOutcome {
     let (start_fx, start_fy) =
         mapping.map_desktop_to_frame(f64::from(clipped_desktop[0]), f64::from(clipped_desktop[1]));
     let (end_fx, end_fy) = mapping.map_desktop_to_frame(
@@ -719,10 +754,11 @@ fn blend_clipped_guide_bgra(
 
     let layer_scale_x = f64::from(layer.width) / f64::from(layer.desktop_bounds[2]);
     let layer_scale_y = f64::from(layer.height) / f64::from(layer.desktop_bounds[3]);
+    let mut composited_any = false;
 
     for fy in y0..y1 {
         if is_revoked() {
-            return true;
+            return BlendOutcome::Revoked;
         }
         let desktop_y = f64::from(mapping.source_rect[1]) + (fy as f64 + 0.5) / mapping.scale_y;
         let ly = ((desktop_y - f64::from(layer.desktop_bounds[1])) * layer_scale_y).floor() as i64;
@@ -757,11 +793,18 @@ fn blend_clipped_guide_bgra(
                 dst_bgra[dst_idx + ch] = ((src_c * alpha + dst_c * inv_alpha + 127) / 255) as u8;
             }
             dst_bgra[dst_idx + 3] = 255;
+            composited_any = true;
         }
     }
     // Recheck after the final row so revocation during the last row still rolls
     // back to the clean target buffer.
-    is_revoked()
+    if is_revoked() {
+        BlendOutcome::Revoked
+    } else if composited_any {
+        BlendOutcome::Composited
+    } else {
+        BlendOutcome::NoVisiblePixels
+    }
 }
 
 #[cfg(test)]

@@ -169,6 +169,7 @@ async fn host_ipc_registers_discovers_captures_rejects_blank_and_cleans_up_on_dr
                 expected_widget_generation: None,
             }),
             capture_timeout_ms: Some(2_000),
+            scoped_frame: None,
         },
     )
     .await
@@ -236,6 +237,7 @@ async fn host_ipc_registers_discovers_captures_rejects_blank_and_cleans_up_on_dr
                 expected_widget_generation: Some(2),
             }),
             capture_timeout_ms: Some(2_000),
+            scoped_frame: None,
         },
     )
     .await

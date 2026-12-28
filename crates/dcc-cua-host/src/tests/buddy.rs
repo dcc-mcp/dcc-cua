@@ -306,6 +306,7 @@ fn desktop_session_snapshots_use_feedback_recovery() {
         capture_mode: None,
         widget: None,
         capture_timeout_ms: None,
+        scoped_frame: None,
     }));
 }
 
@@ -399,6 +400,7 @@ async fn dispatched_window_feedback_uses_the_actors_own_acknowledged_connection(
             capture_mode: None,
             widget: None,
             capture_timeout_ms: None,
+            scoped_frame: None,
         };
         let mut transport = Some(SnapshotTransport::BinaryFrame);
         let registry = CancellationRegistry::default();

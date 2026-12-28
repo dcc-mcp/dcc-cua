@@ -937,6 +937,7 @@ fn successful_native_snapshot_mint_survives_outer_epoch_reconciliation() {
         capture_mode: None,
         widget: None,
         capture_timeout_ms: None,
+        scoped_frame: None,
     });
 
     request_handler::finish_window_evidence_request(
@@ -2046,12 +2047,20 @@ fn snapshot_scoped_frame_metadata_reports_clean_default_and_capabilities() {
     assert_eq!(metadata.timestamp_unix_ms, 1_735_000_000_000);
     assert_eq!(metadata.target_process_id, 4200);
     assert_eq!(metadata.target_window_handle, 0x0010_2030);
-    assert_eq!(metadata.target_generation, 42);
+    let expected_generation = dcc_cua_core::stable_target_generation(
+        observation.process_id,
+        observation.window_handle,
+        observation.source_rect,
+        144,
+    );
+    assert!(expected_generation > 0);
+    assert_eq!(metadata.target_generation, expected_generation);
     assert_eq!(metadata.coordinate_mapping.dpi, 144);
     assert_eq!(metadata.coordinate_mapping.dpi_scale, 1.5);
     assert!(metadata.capabilities.supports_clean_snapshot);
     assert!(metadata.capabilities.supports_live_frames);
-    assert!(!metadata.capabilities.supports_authorized_guide_layer);
+    assert!(metadata.capabilities.supports_presentation_frames);
+    assert!(metadata.capabilities.supports_authorized_guide_layer);
     assert!(!metadata.capabilities.desktop_capture_widening_allowed);
     assert_eq!(
         metadata.layers.status,
@@ -2059,14 +2068,15 @@ fn snapshot_scoped_frame_metadata_reports_clean_default_and_capabilities() {
     );
     assert!(!metadata.layers.desktop_capture_widened);
     assert_eq!(metadata.annotation_sequence, None);
-    assert!(!HOST_CAPABILITIES.contains(&dcc_cua_core::SCOPED_FRAME_GUIDE_CAPABILITY));
+    assert!(HOST_CAPABILITIES.contains(&dcc_cua_core::SCOPED_FRAME_GUIDE_CAPABILITY));
 
     // Live-backed snapshots prefer `live_frame_sequence` and `captured_at_ms`
-    // from provenance over generation and response assembly time.
+    // from provenance over generation and response assembly time, while
+    // keeping `target_generation` stable across advancing capture generations.
     let mut live_backed = observation.clone();
     live_backed.capture_provenance = json!({
         "window_dpi": 144,
-        "capture_generation": 42,
+        "capture_generation": 43,
         "live_frame_sequence": 77,
         "captured_at_ms": 1_735_000_000_123_u64,
     });
@@ -2074,7 +2084,7 @@ fn snapshot_scoped_frame_metadata_reports_clean_default_and_capabilities() {
         request_handler::snapshot_scoped_frame_metadata(&live_backed, true, 1_735_000_009_999)
             .expect("live-backed snapshot metadata");
     assert_eq!(live_metadata.sequence, 77);
-    assert_eq!(live_metadata.target_generation, 42);
+    assert_eq!(live_metadata.target_generation, expected_generation);
     assert_eq!(live_metadata.timestamp_unix_ms, 1_735_000_000_123);
 
     // Never fall back to fabricated 96 DPI or generation 1 when authoritative

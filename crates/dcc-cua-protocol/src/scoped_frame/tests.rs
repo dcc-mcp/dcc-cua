@@ -598,6 +598,80 @@ fn revoked_presentation_with_malformed_guide_layer_returns_clean_frame() {
 }
 
 #[rstest]
+fn fully_masked_or_transparent_guide_layer_reports_missing_instead_of_included() {
+    let target = base_target();
+    let caps = ScopedCaptureCapabilities::with_guide_composition(true);
+    let clean = solid_bgra(16, 12, [40, 40, 40, 255]);
+    let auth = valid_auth(&target);
+    let layer = animated_stroke_layer(&target, 9, 4, target.bounds, 16, 12);
+
+    let visible = compose_scoped_frame(ComposeScopedFrameInput {
+        source: ScopedFrameSource::Snapshot,
+        purpose: ScopedFramePurpose::Presentation,
+        timestamp_unix_ms: 1_735_000_000_900,
+        sequence: 24,
+        target: &target,
+        capabilities: &caps,
+        clean_bgra: &clean,
+        frame_width: 16,
+        frame_height: 12,
+        authorization: Some(&auth),
+        guide_layer: Some(&layer),
+        private_control_rects: &[],
+        is_revoked: &|| false,
+    })
+    .expect("visible stroke composes cleanly");
+    assert_eq!(visible.metadata.layers.status, LayerInclusionStatus::Included);
+    assert_eq!(visible.metadata.annotation_sequence, Some(9));
+    assert_ne!(visible.bgra, clean);
+
+    let masked = compose_scoped_frame(ComposeScopedFrameInput {
+        source: ScopedFrameSource::Snapshot,
+        purpose: ScopedFramePurpose::Presentation,
+        timestamp_unix_ms: 1_735_000_000_901,
+        sequence: 25,
+        target: &target,
+        capabilities: &caps,
+        clean_bgra: &clean,
+        frame_width: 16,
+        frame_height: 12,
+        authorization: Some(&auth),
+        guide_layer: Some(&layer),
+        private_control_rects: &[[4, 0, 1, 12]],
+        is_revoked: &|| false,
+    })
+    .expect("fully masked stroke reports missing");
+    assert_eq!(masked.metadata.layers.status, LayerInclusionStatus::Missing);
+    assert_eq!(masked.metadata.annotation_sequence, None);
+    assert_eq!(masked.bgra, clean);
+
+    let mut transparent = layer;
+    transparent.bgra.fill(0);
+    let transparent_frame = compose_scoped_frame(ComposeScopedFrameInput {
+        source: ScopedFrameSource::Snapshot,
+        purpose: ScopedFramePurpose::Presentation,
+        timestamp_unix_ms: 1_735_000_000_902,
+        sequence: 26,
+        target: &target,
+        capabilities: &caps,
+        clean_bgra: &clean,
+        frame_width: 16,
+        frame_height: 12,
+        authorization: Some(&auth),
+        guide_layer: Some(&transparent),
+        private_control_rects: &[],
+        is_revoked: &|| false,
+    })
+    .expect("fully transparent layer reports missing");
+    assert_eq!(
+        transparent_frame.metadata.layers.status,
+        LayerInclusionStatus::Missing
+    );
+    assert_eq!(transparent_frame.metadata.annotation_sequence, None);
+    assert_eq!(transparent_frame.bgra, clean);
+}
+
+#[rstest]
 fn clip_desktop_rect_handles_i32_max_edges_without_overflow() {
     let mapping = FrameCoordinateMapping::new([i32::MAX - 10, 0, 10, 10], 10, 10, 96)
         .expect("valid mapping near i32::MAX");

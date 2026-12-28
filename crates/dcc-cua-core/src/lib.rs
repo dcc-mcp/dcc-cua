@@ -31,6 +31,7 @@ mod policy;
 mod private_worker;
 pub(crate) mod runtime;
 pub mod semantic_memory;
+mod scoped_frame_support;
 #[cfg(any(windows, test))]
 mod semantic_root_activation;
 mod sensitive_target_policy;
@@ -106,9 +107,10 @@ pub use dcc_cua_protocol::scoped_frame::{
     FrameCoordinateMapping, GuideAnnotationFrame, GuideLayerAuthorization, LayerCompositionMode,
     LayerInclusionStatus, MAX_GUIDE_ID_CHARS, SCOPED_FRAME_GUIDE_CAPABILITY,
     ScopedCaptureCapabilities, ScopedFrameError, ScopedFrameLayerReport, ScopedFrameMetadata,
-    ScopedFramePurpose, ScopedFrameSource, ScopedTargetSnapshot, compose_scoped_frame,
-    evaluate_guide_layer,
+    ScopedFramePurpose, ScopedFrameSnapshotRequest, ScopedFrameSource, ScopedTargetSnapshot,
+    compose_scoped_frame, evaluate_guide_layer,
 };
+pub use scoped_frame_support::{compose_scoped_presentation_png, stable_target_generation};
 pub use dcc_cua_showcase::RecordingAuthorization;
 pub use diagnostics_only::diagnostics_only;
 pub use execution_fence::{

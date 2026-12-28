@@ -1147,6 +1147,7 @@ async fn handle_request_inner(
             capture_mode,
             widget,
             capture_timeout_ms,
+            scoped_frame,
         } => {
             let host =
                 authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
@@ -1219,8 +1220,51 @@ async fn handle_request_inner(
                 "window_handle": screenshot.observation.window_handle,
                 "window_title": screenshot.observation.window_title,
             });
+            let fallback_timestamp_unix_ms = crate::task_authorization::unix_time_millis();
+            let (image_data, scoped_frame_meta) =
+                if let Some(ref guide_request) = scoped_frame
+                    && guide_request.purpose == dcc_cua_core::ScopedFramePurpose::Presentation
+                    && let Some(meta) = snapshot_scoped_frame_metadata(
+                        &screenshot.observation,
+                        host.allow_live_observation,
+                        fallback_timestamp_unix_ms,
+                    )
+                {
+                    let target = dcc_cua_core::ScopedTargetSnapshot {
+                        process_id: meta.target_process_id,
+                        window_handle: meta.target_window_handle,
+                        generation: meta.target_generation,
+                        bounds: screenshot.observation.source_rect,
+                        dpi: meta.coordinate_mapping.dpi,
+                    };
+                    match dcc_cua_core::compose_scoped_presentation_png(
+                        &screenshot.data,
+                        dcc_cua_core::ScopedFrameSource::Snapshot,
+                        meta.timestamp_unix_ms,
+                        meta.sequence,
+                        &target,
+                        &meta.capabilities,
+                        guide_request,
+                    ) {
+                        Ok((composed_png, composed_meta)) => (composed_png, Some(composed_meta)),
+                        Err(error) => {
+                            return Err(HostError::Protocol(format!(
+                                "invalid presentation guide frame: {error}"
+                            )));
+                        }
+                    }
+                } else {
+                    (
+                        screenshot.data,
+                        snapshot_scoped_frame_metadata(
+                            &screenshot.observation,
+                            host.allow_live_observation,
+                            fallback_timestamp_unix_ms,
+                        ),
+                    )
+                };
             let prepared = match action_response::snapshot_image_transport(
-                screenshot.data,
+                image_data,
                 &screenshot.observation,
                 overlays,
                 &mut popup_observation,
@@ -1251,11 +1295,7 @@ async fn handle_request_inner(
                 response["attachments"] = json!(prepared.attachments);
                 response["native_capture_popup_observation"] = popup_observation;
             }
-            if let Some(scoped_frame) = snapshot_scoped_frame_metadata(
-                &screenshot.observation,
-                host.allow_live_observation,
-                crate::task_authorization::unix_time_millis(),
-            ) {
+            if let Some(scoped_frame) = scoped_frame_meta {
                 response["scoped_frame"] = json!(scoped_frame);
             }
             Ok((response, prepared.attachment))
@@ -2036,6 +2076,15 @@ pub(super) fn snapshot_scoped_frame_metadata(
         .and_then(Value::as_u64)
         .filter(|value| *value > 0)
         .unwrap_or(fallback_timestamp_unix_ms);
+    let target_generation = dcc_cua_core::stable_target_generation(
+        observation.process_id,
+        observation.window_handle,
+        observation.source_rect,
+        dpi,
+    );
+    if target_generation == 0 {
+        return None;
+    }
     let coordinate_mapping = dcc_cua_core::FrameCoordinateMapping::new(
         observation.source_rect,
         observation.width,
@@ -2049,9 +2098,11 @@ pub(super) fn snapshot_scoped_frame_metadata(
         sequence,
         target_process_id: observation.process_id,
         target_window_handle: observation.window_handle,
-        target_generation: capture_generation,
+        target_generation,
         coordinate_mapping,
-        capabilities: dcc_cua_core::ScopedCaptureCapabilities::clean_only(supports_live_frames),
+        capabilities: dcc_cua_core::ScopedCaptureCapabilities::with_guide_composition(
+            supports_live_frames,
+        ),
         layers: dcc_cua_core::ScopedFrameLayerReport::excluded(
             dcc_cua_core::ScopedFramePurpose::Observation,
             dcc_cua_core::LayerInclusionStatus::ExcludedDefault,
