@@ -115,6 +115,20 @@ fn hidden_non_minimized_target_is_not_reported_available() {
 }
 
 #[rstest]
+fn visible_target_without_foreground_is_typed_as_user_takeover() {
+    let state = ComputerUseTargetAvailability::from_window_state(&json!({
+        "visible": true,
+        "minimized": false,
+        "foreground": false
+    }));
+
+    assert_eq!(state.status, ComputerUseTargetStatus::Available);
+    assert_eq!(state.code, "target_not_foreground");
+    assert!(state.visible);
+    assert!(!state.foreground);
+}
+
+#[rstest]
 fn missing_visibility_evidence_fails_closed_as_target_unavailable() {
     let state = ComputerUseTargetAvailability::from_window_state(&json!({
         "minimized": false,
