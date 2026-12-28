@@ -43,3 +43,42 @@ fn shared_recording_contract_preserves_independent_audio_scope(
     let input = serde_json::from_value(request).unwrap();
     assert_eq!(validate_task_start(&input, false).is_ok(), accepted);
 }
+
+#[rstest]
+fn owned_browser_recording_allows_semantic_browser_automation() {
+    let request = json!({
+        "application_label": "owned browser recording",
+        "owned_browser_launch": {"browser": "chromium", "profile": "isolated_new"},
+        "surface": "browser",
+        "observation_mode": "semantic",
+        "allow_recording": true,
+        "allowed_methods": [
+            "browser_snapshot",
+            "browser_navigate",
+            "recording_start",
+            "recording_state",
+            "recording_stop"
+        ],
+        "allowed_actions": [],
+        "allowed_browser_origins": ["https://github.com"],
+        "ttl_minutes": 1
+    });
+    let input = serde_json::from_value(request).unwrap();
+    assert!(validate_task_start(&input, true).is_ok());
+}
+
+#[rstest]
+fn ordinary_semantic_browser_recording_remains_rejected() {
+    let request = json!({
+        "application_label": "ordinary browser recording",
+        "surface": "browser",
+        "observation_mode": "semantic",
+        "allow_recording": true,
+        "allowed_methods": ["browser_snapshot", "recording_start", "recording_state", "recording_stop"],
+        "allowed_actions": [],
+        "allowed_browser_origins": ["https://github.com"],
+        "ttl_minutes": 1
+    });
+    let input = serde_json::from_value(request).unwrap();
+    assert!(validate_task_start(&input, false).is_err());
+}

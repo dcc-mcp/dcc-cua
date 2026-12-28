@@ -103,11 +103,40 @@ pub(crate) fn validate_grant_against_task_authorization(
             "capture preparation must exactly derive from its trusted pixels_only lease permission",
         ));
     }
+    let browser_recording =
+        lease.owned_browser && grant.observation_mode == crate::TaskObservationMode::Semantic;
     if (grant.recording_output_dir.is_some() || lease.recording_output_dir.is_some())
         && grant.observation_mode != crate::TaskObservationMode::PixelsOnly
+        && !browser_recording
     {
         return Err(browser_scope_denied(
             "trusted native recording output cannot authorize a semantic trajectory session",
+        ));
+    }
+    if browser_recording {
+        if !grant.allow_recording
+            || grant.recording_output_dir != lease.recording_output_dir
+            || lease.recording_output_dir.is_none()
+            || !["recording_start", "recording_state", "recording_stop"]
+                .iter()
+                .all(|required| {
+                    lease
+                        .allowed_host_methods
+                        .iter()
+                        .any(|method| method == required)
+                })
+        {
+            return Err(browser_scope_denied(
+                "owned-browser recording requires explicit permission, an immutable output directory, and the complete recording lifecycle",
+            ));
+        }
+    } else if grant.observation_mode != crate::TaskObservationMode::PixelsOnly
+        && (grant.allow_recording
+            || grant.recording_output_dir.is_some()
+            || lease.recording_output_dir.is_some())
+    {
+        return Err(browser_scope_denied(
+            "semantic recording is only available for a trusted owned-browser target",
         ));
     }
     if lease

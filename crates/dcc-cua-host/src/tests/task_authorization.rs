@@ -769,6 +769,7 @@ impl TrustedTaskAuthorizationHost for TaskAuthorizationHost {
             }],
             allowed_browser_origins: Vec::new(),
             browser_scope: None,
+            owned_browser: false,
             recording_output_dir: None,
             recording_audio_grant: None,
             capture_preparation: None,

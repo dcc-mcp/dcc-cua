@@ -63,8 +63,13 @@ pub(super) fn validate_task_start(
         .allowed_methods
         .iter()
         .any(|method| method.starts_with("recording_"));
+    let owned_browser_recording = input.allow_recording
+        && input.surface == TaskSurface::Browser
+        && input.observation_mode == TaskObservationMode::Semantic
+        && input.owned_browser_launch.is_some();
     if input.allow_recording != requested_recording
         || (input.allow_recording
+            && !owned_browser_recording
             && (input.observation_mode != TaskObservationMode::PixelsOnly
                 || input.surface != TaskSurface::Window
                 || !["recording_start", "recording_state", "recording_stop"]
@@ -78,6 +83,21 @@ pub(super) fn validate_task_start(
     {
         return Err(
             "recording methods require explicit allow_recording=true on a pixels_only window task"
+                .into(),
+        );
+    }
+    if owned_browser_recording
+        && !["recording_start", "recording_state", "recording_stop"]
+            .iter()
+            .all(|required| {
+                input
+                    .allowed_methods
+                    .iter()
+                    .any(|method| method == required)
+            })
+    {
+        return Err(
+            "owned-browser recording requires recording_start, recording_state, and recording_stop"
                 .into(),
         );
     }

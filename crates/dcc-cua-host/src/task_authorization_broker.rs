@@ -402,6 +402,10 @@ impl TrustedTaskAuthorizationHost for BrokerHost {
             allowed_host_methods: registration.allowed_host_methods.clone(),
             allowed_browser_origins: registration.allowed_browser_origins.clone(),
             browser_scope: registration.browser_scope.clone(),
+            owned_browser: matches!(
+                registration.target,
+                TrustedTaskAuthorizationTarget::OwnedBrowser(_)
+            ),
             recording_output_dir: registration.recording_output_dir.clone(),
             recording_audio_grant: registration.recording_audio_grant.clone(),
             capture_preparation: registration.capture_preparation.clone(),
@@ -618,6 +622,7 @@ fn validate_registration(
         && (!matches!(
             registration.target,
             TrustedTaskAuthorizationTarget::ExactWindow { .. }
+                | TrustedTaskAuthorizationTarget::OwnedBrowser(_)
         ) || crate::task_grant::validate_recording_output_location(directory).is_err()
             || !["recording_start", "recording_state", "recording_stop"]
                 .iter()
