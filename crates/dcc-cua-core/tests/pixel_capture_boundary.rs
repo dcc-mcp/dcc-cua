@@ -46,6 +46,11 @@ fn exact_source_first_capture_instance_boundary() {
         "pub enum ComputerUseRootBoundsRole",
         "pub enum ComputerUseRootBoundsClass",
         "pub struct ComputerUseRootBoundsFailureDiagnostic",
+        "pub enum ComputerUseNativeDpiContext",
+        "pub enum ComputerUseDesktopTargetVerificationPhase",
+        "pub enum ComputerUseDesktopHitClass",
+        "pub enum ComputerUseDesktopRootOcclusionCheck",
+        "pub struct ComputerUseDesktopTargetFailureDiagnostic",
         "pub struct ComputerUseCaptureDiagnostic",
     ] {
         selected.push_str("#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n");
@@ -82,11 +87,16 @@ fn exact_source_first_capture_instance_boundary() {
         "fn map_visible_capture_diagnostic(",
         "pub(crate) fn map_root_bounds_failure(",
         "fn map_root_bounds_class(",
+        "pub(crate) fn map_desktop_target_failure(",
         "fn map_capture_identity_error(",
     ] {
         selected.push_str(
             &item(runtime, marker)
-                .replace("super::map_root_bounds_failure", "map_root_bounds_failure"),
+                .replace("super::map_root_bounds_failure", "map_root_bounds_failure")
+                .replace(
+                    "super::map_desktop_target_failure",
+                    "map_desktop_target_failure",
+                ),
         );
         selected.push('\n');
     }
@@ -126,6 +136,11 @@ fn exact_source_first_capture_instance_boundary() {
         "pub enum RootBoundsRole",
         "pub enum RootBoundsClass",
         "pub struct RootBoundsFailureDiagnostic",
+        "pub enum NativeDpiContext",
+        "pub enum DesktopTargetVerificationPhase",
+        "pub enum DesktopHitClass",
+        "pub enum DesktopRootOcclusionCheck",
+        "pub struct DesktopTargetFailureDiagnostic",
         "pub struct VisibleWindowCaptureDiagnostic",
     ] {
         native_types.push_str("#[derive(Clone, Copy, Debug, PartialEq, Eq)]\n");
@@ -202,7 +217,7 @@ fn exact_source_first_capture_instance_boundary() {
         .replace("use rstest::rstest;", "")
         .replace("#[rstest]", "#[test]");
     let source = format!(
-        "#![allow(dead_code, unused_variables)]\nuse actual::{{capture_diagnostics, FramePurpose, ComputerUseRootBoundsRole, ComputerUseRootBoundsClass, ComputerUseRootBoundsFailureDiagnostic}};\nfn with_current_task_trusted_buddy_overlay_pid<F, R>(f: F) -> R where F: FnOnce() -> R {{ f() }}\nfn spawn_blocking_with_trusted_buddy_pid<T>(operation: impl FnOnce() -> T) -> std::future::Ready<Result<T, String>> {{ std::future::ready(Ok(operation())) }}\nmod actual {{ {model}\n{selected}\nimpl ComputerUseSession {{ {methods} }}\nmod dcc_cua_platform_windows {{ use super::*; {native_types} NATIVE_BOUNDARY }} }}"
+        "#![allow(dead_code, unused_variables)]\nuse actual::{{capture_diagnostics, FramePurpose, ComputerUseRootBoundsRole, ComputerUseRootBoundsClass, ComputerUseRootBoundsFailureDiagnostic, ComputerUseNativeDpiContext, ComputerUseDesktopTargetVerificationPhase, ComputerUseDesktopHitClass, ComputerUseDesktopRootOcclusionCheck, ComputerUseDesktopTargetFailureDiagnostic}};\nfn with_current_task_trusted_buddy_overlay_pid<F, R>(f: F) -> R where F: FnOnce() -> R {{ f() }}\nfn spawn_blocking_with_trusted_buddy_pid<T>(operation: impl FnOnce() -> T) -> std::future::Ready<Result<T, String>> {{ std::future::ready(Ok(operation())) }}\nmod actual {{ {model}\n{selected}\nimpl ComputerUseSession {{ {methods} }}\nmod dcc_cua_platform_windows {{ use super::*; {native_types} NATIVE_BOUNDARY }} }}"
     ).replace("NATIVE_BOUNDARY", include_str!("../src/runtime/session/tests/pixel_capture_os.rs"))
         .replace("use rstest::rstest;", "")
         .replace("#[cfg(windows)]", "");

@@ -45,8 +45,8 @@ use exact_capture::*;
 #[cfg(windows)]
 pub(crate) use exact_capture::{
     capture_verified_visible_bgra, live_native_evidence, map_capture_identity_error,
-    map_root_bounds_failure, native_wgc_frame_geometry, next_exact_capture_generation,
-    validate_exact_bgra_dimensions, validate_live_native_evidence,
+    map_desktop_target_failure, map_root_bounds_failure, native_wgc_frame_geometry,
+    next_exact_capture_generation, validate_exact_bgra_dimensions, validate_live_native_evidence,
 };
 #[cfg(any(windows, test))]
 mod drag_sequences;

@@ -132,6 +132,7 @@ pub(super) fn exact_capture_diagnostic(
         cloaked: None,
         os_error: None,
         root_bounds_failure: None,
+        desktop_target_failure: None,
     }
 }
 
@@ -190,6 +191,9 @@ pub(super) fn map_visible_capture_diagnostic(
     capture.root_bounds_failure = native
         .root_bounds_failure
         .map(super::map_root_bounds_failure);
+    capture.desktop_target_failure = native
+        .desktop_target_failure
+        .map(super::map_desktop_target_failure);
     ComputerUseError::new(code, message).with_details(ComputerUseErrorDetails {
         capture: Some(capture),
         phase: Some(ComputerUseErrorPhase::EvidenceDispatch),
@@ -232,6 +236,76 @@ pub(super) fn map_root_bounds_class(
         Native::ZeroArea => Public::ZeroArea,
         Native::Inverted => Public::Inverted,
         Native::Overflow => Public::Overflow,
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn map_desktop_target_failure(
+    failure: dcc_cua_platform_windows::DesktopTargetFailureDiagnostic,
+) -> crate::ComputerUseDesktopTargetFailureDiagnostic {
+    use crate::{
+        ComputerUseDesktopHitClass, ComputerUseDesktopRootOcclusionCheck,
+        ComputerUseDesktopTargetFailureDiagnostic, ComputerUseDesktopTargetVerificationPhase,
+        ComputerUseNativeDpiContext,
+    };
+    use dcc_cua_platform_windows::{
+        DesktopHitClass, DesktopRootOcclusionCheck, DesktopTargetVerificationPhase,
+        NativeDpiContext,
+    };
+    ComputerUseDesktopTargetFailureDiagnostic {
+        phase: match failure.phase {
+            DesktopTargetVerificationPhase::BeforeReadback => {
+                ComputerUseDesktopTargetVerificationPhase::BeforeReadback
+            }
+            DesktopTargetVerificationPhase::AfterReadback => {
+                ComputerUseDesktopTargetVerificationPhase::AfterReadback
+            }
+        },
+        target_visible: failure.target_visible,
+        target_minimized: failure.target_minimized,
+        target_cloaked: failure.target_cloaked,
+        target_is_foreground: failure.target_is_foreground,
+        foreground_same_process: failure.foreground_same_process,
+        root_occlusion_check: match failure.root_occlusion_check {
+            DesktopRootOcclusionCheck::Unobscured => {
+                ComputerUseDesktopRootOcclusionCheck::Unobscured
+            }
+            DesktopRootOcclusionCheck::RedactedRegionsPresent => {
+                ComputerUseDesktopRootOcclusionCheck::RedactedRegionsPresent
+            }
+        },
+        redacted_region_count: failure.redacted_region_count,
+        thread_dpi_context: match failure.thread_dpi_context {
+            NativeDpiContext::Unavailable => ComputerUseNativeDpiContext::Unavailable,
+            NativeDpiContext::Unaware => ComputerUseNativeDpiContext::Unaware,
+            NativeDpiContext::UnawareGdiScaled => ComputerUseNativeDpiContext::UnawareGdiScaled,
+            NativeDpiContext::SystemAware => ComputerUseNativeDpiContext::SystemAware,
+            NativeDpiContext::PerMonitorAware => ComputerUseNativeDpiContext::PerMonitorAware,
+            NativeDpiContext::PerMonitorAwareV2 => ComputerUseNativeDpiContext::PerMonitorAwareV2,
+            NativeDpiContext::Other => ComputerUseNativeDpiContext::Other,
+        },
+        target_dpi: failure.target_dpi,
+        virtual_desktop: failure.virtual_desktop,
+        target_bounds: failure.target_bounds,
+        target_inside_virtual_desktop: failure.target_inside_virtual_desktop,
+        probe_points_tested: failure.probe_points_tested,
+        target_or_child_hits: failure.target_or_child_hits,
+        null_hits: failure.null_hits,
+        same_process_other_window_hits: failure.same_process_other_window_hits,
+        foreign_process_window_hits: failure.foreign_process_window_hits,
+        sample_point: failure.sample_point,
+        sample_hit_class: match failure.sample_hit_class {
+            DesktopHitClass::Null => ComputerUseDesktopHitClass::Null,
+            DesktopHitClass::TargetOrChild => ComputerUseDesktopHitClass::TargetOrChild,
+            DesktopHitClass::SameProcessOtherWindow => {
+                ComputerUseDesktopHitClass::SameProcessOtherWindow
+            }
+            DesktopHitClass::ForeignProcessWindow => {
+                ComputerUseDesktopHitClass::ForeignProcessWindow
+            }
+        },
+        authorizes_capture_or_input: false,
+        readback_hit_test_required: failure.readback_hit_test_required,
     }
 }
 

@@ -12,10 +12,15 @@ use windows::Win32::{
         },
     },
     UI::{
-        HiDpi::GetDpiForWindow,
+        HiDpi::{
+            AreDpiAwarenessContextsEqual, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE,
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, DPI_AWARENESS_CONTEXT_SYSTEM_AWARE,
+            DPI_AWARENESS_CONTEXT_UNAWARE, DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED,
+            GetDpiForWindow, GetThreadDpiAwarenessContext,
+        },
         WindowsAndMessaging::{
-            EnumWindows, GA_ROOT, GetAncestor, GetSystemMetrics, GetWindowRect,
-            GetWindowThreadProcessId, IsChild, IsIconic, IsWindow, IsWindowVisible,
+            EnumWindows, GA_ROOT, GetAncestor, GetForegroundWindow, GetSystemMetrics,
+            GetWindowRect, GetWindowThreadProcessId, IsChild, IsIconic, IsWindow, IsWindowVisible,
             SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
             WindowFromPoint,
         },
@@ -84,6 +89,101 @@ pub enum VisibleWindowCaptureReason {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NativeDpiContext {
+    Unavailable,
+    Unaware,
+    UnawareGdiScaled,
+    SystemAware,
+    PerMonitorAware,
+    PerMonitorAwareV2,
+    Other,
+}
+
+pub(super) fn dpi_context() -> NativeDpiContext {
+    let context = unsafe { GetThreadDpiAwarenessContext() };
+    if context.0.is_null() {
+        return NativeDpiContext::Unavailable;
+    }
+    for (known, value) in [
+        (DPI_AWARENESS_CONTEXT_UNAWARE, NativeDpiContext::Unaware),
+        (
+            DPI_AWARENESS_CONTEXT_UNAWARE_GDISCALED,
+            NativeDpiContext::UnawareGdiScaled,
+        ),
+        (
+            DPI_AWARENESS_CONTEXT_SYSTEM_AWARE,
+            NativeDpiContext::SystemAware,
+        ),
+        (
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE,
+            NativeDpiContext::PerMonitorAware,
+        ),
+        (
+            DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+            NativeDpiContext::PerMonitorAwareV2,
+        ),
+    ] {
+        if unsafe { AreDpiAwarenessContextsEqual(context, known) }.as_bool() {
+            return value;
+        }
+    }
+    NativeDpiContext::Other
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopTargetVerificationPhase {
+    BeforeReadback,
+    AfterReadback,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopHitClass {
+    Null,
+    TargetOrChild,
+    SameProcessOtherWindow,
+    ForeignProcessWindow,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DesktopRootOcclusionCheck {
+    Unobscured,
+    RedactedRegionsPresent,
+}
+
+/// Failed desktop hit-test metadata for `visible_desktop_proof / target_not_visible`.
+/// Never reads window titles, foreign handles, foreign PIDs, or pixels, and never
+/// authorizes capture or input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct DesktopTargetFailureDiagnostic {
+    pub phase: DesktopTargetVerificationPhase,
+    pub target_visible: bool,
+    pub target_minimized: bool,
+    pub target_cloaked: Option<u32>,
+    pub target_is_foreground: bool,
+    pub foreground_same_process: Option<bool>,
+    pub root_occlusion_check: DesktopRootOcclusionCheck,
+    pub redacted_region_count: u32,
+    pub thread_dpi_context: NativeDpiContext,
+    pub target_dpi: u32,
+    pub virtual_desktop: [i32; 4],
+    pub target_bounds: [i32; 4],
+    pub target_inside_virtual_desktop: bool,
+    pub probe_points_tested: u8,
+    pub target_or_child_hits: u8,
+    pub null_hits: u8,
+    pub same_process_other_window_hits: u8,
+    pub foreign_process_window_hits: u8,
+    pub sample_point: [i32; 2],
+    pub sample_hit_class: DesktopHitClass,
+    pub authorizes_capture_or_input: bool,
+    pub readback_hit_test_required: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct VisibleWindowCaptureDiagnostic {
     pub reason: VisibleWindowCaptureReason,
     pub target_bounds: Option<[i32; 4]>,
@@ -94,6 +194,8 @@ pub struct VisibleWindowCaptureDiagnostic {
     pub os_error: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub root_bounds_failure: Option<RootBoundsFailureDiagnostic>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub desktop_target_failure: Option<DesktopTargetFailureDiagnostic>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -143,6 +245,7 @@ impl VisibleWindowCaptureDiagnostic {
             cloaked: None,
             os_error: None,
             root_bounds_failure: None,
+            desktop_target_failure: None,
         }
     }
 }
@@ -1537,7 +1640,12 @@ fn verify_capture_redactions(
 // the old HWND. Require an actual desktop hit in the original window before
 // and after readback. This is an additional rejection check, never a substitute
 // for z-order, redaction, physical identity or input-authority checks.
-fn verify_desktop_target(window: HWND) -> Result<(), VisibleWindowCaptureError> {
+fn verify_desktop_target(
+    window: HWND,
+    process_id: u32,
+    phase: DesktopTargetVerificationPhase,
+    redacted_region_count: usize,
+) -> Result<(), VisibleWindowCaptureError> {
     if !target_is_composited(window)? || unsafe { IsIconic(window) }.as_bool() {
         return Err(proof_error(
             VisibleWindowCaptureReason::TargetNotVisible,
@@ -1551,25 +1659,150 @@ fn verify_desktop_target(window: HWND) -> Result<(), VisibleWindowCaptureError> 
             "invalid desktop target",
         ));
     };
-    if !any_target_hit(bounds, |x, y| {
+    let summary = probe_target_hits(bounds, |x, y| {
         let hit = unsafe { WindowFromPoint(POINT { x, y }) };
-        hit == window || (!hit.0.is_null() && unsafe { IsChild(window, hit) }.as_bool())
-    }) {
-        return Err(proof_error(
+        if hit.0.is_null() {
+            DesktopHitClass::Null
+        } else if hit == window || unsafe { IsChild(window, hit) }.as_bool() {
+            DesktopHitClass::TargetOrChild
+        } else {
+            let mut hit_pid = 0_u32;
+            unsafe { GetWindowThreadProcessId(hit, Some(&mut hit_pid)) };
+            if hit_pid == process_id {
+                DesktopHitClass::SameProcessOtherWindow
+            } else {
+                DesktopHitClass::ForeignProcessWindow
+            }
+        }
+    });
+    if let Err(probe) = summary {
+        let virtual_desktop = unsafe {
+            [
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            ]
+        };
+        let foreground = unsafe { GetForegroundWindow() };
+        let target_is_foreground = !foreground.0.is_null() && foreground == window;
+        let foreground_same_process = if foreground.0.is_null() {
+            None
+        } else {
+            let mut fg_pid = 0_u32;
+            unsafe { GetWindowThreadProcessId(foreground, Some(&mut fg_pid)) };
+            Some(fg_pid == process_id)
+        };
+        let target_visible = unsafe { IsWindowVisible(window) }.as_bool();
+        let target_minimized = unsafe { IsIconic(window) }.as_bool();
+        let target_cloaked = read_cloaking(window).ok();
+        let root_occlusion_check = if redacted_region_count == 0 {
+            DesktopRootOcclusionCheck::Unobscured
+        } else {
+            DesktopRootOcclusionCheck::RedactedRegionsPresent
+        };
+        let mut error = proof_error(
             VisibleWindowCaptureReason::TargetNotVisible,
             "no desktop hit belonged to the exact HWND",
-        ));
+        );
+        error.diagnostic.target_bounds = Some(bounds);
+        error.diagnostic.cloaked = target_cloaked;
+        error.diagnostic.desktop_target_failure = Some(DesktopTargetFailureDiagnostic {
+            phase,
+            target_visible,
+            target_minimized,
+            target_cloaked,
+            target_is_foreground,
+            foreground_same_process,
+            root_occlusion_check,
+            redacted_region_count: u32::try_from(redacted_region_count).unwrap_or(u32::MAX),
+            thread_dpi_context: dpi_context(),
+            target_dpi: unsafe { GetDpiForWindow(window) },
+            virtual_desktop,
+            target_bounds: bounds,
+            target_inside_virtual_desktop: physical_rectangle_within_desktop(
+                bounds,
+                virtual_desktop,
+            ),
+            probe_points_tested: probe.probe_points_tested,
+            target_or_child_hits: probe.target_or_child_hits,
+            null_hits: probe.null_hits,
+            same_process_other_window_hits: probe.same_process_other_window_hits,
+            foreign_process_window_hits: probe.foreign_process_window_hits,
+            sample_point: probe.sample_point,
+            sample_hit_class: probe.sample_hit_class,
+            authorizes_capture_or_input: false,
+            readback_hit_test_required: true,
+        });
+        return Err(error);
     }
     Ok(())
 }
 
-fn any_target_hit([x, y, w, h]: [i32; 4], mut owns: impl FnMut(i32, i32) -> bool) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct DesktopHitProbeSummary {
+    probe_points_tested: u8,
+    target_or_child_hits: u8,
+    null_hits: u8,
+    same_process_other_window_hits: u8,
+    foreign_process_window_hits: u8,
+    sample_point: [i32; 2],
+    sample_hit_class: DesktopHitClass,
+}
+
+fn probe_target_hits(
+    [x, y, w, h]: [i32; 4],
+    mut classify: impl FnMut(i32, i32) -> DesktopHitClass,
+) -> Result<(), DesktopHitProbeSummary> {
+    let mut summary = DesktopHitProbeSummary {
+        probe_points_tested: 0,
+        target_or_child_hits: 0,
+        null_hits: 0,
+        same_process_other_window_hits: 0,
+        foreign_process_window_hits: 0,
+        sample_point: [x.saturating_add(w / 2), y.saturating_add(h / 2)],
+        sample_hit_class: DesktopHitClass::Null,
+    };
     // Center first, then inset edges and corners for redacted windows.
-    [2, 1, 3].into_iter().any(|v| {
-        [2, 1, 3]
-            .into_iter()
-            .any(|u| owns(x.saturating_add(w / 4 * u), y.saturating_add(h / 4 * v)))
+    for v in [2, 1, 3] {
+        for u in [2, 1, 3] {
+            let px = x.saturating_add(w / 4 * u);
+            let py = y.saturating_add(h / 4 * v);
+            let hit = classify(px, py);
+            if summary.probe_points_tested == 0 {
+                summary.sample_point = [px, py];
+                summary.sample_hit_class = hit;
+            }
+            summary.probe_points_tested = summary.probe_points_tested.saturating_add(1);
+            match hit {
+                DesktopHitClass::TargetOrChild => return Ok(()),
+                DesktopHitClass::Null => {
+                    summary.null_hits = summary.null_hits.saturating_add(1);
+                }
+                DesktopHitClass::SameProcessOtherWindow => {
+                    summary.same_process_other_window_hits =
+                        summary.same_process_other_window_hits.saturating_add(1);
+                }
+                DesktopHitClass::ForeignProcessWindow => {
+                    summary.foreign_process_window_hits =
+                        summary.foreign_process_window_hits.saturating_add(1);
+                }
+            }
+        }
+    }
+    Err(summary)
+}
+
+#[cfg(test)]
+fn any_target_hit(bounds: [i32; 4], mut owns: impl FnMut(i32, i32) -> bool) -> bool {
+    probe_target_hits(bounds, |x, y| {
+        if owns(x, y) {
+            DesktopHitClass::TargetOrChild
+        } else {
+            DesktopHitClass::Null
+        }
     })
+    .is_ok()
 }
 
 pub(super) const VISIBLE_CAPTURE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
@@ -1708,7 +1941,12 @@ fn bitblt_desktop_region_sync(
         DwmFlush()
             .map_err(|error| capture_error(format!("synchronize desktop compositor: {error}")))?;
         let target = HWND(window_handle as usize as *mut _);
-        verify_desktop_target(target)?;
+        verify_desktop_target(
+            target,
+            process_id,
+            DesktopTargetVerificationPhase::BeforeReadback,
+            redacted_regions.len(),
+        )?;
         let screen_dc = GetDC(HWND(std::ptr::null_mut()));
         if screen_dc.0.is_null() {
             return Err(capture_error("acquire desktop device context"));
@@ -1782,7 +2020,12 @@ fn bitblt_desktop_region_sync(
             },
         );
         readback?;
-        verify_desktop_target(target)?;
+        verify_desktop_target(
+            target,
+            process_id,
+            DesktopTargetVerificationPhase::AfterReadback,
+            redacted_regions.len(),
+        )?;
         validate_exact_window_owner(process_id, window_handle)
             .map_err(|error| capture_error(error.to_string()))?;
         if !redacted_regions.is_empty() {

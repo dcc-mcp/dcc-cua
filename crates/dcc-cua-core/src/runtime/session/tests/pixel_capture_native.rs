@@ -917,6 +917,7 @@ fn retained_visibility_failure(
                 zero_area_status_mismatch: Some(true),
             },
         ),
+        desktop_target_failure: None,
     });
     sample
 }

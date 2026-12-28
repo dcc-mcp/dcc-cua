@@ -301,3 +301,100 @@ fn bounded_visible_capture_times_out_caps_in_flight_and_recovers() {
     );
     assert_eq!(TEST_IN_FLIGHT.load(Ordering::Acquire), 0);
 }
+
+#[rstest]
+fn probe_target_hits_classifies_all_miss_categories_without_leaking_identity() {
+    let mut visited = 0_u8;
+    let summary = super::probe_target_hits([-1000, 100, 800, 600], |x, y| {
+        let index = visited;
+        visited += 1;
+        match index {
+            0 => {
+                // First probe is always the exact center.
+                assert_eq!((x, y), (-600, 400));
+                super::DesktopHitClass::ForeignProcessWindow
+            }
+            1 | 2 => super::DesktopHitClass::SameProcessOtherWindow,
+            _ => super::DesktopHitClass::Null,
+        }
+    })
+    .expect_err("all 9 misses must reject");
+    assert_eq!(summary.probe_points_tested, 9);
+    assert_eq!(summary.target_or_child_hits, 0);
+    assert_eq!(summary.foreign_process_window_hits, 1);
+    assert_eq!(summary.same_process_other_window_hits, 2);
+    assert_eq!(summary.null_hits, 6);
+    assert_eq!(summary.sample_point, [-600, 400]);
+    assert_eq!(
+        summary.sample_hit_class,
+        super::DesktopHitClass::ForeignProcessWindow
+    );
+
+    let mut short_circuit_calls = 0_u8;
+    super::probe_target_hits([0, 0, 1600, 1000], |_, _| {
+        short_circuit_calls += 1;
+        if short_circuit_calls == 2 {
+            super::DesktopHitClass::TargetOrChild
+        } else {
+            super::DesktopHitClass::SameProcessOtherWindow
+        }
+    })
+    .expect("hit on second probe must succeed");
+    assert_eq!(short_circuit_calls, 2);
+}
+
+#[rstest]
+fn desktop_target_failure_diagnostic_is_sanitized_and_never_authorizes_input() {
+    let mut diagnostic = super::VisibleWindowCaptureDiagnostic::new(
+        super::VisibleWindowCaptureReason::TargetNotVisible,
+    );
+    diagnostic.target_bounds = Some([0, 0, 1920, 1080]);
+    diagnostic.desktop_target_failure = Some(super::DesktopTargetFailureDiagnostic {
+        phase: super::DesktopTargetVerificationPhase::BeforeReadback,
+        target_visible: true,
+        target_minimized: false,
+        target_cloaked: Some(0),
+        target_is_foreground: true,
+        foreground_same_process: Some(true),
+        root_occlusion_check: super::DesktopRootOcclusionCheck::Unobscured,
+        redacted_region_count: 0,
+        thread_dpi_context: super::NativeDpiContext::PerMonitorAwareV2,
+        target_dpi: 192,
+        virtual_desktop: [0, 0, 3840, 2160],
+        target_bounds: [0, 0, 1920, 1080],
+        target_inside_virtual_desktop: true,
+        probe_points_tested: 9,
+        target_or_child_hits: 0,
+        null_hits: 0,
+        same_process_other_window_hits: 3,
+        foreign_process_window_hits: 6,
+        sample_point: [960, 540],
+        sample_hit_class: super::DesktopHitClass::ForeignProcessWindow,
+        authorizes_capture_or_input: false,
+        readback_hit_test_required: true,
+    });
+    let value = serde_json::to_value(diagnostic).unwrap();
+    let detail = &value["desktop_target_failure"];
+    assert_eq!(detail["phase"], "before_readback");
+    assert_eq!(detail["target_dpi"], 192);
+    assert_eq!(detail["thread_dpi_context"], "per_monitor_aware_v2");
+    assert_eq!(detail["root_occlusion_check"], "unobscured");
+    assert_eq!(detail["sample_hit_class"], "foreign_process_window");
+    assert_eq!(detail["authorizes_capture_or_input"], false);
+    assert_eq!(detail["readback_hit_test_required"], true);
+    for forbidden in [
+        "title",
+        "window_title",
+        "hit_process_id",
+        "hit_window_handle",
+        "foreground_window_handle",
+        "foreground_process_id",
+        "executable",
+        "class_name",
+    ] {
+        assert!(
+            detail.get(forbidden).is_none(),
+            "unexpected unsanitized key: {forbidden}"
+        );
+    }
+}

@@ -288,6 +288,7 @@ fn rejected_fence_diagnostic_reaches_closed_error_details_with_original_refusal(
                 cloaked: Some(0),
                 os_error: None,
                 root_bounds_failure: None,
+                desktop_target_failure: None,
             },
         )),
     });

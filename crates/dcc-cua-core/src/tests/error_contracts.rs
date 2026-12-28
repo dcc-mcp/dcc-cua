@@ -655,6 +655,102 @@ fn root_bounds_failure_contract_has_only_closed_types(
     );
 }
 
+#[cfg(windows)]
+#[rstest]
+fn desktop_target_failure_native_to_public_mapping_is_lossless_and_fail_closed() {
+    use dcc_cua_platform_windows::{
+        DesktopHitClass, DesktopRootOcclusionCheck, DesktopTargetFailureDiagnostic,
+        DesktopTargetVerificationPhase, NativeDpiContext,
+    };
+    let native = DesktopTargetFailureDiagnostic {
+        phase: DesktopTargetVerificationPhase::AfterReadback,
+        target_visible: true,
+        target_minimized: false,
+        target_cloaked: Some(0),
+        target_is_foreground: false,
+        foreground_same_process: Some(false),
+        root_occlusion_check: DesktopRootOcclusionCheck::RedactedRegionsPresent,
+        redacted_region_count: 2,
+        thread_dpi_context: NativeDpiContext::PerMonitorAwareV2,
+        target_dpi: 192,
+        virtual_desktop: [0, 0, 3840, 2160],
+        target_bounds: [0, 0, 1920, 1080],
+        target_inside_virtual_desktop: true,
+        probe_points_tested: 9,
+        target_or_child_hits: 0,
+        null_hits: 1,
+        same_process_other_window_hits: 2,
+        foreign_process_window_hits: 6,
+        sample_point: [960, 540],
+        sample_hit_class: DesktopHitClass::SameProcessOtherWindow,
+        // Even if a caller passed true, mapping must force fail-closed false.
+        authorizes_capture_or_input: true,
+        readback_hit_test_required: true,
+    };
+    let public = crate::runtime::map_desktop_target_failure(native);
+    assert!(!public.authorizes_capture_or_input);
+    let encoded = serde_json::to_value(public).unwrap();
+    assert_eq!(encoded["phase"], "after_readback");
+    assert_eq!(encoded["root_occlusion_check"], "redacted_regions_present");
+    assert_eq!(encoded["redacted_region_count"], 2);
+    assert_eq!(encoded["thread_dpi_context"], "per_monitor_aware_v2");
+    assert_eq!(encoded["target_dpi"], 192);
+    assert_eq!(encoded["sample_hit_class"], "same_process_other_window");
+    assert_eq!(encoded["authorizes_capture_or_input"], false);
+    assert_eq!(encoded["readback_hit_test_required"], true);
+    assert_eq!(
+        serde_json::from_value::<crate::ComputerUseDesktopTargetFailureDiagnostic>(encoded)
+            .unwrap(),
+        public
+    );
+}
+
+#[rstest]
+#[case("phase", json!("PRIVATE_PHASE"))]
+#[case("root_occlusion_check", json!("PRIVATE_OCCLUSION"))]
+#[case("thread_dpi_context", json!("PRIVATE_DPI"))]
+#[case("sample_hit_class", json!("PRIVATE_TITLE"))]
+#[case("virtual_desktop", json!([0, 0, 1920]))]
+#[case("sample_point", json!([960]))]
+#[case("authorizes_capture_or_input", json!("false"))]
+fn desktop_target_failure_contract_has_only_closed_types(
+    #[case] field: &str,
+    #[case] invalid: serde_json::Value,
+) {
+    let mut value = json!({
+        "phase": "before_readback",
+        "target_visible": true,
+        "target_minimized": false,
+        "target_cloaked": 0,
+        "target_is_foreground": true,
+        "foreground_same_process": true,
+        "root_occlusion_check": "unobscured",
+        "redacted_region_count": 0,
+        "thread_dpi_context": "per_monitor_aware_v2",
+        "target_dpi": 192,
+        "virtual_desktop": [0, 0, 3840, 2160],
+        "target_bounds": [0, 0, 1920, 1080],
+        "target_inside_virtual_desktop": true,
+        "probe_points_tested": 9,
+        "target_or_child_hits": 0,
+        "null_hits": 0,
+        "same_process_other_window_hits": 3,
+        "foreign_process_window_hits": 6,
+        "sample_point": [960, 540],
+        "sample_hit_class": "foreign_process_window",
+        "authorizes_capture_or_input": false,
+        "readback_hit_test_required": true
+    });
+    assert!(
+        serde_json::from_value::<crate::ComputerUseDesktopTargetFailureDiagnostic>(value.clone())
+            .is_ok()
+    );
+    value[field] = invalid;
+    assert!(
+        serde_json::from_value::<crate::ComputerUseDesktopTargetFailureDiagnostic>(value).is_err()
+    );
+}
+
 #[rstest]
 fn fresh_observation_required_driver_code_maps_cleanly() {
     assert_eq!(

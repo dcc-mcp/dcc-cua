@@ -222,6 +222,7 @@ fn capture_popup_input_diagnostic(
         cloaked: None,
         os_error: None,
         root_bounds_failure: None,
+        desktop_target_failure: None,
     }
 }
 
