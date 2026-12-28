@@ -58,7 +58,7 @@ use resident_host::{doctor, host_doctor, host_list_apps, host_list_windows};
 use actions::{
     act, action_result_value, activate_window, desktop_act, friendly_action, invoke_menu,
     is_friendly_action, restore_activate_window, semantic_post_snapshot_value, set_window_frame,
-    snapshot_activation_result, snapshot_coordinate_space_value, verify_state,
+    snapshot_activation_result, snapshot_coordinate_space_value, terminate_app, verify_state,
     window_post_snapshot_value, zoom,
 };
 use bounded_jsonl::BoundedJsonlReader;
@@ -1895,28 +1895,6 @@ fn launch_request(flags: &[String]) -> ComputerUseLaunchRequest {
         creates_new_application_instance: launch_has_flag(flags, "--new-instance"),
         start_minimized: launch_has_flag(flags, "--start-minimized"),
     }
-}
-
-async fn terminate_app(
-    driver: &ComputerUseDriver,
-    flags: &[String],
-) -> Result<(), Box<dyn std::error::Error>> {
-    if !has_flag(flags, "--confirm") {
-        return Err(
-            "terminate requires --confirm because it force-closes the exact target process".into(),
-        );
-    }
-    let scope = select_scope(driver, flags).await?;
-    let app = application_label(flags);
-    let session_id = flag_value(flags, "--session").unwrap_or_else(|| "dcc-cua-cli".into());
-    let mut session = driver.session(scope, app, session_id)?;
-    session.start().await?;
-    let result = session.terminate_app().await;
-    if result.is_err() {
-        let _ = session.stop().await;
-    }
-    stdoutln!("{}", serde_json::to_string_pretty(&result?)?);
-    Ok(())
 }
 
 fn external_termination_runtime_requested(command: &str, flags: &[String]) -> bool {

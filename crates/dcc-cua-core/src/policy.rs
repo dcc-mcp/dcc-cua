@@ -1657,6 +1657,9 @@ pub(crate) fn classify_driver_failure(
         }
         "target_minimized" => ComputerUseErrorCode::TargetMinimized,
         "target_unavailable" | "missing_window" => ComputerUseErrorCode::TargetUnavailable,
+        "foreign_process_termination_denied" => {
+            ComputerUseErrorCode::ForeignProcessTerminationDenied
+        }
         "invalid_target" => ComputerUseErrorCode::InvalidTarget,
         "browser_refused"
         | "browser_scope_unavailable"

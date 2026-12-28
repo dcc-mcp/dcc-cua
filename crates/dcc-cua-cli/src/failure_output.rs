@@ -3,7 +3,8 @@
 use dcc_cua_client::HostClientError;
 use dcc_cua_core::{
     BoundsConfidence, ComputerUseError, ComputerUseErrorCode, ComputerUseErrorDetails,
-    ComputerUseLaunchFailureCategory, ObservationPoint, ObservationRect,
+    ComputerUseLaunchFailureCategory, ComputerUseTerminationDiagnostic,
+    ComputerUseTerminationFailureCategory, ObservationPoint, ObservationRect,
     observation_point_in_image,
 };
 use serde::Deserialize;
@@ -145,6 +146,55 @@ fn launch_failure(
                 "recovery_hint": recovery_hint,
                 "launch_error": source,
             }
+        }
+    })
+}
+
+fn termination_failure(diagnostic: ComputerUseTerminationDiagnostic) -> Value {
+    let (code, category, message, recheck_required, recovery_hint) = match diagnostic.category {
+        ComputerUseTerminationFailureCategory::OwnershipDenied => (
+            "foreign_process_termination_denied",
+            "ownership_denied",
+            "The target process is not owned by this runtime session, so termination was refused.",
+            vec!["session_ownership", "exact_pid_and_window_id"],
+            "Verify whether this task launched the target process. Do not widen the termination scope; close it cooperatively, use the original launching session label, or re-verify the exact PID and HWND before an explicitly acknowledged external termination.",
+        ),
+        ComputerUseTerminationFailureCategory::SelectorAmbiguous => (
+            "ambiguous_window_selector",
+            "selector_ambiguous",
+            "Multiple live windows matched the selector, so termination was refused.",
+            vec!["exact_pid_and_window_id", "live_window_inventory"],
+            "Refresh the window list and supply both the exact --pid and --window-id for the single target window; do not widen the termination scope.",
+        ),
+        ComputerUseTerminationFailureCategory::TargetDisappeared => (
+            "missing_window",
+            "target_disappeared",
+            "No live window matched the exact target selector, so termination was not performed.",
+            vec!["live_window_inventory", "exact_pid_and_window_id"],
+            "Refresh the window list to verify whether the target already exited or its PID/HWND changed; do not widen the termination scope.",
+        ),
+        ComputerUseTerminationFailureCategory::TerminationFailed => (
+            "input_failed",
+            "termination_failed",
+            "The termination call failed after target checks.",
+            vec!["exact_pid_and_window_id", "process_state"],
+            "Re-verify the exact PID, HWND, and live process state before retrying; do not widen the termination scope.",
+        ),
+    };
+    let mut details = serde_json::Map::new();
+    details.insert("category".into(), json!(category));
+    details.insert("recheck_required".into(), json!(recheck_required));
+    details.insert("widen_scope_recommended".into(), json!(false));
+    details.insert("recovery_hint".into(), json!(recovery_hint));
+    if let Some(count) = diagnostic.matched_window_count {
+        details.insert("matched_window_count".into(), json!(count));
+    }
+    json!({
+        "success": false,
+        "error": {
+            "code": code,
+            "message": message,
+            "details": Value::Object(details),
         }
     })
 }
@@ -334,6 +384,25 @@ pub(super) fn fatal_error_value(error: &(dyn std::error::Error + 'static)) -> Va
         if error.code == ComputerUseErrorCode::FreshObservationRequired {
             return crate::lifetime_diagnostics::one_shot_failure("fresh_observation_required")
                 .expect("fresh observation required has fixed guidance");
+        }
+        if let Some(termination) = error
+            .details
+            .as_ref()
+            .and_then(|details| details.termination)
+        {
+            return termination_failure(termination);
+        }
+        if error.code == ComputerUseErrorCode::ForeignProcessTerminationDenied {
+            return termination_failure(ComputerUseTerminationDiagnostic {
+                category: ComputerUseTerminationFailureCategory::OwnershipDenied,
+                matched_window_count: None,
+            });
+        }
+        if error.code == ComputerUseErrorCode::AmbiguousWindowSelector {
+            return termination_failure(ComputerUseTerminationDiagnostic {
+                category: ComputerUseTerminationFailureCategory::SelectorAmbiguous,
+                matched_window_count: None,
+            });
         }
         if error.code != ComputerUseErrorCode::UserInterrupted
             && let Some(category) = error

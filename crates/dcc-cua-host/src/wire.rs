@@ -30,6 +30,9 @@ pub(super) fn error_code(error: &HostError) -> &'static str {
             ComputerUseErrorCode::InvalidTarget => "invalid_target",
             ComputerUseErrorCode::TargetMinimized => "target_minimized",
             ComputerUseErrorCode::TargetUnavailable => "target_unavailable",
+            ComputerUseErrorCode::ForeignProcessTerminationDenied => {
+                "foreign_process_termination_denied"
+            }
             ComputerUseErrorCode::TargetModalChanged => "target_modal_changed",
             ComputerUseErrorCode::BrowserRefused => "browser_refused",
             ComputerUseErrorCode::ClipboardRefused => "clipboard_refused",
@@ -45,6 +48,7 @@ pub(super) fn error_code(error: &HostError) -> &'static str {
             ComputerUseErrorCode::InvalidAction => "invalid_request",
             ComputerUseErrorCode::UnsupportedAction => "unsupported_action",
             ComputerUseErrorCode::MissingWindow => "target_unavailable",
+            ComputerUseErrorCode::AmbiguousWindowSelector => "ambiguous_window_selector",
             ComputerUseErrorCode::BackendUnavailable => "backend_unavailable",
             ComputerUseErrorCode::OverlayExclusionUnavailable => "overlay_exclusion_unavailable",
             ComputerUseErrorCode::NoAccessibilityProvider => "no_accessibility_provider",

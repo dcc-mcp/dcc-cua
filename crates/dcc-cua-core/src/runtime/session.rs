@@ -1909,10 +1909,14 @@ impl ComputerUseSession {
     /// operation that requires an explicit Host grant.
     pub async fn terminate_app(&mut self) -> ComputerUseResult<Value> {
         self.ensure_active()?;
-        let target = self.revalidate_observed_target().await?;
+        let target = self
+            .revalidate_observed_target()
+            .await
+            .map_err(classify_terminate_error)?;
         let termination = self
             .call_bound_tool_value("kill_app", json!({"pid": target.pid}))
-            .await?;
+            .await
+            .map_err(classify_terminate_error)?;
         let cleanup = self.stop().await?;
         Ok(json!({
             "success": true,
@@ -1956,18 +1960,27 @@ impl ComputerUseSession {
             .into_iter()
             .filter(|row| self.scope.matches(row))
             .collect::<Vec<_>>();
-        if matches.len() != 1 {
-            return Err(ComputerUseError::new(
+        match matches.len() {
+            1 => {
+                let target = matches.into_iter().next().expect("one match");
+                self.validate_target_policy(&target)?;
+                Ok(target)
+            }
+            0 => Err(ComputerUseError::new(
                 ComputerUseErrorCode::MissingWindow,
+                "expected one scoped window, found 0",
+            )),
+            count => Err(ComputerUseError::new(
+                ComputerUseErrorCode::AmbiguousWindowSelector,
                 format!(
-                    "expected exactly one scoped window, found {}",
-                    matches.len()
+                    "expected exactly one scoped window, found {count}; supply exact --pid and --window-id without widening scope"
                 ),
-            ));
+            )
+            .with_termination_diagnostic(
+                ComputerUseTerminationFailureCategory::SelectorAmbiguous,
+                Some(count),
+            )),
         }
-        let target = matches.into_iter().next().expect("one match");
-        self.validate_target_policy(&target)?;
-        Ok(target)
     }
 
     pub(super) async fn revalidate_target(&self) -> ComputerUseResult<WindowTarget> {

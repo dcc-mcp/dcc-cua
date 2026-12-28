@@ -1,4 +1,30 @@
 use super::*;
+use dcc_cua_core::classify_terminate_error;
+
+pub(super) async fn terminate_app(
+    driver: &ComputerUseDriver,
+    flags: &[String],
+) -> Result<(), Box<dyn std::error::Error>> {
+    if !has_flag(flags, "--confirm") {
+        return Err(
+            "terminate requires --confirm because it force-closes the exact target process".into(),
+        );
+    }
+    let scope = select_scope(driver, flags).await?;
+    let app = application_label(flags);
+    let session_id = flag_value(flags, "--session").unwrap_or_else(|| "dcc-cua-cli".into());
+    let mut session = driver.session(scope, app, session_id)?;
+    session.start().await.map_err(classify_terminate_error)?;
+    let result = session
+        .terminate_app()
+        .await
+        .map_err(classify_terminate_error);
+    if result.is_err() {
+        let _ = session.stop().await;
+    }
+    stdoutln!("{}", serde_json::to_string_pretty(&result?)?);
+    Ok(())
+}
 
 /// Buddy lifecycle must follow the CLI-visible success contract. A menu call
 /// returns `Ok` even when its JSON says `success: false` (refused/partial), so

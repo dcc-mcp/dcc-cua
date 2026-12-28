@@ -767,9 +767,11 @@ pub enum ComputerUseErrorCode {
     ClipboardRefused,
     RecordingRefused,
     MissingWindow,
+    AmbiguousWindowSelector,
     InvalidTarget,
     TargetMinimized,
     TargetUnavailable,
+    ForeignProcessTerminationDenied,
     /// A same-process owned window has taken over foreground input from the
     /// exact granted HWND. Callers must explicitly rebind to the suggested
     /// window; the runtime never widens the target implicitly.
@@ -851,6 +853,23 @@ pub struct ComputerUseLaunchDiagnostic {
     pub category: ComputerUseLaunchFailureCategory,
 }
 
+/// Closed, content-free diagnostics for the application termination path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ComputerUseTerminationFailureCategory {
+    OwnershipDenied,
+    SelectorAmbiguous,
+    TargetDisappeared,
+    TerminationFailed,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComputerUseTerminationDiagnostic {
+    pub category: ComputerUseTerminationFailureCategory,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub matched_window_count: Option<usize>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ComputerUseErrorDetails {
     /// Incomplete discovery candidates are diagnostic only, never target authority.
@@ -862,6 +881,9 @@ pub struct ComputerUseErrorDetails {
     /// Closed diagnostic category for a failed dedicated application launch.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub launch: Option<ComputerUseLaunchDiagnostic>,
+    /// Closed diagnostic category for a failed application termination attempt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub termination: Option<ComputerUseTerminationDiagnostic>,
     /// Runtime-owned acknowledgement for cleanup after a failed session start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_cleanup_confirmed: Option<bool>,
@@ -1211,6 +1233,49 @@ impl ComputerUseError {
         self.details.get_or_insert_default().launch =
             Some(ComputerUseLaunchDiagnostic { category });
         self
+    }
+
+    pub fn with_termination_diagnostic(
+        mut self,
+        category: ComputerUseTerminationFailureCategory,
+        matched_window_count: Option<usize>,
+    ) -> Self {
+        self.details.get_or_insert_default().termination = Some(ComputerUseTerminationDiagnostic {
+            category,
+            matched_window_count,
+        });
+        self
+    }
+}
+
+/// Attach a closed termination diagnostic category without weakening identity or ownership codes.
+pub fn classify_terminate_error(error: ComputerUseError) -> ComputerUseError {
+    if error
+        .details
+        .as_ref()
+        .and_then(|details| details.termination.as_ref())
+        .is_some()
+    {
+        return error;
+    }
+    let category = match error.code {
+        ComputerUseErrorCode::ForeignProcessTerminationDenied => {
+            Some(ComputerUseTerminationFailureCategory::OwnershipDenied)
+        }
+        ComputerUseErrorCode::AmbiguousWindowSelector => {
+            Some(ComputerUseTerminationFailureCategory::SelectorAmbiguous)
+        }
+        ComputerUseErrorCode::MissingWindow | ComputerUseErrorCode::TargetUnavailable => {
+            Some(ComputerUseTerminationFailureCategory::TargetDisappeared)
+        }
+        ComputerUseErrorCode::InputFailed => {
+            Some(ComputerUseTerminationFailureCategory::TerminationFailed)
+        }
+        _ => None,
+    };
+    match category {
+        Some(category) => error.with_termination_diagnostic(category, None),
+        None => error,
     }
 }
 
