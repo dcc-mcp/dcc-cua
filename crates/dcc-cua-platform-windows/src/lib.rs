@@ -38,6 +38,8 @@ mod occlusion;
 #[cfg(windows)]
 mod physical_input_fence;
 #[cfg(windows)]
+mod pointer_observer;
+#[cfg(windows)]
 mod print_window;
 #[cfg(windows)]
 pub mod probe_client;
@@ -130,6 +132,12 @@ pub use physical_input_fence::{
     send_guarded_keypress, send_guarded_modified_drag, send_guarded_modified_scroll,
     send_guarded_move, send_guarded_scroll, send_guarded_text, send_guarded_text_with_delay,
     valid_pointer_modifiers,
+};
+#[cfg(windows)]
+pub use pointer_observer::{
+    ObservedPointerActivity, PointerActivityKind, PointerButton, PointerButtonMask,
+    PointerEventProvenance, PointerObserverError, WindowsPointerObserver, classify_mouse_message,
+    classify_provenance, controller_pointer_provenance_tag,
 };
 #[cfg(windows)]
 pub use print_window::{PrintWindowCapture, PrintWindowCaptureError, capture_print_window};
