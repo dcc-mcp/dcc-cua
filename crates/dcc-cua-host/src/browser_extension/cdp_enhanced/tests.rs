@@ -211,10 +211,7 @@ async fn execute_round_trips_valid_cdp_enhanced_commands(
 }
 
 #[rstest]
-#[case(
-    "enhanced_mode_not_enabled",
-    "enhanced same-origin lease is not enabled for this origin"
-)]
+#[case("enhanced_mode_not_enabled", "enhanced lease not enabled")]
 #[case("paused_by_human", "automation paused by human")]
 #[tokio::test]
 async fn execute_preserves_typed_extension_refusals_verbatim(
