@@ -39,17 +39,27 @@ fn owned_browser_semantic_recording_enforces_grant_and_runtime_boundaries() {
             request_digest: "digest".into(),
         };
 
-    let make_grant = |allow_recording: bool, recording_output_dir: Option<&str>| -> TaskGrant {
-        serde_json::from_value(json!({
+    let make_grant = |owned_browser_launch: bool,
+                      allow_recording: bool,
+                      recording_output_dir: Option<&str>,
+                      showcase_output_dir: Option<&str>|
+     -> TaskGrant {
+        let mut value = json!({
             "task_grant_id": "grant-1",
             "application_label": "owned browser",
             "observation_mode": "semantic",
-            "process_id": 42,
-            "window_handle": 77,
             "allow_recording": allow_recording,
             "recording_output_dir": recording_output_dir,
-        }))
-        .unwrap()
+            "showcase_output_dir": showcase_output_dir,
+        });
+        if owned_browser_launch {
+            value["owned_browser_launch"] =
+                json!({"browser": "chromium", "profile": "isolated_new"});
+        } else {
+            value["process_id"] = json!(42);
+            value["window_handle"] = json!(77);
+        }
+        serde_json::from_value(value).unwrap()
     };
 
     let recording_methods = vec![
@@ -61,7 +71,7 @@ fn owned_browser_semantic_recording_enforces_grant_and_runtime_boundaries() {
 
     // Ordinary owned-browser semantic task WITHOUT recording must remain allowed.
     let plain_lease = base_lease(true, None, vec!["browser_snapshot".into()]);
-    let plain_grant = make_grant(false, None);
+    let plain_grant = make_grant(true, false, None, None);
     crate::task_authorization_scope::validate_grant_against_task_authorization(
         &plain_grant,
         &plain_lease,
@@ -71,29 +81,52 @@ fn owned_browser_semantic_recording_enforces_grant_and_runtime_boundaries() {
     // Owned-browser semantic task WITH recording requires explicit permission,
     // matching immutable output directory, and full lifecycle methods.
     let rec_lease = base_lease(true, Some(output.clone()), recording_methods.clone());
-    let rec_grant = make_grant(true, Some(&output));
+    let rec_grant = make_grant(true, true, Some(&output), None);
     crate::task_authorization_scope::validate_grant_against_task_authorization(
         &rec_grant, &rec_lease,
     )
     .expect("authorized owned-browser semantic recording should succeed");
 
+    // Caller omitting owned_browser_launch with self-selected PID/HWND must be rejected.
     assert!(
         crate::task_authorization_scope::validate_grant_against_task_authorization(
-            &make_grant(false, Some(&output)),
+            &make_grant(false, true, Some(&output), None),
+            &rec_lease,
+        )
+        .is_err()
+    );
+    // Automatic showcase_output_dir cannot bypass the authorized recording directory.
+    assert!(
+        crate::task_authorization_scope::validate_grant_against_task_authorization(
+            &make_grant(true, true, Some(&output), Some(&outside)),
             &rec_lease,
         )
         .is_err()
     );
     assert!(
         crate::task_authorization_scope::validate_grant_against_task_authorization(
-            &make_grant(true, Some(&outside)),
+            &make_grant(true, true, Some(&output), Some(&output)),
             &rec_lease,
         )
         .is_err()
     );
     assert!(
         crate::task_authorization_scope::validate_grant_against_task_authorization(
-            &make_grant(true, None),
+            &make_grant(true, false, Some(&output), None),
+            &rec_lease,
+        )
+        .is_err()
+    );
+    assert!(
+        crate::task_authorization_scope::validate_grant_against_task_authorization(
+            &make_grant(true, true, Some(&outside), None),
+            &rec_lease,
+        )
+        .is_err()
+    );
+    assert!(
+        crate::task_authorization_scope::validate_grant_against_task_authorization(
+            &make_grant(true, true, None, None),
             &base_lease(true, None, recording_methods.clone()),
         )
         .is_err()
@@ -113,7 +146,7 @@ fn owned_browser_semantic_recording_enforces_grant_and_runtime_boundaries() {
     // Non-owned-browser semantic recording remains denied.
     assert!(
         crate::task_authorization_scope::validate_grant_against_task_authorization(
-            &rec_grant,
+            &make_grant(false, true, Some(&output), None),
             &base_lease(false, Some(output.clone()), recording_methods),
         )
         .is_err()

@@ -313,7 +313,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                     }}
                 }, {
                     "if": {"required":["allow_recording","owned_browser_launch"],"properties":{"allow_recording":{"const":true}}},
-                    "then": {"required":["observation_mode"],"properties":{
+                    "then": {"properties":{
                         "observation_mode":{"const":"semantic"},"surface":{"const":"browser"},"allowed_methods":{"allOf":[
                             {"contains":{"const":"recording_start"}},
                             {"contains":{"const":"recording_state"}},

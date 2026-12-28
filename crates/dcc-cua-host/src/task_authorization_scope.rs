@@ -103,6 +103,11 @@ pub(crate) fn validate_grant_against_task_authorization(
             "capture preparation must exactly derive from its trusted pixels_only lease permission",
         ));
     }
+    if lease.owned_browser != grant.owned_browser_launch.is_some() {
+        return Err(browser_scope_denied(
+            "owned-browser authorization lease must match an owned_browser_launch grant",
+        ));
+    }
     let recording_requested = grant.allow_recording
         || grant.recording_output_dir.is_some()
         || lease.recording_output_dir.is_some();
@@ -119,6 +124,7 @@ pub(crate) fn validate_grant_against_task_authorization(
     }
     if browser_recording {
         if !grant.allow_recording
+            || grant.showcase_output_dir.is_some()
             || grant.recording_output_dir != lease.recording_output_dir
             || lease.recording_output_dir.is_none()
             || !["recording_start", "recording_state", "recording_stop"]
@@ -131,7 +137,7 @@ pub(crate) fn validate_grant_against_task_authorization(
                 })
         {
             return Err(browser_scope_denied(
-                "owned-browser recording requires explicit permission, an immutable output directory, and the complete recording lifecycle",
+                "owned-browser recording requires explicit permission, no automatic showcase output, an immutable output directory, and the complete recording lifecycle",
             ));
         }
     } else if grant.observation_mode != crate::TaskObservationMode::PixelsOnly
