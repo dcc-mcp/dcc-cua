@@ -193,8 +193,8 @@ fn two_windows_inventory(pid: u32, hwnd_a: u64, hwnd_b: u64) -> Value {
             "title": "Fixture Main Window",
             "app_name": "TwoWindowFixture",
             "is_on_screen": true,
-            "is_minimized": false,
-            "bounds": [100, 100, 400, 300]
+            "minimized": false,
+            "bounds": { "x": 100, "y": 100, "width": 400, "height": 300 }
         },
         {
             "pid": pid,
@@ -202,8 +202,8 @@ fn two_windows_inventory(pid: u32, hwnd_a: u64, hwnd_b: u64) -> Value {
             "title": "Fixture Auxiliary Window",
             "app_name": "TwoWindowFixture",
             "is_on_screen": true,
-            "is_minimized": false,
-            "bounds": [160, 160, 220, 140]
+            "minimized": false,
+            "bounds": { "x": 160, "y": 160, "width": 220, "height": 140 }
         }
     ])
 }
