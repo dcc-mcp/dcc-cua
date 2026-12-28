@@ -621,7 +621,10 @@ fn fully_masked_or_transparent_guide_layer_reports_missing_instead_of_included()
         is_revoked: &|| false,
     })
     .expect("visible stroke composes cleanly");
-    assert_eq!(visible.metadata.layers.status, LayerInclusionStatus::Included);
+    assert_eq!(
+        visible.metadata.layers.status,
+        LayerInclusionStatus::Included
+    );
     assert_eq!(visible.metadata.annotation_sequence, Some(9));
     assert_ne!(visible.bgra, clean);
 

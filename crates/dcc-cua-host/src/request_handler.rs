@@ -1221,48 +1221,46 @@ async fn handle_request_inner(
                 "window_title": screenshot.observation.window_title,
             });
             let fallback_timestamp_unix_ms = crate::task_authorization::unix_time_millis();
-            let (image_data, scoped_frame_meta) =
-                if let Some(ref guide_request) = scoped_frame
-                    && guide_request.purpose == dcc_cua_core::ScopedFramePurpose::Presentation
-                    && let Some(meta) = snapshot_scoped_frame_metadata(
+            let (image_data, scoped_frame_meta) = if let Some(ref guide_request) = scoped_frame
+                && guide_request.purpose == dcc_cua_core::ScopedFramePurpose::Presentation
+                && let Some(meta) = snapshot_scoped_frame_metadata(
+                    &screenshot.observation,
+                    host.allow_live_observation,
+                    fallback_timestamp_unix_ms,
+                ) {
+                let target = dcc_cua_core::ScopedTargetSnapshot {
+                    process_id: meta.target_process_id,
+                    window_handle: meta.target_window_handle,
+                    generation: meta.target_generation,
+                    bounds: screenshot.observation.source_rect,
+                    dpi: meta.coordinate_mapping.dpi,
+                };
+                match dcc_cua_core::compose_scoped_presentation_png(
+                    &screenshot.data,
+                    dcc_cua_core::ScopedFrameSource::Snapshot,
+                    meta.timestamp_unix_ms,
+                    meta.sequence,
+                    &target,
+                    &meta.capabilities,
+                    guide_request,
+                ) {
+                    Ok((composed_png, composed_meta)) => (composed_png, Some(composed_meta)),
+                    Err(error) => {
+                        return Err(HostError::Protocol(format!(
+                            "invalid presentation guide frame: {error}"
+                        )));
+                    }
+                }
+            } else {
+                (
+                    screenshot.data,
+                    snapshot_scoped_frame_metadata(
                         &screenshot.observation,
                         host.allow_live_observation,
                         fallback_timestamp_unix_ms,
-                    )
-                {
-                    let target = dcc_cua_core::ScopedTargetSnapshot {
-                        process_id: meta.target_process_id,
-                        window_handle: meta.target_window_handle,
-                        generation: meta.target_generation,
-                        bounds: screenshot.observation.source_rect,
-                        dpi: meta.coordinate_mapping.dpi,
-                    };
-                    match dcc_cua_core::compose_scoped_presentation_png(
-                        &screenshot.data,
-                        dcc_cua_core::ScopedFrameSource::Snapshot,
-                        meta.timestamp_unix_ms,
-                        meta.sequence,
-                        &target,
-                        &meta.capabilities,
-                        guide_request,
-                    ) {
-                        Ok((composed_png, composed_meta)) => (composed_png, Some(composed_meta)),
-                        Err(error) => {
-                            return Err(HostError::Protocol(format!(
-                                "invalid presentation guide frame: {error}"
-                            )));
-                        }
-                    }
-                } else {
-                    (
-                        screenshot.data,
-                        snapshot_scoped_frame_metadata(
-                            &screenshot.observation,
-                            host.allow_live_observation,
-                            fallback_timestamp_unix_ms,
-                        ),
-                    )
-                };
+                    ),
+                )
+            };
             let prepared = match action_response::snapshot_image_transport(
                 image_data,
                 &screenshot.observation,
