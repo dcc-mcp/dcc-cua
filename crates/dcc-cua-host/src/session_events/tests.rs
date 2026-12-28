@@ -302,6 +302,55 @@ fn minimized_then_restored_uses_the_same_bounded_sequence_and_never_auto_inputs(
 }
 
 #[rstest]
+fn user_foreground_takeover_emits_pause_and_safe_resume_events() {
+    let target = ComputerUseInputTarget {
+        session_id: "session-takeover".into(),
+        process_id: 42,
+        window_handle: 77,
+    };
+    let mut events = SessionEventQueue::new_with_restore_capability(
+        target,
+        readiness(ComputerUseInputStatus::Ready, "ready"),
+        foreground_target(true),
+        true,
+        100,
+    );
+
+    let lost = events
+        .observe_target(foreground_target(false), 200)
+        .expect("foreground loss event");
+    assert!(!events.target_state().foreground);
+    let restored = events
+        .observe_target(foreground_target(true), 300)
+        .expect("foreground restoration event");
+
+    let ComputerUseSessionEventEnvelope::Target(lost) = lost else {
+        panic!("expected target event")
+    };
+    assert_eq!(
+        lost.kind,
+        ComputerUseSessionTargetEventKind::TargetForegroundLost
+    );
+    assert!(lost.continuation_requirements.is_none());
+
+    let ComputerUseSessionEventEnvelope::Target(restored) = restored else {
+        panic!("expected target event")
+    };
+    assert_eq!(
+        restored.kind,
+        ComputerUseSessionTargetEventKind::TargetForegroundRestored
+    );
+    let continuation = restored
+        .continuation_requirements
+        .as_ref()
+        .expect("foreground restoration advertises safe continuation");
+    assert!(!continuation.automatic_input);
+    assert!(continuation.exact_target_revalidation);
+    assert!(continuation.fresh_observation);
+    assert_eq!(events.page_after(1, false).events.len(), 2);
+}
+
+#[rstest]
 fn non_exact_grant_does_not_advertise_the_exact_restore_operation() {
     let mut events = SessionEventQueue::new_with_restore_capability(
         ComputerUseInputTarget {
@@ -337,5 +386,20 @@ fn target_availability(status: ComputerUseTargetStatus) -> ComputerUseTargetAvai
         visible: status == ComputerUseTargetStatus::Available,
         minimized: status == ComputerUseTargetStatus::Minimized,
         foreground: status == ComputerUseTargetStatus::Available,
+    }
+}
+
+fn foreground_target(foreground: bool) -> ComputerUseTargetAvailability {
+    ComputerUseTargetAvailability {
+        status: ComputerUseTargetStatus::Available,
+        code: if foreground {
+            "target_available"
+        } else {
+            "target_not_foreground"
+        }
+        .into(),
+        visible: true,
+        minimized: false,
+        foreground,
     }
 }
