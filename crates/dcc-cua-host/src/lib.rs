@@ -2008,45 +2008,6 @@ fn find_elements(root: &Value, query: &FindQuery, max_results: usize) -> Vec<Val
         .collect()
 }
 
-fn wait_condition_matches(root: &Value, condition: &WaitCondition) -> bool {
-    if condition.kind == "target_foreground" {
-        return root["foreground"].as_bool() == Some(true)
-            || root["is_foreground"].as_bool() == Some(true);
-    }
-    root["elements"].as_array().is_some_and(|elements| {
-        elements.iter().any(|element| {
-            if let Some(index) = condition.element_index {
-                let actual = element["element_index"]
-                    .as_u64()
-                    .or_else(|| element["index"].as_u64());
-                if actual != Some(u64::from(index)) {
-                    return false;
-                }
-            }
-            match condition.kind.as_str() {
-                "element_present" => true,
-                "text_contains" => condition.text.as_deref().is_some_and(|expected| {
-                    ["name", "label", "title", "text", "value"]
-                        .iter()
-                        .filter_map(|field| element[*field].as_str())
-                        .any(|actual| actual.contains(expected))
-                }),
-                "text_equals" => condition.text.as_deref().is_some_and(|expected| {
-                    ["name", "label", "title", "text"]
-                        .iter()
-                        .filter_map(|field| element[*field].as_str())
-                        .any(|actual| actual == expected)
-                }),
-                "value_equals" => condition
-                    .value
-                    .as_deref()
-                    .is_some_and(|expected| element["value"].as_str() == Some(expected)),
-                _ => false,
-            }
-        })
-    })
-}
-
 async fn authorized_session<'a>(
     sessions: &'a mut HashMap<String, HostSession>,
     session_id: &str,

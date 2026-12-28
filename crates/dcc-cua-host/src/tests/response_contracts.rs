@@ -1,6 +1,7 @@
 use rstest::rstest;
 
 use super::*;
+use crate::wait::wait_condition_matches;
 
 #[rstest]
 fn only_stateless_discovery_uses_parallel_dispatch() {

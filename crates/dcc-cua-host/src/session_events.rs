@@ -23,10 +23,20 @@ pub(super) fn input_readiness_sample() -> (ComputerUseInputReadiness, u64) {
 pub(super) fn refresh_target_availability(
     queue: &mut SessionInputEventQueue,
     availability: ComputerUseTargetAvailability,
+) -> Option<ComputerUseSessionTargetEventKind> {
+    match queue.observe_target(availability, observed_at_millis())? {
+        ComputerUseSessionEventEnvelope::Target(event) => Some(event.kind),
+        ComputerUseSessionEventEnvelope::Input(_) => None,
+    }
+}
+
+pub(super) fn target_event_invalidates_observations(
+    kind: ComputerUseSessionTargetEventKind,
 ) -> bool {
-    queue
-        .observe_target(availability, observed_at_millis())
-        .is_some()
+    !matches!(
+        kind,
+        ComputerUseSessionTargetEventKind::TargetForegroundRestored
+    )
 }
 
 pub(super) struct SessionEventQueue {
