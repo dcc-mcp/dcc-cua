@@ -373,16 +373,22 @@ async fn external_pixels_only_cli_covers_provider_free_capture_failure_and_clean
             "message":"Exact-window capture was refused; see the content-free native proof details.",
             "details":{"capture":blocked_capture, "whole_desktop_fallback":false}
         }});
-        let target_not_visible = json!({"success":false, "error":{
-            "code":"capture_failed",
-            "message":"Exact-window capture was refused; see the content-free native proof details.",
-            "details":{"capture":{
-                "stage":"visible_desktop_proof", "reason":"target_not_visible",
-                "target_process_id":pid, "target_window_handle":fixture.target
-            }, "whole_desktop_fallback":false}
-        }});
+        let is_safe_target_not_visible = actual["success"] == false
+            && actual["error"]["code"] == "capture_failed"
+            && actual["error"]["message"]
+                == "Exact-window capture was refused; see the content-free native proof details."
+            && actual["error"]["details"]["whole_desktop_fallback"] == false
+            && actual["error"]["details"]
+                .as_object()
+                .is_some_and(|details| details.len() == 2)
+            && is_valid_target_not_visible_capture(
+                &actual["error"]["details"]["capture"],
+                pid,
+                fixture.target,
+                target_bounds,
+            );
         assert!(
-            actual == root_overlap || actual == target_not_visible,
+            actual == root_overlap || is_safe_target_not_visible,
             "unexpected safe capture refusal: {actual}"
         );
         assert_eq!(
@@ -560,12 +566,14 @@ async fn external_pixels_only_cli_covers_provider_free_capture_failure_and_clean
                 .and_then(|details| details.capture.as_ref())
                 .expect("same-proof blocked-capture diagnostic");
             let actual = serde_json::to_value(capture).unwrap();
-            let target_not_visible = json!({
-                "stage":"visible_desktop_proof", "reason":"target_not_visible",
-                "target_process_id":pid, "target_window_handle":fixture.target
-            });
             assert!(
-                actual == blocked_capture || actual == target_not_visible,
+                actual == blocked_capture
+                    || is_valid_target_not_visible_capture(
+                        &actual,
+                        pid,
+                        fixture.target,
+                        target_bounds
+                    ),
                 "unexpected safe session capture refusal: {actual}"
             );
         }
@@ -621,4 +629,99 @@ async fn external_pixels_only_cli_covers_provider_free_capture_failure_and_clean
     owned_indicator_input::verify(&fixture, &driver).await;
     window_layout::verify(&fixture, &driver).await;
     native_menu_dismiss::verify(&binary, &fixture);
+}
+
+fn is_valid_target_not_visible_capture(
+    capture: &Value,
+    pid: u32,
+    target: u64,
+    expected_bounds: [i32; 4],
+) -> bool {
+    let Some(object) = capture.as_object() else {
+        return false;
+    };
+    let allowed_keys = [
+        "stage",
+        "reason",
+        "target_process_id",
+        "target_window_handle",
+        "cloaked",
+        "target_bounds",
+        "desktop_target_failure",
+    ];
+    if object
+        .keys()
+        .any(|key| !allowed_keys.contains(&key.as_str()))
+    {
+        return false;
+    }
+    if object.get("stage").and_then(Value::as_str) != Some("visible_desktop_proof")
+        || object.get("reason").and_then(Value::as_str) != Some("target_not_visible")
+        || object.get("target_process_id").and_then(Value::as_u64) != Some(u64::from(pid))
+        || object.get("target_window_handle").and_then(Value::as_u64) != Some(target)
+    {
+        return false;
+    }
+    if let Some(cloaked) = object.get("cloaked")
+        && cloaked.as_u64() != Some(0)
+    {
+        return false;
+    }
+    if let Some(bounds) = object.get("target_bounds")
+        && *bounds != json!(expected_bounds)
+    {
+        return false;
+    }
+    if let Some(detail) = object.get("desktop_target_failure") {
+        let Some(detail) = detail.as_object() else {
+            return false;
+        };
+        let forbidden_keys = [
+            "title",
+            "window_title",
+            "hit_process_id",
+            "hit_window_handle",
+            "foreground_window_handle",
+            "foreground_process_id",
+            "executable",
+            "class_name",
+        ];
+        if forbidden_keys.iter().any(|key| detail.contains_key(*key)) {
+            return false;
+        }
+        let phase_ok = matches!(
+            detail.get("phase").and_then(Value::as_str),
+            Some("before_readback" | "after_readback")
+        );
+        let probe_tested = detail.get("probe_points_tested").and_then(Value::as_u64);
+        let null_hits = detail.get("null_hits").and_then(Value::as_u64);
+        let same_process_hits = detail
+            .get("same_process_other_window_hits")
+            .and_then(Value::as_u64);
+        let foreign_hits = detail
+            .get("foreign_process_window_hits")
+            .and_then(Value::as_u64);
+        let counts_ok = match (probe_tested, null_hits, same_process_hits, foreign_hits) {
+            (Some(tested), Some(nulls), Some(same), Some(foreign)) => {
+                tested > 0 && tested == nulls + same + foreign
+            }
+            _ => false,
+        };
+        if !phase_ok
+            || !counts_ok
+            || detail.get("target_or_child_hits").and_then(Value::as_u64) != Some(0)
+            || detail.get("target_bounds") != Some(&json!(expected_bounds))
+            || detail
+                .get("authorizes_capture_or_input")
+                .and_then(Value::as_bool)
+                != Some(false)
+            || detail
+                .get("readback_hit_test_required")
+                .and_then(Value::as_bool)
+                != Some(true)
+        {
+            return false;
+        }
+    }
+    true
 }
