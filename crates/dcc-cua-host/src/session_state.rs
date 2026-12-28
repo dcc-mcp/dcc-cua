@@ -629,14 +629,16 @@ impl HostSession {
         &mut self,
         availability: ComputerUseTargetAvailability,
     ) -> bool {
-        let transitioned = crate::session_events::refresh_target_availability(
+        let Some(kind) = crate::session_events::refresh_target_availability(
             &mut self.input_events,
             availability,
-        );
-        if transitioned {
+        ) else {
+            return false;
+        };
+        if crate::session_events::target_event_invalidates_observations(kind) {
             self.invalidate_action_observations();
         }
-        transitioned
+        true
     }
 
     pub(super) fn observe_target_state(&mut self, state: &Value) -> bool {
@@ -645,11 +647,13 @@ impl HostSession {
             .get("menu_dismiss_window_state_id")
             .and_then(Value::as_str)
         {
-            let transitioned = crate::session_events::refresh_target_availability(
+            let Some(kind) = crate::session_events::refresh_target_availability(
                 &mut self.input_events,
                 ComputerUseTargetAvailability::from_window_state(state),
-            );
-            if transitioned {
+            ) else {
+                return false;
+            };
+            if crate::session_events::target_event_invalidates_observations(kind) {
                 self.session
                     .invalidate_action_observations_preserving_native_menu_state(
                         menu_id,
@@ -657,20 +661,22 @@ impl HostSession {
                     );
                 self.synchronize_action_evidence_epoch();
             }
-            return transitioned;
+            return true;
         }
         #[cfg(windows)]
         if let Some(state_id) = state.get("window_state_id").and_then(Value::as_str) {
-            let transitioned = crate::session_events::refresh_target_availability(
+            let Some(kind) = crate::session_events::refresh_target_availability(
                 &mut self.input_events,
                 ComputerUseTargetAvailability::from_window_state(state),
-            );
-            if transitioned {
+            ) else {
+                return false;
+            };
+            if crate::session_events::target_event_invalidates_observations(kind) {
                 self.session
                     .invalidate_action_observations_preserving_native_state(state_id);
                 self.synchronize_action_evidence_epoch();
             }
-            return transitioned;
+            return true;
         }
         self.observe_target_availability(ComputerUseTargetAvailability::from_window_state(state))
     }

@@ -23,10 +23,20 @@ pub(super) fn input_readiness_sample() -> (ComputerUseInputReadiness, u64) {
 pub(super) fn refresh_target_availability(
     queue: &mut SessionInputEventQueue,
     availability: ComputerUseTargetAvailability,
+) -> Option<ComputerUseSessionTargetEventKind> {
+    match queue.observe_target(availability, observed_at_millis())? {
+        ComputerUseSessionEventEnvelope::Target(event) => Some(event.kind),
+        ComputerUseSessionEventEnvelope::Input(_) => None,
+    }
+}
+
+pub(super) fn target_event_invalidates_observations(
+    kind: ComputerUseSessionTargetEventKind,
 ) -> bool {
-    queue
-        .observe_target(availability, observed_at_millis())
-        .is_some()
+    !matches!(
+        kind,
+        ComputerUseSessionTargetEventKind::TargetForegroundRestored
+    )
 }
 
 pub(super) struct SessionEventQueue {
@@ -141,7 +151,11 @@ impl SessionEventQueue {
         availability: ComputerUseTargetAvailability,
         observed_at: u64,
     ) -> Option<ComputerUseSessionEventEnvelope> {
-        if self.target_current.status == availability.status {
+        if self.target_current.status == availability.status
+            && self.target_current.visible == availability.visible
+            && self.target_current.minimized == availability.minimized
+            && self.target_current.foreground == availability.foreground
+        {
             self.target_current.code = availability.code;
             self.target_current.visible = availability.visible;
             self.target_current.minimized = availability.minimized;
@@ -161,17 +175,34 @@ impl SessionEventQueue {
             sequence,
             target: previous.target.clone(),
         };
-        let kind = match (previous.status, current.status) {
-            (_, ComputerUseTargetStatus::Minimized) => {
+        let kind = match (
+            previous.status,
+            current.status,
+            previous.foreground,
+            current.foreground,
+        ) {
+            (_, ComputerUseTargetStatus::Minimized, _, _) => {
                 ComputerUseSessionTargetEventKind::TargetMinimized
             }
-            (ComputerUseTargetStatus::Minimized, ComputerUseTargetStatus::Available) => {
+            (ComputerUseTargetStatus::Minimized, ComputerUseTargetStatus::Available, _, _) => {
                 ComputerUseSessionTargetEventKind::TargetRestored
             }
-            (_, ComputerUseTargetStatus::Available) => {
+            (
+                ComputerUseTargetStatus::Available,
+                ComputerUseTargetStatus::Available,
+                true,
+                false,
+            ) => ComputerUseSessionTargetEventKind::TargetForegroundLost,
+            (
+                ComputerUseTargetStatus::Available,
+                ComputerUseTargetStatus::Available,
+                false,
+                true,
+            ) => ComputerUseSessionTargetEventKind::TargetForegroundRestored,
+            (_, ComputerUseTargetStatus::Available, _, _) => {
                 ComputerUseSessionTargetEventKind::TargetAvailable
             }
-            (_, ComputerUseTargetStatus::Unavailable) => {
+            (_, ComputerUseTargetStatus::Unavailable, _, _) => {
                 ComputerUseSessionTargetEventKind::TargetUnavailable
             }
         };
@@ -183,8 +214,14 @@ impl SessionEventQueue {
             recovery_requirements: (current.status == ComputerUseTargetStatus::Minimized
                 && self.restore_activate_available)
                 .then(ComputerUseTargetRecoveryRequirements::explicit_restore_activate),
-            continuation_requirements: (current.status == ComputerUseTargetStatus::Available)
-                .then(ComputerUseInputResumeRequirements::safe_continuation),
+            continuation_requirements: (current.status == ComputerUseTargetStatus::Available
+                && (current.foreground
+                    || matches!(
+                        kind,
+                        ComputerUseSessionTargetEventKind::TargetForegroundRestored
+                            | ComputerUseSessionTargetEventKind::TargetRestored
+                    )))
+            .then(ComputerUseInputResumeRequirements::safe_continuation),
         };
         self.target_current = current;
         self.latest_sequence = sequence;

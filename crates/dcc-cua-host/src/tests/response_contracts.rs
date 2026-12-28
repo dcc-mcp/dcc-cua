@@ -1,6 +1,7 @@
 use rstest::rstest;
 
 use super::*;
+use crate::wait::wait_condition_matches;
 
 #[rstest]
 fn only_stateless_discovery_uses_parallel_dispatch() {
@@ -873,6 +874,28 @@ fn wait_conditions_match_bounded_accessibility_elements() {
             interval_ms: None,
         }
     ));
+    assert!(wait_condition_matches(
+        &json!({"foreground": true}),
+        &WaitCondition {
+            kind: "target_foreground".into(),
+            element_index: None,
+            text: None,
+            value: None,
+            timeout_ms: None,
+            interval_ms: None,
+        }
+    ));
+    assert!(!wait_condition_matches(
+        &json!({"foreground": false}),
+        &WaitCondition {
+            kind: "target_foreground".into(),
+            element_index: None,
+            text: None,
+            value: None,
+            timeout_ms: None,
+            interval_ms: None,
+        }
+    ));
     assert!(
         WaitCondition {
             kind: "text_equals".into(),
@@ -881,6 +904,18 @@ fn wait_conditions_match_bounded_accessibility_elements() {
             value: None,
             timeout_ms: Some(60_000),
             interval_ms: Some(1),
+        }
+        .validate()
+        .is_ok()
+    );
+    assert!(
+        WaitCondition {
+            kind: "target_foreground".into(),
+            element_index: None,
+            text: None,
+            value: None,
+            timeout_ms: Some(30_000),
+            interval_ms: Some(10),
         }
         .validate()
         .is_ok()

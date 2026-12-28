@@ -120,10 +120,11 @@ impl ComputerUseTargetAvailability {
             } else {
                 ComputerUseTargetStatus::Unavailable
             },
-            code: match (minimized, visible) {
-                (true, _) => "target_minimized",
-                (false, true) => "target_available",
-                (false, false) => "target_unavailable",
+            code: match (minimized, visible, foreground) {
+                (true, _, _) => "target_minimized",
+                (false, true, true) => "target_available",
+                (false, true, false) => "target_not_foreground",
+                (false, false, _) => "target_unavailable",
             }
             .into(),
             visible,
@@ -233,6 +234,8 @@ pub enum ComputerUseSessionTargetEventKind {
     TargetRestored,
     TargetUnavailable,
     TargetAvailable,
+    TargetForegroundLost,
+    TargetForegroundRestored,
 }
 
 /// Machine-readable continuation contract for a minimized exact target.

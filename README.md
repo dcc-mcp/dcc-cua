@@ -1379,7 +1379,11 @@ When a request ID is supplied, cancel it on the same connection with
 `wait_for_window_with_cancel` helper sends that route automatically.
 `find` filters the current accessibility tree by text, role, or element index
 and returns a fresh `accessibility_state_id`. `wait_for` is bounded to 30 seconds and supports `element_present`,
-`text_contains`, `text_equals`, and `value_equals`. `launch_app` requires a non-empty `session_id`, `task_grant_id`, `application_label`, and
+`text_contains`, `text_equals`, `value_equals`, and `target_foreground`.
+The `target_foreground` condition polls native window state without moving the
+pointer or activating the window, so a user can temporarily take control and
+the agent can wait for an explicit safe continuation point. Resuming still
+requires a fresh observation and exact target revalidation. `launch_app` requires a non-empty `session_id`, `task_grant_id`, `application_label`, and
 `allow_app_launch: true`; `terminate_app` requires the separate
 `allow_app_terminate: true` grant and force-closes only the exact session target;
 neither permission inherits from an open DCC window

@@ -940,7 +940,11 @@ impl WaitCondition {
         const MAX_INTERVAL_MS: u64 = 1_000;
         if !matches!(
             self.kind.as_str(),
-            "element_present" | "text_contains" | "text_equals" | "value_equals"
+            "element_present"
+                | "text_contains"
+                | "text_equals"
+                | "value_equals"
+                | "target_foreground"
         ) {
             return Err(HostError::Protocol(
                 "wait condition kind is unsupported".into(),
@@ -2003,41 +2007,6 @@ fn find_elements(root: &Value, query: &FindQuery, max_results: usize) -> Vec<Val
         .take(max_results)
         .cloned()
         .collect()
-}
-
-fn wait_condition_matches(root: &Value, condition: &WaitCondition) -> bool {
-    root["elements"].as_array().is_some_and(|elements| {
-        elements.iter().any(|element| {
-            if let Some(index) = condition.element_index {
-                let actual = element["element_index"]
-                    .as_u64()
-                    .or_else(|| element["index"].as_u64());
-                if actual != Some(u64::from(index)) {
-                    return false;
-                }
-            }
-            match condition.kind.as_str() {
-                "element_present" => true,
-                "text_contains" => condition.text.as_deref().is_some_and(|expected| {
-                    ["name", "label", "title", "text", "value"]
-                        .iter()
-                        .filter_map(|field| element[*field].as_str())
-                        .any(|actual| actual.contains(expected))
-                }),
-                "text_equals" => condition.text.as_deref().is_some_and(|expected| {
-                    ["name", "label", "title", "text"]
-                        .iter()
-                        .filter_map(|field| element[*field].as_str())
-                        .any(|actual| actual == expected)
-                }),
-                "value_equals" => condition
-                    .value
-                    .as_deref()
-                    .is_some_and(|expected| element["value"].as_str() == Some(expected)),
-                _ => false,
-            }
-        })
-    })
 }
 
 async fn authorized_session<'a>(

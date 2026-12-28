@@ -80,7 +80,9 @@ pub(crate) fn document_for_platform(exact_window_pixels_available: bool) -> Valu
             "target_minimized",
             "target_restored",
             "target_unavailable",
-            "target_available"
+            "target_available",
+            "target_foreground_lost",
+            "target_foreground_restored"
         ],
         "target_recovery": {
             "operation": "restore_activate",

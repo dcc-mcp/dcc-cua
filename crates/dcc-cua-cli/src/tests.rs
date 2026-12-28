@@ -252,7 +252,9 @@ fn manifest_advertises_the_session_input_event_contract() {
             "target_minimized",
             "target_restored",
             "target_unavailable",
-            "target_available"
+            "target_available",
+            "target_foreground_lost",
+            "target_foreground_restored"
         ])
     );
     assert_eq!(events["target_recovery"]["operation"], "restore_activate");

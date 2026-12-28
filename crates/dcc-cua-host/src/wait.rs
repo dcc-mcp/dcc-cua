@@ -64,11 +64,13 @@ pub(super) async fn handle_wait_for(
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
     loop {
         ensure_session_not_interrupted(host).await?;
-        let root = match wait_for_probe_until(
-            cancellation,
-            deadline,
-            host.session.accessibility_snapshot(5_000, 25),
-        )
+        let root = match wait_for_probe_until(cancellation, deadline, async {
+            if condition.kind == "target_foreground" {
+                host.session.window_state().await
+            } else {
+                host.session.accessibility_snapshot(5_000, 25).await
+            }
+        })
         .await
         {
             WaitProbeOutcome::Cancelled => {
@@ -83,6 +85,9 @@ pub(super) async fn handle_wait_for(
         };
         let root = host.finish_observation_sensitive_attempt(root)?;
         ensure_session_not_interrupted(host).await?;
+        if condition.kind == "target_foreground" {
+            host.observe_target_state(&root);
+        }
         if wait_condition_matches(&root, condition) {
             return Ok((
                 json!({
@@ -131,5 +136,44 @@ fn timeout_response(session_id: &str, condition: &WaitCondition, started: Instan
         "condition":condition.kind,
         "error_code":"timeout",
         "elapsed_ms":started.elapsed().as_millis(),
+    })
+}
+
+pub(super) fn wait_condition_matches(root: &Value, condition: &WaitCondition) -> bool {
+    if condition.kind == "target_foreground" {
+        return root["foreground"].as_bool() == Some(true)
+            || root["is_foreground"].as_bool() == Some(true);
+    }
+    root["elements"].as_array().is_some_and(|elements| {
+        elements.iter().any(|element| {
+            if let Some(index) = condition.element_index {
+                let actual = element["element_index"]
+                    .as_u64()
+                    .or_else(|| element["index"].as_u64());
+                if actual != Some(u64::from(index)) {
+                    return false;
+                }
+            }
+            match condition.kind.as_str() {
+                "element_present" => true,
+                "text_contains" => condition.text.as_deref().is_some_and(|expected| {
+                    ["name", "label", "title", "text", "value"]
+                        .iter()
+                        .filter_map(|field| element[*field].as_str())
+                        .any(|actual| actual.contains(expected))
+                }),
+                "text_equals" => condition.text.as_deref().is_some_and(|expected| {
+                    ["name", "label", "title", "text"]
+                        .iter()
+                        .filter_map(|field| element[*field].as_str())
+                        .any(|actual| actual == expected)
+                }),
+                "value_equals" => condition
+                    .value
+                    .as_deref()
+                    .is_some_and(|expected| element["value"].as_str() == Some(expected)),
+                _ => false,
+            }
+        })
     })
 }
