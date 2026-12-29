@@ -2,6 +2,85 @@ use rstest::rstest;
 
 use super::*;
 
+fn recorded_stage() -> StageCadenceJournal {
+    let mut journal = StageCadenceJournal::new("doc", 0, 1, 3).unwrap();
+    let lease = journal
+        .accept_native_operation("first", 1, 100, 500, 3, true)
+        .unwrap();
+    journal
+        .record_stage_sample(
+            &lease,
+            "shape",
+            StageClockReading {
+                stage_completed_at_ms: Some(110),
+                viewport_redrawn_at_ms: Some(120),
+                obs_frame_changed_at_ms: Some(130),
+            },
+            3,
+            true,
+        )
+        .unwrap();
+    journal
+}
+
+#[rstest]
+fn restoring_a_journal_never_reopens_a_committed_stage_or_operation() {
+    let mut journal = recorded_stage();
+    journal.expected_total_stages = 2;
+    let saved = serde_json::to_vec(&journal).unwrap();
+    let restored: StageCadenceJournal = serde_json::from_slice(&saved).unwrap();
+    assert_eq!(
+        restored.accept_native_operation("first", 2, 200, 500, 3, true),
+        Err(StageCadenceError::DuplicateDelivery)
+    );
+    assert_eq!(
+        restored.accept_native_operation("different", 1, 200, 500, 3, true),
+        Err(StageCadenceError::DuplicateDelivery)
+    );
+    assert!(
+        restored
+            .accept_native_operation("next", 2, 200, 500, 3, true)
+            .is_ok()
+    );
+}
+
+#[rstest]
+fn reopen_cannot_turn_missing_or_duplicate_stage_evidence_into_completion() {
+    let pass = ReopenVerification {
+        expected_part_count: 1,
+        reopened_part_count: 1,
+        geometry_digest_matches: true,
+    };
+    let mut journal = recorded_stage();
+    journal.record_reopen_verification(pass.clone()).unwrap();
+    assert!(journal.completed_all_stages());
+    let mut incomplete = journal.clone();
+    incomplete.stages[0].stage_completed_at_ms = None;
+    assert!(!incomplete.completed_all_stages());
+    let mut duplicate = journal.clone();
+    duplicate.expected_total_stages = 2;
+    duplicate.stages.push(duplicate.stages[0].clone());
+    assert!(!duplicate.completed_all_stages());
+    let failed = ReopenVerification {
+        geometry_digest_matches: false,
+        ..pass
+    };
+    assert_eq!(
+        journal.record_reopen_verification(failed),
+        Err(StageCadenceError::ReopenMismatch)
+    );
+    assert!(!journal.completed_all_stages());
+}
+
+#[rstest]
+fn a_shorter_candidate_cannot_confirm_the_full_reference_prefix() {
+    let reference = recorded_stage();
+    let candidate = StageCadenceJournal::new("doc", 0, 1, 4).unwrap();
+    let comparison = compare_stage_prefix(&reference, &candidate);
+    assert!(!comparison.prefix_matches);
+    assert_eq!(comparison.first_mismatch_stage, Some(1));
+}
+
 #[rstest]
 fn prior_unacknowledged_shortcut_wait_does_not_exhaust_accepted_operation_timer() {
     let mut journal = StageCadenceJournal::new("empty-doc", 0, 72, 1).unwrap();
