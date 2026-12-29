@@ -8,9 +8,24 @@ use std::{
 };
 
 fn unique(nodes: &[Value], predicate: impl Fn(&Value) -> bool) -> Option<&Value> {
-    let mut found = nodes.iter().filter(|node| predicate(node));
-    let first = found.next()?;
-    found.next().is_none().then_some(first)
+    let found: Vec<_> = nodes.iter().filter(|node| predicate(node)).collect();
+    let first = *found.first()?;
+    if found.len() == 1 {
+        return Some(first);
+    }
+    // Qt UIA can publish the same dialog control twice when the dialog and
+    // its document scope are both present. Treat exact semantic duplicates as
+    // one control. Distinct bounds, names or state remain ambiguous.
+    let normalized = |node: &Value| {
+        let mut copy = node.clone();
+        if let Some(object) = copy.as_object_mut() {
+            object.remove("element_index");
+            object.remove("element_token");
+        }
+        copy
+    };
+    let expected = normalized(first);
+    found.iter().all(|node| normalized(node) == expected).then_some(first)
 }
 
 fn displayed_plugin_path(root: &Value) -> Option<PathBuf> {
@@ -50,7 +65,11 @@ fn proof<'a>(root: &'a Value, pid: u32, hwnd: u64, path: &Path) -> Option<&'a Va
         return None;
     }
     let nodes = root["elements"].as_array()?;
-    if nodes.iter().any(|n| n["process_id"] != pid) {
+    if nodes.iter().any(|n| {
+        n["process_id"] != pid
+            && !(n["process_id"] == 0
+                && matches!(n["role"].as_str(), Some("Group" | "Document")))
+    }) {
         return None;
     }
     unique(nodes, |n| {
@@ -58,17 +77,17 @@ fn proof<'a>(root: &'a Value, pid: u32, hwnd: u64, path: &Path) -> Option<&'a Va
             && n["name"] == TITLE
             && n["class_name"] == "QDialog"
             && n["native_window_handle"] == hwnd
-            && n["depth"] == 0
     })?;
     let displayed = displayed_plugin_path(root)?;
     if displayed != path {
         return None;
     }
-    let checkbox = unique(nodes, |n| n["role"] == "CheckBox")?;
-    if checkbox["name"] != "应用于此位置中的所有插件"
-        || checkbox["class_name"] != "QmayaCheckBox"
-        || checkbox["checked"] != false
-        || checkbox["offscreen"] != false
+    let checkbox = unique(nodes, |n| {
+        n["role"] == "CheckBox"
+            && n["name"] == "应用于此位置中的所有插件"
+            && n["class_name"] == "QmayaCheckBox"
+    })?;
+    if checkbox["checked"] != false || checkbox["offscreen"] != false
     {
         return None;
     }
