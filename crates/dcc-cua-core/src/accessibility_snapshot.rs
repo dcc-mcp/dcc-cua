@@ -267,6 +267,7 @@ fn document_header(root: &Value) -> Value {
     json!({
         "document_title": title,
         "document_url": url,
+        "document_url_sha256": root["document_url_sha256"],
         "focused_element": focused,
         "selected_elements": selected,
     })

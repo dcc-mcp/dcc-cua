@@ -37,7 +37,7 @@ fn read_scoped(
     )
 }
 
-#[test]
+#[rstest]
 fn scoped_snapshot_checks_host_and_virtual_document_before_minting_tokens() {
     use crate::UiaSnapshotScope::{All, Chrome, Document};
     let mut tree = scoped_tree();
@@ -58,7 +58,7 @@ fn scoped_snapshot_checks_host_and_virtual_document_before_minting_tokens() {
     assert!(!error.to_string().contains("PRIVATE-FIXTURE"));
 }
 
-#[test]
+#[rstest]
 fn scoped_snapshot_rejects_mixed_instances_and_displaced_subtrees() {
     for (path, replacement) in [
         ("/root/native_window_handle", 11),
@@ -80,7 +80,7 @@ fn scoped_snapshot_rejects_mixed_instances_and_displaced_subtrees() {
     }
 }
 
-#[test]
+#[rstest]
 fn summary_cannot_be_copied_from_an_unobserved_document_or_focus() {
     for (field, value) in [
         ("document_title", json!("PRIVATE-FIXTURE")),
@@ -101,7 +101,7 @@ fn summary_cannot_be_copied_from_an_unobserved_document_or_focus() {
     }
 }
 
-#[test]
+#[rstest]
 fn reused_runtime_id_cannot_rebind_to_another_renderer_generation() {
     let mut tree = scoped_tree();
     let (old, prior) = read_scoped(&tree, crate::UiaSnapshotScope::All).unwrap();

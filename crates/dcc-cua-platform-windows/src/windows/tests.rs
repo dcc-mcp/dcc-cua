@@ -1,7 +1,7 @@
 use super::*;
 use rstest::rstest;
 
-#[test]
+#[rstest]
 fn rebuilt_uia_session_cannot_repin_a_recycled_task_window() {
     let original = crate::ExactWindowPixelInstanceEvidence {
         process_creation_time_100ns: 101,

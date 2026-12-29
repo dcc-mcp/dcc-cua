@@ -12,6 +12,35 @@ impl Transport for ScriptServerSession {
 
 type Outcome<T> = Result<T, &'static str>;
 
+pub(super) fn verify_document_url(
+    expected: Option<&str>,
+    pinned: Option<&str>,
+    observed: Option<&str>,
+    identity: Option<&Value>,
+) -> Outcome<()> {
+    if expected.is_some() && observed.is_none() {
+        return Err("missing_document");
+    }
+    let matches = match (expected, pinned, identity) {
+        (Some(url), Some(digest), Some(actual)) => {
+            observed == Some(url) && actual.as_str() == Some(digest)
+        }
+        // Legacy plans have a full URL. Compare it to the original document,
+        // even when the provider redacts the query and fragment for display.
+        (Some(url), None, Some(actual)) => {
+            let digest = format!("{:x}", Sha256::digest(url.as_bytes()));
+            actual.as_str() == Some(digest.as_str())
+        }
+        (_, None, None) => expected == observed,
+        _ => false,
+    };
+    if matches {
+        Ok(())
+    } else {
+        Err("document_changed")
+    }
+}
+
 #[derive(Default)]
 struct Counters {
     reads: usize,
@@ -168,11 +197,12 @@ impl<T: Transport> Bound<'_, T> {
             .and_then(Value::as_str)
             .or_else(|| root.get("document_url").and_then(Value::as_str))
             .filter(|url| !url.is_empty());
-        match (self.plan.target.document_url.as_deref(), observed_url) {
-            (Some(_), None) => return Err("missing_document"),
-            (expected, actual) if expected != actual => return Err("document_changed"),
-            _ => {}
-        }
+        verify_document_url(
+            self.plan.target.document_url.as_deref(),
+            self.plan.target.document_url_sha256.as_deref(),
+            observed_url,
+            root.get("document_url_sha256"),
+        )?;
         let id = |key: &str| {
             reply[key]
                 .as_str()

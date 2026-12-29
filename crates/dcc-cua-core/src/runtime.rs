@@ -1793,10 +1793,7 @@ impl ComputerUseSession {
             self.native_frame_metadata = None;
             self.native_menu_metadata = None;
             self.capture_popup_metadata = None;
-            self.initial_window_instance =
-                dcc_cua_platform_windows::exact_window_native_state(target.pid, target.window_id)
-                    .ok()
-                    .map(|state| state.instance);
+            self.bind_initial_window_instance(&target).await?;
         }
         self.app_name = resolved_application_name(&self.app_name, &target);
         self.marker.label = localized_control_label(&self.agent_name, &self.app_name);

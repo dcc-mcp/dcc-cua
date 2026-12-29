@@ -261,7 +261,7 @@ function Document-Metadata($root, $activeDocument) {
   if ($null -ne $activeDocument -and $null -eq (Get-UiaPathOwner $activeDocument $root)) {
     throw "Unverified document."
   }
-  return [ordered]@{ document_title=$null; document_url=$null; focused_element=$null;
+  return [ordered]@{ document_title=$null; document_url=$null; document_url_sha256=$null; focused_element=$null;
     selected_elements=@(); focus_runtime_id=$null; focus_anchor=$null; document_anchor=$null }
 }
 
@@ -287,6 +287,10 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     }
   }
   $script:nodeCount++
+  $nodeHandle = [long]$cached.NativeWindowHandle
+  if ($script:snapshotCached -and $nodeHandle -gt 0 -and $null -ne $script:emittedWindowHandles) {
+    $script:emittedWindowHandles[$nodeHandle] = $true
+  }
   $isPassword = [bool]$cached.IsPassword
   $controlTypeName = [string]$cached.ControlType.ProgrammaticName
   $secretFacts = @{
@@ -363,14 +367,26 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
   $active = $isDocument -and (Same-UiaElement $element $script:activeDocument)
   $inDocument = $inDocument -or ($active -and -not $redactValue)
   $scopedFocus = $false
+  $liveFocused = $false
+  $urlIdentity = $null
   if ($isDocument) {
-    $valuePattern.value = Public-DocumentUrl $valuePattern.value
+    $displayUrl = Public-DocumentUrl $valuePattern.value
+    if ($active -and $script:snapshotCached -and -not $redactValue -and $displayUrl) {
+      # Bind the original URL without disclosing its query or fragment.
+      $hash = [System.Security.Cryptography.SHA256]::Create()
+      try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes([string]$valuePattern.value)
+        $urlIdentity = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+      } finally { $hash.Dispose() }
+    }
+    $valuePattern.value = $displayUrl
   }
   if ($script:snapshotCached -and -not $redactValue) {
     if ($active) {
       $script:summary.document_anchor = $owner.hwnd
       $script:summary.document_title = [string]$cached.Name
       $script:summary.document_url = $valuePattern.value
+      $script:summary.document_url_sha256 = $urlIdentity
     }
     if ($inDocument -and $selected -and $cached.Name -and $script:summary.selected_elements.Count -lt 32) {
       $script:summary.selected_elements += [string]$cached.Name
@@ -384,6 +400,9 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
         name=[string]$cached.Name; role=$controlTypeName; automation_id=[string]$cached.AutomationId
       }
     }
+  } elseif (-not $script:snapshotCached -and -not $redactValue -and $null -ne $script:scopeFocus -and
+      $cached.HasKeyboardFocus -and (Same-UiaElement $element $script:scopeFocus)) {
+    $liveFocused = $true
   }
   # Hint only for paths rooted at the granted window. Document roots and
   # related popups use other origins, even when the path starts with zero.
@@ -422,6 +441,7 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     fallback_path = $path
     scope_anchor = $owner.hwnd
     header_document = ($active -and -not $redactValue)
+    document_url_sha256 = $urlIdentity
     header_focus = $scopedFocus
     name = if ($redactValue) { "" } else { $cached.Name }
     automation_id = if ($redactValue) { "" } else { $cached.AutomationId }
@@ -432,7 +452,7 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     native_window_handle = [int]$cached.NativeWindowHandle
     enabled = [bool]$cached.IsEnabled
     offscreen = [bool]$cached.IsOffscreen
-    focused = $scopedFocus
+    focused = ($scopedFocus -or $liveFocused)
     bounds = Bounds-Object $cached.BoundingRectangle
     value = $valuePattern.value
     value_pattern_available = $valuePattern.available
@@ -1143,12 +1163,20 @@ function Format-ActActionResponse($actionResult, $beforeFocus, $target) {
       $failedResponse.no_raw_fallback = $actionResult.no_raw_fallback
     }
     if ($actionResult.error -eq "set_value_noop" -and $null -ne $target) {
+      $afterFocusElement = $null
       try {
-        $failedResponse.after_focus_runtime_id = Get-ScopedFocusId $script:traversalRoot
+        $afterFocusElement = Get-ScopedFocus $script:traversalRoot
+        if ($null -ne $afterFocusElement) {
+          $failedResponse.after_focus_runtime_id = Runtime-Id $afterFocusElement
+        }
       } catch {}
+      $previousScopeFocus = $script:scopeFocus
       try {
+        $script:scopeFocus = $afterFocusElement
         $failedResponse.control = Element-Raw $target 0 "target" (Resolve-Maya-Warning-Context-From-Ancestors $target) $payload.expected_owner
-      } catch {}
+      } catch {} finally {
+        $script:scopeFocus = $previousScopeFocus
+      }
     }
     return $failedResponse
   }
@@ -1170,15 +1198,23 @@ function Format-ActActionResponse($actionResult, $beforeFocus, $target) {
     }
     return $pendingResponse
   }
+  $afterFocusElement = $null
   $afterFocus = $null
   try {
-    $afterFocus = Get-ScopedFocusId $script:traversalRoot
+    $afterFocusElement = Get-ScopedFocus $script:traversalRoot
+    if ($null -ne $afterFocusElement) {
+      $afterFocus = Runtime-Id $afterFocusElement
+    }
   } catch {}
   $control = $null
   if ($null -ne $target) {
+    $previousScopeFocus = $script:scopeFocus
     try {
+      $script:scopeFocus = $afterFocusElement
       $control = Element-Raw $target 0 "target" (Resolve-Maya-Warning-Context-From-Ancestors $target) $payload.expected_owner
-    } catch {}
+    } catch {} finally {
+      $script:scopeFocus = $previousScopeFocus
+    }
   }
   return @{
     ok = $true
@@ -2151,8 +2187,10 @@ function Invoke-UiaRequest($requestPayload) {
       $relatedPopupRoots = @(Find-Related-Popup-Roots $root)
     }
     $rawRoots = @()
+    $emittedHandles = @{}
     $snapshotCache = $SnapshotCacheRequest.Activate()
     try {
+      $script:emittedWindowHandles = $emittedHandles
       $script:snapshotCached = $true
       foreach ($scopeRoot in $scopeRoots) {
         $script:windowPathHints = [object]::ReferenceEquals($scopeRoot, $root)
@@ -2170,6 +2208,10 @@ function Invoke-UiaRequest($requestPayload) {
         try {
           $popup = $relatedPopupRoots[$pIdx]
           $before = Get-UiaSnapshotIdentity $popup $popup
+          $popupHandle = [long]$before.owner.hwnd
+          if ($popupHandle -gt 0 -and $emittedHandles.ContainsKey($popupHandle)) {
+            continue
+          }
           $cachedPopup = $popup.GetUpdatedCache($SnapshotCacheRequest)
           if (-not (Test-UiaCachedRoot $popup $cachedPopup $before $popup)) {
             return @{ok=$false;error="invalid_target";message="The cached popup changed."}
@@ -2183,6 +2225,7 @@ function Invoke-UiaRequest($requestPayload) {
         }
       }
     } finally {
+      $script:emittedWindowHandles = $null
       $script:windowPathHints = $false
       $script:snapshotCached = $false
       if ($null -ne $snapshotCache -and $snapshotCache -is [System.IDisposable]) {
@@ -2220,7 +2263,7 @@ function Invoke-UiaRequest($requestPayload) {
       truncated = $script:snapshotTruncated
       related_popup_count = $relatedPopupRoots.Count
     }
-    foreach ($key in @("document_title", "document_url", "focused_element", "selected_elements", "focus_runtime_id", "focus_anchor", "document_anchor")) {
+    foreach ($key in @("document_title", "document_url", "document_url_sha256", "focused_element", "selected_elements", "focus_runtime_id", "focus_anchor", "document_anchor")) {
       if ($null -ne $summary[$key]) { $response[$key] = $summary[$key] }
     }
     $script:keepPathHints = -not $script:uiaScope.filtered
