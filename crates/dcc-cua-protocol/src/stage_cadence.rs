@@ -156,10 +156,6 @@ pub struct StageCadenceJournal {
     pub unacknowledged_shortcuts: Vec<UnacknowledgedShortcutRecord>,
     pub stages: Vec<StageCadenceSample>,
     pub reopen_verification: Option<ReopenVerification>,
-    #[serde(skip)]
-    committed_operation_ids: BTreeSet<String>,
-    #[serde(skip)]
-    committed_stage_indices: BTreeSet<u32>,
 }
 
 impl StageCadenceJournal {
@@ -183,8 +179,6 @@ impl StageCadenceJournal {
             unacknowledged_shortcuts: Vec::new(),
             stages: Vec::new(),
             reopen_verification: None,
-            committed_operation_ids: BTreeSet::new(),
-            committed_stage_indices: BTreeSet::new(),
         })
     }
 
@@ -225,14 +219,7 @@ impl StageCadenceJournal {
         if !foreground_visible || !self.foreground_visible {
             return Err(StageCadenceError::ForegroundLost);
         }
-        if stage_index == 0 || stage_index > self.expected_total_stages {
-            return Err(StageCadenceError::StageOutOfRange);
-        }
-        if self.committed_operation_ids.contains(&operation_id)
-            || self.committed_stage_indices.contains(&stage_index)
-        {
-            return Err(StageCadenceError::DuplicateDelivery);
-        }
+        self.check_uncommitted(&operation_id, stage_index)?;
         Ok(OperationTimerLease {
             operation_id,
             stage_index,
@@ -240,6 +227,26 @@ impl StageCadenceJournal {
             budget_ms,
             deadline_at_ms: accepted_at_ms.saturating_add(budget_ms),
         })
+    }
+
+    // Use the persisted samples as the only record of committed work. An
+    // in-memory index lost during deserialization would allow a second send.
+    fn check_uncommitted(
+        &self,
+        operation_id: &str,
+        stage_index: u32,
+    ) -> Result<(), StageCadenceError> {
+        if !(1..=self.expected_total_stages).contains(&stage_index) {
+            return Err(StageCadenceError::StageOutOfRange);
+        }
+        if self
+            .stages
+            .iter()
+            .any(|stage| stage.operation_id == operation_id || stage.stage_index == stage_index)
+        {
+            return Err(StageCadenceError::DuplicateDelivery);
+        }
+        Ok(())
     }
 
     pub fn record_stage_sample(
@@ -253,15 +260,11 @@ impl StageCadenceJournal {
         if current_interrupt_generation != self.interrupt_generation {
             return Err(StageCadenceError::Interrupted);
         }
-        if !foreground_visible {
+        if !foreground_visible || !self.foreground_visible {
             self.foreground_visible = false;
             return Err(StageCadenceError::ForegroundLost);
         }
-        if self.committed_operation_ids.contains(&lease.operation_id)
-            || self.committed_stage_indices.contains(&lease.stage_index)
-        {
-            return Err(StageCadenceError::DuplicateDelivery);
-        }
+        self.check_uncommitted(&lease.operation_id, lease.stage_index)?;
         let sample = StageCadenceSample {
             stage_index: lease.stage_index,
             operation_id: lease.operation_id.clone(),
@@ -272,9 +275,7 @@ impl StageCadenceJournal {
             obs_frame_changed_at_ms: clocks.obs_frame_changed_at_ms,
         };
         sample.validate_clocks()?;
-        self.committed_operation_ids
-            .insert(lease.operation_id.clone());
-        self.committed_stage_indices.insert(lease.stage_index);
+        self.reopen_verification = None;
         self.stages.push(sample);
         Ok(())
     }
@@ -283,16 +284,35 @@ impl StageCadenceJournal {
         &mut self,
         verification: ReopenVerification,
     ) -> Result<(), StageCadenceError> {
-        if !verification.passed() {
+        self.reopen_verification = None;
+        if !verification.passed() || !self.has_complete_stage_evidence() {
             return Err(StageCadenceError::ReopenMismatch);
         }
         self.reopen_verification = Some(verification);
         Ok(())
     }
 
+    fn has_complete_stage_evidence(&self) -> bool {
+        if self.schema != STAGE_CADENCE_JOURNAL_SCHEMA
+            || self.document_id.is_empty()
+            || !self.foreground_visible
+            || self.expected_total_stages == 0
+            || self.stages.len() != self.expected_total_stages as usize
+        {
+            return false;
+        }
+        let mut operations = BTreeSet::new();
+        self.stages.iter().enumerate().all(|(index, stage)| {
+            stage.stage_index as usize == index + 1
+                && operations.insert(&stage.operation_id)
+                && stage.stage_completed_at_ms.is_some()
+                && stage.validate_clocks().is_ok()
+        })
+    }
+
     #[must_use]
     pub fn completed_all_stages(&self) -> bool {
-        self.stages.len() as u32 == self.expected_total_stages
+        self.has_complete_stage_evidence()
             && self
                 .reopen_verification
                 .as_ref()
@@ -317,6 +337,9 @@ pub fn compare_stage_prefix(
             first_mismatch = Some(lhs.stage_index);
             break;
         }
+    }
+    if first_mismatch.is_none() && candidate.stages.len() < reference.stages.len() {
+        first_mismatch = Some(reference.stages[prefix_len].stage_index);
     }
     StagePrefixComparison {
         compared_stages: prefix_len as u32,
