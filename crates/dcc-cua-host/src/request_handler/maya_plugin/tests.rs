@@ -1,4 +1,5 @@
 use super::*;
+use rstest::rstest;
 use serde_json::json;
 
 fn tree(path: &Path) -> Value {
@@ -17,7 +18,7 @@ fn tree(path: &Path) -> Value {
     }
     json!({"backend":"windows_uia","accessibility_available":true,"degraded":false,"elements":nodes})
 }
-#[test]
+#[rstest]
 fn accepts_only_bound_warning_for_one_file() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(PLUGIN);
@@ -47,7 +48,7 @@ fn accepts_only_bound_warning_for_one_file() {
     assert!(proof(&ambiguous, 11, 22, &path).is_none());
 }
 
-#[test]
+#[rstest]
 fn lock_retains_approved_digest_and_executable_until_delivery() {
     let dir = tempfile::tempdir().unwrap();
     let exe = dir.path().join("maya.exe");
@@ -67,7 +68,7 @@ fn lock_retains_approved_digest_and_executable_until_delivery() {
     assert!(open_verified(&exe, &dir.path().join("x").join("..").join(PLUGIN)).is_err());
 }
 
-#[test]
+#[rstest]
 fn only_a_single_background_invoke_with_a_token_can_use_the_choice() {
     let valid = json!({"action":"click","intent":"trust one plug-in","input_kind":"semantic","element_token":"verified-token","delivery_mode":"background"});
     assert!(require_click(&serde_json::from_value(valid.clone()).unwrap()).is_ok());
@@ -90,7 +91,7 @@ fn only_a_single_background_invoke_with_a_token_can_use_the_choice() {
     }
 }
 
-#[test]
+#[rstest]
 fn only_semantic_plugin_clicks_can_be_requested() {
     let scope = json!({"action":"click","input_kind":"semantic","authorization_category":"plugin_trust","secret_input":false});
     let parse = |value| {

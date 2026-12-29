@@ -5,6 +5,7 @@ use crate::{
     TrustedActionConfirmationHost, TrustedActionConfirmationHostError,
 };
 use async_trait::async_trait;
+use rstest::rstest;
 use sha2::Digest;
 use std::sync::Arc;
 
@@ -56,6 +57,7 @@ async fn check(
     authorize_action_confirmation(Some(&host), true, request(pin)).await
 }
 
+#[rstest]
 #[tokio::test]
 async fn saved_pin_survives_new_sessions_only_for_the_same_image_path_and_file() {
     let dir = tempfile::tempdir().unwrap();
@@ -148,6 +150,7 @@ async fn other_choices_do_not_write(
     );
 }
 
+#[rstest]
 #[tokio::test]
 async fn generic_permissions_cannot_override_trust_or_a_specific_deny() {
     let dir = tempfile::tempdir().unwrap();
@@ -188,6 +191,7 @@ impl TrustedActionConfirmationHost for StaleChoice {
     }
 }
 
+#[rstest]
 #[tokio::test]
 async fn stale_callback_cannot_persist_trust() {
     let dir = tempfile::tempdir().unwrap();
