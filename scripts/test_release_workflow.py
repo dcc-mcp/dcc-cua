@@ -68,7 +68,7 @@ RELEASE_PLEASE_ACTION = (
     "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
 )
 CI_EXECUTABLE_SURFACE_SHA256 = (
-    "5b7facdb8e570dff4be831ac7144c266bbdf5f6d1d5267c78fde41baef65c1c2"
+    "9b8af799b17ed27fff8e8a83eb3ac15baeac5d27a10746bee0f5a0af2f715a24"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
 PYTHON_BYTECODE_SUFFIXES = {".pyc", ".pyo"}
@@ -987,6 +987,16 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 )
                 self.assertIn(trusted_integrity, verify_step)
                 self.assertGreaterEqual(job.count(trusted_integrity), 2)
+
+    def test_standalone_host_does_not_inherit_cli_companion_features(self):
+        ci = CI_WORKFLOW.read_text(encoding="utf-8")
+        step = ci.split("      - name: Verify standalone Host without companion dependencies", 1)[1]
+        step = step.split("\n      - ", 1)[0]
+        self.assertIn("runner.os == 'Windows' || runner.os == 'Linux'", step)
+        self.assertIn("cargo tree --locked -p dcc-cua-host --no-default-features", step)
+        self.assertIn("agent-buddy-(client|protocol)|sidecarkit", step)
+        self.assertIn("cargo test --locked -p dcc-cua-host --no-default-features", step)
+        self.assertNotIn("continue-on-error", step)
 
     def test_ci_builds_only_the_event_selected_immutable_source_checkout(self):
         self.assertIn("python -B -m unittest scripts.test_cua_private_display",

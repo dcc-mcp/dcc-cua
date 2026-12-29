@@ -724,7 +724,7 @@ pub(super) enum RoutedBrowserExtensionRequest {
 pub(super) async fn route_host_request(
     request: Request,
     sessions: &mut HashMap<String, HostSession>,
-    buddy_client: &agent_buddy_client::BuddyClient,
+    buddy_client: &crate::request_handler::buddy::BuddyClient,
     reconnect_name: Option<&str>,
     services: &crate::HostSecurityServices,
 ) -> RoutedBrowserExtensionRequest {

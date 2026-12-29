@@ -142,7 +142,7 @@ pub(super) async fn snapshot(
     sessions: &mut std::collections::HashMap<String, HostSession>,
     mode: SnapshotTransport,
     params: CapturePreparationBindings,
-    buddy_client: &agent_buddy_client::BuddyClient,
+    buddy_client: &crate::request_handler::buddy::BuddyClient,
 ) -> Result<(Value, Option<Vec<u8>>), HostError> {
     let CapturePreparationBindings {
         session_id,

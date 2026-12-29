@@ -9,11 +9,12 @@ use crate::timing::{HostTimingPhase as Phase, measure_sync};
 use std::borrow::Cow;
 use std::time::Duration;
 
-use agent_buddy_client::BuddyClient;
+pub(crate) use agent_buddy_client::BuddyClient;
 use agent_buddy_protocol::{
-    BuddyEvent, BuddyRole, BuddyStatus, DEFAULT_QUERY_TIMEOUT_MS, InteractionKind,
-    InteractionPhase, OravPhase, ScreenPoint, ScreenRect, TargetRef,
+    BuddyEvent, BuddyRole, DEFAULT_QUERY_TIMEOUT_MS, InteractionKind, InteractionPhase, OravPhase,
+    ScreenPoint, ScreenRect,
 };
+pub(crate) use agent_buddy_protocol::{BuddyStatus, TargetRef};
 use dcc_cua_browser::{BrowserClickRequest, BrowserPointerRequest};
 use dcc_cua_core::ComputerUseAction;
 use serde_json::Value;
@@ -64,8 +65,8 @@ mod startup;
 mod typing;
 pub(super) use startup::attach_open_window;
 
-pub(crate) fn companion_selected() -> bool {
-    startup::selected()
+pub(crate) fn connection_feedback_enabled() -> bool {
+    startup::selected() && !sidecarkit::is_suppressed("AGENT_BUDDY")
 }
 #[cfg(any(windows, test))]
 pub(crate) use typing::typing_rect_from_gui_info;
@@ -74,7 +75,7 @@ pub(crate) use typing::typing_rect_from_gui_info;
 /// An explicit endpoint is exclusive: it must not fall through to another
 /// user's daemon when the requested service is unavailable.
 pub(crate) fn connect() -> BuddyClient {
-    if !companion_selected() {
+    if !startup::selected() {
         return BuddyClient::noop();
     }
     let endpoints = companion_endpoints(

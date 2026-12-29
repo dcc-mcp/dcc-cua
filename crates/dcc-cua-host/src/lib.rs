@@ -23,7 +23,7 @@ mod request_contract;
 mod request_handler;
 mod secret_vault;
 mod session_events;
-pub use agent_context::AgentContext;
+pub use agent_context::{AgentContext, AgentRole};
 mod session_identity;
 mod session_state;
 mod task_authorization;
@@ -76,6 +76,7 @@ pub use dcc_cua_protocol::{
 };
 pub use error_contract::{HostError, HostProtocolErrorCode, HostTransport};
 pub use policy_confirmation::PolicyBackedConfirmationHost;
+#[cfg(feature = "companion")]
 pub use request_handler::buddy::{
     CliBuddySession, InteractionGuard, ObserveGuard, OverlayYieldGuard, target_hwnd,
 };
@@ -1802,20 +1803,25 @@ async fn stop_sessions(
     sessions: &mut HashMap<String, HostSession>,
     desktop_sessions: &mut HashMap<String, HostDesktopSession>,
     launch_sessions: &mut HashMap<String, HostLaunchSession>,
-    buddy_client: &agent_buddy_client::BuddyClient,
+    buddy_client: &crate::request_handler::buddy::BuddyClient,
 ) -> (usize, usize, usize) {
     let counts = (
         sessions.len(),
         desktop_sessions.len(),
         launch_sessions.len(),
     );
-    let ended_session_ids: Vec<String> = sessions
-        .iter()
-        .filter_map(|(id, host)| host.agent_buddy.is_none().then_some(id))
-        .chain(desktop_sessions.keys())
-        .chain(launch_sessions.keys())
-        .cloned()
-        .collect();
+    #[cfg(not(feature = "companion"))]
+    let _ = buddy_client;
+    #[cfg(feature = "companion")]
+    let ended_session_ids = buddy_client.is_connected().then(|| {
+        sessions
+            .iter()
+            .filter_map(|(id, host)| host.agent_buddy.is_none().then_some(id))
+            .chain(desktop_sessions.keys())
+            .chain(launch_sessions.keys())
+            .cloned()
+            .collect::<Vec<_>>()
+    });
     for (_, mut session) in sessions.drain() {
         let _ = session.session.stop().await;
     }
@@ -1825,7 +1831,8 @@ async fn stop_sessions(
     for (_, session) in launch_sessions.drain() {
         let _ = driver.end_launch_session(&session.runtime_session_id).await;
     }
-    if buddy_client.is_connected() {
+    #[cfg(feature = "companion")]
+    if let Some(ended_session_ids) = ended_session_ids {
         for session_id in ended_session_ids {
             let _ = buddy_client.session_end(&session_id);
         }

@@ -406,7 +406,7 @@ pub(crate) async fn handle_snapshot(
     widget: Option<InProcessQtWidgetSelector>,
     capture_timeout_ms: Option<u64>,
     mode: SnapshotTransport,
-    buddy_client: &agent_buddy_client::BuddyClient,
+    buddy_client: &crate::request_handler::buddy::BuddyClient,
 ) -> Result<(Value, Option<Vec<u8>>), HostError> {
     if activate_before {
         return Err(HostError::Protocol(
