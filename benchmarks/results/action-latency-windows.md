@@ -1,9 +1,38 @@
 # Windows `pixels_only` click latency
 
-[Issue #638](https://github.com/dcc-mcp/dcc-cua/issues/638) remains open.
-This change measures the Windows one-shot post-action capture, shared batch
-work and companion calls. There is no new live timing, verified click trace,
-StageCut recording or demonstrated speedup for this revision.
+[Issue #638](https://github.com/dcc-mcp/dcc-cua/issues/638) tracks individual
+clicks that need a fresh post-action image. Batch only when the later targets
+are already known and independent of intermediate results.
+
+## Installed 1.36.1 baseline
+
+On Windows at 150% DPI, a 1332×951 isolated Chrome window received all 36
+clicks in order. Each produced one trusted pointerdown and one trusted click.
+Profiling and exact-window StageCut recording were enabled throughout.
+Each mode ran two complete cycles in the order shown, with full PNG responses.
+
+| Mode | Requests | Median request (ms) | P95 request (ms) | Median six-click wall time (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Serial, 0 ms | 12 | 577.5 | 734.7 | 3579.3 |
+| Serial, 75 ms | 12 | 547.4 | 648.1 | 3322.9 |
+| Batch, 0 ms | 2 | 635.5 | 669.5 | 635.5 |
+
+The zero-delay serial run averaged 255.9 ms in post-observation, including
+77.1 ms in capture exclusion, 87.6 ms in validation capture and 86.7 ms in
+publication capture. These intervals are nested. Native action averaged
+89.1 ms. The batch produced one full readback for six clicks. The small
+sample cannot establish a tail distribution, a benefit from adding a delay
+or a speedup for an unreleased build.
+
+## Local test page
+
+Run `python benchmarks/results/click_fixture.py --events <new-log-path>`.
+The fixture prints a temporary loopback URL. Open it in an isolated test
+profile. The first event creates the log. Use a fresh fixture for every run.
+The fixture records misses and untrusted events so the verifier can reject
+them. No outside service, user profile or browser debugging port is needed.
+For an approved exact target, `--activate` on the measurement command requests
+one activation and checks foreground ownership and overlap before measuring.
 
 ## Repeatable six-pad comparison
 

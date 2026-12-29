@@ -11,9 +11,9 @@ includes the same native post-action image block in every mode. Standard MCP
 wrap the payload in `structuredContent` (or `content[].text`); the client keeps
 those two decoding paths separate.
 
-This script does not launch, move, focus or click any window on its own beyond
-the granted task actions; bring the target window to the foreground yourself
-before running. It does not read credentials or desktop CLI profiles.
+Bring the isolated target to the foreground before running, or use --activate
+to request one verified activation inside the same window task. There are no
+retries of an input or activation.
 
 Usage:
   DCC_CUA_BENCH_BINARY=/path/to/dcc-cua DCC_CUA_ACTION_PROFILE=1 \
@@ -116,7 +116,8 @@ class Mcp:
                 "{}",
             )
             body = json.loads(text)
-        if tool == "dcc_cua_task_call" and body.get("success") is not False:
+        if (tool == "dcc_cua_task_call" and (arguments or {}).get("method") != "change_window_state"
+                and body.get("success") is not False):
             if not any(block.get("type") == "image" and block.get("mimeType") == "image/png"
                        and block.get("data") for block in result.get("content", [])):
                 raise RuntimeError("full response missing the PNG readback")
@@ -148,14 +149,17 @@ def summarize(samples: list[float]) -> dict:
     }
 
 
-def start_window_task(mcp: Mcp, pid: int, hwnd: int) -> str:
+def start_window_task(mcp: Mcp, pid: int, hwnd: int, *, activate: bool = False) -> str:
+    methods = ["snapshot", "execute_action", "execute_batch"]
+    if activate:
+        methods.extend(["get_window_state", "change_window_state"])
     body, _ = mcp.call("start_task", {
         "application_label": "action-latency-benchmark",
         "surface": "window",
         "target_process_id": pid,
         "target_window_handle": hwnd,
         "observation_mode": "pixels_only",
-        "allowed_methods": ["snapshot", "execute_action", "execute_batch"],
+        "allowed_methods": methods,
         "allowed_actions": [{
             "action": "click",
             "input_kind": "raw_input",
@@ -174,6 +178,16 @@ def start_window_task(mcp: Mcp, pid: int, hwnd: int) -> str:
         raise RuntimeError("start_task did not bind the requested runtime and exact window")
     print(f"provider=dcc-cua runtime_version={version} PID={pid} HWND={hwnd}", flush=True)
     return body["task_id"]
+
+
+def activate_fixture(mcp: Mcp, tid: str, pid: int, hwnd: int) -> None:
+    result, _ = mcp.call("dcc_cua_task_call", {
+        "task_id": tid, "method": "change_window_state", "params": {"operation": "activate"},
+    })
+    state = result.get("state") or {}
+    if (state.get("process_id") != pid or state.get("window_handle") != hwnd
+            or state.get("foreground") is not True or state.get("root_overlap") is not False):
+        raise RuntimeError("fixture activation did not confirm an unobstructed target")
 
 
 def phase_deltas(before: dict, after: dict) -> dict:
@@ -327,10 +341,24 @@ def parse_pads(raw: str) -> list[tuple[int, int]]:
     return pads
 
 
+def read_events(path: Path, expected: int) -> list[dict]:
+    """Let the fixture flush its last queued acknowledgement outside RPC timing."""
+    deadline = time.monotonic() + 2
+    while True:
+        try:
+            lines = path.read_text(encoding="utf-8").splitlines()
+        except FileNotFoundError:
+            lines = []
+        if len(lines) >= expected or time.monotonic() >= deadline:
+            return [json.loads(line) for line in lines]
+        time.sleep(0.02)
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--pid", type=int, required=True)
     ap.add_argument("--hwnd", type=int, required=True)
+    ap.add_argument("--activate", action="store_true", help="activate the exact isolated fixture once before measuring")
     ap.add_argument("--pads", required=True,
                     help="semicolon-separated x,y observation-pixel centers")
     count = ap.add_mutually_exclusive_group()
@@ -355,7 +383,9 @@ def main() -> None:
     mcp = Mcp(binary_path())
     tid = None
     try:
-        tid = start_window_task(mcp, args.pid, args.hwnd)
+        tid = start_window_task(mcp, args.pid, args.hwnd, activate=args.activate)
+        if args.activate:
+            activate_fixture(mcp, tid, args.pid, args.hwnd)
         report = {
             "schema": "dcc-cua.action-latency.v2",
             "target_events": None,
@@ -375,8 +405,8 @@ def main() -> None:
     finally:
         mcp.close(tid)
     if args.events:
-        with args.events.open(encoding="utf-8") as log:
-            report["target_events"] = verify_events([json.loads(line) for line in log], report["modes"])
+        expected = 2 * sum(m["clicks"] for m in report["modes"].values())
+        report["target_events"] = verify_events(read_events(args.events, expected), report["modes"])
     Path(args.output).write_text(json.dumps(report, indent=2), encoding="utf-8")
     print(f"wrote {args.output}")
 
