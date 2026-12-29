@@ -1150,6 +1150,10 @@ async fn handle_request_inner(
             capture_timeout_ms,
             scoped_frame,
         } => {
+            let presentation_start = scoped_frame
+                .as_ref()
+                .filter(|request| request.purpose == dcc_cua_core::ScopedFramePurpose::Presentation)
+                .map(|_| interrupt_generation());
             let host =
                 authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
                     .await?;
@@ -1247,6 +1251,7 @@ async fn handle_request_inner(
                 ) {
                     Ok((composed_png, composed_meta)) => (composed_png, Some(composed_meta)),
                     Err(error) => {
+                        host.invalidate_observations();
                         return Err(HostError::Protocol(format!(
                             "invalid presentation guide frame: {error}"
                         )));
@@ -1262,6 +1267,9 @@ async fn handle_request_inner(
                     ),
                 )
             };
+            if let Some(started) = presentation_start {
+                revalidate_presentation_frame(host, started).await?;
+            }
             let prepared = match action_response::snapshot_image_transport(
                 image_data,
                 &screenshot.observation,
