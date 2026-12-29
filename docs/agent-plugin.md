@@ -8,6 +8,13 @@ other hosts apply their own sandbox, tool approval, and permission policy before
 calling DCC-CUA. The runtime does not repeat that decision with an authorization
 card, Windows Hello/PIN, a physical-key sequence, or another prompt.
 
+A Maya plug-in load also needs a file-specific decision. Follow the
+[Maya plug-in trust guide](maya-plugin-trust.md) for the `plugin_trust` scope.
+On `ask_user`, show the verified identity privately and ask whether to load
+once, load and remember this exact file, or deny. A matching saved preference
+can satisfy the file check silently. The default MCP route cannot save a
+preference from a chat response.
+
 The MCP surface is intentionally small:
 
 - `start_task` declares one exact PID/HWND or a closed DCC-CUA-owned browser

@@ -2,6 +2,7 @@ use crate::action_confirmation::{ActionConfirmationOutcome, authorize_action_con
 use crate::{PolicyBackedConfirmationHost, TrustedActionConfirmationRequest};
 use rstest::rstest;
 use serde_json::json;
+mod maya;
 
 fn sample_request(action: &str) -> TrustedActionConfirmationRequest {
     TrustedActionConfirmationRequest {

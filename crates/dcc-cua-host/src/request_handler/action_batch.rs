@@ -213,6 +213,7 @@ pub(super) async fn handle_execute_action(
         }
         return Ok((response, None));
     }
+    let mut plugin = None;
     if safety_tier.requires_confirmation() || host.task_authorization.is_some() {
         let confirmation_observation =
             host.session.latest_observation().cloned().ok_or_else(|| {
@@ -225,6 +226,32 @@ pub(super) async fn handle_execute_action(
             HostError::Protocol(format!("could not bind task authorization: {error}"))
         })?;
         action_value["authorization_category"] = Value::String(authorization_category.clone());
+        if authorization_category == "plugin_trust" {
+            // Do not inspect a local file before the operator has granted the
+            // dedicated exact-window semantic click scope.
+            if !host.task_authorization.as_ref().is_some_and(|lease| {
+                lease.allowed_actions.iter().any(|scope| {
+                    scope.authorization_category == "plugin_trust"
+                        && scope.validate()
+                        && scope.action == action.action
+                        && scope.input_kind == action.input_kind
+                })
+            }) {
+                let (mut refusal, attachments) = action_confirmation_refusal(
+                    ActionConfirmationOutcome::TaskAuthorizationOutOfScope,
+                );
+                refusal["policy_tier"] = json!(safety_tier.wire_label());
+                refusal["effective_authorization_category"] = json!(authorization_category);
+                refusal["guidance"] = json!({
+                    "next_action": "start_scoped_task",
+                    "message": "Bind the verified Maya warning in its own semantic click task with plugin_trust. Do not use coordinates or a generic click. A new file still needs an explicit user decision."
+                });
+                return Ok((refusal, attachments));
+            }
+            let approval = super::maya_plugin::bind(host, &action, resolved_state_id.as_deref())?;
+            approval.describe(&mut action_value);
+            plugin = Some(approval);
+        }
         let confirmed_action_value = action_value.clone();
         let request = TrustedActionConfirmationRequest::for_bound_window_action_value(
             ConfirmationBinding::window(
@@ -248,9 +275,16 @@ pub(super) async fn handle_execute_action(
             let (mut response, attachments) = action_confirmation_refusal(outcome);
             response["policy_tier"] = json!(safety_tier.wire_label());
             response["effective_authorization_category"] = json!(authorization_category);
+            if outcome == ActionConfirmationOutcome::Required
+                && let Some(approval) = &plugin
+            {
+                response["guidance"] = approval.guidance();
+            }
             return Ok((response, attachments));
         }
-        if safety_tier.requires_confirmation()
+        if let Some(approval) = &plugin {
+            observation_id = super::maya_plugin::refresh(host, &mut action, approval).await?;
+        } else if safety_tier.requires_confirmation()
             && host.observation_mode == TaskObservationMode::Semantic
             && confirmed_action_evidence_refresh(
                 &action,
@@ -354,6 +388,8 @@ pub(super) async fn handle_execute_action(
     )
     .await;
     drop(yield_guard);
+    // Hold the approved file read-only until native delivery completes.
+    drop(plugin);
     action.text.zeroize();
     let result = host.finish_observation_sensitive_attempt(result);
     let result = if host.observation_mode == TaskObservationMode::PixelsOnly {

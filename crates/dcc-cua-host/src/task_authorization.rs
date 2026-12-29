@@ -189,6 +189,12 @@ impl TrustedTaskActionScope {
     ];
 
     pub(crate) fn validate(&self) -> bool {
+        if self.authorization_category == "plugin_trust" {
+            return self.input_kind == "semantic"
+                && self.action == "click"
+                && !self.secret_input
+                && self.browser_origin.is_none();
+        }
         match self.input_kind.as_str() {
             "playback_audio" => self.is_recording_audio(),
             "window_state" => {
@@ -654,6 +660,18 @@ pub(crate) async fn authorize_window_confirmation(
     )
     .await
     {
+        // The lease covers the target and operation. Only the policy host can
+        // approve the exact observed file or ask for a new user decision.
+        TaskAuthorizationOutcome::Allowed
+            if confirmation.action["authorization_category"] == "plugin_trust" =>
+        {
+            authorize_action_confirmation(
+                security_services.confirmation_host.as_deref(),
+                host.allow_trusted_confirmation,
+                confirmation,
+            )
+            .await
+        }
         TaskAuthorizationOutcome::Allowed => ActionConfirmationOutcome::Allowed,
         TaskAuthorizationOutcome::NotConfigured => {
             authorize_action_confirmation(

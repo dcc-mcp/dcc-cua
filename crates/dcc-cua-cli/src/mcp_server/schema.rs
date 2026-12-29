@@ -154,6 +154,18 @@ pub(super) fn task_action_scope_schema() -> Value {
                 }
             },
             {
+                "title": "Maya plug-in approval (verified exact file and separate user consent)",
+                "type": "object", "additionalProperties": false,
+                "required": required,
+                "properties": {
+                    "action": {"const":"click"},
+                    "input_kind": {"const":"semantic"},
+                    "secret_input": {"const":false},
+                    "authorization_category": {"const":"plugin_trust"},
+                    "browser_origin": {"type":"null"}
+                }
+            },
+            {
                 "title": "Raw exact-window input",
                 "type": "object",
                 "additionalProperties": false,
