@@ -14,21 +14,30 @@ type Outcome<T> = Result<T, &'static str>;
 
 pub(super) fn verify_document_url(
     expected: Option<&str>,
+    pinned: Option<&str>,
     observed: Option<&str>,
     identity: Option<&Value>,
 ) -> Outcome<()> {
-    match (expected, observed) {
-        (Some(_), None) => Err("missing_document"),
-        (Some(url), Some(_)) if identity.is_some() => {
-            let digest = format!("{:x}", Sha256::digest(url.as_bytes()));
-            if identity.and_then(Value::as_str) == Some(digest.as_str()) {
-                Ok(())
-            } else {
-                Err("document_changed")
-            }
+    if expected.is_some() && observed.is_none() {
+        return Err("missing_document");
+    }
+    let matches = match (expected, pinned, identity) {
+        (Some(url), Some(digest), Some(actual)) => {
+            observed == Some(url) && actual.as_str() == Some(digest)
         }
-        (expected, actual) if expected != actual => Err("document_changed"),
-        _ => Ok(()),
+        // Legacy plans have a full URL. Compare it to the original document,
+        // even when the provider redacts the query and fragment for display.
+        (Some(url), None, Some(actual)) => {
+            let digest = format!("{:x}", Sha256::digest(url.as_bytes()));
+            actual.as_str() == Some(digest.as_str())
+        }
+        (_, None, None) => expected == observed,
+        _ => false,
+    };
+    if matches {
+        Ok(())
+    } else {
+        Err("document_changed")
     }
 }
 
@@ -190,6 +199,7 @@ impl<T: Transport> Bound<'_, T> {
             .filter(|url| !url.is_empty());
         verify_document_url(
             self.plan.target.document_url.as_deref(),
+            self.plan.target.document_url_sha256.as_deref(),
             observed_url,
             root.get("document_url_sha256"),
         )?;
