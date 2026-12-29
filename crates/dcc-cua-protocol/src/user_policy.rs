@@ -2,9 +2,9 @@
 //!
 //! Stored in `$DCC_CUA_HOME/policy.json` (default `~/.dcc-cua/policy.json`).
 //! Enforcement defaults to [`PolicyEnforcementMode::Enforce`] (enabled) and can be
-//! switched to `audit_only` or `disabled` via config or environment variables
-//! (`DCC_CUA_POLICY_ENFORCEMENT` / `DCC_MCP_POLICY_ENFORCEMENT` /
-//! `CUEMESH_POLICY_ENFORCEMENT`) without code changes.
+//! switched to `audit_only` or `disabled` via config or the CUA-owned
+//! `DCC_CUA_POLICY_ENFORCEMENT` environment variable. Consumer-specific
+//! configuration must be mapped explicitly by the embedding application.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -13,7 +13,11 @@ use serde::{Deserialize, Serialize};
 
 pub const USER_POLICY_SCHEMA_V1: &str = "dcc-cua.policy.v1";
 pub const ENV_DCC_CUA_POLICY_ENFORCEMENT: &str = "DCC_CUA_POLICY_ENFORCEMENT";
+/// Legacy consumer variable name, retained for source compatibility.
+/// The CUA policy loader does not read this variable.
 pub const ENV_DCC_MCP_POLICY_ENFORCEMENT: &str = "DCC_MCP_POLICY_ENFORCEMENT";
+/// Legacy consumer variable name, retained for source compatibility.
+/// The CUA policy loader does not read this variable.
 pub const ENV_CUEMESH_POLICY_ENFORCEMENT: &str = "CUEMESH_POLICY_ENFORCEMENT";
 
 /// Global policy enforcement mode. Defaults to [`PolicyEnforcementMode::Enforce`].
@@ -148,14 +152,11 @@ impl UserPolicyConfig {
         )
     }
 
-    /// Apply `DCC_CUA_POLICY_ENFORCEMENT` / `DCC_MCP_POLICY_ENFORCEMENT` /
-    /// `CUEMESH_POLICY_ENFORCEMENT` if set.
+    /// Apply the explicit CUA-owned environment override, if valid.
+    /// Do not inherit another product's enforcement setting.
     #[must_use]
     pub fn with_env_override(mut self) -> Self {
-        let env_val = std::env::var(ENV_DCC_CUA_POLICY_ENFORCEMENT)
-            .ok()
-            .or_else(|| std::env::var(ENV_DCC_MCP_POLICY_ENFORCEMENT).ok())
-            .or_else(|| std::env::var(ENV_CUEMESH_POLICY_ENFORCEMENT).ok());
+        let env_val = std::env::var(ENV_DCC_CUA_POLICY_ENFORCEMENT).ok();
         if let Some(mode) = env_val.as_deref().and_then(PolicyEnforcementMode::parse) {
             self.enforcement = mode;
         }
