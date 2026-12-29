@@ -3,6 +3,7 @@ import unittest
 from unittest.mock import Mock
 
 import measure_action_latency as bench
+import click_fixture
 
 
 PADS = [(i, 10) for i in range(1, 7)]
@@ -18,6 +19,27 @@ def receipt(index):
 
 
 class LatencyTests(unittest.TestCase):
+    def test_activation_requires_the_exact_uncovered_foreground_window(self):
+        ready = dict(process_id=44, window_handle=77, foreground=True, root_overlap=False)
+        for change in ({"process_id": 45}, {"window_handle": 88}, {"foreground": False},
+                       {"root_overlap": True}, {"root_overlap": None}):
+            client = Mock()
+            client.call.return_value = ({"state": ready | change}, 0)
+            with self.assertRaises(RuntimeError):
+                bench.activate_fixture(client, "task", 44, 77)
+            client.call.assert_called_once()
+        client = Mock()
+        client.call.return_value = ({"state": ready}, 0)
+        bench.activate_fixture(client, "task", 44, 77)
+        client.call.assert_called_once()
+
+    def test_fixture_records_misses_and_untrusted_events_but_never_extra_fields(self):
+        event = dict(type="pointerdown", pad=0, trusted=False, t_ms=12.5)
+        self.assertTrue(click_fixture.valid_event(event))
+        for change in ({"pad": 7}, {"pad": True}, {"trusted": 1}, {"t_ms": float("nan")},
+                       {"type": "keydown"}, {"text": "unexpected"}):
+            self.assertFalse(click_fixture.valid_event(event | change))
+
     def test_median_and_nearest_rank_tail(self):
         summary = bench.summarize(list(range(1, 13)))
         self.assertEqual(summary["p50_ms"], 6.5)
