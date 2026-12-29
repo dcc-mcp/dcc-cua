@@ -104,11 +104,17 @@ async fn pixel_shortcut_needs_its_own_exact_window_scope(#[case] key: &str) {
         TaskAuthorizationOutcome::Allowed
     );
     let press = pixel_input_host(&["keypress"]).await;
-    assert!(
-        press
-            .require_pixels_input_grant("session-1", &shortcut)
-            .is_err()
-    );
+    let mut without_raw = host;
+    without_raw.allow_raw_input = false;
+    for denied in [&press, &without_raw] {
+        assert!(matches!(
+            denied.require_pixels_input_grant("session-1", &shortcut),
+            Err(HostError::CodedProtocol {
+                code: HostProtocolErrorCode::TaskAuthorizationDenied,
+                ..
+            })
+        ));
+    }
 }
 
 #[rstest]

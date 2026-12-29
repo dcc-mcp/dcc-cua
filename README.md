@@ -1520,10 +1520,11 @@ existing confirmation or refusal behavior.
 For Windows pixel tasks, grant `keyboard_shortcut` with `input_kind` and
 `authorization_category` both set to `raw_input` and `secret_input: false`.
 Use a single foreground `execute_action` with `keys: ["C"]` or `keys: ["V"]`
-and `modifiers: ["CTRL"]`. The Host reports `raw_input_not_granted` when
-the session lacks raw input permission. A semantic `keypress` scope or
-clipboard access alone grants no raw keyboard input. The exact action scope
-is checked separately. A native `drag` moves the pointer.
+and `modifiers: ["CTRL"]`. A `pixels_only` task returns `task_authorization_denied`
+when it lacks raw input permission or the exact shortcut scope. In a semantic
+session, a physical shortcut without raw input permission returns
+`raw_input_not_granted`. Clipboard access alone cannot authorize a shortcut.
+A native `drag` moves the pointer.
 The source application supplies any file data. See the
 [single-window file drag fixture](docs/windows-file-drag.md).
 
