@@ -140,6 +140,8 @@ foreach ($component in $components) {
         $version = $manifest.'.'
         & pwsh -NoProfile -File scripts/sync-cargo-workspace-version.ps1 -Version $version
         if ($LASTEXITCODE -ne 0) { throw "$branch workspace version sync failed with code $LASTEXITCODE" }
+        & python -B "$PSScriptRoot/normalize_release_notes.py" CHANGELOG.md --repository $Repository --version $version
+        if ($LASTEXITCODE -ne 0) { throw "$branch changelog normalization failed" }
         $stageFiles += @('Cargo.toml', 'Cargo.lock')
     }
 
@@ -157,6 +159,26 @@ foreach ($component in $components) {
     if ($LASTEXITCODE -ne 0) { throw "$branch update failed with code $LASTEXITCODE" }
     $pushedHead = (git rev-parse --verify 'HEAD^{commit}').Trim()
     if ($LASTEXITCODE -ne 0) { throw "$branch pushed head resolution failed" }
+    if ($component.SyncCargo) {
+        # Normalize only generated bullets. Preserve the PR header, footer and manual notes.
+        $prJson = gh pr view $pullRequest.number --repo $Repository --json body,headRefOid,state
+        if ($LASTEXITCODE -ne 0) { throw "$branch release note lookup failed" }
+        $current = $prJson | ConvertFrom-Json
+        if ($current.state -eq 'OPEN' -and $current.headRefOid -ceq $pushedHead) {
+            $notesPath = [IO.Path]::GetTempFileName()
+            try {
+                [IO.File]::WriteAllText($notesPath, $current.body)
+                & python -B "$PSScriptRoot/normalize_release_notes.py" $notesPath --repository $Repository --version $version
+                if ($LASTEXITCODE -ne 0) { throw "$branch PR note normalization failed" }
+                if ([IO.File]::ReadAllText($notesPath) -cne $current.body) {
+                    gh pr edit $pullRequest.number --repo $Repository --body-file $notesPath
+                    if ($LASTEXITCODE -ne 0) { throw "$branch PR note update failed" }
+                }
+            } finally {
+                Remove-Item -LiteralPath $notesPath -Force
+            }
+        }
+    }
     $existingRun = Find-ReleaseCiRun $branch $pushedHead $pullRequest.number
     if ($null -ne $existingRun) {
         Write-Host "CI run $existingRun already covers $branch at $pushedHead."
