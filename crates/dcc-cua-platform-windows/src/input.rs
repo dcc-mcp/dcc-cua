@@ -119,7 +119,7 @@ pub(crate) fn drag_waypoint(point: (i32, i32)) -> INPUT {
 }
 
 fn absolute_drag_move(point: (i32, i32), desktop: (i32, i32, i32, i32)) -> INPUT {
-    let (dx, dy) = platform_windows::virtualdesk::to_virtualdesk_absolute(
+    let (dx, dy) = platform_windows::host_input::to_virtualdesk_absolute(
         point.0, point.1, desktop.0, desktop.1, desktop.2, desktop.3,
     );
     INPUT {
@@ -277,7 +277,7 @@ pub fn snapshot_left_button_after_up(target: UiaTarget) -> WindowsPostButtonUpSn
 }
 
 pub fn send_key_synthesized(window_id: u64, key: &str, modifiers: &[&str]) -> Result<(), String> {
-    platform_windows::input::keyboard::send_key_synthesized(window_id, key, modifiers)
+    platform_windows::host_input::press_key(window_id, key, modifiers)
         .map_err(|error| error.to_string())
 }
 
@@ -288,15 +288,13 @@ pub fn inject_drag_screen(
     steps: usize,
     button: &str,
 ) -> Result<(), String> {
-    platform_windows::input::inject::inject_drag_screen(
-        window_id, from.0, from.1, to.0, to.1, steps, button,
-    )
-    .map_err(|error| error.to_string())
+    platform_windows::host_input::drag_screen(window_id, from, to, steps, button)
+        .map_err(|error| error.to_string())
 }
 
 #[must_use]
 pub fn post_message_blocked_by_uipi(window_id: u64) -> Option<String> {
-    platform_windows::input::post_message_blocked_by_uipi(window_id)
+    platform_windows::host_input::integrity_block(window_id)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -694,7 +692,7 @@ fn click_post_settle_delay() -> Duration {
 
 pub(crate) fn click_input_batch(point: (i32, i32), button: &str) -> [INPUT; 3] {
     let desktop = virtual_desktop();
-    let (normalized_x, normalized_y) = platform_windows::virtualdesk::to_virtualdesk_absolute(
+    let (normalized_x, normalized_y) = platform_windows::host_input::to_virtualdesk_absolute(
         point.0, point.1, desktop.0, desktop.1, desktop.2, desktop.3,
     );
     let (down_flag, up_flag) = match pointer_button(button) {
@@ -825,11 +823,11 @@ pub fn move_cursor_desktop(x: i32, y: i32) -> Result<(), String> {
 pub enum WindowsOverlayCommand {
     PinAbove(u64),
     ClickPulse { x: f64, y: f64 },
-    MoveTo { x: f64, y: f64, heading: f64 },
+    MoveTo { x: f64, y: f64 },
 }
 
 pub fn send_overlay_command(session_id: String, command: WindowsOverlayCommand) {
-    platform_windows::overlay::send_command(session_id, upstream_overlay_command(command));
+    cursor_overlay::OVERLAY.send(&session_id, upstream_overlay_command(command));
 }
 
 fn upstream_overlay_command(command: WindowsOverlayCommand) -> cursor_overlay::OverlayCommand {
@@ -840,18 +838,12 @@ fn upstream_overlay_command(command: WindowsOverlayCommand) -> cursor_overlay::O
         WindowsOverlayCommand::ClickPulse { x, y } => {
             cursor_overlay::OverlayCommand::ClickPulse { x, y }
         }
-        WindowsOverlayCommand::MoveTo { x, y, heading } => cursor_overlay::OverlayCommand::MoveTo {
-            x,
-            y,
-            end_heading_radians: heading,
-            // DCC's point-only overlay request does not carry element bounds.
-            target: None,
-        },
+        WindowsOverlayCommand::MoveTo { x, y } => cursor_overlay::OverlayCommand::MoveTo { x, y },
     }
 }
 
 pub async fn animate_cursor_to(session_id: String, x: f64, y: f64) {
-    platform_windows::overlay::animate_cursor_to(session_id, x, y).await;
+    cursor_overlay::OVERLAY.send(&session_id, cursor_overlay::OverlayCommand::MoveTo { x, y });
 }
 
 #[derive(Debug, thiserror::Error)]

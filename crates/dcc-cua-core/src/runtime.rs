@@ -119,10 +119,10 @@ impl ComputerUseSession {
 
     #[cfg(not(windows))]
     fn action_uses_local_window_coordinates(action: &ComputerUseAction) -> bool {
-        // On Linux X11, Driver 0.86.0's window-bound click(button="none")
+        // On Linux X11, a window-bound hover
         // ignores delivery_mode="foreground" and refuses occluded targets as
         // a background virtual-pointer hover. Route foreground move through
-        // the windowless overlay hover branch to preserve pre-0.86.0 parity.
+        // the windowless overlay hover branch to preserve the existing cursor behavior.
         action.input_backend_id.is_some()
             || (cfg!(target_os = "linux")
                 && action.action == "move"
@@ -359,6 +359,7 @@ const INPUT_CALL_TIMEOUT: Duration = Duration::from_secs(15);
 // so the SDK can return its typed launch failure instead of racing a generic
 // 15-second InputFailed, while retaining a hard process-level deadline.
 const APPLICATION_LAUNCH_CALL_TIMEOUT: Duration = Duration::from_secs(35);
+#[cfg(windows)]
 const CURSOR_GLIDE_MS: u64 = 60;
 
 #[cfg(windows)]
@@ -600,7 +601,6 @@ pub struct ComputerUseDriver {
 
 impl ComputerUseDriver {
     pub fn create() -> ComputerUseResult<Self> {
-        crate::driver_factory::ensure_bundled_cursor_theme()?;
         crate::driver_factory::create_embedded()
             .map(Self::from_driver)
             .map_err(|error| map_driver_error("create CUA runtime", error))
@@ -651,7 +651,6 @@ impl ComputerUseDriver {
     /// termination, and session cleanup remain inside the upstream CUA
     /// boundary.
     pub fn create_external_process_termination_with_acknowledged_risk() -> ComputerUseResult<Self> {
-        crate::driver_factory::ensure_bundled_cursor_theme()?;
         crate::driver_factory::create_external_process_termination()
             .map(Self::from_driver)
             .map_err(|error| {
@@ -665,7 +664,6 @@ impl ComputerUseDriver {
     /// CUA can keep AppKit on the worker's main thread and render its native
     /// per-session cursor without turning the Host itself into an app bundle.
     pub fn create_private_worker(options: PrivateWorkerOptions) -> ComputerUseResult<Self> {
-        crate::driver_factory::ensure_bundled_cursor_theme()?;
         crate::driver_factory::create_private_worker(options)
             .map(Self::from_driver)
             .map_err(|error| map_driver_error("create CUA private worker", error))
@@ -680,7 +678,6 @@ impl ComputerUseDriver {
         options: ConfiguredDriverOptions,
         host: Arc<dyn DriverAuthorizationHost>,
     ) -> ComputerUseResult<Self> {
-        crate::driver_factory::ensure_bundled_cursor_theme()?;
         crate::driver_factory::create_authorized(options, host)
             .map(Self::from_driver)
             .map_err(|error| map_driver_error("create authorized CUA runtime", error))
@@ -1238,7 +1235,6 @@ async fn launch_owned_browser_target(
         "start_session",
         json!({
             "session": session_id,
-            "cursor_theme": {"theme_id": MOUSE_CURSOR_THEME, "reduced_motion": "auto"},
             "_public_session_label": label,
         })
         .to_string(),
@@ -1605,7 +1601,6 @@ async fn enable_session_marker_without_cleanup(
         json!({
             "session": session_id,
             "enabled": true,
-            "motion": {"glide_duration_ms": CURSOR_GLIDE_MS},
         })
         .to_string(),
         context,
@@ -1976,7 +1971,6 @@ impl ComputerUseDesktopSession {
             "start_session",
             json!({
                 "session": self.session_id,
-                "cursor_theme": {"theme_id": MOUSE_CURSOR_THEME, "reduced_motion": "auto"},
                 "_public_session_label": self.marker.label,
             })
             .to_string(),

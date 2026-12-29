@@ -160,7 +160,10 @@ async fn native_sdk_start_session_rejects_deprecated_capture_scope() {
     let schema = tool_schema_from_inventory(&inventory, "start_session").unwrap();
     let properties = schema["properties"].as_object().unwrap();
     assert!(!properties.contains_key("capture_scope"));
-    for key in ["session", "cursor_theme", "cursor_motion", "cursor_badge"] {
+    for retired in ["cursor_theme", "cursor_motion"] {
+        assert!(!properties.contains_key(retired));
+    }
+    for key in ["session", "cursor_badge"] {
         assert!(properties.contains_key(key), "missing start_session.{key}");
     }
 }
@@ -223,16 +226,14 @@ async fn native_sdk_advertises_bounded_full_observation_shape() {
 /// and the split cursor setters.
 #[rstest]
 #[tokio::test]
-async fn sdk_exposes_086_consolidated_tools_and_retires_legacy_ones() {
+async fn sdk_exposes_088_consolidated_tools_and_retires_legacy_ones() {
     let inventory = native_sdk_inventory().await;
     for (tool, fields) in [
-        (
-            "set_agent_cursor",
-            &["session", "enabled", "motion", "theme"][..],
-        ),
+        ("set_agent_cursor", &["session", "enabled", "badge"][..]),
         ("get_desktop_state", &["metadata_only"][..]),
         ("press_key", &["key", "modifiers"][..]),
         ("click", &["button", "count"][..]),
+        ("hover", &["x", "y"][..]),
     ] {
         let schema = tool_schema_from_inventory(&inventory, tool).unwrap();
         for field in fields {
@@ -263,7 +264,7 @@ async fn sdk_exposes_086_consolidated_tools_and_retires_legacy_ones() {
     ] {
         assert!(
             tool_schema_from_inventory(&inventory, retired).is_err(),
-            "retired tool {retired} unexpectedly present in 0.86.0 inventory"
+            "retired tool {retired} unexpectedly present in 0.88.0 inventory"
         );
     }
 }
@@ -295,10 +296,10 @@ async fn native_sdk_accepts_exact_menu_request_shape() {
     }
 }
 
-/// Real embedded SDK regression check for Driver 0.86.0 hover semantics:
-/// window-bound `click(button="none", pid, window_id)` enters window target
+/// Real embedded SDK regression check for Driver 0.88.0 hover semantics:
+/// window-bound `hover(pid, window_id)` enters window target
 /// resolution and SnapshotStore screenshot validation, whereas windowless
-/// overlay hover (`click(button="none", scope="window", x, y)`) bypasses both.
+/// overlay hover (`hover(scope="window", x, y)`) bypasses both.
 #[rstest]
 #[tokio::test]
 async fn embedded_sdk_hover_overlay_bypasses_window_and_screenshot_gates() {
@@ -319,14 +320,13 @@ async fn embedded_sdk_hover_overlay_bypasses_window_and_screenshot_gates() {
 
     let window_bound = driver
         .call_tool(
-            "click".into(),
+            "hover".into(),
             json!({
                 "session": "hover-contract-test",
                 "pid": 42,
                 "window_id": 77,
                 "x": 64.0,
                 "y": 48.0,
-                "button": "none",
                 "delivery_mode": "background",
             })
             .to_string(),
@@ -335,7 +335,7 @@ async fn embedded_sdk_hover_overlay_bypasses_window_and_screenshot_gates() {
         .expect("window-bound hover call returns structured refusal");
     assert!(
         window_bound.is_error,
-        "window-bound hover without an SDK screenshot/window must fail in 0.86.0: {window_bound:?}"
+        "window-bound hover without an SDK screenshot/window must fail in 0.88.0: {window_bound:?}"
     );
     let window_bound_structured = window_bound
         .structured_json
@@ -351,17 +351,16 @@ async fn embedded_sdk_hover_overlay_bypasses_window_and_screenshot_gates() {
             == Some("linux_security_prompt_enumeration_unavailable")
     {
         // Headless Linux CI has no display server for upstream's window
-        // enumeration guard, so every `click` call fails closed before
+        // enumeration guard, so every `hover` call fails closed before
         // reaching window binding or SnapshotStore.
         let overlay = driver
             .call_tool(
-                "click".into(),
+                "hover".into(),
                 json!({
                     "session": "hover-contract-test",
                     "scope": "window",
                     "x": 164.0,
                     "y": 248.0,
-                    "button": "none",
                 })
                 .to_string(),
             )
@@ -395,13 +394,12 @@ async fn embedded_sdk_hover_overlay_bypasses_window_and_screenshot_gates() {
 
     let overlay = driver
         .call_tool(
-            "click".into(),
+            "hover".into(),
             json!({
                 "session": "hover-contract-test",
                 "scope": "window",
                 "x": 164.0,
                 "y": 248.0,
-                "button": "none",
             })
             .to_string(),
         )

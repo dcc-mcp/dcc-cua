@@ -885,7 +885,6 @@ fn tool_provider_timeout_is_backend_unavailable() {
         images: Vec::new(),
         degraded: false,
         action: None,
-        verification: None,
     };
     assert_eq!(
         ensure_tool_ok("capture CUA window", &result)
@@ -906,7 +905,6 @@ fn driver_failure_classification_uses_only_the_typed_error_code() {
         images: Vec::new(),
         degraded: false,
         action: None,
-        verification: None,
     };
 
     assert_eq!(
@@ -979,7 +977,6 @@ fn exact_status_driver_markers_override_browser_and_uia_classification(
         images: Vec::new(),
         degraded: false,
         action: None,
-        verification: None,
     };
     assert_eq!(
         ensure_tool_ok("perform browser operation", &result)

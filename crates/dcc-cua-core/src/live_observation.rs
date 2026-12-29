@@ -903,7 +903,6 @@ pub(crate) struct CachedLivePng {
     pub(crate) frame: Arc<LiveObservationFrame>,
     pub(crate) dimensions: (u32, u32),
     pub(crate) rgb: bool,
-    pub(crate) source_digest: u64,
     pub(crate) digest: u64,
     pub(crate) png: Arc<[u8]>,
 }

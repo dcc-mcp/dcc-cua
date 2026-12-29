@@ -160,7 +160,7 @@ fn combined_batch_keeps_move_and_left_down_ordered() {
     let source_move = unsafe { inputs[0].Anonymous.mi };
     let left_down = unsafe { inputs[1].Anonymous.mi };
     let expected =
-        platform_windows::virtualdesk::to_virtualdesk_absolute(960, 540, 0, 0, 1_920, 1_080);
+        platform_windows::host_input::to_virtualdesk_absolute(960, 540, 0, 0, 1_920, 1_080);
     assert_eq!(inputs[0].r#type, INPUT_MOUSE);
     assert_eq!((source_move.dx, source_move.dy), expected);
     assert_eq!(

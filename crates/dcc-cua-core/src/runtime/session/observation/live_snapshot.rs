@@ -127,19 +127,22 @@ impl EncodedLiveSnapshot {
                 let digest = frame.rgb_digest();
                 return Ok((Arc::clone(&frame), png.to_vec(), true, digest));
             }
-            let cached_source_digest = frame.cached_rgb_digest();
             let cached = encoded_cache.lock().ok().and_then(|slot| slot.clone());
             if let Some(mut entry) = cached
                 && entry.dimensions == dimensions
                 && entry.rgb == rgb
                 && entry.frame.dimensions() == source
-                && cached_source_digest.is_none_or(|digest| entry.source_digest == digest)
+                && frame
+                    .cached_rgb_digest()
+                    .zip(entry.frame.cached_rgb_digest())
+                    .is_none_or(|(current, previous)| current == previous)
                 && entry.frame.bgra() == frame.bgra()
             {
                 // Reuse bytes only. All evidence comes from this new frame.
-                // Skip full hashing on cache hits: if a digest is already cached
-                // we reject mismatches in O(1); otherwise AVX2 slice equality
-                // proves byte-identity in a single pass with zero collision risk.
+                // The full byte comparison also covers alpha and unsampled pixels.
+                if let Some(digest) = entry.frame.cached_rgb_digest() {
+                    frame.seed_rgb_digest(digest);
+                }
                 let data = entry.png.to_vec();
                 let digest = entry.digest;
                 entry.frame = Arc::clone(&frame);
@@ -147,19 +150,17 @@ impl EncodedLiveSnapshot {
                 return Ok((frame, data, true, digest));
             }
             let (png, digest) = encode_live_decision(frame.bgra(), source, dimensions, rgb)?;
-            let source_digest = if source == dimensions {
+            // A scaled digest describes the output pixels only. Leave the
+            // full source digest lazy until a display fence requests it.
+            if source == dimensions {
                 frame.seed_rgb_digest(digest);
-                digest
-            } else {
-                cached_source_digest.unwrap_or_else(|| frame.rgb_digest())
-            };
+            }
             cache_decision(
                 &encoded_cache,
                 CachedLivePng {
                     frame: Arc::clone(&frame),
                     dimensions,
                     rgb,
-                    source_digest,
                     digest,
                     png: Arc::from(png.as_slice()),
                 },

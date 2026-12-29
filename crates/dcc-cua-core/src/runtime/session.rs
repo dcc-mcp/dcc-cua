@@ -389,7 +389,6 @@ impl ComputerUseSession {
             "start_session",
             json!({
                 "session": self.session_id,
-                "cursor_theme": {"theme_id": MOUSE_CURSOR_THEME, "reduced_motion": "auto"},
                 "_public_session_label": self.marker.label,
             })
             .to_string(),

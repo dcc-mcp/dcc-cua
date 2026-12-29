@@ -11,11 +11,10 @@ mod native_tool_routes;
 use crate::FenceError;
 use crate::contracts::{
     DEFAULT_SNAPSHOT_MAX_DEPTH, DEFAULT_SNAPSHOT_MAX_ELEMENTS, MAX_SNAPSHOT_DEPTH,
-    MAX_SNAPSHOT_ELEMENTS, MAX_TEXT_UTF16_UNITS, MOUSE_CURSOR_THEME,
+    MAX_SNAPSHOT_ELEMENTS, MAX_TEXT_UTF16_UNITS,
 };
 use crate::driver_factory::{
-    BUNDLED_CURSOR_THEME, UPSTREAM_CURSOR_RENDERER_ENABLED, driver_host_options,
-    external_process_termination_options,
+    UPSTREAM_CURSOR_RENDERER_ENABLED, driver_host_options, external_process_termination_options,
 };
 #[cfg(not(windows))]
 use crate::interactive_desktop::{platform_managed_diagnostic, require_input_available_from};
@@ -464,10 +463,10 @@ fn host_runtime_uses_the_upstream_cursor_renderer_only_where_it_can_run() {
 mod linux_pixels_driver;
 
 #[rstest]
-fn bundled_cursor_theme_matches_runtime_contract() {
-    let theme = cursor_overlay::decode_theme(BUNDLED_CURSOR_THEME).expect("valid bundled theme");
-    assert_eq!(theme.id, MOUSE_CURSOR_THEME);
-    assert_eq!(theme.actions.len(), 12);
+fn retired_cursor_options_are_rejected_before_dispatch() {
+    for name in ["set_agent_cursor_theme", "set_agent_cursor_motion"] {
+        assert!(!cursor_tool_allowed(name));
+    }
 }
 
 #[rstest]
@@ -1459,7 +1458,6 @@ fn upstream_window_inventory_miss_routes_to_the_exact_native_capture() {
         images: Vec::new(),
         degraded: false,
         action: None,
-        verification: None,
     }));
 }
 
@@ -1968,13 +1966,13 @@ fn window_visual_fallback_maps_capture_pixels_to_the_exact_target() {
     .unwrap();
     assert_eq!((validated.x, validated.y), (Some(1560.0), Some(240.0)));
     let command = action_arguments(&validated, "session", &target).unwrap();
-    assert_eq!(command.tool, "click");
+    assert_eq!(command.tool, "hover");
     let args = command.arguments;
     assert_eq!(args["pid"], 42);
     assert_eq!(args["window_id"], 7);
     assert_eq!(args["x"], 1560.0);
     assert_eq!(args["y"], 240.0);
-    assert_eq!(args["button"], "none");
+    assert!(args.get("button").is_none());
     assert_eq!(args["delivery_mode"], "background");
     assert!(args.get("scope").is_none());
     assert!(

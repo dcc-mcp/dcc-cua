@@ -12,7 +12,6 @@ fn window_reply(structured_json: Option<String>) -> cua_driver_sdk::ToolResult {
         images: Vec::new(),
         degraded: false,
         action: None,
-        verification: None,
     }
 }
 

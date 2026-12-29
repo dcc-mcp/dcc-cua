@@ -40,12 +40,12 @@ rstest = "0.26.1"
 #
 # The revision is pinned explicitly instead of following a moving branch.
 # See docs/design/sdk-dependency-maintenance.md for migration and acceptance.
-cua-driver-contract = { git = "https://github.com/loonghao/cua.git", rev = "c0d4b49c851fc27859d9ecf39e6e3782900fb264" }
-cua-driver-sdk = { git = "https://github.com/loonghao/cua.git", rev = "c0d4b49c851fc27859d9ecf39e6e3782900fb264" }
-cua-driver-testkit = { git = "https://github.com/loonghao/cua.git", rev = "c0d4b49c851fc27859d9ecf39e6e3782900fb264" }
-cursor-overlay = { git = "https://github.com/loonghao/cua.git", rev = "c0d4b49c851fc27859d9ecf39e6e3782900fb264" }
-platform-macos = { git = "https://github.com/loonghao/cua.git", rev = "c0d4b49c851fc27859d9ecf39e6e3782900fb264" }
-platform-windows = { git = "https://github.com/loonghao/cua.git", rev = "c0d4b49c851fc27859d9ecf39e6e3782900fb264" }
+cua-driver-contract = { git = "https://github.com/loonghao/cua.git", rev = "a066dcb9e7767b57fd181fe9d333d344beffe1be" }
+cua-driver-sdk = { git = "https://github.com/loonghao/cua.git", rev = "a066dcb9e7767b57fd181fe9d333d344beffe1be" }
+cua-driver-testkit = { git = "https://github.com/loonghao/cua.git", rev = "a066dcb9e7767b57fd181fe9d333d344beffe1be" }
+cursor-overlay = { git = "https://github.com/loonghao/cua.git", rev = "a066dcb9e7767b57fd181fe9d333d344beffe1be" }
+platform-macos = { git = "https://github.com/loonghao/cua.git", rev = "a066dcb9e7767b57fd181fe9d333d344beffe1be" }
+platform-windows = { git = "https://github.com/loonghao/cua.git", rev = "a066dcb9e7767b57fd181fe9d333d344beffe1be" }
 
 # Development recordings exercise the same real-time budget as release.
 # Optimize image compression, frame digests, video conversion and codecs.

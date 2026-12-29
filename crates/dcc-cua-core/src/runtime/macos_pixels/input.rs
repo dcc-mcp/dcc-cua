@@ -354,7 +354,9 @@ impl MacPixels {
         // The event carries that window number and never enters the HID stream.
         if let Some(up) = release
             && process_start(self.pid).is_ok_and(|stamp| stamp == self.process_start)
-            && platform_macos::windows::window_info_by_id(self.window)
+            && platform_macos::windows::all_windows()
+                .into_iter()
+                .find(|w| w.window_id == self.window)
                 .is_some_and(|w| w.pid == self.pid && w.window_id == self.window)
         {
             up.post_to_pid(self.pid);

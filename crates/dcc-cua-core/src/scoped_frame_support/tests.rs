@@ -23,6 +23,21 @@ fn solid_png(width: u32, height: u32, rgba: [u8; 4]) -> Vec<u8> {
 }
 
 #[rstest]
+fn scoped_rgba_conversion_round_trips_color_alpha_and_rejects_partial_pixels() {
+    let source = solid_png(3, 1, [203, 41, 17, 92]);
+    let (bgra, w, h) = super::decode_png_bgra(&source).unwrap();
+    assert_eq!(bgra, [17, 41, 203, 92].repeat(3));
+    let encoded = super::encode_bgra_png(bgra, w, h).unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(encoded))
+        .read_info()
+        .unwrap();
+    let mut pixels = vec![0; reader.output_buffer_size()];
+    reader.next_frame(&mut pixels).unwrap();
+    assert_eq!(pixels, [203, 41, 17, 92].repeat(3));
+    assert!(super::swap_red_blue(&mut [0; 7]).is_err());
+}
+
+#[rstest]
 fn stable_target_generation_stays_constant_until_geometry_or_dpi_changes() {
     let pid = 90_001;
     let hwnd = 0xCAFE_BABE;

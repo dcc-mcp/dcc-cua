@@ -6,15 +6,11 @@ use cua_driver_sdk::{
 use cursor_overlay::CursorConfig;
 
 use crate::contracts::{
-    ComputerUseError, ComputerUseErrorCode, ComputerUseResult, ConfiguredDriverOptions,
-    MOUSE_CURSOR_THEME, RuntimeAuthorizationOptions, SessionPermissionMode,
+    ConfiguredDriverOptions, RuntimeAuthorizationOptions, SessionPermissionMode,
 };
 use crate::platform_process::prepare_platform_process;
 
 pub(crate) const UPSTREAM_CURSOR_RENDERER_ENABLED: bool = cfg!(any(windows, target_os = "linux"));
-pub(crate) const BUNDLED_CURSOR_THEME: &[u8] =
-    include_bytes!("../../../assets/cursor-theme/dcc-cua.cua-theme");
-
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LinuxRuntimeMode {
@@ -46,47 +42,6 @@ fn require_general_runtime_mode() -> Result<(), DriverError> {
     #[cfg(target_os = "linux")]
     claim_linux_runtime_mode(&LINUX_RUNTIME_MODE, LinuxRuntimeMode::General)?;
     Ok(())
-}
-
-pub(crate) fn ensure_bundled_cursor_theme() -> ComputerUseResult<()> {
-    require_general_runtime_mode().map_err(|error| {
-        ComputerUseError::new(ComputerUseErrorCode::BackendUnavailable, error.to_string())
-    })?;
-    let theme = cursor_overlay::decode_theme(BUNDLED_CURSOR_THEME).map_err(|error| {
-        ComputerUseError::new(
-            ComputerUseErrorCode::BackendUnavailable,
-            format!("decode bundled cursor theme: {error}"),
-        )
-    })?;
-    if theme.id != MOUSE_CURSOR_THEME {
-        return Err(ComputerUseError::new(
-            ComputerUseErrorCode::BackendUnavailable,
-            "bundled cursor theme does not match the runtime contract",
-        ));
-    }
-
-    let root = cursor_overlay::theme_store_root().map_err(|error| {
-        ComputerUseError::new(
-            ComputerUseErrorCode::BackendUnavailable,
-            format!("resolve CUA cursor theme store: {error}"),
-        )
-    })?;
-    std::fs::create_dir_all(&root).map_err(|error| {
-        ComputerUseError::new(
-            ComputerUseErrorCode::BackendUnavailable,
-            format!("create CUA cursor theme store {}: {error}", root.display()),
-        )
-    })?;
-    let path = root.join(format!("{MOUSE_CURSOR_THEME}.cua-theme"));
-    if std::fs::read(&path).is_ok_and(|installed| installed == BUNDLED_CURSOR_THEME) {
-        return Ok(());
-    }
-    std::fs::write(&path, BUNDLED_CURSOR_THEME).map_err(|error| {
-        ComputerUseError::new(
-            ComputerUseErrorCode::BackendUnavailable,
-            format!("install bundled cursor theme {}: {error}", path.display()),
-        )
-    })
 }
 
 pub(crate) fn create_embedded() -> Result<(Arc<CuaDriver>, bool), DriverError> {
@@ -197,10 +152,9 @@ pub(crate) fn host_options_with_marker(enabled: bool) -> DriverHostOptions {
     });
     DriverHostOptions {
         cursor: CursorConfig {
-            // Embedded Windows and Linux use CUA's native theme renderer;
+            // Embedded Windows and Linux use CUA's native cursor renderer;
             // packaged macOS uses the same renderer through a private worker.
             enabled,
-            theme_id: MOUSE_CURSOR_THEME.into(),
             #[cfg(windows)]
             cursor_id: cursor_id.unwrap_or_default(),
             ..CursorConfig::default()

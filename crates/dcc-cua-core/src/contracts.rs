@@ -48,7 +48,7 @@ pub(crate) const MAX_NATIVE_TOOL_IMAGES: usize = 8;
 pub(crate) const MAX_NATIVE_TOOL_IMAGE_BYTES: usize = dcc_cua_protocol::MAX_BINARY_FRAME_BYTES;
 pub(crate) const MAX_NATIVE_TOOL_TOTAL_IMAGE_BYTES: usize =
     dcc_cua_protocol::MAX_BINARY_FRAME_BYTES;
-pub(crate) const MOUSE_CURSOR_THEME: &str = "com.dcc-mcp.cursor";
+pub(crate) const MOUSE_CURSOR_THEME: &str = "default";
 pub(crate) const DEFAULT_SNAPSHOT_MAX_ELEMENTS: u32 = 512;
 pub(crate) const DEFAULT_SNAPSHOT_MAX_DEPTH: u32 = 16;
 pub(crate) const MAX_SNAPSHOT_ELEMENTS: u32 = 5_000;

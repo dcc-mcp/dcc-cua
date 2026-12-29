@@ -1597,7 +1597,6 @@ pub(crate) async fn perform_windows_foreground_fast_action(
                 dcc_cua_platform_windows::WindowsOverlayCommand::MoveTo {
                     x: f64::from(to_x),
                     y: f64::from(to_y),
-                    heading: std::f64::consts::FRAC_PI_4,
                 },
             );
         }
