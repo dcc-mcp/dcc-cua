@@ -5,6 +5,11 @@ DCC Buddy is an optional presentation service. A connected pipe alone is
 insufficient to delegate presentation: session registration and the daemon PID
 must be confirmed first.
 
+The standalone `dcc-cua-host` crate builds without either companion library.
+Build it with `--features companion` to expose the companion session API.
+The shipping CLI selects this feature for existing consumers. Runtime selection
+is still explicit. A native-only Host cannot satisfy a required companion cursor.
+
 Standalone sessions use the native marker without probing companion pipes,
 searching for an executable or launching a daemon. Choose a mode before
 starting the Host.

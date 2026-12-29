@@ -52,7 +52,7 @@ pub(crate) fn replay_tracked_launches(sessions: &mut ConnectionSessions) {
             id,
             &launch.application_label,
             Some(launch.process_id),
-            agent_buddy_protocol::BuddyStatus::Connecting,
+            crate::request_handler::buddy::BuddyStatus::Connecting,
             "Waiting for application window",
         );
     }

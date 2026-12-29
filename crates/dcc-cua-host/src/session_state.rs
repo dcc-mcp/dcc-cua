@@ -42,7 +42,7 @@ pub(super) fn evidence_epoch_sync_plan(
 }
 
 pub(super) struct HostSession {
-    pub(super) agent_buddy: Option<crate::CliBuddySession>,
+    pub(super) agent_buddy: Option<crate::request_handler::buddy::CliBuddySession>,
     pub(super) extension_observation: Option<crate::extension_input::ExtensionObservation>,
     pub(super) runtime_session_id: String,
     pub(super) target_process_id: u32,
@@ -816,14 +816,14 @@ pub(super) struct ConnectionSessions {
     pub(super) windows: HashMap<String, HostSession>,
     pub(super) desktops: HashMap<String, HostDesktopSession>,
     pub(super) launches: HashMap<String, HostLaunchSession>,
-    pub(super) buddy: agent_buddy_client::BuddyClient,
+    pub(super) buddy: crate::request_handler::buddy::BuddyClient,
     pub(super) allow_buddy_reconnect: bool,
     pub(super) last_buddy_connect_attempt: Option<Instant>,
     pub(super) in_process_qt_hooks: Vec<dcc_cua_core::InProcessQtHookHandle>,
 }
 
 impl ConnectionSessions {
-    pub(crate) fn with_buddy_client(buddy: agent_buddy_client::BuddyClient) -> Self {
+    pub(crate) fn with_buddy_client(buddy: crate::request_handler::buddy::BuddyClient) -> Self {
         Self {
             connection_id: format!("host-connection-{}", uuid::Uuid::new_v4()),
             agent_name: String::new(),
@@ -889,13 +889,11 @@ impl Default for ConnectionSessions {
         // `<target>/<profile>/build/<pkg>/<hash>/out/`, which sidecarkit 0.3.0's
         // path heuristic no longer recognizes. Keep the runtime check as well
         // so spawned release binaries still honor `AGENT_BUDDY_DISABLE`/CI/nextest.
-        if cfg!(test)
-            || !crate::request_handler::buddy::companion_selected()
-            || sidecarkit::is_suppressed("AGENT_BUDDY")
-        {
+        if cfg!(test) || !crate::request_handler::buddy::connection_feedback_enabled() {
             // Automated tests must not connect to a real Buddy daemon; a noop
             // client keeps the session inert and must never be reconnected.
-            let mut sessions = Self::with_buddy_client(agent_buddy_client::BuddyClient::noop());
+            let mut sessions =
+                Self::with_buddy_client(crate::request_handler::buddy::BuddyClient::noop());
             sessions.allow_buddy_reconnect = false;
             sessions
         } else {

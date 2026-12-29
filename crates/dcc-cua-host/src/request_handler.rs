@@ -1,6 +1,10 @@
 pub(crate) mod action_batch;
 mod action_sequence;
 mod browser_activation;
+#[cfg(feature = "companion")]
+pub(crate) mod buddy;
+#[cfg(not(feature = "companion"))]
+#[path = "request_handler/native_feedback.rs"]
 pub(crate) mod buddy;
 mod capture_popup;
 use super::*;
@@ -322,7 +326,7 @@ async fn handle_request_inner(
                 &session_id,
                 &grant.application_label,
                 None,
-                agent_buddy_protocol::BuddyStatus::Connecting,
+                crate::request_handler::buddy::BuddyStatus::Connecting,
                 "Starting application",
             );
             let result = driver
@@ -349,7 +353,7 @@ async fn handle_request_inner(
                     &session_id,
                     &grant.application_label,
                     Some(process_id),
-                    agent_buddy_protocol::BuddyStatus::Connecting,
+                    crate::request_handler::buddy::BuddyStatus::Connecting,
                     "Waiting for application window",
                 );
                 launch_sessions.insert(

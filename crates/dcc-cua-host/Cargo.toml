@@ -13,14 +13,18 @@ repository.workspace = true
 name = "dcc_cua_host"
 path = "src/lib.rs"
 
+[features]
+default = []
+companion = ["dep:agent-buddy-client", "dep:agent-buddy-protocol", "dep:sidecarkit"]
+
 [dependencies]
 async-trait.workspace = true
 base64 = "0.22"
 dcc-cua-browser = { path = "../dcc-cua-browser" }
 dcc-cua-core = { path = "../dcc-cua-core" }
-agent-buddy-protocol = { git = "https://github.com/dcc-mcp/agent-buddy.git", rev = "6a2651de84223ace84467c342dd8918f6c7fd3ae" }
-agent-buddy-client = { git = "https://github.com/dcc-mcp/agent-buddy.git", rev = "6a2651de84223ace84467c342dd8918f6c7fd3ae" }
-sidecarkit = "0.3"
+agent-buddy-protocol = { optional = true, git = "https://github.com/dcc-mcp/agent-buddy.git", rev = "6a2651de84223ace84467c342dd8918f6c7fd3ae" }
+agent-buddy-client = { optional = true, git = "https://github.com/dcc-mcp/agent-buddy.git", rev = "6a2651de84223ace84467c342dd8918f6c7fd3ae" }
+sidecarkit = { version = "0.3", optional = true }
 dcc-cua-interrupt = { path = "../dcc-cua-interrupt" }
 dcc-cua-protocol = { path = "../dcc-cua-protocol" }
 dcc-cua-shm = { path = "../dcc-cua-shm" }

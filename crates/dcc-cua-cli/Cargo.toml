@@ -20,7 +20,7 @@ base64 = "0.22"
 dcc-cua-browser = { path = "../dcc-cua-browser" }
 dcc-cua-client = { path = "../dcc-cua-client" }
 dcc-cua-core = { path = "../dcc-cua-core" }
-dcc-cua-host = { path = "../dcc-cua-host" }
+dcc-cua-host = { path = "../dcc-cua-host", features = ["companion"] }
 dcc-cua-protocol = { path = "../dcc-cua-protocol" }
 dcc-cua-profiles = { path = "../dcc-cua-profiles" }
 dcc-cua-semantic-profiles = { path = "../dcc-cua-semantic-profiles" }

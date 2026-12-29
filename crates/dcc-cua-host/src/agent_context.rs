@@ -1,5 +1,21 @@
 //! Dispatch attribution for companion feedback. Native authority is bound separately.
-use agent_buddy_protocol::BuddyRole;
+// Dispatch roles remain wire-compatible when the companion is omitted.
+#[cfg(feature = "companion")]
+pub use agent_buddy_protocol::BuddyRole as AgentRole;
+#[cfg(not(feature = "companion"))]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentRole {
+    #[default]
+    Lead,
+    Model,
+    Rig,
+    Skin,
+    Anim,
+    Param,
+    Lookdev,
+    Code,
+}
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -7,7 +23,7 @@ use serde::{Deserialize, Serialize};
 pub struct AgentContext {
     pub session_id: String,
     pub parent_session_id: Option<String>,
-    pub role: BuddyRole,
+    pub role: AgentRole,
     pub label: Option<String>,
 }
 
@@ -15,7 +31,7 @@ pub struct AgentContext {
 struct DispatchContext {
     session_id: String,
     parent_session_id: Option<String>,
-    role: Option<BuddyRole>,
+    role: Option<AgentRole>,
     label: Option<String>,
 }
 
@@ -67,7 +83,7 @@ impl AgentContext {
             .finalize();
         Some(Self {
             session_id: format!("cua-{digest:x}"),
-            role: BuddyRole::Lead,
+            role: AgentRole::Lead,
             parent_session_id: None,
             label: None,
         })

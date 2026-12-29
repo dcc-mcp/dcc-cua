@@ -5,7 +5,7 @@ pub(super) async fn interrupt_all(
     sessions: &mut HashMap<String, HostSession>,
     desktop_sessions: &mut HashMap<String, HostDesktopSession>,
     launch_sessions: &mut HashMap<String, HostLaunchSession>,
-    buddy_client: &agent_buddy_client::BuddyClient,
+    buddy_client: &crate::request_handler::buddy::BuddyClient,
 ) -> Value {
     let generation = broadcast_interrupt();
     let (window_sessions, desktop_sessions, launch_sessions) = stop_sessions(
@@ -534,7 +534,7 @@ pub(crate) fn native_frame_pre_dispatch_failure(error: HostError) -> HostError {
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn handle_accessibility_snapshot(
     sessions: &mut HashMap<String, HostSession>,
-    buddy_client: &agent_buddy_client::BuddyClient,
+    buddy_client: &crate::request_handler::buddy::BuddyClient,
     session_id: String,
     task_grant_id: String,
     window_capability: String,

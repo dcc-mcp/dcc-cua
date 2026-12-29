@@ -300,6 +300,17 @@ jobs:
       - run: cargo check --workspace --all-targets --locked
         if: matrix.platform != 'macos-x86_64'
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Verify standalone Host without companion dependencies
+        if: runner.os == 'Windows' || runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          deps="$(cargo tree --locked -p dcc-cua-host --no-default-features --edges normal --prefix none)"
+          if grep -Eq '^(agent-buddy-(client|protocol)|sidecarkit) ' <<< "$deps"; then
+            echo "::error::Standalone Host depends on a companion"
+            exit 1
+          fi
+          cargo test --locked -p dcc-cua-host --no-default-features --lib tests::agent_context
       - name: Budget Intel tests within the cumulative job deadline
         id: intel-nextest-budget
         if: matrix.platform == 'macos-x86_64'

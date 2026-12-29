@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::request_handler::buddy::ObserveGuard;
 use crate::session_state::ConnectionSessions;
-use crate::tests::buddy::MockDesktopEnvelopeChannel;
+use crate::tests::desktop_channel::MockDesktopEnvelopeChannel;
 use crate::tests::{cached_host_session, handle_request};
 use crate::{
     CancellationRegistry, HOST_PROTOCOL_VERSION, HostSecurityServices, MAX_JSON_FRAME_BYTES,
@@ -100,7 +100,7 @@ async fn host_ipc_registers_discovers_captures_rejects_blank_and_cleans_up_on_dr
     let driver =
         ComputerUseDriver::from_test_remote_channel(Arc::new(MockDesktopEnvelopeChannel)).unwrap();
     let mut sessions =
-        ConnectionSessions::with_buddy_client(agent_buddy_client::BuddyClient::noop());
+        ConnectionSessions::with_buddy_client(crate::request_handler::buddy::BuddyClient::noop());
     let mut host = cached_host_session(&driver);
     host.target_process_id = pid;
     host.target_window_handle = hwnd;

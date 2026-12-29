@@ -17,7 +17,9 @@ use dcc_cua_browser::BrowserSession;
 use dcc_cua_shm::SharedImageReader;
 use rstest::rstest;
 mod action_batch;
+#[cfg(feature = "companion")]
 pub(crate) mod buddy;
+pub(crate) mod desktop_channel;
 mod extension_input;
 mod policy_confirmation;
 mod remote_lease;
