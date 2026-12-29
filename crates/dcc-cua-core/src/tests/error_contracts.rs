@@ -895,6 +895,25 @@ fn tool_provider_timeout_is_backend_unavailable() {
 }
 
 #[rstest]
+#[case("window_not_found", ComputerUseErrorCode::TargetUnavailable)]
+#[case("window_target_not_found", ComputerUseErrorCode::TargetUnavailable)]
+#[case("window_minimized", ComputerUseErrorCode::TargetMinimized)]
+#[case("window_pid_mismatch", ComputerUseErrorCode::InvalidTarget)]
+#[case(
+    "screenshot_context_missing",
+    ComputerUseErrorCode::FreshObservationRequired
+)]
+fn driver_window_refusals_preserve_recovery_category(
+    #[case] code: &str,
+    #[case] expected: ComputerUseErrorCode,
+) {
+    assert_eq!(
+        crate::policy::classify_driver_failure(code, ComputerUseErrorCode::InputFailed),
+        expected,
+    );
+}
+
+#[rstest]
 fn driver_failure_classification_uses_only_the_typed_error_code() {
     let result = cua_driver_sdk::ToolResult {
         is_error: true,

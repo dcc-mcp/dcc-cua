@@ -1648,12 +1648,15 @@ pub(crate) fn classify_driver_failure(
         | "activation_gate_stage=foreground_dispatch" => {
             ComputerUseErrorCode::InteractiveDesktopUnavailable
         }
-        "target_minimized" => ComputerUseErrorCode::TargetMinimized,
-        "target_unavailable" | "missing_window" => ComputerUseErrorCode::TargetUnavailable,
+        "target_minimized" | "window_minimized" => ComputerUseErrorCode::TargetMinimized,
+        "target_unavailable"
+        | "missing_window"
+        | "window_not_found"
+        | "window_target_not_found" => ComputerUseErrorCode::TargetUnavailable,
         "foreign_process_termination_denied" => {
             ComputerUseErrorCode::ForeignProcessTerminationDenied
         }
-        "invalid_target" => ComputerUseErrorCode::InvalidTarget,
+        "invalid_target" | "window_pid_mismatch" => ComputerUseErrorCode::InvalidTarget,
         "browser_refused"
         | "browser_scope_unavailable"
         | "browser_wrong_target_refused"
@@ -1668,7 +1671,9 @@ pub(crate) fn classify_driver_failure(
         }
         "capture_failed" => ComputerUseErrorCode::CaptureFailed,
         "stale_observation" => ComputerUseErrorCode::StaleObservation,
-        "fresh_observation_required" => ComputerUseErrorCode::FreshObservationRequired,
+        "fresh_observation_required" | "screenshot_context_missing" => {
+            ComputerUseErrorCode::FreshObservationRequired
+        }
         "completion_unknown" => ComputerUseErrorCode::CompletionUnknown,
         "invalid_action" | "invalid_arguments" => ComputerUseErrorCode::InvalidAction,
         "input_failed" | "" => fallback,

@@ -387,10 +387,15 @@ async fn embedded_sdk_hover_overlay_bypasses_window_and_screenshot_gates() {
     assert!(
         matches!(
             window_bound_code,
-            Some("screenshot_context_missing" | "window_target_not_found")
+            Some("screenshot_context_missing" | "window_not_found" | "window_target_not_found")
         ),
         "unexpected refusal payload: {window_bound:?}"
     );
+    if window_bound_code == Some("window_not_found") {
+        assert_eq!(window_bound_structured["effect"], "refused");
+        assert_eq!(window_bound_structured["pid"], 42);
+        assert_eq!(window_bound_structured["window_id"], 77);
+    }
 
     let overlay = driver
         .call_tool(
@@ -410,14 +415,14 @@ async fn embedded_sdk_hover_overlay_bypasses_window_and_screenshot_gates() {
         .as_deref()
         .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
         .unwrap_or(Value::Null);
-    assert_ne!(
-        overlay_structured["code"],
-        json!("screenshot_context_missing"),
-        "windowless overlay hover must bypass SnapshotStore: {overlay:?}"
-    );
-    assert_ne!(
-        overlay_structured["code"],
-        json!("window_target_not_found"),
+    let code = overlay_structured["code"]
+        .as_str()
+        .or_else(|| overlay_structured["refusal"]["code"].as_str());
+    assert!(
+        !matches!(
+            code,
+            Some("window_target_not_found" | "window_not_found" | "screenshot_context_missing")
+        ),
         "windowless overlay hover must not require window binding: {overlay:?}"
     );
     #[cfg(not(target_os = "macos"))]
