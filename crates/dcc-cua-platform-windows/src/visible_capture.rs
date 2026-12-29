@@ -619,6 +619,38 @@ pub(crate) fn occlusion_regions_excluding(
     roots: &[(u64, [i32; 4], bool)],
     excluded_handles: &[u64],
 ) -> Result<Vec<[i32; 4]>, VisibleWindowCaptureError> {
+    occlusion_regions_with_helpers(
+        target_window_handle,
+        target_bounds,
+        capture_bounds,
+        roots,
+        excluded_handles,
+        |handle, [left, top, _, _]| {
+            let (Some(right), Some(bottom)) = (left.checked_add(1), top.checked_add(1)) else {
+                return false;
+            };
+            qt_savebits::verified_empty(
+                HWND(handle as usize as *mut _),
+                target_window_handle,
+                RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                },
+            )
+        },
+    )
+}
+
+fn occlusion_regions_with_helpers(
+    target_window_handle: u64,
+    target_bounds: [i32; 4],
+    capture_bounds: [i32; 4],
+    roots: &[CompositedRoot],
+    excluded_handles: &[u64],
+    mut verified_empty: impl FnMut(u64, [i32; 4]) -> bool,
+) -> Result<Vec<[i32; 4]>, VisibleWindowCaptureError> {
     let mut regions = Vec::new();
     let mut higher_included_bounds: Vec<[i32; 4]> = Vec::new();
     for &(window_handle, bounds, visible) in roots {
@@ -642,9 +674,9 @@ pub(crate) fn occlusion_regions_excluding(
             continue;
         }
         if excluded_handles.contains(&window_handle) {
-            // A one-pixel owned tool can be an empty Qt helper. Its inventory
-            // entry cannot hide a lower root or extend the target by one pixel.
-            if !matches!(bounds, [_, _, 1, 1]) {
+            // A real included popup can cover a lower root even at 1x1.
+            // Only a positively verified empty surface loses that coverage.
+            if !matches!(bounds, [_, _, 1, 1]) || !verified_empty(window_handle, bounds) {
                 if let Some(included_clip) = crate::occlusion::intersection(bounds, capture_bounds)
                 {
                     higher_included_bounds.push(included_clip);
@@ -803,6 +835,7 @@ pub(super) struct RootZOrderEnumeration {
     target_window_handle: u64,
     target_bounds: [i32; 4],
     purpose: RootPurpose,
+    ignored_helper: bool,
     roots: CompositedRoots,
     failure: Option<VisibleWindowCaptureError>,
     pub(super) trace: Option<Vec<RootProofTraceEntry>>,
@@ -1134,11 +1167,13 @@ unsafe extern "system" fn collect_root_z_order(window: HWND, context: LPARAM) ->
             },
             || stable_empty_root_geometry(rect, || read_root_geometry_sample(window)),
         )?;
-        Ok(enumeration
+        let measured = enumeration
             .purpose
             .measured_entry(entry, trace.as_mut(), || {
                 qt_savebits::verified_empty(window, enumeration.target_window_handle, rect)
-            }))
+            });
+        enumeration.ignored_helper |= entry.2 && !measured.2;
+        Ok(measured)
     })();
     if let (Some(entries), Some(trace)) = (enumeration.trace.as_mut(), trace) {
         entries.push(trace);
@@ -1191,7 +1226,14 @@ pub(super) unsafe fn enumerate_target_roots(
     rect: RECT,
     trace: bool,
 ) -> RootEnumerationResult {
-    unsafe { enumerate_roots(target, rect, trace, RootPurpose::Inventory) }
+    let roots = unsafe { enumerate_roots(target, rect, trace, RootPurpose::Inventory) };
+    (roots.result, roots.trace)
+}
+
+struct EnumeratedRoots {
+    result: Result<CompositedRoots, VisibleWindowCaptureError>,
+    trace: Vec<RootProofTraceEntry>,
+    ignored_helper: bool,
 }
 
 unsafe fn enumerate_roots(
@@ -1199,7 +1241,7 @@ unsafe fn enumerate_roots(
     rect: RECT,
     trace: bool,
     purpose: RootPurpose,
-) -> RootEnumerationResult {
+) -> EnumeratedRoots {
     let target_root = unsafe { root_or_self(target) };
     let target_window_handle = target_root.0 as usize as u64;
     let mut enumeration = RootZOrderEnumeration {
@@ -1244,7 +1286,11 @@ unsafe fn enumerate_roots(
         }
         error
     });
-    (proof, enumeration.trace.unwrap_or_default())
+    EnumeratedRoots {
+        result: proof,
+        trace: enumeration.trace.unwrap_or_default(),
+        ignored_helper: enumeration.ignored_helper,
+    }
 }
 
 pub(super) unsafe fn enumerate_target_root_proof(
@@ -1255,7 +1301,8 @@ pub(super) unsafe fn enumerate_target_root_proof(
     Result<(), VisibleWindowCaptureError>,
     Vec<RootProofTraceEntry>,
 ) {
-    unsafe { enumerate_proof(target, rect, trace, None) }
+    let (proof, trace) = unsafe { enumerate_proof(target, rect, trace, None) };
+    (proof.map(|_| ()), trace)
 }
 
 unsafe fn enumerate_proof(
@@ -1264,10 +1311,14 @@ unsafe fn enumerate_proof(
     trace: bool,
     input: Option<&mut InputOcclusion>,
 ) -> (
-    Result<(), VisibleWindowCaptureError>,
+    Result<bool, VisibleWindowCaptureError>,
     Vec<RootProofTraceEntry>,
 ) {
-    let (roots, trace) = unsafe { enumerate_roots(target, rect, trace, RootPurpose::Coverage) };
+    let EnumeratedRoots {
+        result: roots,
+        trace,
+        ignored_helper,
+    } = unsafe { enumerate_roots(target, rect, trace, RootPurpose::Coverage) };
     let bounds = physical_root_bounds(rect).unwrap_or_default();
     let proof = roots
         .and_then(|roots| {
@@ -1291,14 +1342,14 @@ unsafe fn enumerate_proof(
             }
             error
         });
-    (proof, trace)
+    (proof.map(|_| ignored_helper), trace)
 }
 
 unsafe fn target_redactions(
     target: HWND,
     rect: RECT,
 ) -> Result<Vec<[i32; 4]>, VisibleWindowCaptureError> {
-    let (roots, _) = unsafe { enumerate_roots(target, rect, false, RootPurpose::Coverage) };
+    let roots = unsafe { enumerate_roots(target, rect, false, RootPurpose::Coverage) }.result;
     let mut regions = root_occlusion_regions(
         unsafe { root_or_self(target) }.0 as usize as u64,
         physical_root_bounds(rect).unwrap_or_default(),
@@ -1386,8 +1437,8 @@ fn point_from_regions(
 unsafe fn prove_target_unobscured(
     target: HWND,
     rect: RECT,
-) -> Result<(), VisibleWindowCaptureError> {
-    unsafe { enumerate_target_root_proof(target, rect, false) }.0
+) -> Result<bool, VisibleWindowCaptureError> {
+    unsafe { enumerate_proof(target, rect, false, None) }.0
 }
 
 pub(crate) fn physical_capture_rect(physical: RECT) -> Result<RECT, VisibleWindowCaptureError> {
@@ -1662,11 +1713,10 @@ fn capture_desktop_window(
         error.diagnostic.target_bounds = Some(bounds);
         return Err(error);
     }
-    let redacted_regions = if allow_partial {
-        unsafe { target_redactions(hwnd, rect) }?
+    let (redacted_regions, ignored_helper) = if allow_partial {
+        (unsafe { target_redactions(hwnd, rect) }?, false)
     } else {
-        unsafe { prove_target_unobscured(hwnd, rect) }?;
-        Vec::new()
+        (Vec::new(), unsafe { prove_target_unobscured(hwnd, rect) }?)
     };
 
     let physical_rect = physical_capture_rect(rect)?;
@@ -1677,6 +1727,21 @@ fn capture_desktop_window(
         // Recheck even an initially clear window for newly arrived occluders.
         let current = unsafe { target_redactions(hwnd, rect) }?;
         return verify_capture_redactions(capture, &current);
+    }
+    verify_helper_exclusion(capture, ignored_helper, || {
+        unsafe { prove_target_unobscured(hwnd, rect) }.map(|_| ())
+    })
+}
+
+// A helper that was transparent before BitBlt may now be visible.
+// Pay for a second proof only when exclusion relied on that evidence.
+fn verify_helper_exclusion(
+    capture: VisibleWindowCapture,
+    ignored_helper: bool,
+    recheck: impl FnOnce() -> Result<(), VisibleWindowCaptureError>,
+) -> Result<VisibleWindowCapture, VisibleWindowCaptureError> {
+    if ignored_helper {
+        recheck()?;
     }
     Ok(capture)
 }

@@ -154,7 +154,9 @@ pub(crate) fn run_exact_restore_activate_sequence(
     // Let an explicit stop take precedence over focus loss. Reject a takeover
     // on either side of the gate without trying to reacquire the foreground.
     activate_available()?;
-    let final_state = read()?;
+    let final_state = read();
+    activate_available()?;
+    let final_state = final_state?;
     validate_instance(target, expected, &final_state)?;
     if [&activated, &final_state]
         .into_iter()

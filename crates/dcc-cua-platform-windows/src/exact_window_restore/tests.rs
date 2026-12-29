@@ -559,3 +559,50 @@ fn stop_between_minimized_and_maximized_stages_preserves_actual_dispatch_receipt
         ))
     ));
 }
+
+#[rstest]
+#[case(false)]
+#[case(true)]
+fn stop_during_final_read_takes_priority_over_native_failure(#[case] fail: bool) {
+    let activated = Cell::new(false);
+    let stopped = Cell::new(false);
+    let reads = Cell::new(0usize);
+    let result = run_exact_restore_activate_sequence(
+        UiaTarget {
+            process_id: 42,
+            window_handle: 99,
+        },
+        || Ok(()),
+        || {
+            if stopped.get() {
+                Err(UiaError::PermissionDenied("stopped".into()))
+            } else {
+                Ok(())
+            }
+        },
+        || {
+            let mut value = state();
+            if activated.get() {
+                reads.set(reads.get() + 1);
+                if reads.get() == 2 {
+                    stopped.set(true);
+                    if fail {
+                        return Err(UiaError::OperationFailed("read failed".into()));
+                    }
+                    value.foreground = false;
+                } else {
+                    value.foreground = true;
+                }
+            }
+            Ok(value)
+        },
+        || panic!("normal window needs no restore"),
+        || {
+            assert!(!activated.replace(true));
+            Ok(())
+        },
+        || {},
+    );
+    assert!(matches!(result, Err(UiaError::PermissionDenied(_))));
+    assert_eq!(reads.get(), 2);
+}

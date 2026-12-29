@@ -188,7 +188,7 @@ fn excluding_the_verified_helper_preserves_a_real_one_pixel_blocker() {
 
 #[rstest]
 fn popup_inventory_keeps_the_helper_without_using_it_as_pixel_coverage() {
-    use super::super::{RootPurpose, occlusion_regions_excluding};
+    use super::super::{RootPurpose, occlusion_regions_with_helpers};
     let bounds = [-60, -30, 100, 100];
     let pixel = physical_root_bounds(PIXEL).unwrap();
     let entry = (HELPER, pixel, true);
@@ -196,10 +196,71 @@ fn popup_inventory_keeps_the_helper_without_using_it_as_pixel_coverage() {
     assert_eq!(helper, entry);
     let target = (TARGET, bounds, true);
     let regions = |roots: &[_]| {
-        occlusion_regions_excluding(TARGET, bounds, [-60, -30, 101, 100], roots, &[HELPER]).unwrap()
+        occlusion_regions_with_helpers(
+            TARGET,
+            bounds,
+            [-60, -30, 101, 100],
+            roots,
+            &[HELPER],
+            |_, _| true,
+        )
+        .unwrap()
     };
     assert!(regions(&[helper, target]).is_empty());
     assert_eq!(regions(&[helper, (92, pixel, true), target]), [pixel]);
     let outside = [40, 0, 1, 1];
     assert_eq!(regions(&[(HELPER, outside, true), target]), [outside]);
+}
+
+#[rstest]
+fn one_pixel_popup_without_empty_surface_proof_covers_lower_roots() {
+    use super::super::occlusion_regions_with_helpers;
+    let bounds = [-60, -30, 100, 100];
+    let capture = [-60, -30, 101, 100];
+    for pixel in [physical_root_bounds(PIXEL).unwrap(), [40, 0, 1, 1]] {
+        let roots = [
+            (HELPER, pixel, true),
+            (92, pixel, true),
+            (TARGET, bounds, true),
+        ];
+        let regions = occlusion_regions_with_helpers(
+            TARGET,
+            bounds,
+            capture,
+            &roots,
+            &[HELPER],
+            |handle, rect| {
+                assert_eq!((handle, rect), (HELPER, pixel));
+                false
+            },
+        )
+        .unwrap();
+        assert!(regions.is_empty());
+    }
+}
+
+#[rstest]
+fn helper_visibility_change_discards_readback_without_extra_work_for_normal_windows() {
+    use super::super::{VisibleWindowCapture, root_z_order_proof, verify_helper_exclusion};
+    let bounds = [-60, -30, 100, 100];
+    let capture = || VisibleWindowCapture {
+        bounds,
+        bgra: vec![0; 100 * 100 * 4],
+        width: 100,
+        height: 100,
+        redacted_regions: vec![],
+    };
+    let pixel = physical_root_bounds(PIXEL).unwrap();
+    assert!(verify_helper_exclusion(capture(), false, || panic!("unnecessary rescan")).is_ok());
+    for changed in [pixel, [pixel[0], pixel[1], 2, 1]] {
+        let result = verify_helper_exclusion(capture(), true, || {
+            root_z_order_proof(
+                TARGET,
+                bounds,
+                &[(HELPER, changed, true), (TARGET, bounds, true)],
+            )
+        });
+        assert!(result.is_err());
+    }
+    assert!(verify_helper_exclusion(capture(), true, || Ok(())).is_ok());
 }

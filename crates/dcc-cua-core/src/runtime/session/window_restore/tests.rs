@@ -63,6 +63,8 @@ fn cancellation_after_window_mutation_never_claims_predispatch_no_effect(#[case]
 #[case(true, "stop")]
 #[case(false, "unavailable")]
 #[case(true, "unavailable")]
+#[case(false, "interrupted_error")]
+#[case(true, "interrupted_error")]
 #[tokio::test]
 async fn postawait_failure_preserves_actual_native_dispatch_receipt(
     #[case] attempted: bool,
@@ -77,7 +79,8 @@ async fn postawait_failure_preserves_actual_native_dispatch_receipt(
         &receipt,
         async {
             tokio::task::yield_now().await;
-            if failure == "unavailable" {
+            if failure != "stop" {
+                interrupted.set(failure == "interrupted_error");
                 return Err(pre_dispatch_failure(ComputerUseError::new(
                     ComputerUseErrorCode::TargetUnavailable,
                     "hidden after refresh",
@@ -99,7 +102,7 @@ async fn postawait_failure_preserves_actual_native_dispatch_receipt(
     .unwrap_err();
     assert_eq!(
         error.code,
-        if failure == "stop" {
+        if failure != "unavailable" {
             ComputerUseErrorCode::UserInterrupted
         } else {
             ComputerUseErrorCode::TargetUnavailable

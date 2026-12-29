@@ -33,7 +33,13 @@ async fn finalize_restoration<T>(
     mut read_native: impl FnMut() -> ComputerUseResult<ExactWindowNativeState>,
 ) -> ComputerUseResult<T> {
     let failure = |error| restoration_failure(error, receipt.window_mutation_attempted);
-    let value = readback.await.map_err(failure)?;
+    let value = match readback.await {
+        Ok(value) => value,
+        Err(error) => {
+            check_cancellation().map_err(failure)?;
+            return Err(failure(error));
+        }
+    };
     // Require the same restored foreground instance across the cancellation
     // check. A stop during either read takes precedence over focus loss.
     for _ in 0..2 {
