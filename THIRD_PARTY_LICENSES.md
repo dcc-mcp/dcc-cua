@@ -5,7 +5,10 @@ from [trycua/cua](https://github.com/trycua/cua). The exact release revision is
 pinned in the root `Cargo.toml`; see
 [SDK maintenance](docs/design/sdk-dependency-maintenance.md) for the selected
 release and migration record. The hidden private-worker
-runtime is adapted from that project's implementation. Those components are
+runtime is adapted from that project's implementation. The state predicate
+types and evaluator in `crates/dcc-cua-core/src/runtime/session/observation/verification.rs`
+are adapted from the [Driver 0.86.0 source](https://github.com/trycua/cua/tree/c0d4b49c851fc27859d9ecf39e6e3782900fb264/libs/cua-driver/rust/crates),
+Copyright (c) 2026 Cua AI, Inc. Those components are
 licensed as follows:
 
 MIT License

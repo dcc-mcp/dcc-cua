@@ -43,14 +43,6 @@ impl ComputerUseSession {
         };
         let (driver_tool, mut driver_object) = match name {
             "set_agent_cursor_enabled" => ("set_agent_cursor", object),
-            "set_agent_cursor_motion" => (
-                "set_agent_cursor",
-                serde_json::Map::from_iter([("motion".into(), Value::Object(object))]),
-            ),
-            "set_agent_cursor_theme" => (
-                "set_agent_cursor",
-                serde_json::Map::from_iter([("theme".into(), Value::Object(object))]),
-            ),
             _ => (name, object),
         };
         self.ensure_active()?;
@@ -70,18 +62,16 @@ impl ComputerUseSession {
                 };
                 let result = if moves_cursor {
                     map_window_cursor_move(&mut driver_object, &target)?;
-                    // Driver 0.86.0 retired move_cursor; use the windowless overlay hover
-                    // branch (click button="none", scope="window", no pid/window_id) so
+                    // Use windowless overlay hover (no pid/window_id) so
                     // native window coordinates are never rejected without an SDK screenshot
                     // or scaled twice after a downscaled screenshot.
                     let hover_args = json!({
                         "x": driver_object["x"],
                         "y": driver_object["y"],
                         "scope": driver_object["scope"],
-                        "button": "none",
                     });
                     let result = self
-                        .call_mutating_bound_tool_without_refresh("click", hover_args)
+                        .call_mutating_bound_tool_without_refresh("hover", hover_args)
                         .await;
                     let result = self.finish_observation_sensitive_attempt(result)?;
                     self.require_observed_target_available().await?;

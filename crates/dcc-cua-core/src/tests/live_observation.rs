@@ -3,6 +3,35 @@ use rstest::rstest;
 use super::*;
 
 #[rstest]
+#[tokio::test]
+async fn scaled_live_snapshot_skips_source_hash_without_reusing_changed_frames() {
+    let cache = EncodedPngCache::default();
+    let encode = |seq, last| {
+        let mut pixels = vec![42; 8 * 4 * 4];
+        // The 4x2 output samples even columns and rows only.
+        pixels[31 * 4] = last;
+        let frame = Arc::new(LiveObservationFrame::new(seq, pixels, 8, 4, Instant::now()));
+        EncodedLiveSnapshot::encode(frame, 4, false, cache.clone())
+    };
+    let first = encode(1, 7).await.unwrap();
+    assert_eq!(first.dimensions, (4, 2));
+    assert_eq!(first.frame.cached_rgb_digest(), None);
+    let second = encode(2, 7).await.unwrap();
+    assert!(second.reused_png);
+    assert_eq!(second.frame.cached_rgb_digest(), None);
+    let changed = encode(3, 8).await.unwrap();
+    assert!(!changed.reused_png);
+    assert_eq!(changed.frame_digest, second.frame_digest);
+    assert_ne!(changed.frame.rgb_digest(), second.frame.rgb_digest());
+    let repeated = encode(4, 8).await.unwrap();
+    assert!(repeated.reused_png);
+    assert_eq!(
+        repeated.frame.cached_rgb_digest(),
+        Some(changed.frame.rgb_digest())
+    );
+}
+
+#[rstest]
 #[case(None, LiveObservationStartDisposition::StartedNew)]
 #[case(Some(false), LiveObservationStartDisposition::StartedNew)]
 #[case(Some(true), LiveObservationStartDisposition::ReuseExisting)]

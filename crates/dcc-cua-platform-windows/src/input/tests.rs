@@ -3,22 +3,11 @@ use rstest::rstest;
 
 #[rstest]
 fn point_only_overlay_move_preserves_coordinates_without_inventing_target_bounds() {
-    let command = upstream_overlay_command(WindowsOverlayCommand::MoveTo {
-        x: -20.5,
-        y: 42.0,
-        heading: 0.75,
-    });
-    let cursor_overlay::OverlayCommand::MoveTo {
-        x,
-        y,
-        end_heading_radians,
-        target,
-    } = command
-    else {
+    let command = upstream_overlay_command(WindowsOverlayCommand::MoveTo { x: -20.5, y: 42.0 });
+    let cursor_overlay::OverlayCommand::MoveTo { x, y } = command else {
         panic!("point-only movement must remain a MoveTo command");
     };
-    assert_eq!((x, y, end_heading_radians), (-20.5, 42.0, 0.75));
-    assert_eq!(target, None);
+    assert_eq!((x, y), (-20.5, 42.0));
 }
 
 #[rstest]

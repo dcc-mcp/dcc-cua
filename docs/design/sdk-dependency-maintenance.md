@@ -7,6 +7,29 @@ this contract with `scripts/test_sdk_dependency_contract.py`.
 
 ## Upstream synchronization status
 
+The eight Cua packages use [the 0.88.0 compatibility revision](https://github.com/loonghao/cua/commit/0bb13052b430a6f3191a92bfc1b5ff480d06a9ca)
+on top of [official main](https://github.com/trycua/cua/commit/f4bc167f854a5a71a4523005e6247be4dcc95ea2).
+The mirror preserves its disabled SDK and Swift schedules. The compatibility
+branch adds guarded Windows key and touch entry points, exposes the existing
+virtual-desktop mapper and retains the opaque cursor identity needed for
+capture exclusion. The X11 frame sender checks server acceptance before
+dropping the connection, and the caller still requires a geometry readback.
+The host evaluates verification predicates against fresh exact-window reads
+since the SDK removed the verification tool. The baseline includes [the fullscreen DXGI optimization](https://github.com/trycua/cua/pull/11092).
+Open input and JPEG contributions remain outside the pin.
+
+Contract 0.12.0 separates hover from click. Move requests use hover without
+a button, retaining the existing window and coordinate guards. The native
+renderer uses the default cursor. The SDK no longer accepts per-session
+theme or motion parameters. The host rejects those setters and no longer
+writes the old theme to the user's profile. On macOS the SDK selects a
+dedicated launch helper when available and otherwise launches in process.
+
+Retire the compatibility branch only after the official SDK provides these
+host entry points, a trusted marker identity and equivalent native tests.
+
+## Previous Driver 0.86.0 source
+
 The runtime, adapters and test fixtures use the [Driver 0.86.0 source tag](https://github.com/trycua/cua/tree/c0d4b49c851fc27859d9ecf39e6e3782900fb264/libs/cua-driver/rust).
 All nine Driver packages resolve to the same official
 [trycua/cua@c0d4b49c851fc27859d9ecf39e6e3782900fb264](https://github.com/trycua/cua/commit/c0d4b49c851fc27859d9ecf39e6e3782900fb264)

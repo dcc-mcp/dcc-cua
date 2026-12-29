@@ -99,7 +99,7 @@ pub fn compose_scoped_presentation_png(
         is_revoked: &is_revoked,
     })?;
     if composed.metadata.layers.status == LayerInclusionStatus::Included {
-        let png = encode_bgra_png(&composed.bgra, frame_width, frame_height)?;
+        let png = encode_bgra_png(composed.bgra, frame_width, frame_height)?;
         Ok((png, composed.metadata))
     } else {
         Ok((clean_png.to_vec(), composed.metadata))
@@ -119,7 +119,12 @@ fn decode_png_bgra(data: &[u8]) -> Result<(Vec<u8>, u32, u32), ScopedFrameError>
     if info.width == 0 || info.height == 0 {
         return Err(ScopedFrameError::InvalidFrameDimensions);
     }
-    let pixels = &decoded[..info.buffer_size()];
+    decoded.truncate(info.buffer_size());
+    if info.color_type == png::ColorType::Rgba {
+        swap_red_blue(&mut decoded)?;
+        return Ok((decoded, info.width, info.height));
+    }
+    let pixels = decoded.as_slice();
     let pixel_count = (info.width as usize)
         .checked_mul(info.height as usize)
         .ok_or(ScopedFrameError::InvalidBufferLength)?;
@@ -129,13 +134,8 @@ fn decode_png_bgra(data: &[u8]) -> Result<(Vec<u8>, u32, u32), ScopedFrameError>
             .ok_or(ScopedFrameError::InvalidBufferLength)?,
     );
     match info.color_type {
-        png::ColorType::Rgba => {
-            for pixel in pixels.chunks_exact(4) {
-                bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
-            }
-        }
         png::ColorType::Rgb => {
-            for pixel in pixels.chunks_exact(3) {
+            for pixel in pixels.as_chunks::<3>().0 {
                 bgra.extend_from_slice(&[pixel[2], pixel[1], pixel[0], 255]);
             }
         }
@@ -145,20 +145,34 @@ fn decode_png_bgra(data: &[u8]) -> Result<(Vec<u8>, u32, u32), ScopedFrameError>
             }
         }
         png::ColorType::GrayscaleAlpha => {
-            for pixel in pixels.chunks_exact(2) {
+            for pixel in pixels.as_chunks::<2>().0 {
                 bgra.extend_from_slice(&[pixel[0], pixel[0], pixel[0], pixel[1]]);
             }
         }
-        png::ColorType::Indexed => return Err(ScopedFrameError::InvalidBufferLength),
+        png::ColorType::Indexed | png::ColorType::Rgba => {
+            return Err(ScopedFrameError::InvalidBufferLength);
+        }
     }
     Ok((bgra, info.width, info.height))
 }
 
-fn encode_bgra_png(bgra: &[u8], width: u32, height: u32) -> Result<Vec<u8>, ScopedFrameError> {
-    let mut rgba = Vec::with_capacity(bgra.len());
-    for pixel in bgra.chunks_exact(4) {
-        rgba.extend_from_slice(&[pixel[2], pixel[1], pixel[0], pixel[3]]);
+fn swap_red_blue(bytes: &mut [u8]) -> Result<(), ScopedFrameError> {
+    let (pixels, tail) = bytes.as_chunks_mut::<4>();
+    if !tail.is_empty() {
+        return Err(ScopedFrameError::InvalidBufferLength);
     }
+    for pixel in pixels {
+        pixel.swap(0, 2);
+    }
+    Ok(())
+}
+
+fn encode_bgra_png(
+    mut rgba: Vec<u8>,
+    width: u32,
+    height: u32,
+) -> Result<Vec<u8>, ScopedFrameError> {
+    swap_red_blue(&mut rgba)?;
     let mut out = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut out, width, height);

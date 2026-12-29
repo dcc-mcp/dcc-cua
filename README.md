@@ -1751,15 +1751,11 @@ The stable reasons are `ax_tree_pixel_mismatch`, `background_delivery_failed`,
 `foreground_ineffective`, `no_window_target`, `uia_timeout`, and `other`.
 Use `--escalation-detail` for the separate bounded audit note; `manifest`
 publishes the same enum and meanings for machine discovery.
-`cursor_tool` exposes `move_cursor`, `set_agent_cursor_enabled`,
-`set_agent_cursor_motion`, `set_agent_cursor_theme`, and
-`get_agent_cursor_state`; `move_cursor` is forced to `scope: "window"`, and the
-session id is always injected by Host, so the mouse-shaped marker cannot be
-redirected to another session or move the real system pointer.
-CUA owns the cursor state, scoped motion, and native cursor/badge renderer on
-Windows and Linux. `dcc-cua` embeds and installs its purple 12-state CUA v2
-theme as `com.dcc-mcp.cursor` in the standard CUA theme store. The packaged
-macOS Host selects the same theme through its private worker. Application
+The host exposes cursor visibility, badge and state controls through
+`cursor_tool`. It maps `move_cursor` to a window-scoped `hover` and injects
+the session ID. A marker move never selects desktop scope or clicks a button.
+Driver 0.88 uses its default native marker. Per-session theme and motion
+setters are unavailable, and startup no longer installs a theme. Application
 identity remains the real executable icon in the dynamic control banner.
 
 The safety banner remains a native overlay rather than a WebView. Static SVG

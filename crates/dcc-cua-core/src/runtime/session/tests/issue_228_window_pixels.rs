@@ -203,7 +203,6 @@ fn issue_228_missing_and_hung_accessibility_providers_degrade_but_target_loss_do
         images: Vec::new(),
         degraded: false,
         action: None,
-        verification: None,
     };
     let timeout_tool = cua_driver_sdk::ToolResult {
         error_code: Some("uia_timeout".into()),

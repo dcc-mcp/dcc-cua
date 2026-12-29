@@ -451,12 +451,7 @@ pub(crate) fn validate_escalation_request(
 pub(crate) fn cursor_tool_allowed(name: &str) -> bool {
     matches!(
         name,
-        "move_cursor"
-            | "set_agent_cursor"
-            | "set_agent_cursor_enabled"
-            | "set_agent_cursor_motion"
-            | "get_agent_cursor_state"
-            | "set_agent_cursor_theme"
+        "move_cursor" | "set_agent_cursor" | "set_agent_cursor_enabled" | "get_agent_cursor_state"
     )
 }
 
@@ -1211,7 +1206,7 @@ fn driver_action_command(
         "set_text" | "set_value" if matches!(scope, DriverActionScope::Window(_)) => "set_value",
         "keypress" => "press_key",
         "keyboard_shortcut" => "press_key",
-        "move" => "click",
+        "move" => "hover",
         _ => {
             return Err(ComputerUseError::new(
                 ComputerUseErrorCode::InvalidAction,
@@ -1256,8 +1251,6 @@ fn driver_action_command(
         "move" => {
             object.insert("x".into(), json!(action.x));
             object.insert("y".into(), json!(action.y));
-            // Driver 0.86.0 retired move_cursor in favor of hover via click(button="none").
-            object.insert("button".into(), json!("none"));
         }
         "click" | "double_click" | "right_click" | "toggle" => {
             object.insert("x".into(), json!(action.x));
@@ -1655,12 +1648,15 @@ pub(crate) fn classify_driver_failure(
         | "activation_gate_stage=foreground_dispatch" => {
             ComputerUseErrorCode::InteractiveDesktopUnavailable
         }
-        "target_minimized" => ComputerUseErrorCode::TargetMinimized,
-        "target_unavailable" | "missing_window" => ComputerUseErrorCode::TargetUnavailable,
+        "target_minimized" | "window_minimized" => ComputerUseErrorCode::TargetMinimized,
+        "target_unavailable"
+        | "missing_window"
+        | "window_not_found"
+        | "window_target_not_found" => ComputerUseErrorCode::TargetUnavailable,
         "foreign_process_termination_denied" => {
             ComputerUseErrorCode::ForeignProcessTerminationDenied
         }
-        "invalid_target" => ComputerUseErrorCode::InvalidTarget,
+        "invalid_target" | "window_pid_mismatch" => ComputerUseErrorCode::InvalidTarget,
         "browser_refused"
         | "browser_scope_unavailable"
         | "browser_wrong_target_refused"
@@ -1675,7 +1671,9 @@ pub(crate) fn classify_driver_failure(
         }
         "capture_failed" => ComputerUseErrorCode::CaptureFailed,
         "stale_observation" => ComputerUseErrorCode::StaleObservation,
-        "fresh_observation_required" => ComputerUseErrorCode::FreshObservationRequired,
+        "fresh_observation_required" | "screenshot_context_missing" => {
+            ComputerUseErrorCode::FreshObservationRequired
+        }
         "completion_unknown" => ComputerUseErrorCode::CompletionUnknown,
         "invalid_action" | "invalid_arguments" => ComputerUseErrorCode::InvalidAction,
         "input_failed" | "" => fallback,

@@ -607,7 +607,7 @@ async fn controlled_electron_round_trip() {
     assert!(opened.value["banner"]["motion"].is_object());
     assert_eq!(opened.value["cursor"]["visible"], true);
     assert_eq!(opened.value["cursor"]["shape"], "mouse_pointer");
-    assert_eq!(opened.value["cursor"]["theme"], "com.dcc-mcp.cursor");
+    assert_eq!(opened.value["cursor"]["theme"], "default");
     assert_eq!(opened.value["cursor"]["render_backend"], "cua-driver-sdk");
 
     if opened.value["cursor"]["render_backend"] != "unavailable" {
@@ -635,12 +635,10 @@ async fn controlled_electron_round_trip() {
             }),
         )
         .await;
-        let cursor_state = cursor_state.value["result"].to_string();
-        assert!(
-            cursor_state.contains("com.dcc-mcp.cursor"),
-            "{cursor_state}"
-        );
-        assert!(cursor_state.contains("enabled"), "{cursor_state}");
+        let state = &cursor_state.value["result"]["structuredContent"];
+        assert_eq!(state["session"], SESSION_ID);
+        assert_eq!(state["enabled"], true);
+        assert!(state["badge"]["show_session_label"].is_boolean());
     }
 
     let bound = |name: &str| {

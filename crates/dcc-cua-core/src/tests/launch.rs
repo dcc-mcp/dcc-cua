@@ -220,7 +220,6 @@ fn failed_tool_result(code: Option<&str>) -> cua_driver_sdk::ToolResult {
         images: Vec::new(),
         degraded: false,
         action: None,
-        verification: None,
     }
 }
 

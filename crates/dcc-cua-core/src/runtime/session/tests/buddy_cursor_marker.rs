@@ -291,15 +291,16 @@ async fn cursor_move_dispatches_windowless_overlay_hover_with_screen_coordinates
         .expect("windowless overlay hover should succeed");
 
     let recorded = calls.lock().expect("read cursor tool calls").clone();
-    let click = recorded
+    let hover = recorded
         .iter()
-        .find(|(name, _)| name == "click")
-        .expect("expected click hover dispatch");
-    assert_eq!(click.1["x"], 164.0);
-    assert_eq!(click.1["y"], 248.0);
-    assert_eq!(click.1["scope"], "window");
-    assert_eq!(click.1["button"], "none");
-    assert!(click.1.get("pid").is_none());
-    assert!(click.1.get("window_id").is_none());
-    assert!(click.1.get("delivery_mode").is_none());
+        .find(|(name, _)| name == "hover")
+        .expect("expected hover dispatch");
+    assert_eq!(hover.1["x"], 164.0);
+    assert_eq!(hover.1["y"], 248.0);
+    assert_eq!(hover.1["scope"], "window");
+    assert!(hover.1.get("button").is_none());
+    assert!(!recorded.iter().any(|(name, _)| name == "click"));
+    assert!(hover.1.get("pid").is_none());
+    assert!(hover.1.get("window_id").is_none());
+    assert!(hover.1.get("delivery_mode").is_none());
 }

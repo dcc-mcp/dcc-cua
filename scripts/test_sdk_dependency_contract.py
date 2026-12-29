@@ -8,8 +8,8 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_SDK_GIT = "https://github.com/loonghao/cua.git"
-EXPECTED_SDK_REV = "c0d4b49c851fc27859d9ecf39e6e3782900fb264"
-EXPECTED_SDK_VERSION = "0.86.0"
+EXPECTED_SDK_REV = "0bb13052b430a6f3191a92bfc1b5ff480d06a9ca"
+EXPECTED_SDK_VERSION = "0.88.0"
 SDK_PACKAGES = {
     "cua-driver-contract",
     "cua-driver-sdk",
@@ -18,9 +18,9 @@ SDK_PACKAGES = {
     "platform-macos",
     "platform-windows",
 }
-# Driver 0.49 removed the upstream pip-preview crate; all nine remaining
+# Driver 0.88 embeds cursor motion in cursor-overlay. The eight remaining
 # packages must still resolve to the one exact immutable compatibility source.
-RESOLVED_SDK_PACKAGES = SDK_PACKAGES | {"cua-driver-core", "cua-cursor-motion", "platform-linux"}
+RESOLVED_SDK_PACKAGES = SDK_PACKAGES | {"cua-driver-core", "platform-linux"}
 
 
 class SdkDependencyContractTests(unittest.TestCase):

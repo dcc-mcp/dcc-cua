@@ -77,7 +77,9 @@ impl MacPixels {
         if !self.usable || process_start(self.pid)? != self.process_start {
             return Err(invalid("the retained macOS process instance changed"));
         }
-        let window = platform_macos::windows::window_info_by_id(self.window)
+        let window = platform_macos::windows::all_windows()
+            .into_iter()
+            .find(|w| w.window_id == self.window)
             .filter(|window| window.pid == self.pid && window.window_id == self.window)
             .ok_or_else(|| {
                 invalid("the selected CGWindowID is no longer owned by the bound PID")
@@ -158,12 +160,14 @@ impl MacPixels {
                 reason,
             ));
         }
-        let data = platform_macos::capture::screenshot_window_bytes(self.window).map_err(|_| {
-            ComputerUseError::new(
-                ComputerUseErrorCode::CaptureFailed,
-                "macOS exact-window capture returned no image",
-            )
-        })?;
+        let data = platform_macos::capture::screenshot_window_image(self.window)
+            .and_then(|image| image.into_png())
+            .map_err(|_| {
+                ComputerUseError::new(
+                    ComputerUseErrorCode::CaptureFailed,
+                    "macOS exact-window capture returned no image",
+                )
+            })?;
         let after = self.target()?;
         if before != after {
             return Err(ComputerUseError::new(

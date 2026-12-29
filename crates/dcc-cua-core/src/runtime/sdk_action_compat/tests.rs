@@ -159,7 +159,7 @@ fn overlay_move_leaves_screenshot_coordinates_unscaled_for_window_bound_hover() 
         &action
     ));
     let command = action_arguments(&action, "session", &target).unwrap();
-    assert_eq!(command.tool, "click");
+    assert_eq!(command.tool, "hover");
     let args = command.arguments;
     assert_eq!(
         (args["x"].as_f64(), args["y"].as_f64()),
@@ -167,7 +167,7 @@ fn overlay_move_leaves_screenshot_coordinates_unscaled_for_window_bound_hover() 
     );
     assert_eq!(args["pid"], 42);
     assert_eq!(args["window_id"], 77);
-    assert_eq!(args["button"], "none");
+    assert!(args.get("button").is_none());
     assert_eq!(args["delivery_mode"], "background");
     assert!(args.get("scope").is_none());
 
@@ -185,9 +185,9 @@ fn overlay_move_leaves_screenshot_coordinates_unscaled_for_window_bound_hover() 
             let local = action_for_window_visual_fallback(&foreground, &observation).unwrap();
             let command =
                 ComputerUseSession::sdk_action_command(&local, "session", &target, true).unwrap();
-            assert_eq!(command.tool, "click");
+            assert_eq!(command.tool, "hover");
             assert_eq!(command.arguments["scope"], "window");
-            assert_eq!(command.arguments["button"], "none");
+            assert!(command.arguments.get("button").is_none());
             assert_eq!(command.arguments["x"], 500.0);
             assert_eq!(command.arguments["y"], 500.0);
             assert!(command.arguments.get("pid").is_none());
@@ -255,11 +255,11 @@ fn already_scaled_visual_overlay_move_uses_screen_points_without_sdk_rescaling()
     let command =
         ComputerUseSession::sdk_action_command(&local, "session", &target, local_coordinates)
             .unwrap();
-    assert_eq!(command.tool, "click");
+    assert_eq!(command.tool, "hover");
     assert_eq!(command.arguments["x"], 500.0);
     assert_eq!(command.arguments["y"], 500.0);
     assert_eq!(command.arguments["scope"], "window");
-    assert_eq!(command.arguments["button"], "none");
+    assert!(command.arguments.get("button").is_none());
     assert!(command.arguments.get("pid").is_none());
     assert!(command.arguments.get("window_id").is_none());
     assert!(command.arguments.get("delivery_mode").is_none());
