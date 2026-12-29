@@ -17,11 +17,9 @@ impl ComputerUseSession {
                     Some(PixelObservationRoute::ExplicitPixelsOnly)
                 ) => {}
             Err(error) => {
-                cleanup_started_session(&self.driver, &self.session_id).await;
-                return Err(map_windows_window_mutation_error(
-                    "bind the initial Windows instance",
-                    error,
-                ));
+                let error =
+                    map_windows_window_mutation_error("bind the initial Windows instance", error);
+                return Err(self.cleanup_failed_start(error).await);
             }
         }
         Ok(())

@@ -242,6 +242,27 @@ fn session() -> (ComputerUseSession, WindowTarget) {
 }
 
 #[rstest]
+fn target_identity_failures_clear_the_observation_diff_baseline() {
+    for code in [
+        ComputerUseErrorCode::InvalidTarget,
+        ComputerUseErrorCode::MissingWindow,
+        ComputerUseErrorCode::TargetUnavailable,
+    ] {
+        let (mut session, _) = session();
+        session.diff_baseline = Some(());
+        let result = session.finish_observation_sensitive_attempt::<()>(Err(
+            ComputerUseError::new(code, "simulated lost target"),
+        ));
+        assert!(result.is_err());
+        assert!(session.diff_baseline.is_none());
+    }
+    let (mut session, _) = session();
+    session.diff_baseline = Some(());
+    assert!(session.finish_observation_sensitive_attempt(Ok(())).is_ok());
+    assert!(session.diff_baseline.is_some());
+}
+
+#[rstest]
 fn owned_pixel_mode_switch_discards_the_pair_and_recaptures_two_strict_frames() {
     for backend in [Backend::ContentThenVisible, Backend::VisibleThenContent] {
         let mut a = evidence();

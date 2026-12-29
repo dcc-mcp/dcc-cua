@@ -254,6 +254,13 @@ $script:relatedPopups=@($dialog)
 $dedup=Snapshot 'all'
 Check ($dedup.ok -and $dedup.node_count -eq 3 -and $dedup.root.runtime_id -ceq 'host' -and $dedup.focus_runtime_id -ceq 'dialog-btn') 'Owned dialog already traversed in host tree was duplicated'
 $dedupJson=($dedup | ConvertTo-Json -Compress -Depth 32)
+$hostNode.Children.Clear()
+$dialog.Parent=$null
+$separate=Snapshot 'all'
+Check ($separate.ok -and $separate.focus_runtime_id -ceq 'dialog-btn' -and $separate.focus_anchor -eq 16) 'Separate popup lost scoped focus'
+$script:fakeFocus=$script:foreign
+$notOurs=Snapshot 'all'
+Check (!$notOurs.focused_element -and !$notOurs.focus_runtime_id) 'Foreign focus crossed popup boundary'
 Check (([regex]::Matches($dedupJson, '"runtime_id":"dialog"')).Count -eq 1) 'Duplicate dialog node emitted'
 New-Tree
 $script:snapshotCached=$false

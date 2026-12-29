@@ -57,6 +57,7 @@ fn explicit_or_non_codex_text_targets_remain_available() {
 struct StartupPolicyChannel {
     app_name: &'static str,
     fail_start_session: bool,
+    failed_cleanups: usize,
     calls: Arc<Mutex<Vec<String>>>,
 }
 
@@ -101,7 +102,16 @@ impl DriverEnvelopeChannel for StartupPolicyChannel {
                     completion_known: false,
                 });
             }
-            let structured = if name == "list_windows" {
+            let structured = if name == "end_session" {
+                let attempt = self
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|c| *c == "end_session")
+                    .count();
+                json!({"session":"startup-policy-session", "active":attempt <= self.failed_cleanups})
+            } else if name == "list_windows" {
                 json!({
                     "windows": [{
                         "pid": 42,
@@ -185,10 +195,19 @@ fn startup_policy_session(
     app_name: &'static str,
     fail_start_session: bool,
 ) -> (ComputerUseSession, Arc<Mutex<Vec<String>>>) {
+    startup_policy_session_with_cleanup(app_name, fail_start_session, 0)
+}
+
+fn startup_policy_session_with_cleanup(
+    app_name: &'static str,
+    fail_start_session: bool,
+    failed_cleanups: usize,
+) -> (ComputerUseSession, Arc<Mutex<Vec<String>>>) {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let driver = CuaDriver::connect_remote(Arc::new(StartupPolicyChannel {
         app_name,
         fail_start_session,
+        failed_cleanups,
         calls: Arc::clone(&calls),
     }))
     .expect("startup policy remote driver");
@@ -332,4 +351,52 @@ async fn retry_after_unconfirmed_start_failure_keeps_cleanup_unconfirmed() {
     );
     assert!(!session.active);
     assert_eq!(*calls.lock().unwrap(), vec!["start_session"]);
+}
+
+#[rstest]
+#[case(0)]
+#[case(1)]
+#[case(2)]
+#[tokio::test]
+async fn inactive_stop_retries_only_unconfirmed_startup_cleanup(#[case] failures: usize) {
+    let (mut session, calls) = startup_policy_session_with_cleanup("fixture.exe", false, failures);
+    session.local_cleanup.startup_unconfirmed = true;
+    let error = session
+        .cleanup_failed_start(ComputerUseError::new(
+            ComputerUseErrorCode::TargetUnavailable,
+            "fixture lost the initial window",
+        ))
+        .await;
+    assert_eq!(
+        error.details.unwrap().startup_cleanup_confirmed,
+        Some(failures == 0)
+    );
+    let first = session.stop().await.unwrap();
+    assert_eq!(first.cleanup_pending, failures > 1);
+    assert_eq!(first.success, failures <= 1);
+    let final_stop = session.stop().await.unwrap();
+    assert!(final_stop.success && !final_stop.cleanup_pending);
+    assert!(!session.local_cleanup.startup_unconfirmed);
+    assert!(session.stop().await.unwrap().success);
+    assert_eq!(*calls.lock().unwrap(), vec!["end_session"; failures + 1]);
+}
+
+#[rstest]
+#[tokio::test]
+async fn failed_start_without_upstream_ownership_never_ends_another_session() {
+    let (mut session, calls) = startup_policy_session("fixture.exe", false);
+    let error = session
+        .cleanup_failed_start(ComputerUseError::new(
+            ComputerUseErrorCode::TargetUnavailable,
+            "fixture",
+        ))
+        .await;
+    assert!(
+        error
+            .details
+            .and_then(|d| d.startup_cleanup_confirmed)
+            .is_none()
+    );
+    assert!(session.stop().await.unwrap().success);
+    assert!(calls.lock().unwrap().is_empty());
 }

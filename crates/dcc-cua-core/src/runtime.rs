@@ -1806,8 +1806,8 @@ impl ComputerUseSession {
         ) {
             Ok(fence) => fence,
             Err(error) => {
-                cleanup_started_session(&self.driver, &self.session_id).await;
-                return Err(map_indicator_error("start execution fence", error));
+                let error = map_indicator_error("start execution fence", error);
+                return Err(self.cleanup_failed_start(error).await);
             }
         };
         self.target = Some(target.clone());

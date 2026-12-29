@@ -1256,6 +1256,7 @@ impl ComputerUseSession {
         }
         self.stop_live_observation().await;
         if !self.active {
+            self.retry_startup_cleanup().await;
             self.invalidate_local_session().await;
             return Ok(self.local_stop_result());
         }
@@ -1285,6 +1286,30 @@ impl ComputerUseSession {
         self.invalidate_local_session().await;
         result?;
         Ok(self.local_stop_result())
+    }
+
+    async fn retry_startup_cleanup(&mut self) {
+        if self.local_cleanup.startup_unconfirmed
+            && cleanup_started_session(&self.driver, &self.session_id).await
+        {
+            self.local_cleanup.startup_unconfirmed = false;
+        }
+    }
+
+    pub(in crate::runtime) async fn cleanup_failed_start(
+        &mut self,
+        mut error: ComputerUseError,
+    ) -> ComputerUseError {
+        // Only plain start sets this flag. An owned browser has an outer
+        // cleanup owner, and explicit pixel sessions never call start_session.
+        if self.local_cleanup.startup_unconfirmed {
+            self.retry_startup_cleanup().await;
+            error
+                .details
+                .get_or_insert_default()
+                .startup_cleanup_confirmed = Some(!self.local_cleanup.startup_unconfirmed);
+        }
+        error
     }
 
     async fn invalidate_local_session(&mut self) {
@@ -1320,7 +1345,9 @@ impl ComputerUseSession {
             self.marker.clone(),
             self.local_cleanup.stop_issues(),
         )
-        .with_cleanup_pending(self.local_cleanup.pending());
+        .with_cleanup_pending(
+            self.local_cleanup.pending() || self.local_cleanup.startup_unconfirmed,
+        );
         result.recording_video = self
             .last_recording_video
             .as_ref()

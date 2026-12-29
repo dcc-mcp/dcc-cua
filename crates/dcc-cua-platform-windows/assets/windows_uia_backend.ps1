@@ -2216,8 +2216,19 @@ function Invoke-UiaRequest($requestPayload) {
           if (-not (Test-UiaCachedRoot $popup $cachedPopup $before $popup)) {
             return @{ok=$false;error="invalid_target";message="The cached popup changed."}
           }
-          $script:traversalRoot = $popup
-          $node = Element-Raw $cachedPopup 0 ("popup-$pIdx") (Get-Maya-Plugin-Warning-Context $popup) $before.owner
+          $previousRoot = $script:traversalRoot
+          $previousFocus = $script:scopeFocus
+          $previousDocument = $script:activeDocument
+          try {
+            $script:traversalRoot = $popup
+            $script:scopeFocus = Get-ScopedFocus $popup
+            $script:activeDocument = $null
+            $node = Element-Raw $cachedPopup 0 ("popup-$pIdx") (Get-Maya-Plugin-Warning-Context $popup) $before.owner
+          } finally {
+            $script:activeDocument = $previousDocument
+            $script:scopeFocus = $previousFocus
+            $script:traversalRoot = $previousRoot
+          }
           if ($null -ne $node) { $rawRoots += $node }
         } catch {
           $script:snapshotTruncated = $true
