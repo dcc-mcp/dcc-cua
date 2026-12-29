@@ -1,6 +1,7 @@
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
+use openh264::formats::YUVSource;
 use rstest::rstest;
 use tokio::sync::{mpsc, oneshot, watch};
 
@@ -12,6 +13,10 @@ use crate::{
 };
 
 fn frame(sequence: u64) -> LiveObservationFrame {
+    frame_with_pixels(sequence, vec![sequence as u8; 16 * 16 * 4])
+}
+
+fn frame_with_pixels(sequence: u64, pixels: Vec<u8>) -> LiveObservationFrame {
     let proof = NativeFrameProvenance {
         source: NativeFrameSource::Wgc,
         process_id: 42,
@@ -32,14 +37,8 @@ fn frame(sequence: u64) -> LiveObservationFrame {
         wgc_timing: None,
         capture_preparation: None,
     };
-    LiveObservationFrame::new(
-        sequence,
-        vec![sequence as u8; 16 * 16 * 4],
-        16,
-        16,
-        Instant::now(),
-    )
-    .with_provenance(FrameCaptureProvenance::NativeExactWindow(Box::new(proof)))
+    LiveObservationFrame::new(sequence, pixels, 16, 16, Instant::now())
+        .with_provenance(FrameCaptureProvenance::NativeExactWindow(Box::new(proof)))
 }
 
 fn status(sequence: u64) -> LiveObservationStatus {
@@ -234,6 +233,79 @@ async fn latest_pause_discards_pending_and_resume_obeys_the_fence() {
     assert!(receiver.is_empty());
 }
 
+// A 4x4 array of high-contrast tiles carries the sequence in the actual
+// picture. A correct manifest alone cannot detect repeated, stale pixels.
+fn numbered_status(sequence: u64) -> LiveObservationStatus {
+    let value = u16::try_from(sequence).unwrap();
+    let pixels = (0..256)
+        .flat_map(|index| {
+            let bit = (index / 64) * 4 + (index % 16) / 4;
+            let luma = if value & (1 << bit) == 0 { 20 } else { 235 };
+            [luma, luma, luma, 255]
+        })
+        .collect();
+    LiveObservationStatus::projected(
+        Some(Arc::new(frame_with_pixels(sequence, pixels))),
+        None,
+        None,
+    )
+}
+
+fn decoded_sequences(path: &std::path::Path) -> Vec<u64> {
+    let file = std::fs::File::open(path).unwrap();
+    let size = file.metadata().unwrap().len();
+    let mut reader = mp4::Mp4Reader::read_header(std::io::BufReader::new(file), size).unwrap();
+    let track = &reader.tracks()[&1];
+    let count = track.sample_count();
+    let mut annex_b = Vec::new();
+    for params in [
+        track.sequence_parameter_set().unwrap(),
+        track.picture_parameter_set().unwrap(),
+    ] {
+        annex_b.extend_from_slice(&[0, 0, 0, 1]);
+        annex_b.extend_from_slice(params);
+    }
+    let mut decoder = openh264::decoder::Decoder::with_api_config(
+        openh264::OpenH264API::from_source(),
+        openh264::decoder::DecoderConfig::default().debug(false),
+    )
+    .unwrap();
+    let mut sequences = Vec::new();
+    for index in 1..=count {
+        let sample = reader.read_sample(1, index).unwrap().unwrap();
+        let mut bytes = sample.bytes.as_ref();
+        while !bytes.is_empty() {
+            let len = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
+            assert!(len > 0 && len <= bytes.len() - 4);
+            annex_b.extend_from_slice(&[0, 0, 0, 1]);
+            annex_b.extend_from_slice(&bytes[4..4 + len]);
+            bytes = &bytes[4 + len..];
+        }
+        let decoded = decoder
+            .decode(&annex_b)
+            .unwrap()
+            .expect("missing decoded frame");
+        let mut rgb = vec![0; decoded.rgb8_len()];
+        decoded.write_rgb8(&mut rgb);
+        assert_eq!(rgb.len(), 16 * 16 * 3);
+        let mut sequence = 0;
+        for bit in 0..16 {
+            let center = (bit / 4 * 4 + 2) * 16 + (bit % 4 * 4 + 2);
+            let level = rgb[center * 3 + 1];
+            assert!(
+                !(64..=192).contains(&level),
+                "ambiguous tile {bit} in sample {index}"
+            );
+            if level > 192 {
+                sequence |= 1_u64 << bit;
+            }
+        }
+        sequences.push(sequence);
+        annex_b.clear();
+    }
+    sequences
+}
+
 #[rstest]
 #[case(false)]
 #[case(true)]
@@ -241,7 +313,7 @@ async fn latest_pause_discards_pending_and_resume_obeys_the_fence() {
 async fn latest_real_encoder_obeys_demand_and_revocation(#[case] revoke: bool) {
     let directory = std::env::temp_dir().join(format!("dcc-cua-latest-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir(&directory).unwrap();
-    let (source, frames) = watch::channel(status(1));
+    let (source, frames) = watch::channel(numbered_status(1));
     let authorization = Arc::new(RecordingAuthorization::new(u64::MAX));
     // Stall the real encoder at its cancellation check, before admission of
     // the second frame. The capture watch and producer must still advance.
@@ -271,7 +343,7 @@ async fn latest_real_encoder_obeys_demand_and_revocation(#[case] revoke: bool) {
     .unwrap();
     let encoder = lock_unpoisoned(&recorder.progress).latest.clone().unwrap();
     armed.store(true, Ordering::Relaxed);
-    source.send_replace(status(2));
+    source.send_replace(numbered_status(2));
     tokio::time::timeout(timeout, blocked)
         .await
         .unwrap()
@@ -280,7 +352,7 @@ async fn latest_real_encoder_obeys_demand_and_revocation(#[case] revoke: bool) {
         let mut sequence = 2;
         while encoder.replaced() < 8 {
             sequence += 1;
-            source.send_replace(status(sequence));
+            source.send_replace(numbered_status(sequence));
             tokio::task::yield_now().await;
         }
         sequence
@@ -331,5 +403,9 @@ async fn latest_real_encoder_obeys_demand_and_revocation(#[case] revoke: bool) {
         assert_eq!(sequences, [1, 2, last]);
         assert_eq!(delivery["missing_source_sequences"], last - 3);
     }
+    let segments = result["segments"].as_array().unwrap();
+    assert_eq!(segments.len(), 1);
+    let path = std::path::Path::new(segments[0]["path"].as_str().unwrap());
+    assert_eq!(decoded_sequences(path), sequences);
     std::fs::remove_dir_all(directory).unwrap();
 }
