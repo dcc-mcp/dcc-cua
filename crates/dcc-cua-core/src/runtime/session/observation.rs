@@ -3,6 +3,7 @@ use super::*;
 use crate::pixel_timing::{PixelObservationPhase as PixelPhase, PixelObservationTimer};
 
 pub(crate) mod live_snapshot;
+mod verification;
 use live_snapshot::EncodedLiveSnapshot;
 
 fn live_snapshot_dimensions(
@@ -1557,62 +1558,6 @@ impl ComputerUseSession {
         self.observation = Some(observation);
         self.target = Some(target);
         Ok(response)
-    }
-
-    /// Verify bounded structured predicates against this exact native window.
-    ///
-    /// Verification is read-only and remains target-bound; the CUA driver
-    /// owns predicate semantics and returns tri-state evidence.
-    pub async fn verify_state(
-        &mut self,
-        expect: Value,
-        timeout_ms: Option<u64>,
-        stable_samples: Option<u64>,
-        include_screenshot: bool,
-    ) -> ComputerUseResult<ComputerUseVerification> {
-        self.ensure_active()?;
-        validate_verify_state_request(&expect, timeout_ms, stable_samples)?;
-        self.require_current_upstream_session_for_evidence()?;
-        let expect = expect.as_array().expect("verify state was validated");
-        let target = self.require_observed_target_available().await?;
-        if include_screenshot {
-            self.require_observed_exact_window_observation_available()?;
-        }
-        let result = self
-            .call_bound_tool(
-                "verify_state",
-                json!({
-                    "pid": target.pid,
-                    "window_id": target.window_id,
-                    "expect": expect,
-                    "timeout_ms": timeout_ms,
-                    "stable_samples": stable_samples,
-                    "include_screenshot": include_screenshot,
-                }),
-            )
-            .await?;
-        if include_screenshot {
-            self.require_observed_exact_window_observation_available()?;
-        }
-        self.require_observed_target_available().await?;
-        let value = serde_json::from_str(&result.raw_json).map_err(|error| {
-            ComputerUseError::new(
-                ComputerUseErrorCode::BackendUnavailable,
-                format!("CUA verify_state returned invalid JSON: {error}"),
-            )
-        })?;
-        let image = result.images.first().map(|image| {
-            base64::engine::general_purpose::STANDARD
-                .decode(&image.data_base64)
-                .map(|data| ComputerUseImage {
-                    data,
-                    mime_type: image.mime_type.clone(),
-                })
-        });
-        let image = image.transpose().map_err(|error| {
-            ComputerUseError::new(ComputerUseErrorCode::CaptureFailed, error.to_string())
-        })?;
-        Ok(ComputerUseVerification { value, image })
     }
 }
 

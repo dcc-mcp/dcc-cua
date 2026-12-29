@@ -296,6 +296,41 @@ async fn native_sdk_accepts_exact_menu_request_shape() {
     }
 }
 
+// The 0.88 refusal envelope carries the Linux probe owner in the diagnostic
+// instead of a separate field. Recognize only the exact headless refusal in
+// this test. Runtime admission never parses message text.
+fn headless_linux_hover_refusal(payload: &Value) -> bool {
+    let refusal = &payload["refusal"];
+    payload["effect"] == "refused"
+        && payload["status"] == "refused"
+        && payload["code"] == "security_prompt_protected"
+        && refusal["code"] == "security_prompt_protected"
+        && refusal["message"]
+            == concat!(
+                "security_prompt_protected: a system prompt of linux_security_prompt_enumeration_unavailable ",
+                "asks the user for access, so only the user may answer it. Nothing was done."
+            )
+}
+
+#[rstest]
+fn headless_hover_diagnostic_cannot_match_a_real_prompt_or_uncertain_effect() {
+    let mut payload = json!({
+        "code": "security_prompt_protected", "effect": "refused", "status": "refused",
+        "refusal": {
+            "code": "security_prompt_protected",
+            "message": "security_prompt_protected: a system prompt of linux_security_prompt_enumeration_unavailable asks the user for access, so only the user may answer it. Nothing was done."
+        }
+    });
+    assert!(headless_linux_hover_refusal(&payload));
+    payload["effect"] = json!("uncertain");
+    assert!(!headless_linux_hover_refusal(&payload));
+    payload["effect"] = json!("refused");
+    payload["refusal"]["message"] = json!(
+        "security_prompt_protected: a system prompt of polkit asks the user for access, so only the user may answer it. Nothing was done."
+    );
+    assert!(!headless_linux_hover_refusal(&payload));
+}
+
 /// Real embedded SDK regression check for Driver 0.88.0 hover semantics:
 /// window-bound `hover(pid, window_id)` enters window target
 /// resolution and SnapshotStore screenshot validation, whereas windowless
@@ -346,10 +381,7 @@ async fn embedded_sdk_hover_overlay_bypasses_window_and_screenshot_gates() {
         .as_str()
         .or_else(|| window_bound_structured["refusal"]["code"].as_str());
     #[cfg(target_os = "linux")]
-    if window_bound_code == Some("security_prompt_protected")
-        && window_bound_structured["refusal"]["owner"].as_str()
-            == Some("linux_security_prompt_enumeration_unavailable")
-    {
+    if headless_linux_hover_refusal(&window_bound_structured) {
         // Headless Linux CI has no display server for upstream's window
         // enumeration guard, so every `hover` call fails closed before
         // reaching window binding or SnapshotStore.
@@ -372,15 +404,9 @@ async fn embedded_sdk_hover_overlay_bypasses_window_and_screenshot_gates() {
             .as_deref()
             .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
             .unwrap_or(Value::Null);
-        assert_eq!(
-            overlay_structured["refusal"]["code"].as_str(),
-            Some("security_prompt_protected"),
+        assert!(
+            headless_linux_hover_refusal(&overlay_structured),
             "unexpected headless Linux refusal payload: {overlay:?}"
-        );
-        assert_eq!(
-            overlay_structured["refusal"]["owner"].as_str(),
-            Some("linux_security_prompt_enumeration_unavailable"),
-            "unexpected headless Linux refusal owner: {overlay:?}"
         );
         return;
     }
