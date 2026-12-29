@@ -101,6 +101,7 @@ pub enum ExternalAppRefusalReason {
     BrowserBindingChanged,
     OriginOrSchemeMismatch,
     PromptNotObserved,
+    ConfirmationPending,
     AlreadyDelivered,
 }
 
@@ -333,6 +334,21 @@ impl ExternalAppHandoffSession {
         })
     }
 
+    // Once dispatched, the only way forward is independent handler evidence.
+    // Absence of an acknowledgement cannot establish that the launch failed.
+    fn require_undispatched_confirmation(&mut self) -> Result<(), ExternalAppRefusalReason> {
+        if !self.phases.confirmation_dispatched {
+            return Ok(());
+        }
+        self.retry_blocked_after_confirmation = true;
+        let reason = if self.phases.delivery_status.is_confirmed() {
+            ExternalAppRefusalReason::AlreadyDelivered
+        } else {
+            ExternalAppRefusalReason::ConfirmationPending
+        };
+        self.refuse(reason)
+    }
+
     pub fn record_web_click(
         &mut self,
         browser_process_id: u32,
@@ -340,13 +356,7 @@ impl ExternalAppHandoffSession {
         origin: &str,
         scheme: &str,
     ) -> Result<(), ExternalAppRefusalReason> {
-        if self.phases.delivery_status.is_confirmed() {
-            self.last_additional_input_sent = false;
-            self.retry_blocked_after_confirmation = true;
-            self.last_refusal = Some(ExternalAppRefusalReason::AlreadyDelivered);
-            self.last_outcome = ExternalAppHandoffOutcome::Refused;
-            return Err(ExternalAppRefusalReason::AlreadyDelivered);
-        }
+        self.require_undispatched_confirmation()?;
         if browser_process_id != self.binding.browser_process_id
             || browser_window_handle != self.binding.browser_window_handle
         {
@@ -366,13 +376,7 @@ impl ExternalAppHandoffSession {
         &mut self,
         observation: &ExternalAppPromptObservation,
     ) -> Result<(), ExternalAppRefusalReason> {
-        if self.phases.delivery_status.is_confirmed() {
-            self.last_additional_input_sent = false;
-            self.retry_blocked_after_confirmation = true;
-            self.last_refusal = Some(ExternalAppRefusalReason::AlreadyDelivered);
-            self.last_outcome = ExternalAppHandoffOutcome::Refused;
-            return Err(ExternalAppRefusalReason::AlreadyDelivered);
-        }
+        self.require_undispatched_confirmation()?;
         if observation.browser_process_id != self.binding.browser_process_id
             || observation.browser_window_handle != self.binding.browser_window_handle
         {
@@ -410,13 +414,7 @@ impl ExternalAppHandoffSession {
         &mut self,
         input: &ExternalAppConfirmationInput,
     ) -> Result<(), ExternalAppRefusalReason> {
-        if self.phases.delivery_status.is_confirmed() {
-            self.last_additional_input_sent = false;
-            self.retry_blocked_after_confirmation = true;
-            self.last_refusal = Some(ExternalAppRefusalReason::AlreadyDelivered);
-            self.last_outcome = ExternalAppHandoffOutcome::Refused;
-            return Err(ExternalAppRefusalReason::AlreadyDelivered);
-        }
+        self.require_undispatched_confirmation()?;
         if !self.phases.native_prompt_observed || self.latest_observation_generation == 0 {
             return self.refuse(ExternalAppRefusalReason::PromptNotObserved);
         }
@@ -477,6 +475,7 @@ impl ExternalAppHandoffSession {
         fresh_observation: &ExternalAppPromptObservation,
         fresh_handler: &HandlerProbeSnapshot,
     ) -> Result<(), ExternalAppRefusalReason> {
+        self.require_undispatched_confirmation()?;
         let Some(paused_gen) = self.paused_at_generation else {
             return Err(ExternalAppRefusalReason::StaleObservation);
         };
@@ -513,6 +512,10 @@ impl ExternalAppHandoffSession {
         &mut self,
         evidence: &ExternalAppDeliveryEvidence,
     ) -> ExternalAppDeliveryStatus {
+        self.last_additional_input_sent = false;
+        if self.phases.delivery_status.is_confirmed() {
+            return self.phases.delivery_status;
+        }
         if !self.phases.confirmation_dispatched {
             self.phases.delivery_status = ExternalAppDeliveryStatus::NotAttempted;
             self.last_outcome = ExternalAppHandoffOutcome::Refused;
@@ -588,6 +591,7 @@ impl ExternalAppHandoffSession {
                 ExternalAppRefusalReason::BrowserBindingChanged
                 | ExternalAppRefusalReason::OriginOrSchemeMismatch,
             ) => "invalid_target",
+            Some(ExternalAppRefusalReason::ConfirmationPending) => "confirmation_pending",
             Some(ExternalAppRefusalReason::AlreadyDelivered) => "already_delivered",
             Some(ExternalAppRefusalReason::PromptNotObserved) => "prompt_not_observed",
             None if self.phases.delivery_status

@@ -329,3 +329,50 @@ fn seeded_redaction_regression_strips_secrets_paths_titles_uris_hosts_and_screen
         }
     }
 }
+
+#[rstest]
+fn missing_ack_blocks_replay_but_late_handler_evidence_can_confirm() {
+    let mut session = ExternalAppHandoffSession::new(binding()).unwrap();
+    let click = |session: &mut ExternalAppHandoffSession| {
+        session.record_web_click(4001, 9001, "http://127.0.0.1:41234", "dcc-cua-fixture")
+    };
+    click(&mut session).unwrap();
+    let prompt = prompt_obs(PromptLocale::ZhCn, 1, OverlayState::Clear);
+    session.observe_native_prompt(&prompt).unwrap();
+    let input = ExternalAppConfirmationInput {
+        observation_generation: 1,
+        consent_state: ConsentState::Granted,
+        overlay_state: OverlayState::Clear,
+        handler_snapshot: handler_ok(),
+    };
+    session.confirm_external_app(&input).unwrap();
+    let pending = Err(ExternalAppRefusalReason::ConfirmationPending);
+    assert_eq!(click(&mut session), pending);
+    assert_eq!(session.confirm_external_app(&input), pending);
+    assert_eq!(session.observe_native_prompt(&prompt), pending);
+    let blocked = session.redact_and_export();
+    assert!(blocked.retry_blocked_after_confirmation);
+    assert!(!blocked.additional_input_sent);
+    assert_eq!(
+        blocked.phases.delivery_status,
+        ExternalAppDeliveryStatus::UnresolvedInferred
+    );
+    assert_eq!(session.error_summary().code, "confirmation_pending");
+
+    let mut evidence = ExternalAppDeliveryEvidence {
+        handler_id: "fixture-handler-v1".into(),
+        handler_sha256: VALID_SHA256.into(),
+        ack_observed: true,
+        ack_matches_nonce: true,
+        launched_new_process: Some(false),
+        delivered_process_id: Some(3001),
+    };
+    let confirmed = ExternalAppDeliveryStatus::ConfirmedWarmInstance;
+    assert_eq!(session.record_delivery_evidence(&evidence), confirmed);
+    evidence.ack_observed = false;
+    assert_eq!(session.record_delivery_evidence(&evidence), confirmed);
+    assert_eq!(
+        click(&mut session),
+        Err(ExternalAppRefusalReason::AlreadyDelivered)
+    );
+}
