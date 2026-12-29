@@ -70,6 +70,7 @@ pub(crate) fn normalize(raw: &Value) -> Result<(Value, SnapshotState), UiaError>
         "truncated",
         "document_title",
         "document_url",
+        "document_url_sha256",
         "focused_element",
         "selected_elements",
     ] {

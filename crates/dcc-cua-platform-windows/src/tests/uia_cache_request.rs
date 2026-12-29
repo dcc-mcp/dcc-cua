@@ -245,6 +245,12 @@ fn synthetic_worker_and_rust_agree_on_host_documents_chrome_and_native_menus() {
     ] {
         let (view, state) = normalize_scoped(&snapshots[name], target, mode, 123, 8).unwrap();
         assert_eq!(view["node_count"], count, "{name}");
+        if matches!(name, "all" | "document") {
+            assert_eq!(view["document_url_sha256"].as_str().unwrap().len(), 64);
+            let mut changed = snapshots[name].clone();
+            changed["document_url_sha256"] = json!("0".repeat(64));
+            assert!(normalize_scoped(&changed, target, mode, 123, 8).is_err());
+        }
         assert_eq!(state.owners.len(), count as usize);
         assert!(!view.to_string().contains("CANARY"));
         assert!(view.get("scope_anchors").is_none());

@@ -55,6 +55,7 @@ impl Scope<'_> {
                 || node["name"].as_str().unwrap_or_default()
                     != reply["document_title"].as_str().unwrap_or_default()
                 || node["value"] != reply["document_url"]
+                || node["document_url_sha256"] != reply["document_url_sha256"]
             {
                 return Err(invalid());
             }
@@ -183,6 +184,7 @@ pub(crate) fn normalize_scoped(
     for (key, proof) in [
         ("document_title", "document_anchor"),
         ("document_url", "document_anchor"),
+        ("document_url_sha256", "document_anchor"),
         ("focused_element", "focus_anchor"),
         ("focus_runtime_id", "focus_anchor"),
     ] {
@@ -193,6 +195,14 @@ pub(crate) fn normalize_scoped(
         {
             return Err(invalid());
         }
+    }
+    if !raw["document_url_sha256"].is_null()
+        && (!raw["document_url"].is_string()
+            || raw["document_url_sha256"]
+                .as_str()
+                .is_none_or(|v| v.len() != 64 || !v.bytes().all(|b| b.is_ascii_hexdigit())))
+    {
+        return Err(invalid());
     }
     if (mode == UiaSnapshotScope::Chrome && !raw["document_anchor"].is_null())
         || (!raw["selected_elements"].is_null() && !raw["selected_elements"].is_array())

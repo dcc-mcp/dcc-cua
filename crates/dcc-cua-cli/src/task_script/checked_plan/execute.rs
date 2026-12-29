@@ -12,6 +12,26 @@ impl Transport for ScriptServerSession {
 
 type Outcome<T> = Result<T, &'static str>;
 
+pub(super) fn verify_document_url(
+    expected: Option<&str>,
+    observed: Option<&str>,
+    identity: Option<&Value>,
+) -> Outcome<()> {
+    match (expected, observed) {
+        (Some(_), None) => Err("missing_document"),
+        (Some(url), Some(_)) if identity.is_some() => {
+            let digest = format!("{:x}", Sha256::digest(url.as_bytes()));
+            if identity.and_then(Value::as_str) == Some(digest.as_str()) {
+                Ok(())
+            } else {
+                Err("document_changed")
+            }
+        }
+        (expected, actual) if expected != actual => Err("document_changed"),
+        _ => Ok(()),
+    }
+}
+
 #[derive(Default)]
 struct Counters {
     reads: usize,
@@ -168,11 +188,11 @@ impl<T: Transport> Bound<'_, T> {
             .and_then(Value::as_str)
             .or_else(|| root.get("document_url").and_then(Value::as_str))
             .filter(|url| !url.is_empty());
-        match (self.plan.target.document_url.as_deref(), observed_url) {
-            (Some(_), None) => return Err("missing_document"),
-            (expected, actual) if expected != actual => return Err("document_changed"),
-            _ => {}
-        }
+        verify_document_url(
+            self.plan.target.document_url.as_deref(),
+            observed_url,
+            root.get("document_url_sha256"),
+        )?;
         let id = |key: &str| {
             reply[key]
                 .as_str()

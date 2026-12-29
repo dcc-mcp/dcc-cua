@@ -157,6 +157,15 @@ Check ($docOnly.ok -and $docOnly.root.process_id -eq 110 -and $docOnly.root.nati
 $chrome=Snapshot 'chrome'
 Check ($chrome.ok -and $chrome.node_count -eq 2 -and !$chrome.document_title -and !$chrome.focus_runtime_id -and !$chrome.selected_elements) 'Chrome leaked document content'
 $wire=@{all=$full; document=$docOnly; chrome=$chrome}
+Check ($full.document_url_sha256 -cmatch '^[0-9a-f]{64}$') 'Missing document identity'
+Check (!$chrome.document_url_sha256) 'Chrome leaked document identity'
+$script:doc.Data='https://example.test/page?private=OTHER#fragment'
+$other=Snapshot 'all'
+Check ($other.document_url -ceq $full.document_url -and $other.document_url_sha256 -cne $full.document_url_sha256) 'Lost query identity'
+$script:doc.Data='https://example.test/page?private=OTHER#changed'
+$changed=Snapshot 'all'
+Check ($changed.document_url_sha256 -cne $other.document_url_sha256) 'Lost fragment identity'
+New-Tree
 for ($i=0; $i -lt 100; $i++) { Link-Child $doc (New-Node "node-$i" 110 0 Text 'Label') }
 $big=Snapshot 'all'
 Check ($big.ok -and $big.node_count -eq 104 -and $script:processReads -le 4 -and $script:windowReads -le 4) 'Per-node native queries'

@@ -261,7 +261,7 @@ function Document-Metadata($root, $activeDocument) {
   if ($null -ne $activeDocument -and $null -eq (Get-UiaPathOwner $activeDocument $root)) {
     throw "Unverified document."
   }
-  return [ordered]@{ document_title=$null; document_url=$null; focused_element=$null;
+  return [ordered]@{ document_title=$null; document_url=$null; document_url_sha256=$null; focused_element=$null;
     selected_elements=@(); focus_runtime_id=$null; focus_anchor=$null; document_anchor=$null }
 }
 
@@ -368,14 +368,25 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
   $inDocument = $inDocument -or ($active -and -not $redactValue)
   $scopedFocus = $false
   $liveFocused = $false
+  $urlIdentity = $null
   if ($isDocument) {
-    $valuePattern.value = Public-DocumentUrl $valuePattern.value
+    $displayUrl = Public-DocumentUrl $valuePattern.value
+    if ($active -and $script:snapshotCached -and -not $redactValue -and $displayUrl) {
+      # Bind the original URL without disclosing its query or fragment.
+      $hash = [System.Security.Cryptography.SHA256]::Create()
+      try {
+        $bytes = [Text.Encoding]::UTF8.GetBytes([string]$valuePattern.value)
+        $urlIdentity = [BitConverter]::ToString($hash.ComputeHash($bytes)).Replace('-', '').ToLowerInvariant()
+      } finally { $hash.Dispose() }
+    }
+    $valuePattern.value = $displayUrl
   }
   if ($script:snapshotCached -and -not $redactValue) {
     if ($active) {
       $script:summary.document_anchor = $owner.hwnd
       $script:summary.document_title = [string]$cached.Name
       $script:summary.document_url = $valuePattern.value
+      $script:summary.document_url_sha256 = $urlIdentity
     }
     if ($inDocument -and $selected -and $cached.Name -and $script:summary.selected_elements.Count -lt 32) {
       $script:summary.selected_elements += [string]$cached.Name
@@ -430,6 +441,7 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     fallback_path = $path
     scope_anchor = $owner.hwnd
     header_document = ($active -and -not $redactValue)
+    document_url_sha256 = $urlIdentity
     header_focus = $scopedFocus
     name = if ($redactValue) { "" } else { $cached.Name }
     automation_id = if ($redactValue) { "" } else { $cached.AutomationId }
@@ -2251,7 +2263,7 @@ function Invoke-UiaRequest($requestPayload) {
       truncated = $script:snapshotTruncated
       related_popup_count = $relatedPopupRoots.Count
     }
-    foreach ($key in @("document_title", "document_url", "focused_element", "selected_elements", "focus_runtime_id", "focus_anchor", "document_anchor")) {
+    foreach ($key in @("document_title", "document_url", "document_url_sha256", "focused_element", "selected_elements", "focus_runtime_id", "focus_anchor", "document_anchor")) {
       if ($null -ne $summary[$key]) { $response[$key] = $summary[$key] }
     }
     $script:keepPathHints = -not $script:uiaScope.filtered

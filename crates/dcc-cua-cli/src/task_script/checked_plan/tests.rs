@@ -89,3 +89,31 @@ async fn incomplete_trees_neither_authorize_a_click_nor_confirm_its_effect(
         assert_eq!(outcome["reason"], "incomplete_observation");
     }
 }
+
+#[rstest]
+fn document_binding_distinguishes_redacted_navigation() {
+    use sha2::{Digest, Sha256};
+    let full = "https://example.test/page?q=one#left";
+    let public = "https://example.test/page";
+    let digest = json!(format!("{:x}", Sha256::digest(full.as_bytes())));
+    assert!(execute::verify_document_url(Some(full), Some(public), Some(&digest)).is_ok());
+    for changed in [
+        public,
+        "https://example.test/page?q=two#left",
+        "https://example.test/page?q=one#right",
+    ] {
+        assert_eq!(
+            execute::verify_document_url(Some(changed), Some(public), Some(&digest)),
+            Err("document_changed")
+        );
+    }
+    assert_eq!(
+        execute::verify_document_url(Some(full), None, Some(&digest)),
+        Err("missing_document")
+    );
+    assert_eq!(
+        execute::verify_document_url(Some(public), Some(public), Some(&json!(true))),
+        Err("document_changed")
+    );
+    assert!(execute::verify_document_url(Some(full), Some(full), None).is_ok());
+}
