@@ -170,6 +170,7 @@ struct ComputerUseSession {
     snapshot_device: dcc_cua_platform_windows::SnapshotDevice,
     execution_fence: Option<SessionExecutionFence>,
     active: bool,
+    diff_baseline: Option<()>,
     escalated: bool,
     target: Option<WindowTarget>,
     publications: usize,
@@ -230,6 +231,7 @@ fn session() -> (ComputerUseSession, WindowTarget) {
         ComputerUseSession {
             execution_fence: None,
             active: true,
+            diff_baseline: None,
             escalated: true,
             target: Some(target.clone()),
             publications: 0,
