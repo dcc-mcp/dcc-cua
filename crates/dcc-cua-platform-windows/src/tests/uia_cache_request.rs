@@ -218,7 +218,7 @@ fn positional_token_cannot_rebind_even_when_replaced_at_the_same_path() {
 }
 
 #[cfg(windows)]
-#[test]
+#[rstest]
 fn synthetic_worker_and_rust_agree_on_host_documents_chrome_and_native_menus() {
     use crate::{UiaSnapshotScope, UiaTarget, snapshot::normalize_scoped};
     use std::os::windows::process::CommandExt;
