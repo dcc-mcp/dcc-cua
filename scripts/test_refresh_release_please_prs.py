@@ -118,7 +118,11 @@ if sys.argv[1:3] == ["pr", "list"]:
     print(os.environ["FAKE_GH_PULL_REQUESTS"])
     raise SystemExit(0)
 if sys.argv[1:3] == ["pr", "view"]:
+    with open(os.environ["FAKE_GH_LOG"], encoding="utf-8") as log:
+        views = sum(json.loads(line)[:2] == ["pr", "view"] for line in log)
     head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    if views == 1:
+        head = os.environ["GITHUB_SHA"]
     with open(os.environ["FAKE_GH_LOG"] + ".notes", encoding="utf-8") as f:
         print(json.dumps(dict(state="OPEN", headRefOid=head, body=f.read())))
     raise SystemExit(0)
@@ -324,6 +328,9 @@ raise SystemExit(64)
         committed = self._git(
             self.root, "--git-dir", str(self.origin), "show", f"{NATIVE_BRANCH}:CHANGELOG.md"
         ).stdout
+        calls = [json.loads(line)[:2] for line in self.gh_log.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual(calls.count(["pr", "view"]), 2)
+        self.assertEqual(calls.count(["pr", "edit"]), 1)
         edited = Path(str(self.gh_log) + ".edited").read_text(encoding="utf-8")
         self.assertEqual(committed.count("child `#32768` menu"), 1)
         self.assertEqual(edited, "Release 1.5.7\n---\n" + committed + "---\nfooter")
