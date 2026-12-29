@@ -80,6 +80,9 @@ pub(super) struct HostSession {
     pub(super) latest_accessibility_root: Option<Value>,
     pub(super) latest_shared_image: Option<SharedImage>,
     pub(super) remote_lease: Option<crate::remote_lease::DesktopLease>,
+    // Invalidating input evidence must not reset the session's sequence.
+    // Retain no target, observation or permission from the expired lease.
+    pub(super) last_lease_transition: u64,
     /// Passive prepared pixels are never bound to actionable observations.
     pub(super) latest_preparation_image: Option<SharedImage>,
     pub(super) input_events: SessionInputEventQueue,
@@ -229,11 +232,13 @@ impl HostSession {
         if let Some(lease) = self.remote_lease.as_mut() {
             lease.rebind(probe, &merged, observation.observation_id.clone());
         } else {
-            self.remote_lease = Some(crate::remote_lease::DesktopLease::new(
+            let mut lease = crate::remote_lease::DesktopLease::new(
                 probe,
                 &merged,
                 observation.observation_id.clone(),
-            ));
+            );
+            lease.transition_sequence = self.last_lease_transition.saturating_add(1);
+            self.remote_lease = Some(lease);
         }
     }
 
@@ -770,7 +775,9 @@ impl HostSession {
         self.latest_observation_id = None;
         self.latest_accessibility_state_id = None;
         self.latest_accessibility_root = None;
-        self.remote_lease = None;
+        if let Some(expired) = self.remote_lease.take() {
+            self.last_lease_transition = expired.transition_sequence;
+        }
     }
 
     pub(super) fn discard_browser_evidence(&mut self) {

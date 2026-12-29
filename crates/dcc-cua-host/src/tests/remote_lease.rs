@@ -136,6 +136,29 @@ fn background_window_does_not_inherit_desktop_foreground_present() {
 }
 
 #[rstest]
+fn ten_action_readbacks_advance_the_sequence_without_retaining_old_authority() {
+    let driver = ComputerUseDriver::create().unwrap();
+    let mut host = cached_host_session(&driver);
+    let probe = windows_probe();
+    let state = windows_window_state(true, 99, false);
+    for turn in 0..10 {
+        for (label, expected) in [("before", 2 * turn + 1), ("after", 2 * turn + 2)] {
+            if label == "after" {
+                host.invalidate_observations();
+                host.invalidate_observations();
+                assert!(host.remote_lease.is_none());
+                assert!(host.latest_observation_id.is_none());
+            }
+            let id = format!("{label}-{turn}");
+            host.renew_remote_lease_with_state(&observation(&id), &json!({}), &probe, Some(&state));
+            let lease = host.remote_lease.as_ref().unwrap();
+            assert_eq!(lease.transition_sequence, expected);
+            assert_eq!(lease.observation_id, id);
+        }
+    }
+}
+
+#[rstest]
 fn five_step_remote_sequence_keeps_one_lease_across_renews() {
     let driver = ComputerUseDriver::create().unwrap();
     let mut host = cached_host_session(&driver);

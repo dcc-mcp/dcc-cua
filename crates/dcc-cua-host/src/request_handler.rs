@@ -867,6 +867,7 @@ async fn handle_request_inner(
                     latest_accessibility_root: None,
                     latest_shared_image: None,
                     remote_lease: None,
+                    last_lease_transition: 0,
                     latest_preparation_image: None,
                     input_events,
                     idle_timeout: Duration::from_millis(idle_timeout_ms),
