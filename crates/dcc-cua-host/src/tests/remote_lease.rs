@@ -136,6 +136,29 @@ fn background_window_does_not_inherit_desktop_foreground_present() {
 }
 
 #[rstest]
+fn ten_action_readbacks_advance_the_sequence_without_retaining_old_authority() {
+    let driver = ComputerUseDriver::create().unwrap();
+    let mut host = cached_host_session(&driver);
+    let probe = windows_probe();
+    let state = windows_window_state(true, 99, false);
+    for turn in 0..10 {
+        for (label, expected) in [("before", 2 * turn + 1), ("after", 2 * turn + 2)] {
+            if label == "after" {
+                host.invalidate_observations();
+                host.invalidate_observations();
+                assert!(host.remote_lease.is_none());
+                assert!(host.latest_observation_id.is_none());
+            }
+            let id = format!("{label}-{turn}");
+            host.renew_remote_lease_with_state(&observation(&id), &json!({}), &probe, Some(&state));
+            let lease = host.remote_lease.as_ref().unwrap();
+            assert_eq!(lease.transition_sequence, expected);
+            assert_eq!(lease.observation_id, id);
+        }
+    }
+}
+
+#[rstest]
 fn five_step_remote_sequence_keeps_one_lease_across_renews() {
     let driver = ComputerUseDriver::create().unwrap();
     let mut host = cached_host_session(&driver);
@@ -195,6 +218,62 @@ fn nested_native_instance_pid_reuse_and_missing_identity_fail_closed() {
             .preflight_with_policy(&probe, &missing, STRICT)
             .unwrap_err(),
         "stale_hwnd",
+    );
+}
+
+#[rstest]
+#[case(None)]
+#[case(Some(Value::Null))]
+#[case(Some(json!(0)))]
+#[case(Some(json!(u32::MAX)))]
+#[case(Some(json!("42")))]
+fn matching_active_states_cannot_replace_session_identity(#[case] session: Option<Value>) {
+    let mut probe = windows_probe();
+    match session {
+        Some(id) => probe["interactive_session_id"] = id,
+        None => {
+            probe
+                .as_object_mut()
+                .unwrap()
+                .remove("interactive_session_id");
+        }
+    }
+    let state = windows_window_state(true, 99, false);
+    let lease = DesktopLease::new(&probe, &state, "obs".into());
+    assert_drift_error(
+        lease.preflight_desktop(&probe).unwrap_err(),
+        "desktop_ownership_mismatch",
+    );
+    for policy in [STRICT, BACKGROUND] {
+        assert_drift_error(
+            lease
+                .preflight_with_policy(&probe, &state, policy)
+                .unwrap_err(),
+            "desktop_ownership_mismatch",
+        );
+    }
+}
+
+#[rstest]
+fn an_active_session_switch_requires_new_identity_and_observation() {
+    let original = windows_probe();
+    let state = windows_window_state(true, 99, false);
+    let mut lease = DesktopLease::new(&original, &state, "obs-1".into());
+    let mut resumed = original.clone();
+    resumed["interactive_session_id"] = json!(43);
+    assert_drift_error(
+        lease.preflight_desktop(&resumed).unwrap_err(),
+        "desktop_ownership_mismatch",
+    );
+    lease.rebind(&resumed, &state, "obs-2".into());
+    let ready = lease
+        .preflight_with_policy(&resumed, &state, STRICT)
+        .unwrap();
+    assert_eq!(ready["lease_transition_sequence"], 2);
+    assert_eq!(ready["observation_id"], "obs-2");
+    assert_drift_error(
+        lease.preflight_desktop(&original).unwrap_err(),
+        "desktop_ownership_mismatch",
     );
 }
 

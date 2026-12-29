@@ -88,8 +88,10 @@ impl DesktopLeaseFingerprint {
             session_state: value("session_state")
                 .or_else(|| value("code"))
                 .or_else(|| state_value("session_state")),
+            // A WTS state (e.g. zero for active) is shared by sessions. Keep
+            // missing Windows identity distinct from a non-Windows probe.
             interactive_session: value("interactive_session_id")
-                .or_else(|| value("session_state_code")),
+                .or_else(|| probe.get("session_state_code").map(|_| Value::Null)),
             window_station: probe_path(&["execution_context", "window_station", "name"]),
             desktop: probe_path(&["execution_context", "thread_desktop", "name"]),
             input_desktop: value("input_desktop"),
@@ -123,7 +125,12 @@ impl DesktopLeaseFingerprint {
     }
 
     fn probe_ownership_unready(&self) -> bool {
-        self.probe_success == Some(Value::Bool(false))
+        // Neither the service session nor the current-session sentinel
+        // identifies a concrete interactive desktop.
+        self.interactive_session.as_ref().is_some_and(|id| {
+            !id.as_u64()
+                .is_some_and(|id| id > 0 && id < u64::from(u32::MAX))
+        }) || self.probe_success == Some(Value::Bool(false))
             || self.input_ready == Some(Value::Bool(false))
             || self.receives_input == Some(Value::Bool(false))
             || self.input_surface_ready == Some(Value::Bool(false))
