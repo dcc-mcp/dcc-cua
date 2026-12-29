@@ -1,10 +1,9 @@
 use std::collections::BTreeSet;
-use std::error::Error;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::update::{Release, ReleaseAsset};
+use crate::update::{Release, ReleaseAsset, UpdateResult as ExtUpdateResult};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -20,8 +19,6 @@ const MAX_EXTENSION_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_EXTENSION_FILES: usize = 64;
 const EXPECTED_EXTENSION_NAME: &str = "DCC-CUA Browser Provider";
 const MINIMAL_MV3_PERMISSIONS: [&str; 4] = ["activeTab", "nativeMessaging", "scripting", "storage"];
-
-type ExtUpdateResult<T> = Result<T, Box<dyn Error>>;
 
 /// Stable user-owned directory for unpacked extension updates.
 /// Loading this one directory once keeps Chrome/Edge's deterministic extension
@@ -355,12 +352,25 @@ fn find_latest_extension_release(
     best
 }
 
+/// CLI management runs on a blocking Tokio worker. The detached updater
+/// runs synchronously after its discovery runtime has been dropped.
+fn run_discovery<T>(
+    query: impl std::future::Future<Output = Result<T, crate::update::UpdateFailure>>,
+) -> ExtUpdateResult<T> {
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        return Ok(handle.block_on(query)?);
+    }
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    Ok(runtime.block_on(query)?)
+}
+
 fn fetch_extension_releases(browser: BrowserFamily) -> ExtUpdateResult<Vec<Release>> {
-    let handle = tokio::runtime::Handle::try_current()?;
-    Ok(handle.block_on(crate::update::discovery::fetch_component(
+    run_discovery(crate::update::discovery::fetch_component(
         EXTENSION_TAG_PREFIX,
         |items| find_latest_extension_release(items, browser).is_some(),
-    ))?)
+    ))
 }
 
 fn download_extension_asset(asset: &ReleaseAsset, destination: &mut File) -> ExtUpdateResult<()> {

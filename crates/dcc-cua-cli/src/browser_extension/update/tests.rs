@@ -141,3 +141,33 @@ fn extension_discovery_requires_matching_tag_archive_and_official_checksum() {
     release.assets[1].download_url = "https://example.invalid/checksum".into();
     assert!(check(&release).is_none());
 }
+
+#[rstest]
+fn detached_extension_discovery_owns_a_temporary_runtime() {
+    let version = std::thread::spawn(|| {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let result = super::run_discovery(async {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            Ok("0.10.1")
+        })
+        .unwrap();
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        result
+    })
+    .join()
+    .unwrap();
+    assert_eq!(version, "0.10.1");
+}
+
+#[rstest]
+#[tokio::test]
+async fn management_discovery_reuses_the_existing_runtime_on_a_blocking_worker() {
+    let current = tokio::runtime::Handle::current().id();
+    crate::update::run_worker(move || {
+        let actual = super::run_discovery(async { Ok(tokio::runtime::Handle::current().id()) })?;
+        assert_eq!(current, actual);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}

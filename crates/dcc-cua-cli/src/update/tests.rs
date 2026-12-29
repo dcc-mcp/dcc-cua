@@ -656,3 +656,23 @@ pub(super) fn write_archive(archive: &Path, files: &[(&str, &[u8])]) {
     }
     tar.into_inner().unwrap().finish().unwrap();
 }
+
+#[rstest]
+#[case(403)]
+#[case(429)]
+#[tokio::test]
+async fn worker_keeps_release_api_status_in_the_public_error(#[case] status: u16) {
+    use super::diagnostics::{Request, UpdateFailure};
+    let error = super::run_worker(move || {
+        Err(Box::new(UpdateFailure::new(
+            Request::ReleaseApi,
+            Some(status),
+        )))
+    })
+    .await
+    .unwrap_err();
+    let value = crate::failure_output::fatal_error_value(error.as_ref());
+    assert_eq!(value["error"]["code"], "update_api_rate_limited");
+    assert_eq!(value["error"]["details"]["http_status"], status);
+    assert_eq!(value["error"]["details"]["request"], "release_api");
+}

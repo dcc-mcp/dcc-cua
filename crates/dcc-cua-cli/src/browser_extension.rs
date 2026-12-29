@@ -53,7 +53,7 @@ impl BrowserFamily {
     }
 }
 
-pub(crate) fn execute_management(flags: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+pub(crate) fn execute_management(flags: &[String]) -> crate::update::UpdateResult<()> {
     let subcommand = flags
         .first()
         .map(String::as_str)
@@ -166,7 +166,7 @@ fn write_manifest_atomically(path: &Path, bytes: &[u8]) -> io::Result<()> {
 fn install_native_host(
     browser: BrowserFamily,
     extension_id: &str,
-) -> Result<String, Box<dyn std::error::Error>> {
+) -> crate::update::UpdateResult<String> {
     let manifest_path = native_manifest_path(browser)?;
     let parent = manifest_path
         .parent()
@@ -338,7 +338,7 @@ fn refresh_stale_native_host_manifests(installed_exe: &Path) -> Vec<String> {
 fn native_host_status(
     browser: BrowserFamily,
     extension_id: &str,
-) -> Result<Value, Box<dyn std::error::Error>> {
+) -> crate::update::UpdateResult<Value> {
     let manifest_path = native_manifest_path(browser)?;
     let manifest = std::fs::read(&manifest_path)
         .ok()
@@ -420,7 +420,7 @@ fn native_manifest_path(browser: BrowserFamily) -> Result<std::path::PathBuf, io
 fn register_native_manifest(
     browser: BrowserFamily,
     manifest_path: &Path,
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> crate::update::UpdateResult<()> {
     #[cfg(windows)]
     {
         let vendor = match browser {

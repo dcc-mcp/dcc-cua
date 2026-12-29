@@ -402,11 +402,7 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
     }
     if command == "browser-extension" {
         // The extension installer uses synchronous archive and download APIs.
-        tokio::task::spawn_blocking(move || {
-            browser_extension::execute_management(&flags).map_err(|error| error.to_string())
-        })
-        .await
-        .map_err(|_| std::io::Error::other("extension management worker failed"))??;
+        update::run_worker(move || browser_extension::execute_management(&flags)).await?;
         return Ok(());
     }
     if command == "manifest" {
@@ -438,10 +434,7 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         return Ok(());
     }
     if command == "update" {
-        tokio::task::spawn_blocking(move || update::run(&flags))
-            .await
-            .map_err(|_| std::io::Error::other("update worker failed"))?
-            .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+        update::run_worker(move || update::run(&flags)).await?;
         return Ok(());
     }
     if command == "capture-proof" {

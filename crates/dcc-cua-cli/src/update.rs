@@ -42,7 +42,18 @@ const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 const MAX_BINARY_BYTES: u64 = 128 * 1024 * 1024;
 const RELEASE_DISCOVERY_TIMEOUT: Duration = Duration::from_secs(10);
 
-type UpdateResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+pub(crate) type UpdateResult<T> = Result<T, Box<dyn Error + Send + Sync>>;
+
+/// Transfer the concrete error through the worker boundary so the CLI can
+/// project UpdateFailure without exposing transport or credential details.
+pub(crate) async fn run_worker(
+    operation: impl FnOnce() -> UpdateResult<()> + Send + 'static,
+) -> Result<(), Box<dyn Error>> {
+    tokio::task::spawn_blocking(operation)
+        .await
+        .map_err(|_| std::io::Error::other("update worker failed"))?
+        .map_err(|error| -> Box<dyn Error> { error })
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum UpdateMode {
