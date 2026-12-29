@@ -63,6 +63,10 @@ mod startup;
 #[cfg(any(windows, test))]
 mod typing;
 pub(super) use startup::attach_open_window;
+
+pub(crate) fn companion_selected() -> bool {
+    startup::selected()
+}
 #[cfg(any(windows, test))]
 pub(crate) use typing::typing_rect_from_gui_info;
 
@@ -70,7 +74,7 @@ pub(crate) use typing::typing_rect_from_gui_info;
 /// An explicit endpoint is exclusive: it must not fall through to another
 /// user's daemon when the requested service is unavailable.
 pub(crate) fn connect() -> BuddyClient {
-    if startup::disabled() {
+    if !companion_selected() {
         return BuddyClient::noop();
     }
     let endpoints = companion_endpoints(
