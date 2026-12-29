@@ -199,6 +199,62 @@ fn nested_native_instance_pid_reuse_and_missing_identity_fail_closed() {
 }
 
 #[rstest]
+#[case(None)]
+#[case(Some(Value::Null))]
+#[case(Some(json!(0)))]
+#[case(Some(json!(u32::MAX)))]
+#[case(Some(json!("42")))]
+fn matching_active_states_cannot_replace_session_identity(#[case] session: Option<Value>) {
+    let mut probe = windows_probe();
+    match session {
+        Some(id) => probe["interactive_session_id"] = id,
+        None => {
+            probe
+                .as_object_mut()
+                .unwrap()
+                .remove("interactive_session_id");
+        }
+    }
+    let state = windows_window_state(true, 99, false);
+    let lease = DesktopLease::new(&probe, &state, "obs".into());
+    assert_drift_error(
+        lease.preflight_desktop(&probe).unwrap_err(),
+        "desktop_ownership_mismatch",
+    );
+    for policy in [STRICT, BACKGROUND] {
+        assert_drift_error(
+            lease
+                .preflight_with_policy(&probe, &state, policy)
+                .unwrap_err(),
+            "desktop_ownership_mismatch",
+        );
+    }
+}
+
+#[rstest]
+fn an_active_session_switch_requires_new_identity_and_observation() {
+    let original = windows_probe();
+    let state = windows_window_state(true, 99, false);
+    let mut lease = DesktopLease::new(&original, &state, "obs-1".into());
+    let mut resumed = original.clone();
+    resumed["interactive_session_id"] = json!(43);
+    assert_drift_error(
+        lease.preflight_desktop(&resumed).unwrap_err(),
+        "desktop_ownership_mismatch",
+    );
+    lease.rebind(&resumed, &state, "obs-2".into());
+    let ready = lease
+        .preflight_with_policy(&resumed, &state, STRICT)
+        .unwrap();
+    assert_eq!(ready["lease_transition_sequence"], 2);
+    assert_eq!(ready["observation_id"], "obs-2");
+    assert_drift_error(
+        lease.preflight_desktop(&original).unwrap_err(),
+        "desktop_ownership_mismatch",
+    );
+}
+
+#[rstest]
 fn execution_context_mismatch_with_input_surface_ready_is_rejected() {
     let probe = windows_probe();
     let state = windows_window_state(true, 99, false);
