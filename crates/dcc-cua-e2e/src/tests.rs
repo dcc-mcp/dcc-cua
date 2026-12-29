@@ -678,22 +678,7 @@ async fn controlled_electron_round_trip() {
         }),
     )
     .await;
-    assert_eq!(frame.value["result"]["success"], true, "{}", frame.value);
-    assert_eq!(frame.value["result"]["effect"], "confirmed");
-    let actual = frame.value["result"]["target"]["bounds"]
-        .as_array()
-        .expect("revalidated window bounds")
-        .iter()
-        .map(|value| value.as_f64().expect("numeric revalidated bound"))
-        .collect::<Vec<_>>();
-    assert_eq!(actual.len(), requested.len());
-    for (actual, requested) in actual.iter().zip(requested) {
-        assert!(
-            (actual - requested).abs() <= 2.0,
-            "CUA confirmed a frame without matching independent readback: {}",
-            frame.value
-        );
-    }
+    assert_confirmed_window_frame(&frame.value, requested);
 
     // DOM load is journaled before macOS necessarily exposes the renderer's AX
     // tree. Observe this same bound session until that tree is ready for input.
@@ -1153,6 +1138,45 @@ async fn controlled_electron_round_trip() {
     drop(fixture_reaper);
 }
 
+#[cfg(feature = "gui-e2e")]
+fn assert_confirmed_window_frame(frame: &Value, requested: [f64; 4]) {
+    assert_eq!(frame["result"]["success"], true, "{}", frame);
+    assert_eq!(frame["result"]["effect"], "confirmed");
+    let actual = frame["result"]["target"]["bounds"]
+        .as_array()
+        .expect("revalidated window bounds")
+        .iter()
+        .map(|value| value.as_f64().expect("numeric revalidated bound"))
+        .collect::<Vec<_>>();
+    assert_eq!(actual.len(), requested.len());
+    for (actual, requested) in actual.iter().zip(requested) {
+        assert!(
+            (actual - requested).abs() <= 2.0,
+            "CUA confirmed a frame without matching independent readback: {}",
+            frame
+        );
+    }
+}
+
+// Both Electron instances otherwise open at (120, 120). Keep the two targets
+// disjoint even on a 1024x768 runner with space for the menu bar and Dock.
+#[cfg(feature = "gui-e2e")]
+const PARALLEL_MAC_FRAMES: [[f64; 4]; 2] =
+    [[24.0, 64.0, 456.0, 600.0], [520.0, 64.0, 456.0, 600.0]];
+
+#[cfg(feature = "gui-e2e")]
+#[rstest]
+fn parallel_mac_frames_leave_room_for_independent_hover_points() {
+    let [left, right] = PARALLEL_MAC_FRAMES;
+    for [x, y, width, height] in PARALLEL_MAC_FRAMES {
+        assert!(x >= 16.0 && y >= 48.0);
+        assert!(x + width <= 1024.0 && y + height <= 704.0);
+        assert!(width > 57.0 && height > 137.0);
+    }
+    // Each origin and width can differ from the request by two points.
+    assert!(left[0] + left[2] + 4.0 < right[0] - 2.0);
+}
+
 #[cfg(all(feature = "gui-e2e", not(windows)))]
 #[rstest]
 #[tokio::test]
@@ -1247,6 +1271,23 @@ async fn independent_endpoint_clients_serialize_scoped_raw_input() {
             .as_str()
             .expect("window capability")
             .to_owned();
+        #[cfg(target_os = "macos")]
+        {
+            let requested = PARALLEL_MAC_FRAMES[index];
+            let [x, y, width, height] = requested;
+            let frame = client_request(
+                client,
+                "set_window_frame",
+                json!({
+                    "session_id": session_id,
+                    "task_grant_id": grant_id,
+                    "window_capability": capability,
+                    "frame": {"x": x, "y": y, "width": width, "height": height}
+                }),
+            )
+            .await;
+            assert_confirmed_window_frame(&frame.value, requested);
+        }
         client_request(
             client,
             "escalate_session",
