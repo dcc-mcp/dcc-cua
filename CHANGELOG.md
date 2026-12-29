@@ -1,5 +1,67 @@
 # Changelog
 
+## [1.37.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.36.1...v1.37.0) (2026-12-29)
+
+
+### Features
+
+* **browser-extension:** wire opt-in CDP enhanced methods through host bridge ([#684](https://github.com/dcc-mcp/dcc-cua/issues/684)) ([14fbc82](https://github.com/dcc-mcp/dcc-cua/commit/14fbc82f5ddd1955ef9c6cb1a71afd108a7f166f))
+* **input:** add Windows pointer takeover observer and idle-eligibility guard ([#679](https://github.com/dcc-mcp/dcc-cua/issues/679)) ([54d4335](https://github.com/dcc-mcp/dcc-cua/commit/54d4335576666c206389bebe45bb4e991fbe88ac))
+* **protocol:** add scoped frame capture contract with guide annotations ([df82fc4](https://github.com/dcc-mcp/dcc-cua/commit/df82fc4f93fdd57b49dc4ace1adee223884e1938))
+* **protocol:** expose scoped frame capture contract with authorized guide annotations ([9e1fd6c](https://github.com/dcc-mcp/dcc-cua/commit/9e1fd6c58f3d39b090c74e798be9a207e8bd1e7c))
+* report foreground takeover events ([#687](https://github.com/dcc-mcp/dcc-cua/issues/687)) ([cd7f9f9](https://github.com/dcc-mcp/dcc-cua/commit/cd7f9f9397f37c0793db8f0badf2474fa1ff270b))
+
+
+### Bug Fixes
+
+* ask before remembering exact Maya plugin approvals ([84fde31](https://github.com/dcc-mcp/dcc-cua/commit/84fde3170d5e08434e2276444209f858bc7586d6))
+* bound state verification reads and refresh the driver pin ([4ea6b6d](https://github.com/dcc-mcp/dcc-cua/commit/4ea6b6da8486e25bea060564af0aca840a4c886d))
+* **browser:** allow authorized owned-browser recording ([#685](https://github.com/dcc-mcp/dcc-cua/issues/685)) ([25fc1cb](https://github.com/dcc-mcp/dcc-cua/commit/25fc1cb3c4063d49869aa86166241deca99c127c))
+* **cli,core:** satisfy rust layout gate for termination tests and lib.rs ([2e0e653](https://github.com/dcc-mcp/dcc-cua/commit/2e0e653129d299fb0d85c3373ab379d951f33e40))
+* **core,cli:** classify terminate ownership, selector ambiguity, missing target, and input failures ([417d16a](https://github.com/dcc-mcp/dcc-cua/commit/417d16a9e62becb41a72147ff6938a44bbdfd498))
+* **core:** confirm no session exists on pre-session startup rejection ([#670](https://github.com/dcc-mcp/dcc-cua/issues/670)) ([be6a7ab](https://github.com/dcc-mcp/dcc-cua/commit/be6a7abf94cc8656c560dfeacbb07349c651133c))
+* honor explicit file-specific Maya plugin preferences ([#709](https://github.com/dcc-mcp/dcc-cua/issues/709)) ([3e2f5fb](https://github.com/dcc-mcp/dcc-cua/commit/3e2f5fb1f30b89507926f5818a3cd5d201f6c9a6))
+* invalidate stale Qt captures when widget identity changes ([#697](https://github.com/dcc-mcp/dcc-cua/issues/697)) ([9960684](https://github.com/dcc-mcp/dcc-cua/commit/9960684ae8a23664ea45aae3f18d6dddc0591021))
+* keep typed extension failures and support detached updates ([6263467](https://github.com/dcc-mcp/dcc-cua/commit/6263467196a60fc4a1598574e8f17a75c93aa58c))
+* **live-observation:** report explicit scoped frame status for portable and x11 frames ([de3d3a7](https://github.com/dcc-mcp/dcc-cua/commit/de3d3a77e5c38c0aced3baca08a7d0a0a4b4229b))
+* **live-observation:** use WindowTarget pid and window_id fields on linux ([14b9f15](https://github.com/dcc-mcp/dcc-cua/commit/14b9f15a62ce7ea61d3713562eec6563efda78f2))
+* map Driver 0.88 window refusals to recovery states ([f5a39dc](https://github.com/dcc-mcp/dcc-cua/commit/f5a39dce502cc99dac6753c0aca806b1484aa3aa))
+* normalize native release notes during branch refresh ([#707](https://github.com/dcc-mcp/dcc-cua/issues/707)) ([6f5d85b](https://github.com/dcc-mcp/dcc-cua/commit/6f5d85b96e4ce8f0f7408ce1896177f93a61a590))
+* **policy:** isolate CUA enforcement environment ([52bf9b9](https://github.com/dcc-mcp/dcc-cua/commit/52bf9b9ca504d0e7bbf13698a6a924d388224389))
+* preserve bounded state verification and checked X11 frame delivery ([464ac04](https://github.com/dcc-mcp/dcc-cua/commit/464ac042ae1e1beebfacad19d0d1b0a25fc3a2f1))
+* preserve cancellation and recheck Qt helper exclusions ([709a62c](https://github.com/dcc-mcp/dcc-cua/commit/709a62cf544a33fb331045df1467cc2aa01f3793))
+* preserve stage delivery evidence across journal reloads ([#694](https://github.com/dcc-mcp/dcc-cua/issues/694)) ([4b3f9aa](https://github.com/dcc-mcp/dcc-cua/commit/4b3f9aa8bf730ea35ccb07213441199b1bee460d))
+* prevent replay while external app delivery is pending ([#695](https://github.com/dcc-mcp/dcc-cua/issues/695)) ([6095a79](https://github.com/dcc-mcp/dcc-cua/commit/6095a797b85d06ddea21172dc8a61ab67cedccc2))
+* recheck foreground after exact window restoration ([416cd8d](https://github.com/dcc-mcp/dcc-cua/commit/416cd8dc5ce5e6a56603fb742ee5401b12199b10))
+* recheck presentation capture authorization before publication ([#705](https://github.com/dcc-mcp/dcc-cua/issues/705)) ([8f32a91](https://github.com/dcc-mcp/dcc-cua/commit/8f32a914846b813290e1c5e129f3a0a2099089a1))
+* require concrete Windows session identity for desktop leases ([#696](https://github.com/dcc-mcp/dcc-cua/issues/696)) ([8cdf34c](https://github.com/dcc-mcp/dcc-cua/commit/8cdf34cbfec97cc10393dcbc188607e19eef3569))
+* require explicit companion selection before startup ([f1890ae](https://github.com/dcc-mcp/dcc-cua/commit/f1890ae6c2df8f4900941096f90ddbc3453d2ba9))
+* **scoped-frame:** enforce layout gate, revocation recheck, and clean host metadata ([3c5c226](https://github.com/dcc-mcp/dcc-cua/commit/3c5c226d9c681924670c46eea74a08e40be012e1))
+* **scoped-frame:** prefer live_frame_sequence/captured_at_ms and clean-fallback invalid auth ([aa4e763](https://github.com/dcc-mcp/dcc-cua/commit/aa4e7637f52475aafb5a366187a8505795d6e6ed))
+* **scoped-frame:** read authoritative window_dpi, capture_generation, and live frame metadata ([9b65f40](https://github.com/dcc-mcp/dcc-cua/commit/9b65f40d4480d0c14396ee3002966466381d1f9c))
+* **scoped-frame:** stabilize target generation, detect invisible guide layers, and wire host presentation snapshots ([96d7f6e](https://github.com/dcc-mcp/dcc-cua/commit/96d7f6e82476c8d015b6850e5256d4a5b7aec3b7))
+* **scoped-frame:** validate guide payload only when compositing ([058d007](https://github.com/dcc-mcp/dcc-cua/commit/058d0074d05dacb152b0325bd8696b17b3cbc12f))
+* simplify role matching and sync upstream platform fixes ([8a4d690](https://github.com/dcc-mcp/dcc-cua/commit/8a4d69075f6d71a39de8939c4e0c86e44a41ddc9))
+* **tests:** align terminate mock inventory and e2e error code ([b22cf76](https://github.com/dcc-mcp/dcc-cua/commit/b22cf76179215e3b8c32fb5df62b4f5c2f079b01))
+* **tests:** use object bounds and minimized fields in terminate fixture ([26b14cc](https://github.com/dcc-mcp/dcc-cua/commit/26b14cc9bfcdf266f234f8fa9cb7052502136795))
+* update audited dependencies and preserve verified release discovery ([#704](https://github.com/dcc-mcp/dcc-cua/issues/704)) ([52ce3a9](https://github.com/dcc-mcp/dcc-cua/commit/52ce3a9930ac6de6e1f61826606243cd37fe7070))
+* update the locked cookie dependency to 0.18.3 ([#703](https://github.com/dcc-mcp/dcc-cua/issues/703)) ([99aabb3](https://github.com/dcc-mcp/dcc-cua/commit/99aabb31f1a669b5c53d368fab0085f6a01c87fd))
+* verify empty Qt helpers before excluding occlusion ([4d36de5](https://github.com/dcc-mcp/dcc-cua/commit/4d36de56dce98c9d1c5bee07ff4ebd5a77d96810))
+* verify Qt helper coverage and restored window ownership ([#708](https://github.com/dcc-mcp/dcc-cua/issues/708)) ([9576ffc](https://github.com/dcc-mcp/dcc-cua/commit/9576ffc02a7b91050bfca9092674e20d1f5460b0))
+* wait for Blender save acknowledgement before capture ([970e068](https://github.com/dcc-mcp/dcc-cua/commit/970e068a7da894d98c3406c00af448926b2e3667))
+* wait for the release PR to report its refreshed head ([#710](https://github.com/dcc-mcp/dcc-cua/issues/710)) ([640cec3](https://github.com/dcc-mcp/dcc-cua/commit/640cec392b1b338b40f39f300877230a94fc7c72))
+* **windows:** clarify point rejection hints when window check is clear ([b96bd37](https://github.com/dcc-mcp/dcc-cua/commit/b96bd3740af1d9cac18783191c1ce31975e73698))
+* **windows:** preserve sanitized hit-test diagnostics on target_not_visible failure ([#676](https://github.com/dcc-mcp/dcc-cua/issues/676)) ([c47f4d3](https://github.com/dcc-mcp/dcc-cua/commit/c47f4d34220793c33b09c02b4ebbd90e3cfc1806))
+* **windows:** resolve child `#32768` menu owners and bound visible desktop captures ([#668](https://github.com/dcc-mcp/dcc-cua/issues/668)) ([b928f42](https://github.com/dcc-mcp/dcc-cua/commit/b928f4253ec55276c22326ba79884d8a025c06e1))
+
+
+### Performance Improvements
+
+* adopt Driver 0.88 and avoid redundant live frame work ([15c8079](https://github.com/dcc-mcp/dcc-cua/commit/15c807973fef02237abab0c4614bf244750101cf))
+* adopt upstream native frame capture in Driver 0.88.2 ([4116f20](https://github.com/dcc-mcp/dcc-cua/commit/4116f20b3867ccc9ea4073b49762b94d6eafc4e6))
+* adopt upstream Windows DXGI buffer reuse ([2de0820](https://github.com/dcc-mcp/dcc-cua/commit/2de0820659d82a41dad824dfb09976f1ea0fb59b))
+* **showcase:** parallelize NV12 conversion and add unscaled 1:1 fast path ([#672](https://github.com/dcc-mcp/dcc-cua/issues/672)) ([eac6f1b](https://github.com/dcc-mcp/dcc-cua/commit/eac6f1bcf07ffcb3936da09f7f92a31e1447e106))
+
 ## [1.36.1](https://github.com/dcc-mcp/dcc-cua/compare/v1.36.0...v1.36.1) (2026-12-25)
 
 
