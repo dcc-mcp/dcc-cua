@@ -1,6 +1,30 @@
 use super::*;
 
 impl ComputerUseSession {
+    /// Semantic providers must stay bound to the instance accepted at start.
+    /// Explicit pixel capture uses its own evidence and never rebinds UIA.
+    #[cfg(windows)]
+    pub(in crate::runtime) async fn bind_initial_window_instance(
+        &mut self,
+        target: &WindowTarget,
+    ) -> ComputerUseResult<()> {
+        self.initial_window_instance = None;
+        match dcc_cua_platform_windows::exact_window_native_state(target.pid, target.window_id) {
+            Ok(state) => self.initial_window_instance = Some(state.instance),
+            Err(_)
+                if matches!(
+                    self.pixel_observation_route,
+                    Some(PixelObservationRoute::ExplicitPixelsOnly)
+                ) => {}
+            Err(error) => {
+                let error =
+                    map_windows_window_mutation_error("bind the initial Windows instance", error);
+                return Err(self.cleanup_failed_start(error).await);
+            }
+        }
+        Ok(())
+    }
+
     /// Start an exact-window observation session without initializing an
     /// accessibility provider. Observation is read-only by default; callers
     /// may explicitly activate this same exact target through the existing

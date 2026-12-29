@@ -3,6 +3,9 @@ use uuid::Uuid;
 
 use crate::UiaError;
 
+mod ownership;
+pub(crate) use ownership::normalize_scoped;
+
 pub(crate) const TOKEN_PREFIX: &str = "dcc-wuia";
 
 /// A control id backed by a UIA runtime id is a stable backend identity.
@@ -37,6 +40,9 @@ pub(crate) struct ElementFence {
 pub(crate) struct SnapshotState {
     pub id: String,
     pub fences: Vec<ElementFence>,
+    pub owners: Vec<Option<ownership::Anchor>>,
+    pub scope: Option<crate::UiaSnapshotScope>,
+    pub filtered: bool,
     #[cfg_attr(not(windows), allow(dead_code))]
     pub batch_mutated: bool,
 }
@@ -64,6 +70,7 @@ pub(crate) fn normalize(raw: &Value) -> Result<(Value, SnapshotState), UiaError>
         "truncated",
         "document_title",
         "document_url",
+        "document_url_sha256",
         "focused_element",
         "selected_elements",
     ] {
@@ -76,6 +83,9 @@ pub(crate) fn normalize(raw: &Value) -> Result<(Value, SnapshotState), UiaError>
         SnapshotState {
             id: snapshot_id,
             fences,
+            owners: Vec::new(),
+            scope: None,
+            filtered: false,
             batch_mutated: false,
         },
     ))
@@ -242,10 +252,10 @@ pub(crate) fn resolve_index_with_history(
     }
 
     // Locate the fence this token originally identified in a recent snapshot.
-    let origin = history
+    let previous = history
         .iter()
-        .find(|prior| snapshot_id == Some(prior.id.as_str()))
-        .and_then(|prior| prior.fences.get(index));
+        .find(|prior| snapshot_id == Some(prior.id.as_str()));
+    let origin = previous.and_then(|prior| prior.fences.get(index));
     let Some(origin) = origin else {
         return Err(UiaError::StaleSnapshot(
             "element token does not belong to the current snapshot".into(),
@@ -277,9 +287,19 @@ pub(crate) fn resolve_index_with_history(
                 .into(),
         ));
     }
-    relocated.map(|(index, _)| index).ok_or_else(|| {
+    let (current, live) = relocated.ok_or_else(|| {
         UiaError::StaleSnapshot("element token could not be rebound to the current snapshot".into())
-    })
+    })?;
+    if previous.is_some_and(|prior| prior.filtered || state.filtered || prior.scope != state.scope)
+        || origin.process_id != live.process_id
+        || origin.native_window_handle != live.native_window_handle
+        || previous.and_then(|prior| prior.owners.get(index)) != state.owners.get(current)
+    {
+        return Err(UiaError::StaleSnapshot(
+            "the original UIA owner changed".into(),
+        ));
+    }
+    Ok(current)
 }
 
 fn role(node: &Value) -> String {

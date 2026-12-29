@@ -78,12 +78,20 @@ impl WindowsUiaFallback {
         max_nodes: u32,
         max_depth: u32,
         scope: dcc_cua_platform_windows::UiaSnapshotScope,
+        initial: Option<dcc_cua_platform_windows::ExactWindowPixelInstanceEvidence>,
     ) -> ComputerUseResult<Value> {
         let session = Arc::clone(&self.session);
         tokio::task::spawn_blocking(move || {
-            session
+            let mut session = session
                 .lock()
-                .map_err(|_| backend_error("Windows UIA session lock was poisoned"))?
+                .map_err(|_| backend_error("Windows UIA session lock was poisoned"))?;
+            let initial = initial.ok_or_else(|| {
+                map_error(UiaError::InvalidTarget(
+                    "Original native window instance unavailable".into(),
+                ))
+            })?;
+            session.bind_instance(initial).map_err(map_error)?;
+            session
                 .snapshot_scoped(max_nodes, max_depth, true, scope)
                 .map_err(map_error)
         })
@@ -296,15 +304,24 @@ impl ComputerUseSession {
             }
         };
         self.activate_windows_uia_fallback(target);
-        self.windows_uia
+        let result = self
+            .windows_uia
             .as_ref()
             .expect("Windows UIA fallback was initialized")
             .snapshot_scoped(
                 bounded_snapshot_elements(max_elements),
                 bounded_snapshot_depth(max_depth),
                 scope,
+                self.initial_window_instance,
             )
-            .await
+            .await;
+        // Invalidation normally preserves the display diff baseline. Ownership
+        // failures cannot retain it: even the removal list can expose old data.
+        if result.is_err() {
+            self.diff_baseline = None;
+            self.invalidate_action_observations();
+        }
+        result
     }
 }
 

@@ -130,9 +130,9 @@ fn powershell_backend_supports_document_scope_and_summary_metadata() {
     assert!(backend.contains("function Document-Metadata"));
     assert!(backend.contains("function Find-Documents"));
     assert!(backend.contains("function Active-Document"));
-    assert!(backend.contains("function Enclosing-Document"));
-    assert!(backend.contains("function Is-In-Subtree"));
-    assert!(backend.contains("$focused.Current.HasKeyboardFocus"));
+    assert!(backend.contains("Get-UiaPathOwner $current $root"));
+    assert!(backend.contains("$script:scopeFocus = Get-ScopedFocus $root"));
+    assert!(backend.contains("$cached.HasKeyboardFocus"));
     assert!(backend.contains("snapshot_scope"));
     assert!(backend.contains("document_title"));
     assert!(backend.contains("document_url"));
@@ -141,7 +141,7 @@ fn powershell_backend_supports_document_scope_and_summary_metadata() {
     assert!(backend.contains("Is-Document-Element"));
     // One active document is resolved per request and shared by the header and
     // the element tree, so focus/selection changes cannot mix two documents.
-    assert!(backend.contains("$activeDocument = Active-Document $root $documents"));
+    assert!(backend.contains("$script:activeDocument = Active-Document $root $documents"));
     assert!(backend.contains("Document-Metadata $root $activeDocument"));
     assert!(backend.contains("Snapshot-Scope-Roots $root $activeDocument"));
     // Action lookup starts from the window root (Find-By-Id), so its bounded
@@ -219,8 +219,50 @@ fn positional_token_cannot_rebind_even_when_replaced_at_the_same_path() {
 
 #[cfg(windows)]
 #[rstest]
+fn synthetic_worker_and_rust_agree_on_host_documents_chrome_and_native_menus() {
+    use crate::{UiaSnapshotScope, UiaTarget, snapshot::normalize_scoped};
+    use std::os::windows::process::CommandExt;
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-File"])
+        .arg(root.join("src/tests/uia_scope_snapshot.ps1"))
+        .arg(root.join("assets/windows_uia_backend.ps1"))
+        .arg("-EmitSnapshots")
+        .creation_flags(0x0800_0000)
+        .output()
+        .expect("run synthetic ownership fixture");
+    assert!(output.status.success(), "scope fixture failed");
+    let snapshots: Value = serde_json::from_slice(&output.stdout).expect("synthetic worker output");
+    let target = UiaTarget {
+        process_id: 100,
+        window_handle: 10,
+    };
+    for (name, mode, count) in [
+        ("all", UiaSnapshotScope::All, 4),
+        ("document", UiaSnapshotScope::Document, 2),
+        ("chrome", UiaSnapshotScope::Chrome, 2),
+        ("menu", UiaSnapshotScope::All, 1),
+    ] {
+        let (view, state) = normalize_scoped(&snapshots[name], target, mode, 123, 8).unwrap();
+        assert_eq!(view["node_count"], count, "{name}");
+        if matches!(name, "all" | "document") {
+            assert_eq!(view["document_url_sha256"].as_str().unwrap().len(), 64);
+            let mut changed = snapshots[name].clone();
+            changed["document_url_sha256"] = json!("0".repeat(64));
+            assert!(normalize_scoped(&changed, target, mode, 123, 8).is_err());
+        }
+        assert_eq!(state.owners.len(), count as usize);
+        assert!(!view.to_string().contains("CANARY"));
+        assert!(view.get("scope_anchors").is_none());
+    }
+}
+
+#[cfg(windows)]
+#[rstest]
 #[case::value_metadata("uia_value_metadata.ps1")]
 #[case::popup_discovery("uia_popup_discovery.ps1")]
+#[case::scope_snapshot("uia_scope_snapshot.ps1")]
+#[case::scope_native("uia_scope_native.ps1")]
 fn powershell_snapshot_evidence_without_provider_reads(#[case] script: &str) {
     use std::os::windows::process::CommandExt;
     use std::process::Command;

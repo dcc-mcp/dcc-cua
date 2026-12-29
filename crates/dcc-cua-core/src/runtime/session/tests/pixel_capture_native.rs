@@ -170,6 +170,7 @@ struct ComputerUseSession {
     snapshot_device: dcc_cua_platform_windows::SnapshotDevice,
     execution_fence: Option<SessionExecutionFence>,
     active: bool,
+    diff_baseline: Option<()>,
     escalated: bool,
     target: Option<WindowTarget>,
     publications: usize,
@@ -230,6 +231,7 @@ fn session() -> (ComputerUseSession, WindowTarget) {
         ComputerUseSession {
             execution_fence: None,
             active: true,
+            diff_baseline: None,
             escalated: true,
             target: Some(target.clone()),
             publications: 0,
@@ -237,6 +239,27 @@ fn session() -> (ComputerUseSession, WindowTarget) {
         },
         target,
     )
+}
+
+#[rstest]
+fn target_identity_failures_clear_the_observation_diff_baseline() {
+    for code in [
+        ComputerUseErrorCode::InvalidTarget,
+        ComputerUseErrorCode::MissingWindow,
+        ComputerUseErrorCode::TargetUnavailable,
+    ] {
+        let (mut session, _) = session();
+        session.diff_baseline = Some(());
+        let result = session.finish_observation_sensitive_attempt::<()>(Err(
+            ComputerUseError::new(code, "simulated lost target"),
+        ));
+        assert!(result.is_err());
+        assert!(session.diff_baseline.is_none());
+    }
+    let (mut session, _) = session();
+    session.diff_baseline = Some(());
+    assert!(session.finish_observation_sensitive_attempt(Ok(())).is_ok());
+    assert!(session.diff_baseline.is_some());
 }
 
 #[rstest]

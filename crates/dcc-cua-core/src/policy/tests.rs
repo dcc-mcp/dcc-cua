@@ -1,4 +1,5 @@
 use super::*;
+use crate::{ComputerUseAction, ComputerUseErrorCode};
 use rstest::rstest;
 
 #[rstest]
@@ -15,6 +16,21 @@ fn modifier_drag_keeps_its_existing_route_contract(#[case] exact_pixels: bool) {
         ..Default::default()
     };
     assert!(validate_action_route(&action, exact_pixels).is_ok());
+}
+
+#[rstest]
+fn file_drop_is_explicitly_unsupported_and_never_falls_back_to_drag() {
+    let error = validate_action(&ComputerUseAction {
+        action: "file_drop".into(),
+        path: vec![
+            ComputerUsePoint { x: 1.0, y: 2.0 },
+            ComputerUsePoint { x: 3.0, y: 4.0 },
+        ],
+        ..Default::default()
+    })
+    .unwrap_err();
+    assert_eq!(error.code, ComputerUseErrorCode::UnsupportedAction);
+    assert!(error.message.contains("file_drop"));
 }
 
 #[rstest]

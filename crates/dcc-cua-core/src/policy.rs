@@ -713,7 +713,7 @@ pub(crate) fn native_tool_result(
 }
 
 pub(crate) fn validate_action(action: &ComputerUseAction) -> ComputerUseResult<()> {
-    const ACTIONS: [&str; 14] = [
+    const ACTIONS: [&str; 15] = [
         "click",
         "double_click",
         "right_click",
@@ -728,11 +728,18 @@ pub(crate) fn validate_action(action: &ComputerUseAction) -> ComputerUseResult<(
         "key_sequence",
         "keypress",
         "keyboard_shortcut",
+        "file_drop",
     ];
     if !ACTIONS.contains(&action.action.as_str()) {
         return Err(ComputerUseError::new(
             ComputerUseErrorCode::InvalidAction,
             "unsupported Computer Use action",
+        ));
+    }
+    if action.action == "file_drop" {
+        return Err(ComputerUseError::new(
+            ComputerUseErrorCode::UnsupportedAction,
+            "file_drop is not implemented on the native Windows route. Use a browser file-input method or an explicit application integration.",
         ));
     }
     let key_limit = if action.action == "key_sequence" {

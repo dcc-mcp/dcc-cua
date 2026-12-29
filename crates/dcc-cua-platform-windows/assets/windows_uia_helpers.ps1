@@ -1,21 +1,10 @@
-function Find-Process-Root($processIds) {
-  if ($processIds.Count -ne 1) { return $null }
-  try {
-    $proc = Get-Process -Id ([int]$processIds[0]) -ErrorAction Stop
-    if ($proc.MainWindowHandle -eq [IntPtr]::Zero) { return $null }
-    return [System.Windows.Automation.AutomationElement]::FromHandle($proc.MainWindowHandle)
-  } catch {
-    return $null
-  }
-}
-
 function Find-Owned-Standard-Menu-Popup(
   [System.Windows.Automation.AutomationElement]$authorizedRoot
 ) {
   if (-not [bool]$payload.scope.allow_owned_standard_menu_popup) { return $null }
   try {
     $rootInfo = $authorizedRoot.Current
-    $rootHandle = [IntPtr]::new([long]$rootInfo.NativeWindowHandle)
+    $rootHandle = [IntPtr]::new((Exact-Root-Uia-Window-Handle $rootInfo.NativeWindowHandle))
     if ($rootHandle -eq [IntPtr]::Zero) { return $null }
     $rootProcessId = [uint32]$rootInfo.ProcessId
     $condition = New-Object System.Windows.Automation.PropertyCondition(
@@ -28,21 +17,21 @@ function Find-Owned-Standard-Menu-Popup(
     $popupInfo = $popup.Current
     if (([string]$popupInfo.ClassName) -cne "#32768") { return $null }
     if ([uint32]$popupInfo.ProcessId -ne $rootProcessId) { return $null }
-    $popupHandle = [IntPtr]::new([long]$popupInfo.NativeWindowHandle)
-    if (-not [DccMcpNativeUi]::IsActiveOwnedStandardMenuPopup(
-      $rootHandle,
-      $popupHandle,
-      $rootProcessId
-    )) { return $null }
-    return [System.Windows.Automation.AutomationElement]::FromHandle($popupHandle)
+    $popupHandle = Exact-Root-Uia-Window-Handle $popupInfo.NativeWindowHandle
+    $owner = Get-UiaAnchor $rootProcessId $popupHandle
+    if ($null -eq $owner -or $owner.kind -cne "menu") { return $null }
+    $live = Read-UiaRoot $popupHandle
+    if ((Test-UiaExactRoot $live $popupHandle) -and (Same-UiaElement $popup $live)) { return $live }
+    return $null
   } catch {}
   return $null
 }
 
 function Invoke-NativeButtonClick($element) {
   try {
-    $handle = [IntPtr]::new([long]$element.Current.NativeWindowHandle)
-    if ($handle -eq [IntPtr]::Zero) { return $false }
+    if (-not (Test-UiaActionOwner $script:traversalRoot $element $payload.expected_owner)) { return $false }
+    $handle = [IntPtr]::new((Exact-Root-Uia-Window-Handle $element.Current.NativeWindowHandle))
+    if ($handle -eq [IntPtr]::Zero -or $handle.ToInt64() -ne $payload.expected_owner.hwnd) { return $false }
     [void][DccMcpNativeUi]::SendMessage($handle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
     return $true
   } catch {
@@ -63,10 +52,11 @@ function Native-Edit-SetText-Allowed-From-Facts($facts) {
 
 function Invoke-NativeEditSetText($element, [string]$text) {
   try {
+    if (-not (Test-UiaActionOwner $script:traversalRoot $element $payload.expected_owner)) { return $false }
     $info = $element.Current
     if ([bool]$info.IsPassword -or -not [bool]$info.IsEnabled) { return $false }
-    $handle = [IntPtr]::new([long]$info.NativeWindowHandle)
-    if ($handle -eq [IntPtr]::Zero) { return $false }
+    $handle = [IntPtr]::new((Exact-Root-Uia-Window-Handle $info.NativeWindowHandle))
+    if ($handle -eq [IntPtr]::Zero -or $handle.ToInt64() -ne $payload.expected_owner.hwnd) { return $false }
     return [DccMcpNativeUi]::TrySetNativeEditText($handle, [uint32]$info.ProcessId, $text)
   } catch {
     return $false

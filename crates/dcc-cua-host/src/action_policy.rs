@@ -70,6 +70,9 @@ impl HostAction {
                     HostActionSafetyTier::from_wire,
                 )
         } else if self.input_kind == "raw_input" {
+            if self.action == "file_drop" {
+                return HostActionSafetyTier::HardDeny;
+            }
             match self.action.as_str() {
                 "move" | "scroll" => HostActionSafetyTier::TaskGrant,
                 "click" | "double_click" | "right_click" | "toggle" | "drag"

@@ -393,7 +393,7 @@ pub(crate) fn require_keyboard_raw_input_grant(
     if action.uses_physical_keyboard() && !allow_raw_input {
         return Err(denied(
             HostProtocolErrorCode::RawInputNotGranted,
-            "raw input",
+            "raw keyboard input (clipboard_write does not grant keypress or keyboard_shortcut)",
         ));
     }
     Ok(())

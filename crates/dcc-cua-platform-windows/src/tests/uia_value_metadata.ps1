@@ -26,6 +26,8 @@ foreach ($function in $ast.FindAll({ param($node) $node -is [System.Management.A
   }
 }
 
+function Get-UiaNodeOwner($info, $inherited) { return @{pid=1; hwnd=1; kind="host"} }
+function Test-UiaLiveValueOwner($element, $owner) { return $true }
 function New-Metadata-Spy($case) {
   $info = [pscustomobject]@{
     Name = $case.name

@@ -38,6 +38,35 @@ remain refused.
 
 ## Consequences
 
+### Snapshot and dispatch ownership
+
+The same ownership rule applies before publishing a snapshot. An exact
+PID/HWND lookup must still match the granted process creation time and
+window thread. The live root and refreshed cache must agree on PID, HWND,
+runtime identity and control type. A document can start a projection only
+after its raw parent chain reaches that root.
+
+For a WebView2 branch, the native child HWND and the renderer's live process
+ancestry must both lead to the grant. The bounded parent walk checks birth
+order, WebView2 image names, user and session. An HWND-less virtual control
+inherits its nearest verified native ancestor on the same branch. Proofs are
+cached by PID and HWND for one request and sampled again before publication
+or dispatch. A provider that cannot establish a required relationship
+cannot supply content or receive input.
+
+The worker skips unverified branches and marks the result truncated. A
+changed root, an unverified document-only request without an eligible
+document, or changed ownership during the walk invalidates the result.
+Only emitted nodes contribute focus, selection and document metadata.
+Chrome-only views omit document metadata. A changed scope, filtered tree
+or owner generation cannot supply an incremental token rebind.
+
+An owned dialog is checked against the host. A standard menu needs live
+GUI-thread proof. For Qt, the menu owner can be a child panel on that
+thread when its native root is the granted HWND and the ownerless popup is
+unique. Similar titles, overlapping rectangles and matching process names
+are insufficient.
+
 - WebView2 controls hosted by the explicitly selected window can be operated
   through fresh semantic UIA references without raw input or foreground
   activation.

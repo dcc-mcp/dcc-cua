@@ -33,6 +33,8 @@ struct Window {
     runtime: String,
     #[serde(default)]
     document_url: Option<String>,
+    #[serde(default)]
+    document_url_sha256: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -171,6 +173,13 @@ pub(super) fn parse(raw: &str) -> Result<Plan, String> {
         || t.document_url
             .as_ref()
             .is_some_and(|s| !valid_text(s, 4096))
+        || t.document_url_sha256.as_ref().is_some_and(|digest| {
+            t.document_url.is_none()
+                || digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        })
         || !plan.anchor.valid()
         || !(1..=MAX_NODES).contains(&plan.max_nodes)
         || !(1..=64).contains(&plan.max_depth)
@@ -208,7 +217,11 @@ impl Plan {
             self.max_depth,
             &self.steps,
         ))?;
-        Ok(format!("{:x}", Sha256::digest(data)))
+        let mut hash = Sha256::new_with_prefix(data);
+        if let Some(identity) = &self.target.document_url_sha256 {
+            hash.update(identity.as_bytes());
+        }
+        Ok(format!("{:x}", hash.finalize()))
     }
 
     pub(super) fn len(&self) -> usize {

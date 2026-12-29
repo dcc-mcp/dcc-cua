@@ -602,9 +602,10 @@ Check ('A' * 513) 513
 }
 
 #[rstest]
-#[case::owned_menu(json!({"visible": true, "minimized": false, "cloaked": false, "is_child": false, "target_hwnd": 100, "window_handle": 202, "target_pid": 4200, "resolved_pid": 4200, "owner_hwnd": 100, "class_name": "#32768", "is_popup": false, "overlaps_target": false}), true)]
+#[case::owned_menu(json!({"visible": true, "minimized": false, "cloaked": false, "is_child": false, "target_hwnd": 100, "window_handle": 202, "target_pid": 4200, "resolved_pid": 4200, "owner_hwnd": 100, "class_name": "#32768", "native_menu_proven": true}), true)]
+#[case::verified_qt_menu(json!({"visible": true, "target_hwnd": 100, "window_handle": 207, "target_pid": 4200, "resolved_pid": 4200, "owner_hwnd": 0, "class_name": "#32768", "native_menu_proven": true}), true)]
 #[case::owned_dialog(json!({"visible": true, "minimized": false, "cloaked": false, "is_child": false, "target_hwnd": 100, "window_handle": 203, "target_pid": 4200, "resolved_pid": 4200, "owner_hwnd": 100, "class_name": "#32770", "is_popup": true, "overlaps_target": false}), true)]
-#[case::overlapping_same_pid_menu(json!({"visible": true, "minimized": false, "cloaked": false, "is_child": false, "target_hwnd": 100, "window_handle": 204, "target_pid": 4200, "resolved_pid": 4200, "owner_hwnd": 0, "class_name": "#32768", "is_popup": true, "overlaps_target": true}), true)]
+#[case::overlapping_same_pid_menu(json!({"visible": true, "minimized": false, "cloaked": false, "is_child": false, "target_hwnd": 100, "window_handle": 204, "target_pid": 4200, "resolved_pid": 4200, "owner_hwnd": 0, "class_name": "#32768", "is_popup": true, "overlaps_target": true}), false)]
 #[case::unowned_non_menu_popup_rejected(json!({"visible": true, "minimized": false, "cloaked": false, "is_child": false, "target_hwnd": 100, "window_handle": 209, "target_pid": 4200, "resolved_pid": 4200, "owner_hwnd": 0, "class_name": "DccCuaPixelsOnlyFixture", "is_popup": true, "overlaps_target": true}), false)]
 #[case::foreign_pid_rejected(json!({"visible": true, "minimized": false, "cloaked": false, "is_child": false, "target_hwnd": 100, "window_handle": 205, "target_pid": 4200, "resolved_pid": 9999, "owner_hwnd": 100, "class_name": "#32768", "is_popup": true, "overlaps_target": true}), false)]
 #[case::non_overlapping_unowned_rejected(json!({"visible": true, "minimized": false, "cloaked": false, "is_child": false, "target_hwnd": 100, "window_handle": 206, "target_pid": 4200, "resolved_pid": 4200, "owner_hwnd": 0, "class_name": "Toast", "is_popup": true, "overlaps_target": false}), false)]

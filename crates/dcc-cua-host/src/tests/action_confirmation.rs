@@ -60,6 +60,20 @@ fn keyboard_action(action: &str, intent: &str, keys: &[&str], modifiers: &[&str]
     action
 }
 
+#[rstest]
+fn clipboard_write_grant_does_not_grant_ctrl_v_or_other_physical_keys() {
+    let paste = keyboard_action("keyboard_shortcut", "ordinary_edit", &["V"], &["CTRL"]);
+    let error = crate::request_handler::require_keyboard_raw_input_grant(&paste, false)
+        .expect_err("physical keyboard input must require the raw-input capability");
+    assert!(error.to_string().contains("raw keyboard input"));
+    assert!(error.to_string().contains("clipboard_write"));
+
+    let without_modifier = keyboard_action("keypress", "ordinary_edit", &["V"], &[]);
+    assert!(
+        crate::request_handler::require_keyboard_raw_input_grant(&without_modifier, true).is_ok()
+    );
+}
+
 #[derive(Clone, Default)]
 struct RecordingInputChannel {
     tool_names: Arc<Mutex<Vec<String>>>,
@@ -570,6 +584,15 @@ fn exact_window_safe_keyboard_actions_use_the_existing_task_grant() {
             action.keys
         );
     }
+}
+
+#[rstest]
+fn file_drop_is_not_accepted_as_an_alias_for_drag() {
+    let action = raw_input_action("file_drop", "ordinary_edit");
+    assert_eq!(
+        action.safety_tier_for_route(None, None),
+        HostActionSafetyTier::HardDeny
+    );
 }
 
 #[rstest]
