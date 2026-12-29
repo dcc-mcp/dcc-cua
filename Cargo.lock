@@ -874,7 +874,7 @@ dependencies = [
 [[package]]
 name = "cua-driver-contract"
 version = "0.88.0"
-source = "git+https://github.com/loonghao/cua.git?rev=fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d#fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d"
+source = "git+https://github.com/loonghao/cua.git?rev=0bb13052b430a6f3191a92bfc1b5ff480d06a9ca#0bb13052b430a6f3191a92bfc1b5ff480d06a9ca"
 dependencies = [
  "schemars",
  "serde",
@@ -885,7 +885,7 @@ dependencies = [
 [[package]]
 name = "cua-driver-core"
 version = "0.88.0"
-source = "git+https://github.com/loonghao/cua.git?rev=fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d#fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d"
+source = "git+https://github.com/loonghao/cua.git?rev=0bb13052b430a6f3191a92bfc1b5ff480d06a9ca#0bb13052b430a6f3191a92bfc1b5ff480d06a9ca"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -918,7 +918,7 @@ dependencies = [
 [[package]]
 name = "cua-driver-sdk"
 version = "0.88.0"
-source = "git+https://github.com/loonghao/cua.git?rev=fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d#fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d"
+source = "git+https://github.com/loonghao/cua.git?rev=0bb13052b430a6f3191a92bfc1b5ff480d06a9ca#0bb13052b430a6f3191a92bfc1b5ff480d06a9ca"
 dependencies = [
  "async-trait",
  "core-foundation",
@@ -940,7 +940,7 @@ dependencies = [
 [[package]]
 name = "cua-driver-testkit"
 version = "0.88.0"
-source = "git+https://github.com/loonghao/cua.git?rev=fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d#fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d"
+source = "git+https://github.com/loonghao/cua.git?rev=0bb13052b430a6f3191a92bfc1b5ff480d06a9ca#0bb13052b430a6f3191a92bfc1b5ff480d06a9ca"
 dependencies = [
  "arbitrary",
  "async-trait",
@@ -962,7 +962,7 @@ dependencies = [
 [[package]]
 name = "cursor-overlay"
 version = "0.88.0"
-source = "git+https://github.com/loonghao/cua.git?rev=fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d#fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d"
+source = "git+https://github.com/loonghao/cua.git?rev=0bb13052b430a6f3191a92bfc1b5ff480d06a9ca#0bb13052b430a6f3191a92bfc1b5ff480d06a9ca"
 dependencies = [
  "cua-driver-contract",
  "cua-driver-core",
@@ -3230,7 +3230,7 @@ checksum = "b4596b6d070b27117e987119b4dac604f3c58cfb0b191112e24771b2faeac1a6"
 [[package]]
 name = "platform-linux"
 version = "0.88.0"
-source = "git+https://github.com/loonghao/cua.git?rev=fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d#fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d"
+source = "git+https://github.com/loonghao/cua.git?rev=0bb13052b430a6f3191a92bfc1b5ff480d06a9ca#0bb13052b430a6f3191a92bfc1b5ff480d06a9ca"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3275,7 +3275,7 @@ dependencies = [
 [[package]]
 name = "platform-macos"
 version = "0.88.0"
-source = "git+https://github.com/loonghao/cua.git?rev=fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d#fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d"
+source = "git+https://github.com/loonghao/cua.git?rev=0bb13052b430a6f3191a92bfc1b5ff480d06a9ca#0bb13052b430a6f3191a92bfc1b5ff480d06a9ca"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3309,7 +3309,7 @@ dependencies = [
 [[package]]
 name = "platform-windows"
 version = "0.88.0"
-source = "git+https://github.com/loonghao/cua.git?rev=fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d#fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d"
+source = "git+https://github.com/loonghao/cua.git?rev=0bb13052b430a6f3191a92bfc1b5ff480d06a9ca#0bb13052b430a6f3191a92bfc1b5ff480d06a9ca"
 dependencies = [
  "anyhow",
  "async-trait",

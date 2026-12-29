@@ -7,8 +7,8 @@ this contract with `scripts/test_sdk_dependency_contract.py`.
 
 ## Upstream synchronization status
 
-The eight Cua packages use [the 0.88.0 compatibility revision](https://github.com/loonghao/cua/commit/fa2ed47d90b5fd0187b3fbde02f8e0472fc7aa3d)
-on top of [official main](https://github.com/trycua/cua/commit/778cf21b8f0aeb7d28a0fd8490c8470837d0fa02).
+The eight Cua packages use [the 0.88.0 compatibility revision](https://github.com/loonghao/cua/commit/0bb13052b430a6f3191a92bfc1b5ff480d06a9ca)
+on top of [official main](https://github.com/trycua/cua/commit/f4bc167f854a5a71a4523005e6247be4dcc95ea2).
 The mirror preserves its disabled SDK and Swift schedules. The compatibility
 branch adds guarded Windows key and touch entry points, exposes the existing
 virtual-desktop mapper and retains the opaque cursor identity needed for
