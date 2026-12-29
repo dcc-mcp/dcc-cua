@@ -20,6 +20,43 @@ pub(super) fn disabled() -> bool {
     flag("AGENT_BUDDY_DISABLE") || flag("DCC_BUDDY_DISABLE")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CompanionMode {
+    Native,
+    Attach,
+    Managed,
+}
+
+fn select_mode(disabled: bool, cursor: Option<&str>, endpoint: Option<&str>) -> CompanionMode {
+    if disabled {
+        return CompanionMode::Native;
+    }
+    match cursor.map(str::trim) {
+        Some("buddy") => CompanionMode::Managed,
+        None | Some("") if endpoint.is_some_and(|s| !s.trim().is_empty()) => CompanionMode::Attach,
+        _ => CompanionMode::Native,
+    }
+}
+
+fn pinned_endpoint() -> Option<String> {
+    ["AGENT_BUDDY_ENDPOINT", "DCC_BUDDY_ENDPOINT"]
+        .iter()
+        .filter_map(|key| env::var(key).ok())
+        .find(|s| !s.trim().is_empty())
+}
+
+fn mode() -> CompanionMode {
+    select_mode(
+        disabled(),
+        env::var("DCC_CUA_WINDOW_CURSOR").ok().as_deref(),
+        pinned_endpoint().as_deref(),
+    )
+}
+
+pub(super) fn selected() -> bool {
+    mode() != CompanionMode::Native
+}
+
 struct LegacySuppressionEnv<'a, E: sidecarkit::EnvSource>(&'a E);
 
 impl<E: sidecarkit::EnvSource> sidecarkit::EnvSource for LegacySuppressionEnv<'_, E> {
@@ -134,8 +171,6 @@ fn installed_companion_cli() -> Option<PathBuf> {
         dirs.push(PathBuf::from(local).join("dcc-mcp/bin"));
     }
     dirs.push(agent_buddy_protocol::resolve_runtime_dir().join("bin"));
-    let path = env::var_os("PATH").unwrap_or_default();
-    dirs.extend(env::split_paths(&path));
     installed_cli(dirs)
 }
 
@@ -158,7 +193,7 @@ fn reported_owner(json: &[u8], pinned: Option<&str>) -> Option<(String, u32)> {
 }
 
 async fn connect_for_task() -> BuddyClient {
-    if disabled()
+    if mode() != CompanionMode::Managed
         || flag("AGENT_BUDDY_HEADLESS")
         || flag("DCC_BUDDY_HEADLESS")
         || suppressed_for_task_ui()
@@ -201,10 +236,7 @@ async fn connect_for_task() -> BuddyClient {
         cmd.args(["ensure", "--json"]);
         // Both CLI generations understand this option, including a legacy CLI
         // running with only the canonical AGENT_BUDDY_ENDPOINT configured.
-        let pinned = ["AGENT_BUDDY_ENDPOINT", "DCC_BUDDY_ENDPOINT"]
-            .iter()
-            .filter_map(|key| env::var(key).ok())
-            .find(|s| !s.trim().is_empty());
+        let pinned = pinned_endpoint();
         let pinned = pinned.as_deref().map(str::trim);
         if let Some(endpoint) = pinned {
             cmd.args(["--endpoint", endpoint]);

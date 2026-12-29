@@ -882,7 +882,10 @@ impl Default for ConnectionSessions {
         // `<target>/<profile>/build/<pkg>/<hash>/out/`, which sidecarkit 0.3.0's
         // path heuristic no longer recognizes. Keep the runtime check as well
         // so spawned release binaries still honor `AGENT_BUDDY_DISABLE`/CI/nextest.
-        if cfg!(test) || sidecarkit::is_suppressed("AGENT_BUDDY") {
+        if cfg!(test)
+            || !crate::request_handler::buddy::companion_selected()
+            || sidecarkit::is_suppressed("AGENT_BUDDY")
+        {
             // Automated tests must not connect to a real Buddy daemon; a noop
             // client keeps the session inert and must never be reconnected.
             let mut sessions = Self::with_buddy_client(agent_buddy_client::BuddyClient::noop());

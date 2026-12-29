@@ -2,6 +2,24 @@ use super::*;
 use rstest::rstest;
 
 #[rstest]
+#[case(false, None, None, CompanionMode::Native)]
+#[case(false, None, Some("   "), CompanionMode::Native)]
+#[case(false, Some("unknown"), Some("pinned"), CompanionMode::Native)]
+#[case(false, Some("native"), Some("pinned"), CompanionMode::Native)]
+#[case(false, None, Some("pinned"), CompanionMode::Attach)]
+#[case(false, Some("buddy"), None, CompanionMode::Managed)]
+#[case(false, Some("buddy"), Some("pinned"), CompanionMode::Managed)]
+#[case(true, Some("buddy"), Some("pinned"), CompanionMode::Native)]
+fn companion_startup_requires_explicit_selection(
+    #[case] disabled: bool,
+    #[case] cursor: Option<&str>,
+    #[case] endpoint: Option<&str>,
+    #[case] expected: CompanionMode,
+) {
+    assert_eq!(select_mode(disabled, cursor, endpoint), expected);
+}
+
+#[rstest]
 fn installed_cli_prefers_agent_name_and_ignores_relative_paths() {
     let root = tempfile::tempdir().unwrap();
     assert!(installed_cli([PathBuf::from("."), root.path().into()]).is_none());

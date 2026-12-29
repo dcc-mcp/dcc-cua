@@ -1,24 +1,27 @@
 # Optional companion feedback
 
 CUA owns target authorization, native input fences and the default cursor.
-Agent Buddy is an optional presentation service. A connected pipe alone is
+DCC Buddy is an optional presentation service. A connected pipe alone is
 insufficient to delegate presentation: session registration and the daemon PID
 must be confirmed first.
 
-When the service is absent or disconnects, active sessions restore the normal
-CUA cursor and report `managed_by: dcc-cua`. A later confirmed connection can
-take over the same session. Once an exact-window or browser task has its target
-and authorization, the Host reuses a connected companion. When disconnected,
-it looks for an installed `agent-buddy` or legacy `dcc-buddy` CLI beside the
-Host executable, in the managed runtime bin directory, and on absolute PATH
-entries, then runs its bounded `ensure` operation. It checks the shared endpoint
-before resolving an executable, so an already running daemon can be reused
-from a portable CUA installation. Buddy owns daemon election and keepalive across tasks. Either
-`AGENT_BUDDY_DISABLE=1` or `DCC_BUDDY_DISABLE=1` selects native CUA feedback.
-Missing or unavailable installations also use native feedback. Later snapshots
-and actions only probe for reconnection. Task startup never installs software.
+Standalone sessions use the native marker without probing companion pipes,
+searching for an executable or launching a daemon. Choose a mode before
+starting the Host.
 
-For interactive environments, provision the official Agent Buddy CLI and
+| Operator configuration | Behavior |
+| --- | --- |
+| No selection, or `DCC_CUA_WINDOW_CURSOR=native` | Use native feedback. |
+| An explicit endpoint alone | Attach to that endpoint only. An absent service stays absent. |
+| `DCC_CUA_WINDOW_CURSOR=buddy` | Allow managed startup for authorized tasks. |
+| Either disable flag set | Disable companion feedback, regardless of the selection. |
+
+Managed startup searches beside the Host executable and in the managed
+runtime bin directories. It does not use PATH or install software. The
+dedicated companion cursor still requires a live, verified registration.
+Keep the existing suppression, identity, endpoint and protocol checks.
+
+For interactive environments, provision the official DCC Buddy CLI and
 daemon together, then run `agent-buddy ensure --json` at environment startup.
 Use `running` and a valid daemon ping as readiness, and reuse the same endpoint
 within the OS user session. The legacy `dcc-buddy ensure --json` remains
