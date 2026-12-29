@@ -160,10 +160,15 @@ foreach ($component in $components) {
     $pushedHead = (git rev-parse --verify 'HEAD^{commit}').Trim()
     if ($LASTEXITCODE -ne 0) { throw "$branch pushed head resolution failed" }
     if ($component.SyncCargo) {
-        # Normalize only generated bullets. Preserve the PR header, footer and manual notes.
-        $prJson = gh pr view $pullRequest.number --repo $Repository --json body,headRefOid,state
-        if ($LASTEXITCODE -ne 0) { throw "$branch release note lookup failed" }
-        $current = $prJson | ConvertFrom-Json
+        # GitHub can briefly report the pre-push PR head. Never edit notes
+        # from that stale response or from a later refresh of the branch.
+        foreach ($delay in 0, 2, 5, 10) {
+            if ($delay) { Start-Sleep -Seconds $delay }
+            $prJson = gh pr view $pullRequest.number --repo $Repository --json body,headRefOid,state
+            if ($LASTEXITCODE -ne 0) { throw "$branch release note lookup failed" }
+            $current = $prJson | ConvertFrom-Json
+            if ($current.state -ne 'OPEN' -or $current.headRefOid -ceq $pushedHead) { break }
+        }
         if ($current.state -eq 'OPEN' -and $current.headRefOid -ceq $pushedHead) {
             $notesPath = [IO.Path]::GetTempFileName()
             try {
@@ -171,8 +176,12 @@ foreach ($component in $components) {
                 & python -B "$PSScriptRoot/normalize_release_notes.py" $notesPath --repository $Repository --version $version
                 if ($LASTEXITCODE -ne 0) { throw "$branch PR note normalization failed" }
                 if ([IO.File]::ReadAllText($notesPath) -cne $current.body) {
-                    gh pr edit $pullRequest.number --repo $Repository --body-file $notesPath
-                    if ($LASTEXITCODE -ne 0) { throw "$branch PR note update failed" }
+                    $notesRef = git ls-remote --refs origin "refs/heads/$branch"
+                    if ($LASTEXITCODE -ne 0) { throw "$branch release note head check failed" }
+                    if ($notesRef -and ($notesRef -split '\s+')[0] -ceq $pushedHead) {
+                        gh pr edit $pullRequest.number --repo $Repository --body-file $notesPath
+                        if ($LASTEXITCODE -ne 0) { throw "$branch PR note update failed" }
+                    }
                 }
             } finally {
                 Remove-Item -LiteralPath $notesPath -Force
