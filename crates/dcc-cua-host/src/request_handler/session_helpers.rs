@@ -311,6 +311,36 @@ pub(crate) async fn acquire_raw_input_turn_with_policy(
         .map(Some)
 }
 
+/// A presentation PNG may spend time waiting for capture, blending or
+/// encoding after initial admission. Recheck the live grant before publishing
+/// any bytes, even when the requested guide happened to be absent.
+pub(crate) async fn revalidate_presentation_frame(
+    host: &mut HostSession,
+    started: u64,
+) -> Result<(), HostError> {
+    let check = async {
+        crate::task_authorization::validate_active_task_authorization(
+            host.task_authorization_host.as_deref(),
+            host.task_authorization.as_ref(),
+        )
+        .await?;
+        ensure_session_not_interrupted(host).await?;
+        if started != interrupt_generation() {
+            return Err(HostError::ComputerUse(ComputerUseError::new(
+                ComputerUseErrorCode::UserInterrupted,
+                "presentation capture was interrupted before publication",
+            )));
+        }
+        Ok(())
+    }
+    .await;
+    if check.is_err() {
+        host.invalidate_observations();
+        host.latest_shared_image = None;
+    }
+    check
+}
+
 pub(crate) async fn revalidate_queued_window_mutation(
     host: &mut HostSession,
 ) -> Result<(), HostError> {

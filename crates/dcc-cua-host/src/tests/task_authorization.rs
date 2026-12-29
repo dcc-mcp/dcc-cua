@@ -11,6 +11,7 @@ mod native_menu_tests;
 mod native_target_tests;
 mod owned_browser_recording_tests;
 mod pixel_drag_tests;
+mod presentation_capture_tests;
 use crate::action_confirmation::ConfirmationBinding;
 use crate::task_authorization::{
     TaskAuthorizationBinding, TaskAuthorizationOutcome, authorize_task_scoped_action,

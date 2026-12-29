@@ -182,7 +182,10 @@ pub(crate) async fn handle_request_with_security_services(
             driver,
             security_services,
             sessions,
-            snapshot_transport,
+            SnapshotIo {
+                transport: snapshot_transport,
+                source: capture_popup::WindowCapture,
+            },
             desktop_shared_image,
             cancellation_registry,
             request,
