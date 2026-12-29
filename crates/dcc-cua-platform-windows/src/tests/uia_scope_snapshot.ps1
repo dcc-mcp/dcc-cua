@@ -42,6 +42,7 @@ function Read-UiaWindow($scope,$processId,$handle) {
   $script:windowReads++
   if ($processId -eq 100 -and $handle -eq 10) {return @{thread=8; kind='host'}}
   if ($processId -eq 100 -and $handle -eq 15) {return @{thread=8; kind='menu'}}
+  if ($processId -eq 100 -and $handle -eq 16) {return @{thread=8; kind='popup'}}
   if ($processId -eq 110 -and $handle -eq 12 -and !$script:detached) {return @{thread=9; kind='webview'}}
   if ($processId -eq 110 -and $handle -eq 13) {return @{thread=9; kind='webview'}}
   if ($processId -eq 210 -and $handle -eq 22) {return @{thread=19; kind='webview'}}
@@ -60,7 +61,7 @@ function Read-UiaFocus {return $script:fakeFocus}
 function Same-UiaElement($a,$b) {return ($null -ne $a -and $null -ne $b -and $a.Id -ceq $b.Id)}
 function Runtime-Id($item) {return $item.Id}
 function Find-Owned-Standard-Menu-Popup($window) {return $script:menu}
-function Find-Related-Popup-Roots($window) {return @()}
+function Find-Related-Popup-Roots($window) {return @($script:relatedPopups)}
 function Read-UiaProcessName($processId) {
   if ($processId -eq 100) {return 'maya'}
   if ($processId -eq 110) {return 'msedgewebview2'}
@@ -70,6 +71,9 @@ function Resolve-Maya-Warning-Context-From-Ancestors {return $null}
 function Get-Maya-Plugin-Warning-Context {return $null}
 function Cached-Pattern-Available {return $false}
 function Cached-Pattern-Checked {return $false}
+function Pattern-Available {return $false}
+function Pattern-Checked {return $null}
+function Value-Pattern-Metadata($element,$redact) { return Cached-Value-Pattern-Metadata $element $redact }
 function Cached-Value-Pattern-Metadata($element,$redact) {
   if ($element.Private) {$script:foreignReads++}
   if ($redact) {return @{value=$null;available=$true}}
@@ -109,6 +113,7 @@ function New-Tree {
   $script:leaf.Current.HasKeyboardFocus=$true
   $script:fakeFocus=$script:leaf
   $script:menu=$null
+  $script:relatedPopups=@()
   $script:foreign=New-Node 'foreign' 210 22 Document 'CANARY'
   $script:foreign.Private=$true
   $script:foreign.Selected=$true
@@ -228,6 +233,28 @@ New-Tree
 $script:menu=New-Node 'menu' 100 15 Menu 'Native popup'
 $wire.menu=Snapshot 'all'
 Check ($wire.menu.root.scope_anchor -eq 15) 'Verified active menu refused'
+New-Tree
+$hostNode.Children.Clear()
+$dialog=New-Node 'dialog' 100 16 Window 'Owned dialog'
+$dialogButton=New-Node 'dialog-btn' 100 0 Button 'OK'
+$dialogButton.Current.HasKeyboardFocus=$true
+Link-Child $hostNode $dialog
+Link-Child $dialog $dialogButton
+$script:fakeFocus=$dialogButton
+$script:relatedPopups=@($dialog)
+$dedup=Snapshot 'all'
+Check ($dedup.ok -and $dedup.node_count -eq 3 -and $dedup.root.runtime_id -ceq 'host' -and $dedup.focus_runtime_id -ceq 'dialog-btn') 'Owned dialog already traversed in host tree was duplicated'
+$dedupJson=($dedup | ConvertTo-Json -Compress -Depth 32)
+Check (([regex]::Matches($dedupJson, '"runtime_id":"dialog"')).Count -eq 1) 'Duplicate dialog node emitted'
+New-Tree
+$script:snapshotCached=$false
+$script:traversalRoot=$hostNode
+$script:scopeFocus=$leaf
+$liveFocusedControl=Element-Raw $leaf 0 'target' $null @{hwnd=12;pid=110;thread=9;born=234;kind='webview'}
+Check ($liveFocusedControl.focused -and !$liveFocusedControl.header_focus) 'Live action readback lost verified focus'
+$script:scopeFocus=$null
+$liveUnfocusedControl=Element-Raw $leaf 0 'target' $null @{hwnd=12;pid=110;thread=9;born=234;kind='webview'}
+Check (!$liveUnfocusedControl.focused -and !$liveUnfocusedControl.header_focus) 'Live action readback falsely reported focus'
 New-Tree
 $full=Snapshot 'all'
 $expected=($full.scope_anchors | Where-Object {$_.hwnd -eq 12})
