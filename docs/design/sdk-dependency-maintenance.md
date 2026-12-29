@@ -7,8 +7,11 @@ this contract with `scripts/test_sdk_dependency_contract.py`.
 
 ## Upstream synchronization status
 
-The eight Cua packages use [the 0.88.0 compatibility revision](https://github.com/loonghao/cua/commit/0bb13052b430a6f3191a92bfc1b5ff480d06a9ca)
-on top of [official main](https://github.com/trycua/cua/commit/f4bc167f854a5a71a4523005e6247be4dcc95ea2).
+The eight Cua packages use [the 0.88.2 compatibility revision](https://github.com/loonghao/cua/commit/4fb853f398634280aa0e1a1c06be2758a1c136ab)
+on top of [official main](https://github.com/trycua/cua/commit/4033f631bd7c8d3b18876db89463b0f8ebf1a7a1).
+The [upstream capture change](https://github.com/trycua/cua/pull/11236)
+keeps native pixel layouts through capture and resize. Encoding happens
+at export. Browser PNG input is decoded once before JPEG export.
 The mirror preserves its disabled SDK and Swift schedules. The compatibility
 branch adds guarded Windows key and touch entry points, exposes the existing
 virtual-desktop mapper and retains the opaque cursor identity needed for

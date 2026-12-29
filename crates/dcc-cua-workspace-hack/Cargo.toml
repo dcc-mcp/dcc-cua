@@ -21,7 +21,7 @@ repository.workspace = true
 [dependencies]
 bytemuck = { version = "1", default-features = false, features = ["aarch64_simd", "extern_crate_alloc"] }
 camino = { version = "1", default-features = false, features = ["serde1"] }
-cua-driver-core = { git = "https://github.com/loonghao/cua.git", rev = "0bb13052b430a6f3191a92bfc1b5ff480d06a9ca" }
+cua-driver-core = { git = "https://github.com/loonghao/cua.git", rev = "4fb853f398634280aa0e1a1c06be2758a1c136ab" }
 flate2 = { version = "1", features = ["zlib-rs"] }
 futures-core = { version = "0.3" }
 futures-util = { version = "0.3", features = ["io", "sink"] }
