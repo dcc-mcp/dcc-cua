@@ -1475,16 +1475,16 @@ fn host_jsonl_metrics_checkpoint_is_readable_before_eof() {
 fn updater_requires_the_exact_archive_and_checksum_sidecar() {
     let target = self_update::get_target();
     let archive = update::release_archive_name("0.1.0", target);
-    let releases = [self_update::update::Release {
+    let releases = [crate::update::Release {
         version: "0.1.0".into(),
         assets: vec![
-            self_update::update::ReleaseAsset {
+            crate::update::ReleaseAsset {
                 name: format!("{archive}.sha256"),
                 download_url: format!(
                     "https://github.com/dcc-mcp/dcc-cua/releases/download/v0.1.0/{archive}.sha256"
                 ),
             },
-            self_update::update::ReleaseAsset {
+            crate::update::ReleaseAsset {
                 name: archive.clone(),
                 download_url: format!(
                     "https://github.com/dcc-mcp/dcc-cua/releases/download/v0.1.0/{archive}"
@@ -1515,14 +1515,14 @@ fn updater_derives_archive_extension_from_selected_target(
 fn updater_rejects_an_asset_url_outside_the_exact_official_release() {
     let target = "x86_64-pc-windows-msvc";
     let archive = update::release_archive_name("0.1.0", target);
-    let releases = [self_update::update::Release {
+    let releases = [crate::update::Release {
         version: "0.1.0".into(),
         assets: vec![
-            self_update::update::ReleaseAsset {
+            crate::update::ReleaseAsset {
                 name: archive.clone(),
                 download_url: format!("https://example.test/{archive}"),
             },
-            self_update::update::ReleaseAsset {
+            crate::update::ReleaseAsset {
                 name: format!("{archive}.sha256"),
                 download_url: format!("https://example.test/{archive}.sha256"),
             },

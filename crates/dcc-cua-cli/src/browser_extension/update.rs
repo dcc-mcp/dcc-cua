@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use self_update::update::{Release, ReleaseAsset};
+use crate::update::{Release, ReleaseAsset};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -314,21 +314,12 @@ fn find_latest_extension_release(
 ) -> Option<(String, String, ReleaseAsset, ReleaseAsset)> {
     let mut best: Option<(String, String, ReleaseAsset, ReleaseAsset)> = None;
     for release in releases {
-        let Some(version) = release
-            .version
-            .strip_prefix(EXTENSION_TAG_PREFIX)
-            .or_else(|| {
-                release.name.strip_prefix(EXTENSION_TAG_PREFIX).or_else(|| {
-                    // self_update strips leading 'v' or stores raw tag in version depending on tag shape
-                    release
-                        .version
-                        .strip_prefix("dcc-cua-browser-extension-")
-                        .and_then(|rest| rest.strip_prefix('v').or(Some(rest)))
-                })
-            })
-        else {
+        let Some(version) = release.name.strip_prefix(EXTENSION_TAG_PREFIX) else {
             continue;
         };
+        if version != release.version {
+            continue;
+        }
         if !is_valid_semver(version) {
             continue;
         }
@@ -364,25 +355,19 @@ fn find_latest_extension_release(
     best
 }
 
-fn fetch_extension_releases() -> ExtUpdateResult<Vec<Release>> {
-    let mut builder = self_update::backends::github::ReleaseList::configure();
-    builder.repo_owner(OWNER).repo_name(REPOSITORY);
-    if let Some(token) = crate::update::github_token() {
-        builder.auth_token(&token);
-    }
-    Ok(builder.build()?.fetch()?)
+fn fetch_extension_releases(browser: BrowserFamily) -> ExtUpdateResult<Vec<Release>> {
+    let handle = tokio::runtime::Handle::try_current()?;
+    Ok(handle.block_on(crate::update::discovery::fetch_component(
+        EXTENSION_TAG_PREFIX,
+        |items| find_latest_extension_release(items, browser).is_some(),
+    ))?)
 }
 
 fn download_extension_asset(asset: &ReleaseAsset, destination: &mut File) -> ExtUpdateResult<()> {
     let mut download = self_update::Download::from_url(&asset.download_url);
     download
-        .show_progress(false)
-        .set_header(
-            "accept".parse().expect("valid static header name"),
-            "application/octet-stream"
-                .parse()
-                .expect("valid static header value"),
-        )
+        .show_download_progress(false)
+        .request_header("accept", "application/octet-stream")
         .download_to(destination)?;
     Ok(())
 }
@@ -391,8 +376,8 @@ fn stage_from_github_release(
     archive: &ReleaseAsset,
     checksum: &ReleaseAsset,
     staging_parent: &Path,
-) -> ExtUpdateResult<(self_update::TempDir, PathBuf, StagedExtensionInfo)> {
-    let transaction = self_update::TempDir::new_in(staging_parent)?;
+) -> ExtUpdateResult<(tempfile::TempDir, PathBuf, StagedExtensionInfo)> {
+    let transaction = tempfile::TempDir::new_in(staging_parent)?;
     let checksum_path = transaction.path().join(&checksum.name);
     let mut checksum_file = File::create(&checksum_path)?;
     download_extension_asset(checksum, &mut checksum_file)?;
@@ -419,7 +404,7 @@ fn stage_from_github_release(
 fn stage_from_source_dir(
     source_dir: &Path,
     staging_parent: &Path,
-) -> ExtUpdateResult<(self_update::TempDir, PathBuf, StagedExtensionInfo)> {
+) -> ExtUpdateResult<(tempfile::TempDir, PathBuf, StagedExtensionInfo)> {
     let source_meta = fs::symlink_metadata(source_dir).map_err(|_| {
         format!(
             "source extension directory not found: {}",
@@ -429,7 +414,7 @@ fn stage_from_source_dir(
     if source_meta.file_type().is_symlink() || !source_meta.is_dir() {
         return Err("source extension path must be a regular directory".into());
     }
-    let transaction = self_update::TempDir::new_in(staging_parent)?;
+    let transaction = tempfile::TempDir::new_in(staging_parent)?;
     let staged = transaction.path().join("staged");
     let mut file_count = 0usize;
     let mut total_bytes = 0u64;
@@ -469,7 +454,7 @@ pub(super) fn apply_staged_extension_dir(
         .ok_or("target browser extension directory has no parent")?;
     fs::create_dir_all(parent)?;
     let _lock = crate::update::lock_installation(parent)?;
-    let backup = self_update::TempDir::new_in(parent)?;
+    let backup = tempfile::TempDir::new_in(parent)?;
     let backup_prev = backup.path().join("previous");
     let had_previous = match fs::symlink_metadata(target_dir) {
         Ok(meta) if meta.file_type().is_symlink() => {
@@ -594,7 +579,7 @@ pub(super) fn execute_update(browser: BrowserFamily, flags: &[String]) -> ExtUpd
         return Ok(());
     }
 
-    let releases = fetch_extension_releases()?;
+    let releases = fetch_extension_releases(browser)?;
     let Some((latest_version, tag, archive, checksum)) =
         find_latest_extension_release(&releases, browser)
     else {
@@ -686,10 +671,14 @@ pub(crate) fn sync_existing_managed_extensions() -> Vec<String> {
     if existing.is_empty() {
         return notes;
     }
-    let Ok(releases) = fetch_extension_releases() else {
-        return notes;
-    };
+    let mut releases = Vec::new();
     for (browser, dir, current_version) in existing {
+        if find_latest_extension_release(&releases, browser).is_none() {
+            let Ok(page) = fetch_extension_releases(browser) else {
+                continue;
+            };
+            releases.extend(page);
+        }
         let Some((latest_version, _tag, archive, checksum)) =
             find_latest_extension_release(&releases, browser)
         else {

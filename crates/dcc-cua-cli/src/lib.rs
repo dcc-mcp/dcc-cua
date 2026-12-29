@@ -401,7 +401,12 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         return Ok(());
     }
     if command == "browser-extension" {
-        browser_extension::execute_management(&flags)?;
+        // The extension installer uses synchronous archive and download APIs.
+        tokio::task::spawn_blocking(move || {
+            browser_extension::execute_management(&flags).map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|_| std::io::Error::other("extension management worker failed"))??;
         return Ok(());
     }
     if command == "manifest" {

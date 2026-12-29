@@ -31,19 +31,20 @@ keyring = "4.1.6"
 png = "0.17"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-self_update = { version = "0.44.0", default-features = false, features = ["reqwest", "archive-tar", "archive-zip", "compression-flate2", "compression-zip-deflate", "rustls"] }
+tempfile = "3"
+self-replace = "1.5"
+self_update = { version = "1.4", default-features = false, features = ["reqwest", "archive-tar", "archive-zip", "compression-tar-gz", "progress-bar", "compression-zip-deflate", "rustls"] }
 semver = "1"
 sha2 = "0.10.9"
 sidecarkit = "0.3"
 thiserror = "2"
 tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
 uuid = { version = "1", features = ["v4"] }
-zip = { version = "6", default-features = false, features = ["deflate"] }
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 dcc-cua-workspace-hack = { version = "1", path = "../dcc-cua-workspace-hack" }
 
 [dev-dependencies]
 rstest.workspace = true
-tempfile = "3"
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62.2", features = ["Graphics_Imaging", "Media_Ocr", "Storage_Streams", "Win32_Foundation", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging", "Globalization"] }

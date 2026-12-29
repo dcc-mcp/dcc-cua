@@ -5,7 +5,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use self_update::update::{Release, ReleaseAsset};
 use sha2::{Digest, Sha256};
 
 use crate::cli_args::has_flag;
@@ -13,13 +12,28 @@ use crate::cli_args::has_flag;
 pub(crate) mod automatic;
 mod backup;
 mod diagnostics;
-mod discovery;
+pub(crate) mod discovery;
 pub(crate) use diagnostics::UpdateFailure;
 use diagnostics::{Request, transport_failure};
 pub(crate) mod policy;
 mod receipt;
 mod skill_sync;
 mod sku;
+
+/// Only the fields used for release selection and source validation cross
+/// the boundary between the GitHub client and the installer.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Release {
+    pub(crate) name: String,
+    pub(crate) version: String,
+    pub(crate) assets: Vec<ReleaseAsset>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct ReleaseAsset {
+    pub(crate) name: String,
+    pub(crate) download_url: String,
+}
 
 const OWNER: &str = "dcc-mcp";
 const REPOSITORY: &str = "dcc-cua";
@@ -339,8 +353,6 @@ pub(crate) fn release_candidate(version: &str, target: &str) -> Release {
     Release {
         name: format!("v{version}"),
         version: version.to_owned(),
-        date: String::new(),
-        body: None,
         assets: vec![
             ReleaseAsset {
                 name: archive.clone(),
@@ -453,7 +465,7 @@ fn install_release(
         .parent()
         .ok_or("current executable has no installation directory")?;
     let current_name = update_entry_name(executable)?;
-    let transaction = self_update::TempDir::new_in(install_root)?;
+    let transaction = tempfile::TempDir::new_in(install_root)?;
     let checksum_path = transaction.path().join(&checksum_asset.name);
     let mut checksum_file = File::create(&checksum_path)?;
     download_asset(
@@ -490,7 +502,7 @@ fn install_release(
     install_runtime(
         executable,
         &extracted,
-        |replacement| self_update::self_replace::self_replace(replacement),
+        |replacement| self_replace::self_replace(replacement),
         replace_companion_binary,
         Some(versions),
         authorization,
@@ -597,7 +609,7 @@ fn install_runtime(
         }
     }
 
-    let backup = self_update::TempDir::new_in(root)?;
+    let backup = tempfile::TempDir::new_in(root)?;
     let old_current = backup.path().join("current");
     fs::copy(executable, &old_current)?;
     if let Some(versions) = versions {
@@ -744,7 +756,7 @@ fn replace_companion_binary(source: &Path, destination: &Path) -> io::Result<()>
     let parent = destination
         .parent()
         .ok_or_else(|| io::Error::other("bundle file has no installation directory"))?;
-    let transaction = self_update::TempDir::new_in(parent)?;
+    let transaction = tempfile::TempDir::new_in(parent)?;
     let staging = transaction.path().join("replacement");
     fs::copy(source, &staging)?;
     fs::rename(staging, destination)
@@ -785,13 +797,8 @@ fn download_asset(
 ) -> UpdateResult<()> {
     let mut download = self_update::Download::from_url(&asset.download_url);
     download
-        .show_progress(true)
-        .set_header(
-            "accept".parse().expect("valid static header name"),
-            "application/octet-stream"
-                .parse()
-                .expect("valid static header value"),
-        )
+        .show_download_progress(true)
+        .request_header("accept", "application/octet-stream")
         .download_to(LimitedAsset {
             sink: destination,
             remaining: limit,

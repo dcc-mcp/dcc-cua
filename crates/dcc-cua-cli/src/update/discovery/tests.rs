@@ -6,6 +6,31 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 const TARGET: &str = "x86_64-pc-windows-msvc";
 
+#[rstest]
+#[tokio::test]
+async fn extension_discovery_skips_native_drafts_and_prereleases() {
+    let mut extension = release("0.10.1");
+    extension["tag_name"] = json!("dcc-cua-browser-extension-v0.10.1");
+    let mut draft = extension.clone();
+    draft["draft"] = json!(true);
+    let mut preview = extension.clone();
+    preview["prerelease"] = json!(true);
+    let (request, server) =
+        serve(vec![json!([release("1.37.0"), draft, preview, extension])]).await;
+    let releases = bounded(
+        request,
+        "dcc-cua-browser-extension-v",
+        |items| !items.is_empty(),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
+    assert_eq!(releases.len(), 1);
+    assert_eq!(releases[0].version, "0.10.1");
+    assert_eq!(releases[0].name, "dcc-cua-browser-extension-v0.10.1");
+    server.await.unwrap();
+}
+
 fn release(version: &str) -> Value {
     let assets = super::super::release_candidate(version, TARGET).assets;
     json!({"tag_name": format!("v{version}"), "draft":false, "prerelease":false,
@@ -54,9 +79,14 @@ async fn stops_on_first_complete_page_and_skips_unpublished_or_foreign_assets() 
     let mut page = vec![draft, preview, incomplete, wrong, release("1.6.0")];
     page.resize(PAGE_SIZE, release("1.5.0"));
     let (request, server) = serve(vec![json!(page)]).await;
-    let releases = bounded(request, TARGET, Duration::from_secs(5))
-        .await
-        .unwrap();
+    let releases = bounded(
+        request,
+        "v",
+        |items| latest_release_assets(items, TARGET).is_some(),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         latest_release_assets(&releases, TARGET).unwrap().0.version,
         "1.6.0"
@@ -74,9 +104,14 @@ async fn continues_past_an_incomplete_page() {
         json!([release("1.7.0")]),
     ])
     .await;
-    let releases = bounded(request, TARGET, Duration::from_secs(5))
-        .await
-        .unwrap();
+    let releases = bounded(
+        request,
+        "v",
+        |items| latest_release_assets(items, TARGET).is_some(),
+        Duration::from_secs(5),
+    )
+    .await
+    .unwrap();
     assert_eq!(releases[0].version, "1.7.0");
     server.await.unwrap();
 }
@@ -87,7 +122,12 @@ async fn slow_response_obeys_the_shared_discovery_budget() {
     let (request, server) = serve(vec![Value::Null]).await;
     let result = tokio::time::timeout(
         Duration::from_secs(2),
-        bounded(request, TARGET, Duration::from_millis(100)),
+        bounded(
+            request,
+            "v",
+            |items| latest_release_assets(items, TARGET).is_some(),
+            Duration::from_millis(100),
+        ),
     )
     .await
     .expect("the update check did not return");
