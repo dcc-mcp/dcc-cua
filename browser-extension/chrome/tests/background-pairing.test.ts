@@ -276,6 +276,65 @@ test("failure during a replacement save cannot clear the replacement generation"
 });
 
 
+for (const emulated of [false, true]) {
+  test(`inactive paired tab allows a snapshot but refuses mutations with focus emulation=${emulated}`, async () => {
+    const f = fixture();
+    await flush();
+    await f.pair();
+    const port = f.ports[0];
+    port.onMessage.fire({ schema: protocol.PROTOCOL_SCHEMA, type: "hello_ack", protocol: 1, capabilities: ["task_owned_pairing_v1"] });
+    await flush();
+    const binding = { schema: protocol.PROTOCOL_SCHEMA, session_nonce: (f.stored() as any).session_nonce, tab_id: 1 };
+    const calls: string[] = [];
+    f.tabs.get = async () => ({ active: false, windowId: 2 });
+    Object.assign(f.browser, {
+      permissions: { contains: async () => true },
+      debugger: {
+        attach: async () => {},
+        sendCommand: async (target: {tabId: number}, method: string, params: {enabled: boolean}) => {
+          assert.equal(target.tabId, 1);
+          assert.equal(params.enabled, true);
+          calls.push(method);
+          return {};
+        },
+      },
+    });
+    if (emulated) {
+      const grant = await f.sendOptionsMessage({
+        type: "dcc_cua_update_enhanced_mode", enabled: true, origins: ["https://example.com"],
+      });
+      assert.equal(grant.ok, true);
+      port.onMessage.fire({ ...binding, request_id: "focus", method: "cdp_set_focus_emulation", enabled: true });
+      await flush();
+      assert.equal(f.responses.at(-1).result.focus_emulated, true);
+    }
+    const before = f.commands();
+    port.onMessage.fire({ ...binding, request_id: "read", method: "snapshot", max_nodes: 20 });
+    await flush();
+    assert.equal(f.responses.at(-1).request_id, "read");
+    assert.equal(f.responses.at(-1).result.document.id, "doc");
+    assert.equal(f.commands(), before + 1);
+    const mutations = [
+      { method: "click", ref: "control" },
+      { method: "type", ref: "control", text: "sample", replace: true },
+      { method: "navigate", url: "https://example.com/next", deadline_unix_ms: Date.now() + 10_000 },
+      {
+        method: "set_input_files", ref: "p1:1", upload_id: "u-1",
+        files: [{ name: "a.txt", mime_type: "text/plain", size: 5, sha256: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824" }],
+      },
+    ];
+    for (const mutation of mutations) {
+      port.onMessage.fire({ ...binding, ...mutation, request_id: mutation.method, snapshot_id: "fresh" });
+      await flush();
+      assert.equal(f.responses.at(-1).request_id, mutation.method);
+      assert.equal(f.responses.at(-1).error.code, "target_not_foreground");
+    }
+    assert.equal(f.commands(), before + 1);
+    assert.deepEqual(f.navigations, []);
+    assert.deepEqual(calls, emulated ? ["Emulation.setFocusEmulationEnabled"] : []);
+  });
+}
+
 test("background denies extension input after the paired window loses focus", async () => {
   const f = fixture(); await flush(); await f.pair();
   const port = f.ports[0];
