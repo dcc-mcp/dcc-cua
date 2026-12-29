@@ -90,7 +90,7 @@ function Value-Pattern-Metadata([System.Windows.Automation.AutomationElement]$el
   return $result
 }
 
-function Cached-Value-Pattern-Metadata([System.Windows.Automation.AutomationElement]$element, [bool]$redactValue) {
+function Cached-Value-Pattern-Metadata([System.Windows.Automation.AutomationElement]$element, [bool]$redactValue, $owner) {
   $result = [ordered]@{
     available = Cached-Pattern-Available $element ([System.Windows.Automation.AutomationElement]::IsValuePatternAvailableProperty)
     value = $null
@@ -99,6 +99,7 @@ function Cached-Value-Pattern-Metadata([System.Windows.Automation.AutomationElem
     # Values stay live and require both metadata clearance and a fresh password check.
     try {
       if ([bool]$element.Current.IsPassword) { return $result }
+      if (-not (Test-UiaLiveValueOwner $element $owner)) { Mark-UiaBranchRejected; return $result }
       $value = $element.GetCurrentPropertyValue([System.Windows.Automation.ValuePattern]::ValueProperty, $true)
       if ($value -is [string]) { $result.value = $value }
     } catch {}
@@ -192,102 +193,45 @@ function Is-Document-Element([System.Windows.Automation.AutomationElement]$eleme
   }
 }
 
-function Element-Url([System.Windows.Automation.AutomationElement]$element) {
-  try {
-    $pattern = $null
-    if ($element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
-      $value = $pattern.Current.Value
-      if ($value -is [string] -and $value -match '^(https?|file):\/\/\S+') { return $value }
-    }
-  } catch {}
-  return $null
-}
-
 function Find-Documents([System.Windows.Automation.AutomationElement]$root) {
   $documents = @()
-  $queue = New-Object System.Collections.Queue
+  $queue = [Collections.Generic.Queue[object]]::new()
   $queue.Enqueue($root)
   $visited = 0
   while ($queue.Count -gt 0 -and $visited -lt 5000 -and $documents.Count -lt 32) {
     $current = $queue.Dequeue()
     $visited++
+    # Discovery reads only structure and type. Never read a candidate's
+    # title, URL or selection until its actual parent chain has been proven.
     if (Is-Document-Element $current) {
-      $documents += $current
+      if ($null -eq (Get-UiaPathOwner $current $root)) {
+        Mark-UiaBranchRejected
+      } else {
+        $documents += $current
+      }
       continue
     }
     try {
       $items = $current.FindAll($ChildScope, $TrueCondition)
       for ($i = 0; $i -lt $items.Count; $i++) { $queue.Enqueue($items.Item($i)) }
-    } catch {}
+    } catch { $script:snapshotTruncated = $true }
   }
+  if ($queue.Count -gt 0) { $script:snapshotTruncated = $true }
   return $documents
 }
 
-# Walk ancestors (including self) up to the authorized root looking for the
-# Document that owns an element. Returning at the root keeps focus resolution
-# bound to the authorized target scope.
-function Enclosing-Document([System.Windows.Automation.AutomationElement]$element, [System.Windows.Automation.AutomationElement]$root) {
-  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
-  $current = $element
-  $rootId = Runtime-Id $root
-  $steps = 0
-  while ($null -ne $current -and $steps -lt 256) {
-    $steps++
-    if (Is-Document-Element $current) { return $current }
-    $currentId = Runtime-Id $current
-    if ($rootId -ne "" -and $currentId -eq $rootId) { return $null }
-    try { $current = $walker.GetParent($current) } catch { return $null }
-  }
-  return $null
-}
-
-# Whether an element is inside the authorized root subtree (by runtime id).
-function Is-In-Subtree([System.Windows.Automation.AutomationElement]$element, [System.Windows.Automation.AutomationElement]$root) {
-  $rootId = Runtime-Id $root
-  if ($rootId -eq "") { return $false }
-  $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
-  $current = $element
-  $steps = 0
-  while ($null -ne $current -and $steps -lt 256) {
-    $steps++
-    if ((Runtime-Id $current) -eq $rootId) { return $true }
-    try { $current = $walker.GetParent($current) } catch { return $false }
-  }
-  return $false
-}
-
-# Select the single active document: the one owning keyboard focus inside the
-# authorized root, otherwise the first discovered document. Scope and header
-# share this choice so multiple documents never leak into one snapshot.
 function Active-Document([System.Windows.Automation.AutomationElement]$root, $documents) {
   if ($documents.Count -eq 0) { return $null }
-  $focused = $null
-  try { $focused = [System.Windows.Automation.AutomationElement]::FocusedElement } catch {}
-  if ($null -ne $focused) {
-    $walker = [System.Windows.Automation.TreeWalker]::RawViewWalker
-    $current = $focused
-    $rootId = Runtime-Id $root
-    $steps = 0
-    # Walk focus ancestors up to the authorized root and select the first
-    # candidate document by stable runtime id. This preserves the existing
-    # behavior when focus is directly on a candidate Document and also handles
-    # nested Documents: a focused control inside an inner Document resolves to
-    # the outer candidate that owns it instead of falling back to the first
-    # candidate. The walk is bounded and never escapes the authorized scope.
-    while ($null -ne $current -and $steps -lt 256) {
-      $steps++
-      $currentId = Runtime-Id $current
-      foreach ($candidate in $documents) {
-        $candidateId = Runtime-Id $candidate
-        if ($candidateId -ne "" -and $candidateId -eq $currentId) { return $candidate }
-      }
-      if ($rootId -ne "" -and $currentId -eq $rootId) { break }
-      try { $current = $walker.GetParent($current) } catch { break }
+  $current = $script:scopeFocus
+  for ($steps = 0; $null -ne $current -and $steps -lt 256; $steps++) {
+    foreach ($candidate in $documents) {
+      if (Same-UiaElement $candidate $current) { return $candidate }
     }
+    if (Same-UiaElement $current $root) { break }
+    try { $current = Read-UiaParent $current } catch { break }
   }
   return $documents[0]
 }
-
 # Select the roots whose subtree is emitted for a snapshot scope. Browser
 # chrome (toolbar, tab strip, bookmarks, side panels) lives outside the web
 # Document subtree, so scoping to Document removes that noise and prevents it
@@ -311,69 +255,38 @@ function Snapshot-Scope-Roots([System.Windows.Automation.AutomationElement]$root
   return @($activeDocument)
 }
 
-# Summary metadata is derived from the raw (pre-flattened) UIA tree and bound
-# to the single active document so title/url/focus/selection cannot be mixed
-# across different documents. Selection is collected from inside that document.
-function Document-Metadata([System.Windows.Automation.AutomationElement]$root, $activeDocument) {
-  $result = [ordered]@{
-    document_title = $null
-    document_url = $null
-    focused_element = $null
-    selected_elements = @()
+# Header fields are populated only while emitting verified nodes. There is
+# no independent selection walk or unscoped global focus in the response.
+function Document-Metadata($root, $activeDocument) {
+  if ($null -ne $activeDocument -and $null -eq (Get-UiaPathOwner $activeDocument $root)) {
+    throw "Unverified document."
   }
-  $active = $activeDocument
-  if ($null -ne $active) {
-    try {
-      $name = [string]$active.Current.Name
-      if (-not [string]::IsNullOrWhiteSpace($name)) { $result.document_title = $name }
-    } catch {}
-    $url = Element-Url $active
-    if ($null -ne $url) { $result.document_url = $url }
-
-    $selected = @()
-    $queue = New-Object System.Collections.Queue
-    $queue.Enqueue($active)
-    $visited = 0
-    while ($queue.Count -gt 0 -and $visited -lt 5000) {
-      $current = $queue.Dequeue()
-      $visited++
-      try {
-        $pattern = $null
-        if ($current.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern) -and [bool]$pattern.Current.IsSelected) {
-          $selectedName = [string]$current.Current.Name
-          if (-not [string]::IsNullOrWhiteSpace($selectedName)) {
-            $selected += $selectedName
-            if ($selected.Count -ge 32) { break }
-          }
-        }
-      } catch {}
-      try {
-        $items = $current.FindAll($ChildScope, $TrueCondition)
-        for ($i = 0; $i -lt $items.Count; $i++) { $queue.Enqueue($items.Item($i)) }
-      } catch {}
-    }
-    if ($selected.Count -gt 0) { $result.selected_elements = $selected }
-  }
-
-  $focused = $null
-  try { $focused = [System.Windows.Automation.AutomationElement]::FocusedElement } catch {}
-  if ($null -ne $focused -and (Is-In-Subtree $focused $root)) {
-    try {
-      if ($focused.Current.HasKeyboardFocus) {
-        $result.focused_element = [ordered]@{
-          name = [string]$focused.Current.Name
-          role = [string]$focused.Current.ControlType.ProgrammaticName
-          automation_id = [string]$focused.Current.AutomationId
-        }
-      }
-    } catch {}
-  }
-  return $result
+  return [ordered]@{ document_title=$null; document_url=$null; focused_element=$null;
+    selected_elements=@(); focus_runtime_id=$null; focus_anchor=$null; document_anchor=$null }
 }
 
-function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int]$depth, [string]$path, $policyContext = $null) {
-  $script:nodeCount = $script:nodeCount + 1
+function Public-DocumentUrl($value) {
+  if ($value -isnot [string] -or $value -notmatch '^https?://') { return $null }
+  try {
+    $uri = [Uri]::new($value, [UriKind]::Absolute)
+    if ($uri.UserInfo) { return $null }
+    return $uri.GetLeftPart([UriPartial]::Path)
+  } catch { return $null }
+}
+function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int]$depth, [string]$path,
+    $policyContext = $null, $inheritedOwner = $null, [bool]$inDocument = $false) {
   $cached = if ($script:snapshotCached) { $element.Cached } else { $element.Current }
+  $owner = Get-UiaNodeOwner $cached $inheritedOwner
+  if ($null -eq $owner) { Mark-UiaBranchRejected; return $null }
+  $isDocument = $cached.ControlType.ProgrammaticName -ceq "ControlType.Document"
+  if ($isDocument -and $script:snapshotScope -eq "chrome") { return $null }
+  if ($isDocument -or ($owner.kind -ceq "webview" -and $owner.hwnd -ne $inheritedOwner.hwnd)) {
+    if (-not (Same-UiaOwner $owner (Get-UiaPathOwner $element $script:traversalRoot))) {
+      Mark-UiaBranchRejected
+      return $null
+    }
+  }
+  $script:nodeCount++
   $isPassword = [bool]$cached.IsPassword
   $controlTypeName = [string]$cached.ControlType.ProgrammaticName
   $secretFacts = @{
@@ -409,7 +322,7 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
   }
   $redactValue = $isPassword -or [bool]$policyFacts.secret_marker
   if ($script:snapshotCached) {
-    $valuePattern = Cached-Value-Pattern-Metadata $element $redactValue
+    $valuePattern = Cached-Value-Pattern-Metadata $element $redactValue $owner
     $textPatternAvailable = Cached-Pattern-Available $element ([System.Windows.Automation.AutomationElement]::IsTextPatternAvailableProperty)
     $invokePatternAvailable = Cached-Pattern-Available $element ([System.Windows.Automation.AutomationElement]::IsInvokePatternAvailableProperty)
     $rangeValuePatternAvailable = Cached-Pattern-Available $element ([System.Windows.Automation.AutomationElement]::IsRangeValuePatternAvailableProperty)
@@ -440,11 +353,38 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
   if ($null -eq $valuePattern.value -and -not $redactValue -and
       ([string]$cached.ClassName).Equals("Edit", [System.StringComparison]::OrdinalIgnoreCase)) {
     try {
-      $nativeText = Try-Get-NativeEditText $element
+      $nativeText = if (-not $script:snapshotCached -or (Test-UiaLiveValueOwner $element $owner)) {
+        Try-Get-NativeEditText $element
+      }
       if ($null -ne $nativeText) { $valuePattern.value = $nativeText }
     } catch {}
   }
   $runtimeId = Runtime-Id $element
+  $active = $isDocument -and (Same-UiaElement $element $script:activeDocument)
+  $inDocument = $inDocument -or ($active -and -not $redactValue)
+  $scopedFocus = $false
+  if ($isDocument) {
+    $valuePattern.value = Public-DocumentUrl $valuePattern.value
+  }
+  if ($script:snapshotCached -and -not $redactValue) {
+    if ($active) {
+      $script:summary.document_anchor = $owner.hwnd
+      $script:summary.document_title = [string]$cached.Name
+      $script:summary.document_url = $valuePattern.value
+    }
+    if ($inDocument -and $selected -and $cached.Name -and $script:summary.selected_elements.Count -lt 32) {
+      $script:summary.selected_elements += [string]$cached.Name
+    }
+    if ($cached.HasKeyboardFocus -and ($inDocument -or $null -eq $script:activeDocument) -and
+        (Same-UiaElement $element $script:scopeFocus)) {
+      $script:summary.focus_anchor = $owner.hwnd
+      $scopedFocus = $true
+      $script:summary.focus_runtime_id = $runtimeId
+      $script:summary.focused_element = [ordered]@{
+        name=[string]$cached.Name; role=$controlTypeName; automation_id=[string]$cached.AutomationId
+      }
+    }
+  }
   # Hint only for paths rooted at the granted window. Document roots and
   # related popups use other origins, even when the path starts with zero.
   if ($script:windowPathHints -and $runtimeId -and $script:controlPathCache.Count -lt 1024) {
@@ -454,7 +394,9 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     }
   }
   $children = [Collections.Generic.List[object]]::new()
-  if ($depth -lt (Snapshot-Max-Depth) -and $script:nodeCount -lt $payload.max_nodes) {
+  if ($path -eq "target") {
+    # A mutation receipt never needs a second, potentially displaced subtree.
+  } elseif ($depth -lt (Snapshot-Max-Depth) -and $script:nodeCount -lt $payload.max_nodes) {
     try {
       $items = $element.FindAll($ChildScope, $TrueCondition)
       for ($i = 0; $i -lt $items.Count; $i++) {
@@ -463,9 +405,8 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
           break
         }
         $child = $items.Item($i)
-        # Chrome scope intentionally omits web Document content.
-        if ($script:snapshotScope -eq "chrome" -and (Is-Document-Element $child)) { continue }
-        $children.Add((Element-Raw $child ($depth + 1) "$path.$i" $effectivePolicyContext))
+        $rawChild = Element-Raw $child ($depth + 1) "$path.$i" $effectivePolicyContext $owner $inDocument
+        if ($null -ne $rawChild) { $children.Add($rawChild) }
       }
     } catch {
       $script:snapshotTruncated = $true
@@ -479,8 +420,11 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
   return [ordered]@{
     runtime_id = $runtimeId
     fallback_path = $path
-    name = $cached.Name
-    automation_id = $cached.AutomationId
+    scope_anchor = $owner.hwnd
+    header_document = ($active -and -not $redactValue)
+    header_focus = $scopedFocus
+    name = if ($redactValue) { "" } else { $cached.Name }
+    automation_id = if ($redactValue) { "" } else { $cached.AutomationId }
     class_name = $cached.ClassName
     control_type = $cached.ControlType.ProgrammaticName
     is_password = $isPassword
@@ -488,7 +432,7 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     native_window_handle = [int]$cached.NativeWindowHandle
     enabled = [bool]$cached.IsEnabled
     offscreen = [bool]$cached.IsOffscreen
-    focused = [bool]$cached.HasKeyboardFocus
+    focused = $scopedFocus
     bounds = Bounds-Object $cached.BoundingRectangle
     value = $valuePattern.value
     value_pattern_available = $valuePattern.available
@@ -496,7 +440,7 @@ function Element-Raw([System.Windows.Automation.AutomationElement]$element, [int
     invoke_pattern_available = $invokePatternAvailable
     range_value_pattern_available = $rangeValuePatternAvailable
     checked = $checked
-    selected = $selected
+    selected = if ($redactValue) { $null } else { $selected }
     policy_tier = Control-Policy-Tier-From-Category $policyCategory
     policy_category = $policyCategory
     children = $children.ToArray()
@@ -606,6 +550,7 @@ function Resolve-Maya-Warning-Context-From-Ancestors([System.Windows.Automation.
         $derived = Get-Maya-Plugin-Warning-Context $current
         if ($null -ne $derived) { return $derived }
       }
+      if (Same-UiaElement $current $script:traversalRoot) { break }
       $current = $walker.GetParent($current)
     } catch { return $null }
   }
@@ -771,13 +716,12 @@ function Verify-Embedded-WebView-Child(
     $processId = [long]$ancestorInfo.ProcessId
     if ($processId -ne $targetProcessId) { return $false }
     $windowHandle = Exact-Root-Uia-Window-Handle ([long]$ancestorInfo.NativeWindowHandle)
-    $rootHandle = [IntPtr]::new($expectedRootHandle)
-    [uint32]$nativeRootProcessId = 0
-    if ([DccMcpNativeUi]::GetWindowThreadProcessId($rootHandle, [ref]$nativeRootProcessId) -eq 0 -or
-        $nativeRootProcessId -ne $rootInfo.ProcessId) { return $false }
-    $nativeChildVerified = [DccMcpNativeUi]::IsVerifiedChildWindow(
-      $rootHandle, [IntPtr]::new($windowHandle), [uint32]$processId)
-    $processName = [string](Get-Process -Id ([int]$processId) -ErrorAction Stop).ProcessName
+    if (-not (Test-UiaExactRoot $root $expectedRootHandle)) { return $false }
+    # Get-UiaAnchor combines WindowKind's IsVerifiedChildWindow test with
+    # the process lineage, and is refreshed just before dispatch.
+    $anchor = Get-UiaAnchor $processId $windowHandle
+    $nativeChildVerified = $null -ne $anchor -and $anchor.kind -ceq "webview"
+    $processName = $script:uiaScope.processNames[$processId]
     return Verify-Embedded-WebView-Child-From-Facts `
       ([long]$rootInfo.ProcessId) $processId $targetProcessId $processName `
       $nativeChildVerified ([bool]$ancestorInfo.IsOffscreen) $ancestorInfo.BoundingRectangle
@@ -786,60 +730,8 @@ function Verify-Embedded-WebView-Child(
   }
 }
 
-function Candidate-Windows() {
-  $root = [System.Windows.Automation.AutomationElement]::RootElement
-  return $root.FindAll($ChildScope, $TrueCondition)
-}
-
-function Scope-Process-Ids() {
-  $explicitIds = @()
-  foreach ($processId in As-Array $payload.scope.process_ids) {
-    if ($processId -ne $null -and [int]$processId -gt 0) { $explicitIds += [int]$processId }
-  }
-  $names = As-Array $payload.scope.process_names
-  $nameIds = @()
-  foreach ($name in $names) {
-    if (-not [string]::IsNullOrWhiteSpace([string]$name)) {
-      try {
-        foreach ($proc in Get-Process -Name ([string]$name) -ErrorAction SilentlyContinue) {
-          $nameIds += [int]$proc.Id
-        }
-      } catch {}
-    }
-  }
-  if ($names.Count -gt 0) {
-    if ($explicitIds.Count -gt 0) {
-      return @($explicitIds | Where-Object { $nameIds -contains $_ } | Select-Object -Unique)
-    }
-    return @($nameIds | Select-Object -Unique)
-  }
-  return @($explicitIds | Select-Object -Unique)
-}
-
-function Match-Scope($element, $processIds) {
-  $titles = As-Array $payload.scope.window_titles
-  $excludedProcessIds = As-Array $payload.scope.excluded_process_ids
-  if ($excludedProcessIds -contains [int]$element.Current.ProcessId) {
-    return $false
-  }
-  if ($payload.scope.require_process_match -and $processIds.Count -eq 0) {
-    return $false
-  }
-  if ($processIds.Count -gt 0 -and $processIds -notcontains [int]$element.Current.ProcessId) {
-    return $false
-  }
-  if ($titles.Count -gt 0) {
-    $name = [string]$element.Current.Name
-    foreach ($title in $titles) {
-      if ($name.IndexOf([string]$title, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
-        return $true
-      }
-    }
-    return $false
-  }
-  return $true
-}
-
+# Native UIA requests always carry a single PID and HWND. There is no
+# desktop enumeration, title search or MainWindowHandle fallback here.
 function Should-Include-Related-Popup-From-Facts($facts) {
   if ($null -eq $facts) { return $false }
   if (-not [bool]$facts.visible -or [bool]$facts.minimized -or [bool]$facts.cloaked) { return $false }
@@ -854,8 +746,8 @@ function Should-Include-Related-Popup-From-Facts($facts) {
   )
   $className = ([string]$facts.class_name).Trim().ToLowerInvariant()
   if ($shellClasses -contains $className) { return $false }
-  if ([long]$facts.owner_hwnd -eq [long]$facts.target_hwnd) { return $true }
-  return ($className -eq "#32768") -and [bool]$facts.overlaps_target
+  if ($className -eq "#32768") { return $facts.native_menu_proven -is [bool] -and $facts.native_menu_proven }
+  return [long]$facts.owner_hwnd -eq [long]$facts.target_hwnd
 }
 
 function Find-Related-Popup-Roots([System.Windows.Automation.AutomationElement]$root) {
@@ -865,7 +757,7 @@ function Find-Related-Popup-Roots([System.Windows.Automation.AutomationElement]$
     return $popups
   }
   try {
-    $rootHandle = [IntPtr]::new([long]$root.Current.NativeWindowHandle)
+    $rootHandle = [IntPtr]::new((Exact-Root-Uia-Window-Handle $root.Current.NativeWindowHandle))
     if ($rootHandle -eq [IntPtr]::Zero) {
       $script:snapshotTruncated = $true
       return $popups
@@ -882,7 +774,9 @@ function Find-Related-Popup-Roots([System.Windows.Automation.AutomationElement]$
     foreach ($popupHandle in $handles) {
       if ($popupHandle -eq [IntPtr]::Zero -or $popupHandle -eq $rootHandle) { continue }
       try {
-        $popupEl = [System.Windows.Automation.AutomationElement]::FromHandle($popupHandle)
+        $anchor = Get-UiaAnchor $expectedPid $popupHandle.ToInt64()
+        if ($null -eq $anchor -or $anchor.kind -notin @("popup","menu")) { continue }
+        $popupEl = Read-UiaRoot $popupHandle.ToInt64()
         if ($null -eq $popupEl) {
           $script:snapshotTruncated = $true
           continue
@@ -892,7 +786,7 @@ function Find-Related-Popup-Roots([System.Windows.Automation.AutomationElement]$
           $script:snapshotTruncated = $true
           continue
         }
-        if ($popupRealPid -ne $expectedPid) { continue }
+        if ($popupRealPid -ne $expectedPid -or -not (Test-UiaExactRoot $popupEl $popupHandle.ToInt64())) { continue }
         if ($null -ne (Denied-Target-Reason $popupEl)) { continue }
         $popups += $popupEl
       } catch {
@@ -927,48 +821,18 @@ function Test-Raw-Tree-Serialization-Risk($rawRoot, [int]$rootCount) {
 }
 
 function Find-Scoped-Root() {
-  $processIds = Scope-Process-Ids
-  $requestedHandles = As-Array $payload.scope.window_handles
-  $handleMatches = @()
-  foreach ($windowHandle in $requestedHandles) {
-    try {
-      $windowRoot = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr]([long]$windowHandle))
-      if ($null -ne $windowRoot -and (Match-Scope $windowRoot $processIds)) { $handleMatches += $windowRoot }
-    } catch {}
-  }
-  if ($handleMatches.Count -eq 1) {
-    $ownedMenuPopup = Find-Owned-Standard-Menu-Popup $handleMatches[0]
-    if ($null -ne $ownedMenuPopup) { return $ownedMenuPopup }
-    return $handleMatches[0]
-  }
-  if ($handleMatches.Count -gt 1) {
-    $script:scopeError = "Multiple scoped HWND values matched; provide one unique target."
-    return $null
-  }
-  if ($requestedHandles.Count -gt 0) {
-    $script:scopeError = "The explicit HWND did not satisfy every PID, process-name, and title constraint."
-    return $null
-  }
-  $titles = As-Array $payload.scope.window_titles
-  if ($titles.Count -eq 0) {
-    $processRoot = Find-Process-Root $processIds
-    if ($null -ne $processRoot -and (Match-Scope $processRoot $processIds)) { return $processRoot }
-  }
-  $windows = Candidate-Windows
-  $matches = @()
-  for ($i = 0; $i -lt $windows.Count; $i++) {
-    $candidate = $windows.Item($i)
-    if (Match-Scope $candidate $processIds) {
-      $matches += $candidate
-    }
-  }
-  if ($matches.Count -eq 1) { return $matches[0] }
-  if ($matches.Count -gt 1) {
-    $script:scopeError = "Multiple Windows UIA windows matched; provide a unique PID, HWND, or narrower title."
-  }
-  return $null
+  $scope = $script:uiaScope
+  $script:scopeError = "The exact UIA window could not be verified."
+  if ($null -eq (Get-UiaAnchor $scope.pid $scope.hwnd)) { return $null }
+  $windowRoot = Read-UiaRoot $scope.hwnd
+  if (-not (Test-UiaExactRoot $windowRoot $scope.hwnd)) { return $null }
+  $scope.hostElement = $windowRoot
+  $scope.hostId = Runtime-Id $windowRoot
+  $script:scopeError = $null
+  $popup = Find-Owned-Standard-Menu-Popup $windowRoot
+  if ($null -ne $popup) { return $popup }
+  return $windowRoot
 }
-
 function Denied-Target-Reason-From-Facts($facts) {
   if (-not [bool]$facts.identity_verified) {
     return "The scoped target process identity could not be verified."
@@ -1000,7 +864,14 @@ function Denied-Target-Reason-From-Facts($facts) {
 
 function Denied-Target-Reason([System.Windows.Automation.AutomationElement]$element) {
   try {
-    $processName = [string](Get-Process -Id ([int]$element.Current.ProcessId) -ErrorAction Stop).ProcessName
+    $processId = [long]$element.Current.ProcessId
+    if ($script:uiaScope.processes[$processId] -le 0) {
+      return Denied-Target-Reason-From-Facts @{identity_verified = $false}
+    }
+    if (-not $script:uiaScope.processNames.ContainsKey($processId)) {
+      $script:uiaScope.processNames[$processId] = Read-UiaProcessName $processId
+    }
+    $processName = $script:uiaScope.processNames[$processId]
     return Denied-Target-Reason-From-Facts @{
       identity_verified = $true
       process_name = $processName
@@ -1037,7 +908,6 @@ function Denied-Action-Target-Reason(
     if ($rootProcessId -le 0) {
       return "The scoped target process boundary could not be verified."
     }
-    $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
     $current = $target
     $targetInfo = $target.Current
     $targetProcessId = [int]$targetInfo.ProcessId
@@ -1068,11 +938,11 @@ function Denied-Action-Target-Reason(
           $webViewAncestor = $current
         }
       }
-      if ([System.Windows.Automation.Automation]::Compare($current, $root)) {
+      if (Same-UiaElement $current $root) {
         $rootReached = $true
         break
       }
-      $current = $walker.GetParent($current)
+      $current = Read-UiaParent $current
     }
     $webViewProven = $false
     $targetOffscreen = $false
@@ -1274,10 +1144,10 @@ function Format-ActActionResponse($actionResult, $beforeFocus, $target) {
     }
     if ($actionResult.error -eq "set_value_noop" -and $null -ne $target) {
       try {
-        $failedResponse.after_focus_runtime_id = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
+        $failedResponse.after_focus_runtime_id = Get-ScopedFocusId $script:traversalRoot
       } catch {}
       try {
-        $failedResponse.control = Element-Raw $target 0 "target" (Resolve-Maya-Warning-Context-From-Ancestors $target)
+        $failedResponse.control = Element-Raw $target 0 "target" (Resolve-Maya-Warning-Context-From-Ancestors $target) $payload.expected_owner
       } catch {}
     }
     return $failedResponse
@@ -1302,12 +1172,12 @@ function Format-ActActionResponse($actionResult, $beforeFocus, $target) {
   }
   $afterFocus = $null
   try {
-    $afterFocus = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
+    $afterFocus = Get-ScopedFocusId $script:traversalRoot
   } catch {}
   $control = $null
   if ($null -ne $target) {
     try {
-      $control = Element-Raw $target 0 "target" (Resolve-Maya-Warning-Context-From-Ancestors $target)
+      $control = Element-Raw $target 0 "target" (Resolve-Maya-Warning-Context-From-Ancestors $target) $payload.expected_owner
     } catch {}
   }
   return @{
@@ -1406,7 +1276,7 @@ function Invoke-ExpandCollapseClick($element) {
     }
     return $null
   } catch {
-    return @{ok = $false; fallback = $true; error = "expand_collapse_failed"; message = $_.Exception.Message}
+    return @{ok = $false; fallback = $true; error = "expand_collapse_failed"; message = "Expand/collapse was unavailable."}
   }
 }
 
@@ -1963,7 +1833,13 @@ function Invoke-Action($element, $scopedRoot) {
           $element.Current.NativeWindowHandle -eq 0 -and
           ('DccCuaBackgroundButton' -as [type])) {
         $button = @{
-          hwnd = [IntPtr]::new([long]$scopedRoot.Current.NativeWindowHandle)
+          hwnd = [IntPtr]::new((Exact-Root-Uia-Window-Handle $scopedRoot.Current.NativeWindowHandle))
+          hostHandle = [IntPtr]::new($script:uiaScope.hwnd)
+          hostBorn = $script:uiaScope.born
+          hostThread = $script:uiaScope.thread
+          anchor = [IntPtr]::new([long]$payload.expected_owner.hwnd)
+          anchorThread = [uint32]$payload.expected_owner.thread
+          anchorBorn = [long]$payload.expected_owner.born
           rootPid = [int]$scopedRoot.Current.ProcessId
           elementPid = [int]$element.Current.ProcessId
           runtime = [int[]]$element.GetRuntimeId()
@@ -1972,7 +1848,7 @@ function Invoke-Action($element, $scopedRoot) {
           className = [string]$element.Current.ClassName
         }
         # Never fall through to a second dispatch on failure or timeout.
-        $outcome = Invoke-UiaPatternWithTimeout 'param($b) [DccCuaBackgroundButton]::Invoke($b.hwnd,$b.rootPid,$b.elementPid,$b.runtime,$b.name,$b.automationId,$b.className)' $button $patternTimeoutMs
+        $outcome = Invoke-UiaPatternWithTimeout 'param($b) [DccCuaBackgroundButton]::Invoke($b.hwnd,$b.rootPid,$b.elementPid,$b.runtime,$b.name,$b.automationId,$b.className,$b.hostHandle,$b.hostBorn,$b.hostThread,$b.anchor,$b.anchorThread,$b.anchorBorn)' $button $patternTimeoutMs
         if (-not [bool]$outcome.completed) {
           return @{ok = $true; status = "pending"; modal_may_have_opened = $true; via = "ui-automation"; timeout_ms = [int]$outcome.timeout_ms; message = "Background UIA invocation pending. Verify before any further action."}
         }
@@ -2135,6 +2011,8 @@ function Invoke-UiaRequest($requestPayload) {
         }
       }
     }
+    $script:uiaScope = New-UiaScope $requestPayload.scope
+    $script:snapshotScope = "all"
     if ([string]$requestPayload.mode -eq "focus_root") {
       $script:scopeError = $null
       return Invoke-Exact-Root-Focus
@@ -2149,6 +2027,7 @@ function Invoke-UiaRequest($requestPayload) {
       $script:snapshotTruncated = $true
     }
     $script:snapshotCached = $false
+    $script:windowPathHints = $false
     $root = Find-Scoped-Root
     if ($null -eq $root) {
       $scopeErrorCode = if ($null -eq $script:scopeError) { "missing_window" } else { "invalid_target" }
@@ -2159,6 +2038,7 @@ function Invoke-UiaRequest($requestPayload) {
       }
       return @{ok = $false; error = $scopeErrorCode; message = $scopeMessage}
     }
+    $script:traversalRoot = $root
     $deniedTargetReason = Denied-Target-Reason $root
     if ($null -ne $deniedTargetReason) {
       return @{ok = $false; error = "permission_denied"; message = $deniedTargetReason}
@@ -2205,7 +2085,12 @@ function Invoke-UiaRequest($requestPayload) {
         $script:controlPathCache.Remove($cacheKey)
         return @{ok = $false; error = "not_found"; message = "Control not found in scoped Windows UIA window."}
       }
-      $beforeFocus = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
+      $script:traversalRoot = $actionRoot
+      if (-not (Test-UiaActionOwner $actionRoot $target $payload.expected_owner)) {
+        $script:controlPathCache.Clear()
+        return @{ok=$false;error="invalid_target";message="The original UIA element owner changed."}
+      }
+      $beforeFocus = Get-ScopedFocusId $actionRoot
       if (-not (Matches-Expected-Fence $target $payload.expected_fence (Get-Maya-Plugin-Warning-Context $actionRoot))) {
         $script:controlPathCache.Remove($cacheKey)
         return @{ok = $false; error = "stale_observation"; message = "The action-time UI Automation target changed after confirmation."}
@@ -2226,7 +2111,18 @@ function Invoke-UiaRequest($requestPayload) {
         $hasValuePattern = $target.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)
         return Get-Native-Edit-Preparation-Route $info $root.Current ([long]$payload.expected_fence.native_window_handle) $hasValuePattern ([DccMcpNativeUi]::CanSetNativeEditText($handle, [uint32]$info.ProcessId))
       }
-      $actionResult = Invoke-Action -element $target -scopedRoot $root
+      if (-not (Test-UiaActionOwner $actionRoot $target $payload.expected_owner) -or
+          -not (Matches-Expected-Fence $target $payload.expected_fence (Get-Maya-Plugin-Warning-Context $actionRoot))) {
+        return @{ok=$false;error="stale_observation";message="UIA ownership changed before dispatch."}
+      }
+      $actionResult = Invoke-Action -element $target -scopedRoot $actionRoot
+      # A successful action can close its own menu or dialog. Keep its outcome
+      # but never attach a stale readback, control or foreign focus.
+      if (-not (Test-UiaActionOwner $actionRoot $target $payload.expected_owner)) {
+        $target = $null
+        [void]$actionResult.Remove("requested_value")
+        [void]$actionResult.Remove("observed_value")
+      }
       return Format-ActActionResponse $actionResult $beforeFocus $target
     }
     $script:rootTraversalStarted = $true
@@ -2240,30 +2136,47 @@ function Invoke-UiaRequest($requestPayload) {
     # Resolve the active document ONCE per request so the header and the
     # element tree cannot be taken from different documents if focus or
     # selection changes between two independent discovery passes.
-    $documents = @(Find-Documents $root)
-    $activeDocument = Active-Document $root $documents
-    $summary = Document-Metadata $root $activeDocument
+    $script:controlPathCache.Clear()
+    $script:scopeFocus = Get-ScopedFocus $root
+    $documents = @()
+    if ($script:snapshotScope -ne "chrome") { $documents = @(Find-Documents $root) }
+    if ($script:snapshotScope -eq "document" -and $documents.Count -eq 0 -and $script:uiaScope.filtered) {
+      return @{ok=$false;error="invalid_target";message="No verified document belongs to this window."}
+    }
+    $script:activeDocument = Active-Document $root $documents
+    $script:summary = Document-Metadata $root $activeDocument
     $scopeRoots = Snapshot-Scope-Roots $root $activeDocument
-    $relatedPopupRoots = if ($script:snapshotScope -ne "document") {
-      @(Find-Related-Popup-Roots $root)
-    } else {
-      @()
+    $relatedPopupRoots = @()
+    if ($script:snapshotScope -ne "document") {
+      $relatedPopupRoots = @(Find-Related-Popup-Roots $root)
     }
     $rawRoots = @()
-    $script:controlPathCache.Clear()
     $snapshotCache = $SnapshotCacheRequest.Activate()
     try {
       $script:snapshotCached = $true
       foreach ($scopeRoot in $scopeRoots) {
         $script:windowPathHints = [object]::ReferenceEquals($scopeRoot, $root)
+        $before = Get-UiaSnapshotIdentity $scopeRoot $root
         $cachedRoot = $scopeRoot.GetUpdatedCache($SnapshotCacheRequest)
-        $rawRoots += Element-Raw $cachedRoot 0 "0" (Get-Maya-Plugin-Warning-Context $scopeRoot)
+        if (-not (Test-UiaCachedRoot $scopeRoot $cachedRoot $before $root)) {
+          return @{ok=$false;error="invalid_target";message="The cached UIA root changed."}
+        }
+        $node = Element-Raw $cachedRoot 0 "0" (Get-Maya-Plugin-Warning-Context $scopeRoot) $before.owner
+        if ($null -eq $node) { return @{ok=$false;error="invalid_target";message="UIA root ownership unavailable."} }
+        $rawRoots += $node
       }
       $script:windowPathHints = $false
       for ($pIdx = 0; $pIdx -lt $relatedPopupRoots.Count; $pIdx++) {
         try {
-          $cachedPopup = $relatedPopupRoots[$pIdx].GetUpdatedCache($SnapshotCacheRequest)
-          $rawRoots += Element-Raw $cachedPopup 0 ("popup-$pIdx") (Get-Maya-Plugin-Warning-Context $relatedPopupRoots[$pIdx])
+          $popup = $relatedPopupRoots[$pIdx]
+          $before = Get-UiaSnapshotIdentity $popup $popup
+          $cachedPopup = $popup.GetUpdatedCache($SnapshotCacheRequest)
+          if (-not (Test-UiaCachedRoot $popup $cachedPopup $before $popup)) {
+            return @{ok=$false;error="invalid_target";message="The cached popup changed."}
+          }
+          $script:traversalRoot = $popup
+          $node = Element-Raw $cachedPopup 0 ("popup-$pIdx") (Get-Maya-Plugin-Warning-Context $popup) $before.owner
+          if ($null -ne $node) { $rawRoots += $node }
         } catch {
           $script:snapshotTruncated = $true
           continue
@@ -2294,17 +2207,23 @@ function Invoke-UiaRequest($requestPayload) {
     if (Test-Raw-Tree-Serialization-Risk $rawRoot $rawRoots.Count) {
       $script:snapshotTruncated = $true
     }
+    if (-not (Confirm-UiaScope)) {
+      return @{ok=$false;error="invalid_target";message="UIA window ownership changed during snapshot."}
+    }
     $response = @{
       ok = $true
       root = $rawRoot
-      focus_runtime_id = Runtime-Id ([System.Windows.Automation.AutomationElement]::FocusedElement)
+      snapshot_scope = $script:snapshotScope
+      scope_anchors = @($script:uiaScope.anchors.Values)
+      ownership_filtered = $script:uiaScope.filtered
       node_count = $script:nodeCount
       truncated = $script:snapshotTruncated
       related_popup_count = $relatedPopupRoots.Count
     }
-    foreach ($key in @("document_title", "document_url", "focused_element", "selected_elements")) {
+    foreach ($key in @("document_title", "document_url", "focused_element", "selected_elements", "focus_runtime_id", "focus_anchor", "document_anchor")) {
       if ($null -ne $summary[$key]) { $response[$key] = $summary[$key] }
     }
+    $script:keepPathHints = -not $script:uiaScope.filtered
     return $response
   } catch {
     if ([string]$requestPayload.mode -eq "focus_root") {
@@ -2321,10 +2240,17 @@ function Invoke-UiaRequest($requestPayload) {
     $message = if ($errorCode -eq "no_accessibility_provider") {
       "The exact window exposes no usable UI Automation provider."
     } else {
-      $_.Exception.Message
+      "The UIA provider could not verify or complete the request."
     }
     return @{ok = $false; error = $errorCode; message = $message}
   } finally {
+    if (-not $script:keepPathHints) { $script:controlPathCache.Clear() }
+    $script:keepPathHints = $false
+    $script:uiaScope = $null
+    $script:scopeFocus = $null
+    $script:activeDocument = $null
+    $script:summary = $null
+    $script:traversalRoot = $null
     $script:payload = $null
     $script:rootTraversalStarted = $false
     $script:rootFocusAttempted = $false
@@ -2348,7 +2274,7 @@ while ($true) {
     }
     $response = Invoke-UiaRequest $requestPayload
   } catch {
-    $response = @{ok = $false; error = "backend_error"; message = $_.Exception.Message}
+    $response = @{ok = $false; error = "backend_error"; message = "Invalid UIA worker request."}
   }
   $response.protocol_version = $ProtocolVersion
   [Console]::Out.WriteLine(($response | ConvertTo-Json -Depth 100 -Compress))

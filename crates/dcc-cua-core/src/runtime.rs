@@ -1708,7 +1708,8 @@ pub struct ComputerUseSession {
     #[cfg(windows)]
     capture_popup_metadata: Option<capture_popup::CapturePopupMetadata>,
     #[cfg(windows)]
-    capture_popup_initial_root: Option<dcc_cua_platform_windows::ExactWindowPixelInstanceEvidence>,
+    pub(crate) initial_window_instance:
+        Option<dcc_cua_platform_windows::ExactWindowPixelInstanceEvidence>,
     #[cfg(windows)]
     capture_preparation:
         Option<dcc_cua_platform_windows::capture_preparation::CapturePreparationHandle>,
@@ -1792,7 +1793,7 @@ impl ComputerUseSession {
             self.native_frame_metadata = None;
             self.native_menu_metadata = None;
             self.capture_popup_metadata = None;
-            self.capture_popup_initial_root =
+            self.initial_window_instance =
                 dcc_cua_platform_windows::exact_window_native_state(target.pid, target.window_id)
                     .ok()
                     .map(|state| state.instance);

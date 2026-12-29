@@ -32,7 +32,7 @@ public static class FixtureNativeUi {
   private static int GetWindowLong(IntPtr hwnd, int field) { return 0; }
   private static string ReadClassName(IntPtr hwnd) { return "Sample"; }
   private static bool IsExcludedShellClass(string name) { return false; }
-  private static bool RectsIntersect(NativeRect a, NativeRect b) { return true; }
+  private static bool IsActiveOwnedStandardMenuPopup(IntPtr root, IntPtr popup, uint pid) { return false; }
   private static IntPtr GetWindow(IntPtr hwnd, int field) {
     return Mode == "unrelated" && hwnd.ToInt32() == 17 ? IntPtr.Zero : new IntPtr(90);
   }
@@ -63,6 +63,10 @@ function Read-Popup($handle) {
   }
   return $handle
 }
+function Get-UiaAnchor($processId, $handle) { return @{ kind = "popup" } }
+function Read-UiaRoot($handle) { return Read-Popup ([IntPtr]::new([long]$handle)) }
+function Test-UiaExactRoot($element, $handle) { return $true }
+function Exact-Root-Uia-Window-Handle($handle) { return [long]$handle }
 function Denied-Target-Reason($element) {
   if ([FixtureNativeUi]::Mode -eq 'excluded' -and $element.ToInt32() -eq 2) { return 'excluded' }
 }

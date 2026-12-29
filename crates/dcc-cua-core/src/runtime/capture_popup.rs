@@ -265,7 +265,7 @@ impl ComputerUseSession {
                     )
                 })?
             };
-            if self.capture_popup_initial_root != Some(proof.root.instance) {
+            if self.initial_window_instance != Some(proof.root.instance) {
                 return Err(stale(
                     "the root native instance differs from the initial task binding",
                 ));

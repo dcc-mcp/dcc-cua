@@ -13,7 +13,10 @@ use crate::contracts::AccessibilitySnapshotOptions;
 /// Content fields compared to decide whether a matched node changed. Element
 /// tokens embed a per-snapshot id, so they cannot be used for diffing; these
 /// stable UIA fields can.
-const COMPARED_KEYS: [&str; 8] = [
+const COMPARED_KEYS: [&str; 11] = [
+    "element_identity",
+    "process_id",
+    "native_window_handle",
     "name",
     "value",
     "enabled",
@@ -200,6 +203,8 @@ pub fn diff_elements(previous: &Value, current: &Value) -> SnapshotDiff {
                 let identity = stable_identity(before);
                 let same_stable_identity = !identity.is_empty()
                     && identity == stable_identity(element)
+                    && before["process_id"] == element["process_id"]
+                    && before["native_window_handle"] == element["native_window_handle"]
                     && previous_identity_counts.get(identity) == Some(&1)
                     && current_identity_counts.get(identity) == Some(&1);
                 if same_stable_identity

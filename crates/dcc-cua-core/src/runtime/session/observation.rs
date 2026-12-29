@@ -83,6 +83,16 @@ impl ComputerUseSession {
         &mut self,
         mut result: ComputerUseResult<T>,
     ) -> ComputerUseResult<T> {
+        if result.as_ref().is_err_and(|error| {
+            matches!(
+                error.code,
+                ComputerUseErrorCode::InvalidTarget
+                    | ComputerUseErrorCode::MissingWindow
+                    | ComputerUseErrorCode::TargetUnavailable
+            )
+        }) {
+            self.diff_baseline = None;
+        }
         if let Err(error) = &mut result
             && error.code == ComputerUseErrorCode::InteractiveDesktopUnavailable
         {
@@ -1546,6 +1556,11 @@ impl ComputerUseSession {
             .diff_baseline
             .as_ref()
             .filter(|(pid, hwnd, _)| (*pid, *hwnd) == window)
+            .filter(|(_, _, previous)| {
+                accessibility["ownership_filtered"] != true
+                    && previous["ownership_filtered"] != true
+                    && previous["snapshot_scope"] == options.scope.as_wire()
+            })
             .map(|(_, _, root)| root.as_ref());
         let (response, cached) =
             crate::accessibility_snapshot::apply_options(accessibility, options, baseline);

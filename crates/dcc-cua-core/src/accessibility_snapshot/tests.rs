@@ -36,6 +36,25 @@ fn root(elements: Vec<Value>) -> Value {
 }
 
 #[rstest]
+fn unchanged_labels_cannot_rebind_across_a_native_owner_change() {
+    let mut before = element(0, "Sample", "Button", "");
+    before["process_id"] = json!(40);
+    before["native_window_handle"] = json!(80);
+    for (field, next) in [
+        ("process_id", json!(41)),
+        ("native_window_handle", json!(81)),
+        ("element_identity", json!("recreated")),
+    ] {
+        let mut after = before.clone();
+        after["element_token"] = json!("new:0");
+        after[field] = next;
+        let diff = diff_elements(&root(vec![before.clone()]), &root(vec![after]));
+        assert!(diff.token_rebind.is_empty(), "{field}");
+        assert_eq!(diff.changed.len(), 1);
+    }
+}
+
+#[rstest]
 fn header_maps_document_metadata_and_focus() {
     let (response, _) = apply_options(
         root(vec![element(0, "Email", "Edit", "")]),

@@ -18,6 +18,7 @@ foreach ($function in $ast.FindAll({ param($node) $node -is [System.Management.A
   }
 }
 function Runtime-Id($element) { return $null }
+function Get-ScopedFocusId($root) { return $null }
 function Resolve-Maya-Warning-Context-From-Ancestors($element) {
   $script:contextReads++
   return $element.warning

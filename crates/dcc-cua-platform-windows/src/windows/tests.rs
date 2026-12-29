@@ -1,6 +1,57 @@
 use super::*;
 use rstest::rstest;
 
+#[test]
+fn rebuilt_uia_session_cannot_repin_a_recycled_task_window() {
+    let original = crate::ExactWindowPixelInstanceEvidence {
+        process_creation_time_100ns: 101,
+        window_thread_id: 5,
+        window_class_hash: 20,
+        owner_window_handle: 0,
+    };
+    // No worker, environment binding or real HWND is consulted.
+    let mut session = UiaSession {
+        target: UiaTarget {
+            process_id: 10,
+            window_handle: 42,
+        },
+        buddy: None,
+        worker: None,
+        snapshot: None,
+        previous_snapshot: None,
+        bound_instance: None,
+        root_activation_snapshot: None,
+    };
+    session.bind_instance(original).unwrap();
+    for replacement in [
+        crate::ExactWindowPixelInstanceEvidence {
+            process_creation_time_100ns: 102,
+            ..original
+        },
+        crate::ExactWindowPixelInstanceEvidence {
+            window_thread_id: 6,
+            ..original
+        },
+        crate::ExactWindowPixelInstanceEvidence {
+            window_class_hash: 21,
+            ..original
+        },
+        crate::ExactWindowPixelInstanceEvidence {
+            owner_window_handle: 99,
+            ..original
+        },
+    ] {
+        let (_, state) = normalize(&json!({"root":{"children":[]}})).unwrap();
+        session.snapshot = Some(state.clone());
+        session.previous_snapshot = Some(state);
+        session.root_activation_snapshot = Some((original, std::time::Instant::now()));
+        assert!(session.bind_instance(replacement).is_err());
+        assert_eq!(session.bound_instance, Some(original));
+        assert!(session.snapshot.is_none() && session.previous_snapshot.is_none());
+        assert!(session.root_activation_snapshot.is_none());
+    }
+}
+
 #[rstest]
 fn activation_frame_coordinates_are_physical_and_restore_unaware_caller() {
     std::thread::spawn(|| {

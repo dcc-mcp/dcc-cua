@@ -172,7 +172,7 @@ impl ComputerUseSession {
             #[cfg(windows)]
             capture_popup_metadata: None,
             #[cfg(windows)]
-            capture_popup_initial_root: None,
+            initial_window_instance: None,
             #[cfg(windows)]
             capture_preparation: None,
             action_evidence_epoch: ActionEvidenceEpoch::default(),

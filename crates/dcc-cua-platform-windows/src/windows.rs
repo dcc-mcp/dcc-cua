@@ -34,7 +34,8 @@ use crate::{
     WindowsWindowIdentity,
     activation_probe::probe_activation_input_queue,
     snapshot::{
-        ElementFence, SnapshotState, is_stable_control_id, normalize, resolve_index_with_history,
+        ElementFence, SnapshotState, is_stable_control_id, normalize, normalize_scoped,
+        resolve_index_with_history,
     },
     visible_capture::ThreadDpiAwarenessGuard,
 };
@@ -48,6 +49,7 @@ const POWERSHELL_STDIN_BOOTSTRAP: &str = "$encoded = [Console]::In.ReadLine(); \
 const STDERR_LIMIT: u64 = 64 * 1024;
 const BACKEND: &str = include_str!("../assets/windows_uia_backend.ps1");
 const HELPERS: &str = include_str!("../assets/windows_uia_helpers.ps1");
+const OWNERSHIP: &str = include_str!("../assets/windows_uia_ownership.ps1");
 
 fn worker_script() -> String {
     // These bytes belong to this binary, never a file on the runtime search
@@ -66,7 +68,10 @@ fn worker_script() -> String {
         include_str!("../assets/windows_uia_native.cs"),
         "\n\"@"
     );
-    BACKEND.replace("# DCC_CUA_UIA_HELPERS", &format!("{native}\n{HELPERS}"))
+    BACKEND.replace(
+        "# DCC_CUA_UIA_HELPERS",
+        &format!("{native}\n{HELPERS}\n{OWNERSHIP}"),
+    )
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -249,6 +254,7 @@ pub fn snapshot_raw_pointer_input_after_down(
 pub struct UiaSession {
     buddy: Option<buddy_channel::Channel>,
     target: UiaTarget,
+    bound_instance: Option<crate::ExactWindowPixelInstanceEvidence>,
     worker: Option<UiaWorker>,
     snapshot: Option<SnapshotState>,
     /// The immediately previous snapshot, retained so a token omitted from an
@@ -258,9 +264,30 @@ pub struct UiaSession {
 }
 
 impl UiaSession {
+    /// Retain the task's original native instance even across worker rebuilds.
+    pub fn bind_instance(
+        &mut self,
+        original: crate::ExactWindowPixelInstanceEvidence,
+    ) -> Result<(), UiaError> {
+        if original.process_creation_time_100ns == 0
+            || original.window_thread_id == 0
+            || self.bound_instance.is_some_and(|bound| bound != original)
+        {
+            self.snapshot = None;
+            self.previous_snapshot = None;
+            self.root_activation_snapshot = None;
+            return Err(UiaError::InvalidTarget(
+                "UIA task window instance mismatch".into(),
+            ));
+        }
+        self.bound_instance = Some(original);
+        Ok(())
+    }
+
     pub fn new(target: UiaTarget) -> Self {
         Self {
             target,
+            bound_instance: None,
             buddy: buddy_channel::Channel::configured(target),
             worker: None,
             snapshot: None,
@@ -298,11 +325,10 @@ impl UiaSession {
             self.snapshot = Some(state);
             return Ok(view);
         }
-        let instance_before = crate::visible_capture::exact_window_instance_evidence(
-            self.target.process_id,
-            self.target.window_handle,
-        )
-        .ok();
+        let previous = self.snapshot.take();
+        self.previous_snapshot = None;
+        let before = self.checked_instance()?;
+        self.bound_instance = Some(before);
         let payload = json!({
             "mode": "snapshot",
             "scope": self.scope(allow_owned_standard_menu_popup),
@@ -320,20 +346,39 @@ impl UiaSession {
             other => other,
         })?;
         ensure_ok(&raw)?;
-        let (value, state) = normalize(&raw)?;
+        self.checked_instance()?;
+        let (value, state) = normalize_scoped(
+            &raw,
+            self.target,
+            snapshot_scope,
+            before.process_creation_time_100ns,
+            before.window_thread_id,
+        )?;
         // Retain the previous state so tokens minted before this observation
         // can still be rebound to unchanged elements during an incremental
         // snapshot. Replaced on every snapshot, so only one generation survives.
-        self.previous_snapshot = self.snapshot.replace(state);
-        self.root_activation_snapshot = instance_before.and_then(|before| {
-            let after = crate::visible_capture::exact_window_instance_evidence(
-                self.target.process_id,
-                self.target.window_handle,
-            )
-            .ok()?;
-            (before == after).then_some((before, std::time::Instant::now()))
-        });
+        self.previous_snapshot = previous
+            .filter(|prior| !state.filtered && !prior.filtered && prior.scope == state.scope);
+        self.snapshot = Some(state);
+        self.root_activation_snapshot = Some((before, std::time::Instant::now()));
         Ok(value)
+    }
+
+    fn checked_instance(&self) -> Result<crate::ExactWindowPixelInstanceEvidence, UiaError> {
+        let current = crate::visible_capture::exact_window_instance_evidence(
+            self.target.process_id,
+            self.target.window_handle,
+        )
+        .map_err(|_| UiaError::InvalidTarget("Cannot verify the original UIA window".into()))?;
+        if self
+            .bound_instance
+            .is_some_and(|original| original != current)
+        {
+            return Err(UiaError::InvalidTarget(
+                "The original UIA window changed".into(),
+            ));
+        }
+        Ok(current)
     }
 
     /// Keep only the process that talks to the exact-window provider. A new
@@ -343,6 +388,7 @@ impl UiaSession {
         let worker = self.worker?;
         Some(Self {
             worker: Some(worker),
+            bound_instance: self.bound_instance,
             ..Self::new(self.target)
         })
     }
@@ -398,6 +444,18 @@ impl UiaSession {
             self.previous_snapshot = None;
             return channel.invoke(action, &fence.automation_id);
         }
+        let owner = state
+            .owners
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or_else(|| UiaError::StaleSnapshot("This node has no native owner".into()))?;
+        if let Err(error) = self.checked_instance() {
+            self.snapshot = None;
+            self.previous_snapshot = None;
+            self.root_activation_snapshot = None;
+            return Err(error);
+        }
         ensure_batch_target_identity_reusable(
             preserve_snapshot,
             state.batch_mutated,
@@ -423,6 +481,7 @@ impl UiaSession {
             "max_depth": 256,
             "max_nodes": 5_000,
             "expected_fence": fence_value(&fence),
+            "expected_owner": owner,
             "action": {
                 "control_id": fence.control_id,
                 "action": action_name,
@@ -704,6 +763,8 @@ impl UiaSession {
             "process_ids": [self.target.process_id],
             "process_names": [],
             "window_handles": [self.target.window_handle],
+            "host_born": self.bound_instance.map(|i| i.process_creation_time_100ns),
+            "host_thread": self.bound_instance.map(|i| i.window_thread_id),
             "native_scope_trusted": true,
             "allow_owned_standard_menu_popup": allow_owned_standard_menu_popup,
         })
@@ -874,6 +935,9 @@ pub(crate) fn completed_action_result_with_evidence(
         "control": raw.get("control").cloned().unwrap_or(Value::Null),
         "foreground_restore": foreground_restore,
     });
+    if let Some(control) = result["control"].as_object_mut() {
+        control.remove("scope_anchor");
+    }
     if raw.get("status").and_then(Value::as_str) == Some("pending") {
         result["status"] = json!("pending");
         result["modal_may_have_opened"] = raw
@@ -2051,13 +2115,9 @@ impl UiaWorker {
 
     fn shutdown_with_detail(&mut self, message: impl Into<String>) -> String {
         self.shutdown();
-        let mut message = message.into();
-        let stderr = String::from_utf8_lossy(&self.stderr);
-        if !stderr.trim().is_empty() {
-            message.push_str(": ");
-            message.push_str(stderr.trim());
-        }
-        message
+        // Provider exceptions may contain text from an unverified subtree.
+        // Do not append worker stderr to a caller-visible diagnostic.
+        message.into()
     }
 
     fn fail(&mut self, message: impl Into<String>) -> UiaError {
