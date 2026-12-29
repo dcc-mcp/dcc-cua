@@ -48,11 +48,11 @@ impl Companions {
             return Err("missing or duplicate IME association");
         }
         for (lifetime, previous) in &self.bound {
-            if !owners
+            let owner_present = owners
                 .iter()
-                .any(|owner| owner.window.identity == previous.owner)
-                && !(*lifetime == Lifetime::Presenter && phase == Phase::Stopped)
-            {
+                .any(|owner| owner.window.identity == previous.owner);
+            let presenter_stopped = *lifetime == Lifetime::Presenter && phase == Phase::Stopped;
+            if !(owner_present || presenter_stopped) {
                 return Err("IME owner missing or replaced before its lifetime ended");
             }
         }
