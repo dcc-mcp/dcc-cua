@@ -302,10 +302,19 @@ pub(super) fn tool_definitions() -> Vec<Value> {
                         ]}, "allowed_actions":{"contains":capture_preparation_scope_schema()}
                     }}
                 }, {
-                    "if": {"required":["allow_recording"],"properties":{"allow_recording":{"const":true}}},
+                    "if": {"required":["allow_recording"],"properties":{"allow_recording":{"const":true}},"not":{"required":["owned_browser_launch"]}},
                     "then": {"required":["observation_mode"],"properties":{
                         "observation_mode":{"const":"pixels_only"},"surface":{"const":"window"},
                         "allowed_methods":{"allOf":[
+                            {"contains":{"const":"recording_start"}},
+                            {"contains":{"const":"recording_state"}},
+                            {"contains":{"const":"recording_stop"}}
+                        ]}
+                    }}
+                }, {
+                    "if": {"required":["allow_recording","owned_browser_launch"],"properties":{"allow_recording":{"const":true}}},
+                    "then": {"properties":{
+                        "observation_mode":{"const":"semantic"},"surface":{"const":"browser"},"allowed_methods":{"allOf":[
                             {"contains":{"const":"recording_start"}},
                             {"contains":{"const":"recording_state"}},
                             {"contains":{"const":"recording_stop"}}

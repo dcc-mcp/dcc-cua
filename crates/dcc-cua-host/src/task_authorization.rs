@@ -343,6 +343,11 @@ pub struct TrustedTaskAuthorizationLease {
     pub allowed_browser_origins: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub browser_scope: Option<TrustedTaskAuthorizationBrowserScope>,
+    /// Whether the trusted target was launched by the owned-browser workflow.
+    /// This permits a separately authorized native recording of that exact
+    /// browser window while retaining semantic browser automation.
+    #[serde(default)]
+    pub owned_browser: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recording_output_dir: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -9,6 +9,7 @@ mod browser_activation_tests;
 mod capture_popup_tests;
 mod native_menu_tests;
 mod native_target_tests;
+mod owned_browser_recording_tests;
 mod pixel_drag_tests;
 use crate::action_confirmation::ConfirmationBinding;
 use crate::task_authorization::{
@@ -769,6 +770,7 @@ impl TrustedTaskAuthorizationHost for TaskAuthorizationHost {
             }],
             allowed_browser_origins: Vec::new(),
             browser_scope: None,
+            owned_browser: false,
             recording_output_dir: None,
             recording_audio_grant: None,
             capture_preparation: None,

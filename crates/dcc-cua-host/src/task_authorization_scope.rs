@@ -103,11 +103,48 @@ pub(crate) fn validate_grant_against_task_authorization(
             "capture preparation must exactly derive from its trusted pixels_only lease permission",
         ));
     }
+    if lease.owned_browser != grant.owned_browser_launch.is_some() {
+        return Err(browser_scope_denied(
+            "owned-browser authorization lease must match an owned_browser_launch grant",
+        ));
+    }
+    let recording_requested = grant.allow_recording
+        || grant.recording_output_dir.is_some()
+        || lease.recording_output_dir.is_some();
+    let browser_recording = lease.owned_browser
+        && grant.observation_mode == crate::TaskObservationMode::Semantic
+        && recording_requested;
     if (grant.recording_output_dir.is_some() || lease.recording_output_dir.is_some())
         && grant.observation_mode != crate::TaskObservationMode::PixelsOnly
+        && !browser_recording
     {
         return Err(browser_scope_denied(
             "trusted native recording output cannot authorize a semantic trajectory session",
+        ));
+    }
+    if browser_recording {
+        if !grant.allow_recording
+            || grant.showcase_output_dir.is_some()
+            || grant.recording_output_dir != lease.recording_output_dir
+            || lease.recording_output_dir.is_none()
+            || !["recording_start", "recording_state", "recording_stop"]
+                .iter()
+                .all(|required| {
+                    lease
+                        .allowed_host_methods
+                        .iter()
+                        .any(|method| method == required)
+                })
+        {
+            return Err(browser_scope_denied(
+                "owned-browser recording requires explicit permission, no automatic showcase output, an immutable output directory, and the complete recording lifecycle",
+            ));
+        }
+    } else if grant.observation_mode != crate::TaskObservationMode::PixelsOnly
+        && recording_requested
+    {
+        return Err(browser_scope_denied(
+            "semantic recording is only available for a trusted owned-browser target",
         ));
     }
     if lease
@@ -336,7 +373,14 @@ pub(crate) fn enforce_task_authorized_method(
         }
         host.require_latest_observation(&params.observation_id)?;
     }
-    if host.observation_mode == crate::TaskObservationMode::PixelsOnly
+    let owned_browser_semantic_recording = host.observation_mode
+        == crate::TaskObservationMode::Semantic
+        && host
+            .task_authorization
+            .as_ref()
+            .is_some_and(|lease| lease.owned_browser);
+    if (host.observation_mode == crate::TaskObservationMode::PixelsOnly
+        || owned_browser_semantic_recording)
         && let Request::RecordingStart { request, .. } = request
     {
         let directory = host
