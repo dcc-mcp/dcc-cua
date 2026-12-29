@@ -29,6 +29,7 @@ use windows::Win32::{
 
 mod pointer_route;
 mod process_slot;
+mod qt_savebits;
 mod wgc_overlay;
 pub use wgc_overlay::WgcOverlayMask;
 
@@ -641,10 +642,18 @@ pub(crate) fn occlusion_regions_excluding(
             continue;
         }
         if excluded_handles.contains(&window_handle) {
-            if let Some(included_clip) = crate::occlusion::intersection(bounds, capture_bounds) {
-                higher_included_bounds.push(included_clip);
+            // A one-pixel owned tool can be an empty Qt helper. Its inventory
+            // entry cannot hide a lower root or extend the target by one pixel.
+            if !matches!(bounds, [_, _, 1, 1]) {
+                if let Some(included_clip) = crate::occlusion::intersection(bounds, capture_bounds)
+                {
+                    higher_included_bounds.push(included_clip);
+                }
+                continue;
             }
-            continue;
+            if rectangles_intersect(bounds, target_bounds) {
+                continue;
+            }
         }
         if rectangles_intersect(bounds, capture_bounds) {
             let foreign_rect =
@@ -793,9 +802,37 @@ impl RootProofTraceEntry {
 pub(super) struct RootZOrderEnumeration {
     target_window_handle: u64,
     target_bounds: [i32; 4],
+    purpose: RootPurpose,
     roots: CompositedRoots,
     failure: Option<VisibleWindowCaptureError>,
     pub(super) trace: Option<Vec<RootProofTraceEntry>>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum RootPurpose {
+    #[default]
+    Inventory,
+    Coverage,
+}
+
+impl RootPurpose {
+    fn measured_entry(
+        self,
+        entry: CompositedRoot,
+        trace: Option<&mut RootProofTraceEntry>,
+        verify_empty_tool: impl FnOnce() -> bool,
+    ) -> CompositedRoot {
+        if entry.2 && (self == Self::Inventory || !verify_empty_tool()) {
+            return entry;
+        }
+        if let Some(trace) = trace {
+            // Popup proofs consume these bounds as coverage. Keep the actual
+            // Win32 rectangle for diagnostics, with no composited footprint.
+            trace.dwm_bounds = None;
+            trace.decision = RootProofDecision::Empty;
+        }
+        (entry.0, [0; 4], false)
+    }
 }
 
 const DCC_BUDDY_OVERLAY_CLASS: &str = "DCC.Buddy.Overlay.v1";
@@ -1097,12 +1134,11 @@ unsafe extern "system" fn collect_root_z_order(window: HWND, context: LPARAM) ->
             },
             || stable_empty_root_geometry(rect, || read_root_geometry_sample(window)),
         )?;
-        if !entry.2
-            && let Some(trace) = trace.as_mut()
-        {
-            trace.decision = RootProofDecision::Empty;
-        }
-        Ok(entry)
+        Ok(enumeration
+            .purpose
+            .measured_entry(entry, trace.as_mut(), || {
+                qt_savebits::verified_empty(window, enumeration.target_window_handle, rect)
+            }))
     })();
     if let (Some(entries), Some(trace)) = (enumeration.trace.as_mut(), trace) {
         entries.push(trace);
@@ -1141,21 +1177,35 @@ where
     (bounds[2] > 0 && bounds[3] > 0).then_some((window_handle, bounds, true))
 }
 
-type CompositedRoots = Vec<(u64, [i32; 4], bool)>;
+type CompositedRoot = (u64, [i32; 4], bool);
+type CompositedRoots = Vec<CompositedRoot>;
+type RootEnumerationResult = (
+    Result<CompositedRoots, VisibleWindowCaptureError>,
+    Vec<RootProofTraceEntry>,
+);
 
+// Popup membership and WGC stack comparisons need the complete inventory,
+// including owned helpers that contribute no pixels to the desktop crop.
 pub(super) unsafe fn enumerate_target_roots(
     target: HWND,
     rect: RECT,
     trace: bool,
-) -> (
-    Result<CompositedRoots, VisibleWindowCaptureError>,
-    Vec<RootProofTraceEntry>,
-) {
+) -> RootEnumerationResult {
+    unsafe { enumerate_roots(target, rect, trace, RootPurpose::Inventory) }
+}
+
+unsafe fn enumerate_roots(
+    target: HWND,
+    rect: RECT,
+    trace: bool,
+    purpose: RootPurpose,
+) -> RootEnumerationResult {
     let target_root = unsafe { root_or_self(target) };
     let target_window_handle = target_root.0 as usize as u64;
     let mut enumeration = RootZOrderEnumeration {
         target_window_handle,
         target_bounds: physical_root_bounds(rect).unwrap_or_default(),
+        purpose,
         trace: trace.then(Vec::new),
         ..Default::default()
     };
@@ -1217,7 +1267,7 @@ unsafe fn enumerate_proof(
     Result<(), VisibleWindowCaptureError>,
     Vec<RootProofTraceEntry>,
 ) {
-    let (roots, trace) = unsafe { enumerate_target_roots(target, rect, trace) };
+    let (roots, trace) = unsafe { enumerate_roots(target, rect, trace, RootPurpose::Coverage) };
     let bounds = physical_root_bounds(rect).unwrap_or_default();
     let proof = roots
         .and_then(|roots| {
@@ -1248,7 +1298,7 @@ unsafe fn target_redactions(
     target: HWND,
     rect: RECT,
 ) -> Result<Vec<[i32; 4]>, VisibleWindowCaptureError> {
-    let (roots, _) = unsafe { enumerate_target_roots(target, rect, false) };
+    let (roots, _) = unsafe { enumerate_roots(target, rect, false, RootPurpose::Coverage) };
     let mut regions = root_occlusion_regions(
         unsafe { root_or_self(target) }.0 as usize as u64,
         physical_root_bounds(rect).unwrap_or_default(),
