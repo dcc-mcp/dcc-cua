@@ -544,16 +544,13 @@ fn project_element(element: &Value) -> Value {
 }
 
 fn bounded_json(value: &Value) -> String {
-    let mut encoded = serde_json::to_string(value).unwrap_or_else(|_| "{}".to_owned());
-    if encoded.len() > 2_000 {
-        let mut boundary = 1_997;
-        while !encoded.is_char_boundary(boundary) {
-            boundary -= 1;
-        }
-        encoded.truncate(boundary);
-        encoded.push_str("...");
+    let encoded = value.to_string();
+    if encoded.len() <= 2_000 {
+        return encoded;
     }
-    encoded
+    // A partial JSON string can corrupt escapes and nested objects. Keep a
+    // small, parseable diagnostic without echoing unbounded field contents.
+    json!({"truncated": true, "original_bytes": encoded.len()}).to_string()
 }
 
 fn aggregate_status(outcomes: &[PredicateOutcome]) -> VerificationStatus {
@@ -580,6 +577,17 @@ fn parse_predicates(expect: Value) -> ComputerUseResult<Vec<StatePredicate>> {
         return Err(invalid(message));
     }
     for item in &predicates {
+        match (&item.window, &item.element) {
+            (Some(window), None) if window.exists.is_some() || window.bounds.is_some() => {}
+            (None, Some(element))
+                if element.selector.role.is_some() || element.selector.label_contains.is_some() => {
+            }
+            _ => {
+                return Err(invalid(
+                    "verify_state requires one nonempty window or element predicate".to_owned(),
+                ));
+            }
+        }
         if let Some(bounds) = item.window.as_ref().and_then(|w| w.bounds.as_ref())
             && (bounds.width <= 0.0
                 || bounds.height <= 0.0
@@ -665,68 +673,140 @@ impl ComputerUseSession {
             ));
         }
         let required = stable_samples.unwrap_or(if timeout == 0 { 1 } else { 2 });
-        let elements = predicates.iter().any(|p| p.element.is_some());
-        let started = tokio::time::Instant::now();
-        let deadline = started + Duration::from_millis(timeout);
-        let mut stability = Stability::default();
-        let (value, image) = loop {
-            self.require_current_upstream_session_for_evidence()?;
-            let target = self.require_observed_target_available().await?;
-            let mut tree = None;
-            let mut image = None;
-            if elements || include_screenshot {
-                self.require_observed_exact_window_observation_available()?;
-                let result = self.call_bound_tool("get_window_state", json!({
+        let (verification, interrupted_read) = poll_verification(
+            &predicates,
+            Duration::from_millis(timeout),
+            required,
+            self,
+            include_screenshot,
+        )
+        .await?;
+        if interrupted_read {
+            self.invalidate_action_observations();
+        }
+        Ok(verification)
+    }
+}
+
+trait VerificationReader {
+    async fn verification_sample(
+        &mut self,
+        elements: bool,
+        include_screenshot: bool,
+    ) -> ComputerUseResult<(ObservationSnapshot, Option<ComputerUseImage>)>;
+}
+
+impl VerificationReader for ComputerUseSession {
+    async fn verification_sample(
+        &mut self,
+        elements: bool,
+        include_screenshot: bool,
+    ) -> ComputerUseResult<(ObservationSnapshot, Option<ComputerUseImage>)> {
+        self.require_current_upstream_session_for_evidence()?;
+        let target = self.require_observed_target_available().await?;
+        let mut tree = None;
+        let mut image = None;
+        if elements || include_screenshot {
+            self.require_observed_exact_window_observation_available()?;
+            let result = self.call_bound_tool("get_window_state", json!({
                     "pid":target.pid, "window_id":target.window_id,
                     "include_accessibility_tree":elements, "include_screenshot":include_screenshot
                 })).await?;
-                self.require_observed_exact_window_observation_available()?;
-                let current = self.require_observed_target_available().await?;
-                if current.pid != target.pid
-                    || current.window_id != target.window_id
-                    || current.bounds != target.bounds
-                {
-                    return Err(ComputerUseError::new(
-                        ComputerUseErrorCode::StaleObservation,
-                        "the bound window changed during verification",
-                    ));
-                }
-                if elements && !result.degraded {
-                    tree = result
-                        .structured_json
-                        .as_deref()
-                        .and_then(|raw| serde_json::from_str(raw).ok());
-                }
-                if include_screenshot && let Some(item) = result.images.first() {
-                    let data = base64::engine::general_purpose::STANDARD
-                        .decode(&item.data_base64)
-                        .map_err(|error| {
-                            ComputerUseError::new(
-                                ComputerUseErrorCode::CaptureFailed,
-                                error.to_string(),
-                            )
-                        })?;
-                    image = Some(ComputerUseImage {
-                        data,
-                        mime_type: item.mime_type.clone(),
-                    });
-                }
+            self.require_observed_exact_window_observation_available()?;
+            let current = self.require_observed_target_available().await?;
+            if current.pid != target.pid
+                || current.window_id != target.window_id
+                || current.bounds != target.bounds
+            {
+                return Err(ComputerUseError::new(
+                    ComputerUseErrorCode::StaleObservation,
+                    "the bound window changed during verification",
+                ));
             }
-            let outcomes = evaluate_predicates(&predicates, &sample(&target, tree.as_ref()));
-            let stable = stability.observe(&outcomes, required);
-            if stable || timeout == 0 || tokio::time::Instant::now() >= deadline {
-                break (
-                    stability.finish(outcomes, stable, started.elapsed().as_millis() as u64),
-                    image,
-                );
+            if elements && !result.degraded {
+                tree = result
+                    .structured_json
+                    .as_deref()
+                    .and_then(|raw| serde_json::from_str(raw).ok());
             }
-            tokio::time::sleep_until(
-                deadline.min(tokio::time::Instant::now() + Duration::from_millis(100)),
-            )
-            .await;
-        };
-        Ok(ComputerUseVerification { value, image })
+            if include_screenshot && let Some(item) = result.images.first() {
+                let data = base64::engine::general_purpose::STANDARD
+                    .decode(&item.data_base64)
+                    .map_err(|error| {
+                        ComputerUseError::new(
+                            ComputerUseErrorCode::CaptureFailed,
+                            error.to_string(),
+                        )
+                    })?;
+                image = Some(ComputerUseImage {
+                    data,
+                    mime_type: item.mime_type.clone(),
+                });
+            }
+        }
+        Ok((sample(&target, tree.as_ref()), image))
     }
+}
+
+// A zero timeout means exactly one read without polling. All other budgets
+// include both native evidence acquisition and the delay between samples.
+async fn poll_verification(
+    predicates: &[StatePredicate],
+    timeout: Duration,
+    required: u64,
+    reader: &mut impl VerificationReader,
+    include_screenshot: bool,
+) -> ComputerUseResult<(ComputerUseVerification, bool)> {
+    use tokio::time::{Instant, sleep_until, timeout_at};
+    let started = Instant::now();
+    let deadline = started + timeout;
+    let elements = predicates.iter().any(|p| p.element.is_some());
+    let mut stability = Stability::default();
+    let mut last = None;
+    let mut interrupted_read = false;
+    let mut stable = false;
+    while timeout.is_zero() || Instant::now() < deadline {
+        let read = reader.verification_sample(elements, include_screenshot);
+        let (observation, image) = if timeout.is_zero() {
+            read.await?
+        } else {
+            match timeout_at(deadline, read).await {
+                Ok(result) => result?,
+                Err(_) => {
+                    interrupted_read = true;
+                    break;
+                }
+            }
+        };
+        let outcomes = evaluate_predicates(predicates, &observation);
+        // Even an immediately ready future can consume its budget before
+        // yielding. Do not count late evidence as a successful sample.
+        if !timeout.is_zero() && Instant::now() >= deadline {
+            interrupted_read = true;
+            break;
+        }
+        stable = stability.observe(&outcomes, required);
+        last = Some((outcomes, image));
+        if stable || timeout.is_zero() {
+            break;
+        }
+        sleep_until(deadline.min(Instant::now() + Duration::from_millis(100))).await;
+    }
+    let (outcomes, image) = if let (false, Some(completed)) = (interrupted_read, last) {
+        completed
+    } else {
+        let unknown = (0..predicates.len())
+            .map(|index| PredicateOutcome {
+                index: index as u64,
+                status: VerificationStatus::Unknown,
+                unknown_reason: Some(UnknownReason::ObservationUnavailable),
+                observed_json: None,
+            })
+            .collect();
+        (unknown, None)
+    };
+    let value = stability.finish(outcomes, stable, started.elapsed().as_millis() as u64);
+    Ok((ComputerUseVerification { value, image }, interrupted_read))
 }
 
 #[cfg(test)]
