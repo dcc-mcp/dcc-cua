@@ -954,7 +954,10 @@ def audit_ci_contract(
         reasons.append("workflow_yaml_invalid")
     if parsed_policy_steps != list(EXPECTED_POLICY_STEPS):
         reasons.append("ci_policy_steps_mapping_not_closed")
-    if parsed_plan != {"uses": "./.github/workflows/plan-checks.yml"}:
+    if parsed_plan != {
+        "if": "${{ github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:macos' }}",
+        "uses": "./.github/workflows/plan-checks.yml",
+    }:
         reasons.append("ci_plan_not_reviewed")
 
     def result() -> dict[str, object]:

@@ -91,6 +91,7 @@ jobs:
           done
 
   plan:
+    if: ${{ github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:macos' }}
     uses: ./.github/workflows/plan-checks.yml
 
   policy:
@@ -612,7 +613,7 @@ jobs:
   ci-result:
     name: CI result
     needs: [plan, policy, browser-extension, verify, e2e]
-    if: always()
+    if: always() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:macos')
     runs-on: ubuntu-latest
     timeout-minutes: 2
     steps:

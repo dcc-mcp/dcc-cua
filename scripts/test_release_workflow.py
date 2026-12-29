@@ -68,7 +68,7 @@ RELEASE_PLEASE_ACTION = (
     "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
 )
 CI_EXECUTABLE_SURFACE_SHA256 = (
-    "db864d0e937f8c99b40eae708ea3d9f134048205b84bd458442a3718432b4c1e"
+    "5b7facdb8e570dff4be831ac7144c266bbdf5f6d1d5267c78fde41baef65c1c2"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
 PYTHON_BYTECODE_SUFFIXES = {".pyc", ".pyo"}
@@ -347,7 +347,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
         ci = _RestrictedWorkflowYamlParser(CI_WORKFLOW.read_text(encoding="utf-8")).parse()
         summary = ci["jobs"]["ci-result"]
-        self.assertEqual(summary["if"], "always()")
+        self.assertEqual(
+            summary["if"],
+            "always() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:macos')",
+        )
         script = summary["steps"][0]["run"]["text"]
         bash = (shutil.which("bash", path=str(Path(os.environ.get("ProgramFiles", "C:/Program Files"),
                                                    "Git/bin"))) if os.name == "nt" else shutil.which("bash"))
