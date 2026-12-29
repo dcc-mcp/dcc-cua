@@ -116,3 +116,17 @@ class PlanCiLanesGitTests(unittest.TestCase):
                 self.assertEqual(self.plan(event, result), ("full", FULL))
             for base in ("", "0" * 40, "main"):
                 self.assertEqual(self.plan(event, docs, base), ("full", FULL))
+
+    def test_pr_macos_gating_respects_label_flag_and_keeps_push_and_macos_diffs(self):
+        release = ["Cargo.toml"]
+        mac = ["crates/dcc-cua-core/src/runtime/macos_pixels.rs"]
+        pr_no_label = plan_checks(release, "pull_request", run_macos=False)
+        self.assertEqual(pr_no_label["tier"], "full")
+        self.assertEqual(pr_no_label["matrix"]["include"], FULL[:2])
+        self.assertEqual(len(pr_no_label["blender"]["include"]), 2)
+        pr_labeled = plan_checks(release, "pull_request", run_macos=True)
+        self.assertEqual(pr_labeled["matrix"]["include"], FULL)
+        push_main = plan_checks(release, "push", run_macos=False)
+        self.assertEqual(push_main["matrix"]["include"], FULL)
+        pr_mac = plan_checks(mac, "pull_request", run_macos=False)
+        self.assertEqual(pr_mac["matrix"]["include"], FULL[2:])

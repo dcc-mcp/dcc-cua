@@ -117,11 +117,12 @@ EXPECTED_CI_TRIGGER = (
     "  push:",
     "    branches: [main]",
     "  pull_request:",
+    "    types: [opened, synchronize, reopened, labeled]",
     "  workflow_dispatch: {}",
 )
 EXPECTED_CI_PERMISSIONS = ("  actions: read", "  contents: read")
 EXPECTED_CI_CONCURRENCY = (
-    "  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}",
+    "  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}${{ (github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci:macos') && format('-noop-{0}', github.run_id) || '' }}",
     "  cancel-in-progress: true",
 )
 EXPECTED_POLICY_JOB_FIELDS = {
@@ -912,7 +913,7 @@ def _immutable_action_reference(action: str, *, repository_root: Path) -> bool:
             if path.resolve(strict=True) != path or not path.is_file():
                 return False
             digest = hashlib.sha256(path.read_text(encoding="utf-8").encode()).hexdigest()
-            return digest == "a016bcdc88f52bbb9e30cbfd4271f227d7422161272ddf1d57ff3b73f81959ec"
+            return digest == "618d3f29a96fd13834ac67089ec2f6d37aadec1cbf4cb5a759c0c00b29421a5e"
         except (OSError, ValueError, RuntimeError):
             return False
     if action.startswith("./"):

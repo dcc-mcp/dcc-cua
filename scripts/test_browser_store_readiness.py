@@ -1750,9 +1750,11 @@ jobs:
             "superseded_pr_checks_not_cancelled": workflow.replace(
                 "  cancel-in-progress: true", "  cancel-in-progress: false", 1
             ),
-            "missing_pull_request": workflow.replace("  pull_request:\n", "", 1),
+            "missing_pull_request": workflow.replace(
+                "  pull_request:\n    types: [opened, synchronize, reopened, labeled]\n", "", 1
+            ),
             "impossible_pull_request_branch": workflow.replace(
-                "  pull_request:\n",
+                "  pull_request:\n    types: [opened, synchronize, reopened, labeled]\n",
                 "  pull_request:\n    branches: [branch-that-cannot-be-main]\n",
                 1,
             ),
