@@ -340,6 +340,28 @@ async fn backend_selector_is_outside_the_task_granted_keyboard_envelope() {
 }
 
 #[rstest]
+#[case("C")]
+#[case("V")]
+#[tokio::test]
+async fn clipboard_access_alone_cannot_send_a_shortcut(#[case] key: &str) {
+    let (driver, mut sessions, channel) = synthetic_confirmation_session(false);
+    let host = sessions.windows.get_mut("session-1").unwrap();
+    host.allow_clipboard_read = true;
+    host.allow_clipboard_write = true;
+    let request = serde_json::from_value(json!({"method":"execute_action","params":{
+        "session_id":"session-1", "task_grant_id":"grant-1", "window_capability":"capability-1",
+        "observation_id":"observation-before-transition",
+        "action":keyboard_action("keyboard_shortcut", "ordinary_edit", &[key], &["CTRL"])
+    }}))
+    .unwrap();
+    let error = execute_with_default_security(&driver, &mut sessions, request)
+        .await
+        .unwrap_err();
+    assert_eq!(error_code(&error), "raw_input_not_granted");
+    assert_no_input_calls(&channel);
+}
+
+#[rstest]
 #[tokio::test]
 async fn approved_semantic_keyboard_shape_still_requires_the_raw_input_grant() {
     let (driver, mut sessions, channel) = synthetic_confirmation_session(false);

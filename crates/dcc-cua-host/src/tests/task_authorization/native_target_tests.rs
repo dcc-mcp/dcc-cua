@@ -61,6 +61,63 @@ fn native_scope(category: &str) -> TrustedTaskActionScope {
 }
 
 #[rstest]
+#[case("C")]
+#[case("V")]
+#[tokio::test]
+async fn pixel_shortcut_needs_its_own_exact_window_scope(#[case] key: &str) {
+    let host = pixel_input_host(&["keyboard_shortcut"]).await;
+    let mut action = json!({
+        "action":"keyboard_shortcut", "input_kind":"raw_input", "intent":"ordinary_edit",
+        "delivery_mode":"foreground", "keys":[key], "modifiers":["CTRL"]
+    });
+    let shortcut: HostAction = serde_json::from_value(action.clone()).unwrap();
+    host.require_pixels_input_grant("session-1", &shortcut)
+        .unwrap();
+    assert_eq!(
+        shortcut.safety_tier_for_route(None, Some(host.observation_mode)),
+        HostActionSafetyTier::ActionConfirmation
+    );
+    action["authorization_category"] = json!(shortcut.authorization_category(None));
+    let request = TrustedActionConfirmationRequest::for_bound_window_action_value(
+        ConfirmationBinding::window(
+            "session-1",
+            &host.task_grant_id,
+            &host.capability,
+            ConfirmationWindowIdentity {
+                process_id: 42,
+                window_handle: 77,
+            },
+            host.latest_observation_id.as_deref().unwrap(),
+            None,
+        ),
+        &shortcut.intent,
+        action,
+    )
+    .unwrap();
+    assert_eq!(
+        authorize_task_scoped_action(
+            host.task_authorization_host.as_deref(),
+            host.task_authorization.as_ref(),
+            &request,
+        )
+        .await,
+        TaskAuthorizationOutcome::Allowed
+    );
+    let press = pixel_input_host(&["keypress"]).await;
+    let mut without_raw = host;
+    without_raw.allow_raw_input = false;
+    for denied in [&press, &without_raw] {
+        assert!(matches!(
+            denied.require_pixels_input_grant("session-1", &shortcut),
+            Err(HostError::CodedProtocol {
+                code: HostProtocolErrorCode::TaskAuthorizationDenied,
+                ..
+            })
+        ));
+    }
+}
+
+#[rstest]
 #[case("credential", "execute_action", true)]
 #[case("account_access", "execute_action", true)]
 #[case("credential", "snapshot", false)]

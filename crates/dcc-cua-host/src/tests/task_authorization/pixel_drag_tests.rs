@@ -22,4 +22,13 @@ async fn pixel_drag_requires_its_own_live_exact_task_scope() {
             .require_pixels_input_grant("session-1", &action)
             .is_err()
     );
+    let file_drop = HostAction {
+        action: "file_drop".into(),
+        ..action
+    };
+    assert!(!TrustedTaskActionScope::NATIVE_ACTIONS.contains(&"file_drop"));
+    assert!(
+        host.require_pixels_input_grant("session-1", &file_drop)
+            .is_err()
+    );
 }

@@ -1316,7 +1316,10 @@ only that component's last transition. The stream deduplicates unchanged
 statuses without advancing the cursor while refreshing their sampled metadata,
 reports overflow with `resync_required`, and emits
 `target_minimized`/`target_restored` as well as input suspend/resume events.
-`foreground` is sampled target metadata, not a separate transition event.
+For a visible target, `target_foreground_lost` and `target_foreground_restored`
+report focus changes. In `pixels_only`, use `get_input_state` followed by
+`poll_session_events` with the latest sequence to wait without activating the
+window. Recheck the exact target and take a fresh snapshot before further input.
 A minimized target pauses every action with `automatic_input=false`. For a
 grant originally bound to an exact PID/HWND, an agent may explicitly request
 `change_window_state` with `operation: "restore_activate"`; this restores only
@@ -1380,9 +1383,9 @@ When a request ID is supplied, cancel it on the same connection with
 `find` filters the current accessibility tree by text, role, or element index
 and returns a fresh `accessibility_state_id`. `wait_for` is bounded to 30 seconds and supports `element_present`,
 `text_contains`, `text_equals`, `value_equals`, and `target_foreground`.
-The `target_foreground` condition polls native window state without moving the
-pointer or activating the window, so a user can temporarily take control and
-the agent can wait for an explicit safe continuation point. Resuming still
+In semantic sessions the `target_foreground` condition polls native window
+state without moving the pointer or activating the window. This lets the
+agent wait while the user has control. Resuming still
 requires a fresh observation and exact target revalidation. `launch_app` requires a non-empty `session_id`, `task_grant_id`, `application_label`, and
 `allow_app_launch: true`; `terminate_app` requires the separate
 `allow_app_terminate: true` grant and force-closes only the exact session target;
@@ -1513,6 +1516,17 @@ session/task/window capabilities, and the latest Host observation. Text and
 secret-value injection, sensitive intents, semantic controls classified above the task-grant tier,
 window or process scope changes, and non-foreground raw input keep their
 existing confirmation or refusal behavior.
+
+For Windows pixel tasks, grant `keyboard_shortcut` with `input_kind` and
+`authorization_category` both set to `raw_input` and `secret_input: false`.
+Use a single foreground `execute_action` with `keys: ["C"]` or `keys: ["V"]`
+and `modifiers: ["CTRL"]`. A `pixels_only` task returns `task_authorization_denied`
+when it lacks raw input permission or the exact shortcut scope. In a semantic
+session, a physical shortcut without raw input permission returns
+`raw_input_not_granted`. Clipboard access alone cannot authorize a shortcut.
+A native `drag` moves the pointer.
+The source application supplies any file data. See the
+[single-window file drag fixture](docs/windows-file-drag.md).
 
 For long-running automation, an embedding may instead collect explicit user
 input before the task and install a constructor-owned
