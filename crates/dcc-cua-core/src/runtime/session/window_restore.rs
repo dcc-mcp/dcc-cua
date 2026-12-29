@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(windows)]
+use dcc_cua_platform_windows::{ExactWindowNativeState, ExactWindowRestoreOutcome};
 
 #[cfg(windows)]
 fn restoration_failure(mut error: ComputerUseError, attempted: bool) -> ComputerUseError {
@@ -25,21 +27,35 @@ fn restoration_failure(mut error: ComputerUseError, attempted: bool) -> Computer
 
 #[cfg(windows)]
 async fn finalize_restoration<T>(
-    attempted: bool,
+    receipt: &ExactWindowRestoreOutcome,
     readback: impl Future<Output = ComputerUseResult<T>>,
-    final_check: impl FnOnce() -> ComputerUseResult<()>,
+    mut check_cancellation: impl FnMut() -> ComputerUseResult<()>,
+    mut read_native: impl FnMut() -> ComputerUseResult<ExactWindowNativeState>,
 ) -> ComputerUseResult<T> {
-    let value = readback
-        .await
-        .map_err(|error| restoration_failure(error, attempted))?;
-    final_check().map_err(|error| restoration_failure(error, attempted))?;
+    let failure = |error| restoration_failure(error, receipt.window_mutation_attempted);
+    let value = match readback.await {
+        Ok(value) => value,
+        Err(error) => {
+            check_cancellation().map_err(failure)?;
+            return Err(failure(error));
+        }
+    };
+    // Require the same restored foreground instance across the cancellation
+    // check. A stop during either read takes precedence over focus loss.
+    for _ in 0..2 {
+        let state = read_native();
+        check_cancellation().map_err(failure)?;
+        state
+            .and_then(|state| validate_restored_native_state(&receipt.state, &state))
+            .map_err(failure)?;
+    }
     Ok(value)
 }
 
 #[cfg(windows)]
 fn validate_restored_native_state(
-    expected: &dcc_cua_platform_windows::ExactWindowNativeState,
-    state: &dcc_cua_platform_windows::ExactWindowNativeState,
+    expected: &ExactWindowNativeState,
+    state: &ExactWindowNativeState,
 ) -> ComputerUseResult<()> {
     if state.instance != expected.instance
         || state.process_id != expected.process_id
@@ -175,7 +191,7 @@ impl ComputerUseSession {
 
         #[cfg(windows)]
         {
-            let target = finalize_restoration(receipt.window_mutation_attempted, async {
+            let refresh = async {
                 let target = self.require_observed_target_available().await?;
                 self.require_observed_input_available()?;
                 if target.pid != expected.pid || target.window_id != expected.window_id {
@@ -184,9 +200,6 @@ impl ComputerUseSession {
                         "the exact target identity changed during restore_activate",
                     ));
                 }
-                let state = dcc_cua_platform_windows::exact_window_native_state(expected.pid, expected.window_id)
-                    .map_err(|error| map_windows_window_mutation_error("validate restored native instance after refresh", error))?;
-                validate_restored_native_state(&receipt.state, &state)?;
                 if !target.is_foreground {
                     return Err(ComputerUseError::new(
                         ComputerUseErrorCode::InputFailed,
@@ -194,7 +207,25 @@ impl ComputerUseSession {
                     ));
                 }
                 Ok(target)
-            }, || cancellation.check()).await?;
+            };
+            let target = finalize_restoration(
+                &receipt,
+                refresh,
+                || cancellation.check(),
+                || {
+                    dcc_cua_platform_windows::exact_window_native_state(
+                        expected.pid,
+                        expected.window_id,
+                    )
+                    .map_err(|error| {
+                        map_windows_window_mutation_error(
+                            "validate restored native instance after refresh",
+                            error,
+                        )
+                    })
+                },
+            )
+            .await?;
             Ok(json!({
                 "success": true,
                 "automatic_input": false,

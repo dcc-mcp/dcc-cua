@@ -149,13 +149,18 @@ pub(crate) fn run_exact_restore_activate_sequence(
     }
     activate_available()?;
     activate()?;
-    let final_state = read()?;
-    validate_instance(target, expected, &final_state)?;
+    let activated = read()?;
+    validate_instance(target, expected, &activated)?;
+    // Let an explicit stop take precedence over focus loss. Reject a takeover
+    // on either side of the gate without trying to reacquire the foreground.
     activate_available()?;
-    if final_state.minimized
-        || final_state.maximized
-        || !final_state.visible
-        || !final_state.foreground
+    let final_state = read();
+    activate_available()?;
+    let final_state = final_state?;
+    validate_instance(target, expected, &final_state)?;
+    if [&activated, &final_state]
+        .into_iter()
+        .any(|state| state.minimized || state.maximized || !state.visible || !state.foreground)
     {
         return Err(UiaError::OperationFailed(
             "the exact target did not finish restored, visible, and foreground".into(),

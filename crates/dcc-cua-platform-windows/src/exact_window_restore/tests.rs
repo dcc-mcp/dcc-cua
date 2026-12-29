@@ -197,12 +197,14 @@ fn restore_deadline_is_bounded_without_repeat_dispatch_or_activation(
 }
 
 #[rstest]
-#[case(1, 0)]
-#[case(2, 0)]
-#[case(3, 1)]
+#[case(1, 0, true)]
+#[case(2, 0, true)]
+#[case(3, 1, true)]
+#[case::stop_and_focus_loss(3, 1, false)]
 fn activation_stop_gate_prevents_remaining_mutations(
     #[case] fail_at: u32,
     #[case] activations: u32,
+    #[case] foreground: bool,
 ) {
     let checks = Cell::new(0);
     let dispatches = Cell::new(0);
@@ -226,7 +228,7 @@ fn activation_stop_gate_prevents_remaining_mutations(
         || {
             dispatches.set(dispatches.get() + 1);
             let mut value = current.get();
-            value.foreground = true;
+            value.foreground = foreground;
             current.set(value);
             Ok(())
         },
@@ -439,6 +441,77 @@ fn activation_final_race_never_confirms_normal_state(#[case] change: &str) {
 }
 
 #[rstest]
+#[case("creation")]
+#[case("thread")]
+#[case("class")]
+#[case("owner")]
+#[case("pid")]
+#[case("hwnd")]
+#[case("hidden")]
+#[case("minimized")]
+#[case("maximized")]
+#[case("foreground")]
+#[case("unavailable")]
+#[case("dpi")]
+fn activation_uses_the_exact_state_after_the_last_gate(#[case] change: &str) {
+    let current = Cell::new(state());
+    let activated = Cell::new(false);
+    let read_failed = Cell::new(false);
+    let result = run_exact_restore_activate_sequence(
+        UiaTarget {
+            process_id: 42,
+            window_handle: 99,
+        },
+        || Ok(()),
+        || {
+            if activated.get() {
+                let mut value = current.get();
+                match change {
+                    "creation" => value.instance.process_creation_time_100ns += 1,
+                    "thread" => value.instance.window_thread_id += 1,
+                    "class" => value.instance.window_class_hash += 1,
+                    "owner" => value.instance.owner_window_handle += 1,
+                    "pid" => value.process_id += 1,
+                    "hwnd" => value.window_handle += 1,
+                    "unavailable" => read_failed.set(true),
+                    "hidden" => value.visible = false,
+                    "minimized" => value.minimized = true,
+                    "maximized" => value.maximized = true,
+                    "foreground" => value.foreground = false,
+                    "dpi" => value.dpi = 144,
+                    _ => unreachable!(),
+                }
+                current.set(value);
+            }
+            Ok(())
+        },
+        || {
+            if read_failed.get() {
+                return Err(UiaError::OperationFailed("native read failed".into()));
+            }
+            Ok(current.get())
+        },
+        || panic!("normal window needs no restore"),
+        || {
+            activated.set(true);
+            current.set(ExactWindowNativeState {
+                foreground: true,
+                ..state()
+            });
+            Ok(())
+        },
+        || panic!("no retry after activation"),
+    );
+    match change {
+        "dpi" => assert_eq!(result.unwrap().dpi, 144),
+        "hidden" | "minimized" | "maximized" | "foreground" | "unavailable" => {
+            assert!(matches!(result, Err(UiaError::OperationFailed(_))));
+        }
+        _ => assert!(matches!(result, Err(UiaError::InvalidTarget(_)))),
+    }
+}
+
+#[rstest]
 #[case(5, 1)]
 #[case(6, 1)]
 #[case(7, 2)]
@@ -485,4 +558,51 @@ fn stop_between_minimized_and_maximized_stages_preserves_actual_dispatch_receipt
             UiaError::PermissionDenied(_)
         ))
     ));
+}
+
+#[rstest]
+#[case(false)]
+#[case(true)]
+fn stop_during_final_read_takes_priority_over_native_failure(#[case] fail: bool) {
+    let activated = Cell::new(false);
+    let stopped = Cell::new(false);
+    let reads = Cell::new(0usize);
+    let result = run_exact_restore_activate_sequence(
+        UiaTarget {
+            process_id: 42,
+            window_handle: 99,
+        },
+        || Ok(()),
+        || {
+            if stopped.get() {
+                Err(UiaError::PermissionDenied("stopped".into()))
+            } else {
+                Ok(())
+            }
+        },
+        || {
+            let mut value = state();
+            if activated.get() {
+                reads.set(reads.get() + 1);
+                if reads.get() == 2 {
+                    stopped.set(true);
+                    if fail {
+                        return Err(UiaError::OperationFailed("read failed".into()));
+                    }
+                    value.foreground = false;
+                } else {
+                    value.foreground = true;
+                }
+            }
+            Ok(value)
+        },
+        || panic!("normal window needs no restore"),
+        || {
+            assert!(!activated.replace(true));
+            Ok(())
+        },
+        || {},
+    );
+    assert!(matches!(result, Err(UiaError::PermissionDenied(_))));
+    assert_eq!(reads.get(), 2);
 }
