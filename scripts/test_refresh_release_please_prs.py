@@ -47,6 +47,41 @@ def run(
     return result
 
 
+class ReleaseNotesTests(unittest.TestCase):
+    def test_normalize_pending_native_notes_only(self):
+        from scripts.normalize_release_notes import normalize
+
+        repo = "dcc-mcp/dcc-cua"
+        url = f"https://github.com/{repo}"
+        menu_link = f"[#32768]({url}/issues/32768)"
+        commit = f"([abcd123]({url}/commit/abcd123))"
+        plain = f"* fix focus {commit}"
+        linked = f"* fix focus ([#47]({url}/issues/47)) {commit}"
+        distinct = f"* fix focus ([#48]({url}/issues/48)) {commit}"
+        menu = f"* **windows:** child {menu_link} menu owners {commit}"
+        previous = f"## [1.0.0]({url}/compare/v0...v1)\r\n{menu}\r\n"
+        current = "\r\n".join([
+            f"## [1.1.0]({url}/compare/v1...v1.1.0)",
+            "### Fixes", plain, linked, distinct, plain, menu,
+            "* manual note", "* manual note",
+            "### Other", plain, plain, "",
+        ])
+        original = current + previous
+        result = normalize(original, "1.1.0", repo)
+        self.assertEqual(result.count(plain), 1)
+        self.assertEqual(result.count(linked), 1)
+        self.assertIn(distinct, result)
+        self.assertIn("child `#32768` menu owners", result)
+        self.assertIn("* manual note\r\n* manual note", result)
+        self.assertTrue(result.endswith(previous))
+        self.assertEqual(normalize(result, "1.1.0", repo), result)
+        self.assertEqual(normalize(original, "2.0.0", repo), original)
+        self.assertEqual(normalize(original, "1.1.0", "other/repo"), original)
+
+        body = f"Release 1.1.0\n---\n{current}---\n{menu}\n"
+        self.assertTrue(normalize(body, "1.1.0", repo).endswith(f"---\n{menu}\n"))
+
+
 class RefreshReleasePleasePrsTests(unittest.TestCase):
     def setUp(self) -> None:
         self.temporary_directory = tempfile.TemporaryDirectory()
@@ -81,6 +116,17 @@ with open(os.environ["FAKE_GH_LOG"], "a", encoding="utf-8") as log:
 
 if sys.argv[1:3] == ["pr", "list"]:
     print(os.environ["FAKE_GH_PULL_REQUESTS"])
+    raise SystemExit(0)
+if sys.argv[1:3] == ["pr", "view"]:
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    with open(os.environ["FAKE_GH_LOG"] + ".notes", encoding="utf-8") as f:
+        print(json.dumps(dict(state="OPEN", headRefOid=head, body=f.read())))
+    raise SystemExit(0)
+if sys.argv[1:3] == ["pr", "edit"]:
+    path = sys.argv[sys.argv.index("--body-file") + 1]
+    with open(path, encoding="utf-8") as source:
+        with open(os.environ["FAKE_GH_LOG"] + ".edited", "w", encoding="utf-8") as out:
+            out.write(source.read())
     raise SystemExit(0)
 if sys.argv[1] == "api":
     query = dict(arg.split("=", 1) for arg in sys.argv[2:] if "=" in arg)
@@ -244,6 +290,43 @@ raise SystemExit(64)
             for line in self.git_trace.read_text(encoding="utf-8").splitlines()
             if (event := json.loads(line)).get("event") == "start"
         ]
+
+    def test_native_refresh_normalizes_the_committed_notes_and_pr_body(self) -> None:
+        scripts = self.seed / "scripts"
+        scripts.mkdir()
+        (scripts / "sync-cargo-workspace-version.ps1").write_text(
+            "param([string]$Version)\nSet-Content Cargo.toml $Version\nSet-Content Cargo.lock $Version\n",
+            encoding="utf-8",
+        )
+        self._git(self.seed, "add", "scripts/sync-cargo-workspace-version.ps1")
+        self.base_commit = self._advance_main()
+        self._git(self.seed, "checkout", "-b", NATIVE_BRANCH)
+        url = "https://github.com/dcc-mcp/dcc-cua"
+        heading = f"## [1.5.7]({url}/compare/v1.5.6...v1.5.7)\n"
+        bullet = f"* child [#32768]({url}/issues/32768) menu ([abcd123]({url}/commit/abcd123))\n"
+        notes = heading + bullet + bullet
+        (self.seed / "CHANGELOG.md").write_text(notes, encoding="utf-8")
+        (self.seed / "version.txt").write_text("1.5.7\n", encoding="utf-8")
+        (self.seed / ".release-please-manifest.json").write_text(
+            json.dumps({".": "1.5.7", "browser-extension/chrome": "0.2.0"}), encoding="utf-8"
+        )
+        self._git(self.seed, "commit", "-am", "chore: release native fixture")
+        self._git(self.seed, "push", "origin", NATIVE_BRANCH)
+        self._shallow_detached_checkout(self.base_commit)
+        Path(str(self.gh_log) + ".notes").write_text(
+            ":robot: I have created a release *beep* *boop*\n---\n" + notes + "---\nfooter",
+            encoding="utf-8",
+        )
+        result = self._run_refresh(
+            [{"number": 210, "headRefName": NATIVE_BRANCH}], ci_mode="dispatch"
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        committed = self._git(
+            self.root, "--git-dir", str(self.origin), "show", f"{NATIVE_BRANCH}:CHANGELOG.md"
+        ).stdout
+        edited = Path(str(self.gh_log) + ".edited").read_text(encoding="utf-8")
+        self.assertEqual(committed.count("child `#32768` menu"), 1)
+        self.assertEqual(edited, "Release 1.5.7\n---\n" + committed + "---\nfooter")
 
     def test_shallow_existing_release_branch_fetches_and_binds_exact_main(self) -> None:
         self._shallow_detached_checkout(self.base_commit)
