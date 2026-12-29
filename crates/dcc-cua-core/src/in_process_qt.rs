@@ -615,6 +615,12 @@ impl InProcessQtRegistry {
                 ));
             }
             let previous_gen = entry.capability.target.document_generation;
+            if document_generation < previous_gen {
+                return Err(ComputerUseError::new(
+                    ComputerUseErrorCode::StaleObservation,
+                    "in-process Qt document generation moved backwards",
+                ));
+            }
             let generation_changed = document_generation != previous_gen;
             entry.capability.target.document_generation = document_generation;
             entry.capability.readiness = readiness;
@@ -640,6 +646,25 @@ impl InProcessQtRegistry {
                 };
                 while let Some(cmd) = entry.pending.pop_front() {
                     resolve_command_with_failure(cmd, failure, message.clone(), None);
+                }
+            } else if !entry.pending.is_empty() {
+                // A widget can be replaced while its document stays open. A
+                // dispatched command remains pending until its reply arrives.
+                let pending = std::mem::take(&mut entry.pending);
+                for cmd in pending {
+                    let mut matches = entry.widgets.iter().filter(|widget| {
+                        widget.identity.widget_path == cmd.request.widget.widget_path
+                    });
+                    if matches.next() == Some(&cmd.descriptor) && matches.next().is_none() {
+                        entry.pending.push_back(cmd);
+                    } else {
+                        resolve_command_with_failure(
+                            cmd,
+                            InProcessQtFailure::InvalidBinding,
+                            "in-process Qt widget changed before capture completed".into(),
+                            None,
+                        );
+                    }
                 }
             }
             let event = InProcessQtDocumentLoadEvent {

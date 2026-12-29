@@ -91,6 +91,89 @@ fn discovery_reflects_live_hook_absence_and_presence_without_files() {
 }
 
 #[rstest]
+#[case("removed")]
+#[case("recreated")]
+#[case("resized")]
+#[case("ambiguous")]
+fn same_document_refresh_invalidates_only_changed_widget_commands(#[case] change: &str) {
+    let registry = InProcessQtRegistry::new();
+    let viewport = sample_widget("Main/Viewport", Some("viewport"), 1);
+    let panel = sample_widget("Main/Panel", Some("panel"), 1);
+    let handle = registry
+        .register_capture_hook(sample_registration(
+            InProcessQtReadiness::Ready,
+            4,
+            vec![viewport.clone(), panel.clone()],
+        ))
+        .unwrap();
+    let enqueue = |name: &str| {
+        registry
+            .enqueue_capture(
+                4242,
+                9001,
+                &InProcessQtWidgetSelector {
+                    widget_path: None,
+                    object_name: Some(name.to_owned()),
+                    expected_widget_generation: Some(1),
+                },
+                Some(2_000),
+            )
+            .unwrap()
+    };
+    let (_, _, _, mut stale) = enqueue("viewport");
+    let (panel_id, _, _, _panel_rx) = enqueue("panel");
+    let dequeue = || {
+        registry
+            .try_dequeue_command(handle.hook_id(), handle.hook_secret())
+            .unwrap()
+            .unwrap()
+    };
+    let dispatched = dequeue();
+    let mut updated = vec![panel];
+    match change {
+        "removed" => {}
+        "recreated" => updated.push(sample_widget("Main/Viewport", Some("viewport"), 2)),
+        "resized" => updated.push(QtWidgetDescriptor {
+            geometry: [0, 0, 8, 8],
+            ..viewport
+        }),
+        "ambiguous" => updated.extend([viewport.clone(), viewport]),
+        _ => unreachable!(),
+    }
+    registry
+        .notify_document_load(
+            handle.hook_id(),
+            handle.hook_secret(),
+            1,
+            InProcessQtReadiness::Ready,
+            updated,
+        )
+        .unwrap();
+    assert_eq!(
+        stale.try_recv().unwrap().unwrap_err().code,
+        ComputerUseErrorCode::StaleObservation
+    );
+    assert_eq!(dequeue().command_id, panel_id);
+    let late = registry
+        .complete_command(
+            handle.hook_id(),
+            handle.hook_secret(),
+            InProcessQtAdapterResult {
+                command_id: dispatched.command_id,
+                target: dispatched.request.target,
+                widget: dispatched.request.widget,
+                bgra: Some(informative_bgra(4, 4)),
+                width: 4,
+                height: 4,
+                failure: None,
+                failure_message: None,
+            },
+        )
+        .unwrap_err();
+    assert_eq!(late.code, ComputerUseErrorCode::StaleObservation);
+}
+
+#[rstest]
 fn document_load_callbacks_and_generation_change_invalidate_stale_commands() {
     let registry = InProcessQtRegistry::new();
     let handle = registry
@@ -131,6 +214,17 @@ fn document_load_callbacks_and_generation_change_invalidate_stale_commands() {
         )
         .unwrap();
     assert_eq!(invoked, 1);
+    assert_eq!(seen_generation.load(Ordering::SeqCst), 2);
+    let stale = registry
+        .notify_document_load(
+            handle.hook_id(),
+            handle.hook_secret(),
+            1,
+            InProcessQtReadiness::Ready,
+            vec![],
+        )
+        .unwrap_err();
+    assert_eq!(stale.code, ComputerUseErrorCode::StaleObservation);
     assert_eq!(seen_generation.load(Ordering::SeqCst), 2);
 
     let err = rx
