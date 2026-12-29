@@ -68,7 +68,7 @@ RELEASE_PLEASE_ACTION = (
     "googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7"
 )
 CI_EXECUTABLE_SURFACE_SHA256 = (
-    "a4d10282ed93411011392f3b5e2138373a7eb8ac9a5d6231f06b7a449def2f2f"
+    "5b7facdb8e570dff4be831ac7144c266bbdf5f6d1d5267c78fde41baef65c1c2"
 )
 VERIFY_TIMEOUT = "${{ matrix.verify_job_minutes }}"
 PYTHON_BYTECODE_SUFFIXES = {".pyc", ".pyo"}
@@ -347,7 +347,10 @@ class ReleaseWorkflowTests(unittest.TestCase):
 
         ci = _RestrictedWorkflowYamlParser(CI_WORKFLOW.read_text(encoding="utf-8")).parse()
         summary = ci["jobs"]["ci-result"]
-        self.assertEqual(summary["if"], "always()")
+        self.assertEqual(
+            summary["if"],
+            "always() && (github.event_name != 'pull_request' || github.event.action != 'labeled' || github.event.label.name == 'ci:macos')",
+        )
         script = summary["steps"][0]["run"]["text"]
         bash = (shutil.which("bash", path=str(Path(os.environ.get("ProgramFiles", "C:/Program Files"),
                                                    "Git/bin"))) if os.name == "nt" else shutil.which("bash"))
@@ -1877,7 +1880,15 @@ class ReleaseWorkflowTests(unittest.TestCase):
                 parsed = _RestrictedWorkflowYamlParser(
                     path.read_text(encoding="utf-8")
                 ).parse()
-                self.assertEqual(parsed["concurrency"]["group"], prefix + identity)
+                expected_group = prefix + identity
+                if path == CI_WORKFLOW:
+                    expected_group += (
+                        "${{ (github.event_name == 'pull_request'"
+                        " && github.event.action == 'labeled'"
+                        " && github.event.label.name != 'ci:macos')"
+                        " && format('-noop-{0}', github.run_id) || '' }}"
+                    )
+                self.assertEqual(parsed["concurrency"]["group"], expected_group)
                 self.assertEqual(parsed["concurrency"]["cancel-in-progress"], "true")
                 push = parsed["on"]["push"]
                 self.assertEqual(set(push), {"branches"})

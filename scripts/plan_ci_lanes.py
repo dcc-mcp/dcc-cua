@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -55,7 +56,7 @@ def is_document(path: str) -> bool:
     return DOC_NAME.fullmatch(path) is not None
 
 
-def plan_checks(paths: list[str], event: str) -> dict:
+def plan_checks(paths: list[str], event: str, *, run_macos: bool | None = None) -> dict:
     platforms = set()
     browser = False
     mac_specific = False
@@ -91,6 +92,10 @@ def plan_checks(paths: list[str], event: str) -> dict:
     else:
         tier = "browser" if browser else "docs"
     native = [lane for lane in FULL if lane["platform"].split("-")[0] in platforms]
+    # Gate macOS runners on PRs behind the ci:macos label unless the diff is macOS-specific.
+    # Push to main, workflow_dispatch, and ci:macos-labeled PRs keep macOS enabled.
+    if event == "pull_request" and run_macos is False and not mac_specific:
+        native = [lane for lane in native if lane["platform"].split("-")[0] != "macos"]
     # Keep the existing PR split for portable Rust code. macOS-specific diffs,
     # release/build inputs, unknowns and pushes retain all selected architectures.
     portable_pr = event == "pull_request" and not full and not mac_specific
@@ -148,7 +153,8 @@ def check_documents(paths: list[str]) -> None:
 def main(event: str, base: str, head: str) -> None:
     paths = changed_paths(event, base, head)
     check_documents(paths)
-    plan = plan_checks(paths, event)
+    run_macos = os.environ.get("CI_RUN_MACOS", "true").lower() != "false"
+    plan = plan_checks(paths, event, run_macos=run_macos)
     for key, value in plan.items():
         encoded = value if isinstance(value, str) else json.dumps(value, separators=(",", ":"))
         print(f"{key}={encoded}")

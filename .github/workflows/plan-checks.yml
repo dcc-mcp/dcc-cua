@@ -45,6 +45,7 @@ jobs:
         shell: bash
         env:
           CI_EVENT_NAME: ${{ github.event_name }}
+          CI_RUN_MACOS: ${{ github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'ci:macos') }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || (!github.event.forced && github.event.before) || '' }}
           SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: |
