@@ -7,12 +7,13 @@ this contract with `scripts/test_sdk_dependency_contract.py`.
 
 ## Upstream synchronization status
 
-The eight Cua packages use [the 0.88.0 compatibility revision](https://github.com/loonghao/cua/commit/826e9247fe10e24f0cb1ece6a9a628b0ab1d74b4)
-on top of [official main](https://github.com/trycua/cua/commit/8491a87d27be556a7d266a59b9b9ddfd98c861a2).
+The eight Cua packages use [the 0.88.0 compatibility revision](https://github.com/loonghao/cua/commit/d6b674dd652fe24f49423ea2b477f11fb640ff35)
+on top of [official main](https://github.com/trycua/cua/commit/e756070a3a6c160be434c94c3d7144ddfa33c977).
 The mirror preserves its disabled SDK and Swift schedules. The compatibility
 branch adds guarded Windows key and touch entry points, exposes the existing
 virtual-desktop mapper and retains the opaque cursor identity needed for
-capture exclusion. It does not include pending upstream contributions.
+capture exclusion. The baseline includes [the fullscreen DXGI optimization](https://github.com/trycua/cua/pull/11092).
+Open input and JPEG contributions remain outside the pin.
 
 Contract 0.12.0 separates hover from click. Move requests use hover without
 a button, retaining the existing window and coordinate guards. The native
