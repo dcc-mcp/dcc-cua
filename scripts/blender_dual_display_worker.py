@@ -77,7 +77,10 @@ class NativeWorker:
             self.shot = self.check_snapshot(reply["post_snapshot"])
             self.from_post = True
         else:
-            self.snapshot()
+            # Save may still be repainting or holding a transient window.
+            # Invalidate the input token until Blender acknowledges the F5 fence.
+            self.shot = None
+            self.from_post = False
         return start, end
 
     def sequence(self, keys, *, save=False):
@@ -92,6 +95,8 @@ class NativeWorker:
                 state = read_json(path)
                 if (state.get("request") == token and state.get("pid") == self.binding["pid"]
                         and state.get("document") == str(self.lane / "manual.blend")):
+                    if save:
+                        self.snapshot()
                     return state
             time.sleep(0.02)
         raise RuntimeError("The application did not confirm the input fence")

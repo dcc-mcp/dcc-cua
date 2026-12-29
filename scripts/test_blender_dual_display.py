@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import blender_dual_display as dual
 from private_x11 import stop_owned
 import test_blender_workflows as workflows
-from blender_dual_display_worker import verify_events, wait_pointer_events
+from blender_dual_display_worker import NativeWorker, verify_events, wait_pointer_events
 
 
 BINDINGS = {worker: dict(provider="dcc-cua", runtime="fixture", pid=100 + index,
@@ -27,6 +27,42 @@ def phase(mode):
         target=BINDINGS[worker], started=100 + index * (200 if mode == "serial" else 1),
         ended=200 + index * (200 if mode == "serial" else 1), status="passed",
         objects=sorted(dual.expected_inventory(worker, 0))) for index, worker in enumerate(dual.WORKERS)])
+
+
+class SaveFenceTests(unittest.TestCase):
+    def test_save_waits_for_the_matching_document_before_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lane = Path(directory)
+            worker = NativeWorker(None, BINDINGS["alpha"], lane)
+            worker.shot = {"observation_id": "before"}
+            worker.from_post = True
+            order = []
+
+            def send(method, params):
+                order.append(method)
+                if method == "execute_action":
+                    self.assertFalse(params["capture_after"])
+                    self.assertEqual(params["action"]["keys"], ["CTRL+S", "F5"])
+                    return {"status": "succeeded", "result": {"delivery": {
+                        "post_dispatch_validated": True, "key_sequence_timing": {"steps": 2}}}}
+                self.assertEqual(method, "snapshot")
+                return {"observation_id": "after", "observation": {
+                    "process_id": worker.binding["pid"], "window_handle": worker.binding["hwnd"]}}
+
+            def receipt(_):
+                self.assertIsNone(worker.shot)
+                order.append("receipt")
+                return {"request": (lane / "request").read_text(encoding="utf-8"),
+                        "pid": worker.binding["pid"],
+                        "document": str(lane / ("old.blend" if len(order) == 2 else "manual.blend"))}
+
+            (lane / "scene.json").touch()
+            worker.call = send
+            with mock.patch("blender_dual_display_worker.read_json", side_effect=receipt):
+                worker.sequence(["CTRL+S"], save=True)
+            self.assertEqual(order, ["execute_action", "receipt", "receipt", "snapshot"])
+            self.assertEqual(worker.shot["observation_id"], "after")
+            self.assertFalse(worker.from_post)
 
 
 class SceneReadbackTests(unittest.TestCase):
