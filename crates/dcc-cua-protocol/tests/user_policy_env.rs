@@ -1,6 +1,7 @@
 use dcc_cua_protocol::user_policy::{
     PolicyDecision, PolicyEnforcementMode, PolicyRequest, UserPolicyConfig, UserPolicyEngine,
 };
+use rstest::rstest;
 use std::{
     fs,
     process::Command,
@@ -12,7 +13,7 @@ const CUA: &str = "DCC_CUA_POLICY_ENFORCEMENT";
 const DCC_MCP: &str = "DCC_MCP_POLICY_ENFORCEMENT";
 const CUEMESH: &str = "CUEMESH_POLICY_ENFORCEMENT";
 
-#[test]
+#[rstest]
 fn read_policy_in_isolated_child() {
     let Some(expected) = std::env::var_os(CHILD) else {
         return;
@@ -38,7 +39,7 @@ fn read_policy_in_isolated_child() {
     );
 }
 
-#[test]
+#[rstest]
 fn policy_environment_is_owned_by_cua() {
     let dir = std::env::temp_dir().join(format!(
         "dcc-cua-policy-env-{}-{}",
