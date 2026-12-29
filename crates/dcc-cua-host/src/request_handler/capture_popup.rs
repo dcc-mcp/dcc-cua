@@ -4,28 +4,42 @@ use agent_buddy_client::BuddyClient;
 use super::buddy::{self, ObserveGuard, OverlayYieldGuard};
 use super::*;
 
-pub(super) async fn capture_snapshot(
-    host: &mut HostSession,
-    session_id: &str,
-    selected: &[u64],
-    capture_diagnostics: bool,
-    max_nodes: u32,
-    max_depth: u32,
-    buddy_client: &BuddyClient,
-) -> Result<(ComputerUseScreenshot, Vec<ComputerUseScreenshot>, Value), HostError> {
-    timed(
-        Phase::Snapshot,
-        capture_snapshot_inner(
-            host,
-            session_id,
-            selected,
-            capture_diagnostics,
-            max_nodes,
-            max_depth,
-            buddy_client,
-        ),
-    )
-    .await
+pub(crate) type CapturedSnapshot = (ComputerUseScreenshot, Vec<ComputerUseScreenshot>, Value);
+
+pub(crate) struct CaptureRequest<'a> {
+    pub host: &'a mut HostSession,
+    pub session_id: &'a str,
+    pub selected: &'a [u64],
+    pub capture_diagnostics: bool,
+    pub max_nodes: u32,
+    pub max_depth: u32,
+    pub buddy_client: &'a BuddyClient,
+}
+
+// Only frame acquisition varies. Admission, evidence renewal and final
+// authorization always run inside the same request handler.
+pub(crate) trait SnapshotSource {
+    async fn capture(self, request: CaptureRequest<'_>) -> Result<CapturedSnapshot, HostError>;
+}
+
+pub(super) struct WindowCapture;
+
+impl SnapshotSource for WindowCapture {
+    async fn capture(self, request: CaptureRequest<'_>) -> Result<CapturedSnapshot, HostError> {
+        timed(
+            Phase::Snapshot,
+            capture_snapshot_inner(
+                request.host,
+                request.session_id,
+                request.selected,
+                request.capture_diagnostics,
+                request.max_nodes,
+                request.max_depth,
+                request.buddy_client,
+            ),
+        )
+        .await
+    }
 }
 
 async fn capture_snapshot_inner(

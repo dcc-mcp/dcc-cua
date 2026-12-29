@@ -2,7 +2,7 @@ pub(crate) mod action_batch;
 mod action_sequence;
 mod browser_activation;
 pub(crate) mod buddy;
-mod capture_popup;
+pub(crate) mod capture_popup;
 use super::*;
 use crate::request_contract::*;
 use zeroize::Zeroize;
@@ -25,15 +25,24 @@ pub(super) use evidence_epoch::*;
 pub(super) use request_timing::handle_request_with_security_services;
 pub(crate) use session_helpers::*;
 
-async fn handle_request_inner(
+pub(crate) struct SnapshotIo<'a, S> {
+    pub transport: &'a mut Option<SnapshotTransport>,
+    pub source: S,
+}
+
+pub(crate) async fn handle_request_inner(
     driver: &ComputerUseDriver,
     security_services: &HostSecurityServices,
     connection: &mut ConnectionSessions,
-    snapshot_transport: &mut Option<SnapshotTransport>,
+    snapshots: SnapshotIo<'_, impl capture_popup::SnapshotSource>,
     desktop_shared_image: &mut Option<SharedImage>,
     cancellation_registry: &CancellationRegistry,
     request: Request,
 ) -> Result<(Value, Option<Vec<u8>>), HostError> {
+    let SnapshotIo {
+        transport: snapshot_transport,
+        source,
+    } = snapshots;
     if let Request::Hello(params) = &request {
         if snapshot_transport.is_some() {
             return Err(HostError::Protocol(
@@ -1204,16 +1213,17 @@ async fn handle_request_inner(
             } else {
                 None
             };
-            let (screenshot, overlays, mut popup_observation) = capture_popup::capture_snapshot(
-                host,
-                &session_id,
-                &native_capture_popup_window_handles,
-                capture_diagnostics,
-                max_nodes,
-                max_depth,
-                buddy_client,
-            )
-            .await?;
+            let (screenshot, overlays, mut popup_observation) = source
+                .capture(capture_popup::CaptureRequest {
+                    host,
+                    session_id: &session_id,
+                    selected: &native_capture_popup_window_handles,
+                    capture_diagnostics,
+                    max_nodes,
+                    max_depth,
+                    buddy_client,
+                })
+                .await?;
             let observation_id = screenshot.observation.observation_id.clone();
             let accessibility = screenshot.accessibility;
             host.record_snapshot_observation(observation_id.clone(), &accessibility);
