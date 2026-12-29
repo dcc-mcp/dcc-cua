@@ -1,9 +1,9 @@
+use super::{Release, ReleaseAsset};
 use super::{
     companion_binary_names, install_runtime, latest_release_assets, lock_installation,
     release_archive_name, replace_companion_binary, should_install_release, update_entry_name,
 };
 use rstest::rstest;
-use self_update::update::{Release, ReleaseAsset};
 use std::path::{Path, PathBuf};
 use std::{fs, io};
 
@@ -105,10 +105,8 @@ fn download_failures_use_the_cli_envelope_without_sensitive_transport_text(
     use super::diagnostics::{Request, transport_failure};
     let private = "sensitive-request-marker";
     let error = match status {
-        Some(status) => self_update::errors::Error::Update(format!(
-            "Download request failed with status: {status} {private}"
-        )),
-        None => self_update::errors::Error::Network(private.into()),
+        Some(status) => self_update::Error::http_status_error(status, private),
+        None => self_update::Error::transport(std::io::Error::other(private)),
     };
     let archive = release_archive_name("1.33.0", self_update::get_target());
     let failure = transport_failure(&error, Request::Archive).for_asset("1.33.0", &archive);
@@ -657,4 +655,24 @@ pub(super) fn write_archive(archive: &Path, files: &[(&str, &[u8])]) {
         tar.append_data(&mut header, name, data).unwrap();
     }
     tar.into_inner().unwrap().finish().unwrap();
+}
+
+#[rstest]
+#[case(403)]
+#[case(429)]
+#[tokio::test]
+async fn worker_keeps_release_api_status_in_the_public_error(#[case] status: u16) {
+    use super::diagnostics::{Request, UpdateFailure};
+    let error = super::run_worker(move || {
+        Err(Box::new(UpdateFailure::new(
+            Request::ReleaseApi,
+            Some(status),
+        )))
+    })
+    .await
+    .unwrap_err();
+    let value = crate::failure_output::fatal_error_value(error.as_ref());
+    assert_eq!(value["error"]["code"], "update_api_rate_limited");
+    assert_eq!(value["error"]["details"]["http_status"], status);
+    assert_eq!(value["error"]["details"]["request"], "release_api");
 }

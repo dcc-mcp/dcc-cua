@@ -109,28 +109,15 @@ impl UpdateFailure {
     }
 }
 
-/// self_update 0.44 stores HTTP failures as text. Read only its fixed status
-/// prefix and numeric status; never copy the remaining URL or response text.
-pub(super) fn transport_failure(
-    error: &self_update::errors::Error,
-    request: Request,
-) -> UpdateFailure {
-    use self_update::errors::Error;
-    let status = match error {
-        Error::Network(message) => message.strip_prefix("api request failed with status: "),
-        Error::Update(message) => message.strip_prefix("Download request failed with status: "),
-        Error::Reqwest(error) => {
-            return UpdateFailure::new(request, error.status().map(|s| s.as_u16()));
-        }
-        _ => None,
-    }
-    .and_then(|tail| tail.split_whitespace().next())
-    .and_then(|status| status.parse::<u16>().ok())
-    .filter(|status| (100..=599).contains(status));
+/// Project typed HTTP status only. URLs and transport details are private.
+pub(super) fn transport_failure(error: &self_update::Error, request: Request) -> UpdateFailure {
+    use self_update::Error;
     match error {
-        Error::Config(_) | Error::Json(_) | Error::Release(_) => {
-            UpdateFailure::invalid_response(request)
-        }
-        _ => UpdateFailure::new(request, status),
+        Error::Json(_)
+        | Error::InvalidResponse { .. }
+        | Error::MissingField { .. }
+        | Error::MissingAssetField { .. }
+        | Error::NoReleaseFound { .. } => UpdateFailure::invalid_response(request),
+        _ => UpdateFailure::new(request, error.http_status()),
     }
 }

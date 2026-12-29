@@ -28,7 +28,7 @@ sidecarkit = { version = "0.3", optional = true }
 dcc-cua-interrupt = { path = "../dcc-cua-interrupt" }
 dcc-cua-protocol = { path = "../dcc-cua-protocol" }
 dcc-cua-shm = { path = "../dcc-cua-shm" }
-ed25519-dalek = "2.2.0"
+ed25519-dalek = "3"
 serde = { version = "1", features = ["derive"] }
 serde_jcs = "0.2.0"
 serde_json = "1"

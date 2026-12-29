@@ -126,7 +126,7 @@ pub(crate) fn write_record_in(
     };
     let mut body = serde_json::to_string_pretty(&record)?;
     body.push('\n');
-    let staging = self_update::TempDir::new_in(home)?;
+    let staging = tempfile::TempDir::new_in(home)?;
     let staged_path = staging.path().join(POLICY_FILE_NAME);
     fs::write(&staged_path, body)?;
     fs::rename(&staged_path, &path)?;

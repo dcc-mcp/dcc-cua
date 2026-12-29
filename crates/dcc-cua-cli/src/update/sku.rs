@@ -111,7 +111,7 @@ fn unpack(path: &Path, stage: &mut Stage<'_>) -> UpdateResult<()> {
         if entry.is_symlink() || entry.enclosed_name().is_none() {
             return Err("release ZIP contains an unsafe entry".into());
         }
-        let name = entry.name().to_owned();
+        let name = entry.name()?.into_owned();
         stage.add(&name, entry.is_dir(), entry.size(), entry)?;
     }
     Ok(())

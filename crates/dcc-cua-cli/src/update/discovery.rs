@@ -23,8 +23,8 @@ struct Asset {
 }
 
 impl Entry {
-    fn stable(self) -> Option<Release> {
-        let version = self.tag_name.strip_prefix('v')?;
+    fn stable(self, prefix: &str) -> Option<Release> {
+        let version = self.tag_name.strip_prefix(prefix)?;
         if self.draft || self.prerelease || !is_stable_release_version(version) {
             return None;
         }
@@ -39,7 +39,6 @@ impl Entry {
                     download_url: item.browser_download_url,
                 })
                 .collect(),
-            ..Default::default()
         })
     }
 }
@@ -53,6 +52,18 @@ fn invalid() -> UpdateFailure {
 }
 
 pub(super) async fn fetch(target: &str) -> Result<Vec<Release>, UpdateFailure> {
+    fetch_component("v", |releases| {
+        latest_release_assets(releases, target).is_some()
+    })
+    .await
+}
+
+/// Match the component tag before parsing its version. A prefixed extension
+/// tag is not a CLI version, even when both ship on the same releases page.
+pub(crate) async fn fetch_component(
+    prefix: &str,
+    complete: impl Fn(&[Release]) -> bool,
+) -> Result<Vec<Release>, UpdateFailure> {
     let endpoint = format!("https://api.github.com/repos/{OWNER}/{REPOSITORY}/releases");
     let client = reqwest::Client::builder()
         .user_agent(concat!("dcc-cua/", env!("CARGO_PKG_VERSION")))
@@ -64,22 +75,24 @@ pub(super) async fn fetch(target: &str) -> Result<Vec<Release>, UpdateFailure> {
     if let Some(token) = github_token() {
         request = request.bearer_auth(token);
     }
-    bounded(request, target, RELEASE_DISCOVERY_TIMEOUT).await
+    bounded(request, prefix, complete, RELEASE_DISCOVERY_TIMEOUT).await
 }
 
 async fn bounded(
     request: reqwest::RequestBuilder,
-    target: &str,
+    prefix: &str,
+    complete: impl Fn(&[Release]) -> bool,
     budget: std::time::Duration,
 ) -> Result<Vec<Release>, UpdateFailure> {
-    tokio::time::timeout(budget, pages(request, target))
+    tokio::time::timeout(budget, pages(request, prefix, complete))
         .await
         .map_err(|_| UpdateFailure::new(Request::ReleaseApi, None))?
 }
 
 async fn pages(
     request: reqwest::RequestBuilder,
-    target: &str,
+    prefix: &str,
+    complete: impl Fn(&[Release]) -> bool,
 ) -> Result<Vec<Release>, UpdateFailure> {
     let (client, template) = request.build_split();
     let template = template.map_err(network)?;
@@ -106,8 +119,11 @@ async fn pages(
         }
         let entries: Vec<Entry> = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
         let count = entries.len();
-        let releases: Vec<_> = entries.into_iter().filter_map(Entry::stable).collect();
-        if latest_release_assets(&releases, target).is_some() {
+        let releases: Vec<_> = entries
+            .into_iter()
+            .filter_map(|entry| entry.stable(prefix))
+            .collect();
+        if complete(&releases) {
             return Ok(releases);
         }
         if count < PAGE_SIZE {

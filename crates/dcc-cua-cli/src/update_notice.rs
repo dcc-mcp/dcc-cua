@@ -186,7 +186,7 @@ impl CachedCheck {
     }
 
     fn write(&self, home: &Path) -> Option<()> {
-        let staging = self_update::TempDir::new_in(home).ok()?;
+        let staging = tempfile::TempDir::new_in(home).ok()?;
         let path = staging.path().join(CACHE_NAME);
         fs::write(&path, serde_json::to_vec(self).ok()?).ok()?;
         fs::rename(path, home.join(CACHE_NAME)).ok()

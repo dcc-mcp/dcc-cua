@@ -401,7 +401,8 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         return Ok(());
     }
     if command == "browser-extension" {
-        browser_extension::execute_management(&flags)?;
+        // The extension installer uses synchronous archive and download APIs.
+        update::run_worker(move || browser_extension::execute_management(&flags)).await?;
         return Ok(());
     }
     if command == "manifest" {
@@ -433,10 +434,7 @@ async fn dispatch(arguments: Vec<String>) -> Result<(), Box<dyn std::error::Erro
         return Ok(());
     }
     if command == "update" {
-        tokio::task::spawn_blocking(move || update::run(&flags))
-            .await
-            .map_err(|_| std::io::Error::other("update worker failed"))?
-            .map_err(|error| -> Box<dyn std::error::Error> { error })?;
+        update::run_worker(move || update::run(&flags)).await?;
         return Ok(());
     }
     if command == "capture-proof" {

@@ -110,3 +110,64 @@ fn cli_flag_allowlist_accepts_browser_extension_update_flags() {
     .collect();
     crate::cli_args::reject_unknown_flags("browser-extension", &flags).unwrap();
 }
+
+#[rstest]
+fn extension_discovery_requires_matching_tag_archive_and_official_checksum() {
+    use super::{
+        BrowserFamily, EXTENSION_TAG_PREFIX, Release, ReleaseAsset, find_latest_extension_release,
+        official_extension_asset_url,
+    };
+    let version = "0.10.1";
+    let tag = format!("{EXTENSION_TAG_PREFIX}{version}");
+    let archive = format!("dcc-cua-browser-extension-{version}-chrome.zip");
+    let asset = |name: &str| ReleaseAsset {
+        name: name.into(),
+        download_url: official_extension_asset_url(&tag, name),
+    };
+    let mut release = Release {
+        name: tag.clone(),
+        version: version.to_owned(),
+        assets: vec![asset(&archive)],
+    };
+    let check = |item: &Release| {
+        find_latest_extension_release(std::slice::from_ref(item), BrowserFamily::Chrome)
+    };
+    assert!(check(&release).is_none());
+    release.assets.push(asset(&format!("{archive}.sha256")));
+    assert_eq!(check(&release).unwrap().0, version);
+    release.version = "0.10.2".to_owned();
+    assert!(check(&release).is_none());
+    release.version = version.to_owned();
+    release.assets[1].download_url = "https://example.invalid/checksum".into();
+    assert!(check(&release).is_none());
+}
+
+#[rstest]
+fn detached_extension_discovery_owns_a_temporary_runtime() {
+    let version = std::thread::spawn(|| {
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        let result = super::run_discovery(async {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            Ok("0.10.1")
+        })
+        .unwrap();
+        assert!(tokio::runtime::Handle::try_current().is_err());
+        result
+    })
+    .join()
+    .unwrap();
+    assert_eq!(version, "0.10.1");
+}
+
+#[rstest]
+#[tokio::test]
+async fn management_discovery_reuses_the_existing_runtime_on_a_blocking_worker() {
+    let current = tokio::runtime::Handle::current().id();
+    crate::update::run_worker(move || {
+        let actual = super::run_discovery(async { Ok(tokio::runtime::Handle::current().id()) })?;
+        assert_eq!(current, actual);
+        Ok(())
+    })
+    .await
+    .unwrap();
+}

@@ -350,7 +350,7 @@ fn refresh_one(
     changes
         .replacements
         .sort_by_key(|path| path == Path::new(SKILL_DOCUMENT));
-    let backup = self_update::TempDir::new_in(directory)?;
+    let backup = tempfile::TempDir::new_in(directory)?;
     let next_inventory = backup.path().join(INVENTORY);
     fs::write(&next_inventory, serde_json::to_vec(files)?)?;
     let mut transaction = FileTransaction::prepare(directory, backup.path(), &changes)?;
