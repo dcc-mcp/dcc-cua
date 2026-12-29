@@ -64,7 +64,14 @@ fn action_schema_exposes_required_fields_and_coordinate_contract() {
 fn task_action_schema_matches_the_closed_runtime_contract() {
     let schema = schema::task_action_scope_schema();
     let variants = schema["oneOf"].as_array().unwrap();
-    assert_eq!(variants.len(), 14);
+    assert_eq!(variants.len(), 15);
+    let plugin = variants
+        .iter()
+        .find(|scope| scope["properties"]["authorization_category"]["const"] == "plugin_trust")
+        .unwrap();
+    assert_eq!(plugin["properties"]["action"]["const"], "click");
+    assert_eq!(plugin["properties"]["input_kind"]["const"], "semantic");
+    assert_eq!(plugin["properties"]["secret_input"]["const"], false);
     let audio = variants
         .iter()
         .filter(|scope| scope["properties"]["input_kind"]["const"] == "playback_audio")

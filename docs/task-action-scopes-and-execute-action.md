@@ -24,11 +24,12 @@ confirmation request; it never sets the action safety tier. Consequently:
   Sensitive tiers (`action_confirmation`, `pre_approval`) go through trusted
   confirmation; an absent or unknown tier fails closed as `hard_denied`.
 
-When a semantic action fails closed, the `action_completed` response includes a
-`guidance` object with a content-free `reason`, the
-`effective_authorization_category`, and concrete routes that can perform the
-action. Read this object instead of trying new `authorization_category` values:
-no scope value can grant a semantic action whose element evidence is missing.
+For a semantic refusal, inspect `error`, `effective_authorization_category`
+and any `guidance` before deciding how to proceed. Missing element evidence
+cannot be fixed by changing the requested category. For [Maya plug-in
+trust](maya-plugin-trust.md), `guidance.next_action` distinguishes a missing
+task scope from a user decision. Treat `guidance.maya_plugin_pin` as private
+confirmation data and keep it out of shared logs.
 
 ## `TrustedTaskActionScope` closed vocabulary
 
@@ -38,6 +39,7 @@ and an optional `browser_origin`. Unknown fields are rejected.
 | `input_kind` | `authorization_category` | Representative actions | Purpose |
 | :--- | :--- | :--- | :--- |
 | `semantic` | one of `task_grant`, `account_access`, `account_security`, `content_change`, `credential`, `destructive`, `destructive_write`, `external_effect`, `payment`, `publishing` | `move`, `click`, `double_click`, `right_click`, `toggle`, `drag`, `type`, `type_chars`, `set_text`, `set_value`, `set_checked`, `keypress`, `press`, `press_key`, `keyboard_shortcut`, `hotkey` | Exact-window UIA dispatch; effective tier comes from element evidence |
+| `semantic` | [`plugin_trust`](maya-plugin-trust.md#bind-the-warning) | `click` only | Exact Maya warning, `secret_input: false`, background UIA Invoke with a fresh element token and separate file approval |
 | `raw_input` | `raw_input` or `credential` | the native actions above plus `key_sequence` (where supported) | Foreground pixel input from exact-window snapshots |
 | `browser` | `external_effect` | `browser_extension_navigate`, `browser_extension_set_input_files`, `browser_extension_pair`, `browser_activate_tab`, `browser_extension_close_tab` | Exact-origin paired browser operations; requires `browser_origin`. Close additionally requires same-task creation proof. |
 | `browser` | `credential` | `browser_type` | Secret-handle browser typing; requires `browser_origin` |
@@ -101,6 +103,9 @@ Every call:
 - Semantic input adds a top-level `accessibility_state_id` and an element ref
   (`element_index` or `element_token`). It requires a native accessibility
   state whose target element publishes a closed `policy_tier`.
+- For `plugin_trust`, send one `execute_action` with `delivery_mode: "background"`
+  and the verified Allow button’s `element_token`. An index alone or a batch
+  cannot authorize the load. See [how to ask and when to stop](maya-plugin-trust.md#ask-the-user).
 
 ## One-shot CLI and `host-call`
 

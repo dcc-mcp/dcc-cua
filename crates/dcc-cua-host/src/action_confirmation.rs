@@ -188,6 +188,10 @@ impl TrustedActionConfirmationRequest {
 #[serde(rename_all = "snake_case")]
 pub enum TrustedActionConfirmationAction {
     Allow,
+    /// Explicit one-time consent, never a request to store a preference.
+    AllowOnce,
+    /// Only a policy-backed trusted confirmation host may persist this decision.
+    AllowAndSave,
     Deny,
     Cancel,
 }
@@ -245,7 +249,10 @@ pub(crate) async fn authorize_action_confirmation(
         return ActionConfirmationOutcome::Required;
     }
     match decision.action {
-        TrustedActionConfirmationAction::Allow => ActionConfirmationOutcome::Allowed,
+        TrustedActionConfirmationAction::Allow | TrustedActionConfirmationAction::AllowOnce => {
+            ActionConfirmationOutcome::Allowed
+        }
+        TrustedActionConfirmationAction::AllowAndSave => ActionConfirmationOutcome::Required,
         TrustedActionConfirmationAction::Deny => ActionConfirmationOutcome::Denied,
         TrustedActionConfirmationAction::Cancel => ActionConfirmationOutcome::Cancelled,
     }

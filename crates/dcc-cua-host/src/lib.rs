@@ -16,6 +16,7 @@ mod endpoint;
 mod error_contract;
 mod extension_input;
 mod in_process_qt;
+mod maya_plugin;
 mod policy_confirmation;
 mod recording_audio;
 mod remote_lease;

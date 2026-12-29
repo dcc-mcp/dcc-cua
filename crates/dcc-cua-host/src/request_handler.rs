@@ -15,6 +15,7 @@ mod confirmation_evidence;
 mod desktop_session;
 mod evidence_epoch;
 mod input_turn;
+mod maya_plugin;
 pub(crate) mod native_menu;
 pub(crate) mod request_timing;
 mod session_helpers;

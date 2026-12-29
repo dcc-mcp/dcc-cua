@@ -6,6 +6,7 @@
 //! Otherwise, `ask` delegates to an optional interactive fallback host (such as
 //! DCC-MCP Desktop), or fails closed as `approval_required` if none is attached.
 
+mod maya;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -119,18 +120,13 @@ impl TrustedActionConfirmationHost for PolicyBackedConfirmationHost {
         &self,
         request: TrustedActionConfirmationRequest,
     ) -> Result<TrustedActionConfirmationDecision, TrustedActionConfirmationHostError> {
-        let engine = self.load_engine()?;
         let policy_request = Self::request_to_policy(&request);
+        if policy_request.category == "plugin_trust" {
+            return self.confirm_maya_plugin(request).await;
+        }
+        let engine = self.load_engine()?;
         let eval = engine.evaluate_now(&policy_request);
-        // A generic saved Allow cannot stand in for exact plug-in trust confirmation.
-        let decision = if policy_request.category == "plugin_trust"
-            && eval.decision == PolicyDecision::Allow
-        {
-            PolicyDecision::Ask
-        } else {
-            eval.decision
-        };
-        match decision {
+        match eval.decision {
             PolicyDecision::Allow => Ok(TrustedActionConfirmationDecision {
                 request_digest: request.request_digest,
                 action: TrustedActionConfirmationAction::Allow,
