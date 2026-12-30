@@ -399,6 +399,55 @@ async fn client_request(client: &mut HostClient, method: &str, params: Value) ->
     response
 }
 
+#[cfg(all(feature = "gui-e2e", windows))]
+async fn confirm_resume_after_runner_focus(
+    client: &mut HostClient,
+    session_id: &str,
+    grant_id: &str,
+    capability: &str,
+) {
+    for attempt in 0..20 {
+        match client
+            .request(
+                "resume_session",
+                json!({
+                    "session_id": session_id,
+                    "task_grant_id": grant_id,
+                    "window_capability": capability,
+                }),
+            )
+            .await
+        {
+            Ok(_) => return,
+            Err(HostClientError::Remote { code, message, .. })
+                if code == "user_interrupted"
+                    && message.contains("still active")
+                    && attempt < 19 =>
+            {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(HostClientError::Remote { code, .. }) if code == "fresh_observation_required" => {
+                let _ = client_request(
+                    client,
+                    "accessibility_snapshot",
+                    json!({
+                        "session_id": session_id,
+                        "task_grant_id": grant_id,
+                        "window_capability": capability,
+                        "max_nodes": 1_000,
+                        "max_depth": 20
+                    }),
+                )
+                .await;
+            }
+            Err(error) => {
+                panic!("unexpected resume_session result after runner focus: {error:?}")
+            }
+        }
+    }
+    panic!("resume_session did not clear active human takeover after runner focus");
+}
+
 #[cfg(feature = "gui-e2e")]
 async fn expect_user_interrupted(client: &mut HostClient, params: Value) {
     let error = tokio::time::timeout(
@@ -1841,7 +1890,30 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
         .position(|(client_index, ..)| *client_index == 0)
         .expect("first endpoint UIA text index");
     let active_client = *active_client;
+    // The test runner's external `focus_exact_window` click is intentionally
+    // untrusted by the separate Host subprocess and can pause input on the
+    // leased target until a fresh observation and explicit `resume_session`
+    // confirmation are recorded.
     let process_id = windows_fixture_layout::focus_exact_window(&window_targets, *window_handle);
+    let _ = client_request(
+        &mut clients[active_client],
+        "accessibility_snapshot",
+        json!({
+            "session_id": first_session_id,
+            "task_grant_id": first_grant_id,
+            "window_capability": first_capability,
+            "max_nodes": 1_000,
+            "max_depth": 20
+        }),
+    )
+    .await;
+    confirm_resume_after_runner_focus(
+        &mut clients[active_client],
+        first_session_id,
+        first_grant_id,
+        first_capability,
+    )
+    .await;
     let bootstrap_activation = clients[active_client]
         .request(
             "change_window_state",
@@ -1933,6 +2005,7 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
     )
     .await;
 
+    windows_fixture_layout::focus_exact_window(&window_targets, *window_handle);
     let escape_snapshot = client_request(
         &mut clients[active_client],
         "snapshot",
@@ -1945,8 +2018,13 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
         }),
     )
     .await;
-
-    windows_fixture_layout::focus_exact_window(&window_targets, *window_handle);
+    confirm_resume_after_runner_focus(
+        &mut clients[active_client],
+        first_session_id,
+        first_grant_id,
+        first_capability,
+    )
+    .await;
     let pressed = client_request(
         &mut clients[active_client],
         "execute_action",
