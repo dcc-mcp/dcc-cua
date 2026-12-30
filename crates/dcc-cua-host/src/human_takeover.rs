@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(windows)]
 use std::time::Duration;
 
+#[cfg(all(windows, feature = "companion"))]
+use dcc_cua_core::human_pointer_takeover::PointerTakeoverEventKind;
 #[cfg(windows)]
 use dcc_cua_core::{
     HumanPointerTakeoverGuard, PointerActivityKind, PointerEventProvenance, ResumeGateEvidence,
@@ -148,20 +150,19 @@ fn dispatch(activity: dcc_cua_core::ObservedPointerActivity) {
         PointerActivityKind::ButtonDown(_) | PointerActivityKind::ButtonUp(_)
     );
     let is_controller = activity.provenance == PointerEventProvenance::ControllerInjected;
-    if state
-        .guard
-        .on_pointer_activity(
-            is_controller,
-            activity.meaningful,
-            is_button,
-            activity.held_buttons.bits(),
-            now_ms(),
-        )
-        .is_some_and(|event| !event.admission_open)
+    if let Some(event) = state.guard.on_pointer_activity(
+        is_controller,
+        activity.meaningful,
+        is_button,
+        activity.held_buttons.bits(),
+        now_ms(),
+    ) && !event.admission_open
     {
         dcc_cua_interrupt::set_soft_pause(true);
         #[cfg(feature = "companion")]
-        emit_human_takeover_started(&mut state);
+        if event.kind == PointerTakeoverEventKind::HumanYieldStarted {
+            emit_human_takeover_started(&mut state);
+        }
     }
 }
 
