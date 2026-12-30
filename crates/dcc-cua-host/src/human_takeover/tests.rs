@@ -328,7 +328,13 @@ async fn note_fresh_observation_rejects_repeated_gesture_revision() {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.activity_revision = state.activity_revision.saturating_add(1);
     }
-    note_fresh_observation(901, 902, "obs-pre-gesture", "session-rev", pre_gesture_revision);
+    note_fresh_observation(
+        901,
+        902,
+        "obs-pre-gesture",
+        "session-rev",
+        pre_gesture_revision,
+    );
     let err = approve_human_resume(901, 902, Some("obs-pre-gesture"), "session-rev")
         .expect_err("repeated yielded gesture must invalidate pre-gesture observation");
     assert!(err.to_string().contains("observation"));
