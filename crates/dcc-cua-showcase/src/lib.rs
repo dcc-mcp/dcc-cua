@@ -890,6 +890,9 @@ impl ShowcaseRecorder {
     pub fn state(&self) -> Value {
         let mut state = self.encoder_state();
         state["first_encoded_frame"] = json!(self.first_frame);
+        if let Some(input) = self.input_timeline() {
+            state["input_timeline"] = input.snapshot();
+        }
         state
     }
 

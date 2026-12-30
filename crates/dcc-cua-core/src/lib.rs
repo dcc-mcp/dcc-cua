@@ -16,6 +16,9 @@ mod driver_factory;
 mod execution_fence;
 pub mod file_dialog;
 pub mod human_pointer_takeover;
+pub use human_pointer_takeover::{
+    HumanPointerTakeoverGuard, PointerTakeoverState, ResumeGateEvidence, SharedPointerLeaseIdentity,
+};
 pub mod in_process_qt;
 mod input_state;
 mod interactive_desktop;

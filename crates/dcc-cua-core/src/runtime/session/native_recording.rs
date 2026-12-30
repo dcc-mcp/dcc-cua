@@ -554,17 +554,23 @@ fn project_native_recording_state(
     {
         issues.push("source_terminal");
     }
-    if active
+    let source_pause_pending = active
         && !paused
         && source
             .as_ref()
-            .is_some_and(|source| source["paused"] == true)
-    {
+            .is_some_and(|source| source["paused"] == true);
+    if source_pause_pending {
         issues.push("source_pause_pending");
     }
     let failed_finalization = video.is_some_and(|video| !video["error"].is_null());
     let failed_start = video.is_some_and(|video| !video["startup_error"].is_null());
     let failed = failed_finalization || failed_start;
+    let ready = active
+        && video_active
+        && !paused
+        && !source_pause_pending
+        && !failed
+        && video.is_some_and(|video| video["first_encoded_frame"].is_object());
     if failed_finalization {
         issues.push("video_finalization_failed");
     }
@@ -584,6 +590,16 @@ fn project_native_recording_state(
     };
     json!({
         "backend":"native_pixels_video", "status":status, "active":active,
+        "ready":ready,
+        "readiness": if ready {
+            json!({"status":"ready","basis":"first_encoded_frame"})
+        } else if paused || source_pause_pending {
+            json!({"status":"paused","basis":"first_encoded_frame"})
+        } else if active {
+            json!({"status":"starting","basis":"first_encoded_frame"})
+        } else {
+            json!({"status":"stopped"})
+        },
         "healthy":issues.is_empty(), "expected_components":["video"], "issues":issues,
         "trajectory_available":false, "trajectory":null, "video":video, "source":source,
     })

@@ -43,3 +43,29 @@ fn input_is_per_take_hashed_and_published_without_overwrite() {
     assert_eq!(std::fs::read(path).unwrap(), bytes);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[rstest]
+fn live_snapshot_exposes_bounded_counters_without_input_payloads() {
+    let timeline = InputTimeline::default();
+    let handle = timeline.clone();
+    handle.push(RecordedAction {
+        kind: InputKind::Click,
+        process_id: 1,
+        window_handle: 2,
+        source_size: [320, 200],
+        button: Some("left"),
+        modifiers: vec![],
+        key: None,
+        lines: None,
+        samples: vec![InputSample {
+            unix_ms: 100,
+            position: Some([10, 20]),
+        }],
+    });
+    let snapshot = timeline.snapshot();
+    assert_eq!(snapshot["schema"], "dcc-cua-native-input-v1");
+    assert_eq!(snapshot["records"], 1);
+    assert_eq!(snapshot["samples"], 1);
+    assert_eq!(snapshot["finalized"], false);
+    assert!(snapshot.get("position").is_none());
+}

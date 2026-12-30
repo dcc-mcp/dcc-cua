@@ -141,7 +141,7 @@ pub struct HumanPointerTakeoverGuard {
 
 impl Default for HumanPointerTakeoverGuard {
     fn default() -> Self {
-        Self::new(QuietPeriodConfig::default())
+        Self::new(QuietPeriodConfig::new(5_000, 5_000, 5_000))
     }
 }
 
@@ -292,6 +292,7 @@ impl HumanPointerTakeoverGuard {
     pub fn on_pointer_activity(
         &mut self,
         is_controller_owned: bool,
+        meaningful: bool,
         is_button_transition: bool,
         held_button_bits: u8,
         now_ms: u64,
@@ -311,9 +312,31 @@ impl HumanPointerTakeoverGuard {
         }
 
         let was_yielded = self.state == PointerTakeoverState::YieldedHumanActive;
+        // Always track button transitions and held bits even when motion is not
+        // meaningful, so a release after holding still past the motion reset
+        // window can never permanently deadlock `poll_idle`.
+        self.held_button_bits = held_button_bits;
+        if !meaningful {
+            if was_yielded && is_button_transition {
+                let candidate_deadline =
+                    now_ms.saturating_add(self.quiet_config.for_channel(QuietChannel::Click));
+                self.quiet_deadline_ms = Some(
+                    self.quiet_deadline_ms
+                        .map_or(candidate_deadline, |current| {
+                            current.max(candidate_deadline)
+                        }),
+                );
+                return Some(self.event(
+                    PointerTakeoverEventKind::HumanActivityObserved,
+                    None,
+                    now_ms,
+                ));
+            }
+            return None;
+        }
+
         self.admission_open = false;
         self.state = PointerTakeoverState::YieldedHumanActive;
-        self.held_button_bits = held_button_bits;
         let channel = if is_button_transition {
             QuietChannel::Click
         } else {

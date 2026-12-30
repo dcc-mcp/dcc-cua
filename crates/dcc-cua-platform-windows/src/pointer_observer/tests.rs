@@ -106,6 +106,15 @@ fn classify_mouse_supports_move_and_wheel_and_ignores_unknown() {
 }
 
 #[rstest]
+fn human_motion_requires_a_meaningful_path_and_direction_change() {
+    let mut motion = HumanMotion::default();
+    assert!(!motion.observe((0, 0), PointerActivityKind::Move));
+    assert!(!motion.observe((12, 0), PointerActivityKind::Move));
+    assert!(!motion.observe((28, 4), PointerActivityKind::Move));
+    assert!(motion.observe((70, 40), PointerActivityKind::Move));
+}
+
+#[rstest]
 fn clear_observer_global_state_does_not_clobber_replacement_observer() {
     let id_a = NEXT_OBSERVER_ID.fetch_add(1, Ordering::Relaxed);
     let id_b = NEXT_OBSERVER_ID.fetch_add(1, Ordering::Relaxed);
@@ -123,6 +132,7 @@ fn clear_observer_global_state_does_not_clobber_replacement_observer() {
             event_tx: tx_b,
             expected_tag: 1,
             held_buttons: PointerButtonMask::EMPTY,
+            motion: HumanMotion::default(),
             running: running_b,
             handoff_failed: failed_b,
         });
@@ -147,5 +157,21 @@ fn clear_observer_global_state_does_not_clobber_replacement_observer() {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_none()
+    );
+}
+
+#[rstest]
+fn human_motion_accumulates_sub_threshold_1px_steps() {
+    let mut motion = HumanMotion::default();
+    let mut triggered = false;
+    for x in 0..=100 {
+        if motion.observe((x, 0), PointerActivityKind::Move) {
+            triggered = true;
+            break;
+        }
+    }
+    assert!(
+        triggered,
+        "1px/tick slow pointer movement should accumulate past the meaningful threshold"
     );
 }

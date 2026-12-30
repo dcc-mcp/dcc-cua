@@ -50,8 +50,70 @@ struct ObserverDispatch {
     event_tx: mpsc::SyncSender<ObservedPointerActivity>,
     expected_tag: usize,
     held_buttons: PointerButtonMask,
+    motion: HumanMotion,
     running: Arc<AtomicBool>,
     handoff_failed: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Default)]
+struct HumanMotion {
+    start: Option<(i32, i32)>,
+    last: Option<(i32, i32)>,
+    last_vector: Option<(f64, f64)>,
+    last_at: Option<std::time::Instant>,
+    path_px: f64,
+    turn_degrees: f64,
+    meaningful_until: Option<std::time::Instant>,
+}
+
+impl HumanMotion {
+    fn observe(&mut self, point: (i32, i32), kind: PointerActivityKind) -> bool {
+        let now = std::time::Instant::now();
+        if self
+            .last_at
+            .is_some_and(|last| now.duration_since(last) > Duration::from_millis(750))
+        {
+            *self = Self::default();
+        }
+        self.last_at = Some(now);
+        if matches!(
+            kind,
+            PointerActivityKind::Move | PointerActivityKind::ButtonDown(_)
+        ) {
+            if let Some(last) = self.last {
+                let dx = f64::from(point.0 - last.0);
+                let dy = f64::from(point.1 - last.1);
+                let distance = (dx * dx + dy * dy).sqrt();
+                if distance >= 2.0 {
+                    self.path_px += distance;
+                    if let Some((prev_x, prev_y)) = self.last_vector {
+                        let denom = (prev_x * prev_x + prev_y * prev_y).sqrt() * distance;
+                        if denom > 0.0 {
+                            let cosine = ((prev_x * dx + prev_y * dy) / denom).clamp(-1.0, 1.0);
+                            self.turn_degrees += cosine.acos().to_degrees();
+                        }
+                    }
+                    self.last_vector = Some((dx, dy));
+                    self.last = Some(point);
+                }
+            } else {
+                self.start = Some(point);
+                self.last = Some(point);
+            }
+        }
+        let meaningful = self.start.zip(self.last).is_some_and(|(start, last)| {
+            let dx = f64::from(last.0 - start.0);
+            let dy = f64::from(last.1 - start.1);
+            let displacement = (dx * dx + dy * dy).sqrt();
+            self.path_px >= 80.0
+                && displacement >= 32.0
+                && (self.turn_degrees >= 25.0 || displacement >= 64.0)
+        });
+        if meaningful {
+            self.meaningful_until = Some(now + Duration::from_millis(500));
+        }
+        meaningful || self.meaningful_until.is_some_and(|until| now <= until)
+    }
 }
 
 fn active_slot() -> &'static Mutex<Option<ObserverDispatch>> {
@@ -185,6 +247,7 @@ pub struct ObservedPointerActivity {
     pub provenance: PointerEventProvenance,
     pub kind: PointerActivityKind,
     pub held_buttons: PointerButtonMask,
+    pub meaningful: bool,
 }
 
 /// Classify provenance from `MSLLHOOKSTRUCT.flags` and `dwExtraInfo`.
@@ -265,6 +328,7 @@ pub fn classify_mouse_message(
         provenance,
         kind,
         held_buttons,
+        meaningful: false,
     })
 }
 
@@ -336,6 +400,7 @@ impl WindowsPointerObserver {
                 event_tx,
                 expected_tag,
                 held_buttons: PointerButtonMask::EMPTY,
+                motion: HumanMotion::default(),
                 running: Arc::clone(&running),
                 handoff_failed: Arc::clone(&handoff_failed),
             });
@@ -527,7 +592,7 @@ unsafe extern "system" fn low_level_mouse_proc(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(dispatch) = slot.as_mut()
-            && let Some(event) = classify_mouse_message(
+            && let Some(mut event) = classify_mouse_message(
                 wparam as u32,
                 info.mouseData,
                 info.flags,
@@ -536,6 +601,13 @@ unsafe extern "system" fn low_level_mouse_proc(
                 dispatch.held_buttons,
             )
         {
+            if event.provenance.is_controller_owned() {
+                // Reset the anchor so a controller jump cannot turn a small
+                // subsequent human nudge into a large fake displacement.
+                dispatch.motion = HumanMotion::default();
+            } else {
+                event.meaningful = dispatch.motion.observe((info.pt.x, info.pt.y), event.kind);
+            }
             dispatch.held_buttons = event.held_buttons;
             if dispatch.event_tx.try_send(event).is_err() {
                 dispatch.handoff_failed.store(true, Ordering::Release);

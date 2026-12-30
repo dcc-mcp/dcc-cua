@@ -149,7 +149,8 @@ pub(super) async fn handle_execute_action_sequence(
     let mut completed_steps = 0_usize;
     let mut last_result: Option<ComputerUseToolResult> = None;
     for mut action in prepared_actions {
-        if let Err(error) = revalidate_queued_action(host, &mut action).await {
+        if let Err(error) = revalidate_queued_action(host, &mut action, input_turn.is_some()).await
+        {
             action.text.zeroize();
             drop(input_turn);
             host.invalidate_observations();
