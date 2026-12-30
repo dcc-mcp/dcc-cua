@@ -280,15 +280,31 @@ fn dispatch(activity: dcc_cua_core::ObservedPointerActivity) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, test))]
 fn ensure_started_locked(state: &mut HumanTakeoverRuntime) -> Result<(), crate::HostError> {
     // Unit tests share one Windows desktop with the test runner and other
     // fixtures. Do not install a process-wide low-level hook there, because a
     // real pointer gesture from the operator would make unrelated tests
     // nondeterministically yield. Release binaries and the Windows E2E target
     // still exercise the real observer path.
-    #[cfg(test)]
-    {
+    if state.guard.status().state == dcc_cua_core::PointerTakeoverState::Inactive {
+        let lease = state.lease.clone();
+        state.guard.activate(lease, now_ms());
+    }
+    Ok(())
+}
+
+#[cfg(all(windows, not(test)))]
+fn ensure_started_locked(state: &mut HumanTakeoverRuntime) -> Result<(), crate::HostError> {
+    // Disposable CI fixtures generate their own pointer events and have no
+    // human operator. They opt out explicitly so the real observer does
+    // not mistake unrelated runner activity for a takeover. The default
+    // remains enabled for every interactive desktop.
+    if human_takeover_disabled(
+        std::env::var("DCC_CUA_DISABLE_HUMAN_POINTER_TAKEOVER")
+            .ok()
+            .as_deref(),
+    ) {
         if state.guard.status().state == dcc_cua_core::PointerTakeoverState::Inactive {
             let lease = state.lease.clone();
             state.guard.activate(lease, now_ms());
@@ -296,62 +312,43 @@ fn ensure_started_locked(state: &mut HumanTakeoverRuntime) -> Result<(), crate::
         return Ok(());
     }
 
-    #[cfg(not(test))]
-    {
-        // Disposable CI fixtures generate their own pointer events and have no
-        // human operator. They opt out explicitly so the real observer does
-        // not mistake unrelated runner activity for a takeover. The default
-        // remains enabled for every interactive desktop.
-        if human_takeover_disabled(
-            std::env::var("DCC_CUA_DISABLE_HUMAN_POINTER_TAKEOVER")
-                .ok()
-                .as_deref(),
-        ) {
-            if state.guard.status().state == dcc_cua_core::PointerTakeoverState::Inactive {
-                let lease = state.lease.clone();
-                state.guard.activate(lease, now_ms());
-            }
+    if state.guard.status().state == dcc_cua_core::PointerTakeoverState::Unsupported {
+        return Err(crate::HostError::Protocol(format!(
+            "human pointer takeover monitor unavailable: {}",
+            state
+                .guard
+                .status()
+                .unsupported_reason
+                .as_deref()
+                .unwrap_or("observer stopped or lost events")
+        )));
+    }
+    if let Some(observer) = state.observer.as_ref() {
+        if observer.is_running() {
             return Ok(());
         }
-
-        if state.guard.status().state == dcc_cua_core::PointerTakeoverState::Unsupported {
-            return Err(crate::HostError::Protocol(format!(
-                "human pointer takeover monitor unavailable: {}",
+        let reason = "observer stopped or lost events";
+        state.guard.mark_unsupported(reason, now_ms());
+        dcc_cua_interrupt::set_soft_pause(true);
+        Err(crate::HostError::Protocol(format!(
+            "human pointer takeover monitor unavailable: {reason}"
+        )))
+    } else {
+        let lease = state.lease.clone();
+        state.guard.activate(lease, now_ms());
+        match dcc_cua_core::WindowsPointerObserver::start(Arc::new(dispatch)) {
+            Ok(observer) => {
+                state.observer = Some(observer);
+                Ok(())
+            }
+            Err(error) => {
                 state
                     .guard
-                    .status()
-                    .unsupported_reason
-                    .as_deref()
-                    .unwrap_or("observer stopped or lost events")
-            )));
-        }
-        if let Some(observer) = state.observer.as_ref() {
-            if observer.is_running() {
-                return Ok(());
-            }
-            let reason = "observer stopped or lost events";
-            state.guard.mark_unsupported(reason, now_ms());
-            dcc_cua_interrupt::set_soft_pause(true);
-            Err(crate::HostError::Protocol(format!(
-                "human pointer takeover monitor unavailable: {reason}"
-            )))
-        } else {
-            let lease = state.lease.clone();
-            state.guard.activate(lease, now_ms());
-            match dcc_cua_core::WindowsPointerObserver::start(Arc::new(dispatch)) {
-                Ok(observer) => {
-                    state.observer = Some(observer);
-                    Ok(())
-                }
-                Err(error) => {
-                    state
-                        .guard
-                        .mark_unsupported(format!("observer start failed: {error}"), now_ms());
-                    dcc_cua_interrupt::set_soft_pause(true);
-                    Err(crate::HostError::Protocol(format!(
-                        "human pointer takeover monitor unavailable: {error}"
-                    )))
-                }
+                    .mark_unsupported(format!("observer start failed: {error}"), now_ms());
+                dcc_cua_interrupt::set_soft_pause(true);
+                Err(crate::HostError::Protocol(format!(
+                    "human pointer takeover monitor unavailable: {error}"
+                )))
             }
         }
     }
