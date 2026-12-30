@@ -625,6 +625,7 @@ pub(crate) async fn handle_accessibility_snapshot(
         &session_id,
         Some(buddy::host_target_ref(host)),
     );
+    let capture_takeover_cycle = crate::human_takeover::observed_yield_cycle();
     let root = timed(
         Phase::Snapshot,
         host.session
@@ -637,6 +638,7 @@ pub(crate) async fn handle_accessibility_snapshot(
     })?;
     let observation_id = observation.observation_id.clone();
     let state_id = observation_id.clone();
+    host.record_takeover_cycle(capture_takeover_cycle);
     host.latest_observation_id = Some(observation_id.clone());
     host.latest_accessibility_state_id = Some(state_id.clone());
     // Diff projections omit unchanged nodes; keep the full tree for

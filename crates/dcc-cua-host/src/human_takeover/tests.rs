@@ -51,3 +51,57 @@ async fn bind_lease_preserves_active_takeover_and_held_buttons() {
     assert_eq!(status.1.process_id, 111);
     assert_eq!(status.1.window_handle, 222);
 }
+
+#[rstest]
+#[tokio::test]
+async fn bind_lease_allows_window_switch_after_quiet_period_elapses() {
+    let _fixture = crate::tests::INPUT_QUEUE_FIXTURE.lock().await;
+    let (previous_guard, previous_lease) = {
+        let mut state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous_guard = state.guard.clone();
+        let previous_lease = state.lease.clone();
+        let lease = SharedPointerLeaseIdentity {
+            lease_id: "test-window-1".into(),
+            process_id: 111,
+            window_handle: 222,
+            generation: 1,
+        };
+        state.lease = lease.clone();
+        // Use a zero-ms quiet window so `poll_idle(now_ms())` immediately
+        // transitions from `YieldedHumanActive` to `IdleEligible` with no
+        // held buttons.
+        state.guard =
+            HumanPointerTakeoverGuard::new(dcc_cua_interrupt::QuietPeriodConfig::new(0, 0, 0));
+        let at_ms = now_ms();
+        state.guard.activate(lease, at_ms);
+        state
+            .guard
+            .on_pointer_activity(false, true, false, 0, at_ms);
+        assert_eq!(
+            state.guard.status().state,
+            dcc_cua_core::PointerTakeoverState::YieldedHumanActive
+        );
+        (previous_guard, previous_lease)
+    };
+
+    let result = bind_lease(333, 444);
+
+    let (status, lease) = {
+        let mut state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let status = state.guard.status();
+        let lease = state.lease.clone();
+        state.guard = previous_guard;
+        state.lease = previous_lease;
+        dcc_cua_interrupt::set_soft_pause(false);
+        (status, lease)
+    };
+
+    result.expect("idle-eligible takeover without held buttons must allow window switch");
+    assert_eq!(lease.process_id, 333);
+    assert_eq!(lease.window_handle, 444);
+    assert!(!status.stop_latched);
+}

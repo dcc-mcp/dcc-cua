@@ -420,6 +420,10 @@ impl HostSession {
         Ok(())
     }
 
+    pub(super) fn record_takeover_cycle(&mut self, cycle: u64) {
+        self.latest_takeover_cycle = cycle;
+    }
+
     pub(super) fn record_snapshot_observation(
         &mut self,
         observation_id: String,

@@ -934,6 +934,7 @@ pub(crate) async fn handle_request_inner(
             let host =
                 authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
                     .await?;
+            let capture_takeover_cycle = crate::human_takeover::observed_yield_cycle();
             let state = if host.require_native_menu_dismiss_grant(&session_id).is_ok() {
                 host.session.native_window_state_for_menu_dismiss().await
             } else if !cfg!(target_os = "linux")
@@ -944,6 +945,7 @@ pub(crate) async fn handle_request_inner(
                 host.session.window_state().await
             };
             let state = host.finish_observation_sensitive_attempt(state)?;
+            host.record_takeover_cycle(capture_takeover_cycle);
             Ok((
                 observed_window_state_response(host, &session_id, state),
                 None,
@@ -1225,6 +1227,7 @@ pub(crate) async fn handle_request_inner(
             } else {
                 None
             };
+            let capture_takeover_cycle = crate::human_takeover::observed_yield_cycle();
             let (screenshot, overlays, mut popup_observation) = source
                 .capture(capture_popup::CaptureRequest {
                     host,
@@ -1239,6 +1242,7 @@ pub(crate) async fn handle_request_inner(
             let observation_id = screenshot.observation.observation_id.clone();
             let accessibility = screenshot.accessibility;
             host.record_snapshot_observation(observation_id.clone(), &accessibility);
+            host.record_takeover_cycle(capture_takeover_cycle);
             host.renew_remote_lease(&screenshot.observation, &accessibility)
                 .await;
             let node_count = accessibility["elements"].as_array().map_or(0, Vec::len);

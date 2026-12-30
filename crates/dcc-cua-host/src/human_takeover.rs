@@ -72,16 +72,21 @@ pub(crate) fn bind_lease(process_id: u32, window_handle: u64) -> Result<(), crat
     if state.lease.process_id == process_id && state.lease.window_handle == window_handle {
         return Ok(());
     }
-    // Preserve an active takeover, held button, or latched stop across window
-    // switches so another session cannot silently reopen input admission.
+    // Advance elapsed quiet windows before deciding whether a cross-window
+    // lease switch is safe. Still preserve active takeovers, held buttons,
+    // latched stops, and unsupported monitoring so another session cannot
+    // silently reopen input admission.
+    let now = now_ms();
+    state.guard.poll_idle(now);
     let status = state.guard.status();
-    if matches!(
-        status.state,
-        dcc_cua_core::PointerTakeoverState::YieldedHumanActive
-            | dcc_cua_core::PointerTakeoverState::IdleEligible
-            | dcc_cua_core::PointerTakeoverState::StoppedLatched
-            | dcc_cua_core::PointerTakeoverState::Unsupported
-    ) || status.held_button_bits != 0
+    if status.stop_latched
+        || status.held_button_bits != 0
+        || matches!(
+            status.state,
+            dcc_cua_core::PointerTakeoverState::YieldedHumanActive
+                | dcc_cua_core::PointerTakeoverState::StoppedLatched
+                | dcc_cua_core::PointerTakeoverState::Unsupported
+        )
     {
         return Err(crate::HostError::ComputerUse(
             dcc_cua_core::ComputerUseError::new(
@@ -91,7 +96,7 @@ pub(crate) fn bind_lease(process_id: u32, window_handle: u64) -> Result<(), crat
         ));
     }
     let generation = state.lease.generation.saturating_add(1).max(1);
-    state.guard.close(now_ms());
+    state.guard.close(now);
     state.lease = SharedPointerLeaseIdentity {
         lease_id: format!("dcc-cua-window-{process_id}-{window_handle}"),
         process_id,
@@ -104,7 +109,7 @@ pub(crate) fn bind_lease(process_id: u32, window_handle: u64) -> Result<(), crat
         .is_some_and(|observer| observer.is_running())
     {
         let lease = state.lease.clone();
-        state.guard.activate(lease, now_ms());
+        state.guard.activate(lease, now);
     }
     Ok(())
 }
