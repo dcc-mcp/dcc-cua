@@ -29,3 +29,11 @@ Introduce `crates/dcc-cua-sdk`, built as both `rlib` and `cdylib` (`dcc_cua_sdk.
 
 - Non-Rust desktop hosts can load `dcc_cua_sdk` in-process via a thin C/N-API/ctypes wrapper while keeping `dcc-cua.exe` and `dcc-cua-uia.exe` untouched.
 - Existing Rust workspace crates, CLI/MCP contracts, and release archive policies remain unaffected; distribution of `dcc_cua_sdk` in SKU archives can be enabled explicitly in a follow-up once downstream Electron/Python consumers adopt it.
+
+## Amendment: Authorized Session Client & CMake Template (v1.1.0)
+
+`dcc-cua-sdk` ABI v1.1.0 extends the existing `dcc_cua_invoke_async_v1` surface with authorized session client methods (`session_open`, `session_info`, `session_request`, `session_interrupt`, `session_close`) backed directly by `dcc-cua-client` (`HostClient` / `LogicalTaskSession`) and `dcc-cua-protocol`, plus `dcc_cua_feature_manifest_json_v1` and fail-closed status codes (`UNAUTHORIZED`, `CAPABILITY_UNAVAILABLE`, `PROTOCOL_ERROR`).
+
+- Compatibility rule: `dcc_cua_abi_is_compatible_v1(major, minor)` accepts `major == 1 && minor <= 1` and fails closed otherwise.
+- Security boundary: local IPC endpoints only, no privileged execution in the client DLL, `window_capability` is never returned in JSON receipts, and interrupted/timed-out sessions fail closed by dropping the underlying Host connection.
+- Native consumer packaging: `crates/dcc-cua-sdk/cmake/` provides `dcc-cua-sdkConfig.cmake` and `dcc-cua-sdkConfigVersion.cmake` exporting `DccCua::sdk`, validated by the out-of-tree C11 example at `crates/dcc-cua-sdk/examples/cmake-consumer/`.

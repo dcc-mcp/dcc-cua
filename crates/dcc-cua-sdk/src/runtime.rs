@@ -11,8 +11,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::Notify;
 
+use crate::session::{
+    SdkCallError, SessionIdParams, SessionOpenRequest, SessionRegistry, SessionRequestParams,
+    feature_manifest_json,
+};
+
 pub const ABI_MAJOR: u16 = 1;
-pub const ABI_MINOR: u16 = 0;
+pub const ABI_MINOR: u16 = 1;
 pub const ABI_PATCH: u16 = 0;
 
 #[derive(Debug, Default, Deserialize)]
@@ -53,6 +58,7 @@ pub struct ProfileSummary {
 pub struct SdkState {
     catalog: ProfileCatalog,
     parent_executable: Option<PathBuf>,
+    pub(crate) sessions: SessionRegistry,
     shutdown: AtomicBool,
     in_flight: AtomicUsize,
     drained: Notify,
@@ -94,6 +100,7 @@ impl SdkRuntime {
         let state = Arc::new(SdkState {
             catalog,
             parent_executable,
+            sessions: SessionRegistry::default(),
             shutdown: AtomicBool::new(false),
             in_flight: AtomicUsize::new(0),
             drained: Notify::new(),
@@ -143,6 +150,7 @@ impl SdkState {
                 "minor": ABI_MINOR,
                 "patch": ABI_PATCH,
             },
+            "host_protocol_version": dcc_cua_client::HOST_PROTOCOL_VERSION,
             "target": {
                 "os": std::env::consts::OS,
                 "arch": std::env::consts::ARCH,
@@ -150,6 +158,15 @@ impl SdkState {
             "profile_count": self.catalog.profiles().len(),
             "windows_uiaccess_worker": self.uia_readiness(),
         })
+    }
+
+    pub fn feature_manifest_json(&self) -> Value {
+        feature_manifest_json(
+            ABI_MAJOR,
+            ABI_MINOR,
+            ABI_PATCH,
+            self.catalog.profiles().len(),
+        )
     }
 
     pub fn list_profiles_json(&self) -> Value {
@@ -185,6 +202,10 @@ impl SdkState {
                 validate_empty_object_params(params_json)?;
                 Ok(self.metadata_json())
             }
+            "feature_manifest" => {
+                validate_empty_object_params(params_json)?;
+                Ok(self.feature_manifest_json())
+            }
             "list_profiles" => {
                 validate_empty_object_params(params_json)?;
                 Ok(self.list_profiles_json())
@@ -194,26 +215,57 @@ impl SdkState {
                 Ok(json!({ "windows_uiaccess_worker": self.uia_readiness() }))
             }
             "match_profile" => {
-                let value: Value = serde_json::from_str(params_json)
-                    .map_err(|error| format!("invalid match_profile params: {error}"))?;
-                if !value.is_object() {
-                    return Err("match_profile params must be a JSON object".to_owned());
-                }
-                let request: MatchProfileRequest = serde_json::from_value(value)
-                    .map_err(|error| format!("invalid match_profile params: {error}"))?;
+                let request: MatchProfileRequest = parse_json_object_params(params_json, "match_profile")?;
                 Ok(self.match_profile_json(&request))
             }
             "uipi_routing" => {
-                let value: Value = serde_json::from_str(params_json)
-                    .map_err(|error| format!("invalid uipi_routing params: {error}"))?;
-                if !value.is_object() {
-                    return Err("uipi_routing params must be a JSON object".to_owned());
-                }
-                let request: UipiRoutingRequest = serde_json::from_value(value)
-                    .map_err(|error| format!("invalid uipi_routing params: {error}"))?;
+                let request: UipiRoutingRequest = parse_json_object_params(params_json, "uipi_routing")?;
                 Ok(self.uipi_routing_json(request.target_pid))
             }
             other => Err(format!("unsupported SDK method `{other}`")),
+        }
+    }
+
+    pub async fn dispatch_method_async(
+        &self,
+        method: &str,
+        params_json: &str,
+        cancelled: Arc<AtomicBool>,
+    ) -> Result<Value, SdkCallError> {
+        match method {
+            "session_open" => {
+                let request: SessionOpenRequest =
+                    parse_json_object_params(params_json, "session_open")
+                        .map_err(SdkCallError::invalid_argument)?;
+                self.sessions.open(request).await
+            }
+            "session_info" => {
+                let params: SessionIdParams =
+                    parse_json_object_params(params_json, "session_info")
+                        .map_err(SdkCallError::invalid_argument)?;
+                self.sessions.info(&params.session_id).await
+            }
+            "session_request" => {
+                let params: SessionRequestParams =
+                    parse_json_object_params(params_json, "session_request")
+                        .map_err(SdkCallError::invalid_argument)?;
+                self.sessions.request(params, cancelled).await
+            }
+            "session_interrupt" => {
+                let params: SessionIdParams =
+                    parse_json_object_params(params_json, "session_interrupt")
+                        .map_err(SdkCallError::invalid_argument)?;
+                self.sessions.interrupt(&params.session_id).await
+            }
+            "session_close" => {
+                let params: SessionIdParams =
+                    parse_json_object_params(params_json, "session_close")
+                        .map_err(SdkCallError::invalid_argument)?;
+                self.sessions.close(&params.session_id).await
+            }
+            other => self
+                .dispatch_method(other, params_json)
+                .map_err(SdkCallError::invalid_argument),
         }
     }
 
@@ -240,6 +292,18 @@ impl SdkState {
             "decision": decision,
         })
     }
+}
+
+fn parse_json_object_params<T: serde::de::DeserializeOwned>(
+    params_json: &str,
+    method: &str,
+) -> Result<T, String> {
+    let value: Value = serde_json::from_str(params_json)
+        .map_err(|error| format!("invalid {method} params: {error}"))?;
+    if !value.is_object() {
+        return Err(format!("{method} params must be a JSON object"));
+    }
+    serde_json::from_value(value).map_err(|error| format!("invalid {method} params: {error}"))
 }
 
 fn validate_empty_object_params(params_json: &str) -> Result<(), String> {

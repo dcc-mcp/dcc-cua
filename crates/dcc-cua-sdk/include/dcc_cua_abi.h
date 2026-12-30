@@ -18,7 +18,7 @@
 #endif
 
 #define DCC_CUA_ABI_MAJOR 1
-#define DCC_CUA_ABI_MINOR 0
+#define DCC_CUA_ABI_MINOR 1
 #define DCC_CUA_ABI_PATCH 0
 
 /**
@@ -37,6 +37,9 @@ enum DccCuaStatus
   DCC_CUA_STATUS_CANCELLED = 5,
   DCC_CUA_STATUS_INTERNAL = 6,
   DCC_CUA_STATUS_PANIC = 7,
+  DCC_CUA_STATUS_UNAUTHORIZED = 8,
+  DCC_CUA_STATUS_CAPABILITY_UNAVAILABLE = 9,
+  DCC_CUA_STATUS_PROTOCOL_ERROR = 10,
 };
 #ifndef __cplusplus
 #if __STDC_VERSION__ >= 202311L
@@ -137,6 +140,14 @@ DCC_CUA_API DccCuaStatus dcc_cua_metadata_json_v1(DccCuaHandle *handle,
                                                   DccCuaBuffer *out_error);
 
 /**
+ * Return the versioned SDK feature manifest, host protocol version, supported
+ * methods, and process-isolation boundaries as caller-owned UTF-8 JSON.
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_feature_manifest_json_v1(DccCuaHandle *handle,
+                                                          DccCuaBuffer *out_json,
+                                                          DccCuaBuffer *out_error);
+
+/**
  * Return all ready built-in and installed semantic profiles as caller-owned
  * UTF-8 JSON.
  */
@@ -155,9 +166,10 @@ DCC_CUA_API DccCuaStatus dcc_cua_match_profile_json_v1(DccCuaHandle *handle,
                                                        DccCuaBuffer *out_error);
 
 /**
- * Invoke a supported SDK method asynchronously (`metadata`, `list_profiles`,
- * `match_profile`, `uia_readiness`, `uipi_routing`). Release `out_operation`
- * with `dcc_cua_operation_release_v1`.
+ * Invoke a supported SDK method asynchronously (`metadata`, `feature_manifest`,
+ * `list_profiles`, `match_profile`, `uia_readiness`, `uipi_routing`,
+ * `session_open`, `session_info`, `session_request`, `session_interrupt`,
+ * `session_close`). Release `out_operation` with `dcc_cua_operation_release_v1`.
  */
 DCC_CUA_API DccCuaStatus dcc_cua_invoke_async_v1(DccCuaHandle *handle,
                                                  const uint8_t *method,

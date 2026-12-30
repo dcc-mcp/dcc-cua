@@ -15,7 +15,9 @@ path = "src/lib.rs"
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+dcc-cua-client = { path = "../dcc-cua-client" }
 dcc-cua-profiles = { path = "../dcc-cua-profiles" }
+dcc-cua-protocol = { path = "../dcc-cua-protocol" }
 dcc-cua-semantic-profiles = { path = "../dcc-cua-semantic-profiles" }
 dcc-cua-uia = { path = "../dcc-cua-uia" }
 dcc-cua-workspace-hack = { version = "1", path = "../dcc-cua-workspace-hack" }
@@ -26,3 +28,4 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
 [dev-dependencies]
 rstest.workspace = true
 tempfile = "3"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }

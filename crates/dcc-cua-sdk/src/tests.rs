@@ -7,9 +7,10 @@ use serde_json::{Value, json};
 use crate::abi::{
     DccCuaAbiVersion, DccCuaBuffer, DccCuaHandle, DccCuaOperation, DccCuaStatus,
     dcc_cua_abi_is_compatible_v1, dcc_cua_abi_version_v1, dcc_cua_buffer_free_v1,
-    dcc_cua_create_v1, dcc_cua_destroy_v1, dcc_cua_invoke_async_v1, dcc_cua_is_available_v1,
-    dcc_cua_list_profiles_json_v1, dcc_cua_match_profile_json_v1, dcc_cua_metadata_json_v1,
-    dcc_cua_operation_cancel_v1, dcc_cua_operation_release_v1, dcc_cua_shutdown_v1,
+    dcc_cua_create_v1, dcc_cua_destroy_v1, dcc_cua_feature_manifest_json_v1,
+    dcc_cua_invoke_async_v1, dcc_cua_is_available_v1, dcc_cua_list_profiles_json_v1,
+    dcc_cua_match_profile_json_v1, dcc_cua_metadata_json_v1, dcc_cua_operation_cancel_v1,
+    dcc_cua_operation_release_v1, dcc_cua_shutdown_v1,
 };
 
 fn take_buffer_string(buffer: &mut DccCuaBuffer) -> String {
@@ -74,9 +75,10 @@ fn abi_version_and_compatibility_contract() {
         std::mem::size_of::<DccCuaAbiVersion>()
     );
     assert_eq!(version.major, 1);
-    assert_eq!(version.minor, 0);
+    assert_eq!(version.minor, 1);
     assert!(dcc_cua_abi_is_compatible_v1(1, 0));
-    assert!(!dcc_cua_abi_is_compatible_v1(1, 1));
+    assert!(dcc_cua_abi_is_compatible_v1(1, 1));
+    assert!(!dcc_cua_abi_is_compatible_v1(1, 2));
     assert!(!dcc_cua_abi_is_compatible_v1(2, 0));
 }
 
@@ -137,7 +139,21 @@ fn in_process_metadata_profiles_match_and_shutdown_lifecycle() {
     );
     let metadata: Value = serde_json::from_str(&take_buffer_string(&mut out)).expect("json");
     assert_eq!(metadata["name"], "dcc-cua-sdk");
+    assert_eq!(
+        metadata["host_protocol_version"],
+        dcc_cua_client::HOST_PROTOCOL_VERSION
+    );
     assert!(metadata["profile_count"].as_u64().unwrap_or(0) > 0);
+
+    assert_eq!(
+        unsafe { dcc_cua_feature_manifest_json_v1(handle, &mut out, &mut err) },
+        DccCuaStatus::Ok
+    );
+    let manifest: Value = serde_json::from_str(&take_buffer_string(&mut out)).expect("json");
+    assert_eq!(manifest["schema"], "dcc-cua-sdk.manifest.v1");
+    assert_eq!(manifest["features"]["authorized_session_client"], true);
+    assert_eq!(manifest["isolation"]["privileged_execution_in_dll"], false);
+    assert_eq!(manifest["isolation"]["local_ipc_only"], true);
 
     assert_eq!(
         unsafe { dcc_cua_list_profiles_json_v1(handle, &mut out, &mut err) },
@@ -345,6 +361,7 @@ fn c_header_declares_every_exported_abi_symbol() {
         "dcc_cua_destroy_v1",
         "dcc_cua_is_available_v1",
         "dcc_cua_metadata_json_v1",
+        "dcc_cua_feature_manifest_json_v1",
         "dcc_cua_list_profiles_json_v1",
         "dcc_cua_match_profile_json_v1",
         "dcc_cua_invoke_async_v1",
@@ -356,5 +373,356 @@ fn c_header_declares_every_exported_abi_symbol() {
             header.contains(symbol),
             "include/dcc_cua_abi.h is missing declaration for {symbol}"
         );
+    }
+}
+
+fn invoke_async_blocking(
+    handle: *mut DccCuaHandle,
+    method: &str,
+    params: &Value,
+) -> (DccCuaStatus, String, String) {
+    let state = Arc::new(CallbackState {
+        done: Mutex::new(None),
+        ready: Condvar::new(),
+    });
+    let mut op: *mut DccCuaOperation = std::ptr::null_mut();
+    let mut err = DccCuaBuffer::empty();
+    let params_str = params.to_string();
+    let status = unsafe {
+        dcc_cua_invoke_async_v1(
+            handle,
+            method.as_ptr(),
+            method.len(),
+            params_str.as_ptr(),
+            params_str.len(),
+            Some(test_completion),
+            Arc::as_ptr(&state) as *mut c_void,
+            &mut op,
+            &mut err,
+        )
+    };
+    assert_eq!(status, DccCuaStatus::Ok, "invoke_async failed synchronously");
+    let mut guard = state.done.lock().expect("lock");
+    while guard.is_none() {
+        guard = state.ready.wait(guard).expect("wait");
+    }
+    let result = guard.take().expect("callback result");
+    unsafe {
+        dcc_cua_operation_release_v1(&mut op);
+    }
+    result
+}
+
+async fn handle_mock_host_stream<S>(stream: S, expected_cap: &'static str)
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
+{
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    while let Ok(Some(bytes)) =
+        dcc_cua_protocol::read_frame(&mut reader, dcc_cua_client::MAX_JSON_FRAME_BYTES).await
+    {
+        let req: Value = serde_json::from_slice(&bytes).expect("valid host request JSON");
+        let request_id = req["request_id"].as_str().unwrap_or("").to_owned();
+        let method = req["method"].as_str().unwrap_or("");
+        let params = &req["params"];
+
+        let resp = match method {
+            "hello" => json!({
+                "request_id": request_id,
+                "type": "hello",
+                "protocol_version": dcc_cua_client::HOST_PROTOCOL_VERSION,
+                "connection_id": "conn-test-1",
+                "capabilities": ["observe", "click", "cancel"],
+            }),
+            "open_session" => {
+                let session_id = params["session_id"].as_str().unwrap_or("");
+                json!({
+                    "request_id": request_id,
+                    "type": "ok",
+                    "session_id": session_id,
+                    "window_capability": expected_cap,
+                    "target": {
+                        "process_id": 4242,
+                        "window_handle": 9001,
+                        "window_title": "Blender 4.3"
+                    }
+                })
+            }
+            "observe" => {
+                let cap = params["window_capability"].as_str().unwrap_or("");
+                let grant_id = params["task_grant_id"].as_str().unwrap_or("");
+                if cap != expected_cap || grant_id.is_empty() {
+                    json!({
+                        "request_id": request_id,
+                        "type": "error",
+                        "code": "unauthorized",
+                        "message": "invalid session credentials",
+                    })
+                } else {
+                    json!({
+                        "request_id": request_id,
+                        "type": "ok",
+                        "observed": true,
+                        "target_window_handle": 9001,
+                    })
+                }
+            }
+            "slow_observe" => {
+                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+                json!({
+                    "request_id": request_id,
+                    "type": "ok",
+                    "observed": true,
+                })
+            }
+            "stop_session" => json!({
+                "request_id": request_id,
+                "type": "ok",
+                "stopped": true,
+            }),
+            other => json!({
+                "request_id": request_id,
+                "type": "error",
+                "code": "unsupported_method",
+                "message": format!("unsupported method {other}"),
+            }),
+        };
+        let encoded = serde_json::to_vec(&resp).expect("serialize response");
+        if dcc_cua_protocol::write_frame(
+            &mut writer,
+            &encoded,
+            dcc_cua_client::MAX_JSON_FRAME_BYTES,
+        )
+        .await
+        .is_err()
+        {
+            break;
+        }
+    }
+}
+
+fn spawn_mock_host_server() -> (String, tokio::runtime::Runtime) {
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("mock host runtime");
+    #[cfg(windows)]
+    let endpoint = {
+        let pipe_name = format!(
+            r"\\.\pipe\dcc-cua-sdk-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let server_pipe_name = pipe_name.clone();
+        rt.spawn(async move {
+            use tokio::net::windows::named_pipe::ServerOptions;
+            let mut first = true;
+            loop {
+                let server = ServerOptions::new()
+                    .first_pipe_instance(first)
+                    .create(&server_pipe_name)
+                    .expect("create named pipe server");
+                first = false;
+                if server.connect().await.is_err() {
+                    break;
+                }
+                tokio::spawn(handle_mock_host_stream(server, "wcap-secret-123"));
+            }
+        });
+        pipe_name
+    };
+    #[cfg(unix)]
+    let endpoint = {
+        let dir = tempfile::tempdir().expect("tempdir").into_path();
+        let socket_path = dir.join("host.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket_path).expect("bind unix");
+        listener.set_nonblocking(true).expect("nonblocking");
+        let endpoint = socket_path.to_string_lossy().into_owned();
+        rt.spawn(async move {
+            let listener = tokio::net::UnixListener::from_std(listener).expect("tokio unix");
+            loop {
+                let Ok((stream, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(handle_mock_host_stream(stream, "wcap-secret-123"));
+            }
+        });
+        endpoint
+    };
+    (endpoint, rt)
+}
+
+#[rstest]
+fn authorized_session_lifecycle_auth_capability_interrupt_and_close() {
+    let (endpoint, _host_rt) = spawn_mock_host_server();
+    let temp = tempfile::tempdir().expect("tempdir");
+    let opts = json!({ "profile_store_root": temp.path() }).to_string();
+    let mut handle: *mut DccCuaHandle = std::ptr::null_mut();
+    let mut err = DccCuaBuffer::empty();
+    assert_eq!(
+        unsafe { dcc_cua_create_v1(opts.as_ptr(), opts.len(), &mut handle, &mut err) },
+        DccCuaStatus::Ok
+    );
+
+    // 1. Missing task_grant_id fails closed with Unauthorized.
+    let (status, _, err_text) = invoke_async_blocking(
+        handle,
+        "session_open",
+        &json!({
+            "session_id": "sess-bad",
+            "endpoint": endpoint,
+            "grant": {},
+        }),
+    );
+    assert_eq!(status, DccCuaStatus::Unauthorized);
+    assert!(err_text.contains("task_grant_id"));
+
+    // 2. Missing required capability fails closed with CapabilityUnavailable.
+    let (status, _, err_text) = invoke_async_blocking(
+        handle,
+        "session_open",
+        &json!({
+            "session_id": "sess-cap",
+            "endpoint": endpoint,
+            "grant": { "task_grant_id": "grant-1" },
+            "required_capabilities": ["nonexistent_cap"],
+        }),
+    );
+    assert_eq!(status, DccCuaStatus::CapabilityUnavailable);
+    assert!(err_text.contains("nonexistent_cap"));
+
+    // 3. Valid authorized session open returns exact target identity without leaking window_capability.
+    let (status, result_text, err_text) = invoke_async_blocking(
+        handle,
+        "session_open",
+        &json!({
+            "session_id": "sess-1",
+            "endpoint": endpoint,
+            "grant": { "task_grant_id": "grant-1" },
+            "required_capabilities": ["observe", "cancel"],
+        }),
+    );
+    assert_eq!(status, DccCuaStatus::Ok, "session_open error: {err_text}");
+    assert!(!result_text.contains("wcap-secret-123"));
+    let opened: Value = serde_json::from_str(&result_text).expect("json");
+    assert_eq!(opened["session_id"], "sess-1");
+    assert_eq!(opened["task_grant_id"], "grant-1");
+    assert_eq!(opened["target"]["process_id"], 4242);
+    assert_eq!(opened["target"]["window_handle"], 9001);
+    assert!(opened["startup_latency_ms"].as_u64().is_some());
+    assert_eq!(opened["isolation"]["privileged_execution_in_dll"], false);
+
+    // 4. Scoped session request automatically binds credentials and returns receipt.
+    let (status, result_text, err_text) = invoke_async_blocking(
+        handle,
+        "session_request",
+        &json!({
+            "session_id": "sess-1",
+            "method": "observe",
+            "params": {},
+        }),
+    );
+    assert_eq!(status, DccCuaStatus::Ok, "session_request error: {err_text}");
+    let receipt: Value = serde_json::from_str(&result_text).expect("json");
+    assert_eq!(receipt["response"]["observed"], true);
+    assert_eq!(receipt["task_grant_id"], "grant-1");
+    assert!(receipt["latency_ms"].as_u64().is_some());
+
+    // 5. Conflicting task_grant_id is rejected by LogicalTaskSession credential binding.
+    let (status, _, err_text) = invoke_async_blocking(
+        handle,
+        "session_request",
+        &json!({
+            "session_id": "sess-1",
+            "method": "observe",
+            "params": { "task_grant_id": "grant-other" },
+        }),
+    );
+    assert_ne!(status, DccCuaStatus::Ok);
+    assert!(!err_text.is_empty());
+
+    // 6. Close session cleanly.
+    let (status, result_text, err_text) = invoke_async_blocking(
+        handle,
+        "session_close",
+        &json!({ "session_id": "sess-1" }),
+    );
+    assert_eq!(status, DccCuaStatus::Ok, "session_close error: {err_text}");
+    let closed: Value = serde_json::from_str(&result_text).expect("json");
+    assert_eq!(closed["closed"], true);
+
+    // 7. Closed session is no longer queryable.
+    let (status, _, _) = invoke_async_blocking(
+        handle,
+        "session_info",
+        &json!({ "session_id": "sess-1" }),
+    );
+    assert_eq!(status, DccCuaStatus::InvalidArgument);
+
+    // 8. Interrupting an active slow request cancels it and fails closed.
+    let (status, _, err_text) = invoke_async_blocking(
+        handle,
+        "session_open",
+        &json!({
+            "session_id": "sess-interrupt",
+            "endpoint": endpoint,
+            "grant": { "task_grant_id": "grant-2" },
+        }),
+    );
+    assert_eq!(status, DccCuaStatus::Ok, "open error: {err_text}");
+
+    let slow_state = Arc::new(CallbackState {
+        done: Mutex::new(None),
+        ready: Condvar::new(),
+    });
+    let mut slow_op: *mut DccCuaOperation = std::ptr::null_mut();
+    let method = b"session_request";
+    let params = json!({
+        "session_id": "sess-interrupt",
+        "method": "slow_observe",
+        "params": {},
+    })
+    .to_string();
+    assert_eq!(
+        unsafe {
+            dcc_cua_invoke_async_v1(
+                handle,
+                method.as_ptr(),
+                method.len(),
+                params.as_ptr(),
+                params.len(),
+                Some(test_completion),
+                Arc::as_ptr(&slow_state) as *mut c_void,
+                &mut slow_op,
+                &mut err,
+            )
+        },
+        DccCuaStatus::Ok
+    );
+    std::thread::sleep(std::time::Duration::from_millis(80));
+    let (int_status, int_result, int_err) = invoke_async_blocking(
+        handle,
+        "session_interrupt",
+        &json!({ "session_id": "sess-interrupt" }),
+    );
+    assert_eq!(int_status, DccCuaStatus::Ok, "interrupt error: {int_err}");
+    let int_json: Value = serde_json::from_str(&int_result).expect("json");
+    assert_eq!(int_json["interrupted_active_request"], true);
+
+    {
+        let mut guard = slow_state.done.lock().expect("lock");
+        while guard.is_none() {
+            guard = slow_state.ready.wait(guard).expect("wait");
+        }
+        let (status, _, _) = guard.take().expect("cancelled result");
+        assert_eq!(status, DccCuaStatus::Cancelled);
+    }
+    unsafe {
+        dcc_cua_operation_release_v1(&mut slow_op);
+        dcc_cua_destroy_v1(&mut handle);
     }
 }

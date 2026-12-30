@@ -22,6 +22,9 @@ pub enum DccCuaStatus {
     Cancelled = 5,
     Internal = 6,
     Panic = 7,
+    Unauthorized = 8,
+    CapabilityUnavailable = 9,
+    ProtocolError = 10,
 }
 
 #[repr(C)]
@@ -186,7 +189,7 @@ pub unsafe extern "C" fn dcc_cua_abi_version_v1(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn dcc_cua_abi_is_compatible_v1(major: u16, minor: u16) -> bool {
-    catch_unwind(|| major == ABI_MAJOR && minor == ABI_MINOR).unwrap_or(false)
+    catch_unwind(|| major == ABI_MAJOR && minor <= ABI_MINOR).unwrap_or(false)
 }
 
 /// Frees and clears a buffer allocated by this ABI.
@@ -379,6 +382,38 @@ pub unsafe extern "C" fn dcc_cua_metadata_json_v1(
             return DccCuaStatus::Shutdown;
         }
         write_json_out(out_json, &state.metadata_json())
+    })
+}
+
+/// Returns the versioned SDK feature manifest and isolation boundaries as caller-owned UTF-8 JSON.
+///
+/// # Safety
+/// `handle` must be a live handle from `dcc_cua_create_v1` or null; `out_json` and
+/// `out_error`, when non-null, must be valid writable pointers.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_feature_manifest_json_v1(
+    handle: *mut DccCuaHandle,
+    out_json: *mut DccCuaBuffer,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_json);
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        if handle.is_null() || out_json.is_null() {
+            write_error_out(
+                out_error,
+                "null_pointer",
+                "handle and out_json must not be null",
+            );
+            return DccCuaStatus::NullPointer;
+        }
+        // SAFETY: `handle` is non-null.
+        let state = unsafe { &(*handle).runtime.state };
+        if !state.is_available() {
+            write_error_out(out_error, "shutdown", "SDK runtime has been shut down");
+            return DccCuaStatus::Shutdown;
+        }
+        write_json_out(out_json, &state.feature_manifest_json())
     })
 }
 
@@ -584,7 +619,10 @@ pub unsafe extern "C" fn dcc_cua_invoke_async_v1(
                 );
                 return;
             }
-            match state.dispatch_method(&method_name, &params_text) {
+            match state
+                .dispatch_method_async(&method_name, &params_text, Arc::clone(&cancelled))
+                .await
+            {
                 Ok(value) => {
                     if cancelled.load(Ordering::SeqCst) {
                         callback(
@@ -605,13 +643,13 @@ pub unsafe extern "C" fn dcc_cua_invoke_async_v1(
                         );
                     }
                 }
-                Err(message) => {
+                Err(error) => {
                     callback(
                         ctx.0,
-                        DccCuaStatus::InvalidArgument,
+                        error.status,
                         DccCuaBuffer::empty(),
                         DccCuaBuffer::from_string(
-                            json!({"error_code": "invalid_argument", "message": message})
+                            json!({"error_code": error.code, "message": error.message})
                                 .to_string(),
                         ),
                     );
@@ -673,6 +711,7 @@ pub unsafe extern "C" fn dcc_cua_shutdown_v1(
         runtime.tokio.spawn(async move {
             let ctx = send_ctx;
             state.wait_drained().await;
+            state.sessions.close_all().await;
             callback(
                 ctx.0,
                 DccCuaStatus::Ok,
