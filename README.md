@@ -730,6 +730,13 @@ after reconnecting, start a new authorized task and take a fresh observation.
 proof that it exists on some other connection. `task_stopped` and `task_expired`
 require a new task. `manifest.connection_lifetime` publishes this contract.
 
+An exact native application-menu command uses the same persistent task. Include
+`invoke_menu` in the window task's `allowed_methods`, then call
+`dcc_cua_task_call` with `method: "invoke_menu"` and
+`params: {"request":{"path":["File","Open"]}}`. The route stays
+bound to the attested PID/HWND and participates in the same foreground input
+lease.
+
 Separate CLI invocations create separate runtime sessions, even with the same
 `--session` label, PID and window ID. A `snapshot` result is useful to inspect,
 but its opaque `element_token`, observation ID, browser ref or window-state
