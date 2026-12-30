@@ -59,10 +59,13 @@ fn runtime() -> &'static Mutex<HumanTakeoverRuntime> {
 
 #[cfg(windows)]
 fn now_ms() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|value| value.as_millis().try_into().unwrap_or(u64::MAX))
-        .unwrap_or_default()
+    static START: OnceLock<std::time::Instant> = OnceLock::new();
+    START
+        .get_or_init(std::time::Instant::now)
+        .elapsed()
+        .as_millis()
+        .try_into()
+        .unwrap_or(u64::MAX)
 }
 
 #[cfg(all(windows, feature = "companion"))]
@@ -70,6 +73,9 @@ const HUMAN_TAKEOVER_SESSION: &str = "cua-human-takeover";
 
 #[cfg(all(windows, feature = "companion"))]
 fn emit_human_takeover_started(state: &mut HumanTakeoverRuntime) {
+    if !crate::request_handler::buddy::connection_feedback_enabled() {
+        return;
+    }
     let feedback = state
         .buddy
         .get_or_insert_with(|| HumanTakeoverBuddyFeedback {

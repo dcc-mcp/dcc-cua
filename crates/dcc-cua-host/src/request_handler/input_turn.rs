@@ -20,10 +20,12 @@ fn busy() -> HostError {
 }
 
 pub(super) async fn acquire(policy: ConflictPolicy) -> Result<InputTurn, HostError> {
-    super::super::human_takeover::wait_for_human_quiet(true).await?;
     let local = match policy {
-        ConflictPolicy::Queue => RAW_INPUT_QUEUE.lock().await,
         ConflictPolicy::RejectInFlight => RAW_INPUT_QUEUE.try_lock().map_err(|_| busy())?,
+        ConflictPolicy::Queue => {
+            super::super::human_takeover::wait_for_human_quiet(true).await?;
+            RAW_INPUT_QUEUE.lock().await
+        }
     };
     super::super::human_takeover::wait_for_human_quiet(true).await?;
     #[cfg(windows)]

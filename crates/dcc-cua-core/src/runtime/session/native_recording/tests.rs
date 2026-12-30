@@ -178,4 +178,33 @@ fn native_video_reports_pause_terminal_and_failed_finalization_without_trajector
     );
     assert_eq!(ready["ready"], true);
     assert_eq!(ready["readiness"]["basis"], "first_encoded_frame");
+
+    let paused_after_first = project_native_recording_state(
+        true,
+        Some(&json!({
+            "active": true,
+            "paused": true,
+            "first_encoded_frame": {"source_sequence": 7},
+        })),
+        None,
+    );
+    assert_eq!(paused_after_first["ready"], false);
+    assert_eq!(paused_after_first["readiness"]["status"], "paused");
+
+    let source_pause_pending = project_native_recording_state(
+        true,
+        Some(&json!({
+            "active": true,
+            "paused": false,
+            "first_encoded_frame": {"source_sequence": 7},
+        })),
+        Some(json!({"paused": true})),
+    );
+    assert_eq!(source_pause_pending["ready"], false);
+    assert_eq!(source_pause_pending["readiness"]["status"], "paused");
+    assert!(
+        source_pause_pending["issues"]
+            .as_array()
+            .is_some_and(|issues| issues.iter().any(|i| i == "source_pause_pending"))
+    );
 }

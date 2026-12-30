@@ -355,7 +355,7 @@ pub(super) async fn handle_execute_action(
     // turn and native dispatch is a distinct fixed cost. Keep it in one
     // content-free phase so a single action's wall time can be accounted for.
     let preflight = async {
-        revalidate_queued_action(host, &mut action)
+        revalidate_queued_action(host, &mut action, input_turn.is_some())
             .await
             .inspect_err(|_| action.text.zeroize())?;
         host.preflight_remote_lease(lease_policy)
@@ -978,7 +978,7 @@ pub(super) async fn handle_execute_batch(
             .expect("prepared batch feedback");
         cursor += 1;
         let preflight = async {
-            revalidate_queued_action(host, &mut step_action).await?;
+            revalidate_queued_action(host, &mut step_action, input_turn.is_some()).await?;
             step_deadline(host, &params.session_id, "execute_batch", &step_action)
         };
         let deadline = match timed(Phase::PreDispatch, preflight).await {

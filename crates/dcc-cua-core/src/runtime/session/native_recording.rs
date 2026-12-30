@@ -554,12 +554,12 @@ fn project_native_recording_state(
     {
         issues.push("source_terminal");
     }
-    if active
+    let source_pause_pending = active
         && !paused
         && source
             .as_ref()
-            .is_some_and(|source| source["paused"] == true)
-    {
+            .is_some_and(|source| source["paused"] == true);
+    if source_pause_pending {
         issues.push("source_pause_pending");
     }
     let failed_finalization = video.is_some_and(|video| !video["error"].is_null());
@@ -567,6 +567,8 @@ fn project_native_recording_state(
     let failed = failed_finalization || failed_start;
     let ready = active
         && video_active
+        && !paused
+        && !source_pause_pending
         && !failed
         && video.is_some_and(|video| video["first_encoded_frame"].is_object());
     if failed_finalization {
@@ -591,6 +593,8 @@ fn project_native_recording_state(
         "ready":ready,
         "readiness": if ready {
             json!({"status":"ready","basis":"first_encoded_frame"})
+        } else if paused || source_pause_pending {
+            json!({"status":"paused","basis":"first_encoded_frame"})
         } else if active {
             json!({"status":"starting","basis":"first_encoded_frame"})
         } else {

@@ -11,14 +11,18 @@ are waiting on the same native input queue.
 
 ## Contract
 
-1. The first meaningful physical pointer gesture closes agent input admission
-   for the whole Host process.
+1. The first meaningful physical pointer gesture after monitoring starts closes
+   agent input admission for the whole Host process. Monitoring starts lazily on
+   the first input-turn request rather than at Host startup, so gestures before
+   that request are not tracked and cannot be relied on to pause agent input.
 2. Controller-injected pointer events are ignored. They cannot trigger a human
    takeover.
 3. Short accidental movement is ignored. A meaningful path currently requires
    at least 80 pixels of path length, 32 pixels of net movement, and either 25
    degrees of direction change or 64 pixels of net movement.
-4. A yielded session stays in standby while human activity continues.
+4. A yielded session stays in standby while meaningful human activity continues.
+   Wheel events alone do not extend the quiet deadline when scrolling starts
+   more than 750 ms after the last meaningful gesture.
 5. After 5 seconds without another meaningful human gesture, the next agent
    action may resume. It still requires a fresh observation, exact target
    validation and normal effect reconciliation.

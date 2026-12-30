@@ -356,8 +356,9 @@ pub(crate) async fn revalidate_queued_window_mutation(
 pub(crate) async fn revalidate_queued_action(
     host: &mut HostSession,
     action: &mut dcc_cua_core::ComputerUseAction,
+    has_input_turn: bool,
 ) -> Result<(), HostError> {
-    if dcc_cua_interrupt::is_soft_paused() {
+    if has_input_turn && dcc_cua_interrupt::is_soft_paused() {
         action.text.zeroize();
         host.invalidate_observations();
         return Err(HostError::ComputerUse(ComputerUseError::new(
