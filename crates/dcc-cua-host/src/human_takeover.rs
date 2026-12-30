@@ -267,3 +267,28 @@ pub(crate) async fn wait_for_human_quiet(enabled: bool) -> Result<(), crate::Hos
         }
     }
 }
+
+#[cfg(all(windows, test))]
+pub(crate) fn enter_test_takeover_pause() -> Result<HumanPointerTakeoverGuard, crate::HostError> {
+    let mut state = runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    ensure_started_locked(&mut state)?;
+    let lease = state.lease.clone();
+    let previous = std::mem::take(&mut state.guard);
+    state.guard.activate(lease, now_ms());
+    state
+        .guard
+        .on_pointer_activity(false, true, false, 0, now_ms());
+    dcc_cua_interrupt::set_soft_pause(true);
+    Ok(previous)
+}
+
+#[cfg(all(windows, test))]
+pub(crate) fn restore_test_takeover_guard(previous: HumanPointerTakeoverGuard) {
+    let mut state = runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.guard = previous;
+    dcc_cua_interrupt::set_soft_pause(false);
+}

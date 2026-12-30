@@ -2,7 +2,10 @@
 //! The local FIFO is acquired first. The OS deletes the named event when the last
 //! handle closes, including a cancelled future or a crashed owner.
 
-use super::{ConflictPolicy, HostError, HostProtocolErrorCode, RAW_INPUT_QUEUE};
+use super::{
+    ComputerUseError, ComputerUseErrorCode, ConflictPolicy, HostError, HostProtocolErrorCode,
+    RAW_INPUT_QUEUE, interrupt_generation, interrupt_generation_changed, wait_for_interrupt_change,
+};
 use tokio::sync::MutexGuard;
 
 #[derive(Debug)]
@@ -19,15 +22,43 @@ fn busy() -> HostError {
     )
 }
 
+fn interrupted() -> HostError {
+    HostError::ComputerUse(ComputerUseError::new(
+        ComputerUseErrorCode::UserInterrupted,
+        "input turn was interrupted while awaiting human quiet",
+    ))
+}
+
+fn ensure_not_interrupted(started_generation: u64) -> Result<(), HostError> {
+    if interrupt_generation_changed(started_generation, interrupt_generation()) {
+        return Err(interrupted());
+    }
+    Ok(())
+}
+
+async fn wait_for_quiet_or_interrupt(started_generation: u64) -> Result<(), HostError> {
+    tokio::select! {
+        biased;
+        _ = wait_for_interrupt_change(started_generation) => Err(interrupted()),
+        result = super::super::human_takeover::wait_for_human_quiet(true) => {
+            result?;
+            ensure_not_interrupted(started_generation)
+        }
+    }
+}
+
 pub(super) async fn acquire(policy: ConflictPolicy) -> Result<InputTurn, HostError> {
+    let started_generation = interrupt_generation();
     let local = match policy {
         ConflictPolicy::RejectInFlight => RAW_INPUT_QUEUE.try_lock().map_err(|_| busy())?,
         ConflictPolicy::Queue => {
-            super::super::human_takeover::wait_for_human_quiet(true).await?;
-            RAW_INPUT_QUEUE.lock().await
+            wait_for_quiet_or_interrupt(started_generation).await?;
+            let guard = RAW_INPUT_QUEUE.lock().await;
+            ensure_not_interrupted(started_generation)?;
+            guard
         }
     };
-    super::super::human_takeover::wait_for_human_quiet(true).await?;
+    wait_for_quiet_or_interrupt(started_generation).await?;
     #[cfg(windows)]
     let desktop = loop {
         let desktop = lock_desktop(
@@ -35,11 +66,12 @@ pub(super) async fn acquire(policy: ConflictPolicy) -> Result<InputTurn, HostErr
             matches!(policy, ConflictPolicy::Queue),
         )
         .await?;
+        ensure_not_interrupted(started_generation)?;
         if super::super::human_takeover::is_human_quiet_ready()? {
             break desktop;
         }
         drop(desktop);
-        super::super::human_takeover::wait_for_human_quiet(true).await?;
+        wait_for_quiet_or_interrupt(started_generation).await?;
     };
     Ok(InputTurn {
         #[cfg(windows)]

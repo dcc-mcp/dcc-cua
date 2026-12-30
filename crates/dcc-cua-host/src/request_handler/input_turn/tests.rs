@@ -82,3 +82,44 @@ async fn reject_in_flight_fails_immediately_even_when_soft_paused() {
         "unexpected error: {error}"
     );
 }
+
+#[rstest]
+#[tokio::test]
+async fn interrupt_during_human_quiet_wait_aborts_before_acquiring_turn() {
+    struct TakeoverGuard(Option<dcc_cua_core::HumanPointerTakeoverGuard>);
+    impl Drop for TakeoverGuard {
+        fn drop(&mut self) {
+            if let Some(previous) = self.0.take() {
+                super::super::super::human_takeover::restore_test_takeover_guard(previous);
+            }
+        }
+    }
+
+    let _fixture = crate::tests::INPUT_QUEUE_FIXTURE.lock().await;
+    let previous = super::super::super::human_takeover::enter_test_takeover_pause()
+        .expect("enter human takeover pause for test");
+    let _takeover_guard = TakeoverGuard(Some(previous));
+
+    let pending = acquire(ConflictPolicy::Queue);
+    tokio::pin!(pending);
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(30), &mut pending)
+            .await
+            .is_err(),
+        "acquire must wait while human soft pause is active"
+    );
+
+    dcc_cua_interrupt::broadcast_interrupt();
+
+    let result = tokio::time::timeout(std::time::Duration::from_millis(100), &mut pending)
+        .await
+        .expect("interrupt must abort wait_for_human_quiet promptly without waiting for quiet");
+    assert!(
+        matches!(
+            result,
+            Err(HostError::ComputerUse(ref cause))
+                if cause.code == ComputerUseErrorCode::UserInterrupted
+        ),
+        "expected UserInterrupted after interrupt during quiet wait, got: {result:?}"
+    );
+}
