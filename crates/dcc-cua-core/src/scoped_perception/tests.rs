@@ -30,6 +30,7 @@ fn input_state(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn target_state(
     target: ComputerUseInputTarget,
     status: ComputerUseTargetStatus,
@@ -52,6 +53,7 @@ fn target_state(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn page(
     seq: u64,
     observed_at: u64,

@@ -178,6 +178,17 @@ fn payload_and_identity_bounds_are_enforced() {
         ScopedObservation::new_state(scope, "k", 1, 1, oversized),
         Err(ScopedPerceptionError::PayloadTooLarge { .. })
     ));
+
+    let max_source =
+        PerceptionSourceId::new("s".repeat(MAX_SOURCE_ID_CHARS), u32::MAX, u64::MAX).unwrap();
+    let max_scope = PerceptionScope::new(max_source.clone(), u64::MAX).unwrap();
+    let max_occ_id = "o".repeat(MAX_OCCURRENCE_ID_CHARS);
+    let max_key = occurrence_event_key(&max_source.canonical_key(), u64::MAX, &max_occ_id);
+    assert!(max_key.chars().count() <= MAX_EVENT_KEY_CHARS);
+    assert!(
+        ScopedObservation::new_occurrence(max_scope, max_key, max_occ_id, u64::MAX, 1, true)
+            .is_ok()
+    );
 }
 
 #[rstest]

@@ -23,7 +23,11 @@ pub const SCOPED_PERCEPTION_CAPABILITY: &str = "scoped_perception_events_v1";
 pub const MAX_SOURCE_ID_CHARS: usize = 128;
 
 /// Maximum character length for a normalized event key.
-pub const MAX_EVENT_KEY_CHARS: usize = 256;
+///
+/// Must fit the worst-case `occurrence_event_key` length:
+/// `occ:` (4) + `session_id` (128) + `:` (1) + `u32::MAX` (10) + `:` (1) +
+/// `u64::MAX` (20) + `:g` (2) + `u64::MAX` (20) + `:` (1) + `occurrence_id` (128) = 315.
+pub const MAX_EVENT_KEY_CHARS: usize = 384;
 
 /// Maximum character length for an occurrence identifier.
 pub const MAX_OCCURRENCE_ID_CHARS: usize = 128;
