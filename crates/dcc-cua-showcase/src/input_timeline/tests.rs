@@ -44,7 +44,7 @@ fn input_is_per_take_hashed_and_published_without_overwrite() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-#[test]
+#[rstest]
 fn live_snapshot_exposes_bounded_counters_without_input_payloads() {
     let timeline = InputTimeline::default();
     let handle = timeline.clone();
