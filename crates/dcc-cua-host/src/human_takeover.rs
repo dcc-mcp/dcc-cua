@@ -39,6 +39,7 @@ struct HumanTakeoverRuntime {
     fresh_observation_process_id: Option<u32>,
     fresh_observation_window_handle: Option<u64>,
     fresh_observation_id: Option<String>,
+    fresh_observation_session_id: Option<String>,
     observer: Option<dcc_cua_core::WindowsPointerObserver>,
     #[cfg(feature = "companion")]
     buddy: Option<HumanTakeoverBuddyFeedback>,
@@ -69,6 +70,7 @@ fn runtime() -> &'static Mutex<HumanTakeoverRuntime> {
             fresh_observation_process_id: None,
             fresh_observation_window_handle: None,
             fresh_observation_id: None,
+            fresh_observation_session_id: None,
             observer: None,
             #[cfg(feature = "companion")]
             buddy: None,
@@ -120,6 +122,7 @@ pub(crate) fn bind_lease(process_id: u32, window_handle: u64) -> Result<(), crat
     state.fresh_observation_process_id = None;
     state.fresh_observation_window_handle = None;
     state.fresh_observation_id = None;
+    state.fresh_observation_session_id = None;
     state.lease = SharedPointerLeaseIdentity {
         lease_id: format!("dcc-cua-window-{process_id}-{window_handle}"),
         process_id,
@@ -264,6 +267,7 @@ fn dispatch(activity: dcc_cua_core::ObservedPointerActivity) {
         state.fresh_observation_process_id = None;
         state.fresh_observation_window_handle = None;
         state.fresh_observation_id = None;
+        state.fresh_observation_session_id = None;
         dcc_cua_interrupt::set_soft_pause(true);
         #[cfg(feature = "companion")]
         if event.kind == PointerTakeoverEventKind::HumanYieldStarted {
@@ -379,7 +383,12 @@ pub(crate) fn is_human_quiet_ready() -> Result<bool, crate::HostError> {
 /// the current human takeover cycle.  The caller must invoke this only after
 /// the observation and its target identity have been validated.
 #[cfg(windows)]
-pub(crate) fn note_fresh_observation(process_id: u32, window_handle: u64, observation_id: &str) {
+pub(crate) fn note_fresh_observation(
+    process_id: u32,
+    window_handle: u64,
+    observation_id: &str,
+    session_id: &str,
+) {
     let mut state = runtime()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -389,10 +398,16 @@ pub(crate) fn note_fresh_observation(process_id: u32, window_handle: u64, observ
     state.fresh_observation_process_id = Some(process_id);
     state.fresh_observation_window_handle = Some(window_handle);
     state.fresh_observation_id = Some(observation_id.to_owned());
+    state.fresh_observation_session_id = Some(session_id.to_owned());
 }
 
 #[cfg(not(windows))]
-pub(crate) fn note_fresh_observation(_process_id: u32, _window_handle: u64, _observation_id: &str) {
+pub(crate) fn note_fresh_observation(
+    _process_id: u32,
+    _window_handle: u64,
+    _observation_id: &str,
+    _session_id: &str,
+) {
 }
 
 /// Explicitly approve a human-to-agent handoff for the exact session target.
@@ -403,6 +418,7 @@ pub(crate) fn approve_human_resume(
     process_id: u32,
     window_handle: u64,
     observation_id: Option<&str>,
+    session_id: &str,
 ) -> Result<(), crate::HostError> {
     let mut state = runtime()
         .lock()
@@ -436,7 +452,8 @@ pub(crate) fn approve_human_resume(
         && state.effect_reconciled_cycle == Some(cycle)
         && state.fresh_observation_process_id == Some(process_id)
         && state.fresh_observation_window_handle == Some(window_handle)
-        && observation_id.is_some_and(|id| state.fresh_observation_id.as_deref() == Some(id));
+        && observation_id.is_some_and(|id| state.fresh_observation_id.as_deref() == Some(id))
+        && state.fresh_observation_session_id.as_deref() == Some(session_id);
     if !evidence_ready {
         return Err(crate::HostError::ComputerUse(
             dcc_cua_core::ComputerUseError::new(
@@ -474,6 +491,7 @@ pub(crate) fn approve_human_resume(
     _process_id: u32,
     _window_handle: u64,
     _observation_id: Option<&str>,
+    _session_id: &str,
 ) -> Result<(), crate::HostError> {
     Ok(())
 }

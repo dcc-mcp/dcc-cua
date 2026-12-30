@@ -1952,6 +1952,7 @@ pub(crate) async fn handle_request_inner(
                 host.target_process_id,
                 host.target_window_handle,
                 host.latest_observation_id.as_deref(),
+                &session_id,
             )?;
             host.session.resume_after_user_approval().await?;
             Ok((
