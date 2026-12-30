@@ -174,6 +174,7 @@ pub const HOST_CAPABILITIES: &[&str] = &[
     "background_first_input_delivery",
     "scoped_raw_input",
     "serialized_raw_input",
+    #[cfg(windows)]
     "human_pointer_takeover_v1",
     "input_backend:windows.send_input.v1",
     "input_backend:windows.send_input.relative_drag.v1",

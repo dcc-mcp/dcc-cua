@@ -4,6 +4,11 @@ DCC-CUA treats the physical human pointer as a process-wide priority signal for
 foreground input. This protects a shared desktop when several agent sessions
 are waiting on the same native input queue.
 
+> **Platform scope:** Automatic low-level pointer monitoring
+> (`human_pointer_takeover_v1`) is currently implemented on Windows only. On
+> other platforms `wait_for_human_quiet` is a no-op and the capability is not
+> advertised.
+
 ## Contract
 
 1. The first meaningful physical pointer gesture closes agent input admission

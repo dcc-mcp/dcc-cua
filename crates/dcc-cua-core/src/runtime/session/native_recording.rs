@@ -565,7 +565,10 @@ fn project_native_recording_state(
     let failed_finalization = video.is_some_and(|video| !video["error"].is_null());
     let failed_start = video.is_some_and(|video| !video["startup_error"].is_null());
     let failed = failed_finalization || failed_start;
-    let ready = active && video.is_some_and(|video| video["first_encoded_frame"].is_object());
+    let ready = active
+        && video_active
+        && !failed
+        && video.is_some_and(|video| video["first_encoded_frame"].is_object());
     if failed_finalization {
         issues.push("video_finalization_failed");
     }

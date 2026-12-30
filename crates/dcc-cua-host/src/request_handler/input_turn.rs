@@ -27,11 +27,18 @@ pub(super) async fn acquire(policy: ConflictPolicy) -> Result<InputTurn, HostErr
     };
     super::super::human_takeover::wait_for_human_quiet(true).await?;
     #[cfg(windows)]
-    let desktop = lock_desktop(
-        r"Local\DccCuaForegroundInputV1",
-        matches!(policy, ConflictPolicy::Queue),
-    )
-    .await?;
+    let desktop = loop {
+        let desktop = lock_desktop(
+            r"Local\DccCuaForegroundInputV1",
+            matches!(policy, ConflictPolicy::Queue),
+        )
+        .await?;
+        if super::super::human_takeover::is_human_quiet_ready()? {
+            break desktop;
+        }
+        drop(desktop);
+        super::super::human_takeover::wait_for_human_quiet(true).await?;
+    };
     Ok(InputTurn {
         #[cfg(windows)]
         _desktop: desktop,

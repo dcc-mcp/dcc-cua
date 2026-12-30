@@ -94,11 +94,12 @@ impl HumanMotion {
                         }
                     }
                     self.last_vector = Some((dx, dy));
+                    self.last = Some(point);
                 }
             } else {
                 self.start = Some(point);
+                self.last = Some(point);
             }
-            self.last = Some(point);
         }
         let meaningful = self.start.zip(self.last).is_some_and(|(start, last)| {
             let dx = f64::from(last.0 - start.0);
@@ -600,7 +601,11 @@ unsafe extern "system" fn low_level_mouse_proc(
                 dispatch.held_buttons,
             )
         {
-            if !event.provenance.is_controller_owned() {
+            if event.provenance.is_controller_owned() {
+                // Reset the anchor so a controller jump cannot turn a small
+                // subsequent human nudge into a large fake displacement.
+                dispatch.motion = HumanMotion::default();
+            } else {
                 event.meaningful = dispatch.motion.observe((info.pt.x, info.pt.y), event.kind);
             }
             dispatch.held_buttons = event.held_buttons;

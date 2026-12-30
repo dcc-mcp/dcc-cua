@@ -242,3 +242,33 @@ fn unsupported_monitoring_is_explicit_and_denies_admission() {
         Err(ResumeDeniedReason::MonitoringUnsupported)
     );
 }
+
+#[rstest]
+fn non_meaningful_button_release_clears_held_bits_and_prevents_deadlock() {
+    let mut guard = HumanPointerTakeoverGuard::new(QuietPeriodConfig::new(100, 200, 150));
+    guard.activate(sample_lease(1), 0);
+
+    // Meaningful press triggers yield and records held button.
+    let yielded = guard
+        .on_pointer_activity(false, true, true, 0b0001, 20)
+        .expect("human button down should yield");
+    assert_eq!(yielded.state, PointerTakeoverState::YieldedHumanActive);
+    assert_eq!(guard.status().held_button_bits, 0b0001);
+
+    // Button held still past the motion reset window; release arrives with meaningful=false.
+    let released = guard
+        .on_pointer_activity(false, false, true, 0, 1_000)
+        .expect("non-meaningful button release while yielded must be tracked");
+    assert_eq!(
+        released.kind,
+        PointerTakeoverEventKind::HumanActivityObserved
+    );
+    assert_eq!(guard.status().held_button_bits, 0);
+
+    // Click quiet period restarts from the release timestamp.
+    assert!(guard.poll_idle(1_149).is_none());
+    let idle = guard
+        .poll_idle(1_150)
+        .expect("release must unblock idle eligibility");
+    assert_eq!(idle.state, PointerTakeoverState::IdleEligible);
+}

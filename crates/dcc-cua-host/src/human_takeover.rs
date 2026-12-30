@@ -160,23 +160,85 @@ fn dispatch(activity: dcc_cua_core::ObservedPointerActivity) {
 }
 
 #[cfg(windows)]
-fn ensure_started() -> Result<(), crate::HostError> {
-    let mut state = runtime()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if state.observer.is_some() {
-        return Ok(());
+fn ensure_started_locked(state: &mut HumanTakeoverRuntime) -> Result<(), crate::HostError> {
+    if state.guard.status().state == dcc_cua_core::PointerTakeoverState::Unsupported {
+        return Err(crate::HostError::Protocol(format!(
+            "human pointer takeover monitor unavailable: {}",
+            state
+                .guard
+                .status()
+                .unsupported_reason
+                .as_deref()
+                .unwrap_or("observer stopped or lost events")
+        )));
+    }
+    if let Some(observer) = state.observer.as_ref() {
+        if observer.is_running() {
+            return Ok(());
+        }
+        let reason = "observer stopped or lost events";
+        state.guard.mark_unsupported(reason, now_ms());
+        dcc_cua_interrupt::set_soft_pause(true);
+        return Err(crate::HostError::Protocol(format!(
+            "human pointer takeover monitor unavailable: {reason}"
+        )));
     }
     let lease = state.lease.clone();
     state.guard.activate(lease, now_ms());
-    state.observer = Some(
-        dcc_cua_core::WindowsPointerObserver::start(Arc::new(dispatch)).map_err(|error| {
-            crate::HostError::Protocol(format!(
+    match dcc_cua_core::WindowsPointerObserver::start(Arc::new(dispatch)) {
+        Ok(observer) => {
+            state.observer = Some(observer);
+            Ok(())
+        }
+        Err(error) => {
+            state
+                .guard
+                .mark_unsupported(format!("observer start failed: {error}"), now_ms());
+            dcc_cua_interrupt::set_soft_pause(true);
+            Err(crate::HostError::Protocol(format!(
                 "human pointer takeover monitor unavailable: {error}"
-            ))
-        })?,
-    );
-    Ok(())
+            )))
+        }
+    }
+}
+
+#[cfg(windows)]
+pub(crate) fn is_human_quiet_ready() -> Result<bool, crate::HostError> {
+    let mut state = runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    ensure_started_locked(&mut state)?;
+    let now = now_ms();
+    state.guard.poll_idle(now);
+    let status = state.guard.status();
+    let ready = if status.admission_open {
+        true
+    } else if status.state == dcc_cua_core::PointerTakeoverState::IdleEligible {
+        let lease = state.lease.clone();
+        let resumed = state
+            .guard
+            .try_resume(
+                &ResumeGateEvidence {
+                    lease,
+                    yield_cycle: status.yield_cycle,
+                    fresh_observation_valid: true,
+                    effect_reconciled: true,
+                },
+                now,
+            )
+            .is_ok();
+        if resumed {
+            #[cfg(feature = "companion")]
+            emit_human_takeover_resumed(&mut state);
+        }
+        resumed
+    } else {
+        false
+    };
+    if ready {
+        dcc_cua_interrupt::set_soft_pause(false);
+    }
+    Ok(ready)
 }
 
 pub(crate) async fn wait_for_human_quiet(enabled: bool) -> Result<(), crate::HostError> {
@@ -191,42 +253,8 @@ pub(crate) async fn wait_for_human_quiet(enabled: bool) -> Result<(), crate::Hos
 
     #[cfg(windows)]
     {
-        ensure_started()?;
         loop {
-            let ready = {
-                let mut state = runtime()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let now = now_ms();
-                state.guard.poll_idle(now);
-                let status = state.guard.status();
-                if status.admission_open {
-                    true
-                } else if status.state == dcc_cua_core::PointerTakeoverState::IdleEligible {
-                    let lease = state.lease.clone();
-                    let resumed = state
-                        .guard
-                        .try_resume(
-                            &ResumeGateEvidence {
-                                lease,
-                                yield_cycle: status.yield_cycle,
-                                fresh_observation_valid: true,
-                                effect_reconciled: true,
-                            },
-                            now,
-                        )
-                        .is_ok();
-                    if resumed {
-                        #[cfg(feature = "companion")]
-                        emit_human_takeover_resumed(&mut state);
-                    }
-                    resumed
-                } else {
-                    false
-                }
-            };
-            if ready {
-                dcc_cua_interrupt::set_soft_pause(false);
+            if is_human_quiet_ready()? {
                 return Ok(());
             }
             tokio::time::sleep(Duration::from_millis(100)).await;

@@ -159,3 +159,19 @@ fn clear_observer_global_state_does_not_clobber_replacement_observer() {
             .is_none()
     );
 }
+
+#[rstest]
+fn human_motion_accumulates_sub_threshold_1px_steps() {
+    let mut motion = HumanMotion::default();
+    let mut triggered = false;
+    for x in 0..=100 {
+        if motion.observe((x, 0), PointerActivityKind::Move) {
+            triggered = true;
+            break;
+        }
+    }
+    assert!(
+        triggered,
+        "1px/tick slow pointer movement should accumulate past the meaningful threshold"
+    );
+}
