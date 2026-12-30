@@ -47,7 +47,11 @@ Only an enabled, topmost, layered, mouse-transparent, nonactivating
 compares a fresh exact-HWND WGC frame against a [layer-inclusive desktop
 read](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-bitblt)
 inside the grant. Each 33×33 physical neighborhood must have opaque,
-nonuniform target content and identical RGB. The scratch rectangle must
+nonuniform target content and identical RGB. Only the union of these
+neighborhoods participates in the covering-stack check and GDI destination
+clip. A panel outside a bent path cannot block the comparison simply because
+it is inside the bounding box. Existing observation redactions between drag
+samples still apply. The scratch rectangle must
 fit inside the target and at most 2,097,152 pixels. Unknown geometry,
 screen-edge clipping, changed window stacks and mismatched pixels fail
 closed. The worker returns no image. The comparison is specific to one
@@ -64,7 +68,8 @@ screen recording or screenshot permissions.
 
 Run the opt-in test on an interactive Windows desktop with a passive
 nonredirected layer over the fixture. It exercises the single-point proof,
-a drag route, the final point and the appearance of an interactive cover.
+13-point and 201-point drag routes, the final point and the appearance of
+an interactive cover.
 It sends no input and leaves other applications alone.
 
 ~~~powershell

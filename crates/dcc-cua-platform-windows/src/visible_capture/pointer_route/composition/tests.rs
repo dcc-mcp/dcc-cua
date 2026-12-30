@@ -1,6 +1,24 @@
 use super::*;
 use rstest::rstest;
 
+#[rstest]
+#[case::diagonal(vec![(50, 50), (100, 100), (150, 150)], [48, 134, 20, 25])]
+#[case::right_angle(vec![(50, 50), (50, 150), (150, 150)], [115, 55, 15, 20])]
+#[case::negative_origin(vec![(-150, 50), (-50, 150)], [-142, 125, 30, 20])]
+fn off_path_roots_do_not_block_sparse_drags(#[case] points: Vec<Point>, #[case] cover: Rect) {
+    let crop = sample_bounds(&points, [-200, 0, 400, 200]).unwrap();
+    assert!(rects_overlap(crop, cover));
+    let samples = neighborhoods(&points, crop).unwrap();
+    assert!(!touches_route(&samples, cover));
+    for &(x, y) in &points {
+        assert!(touches_route(&samples, [x, y, 1, 1]));
+        assert!(touches_route(&samples, [x + RADIUS, y - RADIUS, 1, 1]));
+        assert!(touches_route(&samples, [x - RADIUS, y + RADIUS, 1, 1]));
+    }
+    assert!(!touches_route(&samples, [crop[0] + crop[2], crop[1], 1, 1]));
+    assert!(neighborhoods(&points, [crop[0], crop[1], crop[2] - 1, crop[3]]).is_none());
+}
+
 fn image(rect: Rect, alpha: u8) -> Vec<u8> {
     let [x, y, w, h] = rect;
     (y..y + h)

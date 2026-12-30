@@ -30,6 +30,7 @@ use windows::Win32::{
 pub(crate) mod pointer_route;
 mod process_slot;
 mod qt_savebits;
+mod sample_clip;
 mod wgc_overlay;
 pub use wgc_overlay::WgcOverlayMask;
 
@@ -2052,7 +2053,7 @@ pub(super) fn bitblt_desktop_region(
             window_handle,
             physical_rect,
             redacted_regions,
-            SRCCOPY,
+            None,
         )
     })
 }
@@ -2062,7 +2063,7 @@ fn bitblt_desktop_region_sync(
     window_handle: u64,
     physical_rect: RECT,
     redacted_regions: Vec<[i32; 4]>,
-    raster_op: windows::Win32::Graphics::Gdi::ROP_CODE,
+    samples: Option<&[[i32; 4]]>,
 ) -> Result<VisibleWindowCapture, VisibleWindowCaptureError> {
     let physical_rect = physical_capture_rect(physical_rect)?;
     let physical_width = physical_rect.right - physical_rect.left;
@@ -2106,17 +2107,23 @@ fn bitblt_desktop_region_sync(
             ReleaseDC(HWND(std::ptr::null_mut()), screen_dc);
             return Err(capture_error("select the exact capture bitmap"));
         }
-        let copied = BitBlt(
-            memory_dc,
-            0,
-            0,
-            physical_width,
-            physical_height,
-            screen_dc,
-            physical_rect.left,
-            physical_rect.top,
-            raster_op,
-        );
+        let op = match samples {
+            Some(samples) => sample_clip::select(memory_dc, capture_bounds, samples),
+            None => Ok(SRCCOPY),
+        };
+        let copied = op.and_then(|op| {
+            BitBlt(
+                memory_dc,
+                0,
+                0,
+                physical_width,
+                physical_height,
+                screen_dc,
+                physical_rect.left,
+                physical_rect.top,
+                op,
+            )
+        });
         let mut bitmap_info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,

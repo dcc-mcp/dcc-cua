@@ -271,8 +271,11 @@ fn live_composited_overlay_point_and_drag_preflight() {
     let id = std::process::id();
     let hwnd = root.0 as usize as u64;
     let path: Vec<_> = (0..=12).map(|i| (x + 80 + i * 10, y + 80)).collect();
+    let dense: Vec<_> = (0_i32..=200)
+        .map(|i| (x + 80 + 120 - (120 - i).abs(), y + 80))
+        .collect();
     let mut context = PointerContext::default();
-    for points in [&path[..1], path.as_slice(), &path[12..]] {
+    for points in [&path[..1], path.as_slice(), dense.as_slice(), &path[12..]] {
         let (target, hit, _) = exact_evidence_for_input(id, hwnd, points, &mut context).unwrap();
         assert_eq!(
             target.visibility_failure.map(|f| f.reason),

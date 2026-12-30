@@ -9,10 +9,7 @@ use super::super::{
 use super::{Layer, Proof, Root, inspect_root, rects_overlap};
 use crate::{NativeWindowGeometry, SnapshotDevice, resolve_exact_wgc_geometry};
 use std::time::Duration;
-use windows::Win32::{
-    Foundation::{HWND, RECT},
-    Graphics::Gdi::{CAPTUREBLT, SRCCOPY},
-};
+use windows::Win32::Foundation::{HWND, RECT};
 use zeroize::Zeroizing;
 
 const RADIUS: i32 = 16;
@@ -97,9 +94,24 @@ struct Cover {
     instance: crate::visible_capture::ExactWindowPixelInstanceEvidence,
 }
 
+fn neighborhoods(points: &[Point], crop: Rect) -> Option<Vec<Rect>> {
+    let side = RADIUS * 2 + 1;
+    points
+        .iter()
+        .map(|&(x, y)| {
+            let region = [x.checked_sub(RADIUS)?, y.checked_sub(RADIUS)?, side, side];
+            (crate::occlusion::intersection(crop, region) == Some(region)).then_some(region)
+        })
+        .collect()
+}
+
+fn touches_route(samples: &[Rect], rect: Rect) -> bool {
+    samples.iter().any(|&sample| rects_overlap(sample, rect))
+}
+
 fn stack(
     target: &ExactWindowPixelEvidence,
-    crop: Rect,
+    samples: &[Rect],
     roots: &CompositedRoots,
 ) -> Option<Vec<Cover>> {
     let mut covers = Vec::new();
@@ -112,7 +124,7 @@ fn stack(
                     .any(|c: &Cover| c.root.layer == Layer::NeedsPixelComparison))
             .then_some(covers);
         }
-        if visible && rects_overlap(crop, rect) {
+        if visible && touches_route(samples, rect) {
             let root = inspect_root(handle, target.process_id, Proof::Pointer).ok()?;
             let instance = exact_window_instance_evidence(root.pid, handle).ok()?;
             if root.thread != instance.window_thread_id {
@@ -144,7 +156,8 @@ pub(super) fn verify(
     device: &mut Option<SnapshotDevice>,
 ) -> Result<(), &'static str> {
     let crop = sample_bounds(points, target.visible_bounds).ok_or(REFUSAL)?;
-    let before = stack(target, crop, roots).ok_or(REFUSAL)?;
+    let samples = neighborhoods(points, crop).ok_or(REFUSAL)?;
+    let before = stack(target, &samples, roots).ok_or(REFUSAL)?;
     let target = *target;
     // Cold GPU creation can exceed the normal mutation deadline. Reuse only
     // the graphics device within one transaction. A fresh frame is mandatory.
@@ -171,8 +184,7 @@ pub(super) fn verify(
             right: left + width,
             bottom: top + height,
         };
-        let display =
-            bitblt_desktop_region_sync(pid, window, rect, Vec::new(), SRCCOPY | CAPTUREBLT)?;
+        let display = bitblt_desktop_region_sync(pid, window, rect, Vec::new(), Some(&samples))?;
         let screen = Zeroizing::new(display.bgra);
         let after = exact_window_pixel_evidence(pid, window)?;
         if after != target || display.bounds != crop {
@@ -194,7 +206,7 @@ pub(super) fn verify(
         // SAFETY: this is a read-only traversal with the same coverage policy
         // and physical DPI context as the preflight sample.
         let fresh = unsafe { enumerate_roots(hwnd, bounds, false, RootPurpose::Coverage) }.result?;
-        if stack(&after, crop, &fresh).as_ref() != Some(&before) {
+        if stack(&after, &samples, &fresh).as_ref() != Some(&before) {
             return Err(fail());
         }
         Ok(())
