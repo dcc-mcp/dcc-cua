@@ -1889,6 +1889,8 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
         "unexpected bootstrap activation result: {bootstrap_activation:?}"
     );
     windows_fixture_layout::focus_exact_window(&window_targets, *window_handle);
+    windows_activation::confirm_resume_after_runner_focus(&mut clients, &sessions, active_client)
+        .await;
     client_request(
         &mut clients[active_client],
         "escalate_session",

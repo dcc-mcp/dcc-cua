@@ -112,6 +112,7 @@ pub(super) async fn assert_descendant_focus_survives_exact_focus_fence(
         expected_text,
     } = case;
     focus_exact_window(window_targets, window_handle);
+    windows_activation::confirm_resume_for_client(client, session_id, grant_id, capability).await;
     windows_activation::assert_ordinary_raw_click_focuses_control(
         client,
         session_id,
@@ -136,6 +137,25 @@ pub(super) async fn assert_descendant_focus_survives_exact_focus_fence(
     )
     .await;
     focus_exact_window(window_targets, window_handle);
+    let key_snapshot =
+        if windows_activation::confirm_resume_for_client(client, session_id, grant_id, capability)
+            .await
+        {
+            client_request(
+                client,
+                "snapshot",
+                json!({
+                    "session_id": session_id,
+                    "task_grant_id": grant_id,
+                    "window_capability": capability,
+                    "max_nodes": 1_000,
+                    "max_depth": 20,
+                }),
+            )
+            .await
+        } else {
+            key_snapshot
+        };
     let typed = client_request(
         client,
         "execute_action",

@@ -410,6 +410,64 @@ pub(super) async fn assert_ordinary_raw_click_focuses_control(
     assert_eq!(focused.value["policy_tier"], "task_grant");
 }
 
+pub(super) async fn confirm_resume_for_client(
+    client: &mut HostClient,
+    session_id: &str,
+    grant_id: &str,
+    capability: &str,
+) -> bool {
+    let deadline = std::time::Instant::now() + Duration::from_secs(12);
+    loop {
+        match client
+            .request(
+                "resume_session",
+                json!({
+                    "session_id": session_id,
+                    "task_grant_id": grant_id,
+                    "window_capability": capability,
+                }),
+            )
+            .await
+        {
+            Ok(_) => return true,
+            Err(HostClientError::Remote { code, message, .. })
+                if code == "invalid_action"
+                    && message.contains("stop the active session before resuming") =>
+            {
+                // Target was already foreground so focus_exact_window did not
+                // click or trigger a human takeover pause.
+                return false;
+            }
+            Err(HostClientError::Remote { code, message, .. })
+                if code == "user_interrupted"
+                    && message.contains("still active")
+                    && std::time::Instant::now() < deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(HostClientError::Remote { code, .. })
+                if code == "fresh_observation_required" && std::time::Instant::now() < deadline =>
+            {
+                let _ = client_request(
+                    client,
+                    "accessibility_snapshot",
+                    json!({
+                        "session_id": session_id,
+                        "task_grant_id": grant_id,
+                        "window_capability": capability,
+                        "max_nodes": 1_000,
+                        "max_depth": 20
+                    }),
+                )
+                .await;
+            }
+            Err(error) => {
+                panic!("unexpected resume_session result after runner focus: {error:?}")
+            }
+        }
+    }
+}
+
 pub(super) async fn confirm_resume_after_runner_focus(
     clients: &mut [HostClient],
     sessions: &[(usize, String, String, String, u64)],
