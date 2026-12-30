@@ -31,6 +31,23 @@ fn native_menu_invocation_is_a_window_only_persistent_task_method() {
 }
 
 #[rstest]
+fn resume_session_is_allowed_on_persistent_task_bridge() {
+    assert!(method_allowed(TaskSurface::Window, "resume_session"));
+    assert!(method_allowed(TaskSurface::Browser, "resume_session"));
+    validate_allowed_methods(TaskSurface::Window, &["resume_session".into()]).unwrap();
+    validate_allowed_methods(TaskSurface::Browser, &["resume_session".into()]).unwrap();
+
+    let start = tool_definitions()
+        .into_iter()
+        .find(|tool| tool["name"] == "start_task")
+        .unwrap();
+    let methods = start["inputSchema"]["properties"]["allowed_methods"]["items"]["enum"]
+        .as_array()
+        .unwrap();
+    assert!(methods.iter().any(|method| method == "resume_session"));
+}
+
+#[rstest]
 fn action_schema_exposes_required_fields_and_coordinate_contract() {
     let call = tool_definitions()
         .into_iter()

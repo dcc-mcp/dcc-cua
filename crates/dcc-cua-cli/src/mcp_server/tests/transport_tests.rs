@@ -522,3 +522,46 @@ async fn batch_pre_acquired_turns_are_consumed_by_target_and_released_after_requ
     assert!(server.pre_acquired_turns.is_empty());
     assert_eq!(server.request_protocol_version, None);
 }
+
+#[cfg(windows)]
+#[rstest]
+fn writer_turn_targets_deduplicates_repeated_menu_writers() {
+    let batch = json!([
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "start_task",
+                "arguments": {
+                    "application_label": "Demo",
+                    "surface": "window",
+                    "target_process_id": 42,
+                    "target_window_handle": 99,
+                    "allowed_methods": ["invoke_menu"],
+                    "allowed_actions": []
+                }
+            }
+        },
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "start_task",
+                "arguments": {
+                    "application_label": "Demo",
+                    "surface": "window",
+                    "target_process_id": 42,
+                    "target_window_handle": 99,
+                    "allowed_methods": ["invoke_menu"],
+                    "allowed_actions": []
+                }
+            }
+        }
+    ]);
+    assert_eq!(
+        super::super::coordination::writer_turn_targets(&batch),
+        vec![(42, 99)]
+    );
+}

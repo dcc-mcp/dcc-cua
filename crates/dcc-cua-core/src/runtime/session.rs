@@ -1442,6 +1442,10 @@ impl ComputerUseSession {
         }))
     }
 
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
     pub async fn resume_after_user_approval(&mut self) -> ComputerUseResult<Value> {
         if self.active {
             return Err(ComputerUseError::new(

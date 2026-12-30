@@ -74,10 +74,14 @@ pub(super) fn writer_turn_target(message: &Value) -> Option<(u32, u64)> {
 /// never wait on the shared-session lock it is itself holding.
 #[cfg(windows)]
 pub(super) fn writer_turn_targets(decoded: &Value) -> Vec<(u32, u64)> {
-    match decoded {
+    let mut seen = std::collections::HashSet::new();
+    let raw: Vec<(u32, u64)> = match decoded {
         Value::Array(batch) => batch.iter().filter_map(writer_turn_target).collect(),
         msg => writer_turn_target(msg).into_iter().collect(),
-    }
+    };
+    raw.into_iter()
+        .filter(|target| seen.insert(*target))
+        .collect()
 }
 
 impl TaskAuthorizationServer {

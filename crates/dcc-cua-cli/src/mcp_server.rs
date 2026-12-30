@@ -1589,7 +1589,7 @@ fn task_session_grant_with_receipt(
 }
 
 fn method_allowed(surface: TaskSurface, method: &str) -> bool {
-    let common = matches!(
+    matches!(
         method,
         "get_window_state"
             | "change_window_state"
@@ -1603,6 +1603,7 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
             | "execute_batch"
             | "get_session_state"
             | "get_input_state"
+            | "resume_session"
             | "session_health"
             | "poll_session_events"
             | "clipboard_capture_secret"
@@ -1612,18 +1613,16 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
             | "recording_start"
             | "recording_state"
             | "recording_stop"
-    );
-    common
-        || (surface == TaskSurface::Window
-            && matches!(
-                method,
-                "set_window_frame"
-                    | "invoke_menu"
-                    | "capture_preparation_begin"
-                    | "capture_preparation_state"
-                    | "capture_preparation_stop"
-                    | "capture_preparation_snapshot"
-            ))
+    ) || (surface == TaskSurface::Window
+        && matches!(
+            method,
+            "set_window_frame"
+                | "invoke_menu"
+                | "capture_preparation_begin"
+                | "capture_preparation_state"
+                | "capture_preparation_stop"
+                | "capture_preparation_snapshot"
+        ))
         || matches!(
             (surface, method),
             (

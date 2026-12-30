@@ -155,6 +155,7 @@ pub(crate) fn observed_yield_cycle() -> u64 {
         .yield_cycle
 }
 
+#[cfg(windows)]
 fn human_takeover_disabled(value: Option<&str>) -> bool {
     value == Some("1")
 }
@@ -384,18 +385,24 @@ pub(crate) fn is_human_quiet_ready() -> Result<bool, crate::HostError> {
 
 /// Record that a complete native observation has reconciled the target after
 /// the current human takeover cycle.  The caller must invoke this only after
-/// the observation and its target identity have been validated.
+/// the observation and its target identity have been validated, passing the
+/// takeover cycle sampled before capture began.
 #[cfg(windows)]
 pub(crate) fn note_fresh_observation(
     process_id: u32,
     window_handle: u64,
     observation_id: &str,
     session_id: &str,
+    expected_cycle: u64,
 ) {
     let mut state = runtime()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let cycle = state.guard.status().yield_cycle;
+    // Reject observations that raced with a new human pointer gesture.
+    if cycle != expected_cycle {
+        return;
+    }
     state.fresh_observation_cycle = Some(cycle);
     state.effect_reconciled_cycle = Some(cycle);
     state.fresh_observation_process_id = Some(process_id);
@@ -410,25 +417,54 @@ pub(crate) fn note_fresh_observation(
     _window_handle: u64,
     _observation_id: &str,
     _session_id: &str,
+    _expected_cycle: u64,
 ) {
 }
+
+/// Release the takeover lease owned by a stopped session so a closed or stale
+/// target window cannot permanently lock the host out of new sessions.
+#[cfg(windows)]
+pub(crate) fn release_lease_for_target(process_id: u32, window_handle: u64) {
+    let mut state = runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if state.lease.process_id != process_id || state.lease.window_handle != window_handle {
+        return;
+    }
+    state.guard.close(now_ms());
+    state.fresh_observation_cycle = None;
+    state.effect_reconciled_cycle = None;
+    state.fresh_observation_process_id = None;
+    state.fresh_observation_window_handle = None;
+    state.fresh_observation_id = None;
+    state.fresh_observation_session_id = None;
+    dcc_cua_interrupt::set_soft_pause(false);
+}
+
+#[cfg(not(windows))]
+pub(crate) fn release_lease_for_target(_process_id: u32, _window_handle: u64) {}
 
 /// Explicitly approve a human-to-agent handoff for the exact session target.
 /// Quiet time and a fresh observation are necessary but never sufficient on
 /// their own. The caller must keep the same target binding and observation ID.
+///
+/// Returns `Ok(true)` when a human-takeover pause was resumed on an active
+/// lease, or `Ok(false)` when no takeover guard is active.
 #[cfg(windows)]
 pub(crate) fn approve_human_resume(
     process_id: u32,
     window_handle: u64,
     observation_id: Option<&str>,
     session_id: &str,
-) -> Result<(), crate::HostError> {
+) -> Result<bool, crate::HostError> {
     let mut state = runtime()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let now = now_ms();
+    state.guard.poll_idle(now);
     let status = state.guard.status();
     if status.state == dcc_cua_core::PointerTakeoverState::Inactive {
-        return Ok(());
+        return Ok(false);
     }
     if state.lease.process_id != process_id || state.lease.window_handle != window_handle {
         return Err(crate::HostError::ComputerUse(
@@ -439,8 +475,9 @@ pub(crate) fn approve_human_resume(
         ));
     }
     if status.state == dcc_cua_core::PointerTakeoverState::Active {
+        let was_paused = dcc_cua_interrupt::is_soft_paused();
         dcc_cua_interrupt::set_soft_pause(false);
-        return Ok(());
+        return Ok(was_paused);
     }
     if status.state != dcc_cua_core::PointerTakeoverState::IdleEligible {
         return Err(crate::HostError::ComputerUse(
@@ -475,7 +512,7 @@ pub(crate) fn approve_human_resume(
                 fresh_observation_valid: true,
                 effect_reconciled: true,
             },
-            now_ms(),
+            now,
         )
         .map_err(|reason| {
             crate::HostError::ComputerUse(dcc_cua_core::ComputerUseError::new(
@@ -486,7 +523,7 @@ pub(crate) fn approve_human_resume(
     dcc_cua_interrupt::set_soft_pause(false);
     #[cfg(feature = "companion")]
     emit_human_takeover_resumed(&mut state);
-    Ok(())
+    Ok(true)
 }
 
 #[cfg(not(windows))]
@@ -495,8 +532,8 @@ pub(crate) fn approve_human_resume(
     _window_handle: u64,
     _observation_id: Option<&str>,
     _session_id: &str,
-) -> Result<(), crate::HostError> {
-    Ok(())
+) -> Result<bool, crate::HostError> {
+    Ok(false)
 }
 
 pub(crate) async fn wait_for_human_quiet(enabled: bool) -> Result<(), crate::HostError> {

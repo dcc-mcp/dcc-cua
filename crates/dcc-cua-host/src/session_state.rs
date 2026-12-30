@@ -429,7 +429,6 @@ impl HostSession {
         observation_id: String,
         accessibility: &Value,
     ) {
-        self.latest_takeover_cycle = crate::human_takeover::observed_yield_cycle();
         self.latest_observation_id = Some(observation_id.clone());
         if self.observation_mode == crate::TaskObservationMode::PixelsOnly {
             self.latest_accessibility_state_id = None;
@@ -445,6 +444,7 @@ impl HostSession {
             self.target_window_handle,
             &observation_id,
             &self.runtime_session_id,
+            self.latest_takeover_cycle,
         );
     }
 

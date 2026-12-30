@@ -1248,8 +1248,8 @@ pub(crate) async fn handle_request_inner(
                 .await?;
             let observation_id = screenshot.observation.observation_id.clone();
             let accessibility = screenshot.accessibility;
-            host.record_snapshot_observation(observation_id.clone(), &accessibility);
             host.record_takeover_cycle(capture_takeover_cycle);
+            host.record_snapshot_observation(observation_id.clone(), &accessibility);
             host.renew_remote_lease(&screenshot.observation, &accessibility)
                 .await;
             let node_count = accessibility["elements"].as_array().map_or(0, Vec::len);
@@ -1948,13 +1948,15 @@ pub(crate) async fn handle_request_inner(
             let host =
                 authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
                     .await?;
-            crate::human_takeover::approve_human_resume(
+            let takeover_resumed = crate::human_takeover::approve_human_resume(
                 host.target_process_id,
                 host.target_window_handle,
                 host.latest_observation_id.as_deref(),
-                &session_id,
+                &host.runtime_session_id,
             )?;
-            host.session.resume_after_user_approval().await?;
+            if !(takeover_resumed && host.session.is_active()) {
+                host.session.resume_after_user_approval().await?;
+            }
             Ok((
                 json!({"type":"session_resumed", "session_id":session_id}),
                 None,
@@ -2076,6 +2078,10 @@ pub(crate) async fn handle_request_inner(
         Request::StopSession { session_id } => {
             let mut host = take_connection_session(sessions, &session_id)?;
             let result = timed(Phase::SessionCleanup, host.session.stop()).await?;
+            crate::human_takeover::release_lease_for_target(
+                host.target_process_id,
+                host.target_window_handle,
+            );
             if host.agent_buddy.is_none() {
                 buddy::emit_session_end(buddy_client, connection_id, &session_id);
             }
