@@ -479,3 +479,108 @@ async fn desktop_takeover_recovers_with_fresh_observation_and_explicit_resume() 
     state.activity_revision = previous_revision;
     dcc_cua_interrupt::set_soft_pause(false);
 }
+
+#[rstest]
+#[tokio::test]
+async fn is_human_quiet_ready_returns_user_interrupted_when_stop_latched() {
+    let _fixture = crate::tests::INPUT_QUEUE_FIXTURE.lock().await;
+    let (previous_guard, previous_lease, previous_observer) = {
+        let mut state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous_guard = state.guard.clone();
+        let previous_lease = state.lease.clone();
+        let previous_observer = state.observer.take();
+        let lease = SharedPointerLeaseIdentity {
+            lease_id: "test-window-latched".into(),
+            process_id: 731,
+            window_handle: 831,
+            generation: 1,
+        };
+        state.lease = lease.clone();
+        state.guard = HumanPointerTakeoverGuard::default();
+        state.guard.activate(lease, now_ms());
+        state
+            .guard
+            .explicit_stop(Some("session ended while paused".into()), now_ms());
+        dcc_cua_interrupt::set_soft_pause(true);
+        (previous_guard, previous_lease, previous_observer)
+    };
+
+    let err = is_human_quiet_ready()
+        .expect_err("StoppedLatched must return UserInterrupted instead of Ok(false)");
+
+    {
+        let mut state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.guard = previous_guard;
+        state.lease = previous_lease;
+        state.observer = previous_observer;
+        dcc_cua_interrupt::set_soft_pause(false);
+    }
+
+    assert!(
+        err.to_string().contains("stop is latched"),
+        "unexpected error message: {err}"
+    );
+}
+
+#[rstest]
+#[tokio::test]
+async fn stopped_latched_pointer_activity_invalidates_fresh_observation() {
+    let _fixture = crate::tests::INPUT_QUEUE_FIXTURE.lock().await;
+    let (previous_guard, previous_lease, previous_revision) = {
+        let mut state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous_guard = state.guard.clone();
+        let previous_lease = state.lease.clone();
+        let previous_revision = state.activity_revision;
+        let lease = SharedPointerLeaseIdentity {
+            lease_id: "test-window-latched-move".into(),
+            process_id: 741,
+            window_handle: 841,
+            generation: 1,
+        };
+        state.lease = lease.clone();
+        state.guard =
+            HumanPointerTakeoverGuard::new(dcc_cua_interrupt::QuietPeriodConfig::new(0, 0, 0));
+        let at_ms = now_ms();
+        state.guard.activate(lease, at_ms);
+        state
+            .guard
+            .on_pointer_activity(false, true, false, 0, at_ms);
+        state
+            .guard
+            .explicit_stop(Some("session ended while paused".into()), at_ms);
+        dcc_cua_interrupt::set_soft_pause(true);
+        (previous_guard, previous_lease, previous_revision)
+    };
+
+    let cycle = observed_yield_cycle();
+    note_fresh_observation(741, 841, "obs-before-move", "session-741", cycle);
+    dispatch(dcc_cua_core::ObservedPointerActivity {
+        kind: PointerActivityKind::Move,
+        meaningful: true,
+        held_buttons: dcc_cua_core::PointerButtonMask::from_bits(0),
+        provenance: PointerEventProvenance::HumanPhysical,
+    });
+    let err = approve_human_resume(741, 841, Some("obs-before-move"), "session-741")
+        .expect_err("pointer motion while StoppedLatched must invalidate fresh observation");
+
+    {
+        let mut state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.guard = previous_guard;
+        state.lease = previous_lease;
+        state.activity_revision = previous_revision;
+        dcc_cua_interrupt::set_soft_pause(false);
+    }
+
+    assert!(
+        err.to_string().contains("observation"),
+        "unexpected error message: {err}"
+    );
+}

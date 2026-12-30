@@ -417,6 +417,13 @@ pub(crate) fn is_human_quiet_ready() -> Result<bool, crate::HostError> {
                 "human pointer takeover is idle; explicit resume_session confirmation is required",
             ),
         ));
+    } else if status.state == dcc_cua_core::PointerTakeoverState::StoppedLatched {
+        return Err(crate::HostError::ComputerUse(
+            dcc_cua_core::ComputerUseError::new(
+                dcc_cua_core::ComputerUseErrorCode::UserInterrupted,
+                "human pointer takeover stop is latched; refresh the exact target observation and confirm resume_session before retrying",
+            ),
+        ));
     } else {
         false
     };
