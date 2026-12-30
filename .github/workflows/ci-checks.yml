@@ -300,6 +300,8 @@ jobs:
       - run: cargo check --workspace --all-targets --locked
         if: matrix.platform != 'macos-x86_64'
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Check optional scoped-perception feature with Clippy
+        run: cargo clippy -p dcc-cua-protocol -p dcc-cua-core --features dcc-cua-protocol/scoped-perception,dcc-cua-core/scoped-perception --all-targets --locked -- -D warnings
       - name: Verify standalone Host without companion dependencies
         if: runner.os == 'Windows' || runner.os == 'Linux'
         shell: bash
@@ -348,6 +350,8 @@ jobs:
           overwrite: false
       - run: cargo nextest run --workspace --all-targets --locked
         if: matrix.platform != 'macos-x86_64'
+      - name: Test optional scoped-perception feature
+        run: cargo nextest run -p dcc-cua-protocol -p dcc-cua-core --features dcc-cua-protocol/scoped-perception,dcc-cua-core/scoped-perception --lib --locked
       - run: cargo test --workspace --doc --locked
       - name: Run exact X11 window lifecycle tests
         if: matrix.os == 'ubuntu-latest'

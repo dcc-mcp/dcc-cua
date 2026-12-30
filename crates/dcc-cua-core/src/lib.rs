@@ -32,6 +32,8 @@ mod policy;
 mod private_worker;
 pub(crate) mod runtime;
 mod scoped_frame_support;
+#[cfg(feature = "scoped-perception")]
+pub mod scoped_perception;
 pub mod semantic_memory;
 #[cfg(any(windows, test))]
 mod semantic_root_activation;
