@@ -1575,10 +1575,7 @@ fn task_session_grant_with_receipt(
         "allow_browser_input": browser,
         "allow_browser_prepare": proposal.authorizes_existing_profile_prepare(),
         "allow_browser_download": allow_browser_download,
-        "allow_menu_invoke": proposal
-            .allowed_methods
-            .iter()
-            .any(|method| method == "invoke_menu"),
+        "allow_menu_invoke": proposal.allowed_methods.iter().any(|method| method == "invoke_menu"),
         "allow_trusted_confirmation": true,
     });
     if let Some(context) = &proposal.agent_context {
