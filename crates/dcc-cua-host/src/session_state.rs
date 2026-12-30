@@ -78,6 +78,7 @@ pub(super) struct HostSession {
     pub(super) latest_observation_id: Option<String>,
     pub(super) latest_accessibility_state_id: Option<String>,
     pub(super) latest_accessibility_root: Option<Value>,
+    pub(super) latest_takeover_cycle: u64,
     pub(super) latest_shared_image: Option<SharedImage>,
     pub(super) remote_lease: Option<crate::remote_lease::DesktopLease>,
     // Invalidating input evidence must not reset the session's sequence.
@@ -419,11 +420,16 @@ impl HostSession {
         Ok(())
     }
 
+    pub(super) fn record_takeover_cycle(&mut self, cycle: u64) {
+        self.latest_takeover_cycle = cycle;
+    }
+
     pub(super) fn record_snapshot_observation(
         &mut self,
         observation_id: String,
         accessibility: &Value,
     ) {
+        self.latest_takeover_cycle = crate::human_takeover::observed_yield_cycle();
         self.latest_observation_id = Some(observation_id.clone());
         if self.observation_mode == crate::TaskObservationMode::PixelsOnly {
             self.latest_accessibility_state_id = None;

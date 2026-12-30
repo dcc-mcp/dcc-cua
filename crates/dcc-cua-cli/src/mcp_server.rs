@@ -1575,6 +1575,7 @@ fn task_session_grant_with_receipt(
         "allow_browser_input": browser,
         "allow_browser_prepare": proposal.authorizes_existing_profile_prepare(),
         "allow_browser_download": allow_browser_download,
+        "allow_menu_invoke": proposal.allowed_methods.iter().any(|method| method == "invoke_menu"),
         "allow_trusted_confirmation": true,
     });
     if let Some(context) = &proposal.agent_context {
@@ -1617,6 +1618,7 @@ fn method_allowed(surface: TaskSurface, method: &str) -> bool {
             && matches!(
                 method,
                 "set_window_frame"
+                    | "invoke_menu"
                     | "capture_preparation_begin"
                     | "capture_preparation_state"
                     | "capture_preparation_stop"

@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex, OnceLock};
 #[cfg(windows)]
 use std::time::Duration;
 
+#[cfg(all(windows, feature = "companion"))]
+use dcc_cua_core::human_pointer_takeover::PointerTakeoverEventKind;
 #[cfg(windows)]
 use dcc_cua_core::{
     HumanPointerTakeoverGuard, PointerActivityKind, PointerEventProvenance, ResumeGateEvidence,
@@ -55,6 +57,87 @@ fn runtime() -> &'static Mutex<HumanTakeoverRuntime> {
             buddy: None,
         })
     })
+}
+
+#[cfg(windows)]
+pub(crate) fn bind_lease(process_id: u32, window_handle: u64) -> Result<(), crate::HostError> {
+    if process_id == 0 || window_handle == 0 {
+        return Err(crate::HostError::Protocol(
+            "human pointer takeover requires a nonzero PID/HWND lease".into(),
+        ));
+    }
+    let mut state = runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if state.lease.process_id == process_id && state.lease.window_handle == window_handle {
+        return Ok(());
+    }
+    // Advance elapsed quiet windows before deciding whether a cross-window
+    // lease switch is safe. Still preserve active takeovers, held buttons,
+    // latched stops, and unsupported monitoring so another session cannot
+    // silently reopen input admission.
+    let now = now_ms();
+    state.guard.poll_idle(now);
+    let status = state.guard.status();
+    if status.stop_latched
+        || status.held_button_bits != 0
+        || matches!(
+            status.state,
+            dcc_cua_core::PointerTakeoverState::YieldedHumanActive
+                | dcc_cua_core::PointerTakeoverState::StoppedLatched
+                | dcc_cua_core::PointerTakeoverState::Unsupported
+        )
+    {
+        return Err(crate::HostError::ComputerUse(
+            dcc_cua_core::ComputerUseError::new(
+                dcc_cua_core::ComputerUseErrorCode::UserInterrupted,
+                "human pointer takeover is active; refresh observation before retrying",
+            ),
+        ));
+    }
+    let was_idle_eligible = status.state == dcc_cua_core::PointerTakeoverState::IdleEligible;
+    let generation = state.lease.generation.saturating_add(1).max(1);
+    state.guard.close(now);
+    state.lease = SharedPointerLeaseIdentity {
+        lease_id: format!("dcc-cua-window-{process_id}-{window_handle}"),
+        process_id,
+        window_handle,
+        generation,
+    };
+    if state
+        .observer
+        .as_ref()
+        .is_some_and(|observer| observer.is_running())
+    {
+        let lease = state.lease.clone();
+        state.guard.activate(lease, now);
+    }
+    if was_idle_eligible {
+        dcc_cua_interrupt::set_soft_pause(false);
+        #[cfg(feature = "companion")]
+        emit_human_takeover_resumed(&mut state);
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn bind_lease(_process_id: u32, _window_handle: u64) -> Result<(), crate::HostError> {
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn observed_yield_cycle() -> u64 {
+    runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .guard
+        .status()
+        .yield_cycle
+}
+
+#[cfg(not(windows))]
+pub(crate) fn observed_yield_cycle() -> u64 {
+    0
 }
 
 #[cfg(windows)]
@@ -148,20 +231,19 @@ fn dispatch(activity: dcc_cua_core::ObservedPointerActivity) {
         PointerActivityKind::ButtonDown(_) | PointerActivityKind::ButtonUp(_)
     );
     let is_controller = activity.provenance == PointerEventProvenance::ControllerInjected;
-    if state
-        .guard
-        .on_pointer_activity(
-            is_controller,
-            activity.meaningful,
-            is_button,
-            activity.held_buttons.bits(),
-            now_ms(),
-        )
-        .is_some_and(|event| !event.admission_open)
+    if let Some(event) = state.guard.on_pointer_activity(
+        is_controller,
+        activity.meaningful,
+        is_button,
+        activity.held_buttons.bits(),
+        now_ms(),
+    ) && !event.admission_open
     {
         dcc_cua_interrupt::set_soft_pause(true);
         #[cfg(feature = "companion")]
-        emit_human_takeover_started(&mut state);
+        if event.kind == PointerTakeoverEventKind::HumanYieldStarted {
+            emit_human_takeover_started(&mut state);
+        }
     }
 }
 
@@ -292,3 +374,6 @@ pub(crate) fn restore_test_takeover_guard(previous: HumanPointerTakeoverGuard) {
     state.guard = previous;
     dcc_cua_interrupt::set_soft_pause(false);
 }
+
+#[cfg(all(windows, test))]
+mod tests;

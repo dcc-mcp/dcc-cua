@@ -219,6 +219,7 @@ pub(super) fn tool_definitions() -> Vec<Value> {
         "get_window_state",
         "change_window_state",
         "minimize_window",
+        "invoke_menu",
         "set_window_frame",
         "snapshot",
         "accessibility_snapshot",

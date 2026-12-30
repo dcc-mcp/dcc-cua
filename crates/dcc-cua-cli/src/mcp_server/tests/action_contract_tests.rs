@@ -13,6 +13,23 @@ fn tab_activation_is_a_browser_only_explicit_method() {
 }
 
 #[rstest]
+fn native_menu_invocation_is_a_window_only_persistent_task_method() {
+    assert!(method_allowed(TaskSurface::Window, "invoke_menu"));
+    assert!(!method_allowed(TaskSurface::Browser, "invoke_menu"));
+    validate_allowed_methods(TaskSurface::Window, &["invoke_menu".into()]).unwrap();
+    assert!(validate_allowed_methods(TaskSurface::Browser, &["invoke_menu".into()]).is_err());
+
+    let start = tool_definitions()
+        .into_iter()
+        .find(|tool| tool["name"] == "start_task")
+        .unwrap();
+    let methods = start["inputSchema"]["properties"]["allowed_methods"]["items"]["enum"]
+        .as_array()
+        .unwrap();
+    assert!(methods.iter().any(|method| method == "invoke_menu"));
+}
+
+#[rstest]
 fn action_schema_exposes_required_fields_and_coordinate_contract() {
     let call = tool_definitions()
         .into_iter()

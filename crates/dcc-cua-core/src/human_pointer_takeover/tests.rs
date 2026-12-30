@@ -27,6 +27,20 @@ fn controller_events_never_self_trigger_takeover() {
 }
 
 #[rstest]
+fn a_human_click_without_pointer_motion_yields_immediately() {
+    let mut guard = HumanPointerTakeoverGuard::new(QuietPeriodConfig::new(100, 200, 150));
+    guard.activate(sample_lease(1), 0);
+
+    let yielded = guard
+        .on_pointer_activity(false, false, true, 0b0001, 10)
+        .expect("a human button transition should yield without motion");
+
+    assert_eq!(yielded.kind, PointerTakeoverEventKind::HumanYieldStarted);
+    assert_eq!(guard.status().human_yield_count, 1);
+    assert!(!guard.can_admit_input());
+}
+
+#[rstest]
 fn human_yield_closes_admission_immediately_and_requires_quiet_and_no_held_buttons() {
     let mut guard = HumanPointerTakeoverGuard::new(QuietPeriodConfig::new(100, 200, 150));
     let lease = sample_lease(1);

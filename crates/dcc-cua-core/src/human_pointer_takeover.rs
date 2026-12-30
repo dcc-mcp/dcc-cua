@@ -316,6 +316,9 @@ impl HumanPointerTakeoverGuard {
         // meaningful, so a release after holding still past the motion reset
         // window can never permanently deadlock `poll_idle`.
         self.held_button_bits = held_button_bits;
+        // A physical click is an explicit human gesture even when the pointer
+        // did not move far enough to pass the motion threshold.
+        let meaningful = meaningful || is_button_transition;
         if !meaningful {
             if was_yielded && is_button_transition {
                 let candidate_deadline =
