@@ -54,7 +54,7 @@ async fn bind_lease_preserves_active_takeover_and_held_buttons() {
 
 #[rstest]
 #[tokio::test]
-async fn bind_lease_allows_window_switch_after_quiet_period_elapses() {
+async fn bind_lease_requires_explicit_resume_before_window_switch() {
     let _fixture = crate::tests::INPUT_QUEUE_FIXTURE.lock().await;
     let (previous_guard, previous_lease) = {
         let mut state = runtime()
@@ -102,12 +102,14 @@ async fn bind_lease_allows_window_switch_after_quiet_period_elapses() {
         (status, lease, soft_paused)
     };
 
-    result.expect("idle-eligible takeover without held buttons must allow window switch");
-    assert_eq!(lease.process_id, 333);
-    assert_eq!(lease.window_handle, 444);
-    assert!(!status.stop_latched);
+    let error = result.expect_err("quiet time alone must not switch the active lease");
     assert!(
-        !soft_paused,
-        "resuming from idle-eligible takeover must clear soft pause"
+        error
+            .to_string()
+            .contains("human pointer takeover is active")
     );
+    assert_eq!(lease.process_id, 111);
+    assert_eq!(lease.window_handle, 222);
+    assert!(!status.stop_latched);
+    assert!(soft_paused, "quiet time must preserve the soft pause");
 }
