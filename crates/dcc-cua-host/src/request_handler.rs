@@ -1948,6 +1948,26 @@ pub(crate) async fn handle_request_inner(
             let host =
                 authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
                     .await?;
+            if !host.session.is_active()
+                && crate::human_takeover::is_paused_for_target(
+                    host.target_process_id,
+                    host.target_window_handle,
+                )
+            {
+                // Restore observation capability while keeping human-takeover
+                // admission closed. The caller must capture a fresh exact-target
+                // observation and invoke resume_session again to reopen input.
+                host.session.resume_after_user_approval().await?;
+                return Ok((
+                    json!({
+                        "type": "session_resumed",
+                        "session_id": session_id,
+                        "observation_required": true,
+                        "input_admission_open": false,
+                    }),
+                    None,
+                ));
+            }
             let takeover_resumed = crate::human_takeover::approve_human_resume(
                 host.target_process_id,
                 host.target_window_handle,
@@ -2077,11 +2097,11 @@ pub(crate) async fn handle_request_inner(
         }
         Request::StopSession { session_id } => {
             let mut host = take_connection_session(sessions, &session_id)?;
-            let result = timed(Phase::SessionCleanup, host.session.stop()).await?;
-            crate::human_takeover::release_lease_for_target(
-                host.target_process_id,
-                host.target_window_handle,
-            );
+            let result = timed(
+                Phase::SessionCleanup,
+                crate::stop_and_release_window_session(&mut host),
+            )
+            .await?;
             if host.agent_buddy.is_none() {
                 buddy::emit_session_end(buddy_client, connection_id, &session_id);
             }

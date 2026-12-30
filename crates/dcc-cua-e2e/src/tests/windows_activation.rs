@@ -121,12 +121,34 @@ pub(super) fn try_physically_focus_exact_window(
 pub(super) fn request_physical_focus_exact_window(expected: &WindowBinding) -> Result<(), String> {
     use windows_sys::Win32::Foundation::{POINT, RECT};
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEINPUT,
-        SendInput,
+        INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+        MOUSEEVENTF_MOVE, MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT, SendInput,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetCursorPos, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId, SM_CYCAPTION,
-        SetCursorPos,
+        GetCursorPos, GetSystemMetrics, GetWindowRect, GetWindowThreadProcessId, SM_CXVIRTUALSCREEN,
+        SM_CYCAPTION, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    };
+
+    let controller_tag = dcc_cua_core::controller_pointer_provenance_tag();
+    let move_input = |x: i32, y: i32| unsafe {
+        let left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let width = GetSystemMetrics(SM_CXVIRTUALSCREEN).max(1);
+        let height = GetSystemMetrics(SM_CYVIRTUALSCREEN).max(1);
+        let norm_x = ((i64::from(x - left) * 65535) / i64::from((width - 1).max(1))) as i32;
+        let norm_y = ((i64::from(y - top) * 65535) / i64::from((height - 1).max(1))) as i32;
+        INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx: norm_x,
+                    dy: norm_y,
+                    dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    dwExtraInfo: controller_tag,
+                    ..MOUSEINPUT::default()
+                },
+            },
+        }
     };
 
     let process_id = expected.process_id;
@@ -135,6 +157,7 @@ pub(super) fn request_physical_focus_exact_window(expected: &WindowBinding) -> R
     let mut rect = RECT::default();
     let mut cursor = POINT::default();
     let original_cursor;
+    let (focus_x, focus_y);
     unsafe {
         let observed = observe_window_binding(window_handle)?;
         if observed != *expected {
@@ -160,18 +183,13 @@ pub(super) fn request_physical_focus_exact_window(expected: &WindowBinding) -> R
             return Ok(());
         }
         original_cursor = (GetCursorPos(&mut cursor) != 0).then_some(cursor);
-        let (focus_x, focus_y) = non_client_focus_point(
+        (focus_x, focus_y) = non_client_focus_point(
             [rect.left, rect.top, rect.right, rect.bottom],
             GetSystemMetrics(SM_CYCAPTION),
         );
-        if SetCursorPos(focus_x, focus_y) == 0 {
-            return Err(format!(
-                "controlled exact-window focus could not move onto fixture before raw input: expected_pid={process_id} expected_hwnd={window_handle}"
-            ));
-        }
     }
-    let controller_tag = dcc_cua_core::controller_pointer_provenance_tag();
     let inputs = [
+        move_input(focus_x, focus_y),
         INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
@@ -200,9 +218,14 @@ pub(super) fn request_physical_focus_exact_window(expected: &WindowBinding) -> R
             std::mem::size_of::<INPUT>() as i32,
         )
     };
-    unsafe {
-        if let Some(original_cursor) = original_cursor {
-            SetCursorPos(original_cursor.x, original_cursor.y);
+    if let Some(original_cursor) = original_cursor {
+        let restore = [move_input(original_cursor.x, original_cursor.y)];
+        unsafe {
+            SendInput(
+                restore.len() as u32,
+                restore.as_ptr(),
+                std::mem::size_of::<INPUT>() as i32,
+            );
         }
     }
     if sent != inputs.len() as u32 {

@@ -40,6 +40,10 @@ struct HumanTakeoverRuntime {
     fresh_observation_window_handle: Option<u64>,
     fresh_observation_id: Option<String>,
     fresh_observation_session_id: Option<String>,
+    // Incremented on every non-controller human gesture that keeps admission
+    // closed, including repeated gestures while already in YieldedHumanActive
+    // where `yield_cycle` itself does not advance.
+    activity_revision: u64,
     observer: Option<dcc_cua_core::WindowsPointerObserver>,
     #[cfg(feature = "companion")]
     buddy: Option<HumanTakeoverBuddyFeedback>,
@@ -71,6 +75,7 @@ fn runtime() -> &'static Mutex<HumanTakeoverRuntime> {
             fresh_observation_window_handle: None,
             fresh_observation_id: None,
             fresh_observation_session_id: None,
+            activity_revision: 0,
             observer: None,
             #[cfg(feature = "companion")]
             buddy: None,
@@ -88,7 +93,10 @@ pub(crate) fn bind_lease(process_id: u32, window_handle: u64) -> Result<(), crat
     let mut state = runtime()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if state.lease.process_id == process_id && state.lease.window_handle == window_handle {
+    if state.lease.process_id == process_id
+        && state.lease.window_handle == window_handle
+        && state.guard.status().state != dcc_cua_core::PointerTakeoverState::Inactive
+    {
         return Ok(());
     }
     // Advance elapsed quiet windows before deciding whether a cross-window
@@ -146,13 +154,20 @@ pub(crate) fn bind_lease(_process_id: u32, _window_handle: u64) -> Result<(), cr
 }
 
 #[cfg(windows)]
-pub(crate) fn observed_yield_cycle() -> u64 {
-    runtime()
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+fn observed_revision_locked(state: &HumanTakeoverRuntime) -> u64 {
+    state
         .guard
         .status()
         .yield_cycle
+        .saturating_add(state.activity_revision)
+}
+
+#[cfg(windows)]
+pub(crate) fn observed_yield_cycle() -> u64 {
+    let state = runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    observed_revision_locked(&state)
 }
 
 #[cfg(windows)]
@@ -267,6 +282,7 @@ fn dispatch(activity: dcc_cua_core::ObservedPointerActivity) {
         // Any new human gesture invalidates the observation that previously
         // reconciled the scene.  A later quiet period must wait for another
         // successful observation before admitting agent input.
+        state.activity_revision = state.activity_revision.saturating_add(1);
         state.fresh_observation_cycle = None;
         state.effect_reconciled_cycle = None;
         state.fresh_observation_process_id = None;
@@ -398,11 +414,13 @@ pub(crate) fn note_fresh_observation(
     let mut state = runtime()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let cycle = state.guard.status().yield_cycle;
-    // Reject observations that raced with a new human pointer gesture.
-    if cycle != expected_cycle {
+    let revision = observed_revision_locked(&state);
+    // Reject observations that raced with any new human pointer gesture,
+    // including repeated gestures while already yielded.
+    if revision != expected_cycle {
         return;
     }
+    let cycle = state.guard.status().yield_cycle;
     state.fresh_observation_cycle = Some(cycle);
     state.effect_reconciled_cycle = Some(cycle);
     state.fresh_observation_process_id = Some(process_id);
@@ -422,7 +440,12 @@ pub(crate) fn note_fresh_observation(
 }
 
 /// Release the takeover lease owned by a stopped session so a closed or stale
-/// target window cannot permanently lock the host out of new sessions.
+/// target window cannot permanently block rebinding the same or a new window.
+///
+/// Ownership release never clears an active human pause: if takeover is still
+/// yielded, idle-eligible, has held buttons, or soft pause is latched, the
+/// guard latches an explicit stop and leaves soft pause set so stopping and
+/// restarting a session cannot bypass explicit human-to-agent resume approval.
 #[cfg(windows)]
 pub(crate) fn release_lease_for_target(process_id: u32, window_handle: u64) {
     let mut state = runtime()
@@ -431,18 +454,72 @@ pub(crate) fn release_lease_for_target(process_id: u32, window_handle: u64) {
     if state.lease.process_id != process_id || state.lease.window_handle != window_handle {
         return;
     }
-    state.guard.close(now_ms());
+    let now = now_ms();
+    let status = state.guard.status();
+    let preserve_pause = dcc_cua_interrupt::is_soft_paused()
+        || status.held_button_bits != 0
+        || status.stop_latched
+        || matches!(
+            status.state,
+            dcc_cua_core::PointerTakeoverState::YieldedHumanActive
+                | dcc_cua_core::PointerTakeoverState::IdleEligible
+                | dcc_cua_core::PointerTakeoverState::StoppedLatched
+        );
     state.fresh_observation_cycle = None;
     state.effect_reconciled_cycle = None;
     state.fresh_observation_process_id = None;
     state.fresh_observation_window_handle = None;
     state.fresh_observation_id = None;
     state.fresh_observation_session_id = None;
-    dcc_cua_interrupt::set_soft_pause(false);
+    let next_generation = state.lease.generation.saturating_add(1).max(1);
+    state.lease = SharedPointerLeaseIdentity {
+        lease_id: "dcc-cua-host-process".into(),
+        process_id: 0,
+        window_handle: 0,
+        generation: next_generation,
+    };
+    if preserve_pause {
+        // Keep admission closed and preserve the human pause separately from
+        // releasing stale session ownership.
+        state.guard.explicit_stop(
+            Some("session ended while human pointer takeover was active".into()),
+            now,
+        );
+    } else {
+        state.guard.close(now);
+    }
 }
 
 #[cfg(not(windows))]
 pub(crate) fn release_lease_for_target(_process_id: u32, _window_handle: u64) {}
+
+/// Return whether a human takeover pause is currently active for the given
+/// target so inactive-session resume can restore observation capability
+/// without prematurely opening input admission.
+#[cfg(windows)]
+pub(crate) fn is_paused_for_target(process_id: u32, window_handle: u64) -> bool {
+    let mut state = runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.guard.poll_idle(now_ms());
+    let status = state.guard.status();
+    state.lease.process_id == process_id
+        && state.lease.window_handle == window_handle
+        && (dcc_cua_interrupt::is_soft_paused()
+            || status.held_button_bits != 0
+            || status.stop_latched
+            || matches!(
+                status.state,
+                dcc_cua_core::PointerTakeoverState::YieldedHumanActive
+                    | dcc_cua_core::PointerTakeoverState::IdleEligible
+                    | dcc_cua_core::PointerTakeoverState::StoppedLatched
+            ))
+}
+
+#[cfg(not(windows))]
+pub(crate) fn is_paused_for_target(_process_id: u32, _window_handle: u64) -> bool {
+    false
+}
 
 /// Explicitly approve a human-to-agent handoff for the exact session target.
 /// Quiet time and a fresh observation are necessary but never sufficient on

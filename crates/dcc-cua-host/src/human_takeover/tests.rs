@@ -181,14 +181,15 @@ async fn approve_human_resume_polls_idle_and_rejects_stale_observation_cycle() {
 
 #[rstest]
 #[tokio::test]
-async fn release_lease_for_target_unblocks_new_window_bind() {
+async fn release_lease_for_target_preserves_takeover_pause_and_clears_ownership() {
     let _fixture = crate::tests::INPUT_QUEUE_FIXTURE.lock().await;
-    let (previous_guard, previous_lease) = {
+    let (previous_guard, previous_lease, previous_revision) = {
         let mut state = runtime()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous_guard = state.guard.clone();
         let previous_lease = state.lease.clone();
+        let previous_revision = state.activity_revision;
         let lease = SharedPointerLeaseIdentity {
             lease_id: "test-window-closed".into(),
             process_id: 701,
@@ -204,22 +205,139 @@ async fn release_lease_for_target_unblocks_new_window_bind() {
             .guard
             .on_pointer_activity(false, true, false, 0, at_ms);
         dcc_cua_interrupt::set_soft_pause(true);
-        (previous_guard, previous_lease)
+        (previous_guard, previous_lease, previous_revision)
     };
 
     // Unrelated target stop must not release the active lease.
     release_lease_for_target(999, 999);
     assert!(bind_lease(702, 802).is_err());
 
-    // Stopping the owning target releases the lease so a new window can bind.
+    // Stopping the owning target while takeover is active clears stale lease
+    // ownership but preserves the human pause and latches explicit stop.
     release_lease_for_target(701, 801);
-    assert!(!dcc_cua_interrupt::is_soft_paused());
-    bind_lease(702, 802).expect("released lease must allow binding a replacement window");
+    let (released_lease, released_status) = {
+        let state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (state.lease.clone(), state.guard.status())
+    };
+    assert_eq!(released_lease.process_id, 0);
+    assert_eq!(released_lease.window_handle, 0);
+    assert!(released_status.stop_latched);
+    assert!(!released_status.admission_open);
+    assert!(dcc_cua_interrupt::is_soft_paused());
+    assert!(bind_lease(702, 802).is_err());
 
     let mut state = runtime()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     state.guard = previous_guard;
     state.lease = previous_lease;
+    state.activity_revision = previous_revision;
+    dcc_cua_interrupt::set_soft_pause(false);
+}
+
+#[rstest]
+#[tokio::test]
+async fn release_lease_for_target_allows_rebinding_same_target_when_not_paused() {
+    let _fixture = crate::tests::INPUT_QUEUE_FIXTURE.lock().await;
+    let (previous_guard, previous_lease, previous_observer) = {
+        let mut state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous_guard = state.guard.clone();
+        let previous_lease = state.lease.clone();
+        let previous_observer = state.observer.take();
+        let lease = SharedPointerLeaseIdentity {
+            lease_id: "test-window-normal".into(),
+            process_id: 711,
+            window_handle: 811,
+            generation: 1,
+        };
+        state.lease = lease.clone();
+        state.guard = HumanPointerTakeoverGuard::default();
+        state.guard.activate(lease, now_ms());
+        dcc_cua_interrupt::set_soft_pause(false);
+        (previous_guard, previous_lease, previous_observer)
+    };
+
+    release_lease_for_target(711, 811);
+    let after_release = {
+        let state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (state.lease.clone(), state.guard.status())
+    };
+    assert_eq!(after_release.0.process_id, 0);
+    assert_eq!(after_release.0.window_handle, 0);
+    assert_eq!(
+        after_release.1.state,
+        dcc_cua_core::PointerTakeoverState::Inactive
+    );
+
+    bind_lease(711, 811).expect("released normal lease must allow rebinding the same target");
+    let after_rebind = {
+        let mut state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let lease = state.lease.clone();
+        state.guard = previous_guard;
+        state.lease = previous_lease;
+        state.observer = previous_observer;
+        dcc_cua_interrupt::set_soft_pause(false);
+        lease
+    };
+    assert_eq!(after_rebind.process_id, 711);
+    assert_eq!(after_rebind.window_handle, 811);
+}
+
+#[rstest]
+#[tokio::test]
+async fn note_fresh_observation_rejects_repeated_gesture_revision() {
+    let _fixture = crate::tests::INPUT_QUEUE_FIXTURE.lock().await;
+    let (previous_guard, previous_lease, previous_revision) = {
+        let mut state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous_guard = state.guard.clone();
+        let previous_lease = state.lease.clone();
+        let previous_revision = state.activity_revision;
+        let lease = SharedPointerLeaseIdentity {
+            lease_id: "test-window-rev".into(),
+            process_id: 901,
+            window_handle: 902,
+            generation: 1,
+        };
+        state.lease = lease.clone();
+        state.guard =
+            HumanPointerTakeoverGuard::new(dcc_cua_interrupt::QuietPeriodConfig::new(0, 0, 0));
+        let at_ms = now_ms();
+        state.guard.activate(lease, at_ms);
+        state
+            .guard
+            .on_pointer_activity(false, true, false, 0, at_ms);
+        dcc_cua_interrupt::set_soft_pause(true);
+        (previous_guard, previous_lease, previous_revision)
+    };
+
+    let pre_gesture_revision = observed_yield_cycle();
+    // Simulate a second human gesture while already yielded (yield_cycle stays unchanged).
+    {
+        let mut state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.activity_revision = state.activity_revision.saturating_add(1);
+    }
+    note_fresh_observation(901, 902, "obs-pre-gesture", "session-rev", pre_gesture_revision);
+    let err = approve_human_resume(901, 902, Some("obs-pre-gesture"), "session-rev")
+        .expect_err("repeated yielded gesture must invalidate pre-gesture observation");
+    assert!(err.to_string().contains("observation"));
+
+    let mut state = runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.guard = previous_guard;
+    state.lease = previous_lease;
+    state.activity_revision = previous_revision;
     dcc_cua_interrupt::set_soft_pause(false);
 }
