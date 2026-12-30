@@ -2004,6 +2004,21 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
         .find(|(_, candidate, _, _)| candidate == competing_hwnd)
         .map(|(process_id, _, _, _)| *process_id)
         .expect("competing WPF process identity");
+    // The test runner's external `focus_exact_window` click is intentionally
+    // untrusted by the separate Host subprocess and can advance its human
+    // takeover cycle. Refresh each session's observation before activating.
+    let _ = client_request(
+        &mut clients[*competing_client],
+        "accessibility_snapshot",
+        json!({
+            "session_id": competing_session,
+            "task_grant_id": competing_grant,
+            "window_capability": competing_capability,
+            "max_depth": 10,
+            "max_nodes": 100
+        }),
+    )
+    .await;
     let competing_activation = clients[*competing_client]
         .request(
             "change_window_state",
@@ -2026,6 +2041,18 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
                 competing_process_id,
                 *competing_hwnd,
             );
+            let _ = client_request(
+                &mut clients[active_client],
+                "accessibility_snapshot",
+                json!({
+                    "session_id": first_session_id,
+                    "task_grant_id": first_grant_id,
+                    "window_capability": first_capability,
+                    "max_depth": 10,
+                    "max_nodes": 100
+                }),
+            )
+            .await;
             let activation = clients[active_client]
                 .request(
                     "change_window_state",

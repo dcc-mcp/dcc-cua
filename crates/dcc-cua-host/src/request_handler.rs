@@ -945,7 +945,14 @@ pub(crate) async fn handle_request_inner(
                 host.session.window_state().await
             };
             let state = host.finish_observation_sensitive_attempt(state)?;
-            host.record_takeover_cycle(capture_takeover_cycle);
+            if capture_takeover_cycle != host.latest_takeover_cycle {
+                // Invalidate stale screenshot/semantic evidence before stamping
+                // the new takeover cycle so `get_window_state` cannot let old
+                // coordinates bypass takeover revalidation, while preserving the
+                // fresh `window_state_id` written immediately below.
+                host.invalidate_observations();
+                host.record_takeover_cycle(capture_takeover_cycle);
+            }
             Ok((
                 observed_window_state_response(host, &session_id, state),
                 None,

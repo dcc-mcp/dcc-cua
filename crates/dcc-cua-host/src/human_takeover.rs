@@ -95,6 +95,7 @@ pub(crate) fn bind_lease(process_id: u32, window_handle: u64) -> Result<(), crat
             ),
         ));
     }
+    let was_idle_eligible = status.state == dcc_cua_core::PointerTakeoverState::IdleEligible;
     let generation = state.lease.generation.saturating_add(1).max(1);
     state.guard.close(now);
     state.lease = SharedPointerLeaseIdentity {
@@ -110,6 +111,11 @@ pub(crate) fn bind_lease(process_id: u32, window_handle: u64) -> Result<(), crat
     {
         let lease = state.lease.clone();
         state.guard.activate(lease, now);
+    }
+    if was_idle_eligible {
+        dcc_cua_interrupt::set_soft_pause(false);
+        #[cfg(feature = "companion")]
+        emit_human_takeover_resumed(&mut state);
     }
     Ok(())
 }

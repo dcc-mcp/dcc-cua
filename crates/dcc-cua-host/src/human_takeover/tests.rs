@@ -83,25 +83,31 @@ async fn bind_lease_allows_window_switch_after_quiet_period_elapses() {
             state.guard.status().state,
             dcc_cua_core::PointerTakeoverState::YieldedHumanActive
         );
+        dcc_cua_interrupt::set_soft_pause(true);
         (previous_guard, previous_lease)
     };
 
     let result = bind_lease(333, 444);
 
-    let (status, lease) = {
+    let (status, lease, soft_paused) = {
         let mut state = runtime()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let status = state.guard.status();
         let lease = state.lease.clone();
+        let soft_paused = dcc_cua_interrupt::is_soft_paused();
         state.guard = previous_guard;
         state.lease = previous_lease;
         dcc_cua_interrupt::set_soft_pause(false);
-        (status, lease)
+        (status, lease, soft_paused)
     };
 
     result.expect("idle-eligible takeover without held buttons must allow window switch");
     assert_eq!(lease.process_id, 333);
     assert_eq!(lease.window_handle, 444);
     assert!(!status.stop_latched);
+    assert!(
+        !soft_paused,
+        "resuming from idle-eligible takeover must clear soft pause"
+    );
 }
