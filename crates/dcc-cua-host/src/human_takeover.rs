@@ -186,7 +186,7 @@ pub(crate) async fn wait_for_human_quiet(enabled: bool) -> Result<(), crate::Hos
 
     #[cfg(not(windows))]
     {
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(windows)]
