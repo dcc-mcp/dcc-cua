@@ -5,25 +5,25 @@
 //! five seconds, then still goes through the normal fresh-observation and
 //! target revalidation gates. Controller-injected pointer events are ignored.
 
-#[cfg(all(windows, not(test)))]
+#[cfg(windows)]
 use std::sync::Arc;
 #[cfg(windows)]
 use std::sync::{Mutex, OnceLock};
 #[cfg(windows)]
 use std::time::Duration;
 
-#[cfg(all(windows, not(test), feature = "companion"))]
+#[cfg(all(windows, feature = "companion"))]
 use dcc_cua_core::human_pointer_takeover::PointerTakeoverEventKind;
 #[cfg(windows)]
 use dcc_cua_core::{HumanPointerTakeoverGuard, ResumeGateEvidence, SharedPointerLeaseIdentity};
-#[cfg(all(windows, not(test)))]
+#[cfg(windows)]
 use dcc_cua_core::{PointerActivityKind, PointerEventProvenance};
 
 #[cfg(all(windows, feature = "companion"))]
 use agent_buddy_client::BuddyClient;
 #[cfg(all(windows, feature = "companion"))]
 use agent_buddy_protocol::{BuddyEvent, BuddyGesture};
-#[cfg(all(windows, not(test), feature = "companion"))]
+#[cfg(all(windows, feature = "companion"))]
 use agent_buddy_protocol::{BuddyRole, BuddyStatus};
 
 #[cfg(windows)]
@@ -178,7 +178,7 @@ fn now_ms() -> u64 {
 #[cfg(all(windows, feature = "companion"))]
 const HUMAN_TAKEOVER_SESSION: &str = "cua-human-takeover";
 
-#[cfg(all(windows, not(test), feature = "companion"))]
+#[cfg(all(windows, feature = "companion"))]
 fn emit_human_takeover_started(state: &mut HumanTakeoverRuntime) {
     if !crate::request_handler::buddy::connection_feedback_enabled() {
         return;
@@ -245,7 +245,7 @@ fn emit_human_takeover_resumed(state: &mut HumanTakeoverRuntime) {
     });
 }
 
-#[cfg(all(windows, not(test)))]
+#[cfg(windows)]
 fn dispatch(activity: dcc_cua_core::ObservedPointerActivity) {
     let mut state = runtime()
         .lock()
@@ -280,21 +280,7 @@ fn dispatch(activity: dcc_cua_core::ObservedPointerActivity) {
     }
 }
 
-#[cfg(all(windows, test))]
-fn ensure_started_locked(state: &mut HumanTakeoverRuntime) -> Result<(), crate::HostError> {
-    // Unit tests share one Windows desktop with the test runner and other
-    // fixtures. Do not install a process-wide low-level hook there, because a
-    // real pointer gesture from the operator would make unrelated tests
-    // nondeterministically yield. Release binaries and the Windows E2E target
-    // still exercise the real observer path.
-    if state.guard.status().state == dcc_cua_core::PointerTakeoverState::Inactive {
-        let lease = state.lease.clone();
-        state.guard.activate(lease, now_ms());
-    }
-    Ok(())
-}
-
-#[cfg(all(windows, not(test)))]
+#[cfg(windows)]
 fn ensure_started_locked(state: &mut HumanTakeoverRuntime) -> Result<(), crate::HostError> {
     // Disposable CI fixtures generate their own pointer events and have no
     // human operator. They opt out explicitly so the real observer does

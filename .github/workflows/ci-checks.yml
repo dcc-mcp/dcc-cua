@@ -189,6 +189,10 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
+    env:
+      # Unit and contract fixtures have no human operator. Dedicated CUA E2E
+      # keeps the real observer enabled for interactive behavior coverage.
+      DCC_CUA_DISABLE_HUMAN_POINTER_TAKEOVER: "1"
     steps:
       - name: Select immutable CI source SHA
         id: ci-source
