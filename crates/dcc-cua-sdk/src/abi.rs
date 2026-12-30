@@ -649,8 +649,7 @@ pub unsafe extern "C" fn dcc_cua_invoke_async_v1(
                         error.status,
                         DccCuaBuffer::empty(),
                         DccCuaBuffer::from_string(
-                            json!({"error_code": error.code, "message": error.message})
-                                .to_string(),
+                            json!({"error_code": error.code, "message": error.message}).to_string(),
                         ),
                     );
                 }

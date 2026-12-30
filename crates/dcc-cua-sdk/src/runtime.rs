@@ -215,11 +215,13 @@ impl SdkState {
                 Ok(json!({ "windows_uiaccess_worker": self.uia_readiness() }))
             }
             "match_profile" => {
-                let request: MatchProfileRequest = parse_json_object_params(params_json, "match_profile")?;
+                let request: MatchProfileRequest =
+                    parse_json_object_params(params_json, "match_profile")?;
                 Ok(self.match_profile_json(&request))
             }
             "uipi_routing" => {
-                let request: UipiRoutingRequest = parse_json_object_params(params_json, "uipi_routing")?;
+                let request: UipiRoutingRequest =
+                    parse_json_object_params(params_json, "uipi_routing")?;
                 Ok(self.uipi_routing_json(request.target_pid))
             }
             other => Err(format!("unsupported SDK method `{other}`")),
@@ -240,9 +242,8 @@ impl SdkState {
                 self.sessions.open(request).await
             }
             "session_info" => {
-                let params: SessionIdParams =
-                    parse_json_object_params(params_json, "session_info")
-                        .map_err(SdkCallError::invalid_argument)?;
+                let params: SessionIdParams = parse_json_object_params(params_json, "session_info")
+                    .map_err(SdkCallError::invalid_argument)?;
                 self.sessions.info(&params.session_id).await
             }
             "session_request" => {

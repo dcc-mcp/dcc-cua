@@ -401,7 +401,11 @@ fn invoke_async_blocking(
             &mut err,
         )
     };
-    assert_eq!(status, DccCuaStatus::Ok, "invoke_async failed synchronously");
+    assert_eq!(
+        status,
+        DccCuaStatus::Ok,
+        "invoke_async failed synchronously"
+    );
     let mut guard = state.done.lock().expect("lock");
     while guard.is_none() {
         guard = state.ready.wait(guard).expect("wait");
@@ -626,7 +630,11 @@ fn authorized_session_lifecycle_auth_capability_interrupt_and_close() {
             "params": {},
         }),
     );
-    assert_eq!(status, DccCuaStatus::Ok, "session_request error: {err_text}");
+    assert_eq!(
+        status,
+        DccCuaStatus::Ok,
+        "session_request error: {err_text}"
+    );
     let receipt: Value = serde_json::from_str(&result_text).expect("json");
     assert_eq!(receipt["response"]["observed"], true);
     assert_eq!(receipt["task_grant_id"], "grant-1");
@@ -646,21 +654,15 @@ fn authorized_session_lifecycle_auth_capability_interrupt_and_close() {
     assert!(!err_text.is_empty());
 
     // 6. Close session cleanly.
-    let (status, result_text, err_text) = invoke_async_blocking(
-        handle,
-        "session_close",
-        &json!({ "session_id": "sess-1" }),
-    );
+    let (status, result_text, err_text) =
+        invoke_async_blocking(handle, "session_close", &json!({ "session_id": "sess-1" }));
     assert_eq!(status, DccCuaStatus::Ok, "session_close error: {err_text}");
     let closed: Value = serde_json::from_str(&result_text).expect("json");
     assert_eq!(closed["closed"], true);
 
     // 7. Closed session is no longer queryable.
-    let (status, _, _) = invoke_async_blocking(
-        handle,
-        "session_info",
-        &json!({ "session_id": "sess-1" }),
-    );
+    let (status, _, _) =
+        invoke_async_blocking(handle, "session_info", &json!({ "session_id": "sess-1" }));
     assert_eq!(status, DccCuaStatus::InvalidArgument);
 
     // 8. Interrupting an active slow request cancels it and fails closed.

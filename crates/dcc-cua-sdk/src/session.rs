@@ -226,9 +226,7 @@ impl SessionRegistry {
             .get("task_grant_id")
             .and_then(Value::as_str)
             .filter(|value| !value.trim().is_empty())
-            .ok_or_else(|| {
-                SdkCallError::unauthorized("grant requires a non-empty task_grant_id")
-            })?
+            .ok_or_else(|| SdkCallError::unauthorized("grant requires a non-empty task_grant_id"))?
             .to_owned();
 
         // Reject duplicate live session IDs before opening another Host connection.
@@ -254,7 +252,7 @@ impl SessionRegistry {
 
         let started = Instant::now();
         let client = match request.expected_process_id {
-            Some(pid) if pid == 0 => {
+            Some(0) => {
                 return Err(SdkCallError::invalid_argument(
                     "expected_process_id must be greater than zero",
                 ));
@@ -404,11 +402,13 @@ impl SessionRegistry {
                 managed.closed.store(true, Ordering::Release);
                 drop(inner_guard);
                 self.sessions.lock().await.remove(&managed.session_id);
-                return Err(SdkCallError::cancelled(if interrupted_flag.load(Ordering::Acquire) {
-                    "session request interrupted"
-                } else {
-                    "session request cancelled"
-                }));
+                return Err(SdkCallError::cancelled(
+                    if interrupted_flag.load(Ordering::Acquire) {
+                        "session request interrupted"
+                    } else {
+                        "session request cancelled"
+                    },
+                ));
             }
         };
 
@@ -448,7 +448,10 @@ impl SessionRegistry {
         managed.closed.store(true, Ordering::Release);
         let session = managed.inner.lock().await.take();
         if let Some(session) = session {
-            let _ = session.close().await.map_err(SdkCallError::from_host_error)?;
+            let _ = session
+                .close()
+                .await
+                .map_err(SdkCallError::from_host_error)?;
         }
         Ok(json!({
             "session_id": managed.session_id,
