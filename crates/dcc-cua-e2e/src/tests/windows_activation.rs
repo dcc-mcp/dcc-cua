@@ -170,12 +170,14 @@ pub(super) fn request_physical_focus_exact_window(expected: &WindowBinding) -> R
             ));
         }
     }
+    let controller_tag = dcc_cua_core::controller_pointer_provenance_tag();
     let inputs = [
         INPUT {
             r#type: INPUT_MOUSE,
             Anonymous: INPUT_0 {
                 mi: MOUSEINPUT {
                     dwFlags: MOUSEEVENTF_LEFTDOWN,
+                    dwExtraInfo: controller_tag,
                     ..MOUSEINPUT::default()
                 },
             },
@@ -185,6 +187,7 @@ pub(super) fn request_physical_focus_exact_window(expected: &WindowBinding) -> R
             Anonymous: INPUT_0 {
                 mi: MOUSEINPUT {
                     dwFlags: MOUSEEVENTF_LEFTUP,
+                    dwExtraInfo: controller_tag,
                     ..MOUSEINPUT::default()
                 },
             },
