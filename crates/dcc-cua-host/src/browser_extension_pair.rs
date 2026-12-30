@@ -4,7 +4,10 @@ use dcc_cua_core::ComputerUseAction;
 use serde_json::{Value, json};
 
 use crate::browser_extension::browser_extension_registry;
-use crate::{HostError, HostProtocolErrorCode, HostSecurityServices, HostSession};
+use crate::{
+    HostError, HostProtocolErrorCode, HostSecurityServices, HostSession,
+    request_handler::{acquire_raw_input_turn, revalidate_queued_window_mutation},
+};
 
 pub const DEFAULT_EXTENSION_NAME: &str = "DCC-CUA Browser Provider";
 const MIN_PAIR_TIMEOUT_MS: u64 = 1_000;
@@ -574,6 +577,11 @@ async fn click_uia_or_pixel(
     observation_id: String,
     target: &UiaElementTarget,
 ) -> Result<bool, HostError> {
+    // Pairing opens a real browser menu and sends foreground input. Keep it on
+    // the same process-wide input turn as every other native mutation so a
+    // human takeover or another CUA writer cannot race the extension click.
+    let _input_turn = acquire_raw_input_turn(true).await?;
+    revalidate_queued_window_mutation(host).await?;
     let click = build_semantic_click(observation_id, target)?;
     let semantic_res = host
         .session
