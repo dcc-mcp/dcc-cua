@@ -294,6 +294,18 @@ fn ensure_started_locked(state: &mut HumanTakeoverRuntime) -> Result<(), crate::
 
     #[cfg(not(test))]
     {
+        // Disposable CI fixtures generate their own pointer events and have no
+        // human operator. They opt out explicitly so the real observer does
+        // not mistake unrelated runner activity for a takeover. The default
+        // remains enabled for every interactive desktop.
+        if std::env::var_os("DCC_CUA_DISABLE_HUMAN_POINTER_TAKEOVER").is_some() {
+            if state.guard.status().state == dcc_cua_core::PointerTakeoverState::Inactive {
+                let lease = state.lease.clone();
+                state.guard.activate(lease, now_ms());
+            }
+            return Ok(());
+        }
+
         if state.guard.status().state == dcc_cua_core::PointerTakeoverState::Unsupported {
             return Err(crate::HostError::Protocol(format!(
                 "human pointer takeover monitor unavailable: {}",
