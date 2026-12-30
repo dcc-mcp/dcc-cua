@@ -401,12 +401,26 @@ async fn client_request(client: &mut HostClient, method: &str, params: Value) ->
 
 #[cfg(all(feature = "gui-e2e", windows))]
 async fn confirm_resume_after_runner_focus(
-    client: &mut HostClient,
-    session_id: &str,
-    grant_id: &str,
-    capability: &str,
+    clients: &mut [HostClient],
+    sessions: &[(usize, String, String, String, u64)],
+    preferred_client: usize,
 ) {
+    let mut order = Vec::with_capacity(sessions.len());
+    if let Some(pos) = sessions
+        .iter()
+        .position(|(client_index, ..)| *client_index == preferred_client)
+    {
+        order.push(pos);
+    }
+    for pos in 0..sessions.len() {
+        if !order.contains(&pos) {
+            order.push(pos);
+        }
+    }
+    let mut order_idx = 0;
     for attempt in 0..20 {
+        let (client_index, session_id, grant_id, capability, _) = &sessions[order[order_idx]];
+        let client = &mut clients[*client_index];
         match client
             .request(
                 "resume_session",
@@ -419,6 +433,13 @@ async fn confirm_resume_after_runner_focus(
             .await
         {
             Ok(_) => return,
+            Err(HostClientError::Remote { code, message, .. })
+                if code == "user_interrupted"
+                    && message.contains("different PID/HWND lease")
+                    && order_idx + 1 < order.len() =>
+            {
+                order_idx += 1;
+            }
             Err(HostClientError::Remote { code, message, .. })
                 if code == "user_interrupted"
                     && message.contains("still active")
@@ -1907,13 +1928,7 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
         }),
     )
     .await;
-    confirm_resume_after_runner_focus(
-        &mut clients[active_client],
-        first_session_id,
-        first_grant_id,
-        first_capability,
-    )
-    .await;
+    confirm_resume_after_runner_focus(&mut clients, &sessions, active_client).await;
     let bootstrap_activation = clients[active_client]
         .request(
             "change_window_state",
@@ -2018,13 +2033,7 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
         }),
     )
     .await;
-    confirm_resume_after_runner_focus(
-        &mut clients[active_client],
-        first_session_id,
-        first_grant_id,
-        first_capability,
-    )
-    .await;
+    confirm_resume_after_runner_focus(&mut clients, &sessions, active_client).await;
     let pressed = client_request(
         &mut clients[active_client],
         "execute_action",
