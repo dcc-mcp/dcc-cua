@@ -541,7 +541,7 @@ fn spawn_mock_host_server() -> (String, tokio::runtime::Runtime) {
     };
     #[cfg(unix)]
     let endpoint = {
-        let dir = tempfile::tempdir().expect("tempdir").into_path();
+        let dir = tempfile::tempdir().expect("tempdir").keep();
         let socket_path = dir.join("host.sock");
         let listener = std::os::unix::net::UnixListener::bind(&socket_path).expect("bind unix");
         listener.set_nonblocking(true).expect("nonblocking");
