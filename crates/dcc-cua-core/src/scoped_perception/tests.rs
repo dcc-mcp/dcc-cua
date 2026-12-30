@@ -3,6 +3,7 @@ use crate::{
     ComputerUseSessionEvent, ComputerUseSessionInputState, ComputerUseSessionTargetEvent,
     ComputerUseSessionTargetState,
 };
+use rstest::rstest;
 
 fn target() -> ComputerUseInputTarget {
     ComputerUseInputTarget {
@@ -83,7 +84,7 @@ fn page(
     }
 }
 
-#[test]
+#[rstest]
 fn real_cua_page_projection_is_deterministic_and_filters_changes() {
     let caps = compiled_capabilities();
     assert!(caps.read_only);
@@ -178,7 +179,7 @@ fn real_cua_page_projection_is_deterministic_and_filters_changes() {
     assert_eq!(filter.observe_state(&o4), FilterDecision::Stopped);
 }
 
-#[test]
+#[rstest]
 fn resync_mixed_target_revoked_and_stopped_pages_are_rejected() {
     let mut resync = page(
         10,
@@ -232,7 +233,7 @@ fn resync_mixed_target_revoked_and_stopped_pages_are_rejected() {
     );
 }
 
-#[test]
+#[rstest]
 fn session_event_envelopes_preserve_distinct_occurrences() {
     let t = target();
     let e1 = ComputerUseSessionEventEnvelope::Input(ComputerUseSessionEvent {

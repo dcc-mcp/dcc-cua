@@ -1,4 +1,5 @@
 use super::*;
+use rstest::rstest;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 enum RenderState {
@@ -30,7 +31,7 @@ fn occurrence(
         .unwrap()
 }
 
-#[test]
+#[rstest]
 fn capabilities_are_strictly_read_only_without_runtime() {
     let caps = compiled_capabilities();
     assert_eq!(caps.capability, SCOPED_PERCEPTION_CAPABILITY);
@@ -46,7 +47,7 @@ fn capabilities_are_strictly_read_only_without_runtime() {
     assert_eq!(caps.max_payload_bytes, MAX_PAYLOAD_BYTES);
 }
 
-#[test]
+#[rstest]
 fn two_consumers_get_identical_deterministic_state_changes() {
     let scope = PerceptionScope::new(31, 7).unwrap();
     let mut consumer_a = ScopedChangeFilter::new(scope.clone()).unwrap();
@@ -71,7 +72,7 @@ fn two_consumers_get_identical_deterministic_state_changes() {
     assert_eq!(emitted, vec![(3, "state:31:g7:s3".to_owned())]);
 }
 
-#[test]
+#[rstest]
 fn distinct_occurrences_are_not_state_collapsed() {
     let scope = PerceptionScope::new(31, 7).unwrap();
     let mut filter = ScopedChangeFilter::new(scope).unwrap();
@@ -96,7 +97,7 @@ fn distinct_occurrences_are_not_state_collapsed() {
     assert_eq!(filter.observe_state(&first), FilterDecision::WrongKind);
 }
 
-#[test]
+#[rstest]
 fn wrong_source_and_old_generation_are_rejected() {
     let scope = PerceptionScope::new(31, 7).unwrap();
     let mut filter = ScopedChangeFilter::new(scope).unwrap();
@@ -115,7 +116,7 @@ fn wrong_source_and_old_generation_are_rejected() {
     );
 }
 
-#[test]
+#[rstest]
 fn stop_and_revoke_invalidate_pending_observations() {
     let mut stopped = ScopedChangeFilter::new(PerceptionScope::new(31, 7).unwrap()).unwrap();
     assert_eq!(
@@ -152,7 +153,7 @@ fn stop_and_revoke_invalidate_pending_observations() {
     );
 }
 
-#[test]
+#[rstest]
 fn payload_and_identity_bounds_are_enforced() {
     assert_eq!(
         PerceptionSourceId::new("", 10, 20),
@@ -174,7 +175,7 @@ fn payload_and_identity_bounds_are_enforced() {
     ));
 }
 
-#[test]
+#[rstest]
 fn generated_snapshot_stream_reports_exact_transitions() {
     for seed in 0_u64..32 {
         let mut filter = ScopedChangeFilter::new(PerceptionScope::new(seed, 1).unwrap()).unwrap();
