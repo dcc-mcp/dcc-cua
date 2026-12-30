@@ -1909,21 +1909,6 @@ fn clipboard_capture_grants_read_and_clear_as_one_authorized_capability() {
 }
 
 #[rstest]
-fn persistent_native_menu_method_is_forwarded_as_a_closed_host_grant() {
-    let mut server = test_server();
-    let mut task = pixels_task();
-    task["observation_mode"] = json!("semantic");
-    task["allowed_methods"] = json!(["invoke_menu"]);
-    task["allowed_actions"] = json!([]);
-    let prepared = server.prepare_task(task).unwrap();
-    let proposal_id = prepared["task_id"].as_str().unwrap();
-    let proposal = server.proposals.get(proposal_id).unwrap();
-    let grant = task_session_grant(proposal, proposal.receipt.as_ref().unwrap());
-
-    assert_eq!(grant["allow_menu_invoke"], true);
-}
-
-#[rstest]
 fn browser_prepare_continuation_uses_the_public_browser_task_method() {
     let start = tool_definitions()
         .into_iter()

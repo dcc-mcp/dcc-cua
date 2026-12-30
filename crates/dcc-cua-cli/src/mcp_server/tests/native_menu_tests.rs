@@ -52,6 +52,21 @@ fn native_menu_task_requires_independent_scope_and_exact_pixels_binding() {
 }
 
 #[rstest]
+fn persistent_native_menu_method_is_forwarded_as_a_closed_host_grant() {
+    let mut server = test_server();
+    let mut task = pixels_task();
+    task["observation_mode"] = json!("semantic");
+    task["allowed_methods"] = json!(["invoke_menu"]);
+    task["allowed_actions"] = json!([]);
+    let id = server.prepare_task(task).unwrap()["task_id"].clone();
+    let proposal = &server.proposals[id.as_str().unwrap()];
+    assert_eq!(
+        task_session_grant(proposal, proposal.receipt.as_ref().unwrap())["allow_menu_invoke"],
+        true
+    );
+}
+
+#[rstest]
 fn native_menu_parameters_refuse_frame_pixel_input_and_foreign_fields() {
     let params = json!({"operation":"dismiss_menu","window_state_id":"native-menu-state-1"});
     validate_task_method_params("change_window_state", &params).unwrap();
