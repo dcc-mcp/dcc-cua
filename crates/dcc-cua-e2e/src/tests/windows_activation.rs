@@ -409,3 +409,72 @@ pub(super) async fn assert_ordinary_raw_click_focuses_control(
     assert_eq!(focused.value["success"], true, "{}", focused.value);
     assert_eq!(focused.value["policy_tier"], "task_grant");
 }
+
+pub(super) async fn confirm_resume_after_runner_focus(
+    clients: &mut [HostClient],
+    sessions: &[(usize, String, String, String, u64)],
+    preferred_client: usize,
+) {
+    let mut order = Vec::with_capacity(sessions.len());
+    if let Some(pos) = sessions
+        .iter()
+        .position(|(client_index, ..)| *client_index == preferred_client)
+    {
+        order.push(pos);
+    }
+    for pos in 0..sessions.len() {
+        if !order.contains(&pos) {
+            order.push(pos);
+        }
+    }
+    let mut order_idx = 0;
+    for attempt in 0..30 {
+        let (client_index, session_id, grant_id, capability, _) = &sessions[order[order_idx]];
+        let client = &mut clients[*client_index];
+        match client
+            .request(
+                "resume_session",
+                json!({
+                    "session_id": session_id,
+                    "task_grant_id": grant_id,
+                    "window_capability": capability,
+                }),
+            )
+            .await
+        {
+            Ok(_) => return,
+            Err(HostClientError::Remote { code, message, .. })
+                if code == "user_interrupted"
+                    && message.contains("different PID/HWND lease")
+                    && order_idx + 1 < order.len() =>
+            {
+                order_idx += 1;
+            }
+            Err(HostClientError::Remote { code, message, .. })
+                if code == "user_interrupted"
+                    && message.contains("still active")
+                    && attempt < 29 =>
+            {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(HostClientError::Remote { code, .. }) if code == "fresh_observation_required" => {
+                let _ = client_request(
+                    client,
+                    "accessibility_snapshot",
+                    json!({
+                        "session_id": session_id,
+                        "task_grant_id": grant_id,
+                        "window_capability": capability,
+                        "max_nodes": 1_000,
+                        "max_depth": 20
+                    }),
+                )
+                .await;
+            }
+            Err(error) => {
+                panic!("unexpected resume_session result after runner focus: {error:?}")
+            }
+        }
+    }
+    panic!("resume_session did not clear active human takeover after runner focus");
+}

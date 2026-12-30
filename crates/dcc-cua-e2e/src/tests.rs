@@ -399,76 +399,6 @@ async fn client_request(client: &mut HostClient, method: &str, params: Value) ->
     response
 }
 
-#[cfg(all(feature = "gui-e2e", windows))]
-async fn confirm_resume_after_runner_focus(
-    clients: &mut [HostClient],
-    sessions: &[(usize, String, String, String, u64)],
-    preferred_client: usize,
-) {
-    let mut order = Vec::with_capacity(sessions.len());
-    if let Some(pos) = sessions
-        .iter()
-        .position(|(client_index, ..)| *client_index == preferred_client)
-    {
-        order.push(pos);
-    }
-    for pos in 0..sessions.len() {
-        if !order.contains(&pos) {
-            order.push(pos);
-        }
-    }
-    let mut order_idx = 0;
-    for attempt in 0..30 {
-        let (client_index, session_id, grant_id, capability, _) = &sessions[order[order_idx]];
-        let client = &mut clients[*client_index];
-        match client
-            .request(
-                "resume_session",
-                json!({
-                    "session_id": session_id,
-                    "task_grant_id": grant_id,
-                    "window_capability": capability,
-                }),
-            )
-            .await
-        {
-            Ok(_) => return,
-            Err(HostClientError::Remote { code, message, .. })
-                if code == "user_interrupted"
-                    && message.contains("different PID/HWND lease")
-                    && order_idx + 1 < order.len() =>
-            {
-                order_idx += 1;
-            }
-            Err(HostClientError::Remote { code, message, .. })
-                if code == "user_interrupted"
-                    && message.contains("still active")
-                    && attempt < 29 =>
-            {
-                tokio::time::sleep(Duration::from_millis(200)).await;
-            }
-            Err(HostClientError::Remote { code, .. }) if code == "fresh_observation_required" => {
-                let _ = client_request(
-                    client,
-                    "accessibility_snapshot",
-                    json!({
-                        "session_id": session_id,
-                        "task_grant_id": grant_id,
-                        "window_capability": capability,
-                        "max_nodes": 1_000,
-                        "max_depth": 20
-                    }),
-                )
-                .await;
-            }
-            Err(error) => {
-                panic!("unexpected resume_session result after runner focus: {error:?}")
-            }
-        }
-    }
-    panic!("resume_session did not clear active human takeover after runner focus");
-}
-
 #[cfg(feature = "gui-e2e")]
 async fn expect_user_interrupted(client: &mut HostClient, params: Value) {
     let error = tokio::time::timeout(
@@ -1814,7 +1744,12 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
     // the separate test-runner process, which can trigger human pointer
     // takeover on the Host subprocess before the background UIA loop starts.
     let first_client_index = sessions[0].0;
-    confirm_resume_after_runner_focus(&mut clients, &sessions, first_client_index).await;
+    windows_activation::confirm_resume_after_runner_focus(
+        &mut clients,
+        &sessions,
+        first_client_index,
+    )
+    .await;
     for (index, (client_index, session_id, grant_id, capability, window_handle)) in
         sessions.iter().enumerate()
     {
@@ -1933,7 +1868,8 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
         }),
     )
     .await;
-    confirm_resume_after_runner_focus(&mut clients, &sessions, active_client).await;
+    windows_activation::confirm_resume_after_runner_focus(&mut clients, &sessions, active_client)
+        .await;
     let bootstrap_activation = clients[active_client]
         .request(
             "change_window_state",
@@ -2038,7 +1974,8 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
         }),
     )
     .await;
-    confirm_resume_after_runner_focus(&mut clients, &sessions, active_client).await;
+    windows_activation::confirm_resume_after_runner_focus(&mut clients, &sessions, active_client)
+        .await;
     let pressed = client_request(
         &mut clients[active_client],
         "execute_action",
