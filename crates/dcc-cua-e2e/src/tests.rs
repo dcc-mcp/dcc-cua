@@ -418,7 +418,7 @@ async fn confirm_resume_after_runner_focus(
         }
     }
     let mut order_idx = 0;
-    for attempt in 0..20 {
+    for attempt in 0..30 {
         let (client_index, session_id, grant_id, capability, _) = &sessions[order[order_idx]];
         let client = &mut clients[*client_index];
         match client
@@ -443,7 +443,7 @@ async fn confirm_resume_after_runner_focus(
             Err(HostClientError::Remote { code, message, .. })
                 if code == "user_interrupted"
                     && message.contains("still active")
-                    && attempt < 19 =>
+                    && attempt < 29 =>
             {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
@@ -1810,6 +1810,11 @@ async fn windows_endpoint_sessions_keep_background_uia_and_use_task_granted_raw_
         &window_targets,
     )
     .await;
+    // `arrange_and_assert_cross_host_pixels` invokes `focus_exact_window` from
+    // the separate test-runner process, which can trigger human pointer
+    // takeover on the Host subprocess before the background UIA loop starts.
+    let first_client_index = sessions[0].0;
+    confirm_resume_after_runner_focus(&mut clients, &sessions, first_client_index).await;
     for (index, (client_index, session_id, grant_id, capability, window_handle)) in
         sessions.iter().enumerate()
     {
