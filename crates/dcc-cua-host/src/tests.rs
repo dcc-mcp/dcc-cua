@@ -263,6 +263,7 @@ pub(crate) fn cached_host_session(driver: &ComputerUseDriver) -> HostSession {
         latest_observation_id: Some("observation-before-transition".into()),
         latest_accessibility_state_id: Some("accessibility-before-transition".into()),
         latest_accessibility_root: Some(json!({"elements": [{"element_token": "old-token"}]})),
+        latest_takeover_cycle: 0,
         latest_shared_image: Some(SharedImage::from_bytes(b"old", "image/png").unwrap()),
         remote_lease: None,
         last_lease_transition: 0,

@@ -344,6 +344,7 @@ pub(crate) async fn revalidate_presentation_frame(
 pub(crate) async fn revalidate_queued_window_mutation(
     host: &mut HostSession,
 ) -> Result<(), HostError> {
+    revalidate_human_takeover(host)?;
     // A stop may arrive while another session owns the physical input queue.
     ensure_session_not_interrupted(host).await?;
     crate::task_authorization::validate_active_task_authorization(
@@ -353,11 +354,27 @@ pub(crate) async fn revalidate_queued_window_mutation(
     .await
 }
 
+fn revalidate_human_takeover(host: &mut HostSession) -> Result<(), HostError> {
+    crate::human_takeover::bind_lease(host.target_process_id, host.target_window_handle)?;
+    if crate::human_takeover::observed_yield_cycle() != host.latest_takeover_cycle {
+        host.invalidate_observations();
+        return Err(HostError::ComputerUse(ComputerUseError::new(
+            ComputerUseErrorCode::UserInterrupted,
+            "human pointer takeover changed the target; refresh the observation before retrying",
+        )));
+    }
+    Ok(())
+}
+
 pub(crate) async fn revalidate_queued_action(
     host: &mut HostSession,
     action: &mut dcc_cua_core::ComputerUseAction,
     has_input_turn: bool,
 ) -> Result<(), HostError> {
+    if has_input_turn && let Err(error) = revalidate_human_takeover(host) {
+        action.text.zeroize();
+        return Err(error);
+    }
     if has_input_turn && dcc_cua_interrupt::is_soft_paused() {
         action.text.zeroize();
         host.invalidate_observations();

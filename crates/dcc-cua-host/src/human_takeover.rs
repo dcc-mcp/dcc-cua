@@ -60,6 +60,76 @@ fn runtime() -> &'static Mutex<HumanTakeoverRuntime> {
 }
 
 #[cfg(windows)]
+pub(crate) fn bind_lease(process_id: u32, window_handle: u64) -> Result<(), crate::HostError> {
+    if process_id == 0 || window_handle == 0 {
+        return Err(crate::HostError::Protocol(
+            "human pointer takeover requires a nonzero PID/HWND lease".into(),
+        ));
+    }
+    let mut state = runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if state.lease.process_id == process_id && state.lease.window_handle == window_handle {
+        return Ok(());
+    }
+    // Preserve an active takeover, held button, or latched stop across window
+    // switches so another session cannot silently reopen input admission.
+    let status = state.guard.status();
+    if matches!(
+        status.state,
+        dcc_cua_core::PointerTakeoverState::YieldedHumanActive
+            | dcc_cua_core::PointerTakeoverState::IdleEligible
+            | dcc_cua_core::PointerTakeoverState::StoppedLatched
+            | dcc_cua_core::PointerTakeoverState::Unsupported
+    ) || status.held_button_bits != 0
+    {
+        return Err(crate::HostError::ComputerUse(
+            dcc_cua_core::ComputerUseError::new(
+                dcc_cua_core::ComputerUseErrorCode::UserInterrupted,
+                "human pointer takeover is active; refresh observation before retrying",
+            ),
+        ));
+    }
+    let generation = state.lease.generation.saturating_add(1).max(1);
+    state.guard.close(now_ms());
+    state.lease = SharedPointerLeaseIdentity {
+        lease_id: format!("dcc-cua-window-{process_id}-{window_handle}"),
+        process_id,
+        window_handle,
+        generation,
+    };
+    if state
+        .observer
+        .as_ref()
+        .is_some_and(|observer| observer.is_running())
+    {
+        let lease = state.lease.clone();
+        state.guard.activate(lease, now_ms());
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn bind_lease(_process_id: u32, _window_handle: u64) -> Result<(), crate::HostError> {
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn observed_yield_cycle() -> u64 {
+    runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .guard
+        .status()
+        .yield_cycle
+}
+
+#[cfg(not(windows))]
+pub(crate) fn observed_yield_cycle() -> u64 {
+    0
+}
+
+#[cfg(windows)]
 fn now_ms() -> u64 {
     static START: OnceLock<std::time::Instant> = OnceLock::new();
     START
@@ -293,3 +363,6 @@ pub(crate) fn restore_test_takeover_guard(previous: HumanPointerTakeoverGuard) {
     state.guard = previous;
     dcc_cua_interrupt::set_soft_pause(false);
 }
+
+#[cfg(all(windows, test))]
+mod tests;

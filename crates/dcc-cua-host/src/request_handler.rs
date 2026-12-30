@@ -758,6 +758,12 @@ pub(crate) async fn handle_request_inner(
             };
             let (target_process_id, target_window_handle) =
                 (input_target.process_id, input_target.window_handle);
+            if let Err(error) =
+                crate::human_takeover::bind_lease(target_process_id, target_window_handle)
+            {
+                let _ = session.stop().await;
+                return Err(error);
+            }
             let task_authorization =
                 match crate::task_authorization_scope::finalize_task_session_authorization(
                     security_services,
@@ -879,6 +885,7 @@ pub(crate) async fn handle_request_inner(
                     latest_observation_id: None,
                     latest_accessibility_state_id: None,
                     latest_accessibility_root: None,
+                    latest_takeover_cycle: crate::human_takeover::observed_yield_cycle(),
                     latest_shared_image: None,
                     remote_lease: None,
                     last_lease_transition: 0,
