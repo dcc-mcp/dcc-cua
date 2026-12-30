@@ -3,6 +3,52 @@ use rstest::rstest;
 use super::*;
 
 #[rstest]
+#[case::pointer(Proof::Pointer, 0x94000000, 0x082800a8, Some((LWA_ALPHA,255)), Some(WDA_NONE), true)]
+#[case::capture(Proof::WindowPixels, 0x94000000, 0x082800a8, Some((LWA_ALPHA,255)), Some(WDA_NONE), false)]
+#[case::keyboard(Proof::InputRoute, 0x94000000, 0x082800a8, Some((LWA_ALPHA,255)), Some(WDA_NONE), false)]
+#[case::interactive_strip(Proof::Pointer, 0x14480000, 0x08000108, None, Some(WDA_NONE), false)]
+#[case::ordinary_opaque(Proof::Pointer, 0x94000000, 0x080800a8, Some((LWA_ALPHA,255)), Some(WDA_NONE), false)]
+#[case::tinted(Proof::Pointer, 0x94000000, 0x082800a8, Some((LWA_ALPHA,210)), Some(WDA_NONE), false)]
+#[case::color_key(Proof::Pointer, 0x94000000, 0x082800a8, Some((1,255)), Some(WDA_NONE), false)]
+#[case::protected(Proof::Pointer, 0x94000000, 0x082800a8, Some((LWA_ALPHA,255)), Some(0x11), false)]
+#[case::unknown_affinity(Proof::Pointer, 0x94000000, 0x082800a8, Some((LWA_ALPHA,255)), None, false)]
+#[case::unknown_opacity(Proof::Pointer, 0x94000000, 0x082800a8, None, Some(WDA_NONE), false)]
+fn nonredirected_overlay_can_only_request_additional_proof(
+    #[case] proof: Proof,
+    #[case] style: u32,
+    #[case] extended: u32,
+    #[case] layer: Option<(u32, u8)>,
+    #[case] affinity: Option<u32>,
+    #[case] candidate: bool,
+) {
+    let decision = classify_layer(proof, style, extended, layer, affinity);
+    assert_ne!(decision, Ok(Layer::Passive));
+    assert_eq!(decision == Ok(Layer::NeedsPixelComparison), candidate);
+}
+
+#[rstest]
+fn every_pass_through_attribute_is_required_before_comparing() {
+    for flag in [
+        WS_EX_LAYERED,
+        WS_EX_TRANSPARENT,
+        WS_EX_NOACTIVATE,
+        WS_EX_TOPMOST,
+        WS_EX_NOREDIRECTIONBITMAP,
+    ] {
+        assert!(
+            classify_layer(
+                Proof::Pointer,
+                0x94000000,
+                0x082800a8 & !flag,
+                Some((LWA_ALPHA, 255)),
+                Some(WDA_NONE)
+            )
+            .is_err()
+        );
+    }
+}
+
+#[rstest]
 #[case::input_only(Proof::InputRoute, WS_DISABLED, TOPMOST_PASS_THROUGH, Some((0, 0)), Some(WDA_NONE), true)]
 #[case::never_unmask(Proof::WindowPixels, WS_DISABLED, TOPMOST_PASS_THROUGH, Some((0, 0)), Some(WDA_NONE), false)]
 #[case::enabled(Proof::InputRoute, 0, PASS_THROUGH, Some((0, 0)), Some(WDA_NONE), false)]
@@ -142,4 +188,140 @@ fn style_and_actual_recipient_are_independent_requirements() {
     ] {
         assert!(!recipient_is_bound_window(5, 7, hit, pid, root, child));
     }
+}
+
+// An opt-in desktop integration test. It owns only the small target, never the
+// other application's overlay. No cursor movement, click or key is sent.
+#[rstest]
+#[ignore = "requires an interactive desktop with a passive nonredirected layer over the fixture"]
+fn live_composited_overlay_point_and_drag_preflight() {
+    use crate::visible_capture::{ThreadDpiAwarenessGuard, exact_evidence_for_input};
+    use std::ptr::null_mut;
+    use windows_sys::Win32::{
+        Graphics::Gdi::UpdateWindow,
+        UI::WindowsAndMessaging::{
+            CreateWindowExW, DestroyWindow, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+            SW_SHOWNORMAL, ShowWindow, WS_CHILD, WS_POPUP, WS_VISIBLE,
+        },
+    };
+    let _dpi = ThreadDpiAwarenessGuard::per_monitor_v2().unwrap();
+    let class = windows_sys::w!("BUTTON");
+    let caption = windows_sys::w!("DCC-CUA local overlay proof");
+    struct Fixture(HWND);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            // SAFETY: only our own window on the creating thread.
+            unsafe {
+                DestroyWindow(self.0);
+            }
+        }
+    }
+    // A checkbox and a row of text provide nonuniform content
+    // throughout a short drag. Use physical coordinates on the primary screen.
+    let (x, y) = (460, 490);
+    // SAFETY: system BUTTON controls own no application callbacks. Both are
+    // destroyed when the scoped top-level HWND goes away.
+    let root = unsafe {
+        let root = Fixture(CreateWindowExW(
+            0,
+            class,
+            caption,
+            WS_POPUP,
+            x,
+            y,
+            320,
+            160,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        ));
+        assert!(!root.0.is_null());
+        let stripe = CreateWindowExW(
+            0,
+            class,
+            windows_sys::w!("Verify overlay pointer route"),
+            WS_CHILD | WS_VISIBLE | 2,
+            50,
+            56,
+            240,
+            48,
+            root.0,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        );
+        assert!(!stripe.is_null());
+        ShowWindow(root.0, SW_SHOWNORMAL);
+        UpdateWindow(root.0);
+        UpdateWindow(stripe);
+        root
+    };
+    let end = std::time::Instant::now() + std::time::Duration::from_millis(550);
+    while std::time::Instant::now() < end {
+        let mut msg = MSG::default();
+        // SAFETY: only messages for this fixture and its own children.
+        unsafe {
+            while PeekMessageW(&mut msg, root.0, 0, 0, PM_REMOVE) != 0 {
+                DispatchMessageW(&msg);
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    let id = std::process::id();
+    let hwnd = root.0 as usize as u64;
+    let path: Vec<_> = (0..=12).map(|i| (x + 80 + i * 10, y + 80)).collect();
+    let mut context = PointerContext::default();
+    for points in [&path[..1], path.as_slice(), &path[12..]] {
+        let (target, hit, _) = exact_evidence_for_input(id, hwnd, points, &mut context).unwrap();
+        assert_eq!(
+            target.visibility_failure.map(|f| f.reason),
+            Some(VisibleWindowCaptureReason::RootOverlap)
+        );
+        let (point, proof) = hit.unwrap();
+        assert!(
+            proof.visible,
+            "point {point:?}: {:?}, target_hit={}, root_matches={}, owner_matches={}, foreground={}",
+            proof.overlap_refusal,
+            proof.hit_is_target_or_child,
+            proof.hit_root_window_handle == Some(hwnd),
+            proof.hit_process_id == Some(id),
+            unsafe { GetForegroundWindow() == root.0 }
+        );
+        assert!(!proof.redacted_regions.is_empty());
+        assert_eq!(point, *points.last().unwrap());
+    }
+    assert!(
+        context.device.is_some(),
+        "no nonredirected layer covered the test points"
+    );
+
+    // A new interactive root in the middle of the path must make this same
+    // transaction inadmissible, even with a warm graphics device.
+    let cover = unsafe {
+        let cover = Fixture(CreateWindowExW(
+            WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+            class,
+            caption,
+            WS_POPUP,
+            x + 129,
+            y + 65,
+            28,
+            30,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            null_mut(),
+        ));
+        assert!(!cover.0.is_null());
+        ShowWindow(
+            cover.0,
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNOACTIVATE,
+        );
+        UpdateWindow(cover.0);
+        cover
+    };
+    let (_, hit, _) = exact_evidence_for_input(id, hwnd, &path, &mut context).unwrap();
+    assert!(!hit.unwrap().1.visible);
+    drop(cover);
 }

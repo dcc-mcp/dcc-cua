@@ -12,15 +12,18 @@ and per mutation. No vendor, title or executable gets blanket permission.
 2. When a higher root overlaps the requested point, use the original complete
    Z-order traversal. Fail on missing geometry, changed ownership or identity,
    failed DWM proof, hidden target, sibling popup or an ambiguous hit.
-3. Check every root above the target that covers the point. Each must be a
-   foreign, visible, enabled layered window with transparent mouse handling,
-   no activation, unrestricted display affinity and a successful
-   [whole-window opacity read](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlayeredwindowattributes)
-   with only `LWA_ALPHA` and alpha zero. Reject per-pixel or color-key
-   uncertainty, nonzero opacity, active capture, menu or move/size states.
+3. Check every root above the target that covers the point. Require a foreign,
+   visible, layered, mouse-transparent, nonactivating or disabled topmost
+   window with unrestricted display affinity. Check the
+   [layer attributes](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlayeredwindowattributes).
+   Whole-window alpha zero is the ordinary passive case. Disabled topmost
+   windows can also qualify for input with a successful zero-flags, zero-byte
+   read (#654). The separate comparison below applies only to pointer input.
+   Reject failed reads, color keys, active capture, menu and move/size states.
 4. Check foreground, focus and capture ownership against the bound target.
-   Recheck the physical hit and require the same target HWND or same-process
-   child under that root. The final native identity and interruption guards
+   Recheck the physical hit and require the same target HWND, same-process
+   child or a verified WebView2 browser child under that root.
+   The final native identity and interruption guards
    still run before each mutation. Background threads can retain a thread-local
    active window even when the foreground queue belongs to another process.
 
@@ -29,6 +32,44 @@ describe mouse pass-through. [WindowFromPoint](https://learn.microsoft.com/en-us
 can skip disabled windows, so the hit alone is insufficient. Use
 [GUITHREADINFO](https://learn.microsoft.com/en-us/windows/win32/api/winuser/ns-winuser-guithreadinfo)
 to distinguish active capture from an inactive thread's focus record.
+
+## Nonredirected visuals and WebView2
+
+In [#726](https://github.com/dcc-mcp/dcc-cua/issues/726) the foreground
+control was a WebView2 child. SkyDive had both an interactive strip and a
+screen-sized layer. A nonredirected composition window can use a global
+opacity multiplier of 255 even when the visual tree paints only a small area.
+The multiplier alone cannot establish what is visible underneath.
+
+Only an enabled, topmost, layered, mouse-transparent, nonactivating
+`WS_EX_NOREDIRECTIONBITMAP` window with unrestricted affinity and exactly
+`LWA_ALPHA` at 255 can request the additional comparison. A bounded worker
+compares a fresh exact-HWND WGC frame against a [layer-inclusive desktop
+read](https://learn.microsoft.com/en-us/windows/win32/api/wingdi/nf-wingdi-bitblt)
+inside the grant. Each 33×33 physical neighborhood must have opaque,
+nonuniform target content and identical RGB. The scratch rectangle must
+fit inside the target and at most 2,097,152 pixels. Unknown geometry,
+screen-edge clipping, changed window stacks and mismatched pixels fail
+closed. The worker returns no image. The comparison is specific to one
+preflight or mutation. Only the D3D device can be reused between checks.
+Fast motion or a featureless surface can still cause refusal.
+
+For pointer input through an overlay, an out-of-process hit must be a visible
+native child of the exact foreground HWND, owned by a direct WebView2
+browser child process of the bound application. Check the live process
+handle, creation order, image, authentication ID, session, HWND, class and
+thread. Pin that recipient for the gesture. Other embedded processes and
+detached windows remain ineligible. This does not expand keyboard, UIA,
+screen recording or screenshot permissions.
+
+Run the opt-in test on an interactive Windows desktop with a passive
+nonredirected layer over the fixture. It exercises the single-point proof,
+a drag route, the final point and the appearance of an interactive cover.
+It sends no input and leaves other applications alone.
+
+~~~powershell
+cargo test --locked -p dcc-cua-platform-windows live_composited_overlay_point_and_drag_preflight -- --ignored --test-threads=1
+~~~
 
 ## Exact-window snapshots
 
