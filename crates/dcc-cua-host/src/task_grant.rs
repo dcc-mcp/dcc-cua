@@ -25,6 +25,7 @@ impl TaskObservationMode {
                     | "change_window_state"
                     | "minimize_window"
                     | "set_window_frame"
+                    | "resume_session"
                     | "snapshot"
                     | "execute_action"
                     | "execute_batch"

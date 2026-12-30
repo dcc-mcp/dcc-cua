@@ -113,6 +113,7 @@ pub(super) fn mutation(method: &str) -> bool {
             | "change_window_state"
             | "minimize_window"
             | "set_window_frame"
+            | "invoke_menu"
             | "capture_preparation_begin"
             | "capture_preparation_stop"
             | "browser_extension_call"

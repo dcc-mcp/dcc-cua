@@ -16,6 +16,7 @@ fn tab_activation_is_a_browser_only_explicit_method() {
 fn native_menu_invocation_is_a_window_only_persistent_task_method() {
     assert!(method_allowed(TaskSurface::Window, "invoke_menu"));
     assert!(!method_allowed(TaskSurface::Browser, "invoke_menu"));
+    assert!(super::super::coordination::mutation("invoke_menu"));
     validate_allowed_methods(TaskSurface::Window, &["invoke_menu".into()]).unwrap();
     assert!(validate_allowed_methods(TaskSurface::Browser, &["invoke_menu".into()]).is_err());
 

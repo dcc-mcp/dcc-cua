@@ -1948,6 +1948,11 @@ pub(crate) async fn handle_request_inner(
             let host =
                 authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
                     .await?;
+            crate::human_takeover::approve_human_resume(
+                host.target_process_id,
+                host.target_window_handle,
+                host.latest_observation_id.as_deref(),
+            )?;
             host.session.resume_after_user_approval().await?;
             Ok((
                 json!({"type":"session_resumed", "session_id":session_id}),
