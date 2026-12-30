@@ -141,7 +141,7 @@ pub struct HumanPointerTakeoverGuard {
 
 impl Default for HumanPointerTakeoverGuard {
     fn default() -> Self {
-        Self::new(QuietPeriodConfig::default())
+        Self::new(QuietPeriodConfig::new(5_000, 5_000, 5_000))
     }
 }
 
@@ -292,6 +292,7 @@ impl HumanPointerTakeoverGuard {
     pub fn on_pointer_activity(
         &mut self,
         is_controller_owned: bool,
+        meaningful: bool,
         is_button_transition: bool,
         held_button_bits: u8,
         now_ms: u64,
@@ -307,6 +308,9 @@ impl HumanPointerTakeoverGuard {
 
         if is_controller_owned {
             self.controller_events_ignored = self.controller_events_ignored.saturating_add(1);
+            return None;
+        }
+        if !meaningful {
             return None;
         }
 

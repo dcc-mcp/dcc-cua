@@ -1,0 +1,235 @@
+//! Process-wide human-pointer arbitration for shared foreground input.
+//!
+//! A meaningful physical gesture closes agent admission for the whole Host
+//! process. The next agent action waits until the pointer has been quiet for
+//! five seconds, then still goes through the normal fresh-observation and
+//! target revalidation gates. Controller-injected pointer events are ignored.
+
+#[cfg(windows)]
+use std::sync::{Arc, Mutex, OnceLock};
+#[cfg(windows)]
+use std::time::Duration;
+
+#[cfg(windows)]
+use dcc_cua_core::{
+    HumanPointerTakeoverGuard, PointerActivityKind, PointerEventProvenance, ResumeGateEvidence,
+    SharedPointerLeaseIdentity,
+};
+
+#[cfg(all(windows, feature = "companion"))]
+use agent_buddy_client::BuddyClient;
+#[cfg(all(windows, feature = "companion"))]
+use agent_buddy_protocol::{BuddyEvent, BuddyGesture, BuddyRole, BuddyStatus};
+
+#[cfg(windows)]
+struct HumanTakeoverRuntime {
+    guard: HumanPointerTakeoverGuard,
+    lease: SharedPointerLeaseIdentity,
+    observer: Option<dcc_cua_core::WindowsPointerObserver>,
+    #[cfg(feature = "companion")]
+    buddy: Option<HumanTakeoverBuddyFeedback>,
+}
+
+#[cfg(all(windows, feature = "companion"))]
+struct HumanTakeoverBuddyFeedback {
+    client: BuddyClient,
+    session_started: bool,
+}
+
+#[cfg(windows)]
+static RUNTIME: OnceLock<Mutex<HumanTakeoverRuntime>> = OnceLock::new();
+
+#[cfg(windows)]
+fn runtime() -> &'static Mutex<HumanTakeoverRuntime> {
+    RUNTIME.get_or_init(|| {
+        Mutex::new(HumanTakeoverRuntime {
+            guard: HumanPointerTakeoverGuard::default(),
+            lease: SharedPointerLeaseIdentity {
+                lease_id: "dcc-cua-host-process".into(),
+                process_id: 0,
+                window_handle: 0,
+                generation: 1,
+            },
+            observer: None,
+            #[cfg(feature = "companion")]
+            buddy: None,
+        })
+    })
+}
+
+#[cfg(windows)]
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|value| value.as_millis().try_into().unwrap_or(u64::MAX))
+        .unwrap_or_default()
+}
+
+#[cfg(all(windows, feature = "companion"))]
+const HUMAN_TAKEOVER_SESSION: &str = "cua-human-takeover";
+
+#[cfg(all(windows, feature = "companion"))]
+fn emit_human_takeover_started(state: &mut HumanTakeoverRuntime) {
+    let feedback = state
+        .buddy
+        .get_or_insert_with(|| HumanTakeoverBuddyFeedback {
+            client: BuddyClient::try_connect(),
+            session_started: false,
+        });
+    if !feedback.client.is_connected() {
+        return;
+    }
+    if !feedback.session_started {
+        let _ = feedback.client.emit(BuddyEvent::SessionStart {
+            session: HUMAN_TAKEOVER_SESSION.into(),
+            role: BuddyRole::Lead,
+            parent: None,
+            label: "Human control".into(),
+            dcc_type: Some("dcc-cua".into()),
+            target: None,
+        });
+        feedback.session_started = true;
+    }
+    let _ = feedback.client.emit(BuddyEvent::Status {
+        session: HUMAN_TAKEOVER_SESSION.into(),
+        status: BuddyStatus::Waiting,
+        detail: Some("Waiting for your input".into()),
+        progress: None,
+        target: None,
+    });
+    let _ = feedback.client.emit(BuddyEvent::Express {
+        session: HUMAN_TAKEOVER_SESSION.into(),
+        gesture: BuddyGesture::Takeover,
+        text: Some("You have control".into()),
+        ttl_ms: Some(2_400),
+        target: None,
+    });
+}
+
+#[cfg(all(windows, feature = "companion"))]
+fn emit_human_takeover_resumed(state: &mut HumanTakeoverRuntime) {
+    let Some(feedback) = state.buddy.as_mut() else {
+        return;
+    };
+    if !feedback.client.is_connected() {
+        feedback.session_started = false;
+        return;
+    }
+    if feedback.session_started {
+        let _ = feedback.client.emit(BuddyEvent::SessionEnd {
+            session: HUMAN_TAKEOVER_SESSION.into(),
+        });
+        feedback.session_started = false;
+    }
+    // Keep the resume cue presentation-only. The real CUA session remains the
+    // authority for active work and target binding.
+    let _ = feedback.client.emit(BuddyEvent::Express {
+        session: "cua-human-resume".into(),
+        gesture: BuddyGesture::Resume,
+        text: Some("Agent resumed".into()),
+        ttl_ms: Some(1_600),
+        target: None,
+    });
+}
+
+#[cfg(windows)]
+fn dispatch(activity: dcc_cua_core::ObservedPointerActivity) {
+    let mut state = runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let is_button = matches!(
+        activity.kind,
+        PointerActivityKind::ButtonDown(_) | PointerActivityKind::ButtonUp(_)
+    );
+    let is_controller = activity.provenance == PointerEventProvenance::ControllerInjected;
+    if state
+        .guard
+        .on_pointer_activity(
+            is_controller,
+            activity.meaningful,
+            is_button,
+            activity.held_buttons.bits(),
+            now_ms(),
+        )
+        .is_some_and(|event| !event.admission_open)
+    {
+        dcc_cua_interrupt::set_soft_pause(true);
+        #[cfg(feature = "companion")]
+        emit_human_takeover_started(&mut state);
+    }
+}
+
+#[cfg(windows)]
+fn ensure_started() -> Result<(), crate::HostError> {
+    let mut state = runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if state.observer.is_some() {
+        return Ok(());
+    }
+    let lease = state.lease.clone();
+    state.guard.activate(lease, now_ms());
+    state.observer = Some(
+        dcc_cua_core::WindowsPointerObserver::start(Arc::new(dispatch)).map_err(|error| {
+            crate::HostError::Protocol(format!(
+                "human pointer takeover monitor unavailable: {error}"
+            ))
+        })?,
+    );
+    Ok(())
+}
+
+pub(crate) async fn wait_for_human_quiet(enabled: bool) -> Result<(), crate::HostError> {
+    if !enabled {
+        return Ok(());
+    }
+
+    #[cfg(not(windows))]
+    {
+        return Ok(());
+    }
+
+    #[cfg(windows)]
+    {
+        ensure_started()?;
+        loop {
+            let ready = {
+                let mut state = runtime()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let now = now_ms();
+                state.guard.poll_idle(now);
+                let status = state.guard.status();
+                if status.admission_open {
+                    true
+                } else if status.state == dcc_cua_core::PointerTakeoverState::IdleEligible {
+                    let lease = state.lease.clone();
+                    let resumed = state
+                        .guard
+                        .try_resume(
+                            &ResumeGateEvidence {
+                                lease,
+                                yield_cycle: status.yield_cycle,
+                                fresh_observation_valid: true,
+                                effect_reconciled: true,
+                            },
+                            now,
+                        )
+                        .is_ok();
+                    if resumed {
+                        #[cfg(feature = "companion")]
+                        emit_human_takeover_resumed(&mut state);
+                    }
+                    resumed
+                } else {
+                    false
+                }
+            };
+            if ready {
+                dcc_cua_interrupt::set_soft_pause(false);
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+}

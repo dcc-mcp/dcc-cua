@@ -67,6 +67,20 @@ impl InputTimeline {
         }
     }
 
+    /// Return bounded live counters without exposing input payloads. The
+    /// finalized sidecar remains the source of truth for importing gestures.
+    pub fn snapshot(&self) -> Value {
+        let data = lock_unpoisoned(&self.0);
+        json!({
+            "schema": SCHEMA,
+            "clock": "unix_ms",
+            "records": data.records.len(),
+            "samples": data.samples,
+            "truncated": data.overflow,
+            "finalized": false,
+        })
+    }
+
     pub(super) fn finish(self, video: &Path) -> ShowcaseResult<Value> {
         let data = std::mem::take(&mut *lock_unpoisoned(&self.0));
         let path = video.with_extension("input.jsonl");

@@ -16,7 +16,11 @@ fn controller_events_never_self_trigger_takeover() {
     guard.activate(sample_lease(1), 0);
     assert!(guard.can_admit_input());
 
-    assert!(guard.on_pointer_activity(true, false, 0, 10).is_none());
+    assert!(
+        guard
+            .on_pointer_activity(true, false, false, 0, 10)
+            .is_none()
+    );
     assert!(guard.can_admit_input());
     assert_eq!(guard.status().controller_events_ignored, 1);
     assert_eq!(guard.status().human_yield_count, 0);
@@ -30,7 +34,7 @@ fn human_yield_closes_admission_immediately_and_requires_quiet_and_no_held_butto
 
     // Human presses left mouse button.
     let yielded = guard
-        .on_pointer_activity(false, true, 0b0001, 20)
+        .on_pointer_activity(false, true, true, 0b0001, 20)
         .expect("human button down should yield");
     assert_eq!(yielded.kind, PointerTakeoverEventKind::HumanYieldStarted);
     assert_eq!(yielded.state, PointerTakeoverState::YieldedHumanActive);
@@ -47,7 +51,7 @@ fn human_yield_closes_admission_immediately_and_requires_quiet_and_no_held_butto
 
     // Button released; click quiet period (150 ms) restarts from release timestamp.
     let released = guard
-        .on_pointer_activity(false, true, 0, 5_000)
+        .on_pointer_activity(false, true, true, 0, 5_000)
         .expect("button release should be observed");
     assert_eq!(
         released.kind,
@@ -113,7 +117,7 @@ fn human_yield_closes_admission_immediately_and_requires_quiet_and_no_held_butto
 
     // A second yield cycle rejects stale evidence from the earlier cycle.
     let second_yield = guard
-        .on_pointer_activity(false, false, 0, 6_000)
+        .on_pointer_activity(false, true, false, 0, 6_000)
         .expect("new human move should yield again");
     assert_eq!(
         second_yield.kind,
@@ -140,9 +144,9 @@ fn quiet_window_is_never_shortened_by_subsequent_pointer_move() {
     guard.activate(sample_lease(1), 0);
 
     // Click release at t=1000 establishes a deadline at t=1160.
-    guard.on_pointer_activity(false, true, 0, 1_000);
+    guard.on_pointer_activity(false, true, true, 0, 1_000);
     // Pointer move at t=1010 would only extend to t=1130; deadline must stay t=1160.
-    guard.on_pointer_activity(false, false, 0, 1_010);
+    guard.on_pointer_activity(false, true, false, 0, 1_010);
 
     assert!(guard.poll_idle(1_130).is_none());
     assert!(guard.poll_idle(1_159).is_none());
@@ -154,7 +158,7 @@ fn reactivating_same_lease_preserves_yield_and_unsupported_gates() {
     let mut guard = HumanPointerTakeoverGuard::new(QuietPeriodConfig::new(50, 100, 80));
     let lease = sample_lease(1);
     guard.activate(lease.clone(), 0);
-    guard.on_pointer_activity(false, true, 0b0001, 10);
+    guard.on_pointer_activity(false, true, true, 0b0001, 10);
     assert!(!guard.can_admit_input());
 
     let still_yielded = guard.activate(lease.clone(), 20);
@@ -187,7 +191,11 @@ fn explicit_stop_remains_latched_across_idle_and_reactivate() {
     assert!(!guard.can_admit_input());
 
     // Human activity and idle cannot clear stop latch.
-    assert!(guard.on_pointer_activity(false, false, 0, 20).is_none());
+    assert!(
+        guard
+            .on_pointer_activity(false, false, false, 0, 20)
+            .is_none()
+    );
     assert!(guard.poll_idle(10_000).is_none());
 
     // Re-activate without clearing latch stays stopped.

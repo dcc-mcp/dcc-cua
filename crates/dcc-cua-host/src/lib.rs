@@ -15,6 +15,7 @@ mod cross_client_task_authorization;
 mod endpoint;
 mod error_contract;
 mod extension_input;
+mod human_takeover;
 mod in_process_qt;
 mod maya_plugin;
 mod policy_confirmation;
@@ -173,6 +174,7 @@ pub const HOST_CAPABILITIES: &[&str] = &[
     "background_first_input_delivery",
     "scoped_raw_input",
     "serialized_raw_input",
+    "human_pointer_takeover_v1",
     "input_backend:windows.send_input.v1",
     "input_backend:windows.send_input.relative_drag.v1",
     "input_backend:windows.send_input.combined_down_drag.v1",

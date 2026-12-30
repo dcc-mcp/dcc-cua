@@ -156,4 +156,26 @@ fn native_video_reports_pause_terminal_and_failed_finalization_without_trajector
     );
     assert_eq!(failed["status"], "failed");
     assert_eq!(failed["video"]["finalized"], false);
+
+    let starting = project_native_recording_state(
+        true,
+        Some(&json!({
+            "active": true,
+            "first_encoded_frame": Value::Null,
+        })),
+        None,
+    );
+    assert_eq!(starting["ready"], false);
+    assert_eq!(starting["readiness"]["status"], "starting");
+
+    let ready = project_native_recording_state(
+        true,
+        Some(&json!({
+            "active": true,
+            "first_encoded_frame": {"source_sequence": 7},
+        })),
+        None,
+    );
+    assert_eq!(ready["ready"], true);
+    assert_eq!(ready["readiness"]["basis"], "first_encoded_frame");
 }
