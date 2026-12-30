@@ -1,5 +1,14 @@
 # Changelog
 
+## [1.37.1](https://github.com/dcc-mcp/dcc-cua/compare/v1.37.0...v1.37.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* bind Windows accessibility results to the verified window owner ([#713](https://github.com/dcc-mcp/dcc-cua/issues/713)) ([78fe801](https://github.com/dcc-mcp/dcc-cua/commit/78fe801a0bf27a5ad2e477f4e8d0d58c960b93fa))
+* retain pending startup cleanup and verify popup focus ([7e9992f](https://github.com/dcc-mcp/dcc-cua/commit/7e9992fa6715d153631e9f828a2fad8968d44ffa))
+* update Linux D-Bus dependencies to patched releases ([#719](https://github.com/dcc-mcp/dcc-cua/issues/719)) ([a8d058a](https://github.com/dcc-mcp/dcc-cua/commit/a8d058a50dc9377ca8580470b6427623b1da2106))
+
 ## [1.37.0](https://github.com/dcc-mcp/dcc-cua/compare/v1.36.1...v1.37.0) (2026-12-29)
 
 
