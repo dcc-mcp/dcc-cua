@@ -52,6 +52,15 @@ async fn bind_lease_preserves_active_takeover_and_held_buttons() {
     assert_eq!(status.1.window_handle, 222);
 }
 
+#[test]
+fn human_takeover_disable_switch_requires_explicit_one() {
+    assert!(!human_takeover_disabled(None));
+    assert!(!human_takeover_disabled(Some("")));
+    assert!(!human_takeover_disabled(Some("0")));
+    assert!(!human_takeover_disabled(Some("true")));
+    assert!(human_takeover_disabled(Some("1")));
+}
+
 #[rstest]
 #[tokio::test]
 async fn bind_lease_requires_explicit_resume_before_window_switch() {

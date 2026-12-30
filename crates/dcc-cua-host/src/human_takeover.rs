@@ -155,6 +155,10 @@ pub(crate) fn observed_yield_cycle() -> u64 {
         .yield_cycle
 }
 
+fn human_takeover_disabled(value: Option<&str>) -> bool {
+    value == Some("1")
+}
+
 #[cfg(not(windows))]
 pub(crate) fn observed_yield_cycle() -> u64 {
     0
@@ -298,7 +302,11 @@ fn ensure_started_locked(state: &mut HumanTakeoverRuntime) -> Result<(), crate::
         // human operator. They opt out explicitly so the real observer does
         // not mistake unrelated runner activity for a takeover. The default
         // remains enabled for every interactive desktop.
-        if std::env::var_os("DCC_CUA_DISABLE_HUMAN_POINTER_TAKEOVER").is_some() {
+        if human_takeover_disabled(
+            std::env::var("DCC_CUA_DISABLE_HUMAN_POINTER_TAKEOVER")
+                .ok()
+                .as_deref(),
+        ) {
             if state.guard.status().state == dcc_cua_core::PointerTakeoverState::Inactive {
                 let lease = state.lease.clone();
                 state.guard.activate(lease, now_ms());
