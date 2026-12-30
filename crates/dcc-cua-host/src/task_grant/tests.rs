@@ -73,6 +73,7 @@ mod recording_tests {
     #[rstest]
     fn native_recording_public_method_scope_is_explicit_without_semantic_access() {
         for method in [
+            "resume_session",
             "live_observation_start",
             "live_observation_state",
             "live_observation_stop",

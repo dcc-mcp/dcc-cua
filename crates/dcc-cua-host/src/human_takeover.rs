@@ -5,28 +5,40 @@
 //! five seconds, then still goes through the normal fresh-observation and
 //! target revalidation gates. Controller-injected pointer events are ignored.
 
+#[cfg(all(windows, not(test)))]
+use std::sync::Arc;
 #[cfg(windows)]
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 #[cfg(windows)]
 use std::time::Duration;
 
-#[cfg(all(windows, feature = "companion"))]
+#[cfg(all(windows, not(test), feature = "companion"))]
 use dcc_cua_core::human_pointer_takeover::PointerTakeoverEventKind;
 #[cfg(windows)]
-use dcc_cua_core::{
-    HumanPointerTakeoverGuard, PointerActivityKind, PointerEventProvenance, ResumeGateEvidence,
-    SharedPointerLeaseIdentity,
-};
+use dcc_cua_core::{HumanPointerTakeoverGuard, ResumeGateEvidence, SharedPointerLeaseIdentity};
+#[cfg(all(windows, not(test)))]
+use dcc_cua_core::{PointerActivityKind, PointerEventProvenance};
 
 #[cfg(all(windows, feature = "companion"))]
 use agent_buddy_client::BuddyClient;
 #[cfg(all(windows, feature = "companion"))]
-use agent_buddy_protocol::{BuddyEvent, BuddyGesture, BuddyRole, BuddyStatus};
+use agent_buddy_protocol::{BuddyEvent, BuddyGesture};
+#[cfg(all(windows, not(test), feature = "companion"))]
+use agent_buddy_protocol::{BuddyRole, BuddyStatus};
 
 #[cfg(windows)]
 struct HumanTakeoverRuntime {
     guard: HumanPointerTakeoverGuard,
     lease: SharedPointerLeaseIdentity,
+    // A quiet pointer is only one half of a safe handoff.  These markers are
+    // published by a completed native observation and are invalidated as soon
+    // as the human moves or clicks again.  Keeping them beside the guard makes
+    // it impossible for the wait loop to manufacture resume evidence.
+    fresh_observation_cycle: Option<u64>,
+    effect_reconciled_cycle: Option<u64>,
+    fresh_observation_process_id: Option<u32>,
+    fresh_observation_window_handle: Option<u64>,
+    fresh_observation_id: Option<String>,
     observer: Option<dcc_cua_core::WindowsPointerObserver>,
     #[cfg(feature = "companion")]
     buddy: Option<HumanTakeoverBuddyFeedback>,
@@ -52,6 +64,11 @@ fn runtime() -> &'static Mutex<HumanTakeoverRuntime> {
                 window_handle: 0,
                 generation: 1,
             },
+            fresh_observation_cycle: None,
+            effect_reconciled_cycle: None,
+            fresh_observation_process_id: None,
+            fresh_observation_window_handle: None,
+            fresh_observation_id: None,
             observer: None,
             #[cfg(feature = "companion")]
             buddy: None,
@@ -73,9 +90,9 @@ pub(crate) fn bind_lease(process_id: u32, window_handle: u64) -> Result<(), crat
         return Ok(());
     }
     // Advance elapsed quiet windows before deciding whether a cross-window
-    // lease switch is safe. Still preserve active takeovers, held buttons,
-    // latched stops, and unsupported monitoring so another session cannot
-    // silently reopen input admission.
+    // lease switch is safe. A quiet period still does not constitute operator
+    // approval, so preserve idle-eligible takeovers until resume_session has
+    // explicitly reopened the exact lease.
     let now = now_ms();
     state.guard.poll_idle(now);
     let status = state.guard.status();
@@ -84,6 +101,7 @@ pub(crate) fn bind_lease(process_id: u32, window_handle: u64) -> Result<(), crat
         || matches!(
             status.state,
             dcc_cua_core::PointerTakeoverState::YieldedHumanActive
+                | dcc_cua_core::PointerTakeoverState::IdleEligible
                 | dcc_cua_core::PointerTakeoverState::StoppedLatched
                 | dcc_cua_core::PointerTakeoverState::Unsupported
         )
@@ -95,9 +113,13 @@ pub(crate) fn bind_lease(process_id: u32, window_handle: u64) -> Result<(), crat
             ),
         ));
     }
-    let was_idle_eligible = status.state == dcc_cua_core::PointerTakeoverState::IdleEligible;
     let generation = state.lease.generation.saturating_add(1).max(1);
     state.guard.close(now);
+    state.fresh_observation_cycle = None;
+    state.effect_reconciled_cycle = None;
+    state.fresh_observation_process_id = None;
+    state.fresh_observation_window_handle = None;
+    state.fresh_observation_id = None;
     state.lease = SharedPointerLeaseIdentity {
         lease_id: format!("dcc-cua-window-{process_id}-{window_handle}"),
         process_id,
@@ -111,11 +133,6 @@ pub(crate) fn bind_lease(process_id: u32, window_handle: u64) -> Result<(), crat
     {
         let lease = state.lease.clone();
         state.guard.activate(lease, now);
-    }
-    if was_idle_eligible {
-        dcc_cua_interrupt::set_soft_pause(false);
-        #[cfg(feature = "companion")]
-        emit_human_takeover_resumed(&mut state);
     }
     Ok(())
 }
@@ -154,7 +171,7 @@ fn now_ms() -> u64 {
 #[cfg(all(windows, feature = "companion"))]
 const HUMAN_TAKEOVER_SESSION: &str = "cua-human-takeover";
 
-#[cfg(all(windows, feature = "companion"))]
+#[cfg(all(windows, not(test), feature = "companion"))]
 fn emit_human_takeover_started(state: &mut HumanTakeoverRuntime) {
     if !crate::request_handler::buddy::connection_feedback_enabled() {
         return;
@@ -221,7 +238,7 @@ fn emit_human_takeover_resumed(state: &mut HumanTakeoverRuntime) {
     });
 }
 
-#[cfg(windows)]
+#[cfg(all(windows, not(test)))]
 fn dispatch(activity: dcc_cua_core::ObservedPointerActivity) {
     let mut state = runtime()
         .lock()
@@ -239,6 +256,14 @@ fn dispatch(activity: dcc_cua_core::ObservedPointerActivity) {
         now_ms(),
     ) && !event.admission_open
     {
+        // Any new human gesture invalidates the observation that previously
+        // reconciled the scene.  A later quiet period must wait for another
+        // successful observation before admitting agent input.
+        state.fresh_observation_cycle = None;
+        state.effect_reconciled_cycle = None;
+        state.fresh_observation_process_id = None;
+        state.fresh_observation_window_handle = None;
+        state.fresh_observation_id = None;
         dcc_cua_interrupt::set_soft_pause(true);
         #[cfg(feature = "companion")]
         if event.kind == PointerTakeoverEventKind::HumanYieldStarted {
@@ -249,43 +274,61 @@ fn dispatch(activity: dcc_cua_core::ObservedPointerActivity) {
 
 #[cfg(windows)]
 fn ensure_started_locked(state: &mut HumanTakeoverRuntime) -> Result<(), crate::HostError> {
-    if state.guard.status().state == dcc_cua_core::PointerTakeoverState::Unsupported {
-        return Err(crate::HostError::Protocol(format!(
-            "human pointer takeover monitor unavailable: {}",
-            state
-                .guard
-                .status()
-                .unsupported_reason
-                .as_deref()
-                .unwrap_or("observer stopped or lost events")
-        )));
-    }
-    if let Some(observer) = state.observer.as_ref() {
-        if observer.is_running() {
-            return Ok(());
+    // Unit tests share one Windows desktop with the test runner and other
+    // fixtures. Do not install a process-wide low-level hook there, because a
+    // real pointer gesture from the operator would make unrelated tests
+    // nondeterministically yield. Release binaries and the Windows E2E target
+    // still exercise the real observer path.
+    #[cfg(test)]
+    {
+        if state.guard.status().state == dcc_cua_core::PointerTakeoverState::Inactive {
+            let lease = state.lease.clone();
+            state.guard.activate(lease, now_ms());
         }
-        let reason = "observer stopped or lost events";
-        state.guard.mark_unsupported(reason, now_ms());
-        dcc_cua_interrupt::set_soft_pause(true);
-        return Err(crate::HostError::Protocol(format!(
-            "human pointer takeover monitor unavailable: {reason}"
-        )));
+        return Ok(());
     }
-    let lease = state.lease.clone();
-    state.guard.activate(lease, now_ms());
-    match dcc_cua_core::WindowsPointerObserver::start(Arc::new(dispatch)) {
-        Ok(observer) => {
-            state.observer = Some(observer);
-            Ok(())
+
+    #[cfg(not(test))]
+    {
+        if state.guard.status().state == dcc_cua_core::PointerTakeoverState::Unsupported {
+            return Err(crate::HostError::Protocol(format!(
+                "human pointer takeover monitor unavailable: {}",
+                state
+                    .guard
+                    .status()
+                    .unsupported_reason
+                    .as_deref()
+                    .unwrap_or("observer stopped or lost events")
+            )));
         }
-        Err(error) => {
-            state
-                .guard
-                .mark_unsupported(format!("observer start failed: {error}"), now_ms());
+        if let Some(observer) = state.observer.as_ref() {
+            if observer.is_running() {
+                return Ok(());
+            }
+            let reason = "observer stopped or lost events";
+            state.guard.mark_unsupported(reason, now_ms());
             dcc_cua_interrupt::set_soft_pause(true);
             Err(crate::HostError::Protocol(format!(
-                "human pointer takeover monitor unavailable: {error}"
+                "human pointer takeover monitor unavailable: {reason}"
             )))
+        } else {
+            let lease = state.lease.clone();
+            state.guard.activate(lease, now_ms());
+            match dcc_cua_core::WindowsPointerObserver::start(Arc::new(dispatch)) {
+                Ok(observer) => {
+                    state.observer = Some(observer);
+                    Ok(())
+                }
+                Err(error) => {
+                    state
+                        .guard
+                        .mark_unsupported(format!("observer start failed: {error}"), now_ms());
+                    dcc_cua_interrupt::set_soft_pause(true);
+                    Err(crate::HostError::Protocol(format!(
+                        "human pointer takeover monitor unavailable: {error}"
+                    )))
+                }
+            }
         }
     }
 }
@@ -302,24 +345,27 @@ pub(crate) fn is_human_quiet_ready() -> Result<bool, crate::HostError> {
     let ready = if status.admission_open {
         true
     } else if status.state == dcc_cua_core::PointerTakeoverState::IdleEligible {
-        let lease = state.lease.clone();
-        let resumed = state
-            .guard
-            .try_resume(
-                &ResumeGateEvidence {
-                    lease,
-                    yield_cycle: status.yield_cycle,
-                    fresh_observation_valid: true,
-                    effect_reconciled: true,
-                },
-                now,
-            )
-            .is_ok();
-        if resumed {
-            #[cfg(feature = "companion")]
-            emit_human_takeover_resumed(&mut state);
+        let cycle = status.yield_cycle;
+        let evidence_ready = state.fresh_observation_cycle == Some(cycle)
+            && state.effect_reconciled_cycle == Some(cycle)
+            && state.fresh_observation_process_id == Some(state.lease.process_id)
+            && state.fresh_observation_window_handle == Some(state.lease.window_handle);
+        if !evidence_ready {
+            return Err(crate::HostError::ComputerUse(
+                dcc_cua_core::ComputerUseError::new(
+                    dcc_cua_core::ComputerUseErrorCode::UserInterrupted,
+                    "human pointer takeover ended; refresh the exact target observation before retrying",
+                ),
+            ));
         }
-        resumed
+        // Quiet time never clears the pause. The caller must explicitly invoke
+        // resume_session after presenting this fresh observation to the user.
+        return Err(crate::HostError::ComputerUse(
+            dcc_cua_core::ComputerUseError::new(
+                dcc_cua_core::ComputerUseErrorCode::UserInterrupted,
+                "human pointer takeover is idle; explicit resume_session confirmation is required",
+            ),
+        ));
     } else {
         false
     };
@@ -327,6 +373,109 @@ pub(crate) fn is_human_quiet_ready() -> Result<bool, crate::HostError> {
         dcc_cua_interrupt::set_soft_pause(false);
     }
     Ok(ready)
+}
+
+/// Record that a complete native observation has reconciled the target after
+/// the current human takeover cycle.  The caller must invoke this only after
+/// the observation and its target identity have been validated.
+#[cfg(windows)]
+pub(crate) fn note_fresh_observation(process_id: u32, window_handle: u64, observation_id: &str) {
+    let mut state = runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let cycle = state.guard.status().yield_cycle;
+    state.fresh_observation_cycle = Some(cycle);
+    state.effect_reconciled_cycle = Some(cycle);
+    state.fresh_observation_process_id = Some(process_id);
+    state.fresh_observation_window_handle = Some(window_handle);
+    state.fresh_observation_id = Some(observation_id.to_owned());
+}
+
+#[cfg(not(windows))]
+pub(crate) fn note_fresh_observation(_process_id: u32, _window_handle: u64, _observation_id: &str) {
+}
+
+/// Explicitly approve a human-to-agent handoff for the exact session target.
+/// Quiet time and a fresh observation are necessary but never sufficient on
+/// their own. The caller must keep the same target binding and observation ID.
+#[cfg(windows)]
+pub(crate) fn approve_human_resume(
+    process_id: u32,
+    window_handle: u64,
+    observation_id: Option<&str>,
+) -> Result<(), crate::HostError> {
+    let mut state = runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let status = state.guard.status();
+    if status.state == dcc_cua_core::PointerTakeoverState::Inactive {
+        return Ok(());
+    }
+    if state.lease.process_id != process_id || state.lease.window_handle != window_handle {
+        return Err(crate::HostError::ComputerUse(
+            dcc_cua_core::ComputerUseError::new(
+                dcc_cua_core::ComputerUseErrorCode::UserInterrupted,
+                "human pointer takeover belongs to a different PID/HWND lease",
+            ),
+        ));
+    }
+    if status.state == dcc_cua_core::PointerTakeoverState::Active {
+        dcc_cua_interrupt::set_soft_pause(false);
+        return Ok(());
+    }
+    if status.state != dcc_cua_core::PointerTakeoverState::IdleEligible {
+        return Err(crate::HostError::ComputerUse(
+            dcc_cua_core::ComputerUseError::new(
+                dcc_cua_core::ComputerUseErrorCode::UserInterrupted,
+                "human pointer takeover is still active; wait for the pointer to become quiet",
+            ),
+        ));
+    }
+    let cycle = status.yield_cycle;
+    let evidence_ready = state.fresh_observation_cycle == Some(cycle)
+        && state.effect_reconciled_cycle == Some(cycle)
+        && state.fresh_observation_process_id == Some(process_id)
+        && state.fresh_observation_window_handle == Some(window_handle)
+        && observation_id.is_some_and(|id| state.fresh_observation_id.as_deref() == Some(id));
+    if !evidence_ready {
+        return Err(crate::HostError::ComputerUse(
+            dcc_cua_core::ComputerUseError::new(
+                dcc_cua_core::ComputerUseErrorCode::FreshObservationRequired,
+                "resume confirmation requires the latest exact-target observation",
+            ),
+        ));
+    }
+    let lease = state.lease.clone();
+    state
+        .guard
+        .try_resume(
+            &ResumeGateEvidence {
+                lease,
+                yield_cycle: cycle,
+                fresh_observation_valid: true,
+                effect_reconciled: true,
+            },
+            now_ms(),
+        )
+        .map_err(|reason| {
+            crate::HostError::ComputerUse(dcc_cua_core::ComputerUseError::new(
+                dcc_cua_core::ComputerUseErrorCode::UserInterrupted,
+                format!("human pointer takeover could not resume: {reason:?}"),
+            ))
+        })?;
+    dcc_cua_interrupt::set_soft_pause(false);
+    #[cfg(feature = "companion")]
+    emit_human_takeover_resumed(&mut state);
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub(crate) fn approve_human_resume(
+    _process_id: u32,
+    _window_handle: u64,
+    _observation_id: Option<&str>,
+) -> Result<(), crate::HostError> {
+    Ok(())
 }
 
 pub(crate) async fn wait_for_human_quiet(enabled: bool) -> Result<(), crate::HostError> {
