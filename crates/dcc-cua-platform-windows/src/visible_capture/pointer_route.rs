@@ -9,10 +9,13 @@ use windows_sys::Win32::{
         GA_ROOT, GUITHREADINFO, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetForegroundWindow,
         GetGUIThreadInfo, GetLayeredWindowAttributes, GetWindowDisplayAffinity, GetWindowLongPtrW,
         GetWindowThreadProcessId, IsChild, IsWindow, IsWindowVisible, LWA_ALPHA, WDA_NONE,
-        WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-        WindowFromPoint,
+        WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_NOREDIRECTIONBITMAP, WS_EX_TOPMOST,
+        WS_EX_TRANSPARENT, WindowFromPoint,
     },
 };
+
+mod composition;
+mod webview;
 
 const PASS_THROUGH: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
 const TOPMOST_PASS_THROUGH: u32 = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST;
@@ -125,6 +128,7 @@ fn require_transparent_layer(
 enum Proof {
     WindowPixels,
     InputRoute,
+    Pointer,
 }
 
 fn require_layer(
@@ -142,7 +146,7 @@ fn require_layer(
     // routes mouse input through a layered WS_EX_TRANSPARENT surface regardless
     // of its shape. Only a live recipient check may use that fact. Keep failed
     // queries, color keys, protection and all capture decisions fail-closed.
-    if proof == Proof::InputRoute
+    if matches!(proof, Proof::InputRoute | Proof::Pointer)
         && style & WS_DISABLED != 0
         && extended & TOPMOST_PASS_THROUGH == TOPMOST_PASS_THROUGH
         && attributes == Some((0, 0))
@@ -154,10 +158,47 @@ fn require_layer(
 }
 
 pub(super) fn passive_root(handle: u64, target_pid: u32) -> Result<(u32, u32), &'static str> {
-    inspect_root(handle, target_pid, Proof::WindowPixels)
+    inspect_root(handle, target_pid, Proof::WindowPixels).map(|root| (root.pid, root.thread))
 }
 
-fn inspect_root(handle: u64, target_pid: u32, proof: Proof) -> Result<(u32, u32), &'static str> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Layer {
+    Passive,
+    NeedsPixelComparison,
+}
+
+fn classify_layer(
+    proof: Proof,
+    style: u32,
+    extended: u32,
+    attributes: Option<(u32, u8)>,
+    affinity: Option<u32>,
+) -> Result<Layer, &'static str> {
+    // A visual tree can use a fully opaque global multiplier while painting
+    // nothing at the pointer. Its styles establish only mouse transparency.
+    const REQUIRED: u32 = PASS_THROUGH | WS_EX_TOPMOST | WS_EX_NOREDIRECTIONBITMAP;
+    if proof == Proof::Pointer
+        && style != 0
+        && style & WS_DISABLED == 0
+        && extended & REQUIRED == REQUIRED
+        && attributes == Some((LWA_ALPHA, 255))
+        && affinity == Some(WDA_NONE)
+    {
+        return Ok(Layer::NeedsPixelComparison);
+    }
+    require_layer(proof, style, extended, attributes, affinity).map(|()| Layer::Passive)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Root {
+    pid: u32,
+    thread: u32,
+    style: u32,
+    extended: u32,
+    layer: Layer,
+}
+
+fn inspect_root(handle: u64, target_pid: u32, proof: Proof) -> Result<Root, &'static str> {
     let hwnd = handle as usize as HWND;
     let mut pid = 0;
     unsafe {
@@ -177,7 +218,7 @@ fn inspect_root(handle: u64, target_pid: u32, proof: Proof) -> Result<(u32, u32)
             GetLayeredWindowAttributes(hwnd, std::ptr::null_mut(), &mut alpha, &mut flags);
         let affinity_value =
             (GetWindowDisplayAffinity(hwnd, &mut affinity) != 0).then_some(affinity);
-        require_layer(
+        let layer = classify_layer(
             proof,
             style,
             extended,
@@ -209,7 +250,13 @@ fn inspect_root(handle: u64, target_pid: u32, proof: Proof) -> Result<(u32, u32)
         {
             return Err("An overlapping root changed during validation.");
         }
-        Ok((pid, thread))
+        Ok(Root {
+            pid,
+            thread,
+            style,
+            extended,
+            layer,
+        })
     }
 }
 
@@ -257,81 +304,158 @@ unsafe fn foreground_queue_belongs_to_target(target_pid: u32, hwnd: HWND) -> Opt
     Some(gui)
 }
 
-pub(super) fn confirmed(
-    target: &ExactWindowPixelEvidence,
-    hit: &ExactWindowPointEvidence,
-    point: (i32, i32),
-    roots: &CompositedRoots,
-) -> Result<(), &'static str> {
-    if !target
-        .visibility_failure
-        .is_some_and(|failure| failure.reason == VisibleWindowCaptureReason::RootOverlap)
-        || !recipient_is_bound_window(
+/// Per input transaction. Retain the live browser identity and a reusable
+/// graphics device, never a visibility decision or a frame between mutations.
+#[derive(Default)]
+pub(crate) struct PointerContext {
+    browser: Option<webview::BrowserChild>,
+    device: Option<crate::SnapshotDevice>,
+}
+
+impl PointerContext {
+    pub(super) fn route<'a>(&'a mut self, points: &'a [(i32, i32)]) -> Route<'a> {
+        Route {
+            context: self,
+            points,
+            compared: false,
+        }
+    }
+}
+
+pub(super) struct Route<'a> {
+    context: &'a mut PointerContext,
+    points: &'a [(i32, i32)],
+    compared: bool,
+}
+
+impl Route<'_> {
+    pub(super) fn same_recipient(
+        &self,
+        target: &ExactWindowPixelEvidence,
+        hit: &ExactWindowPointEvidence,
+    ) -> bool {
+        self.context.browser.as_ref().is_none_or(|bound| {
+            hit.hit_is_target_or_child
+                && hit.hit_root_window_handle == Some(target.window_handle)
+                && bound.matches(
+                    target.window_handle,
+                    hit.hit_window_handle.unwrap_or(0),
+                    hit.hit_process_id.unwrap_or(0),
+                )
+        })
+    }
+
+    fn recipient(
+        &mut self,
+        target: &ExactWindowPixelEvidence,
+        hit: &ExactWindowPointEvidence,
+    ) -> bool {
+        if self.context.browser.is_some() {
+            return self.same_recipient(target, hit);
+        }
+        if recipient_is_bound_window(
             target.process_id,
             target.window_handle,
             hit.hit_window_handle,
             hit.hit_process_id,
             hit.hit_root_window_handle,
             hit.hit_is_target_or_child,
-        )
-    {
-        return Err("The physical hit does not identify the exact target or its own child.");
-    }
-    let mut refusal = "The complete covering window stack could not be verified.";
-    if !all_pass_through(target.window_handle, point, roots, |id| match inspect_root(
-        id,
-        target.process_id,
-        Proof::InputRoute,
-    ) {
-        Ok(_) => true,
-        Err(reason) => {
-            refusal = reason;
-            false
+        ) {
+            return true;
         }
-    }) {
-        return Err(refusal);
+        if !hit.hit_is_target_or_child || hit.hit_root_window_handle != Some(target.window_handle) {
+            return false;
+        }
+        self.context.browser = webview::BrowserChild::bind(
+            target,
+            hit.hit_window_handle.unwrap_or(0),
+            hit.hit_process_id.unwrap_or(0),
+        );
+        self.context.browser.is_some()
     }
-    let hwnd = target.window_handle as usize as HWND;
-    let mut gui = GUITHREADINFO {
-        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
-        ..Default::default()
-    };
-    unsafe {
-        if GetGUIThreadInfo(0, &mut gui) == 0
-            || gui.hwndActive != hwnd
-            || GetForegroundWindow() != hwnd
-            || !gui.hwndMenuOwner.is_null()
-            || !gui.hwndMoveSize.is_null()
+
+    pub(super) fn confirmed(
+        &mut self,
+        target: &ExactWindowPixelEvidence,
+        hit: &ExactWindowPointEvidence,
+        point: (i32, i32),
+        roots: &CompositedRoots,
+    ) -> Result<(), &'static str> {
+        if !target
+            .visibility_failure
+            .is_some_and(|failure| failure.reason == VisibleWindowCaptureReason::RootOverlap)
+            || !self.recipient(target, hit)
         {
-            return Err("The active foreground window or menu state could not be verified.");
+            return Err("The physical hit does not identify the exact target or its own child.");
         }
-        for recipient in [gui.hwndCapture, gui.hwndFocus] {
-            if recipient.is_null() {
-                continue;
+        let mut refusal = "The complete covering window stack could not be verified.";
+        let mut compare = false;
+        if !all_pass_through(target.window_handle, point, roots, |id| match inspect_root(
+            id,
+            target.process_id,
+            Proof::Pointer,
+        ) {
+            Ok(root) => {
+                compare |= root.layer == Layer::NeedsPixelComparison;
+                true
             }
-            let mut pid = 0;
-            if GetWindowThreadProcessId(recipient, &mut pid) == 0
-                || pid != target.process_id
-                || (recipient != hwnd && IsChild(hwnd, recipient) == 0)
+            Err(reason) => {
+                refusal = reason;
+                false
+            }
+        }) {
+            return Err(refusal);
+        }
+        if compare && !self.compared {
+            composition::verify(target, roots, self.points, &mut self.context.device)?;
+            self.compared = true;
+        }
+        let hwnd = target.window_handle as usize as HWND;
+        let mut gui = GUITHREADINFO {
+            cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+            ..Default::default()
+        };
+        unsafe {
+            if GetGUIThreadInfo(0, &mut gui) == 0
+                || gui.hwndActive != hwnd
+                || GetForegroundWindow() != hwnd
+                || !gui.hwndMenuOwner.is_null()
+                || !gui.hwndMoveSize.is_null()
             {
-                return Err("Focus or mouse capture is outside the bound target.");
+                return Err("The active foreground window or menu state could not be verified.");
             }
+            for recipient in [gui.hwndCapture, gui.hwndFocus] {
+                if recipient.is_null() {
+                    continue;
+                }
+                let mut pid = 0;
+                if GetWindowThreadProcessId(recipient, &mut pid) == 0
+                    || (pid != target.process_id
+                        && !self.context.browser.as_ref().is_some_and(|browser| {
+                            browser.matches(target.window_handle, recipient as usize as u64, pid)
+                        }))
+                    || (recipient != hwnd && IsChild(hwnd, recipient) == 0)
+                {
+                    return Err("Focus or mouse capture is outside the bound target.");
+                }
+            }
+            // A transient panel may have become interactive during inspection.
+            let current = WindowFromPoint(POINT {
+                x: point.0,
+                y: point.1,
+            });
+            let mut pid = 0;
+            (!current.is_null()
+                && (gui.hwndCapture.is_null() || gui.hwndCapture == current)
+                && Some(current as usize as u64) == hit.hit_window_handle
+                && GetWindowThreadProcessId(current, &mut pid) != 0
+                && Some(pid) == hit.hit_process_id
+                && self.same_recipient(target, hit)
+                && GetAncestor(current, GA_ROOT) == hwnd
+                && (current == hwnd || IsChild(hwnd, current) != 0))
+                .then_some(())
+                .ok_or("The pointer recipient or mouse capture changed during validation.")
         }
-        // A transient panel may have become interactive during inspection.
-        let current = WindowFromPoint(POINT {
-            x: point.0,
-            y: point.1,
-        });
-        let mut pid = 0;
-        (!current.is_null()
-            && (gui.hwndCapture.is_null() || gui.hwndCapture == current)
-            && Some(current as usize as u64) == hit.hit_window_handle
-            && GetWindowThreadProcessId(current, &mut pid) != 0
-            && pid == target.process_id
-            && GetAncestor(current, GA_ROOT) == hwnd
-            && (current == hwnd || IsChild(hwnd, current) != 0))
-            .then_some(())
-            .ok_or("The pointer recipient or mouse capture changed during validation.")
     }
 }
 

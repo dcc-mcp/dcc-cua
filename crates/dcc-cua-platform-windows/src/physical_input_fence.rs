@@ -369,6 +369,7 @@ trait InputBackend {
 struct NativeBackend<G, I> {
     gate: G,
     interrupted: I,
+    pointer_context: crate::visible_capture::pointer_route::PointerContext,
     started: Instant,
     timer: crate::cadence::HighResTimer,
     rejection: Option<RejectedFenceDiagnostic>,
@@ -442,6 +443,7 @@ impl<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool> NativeBackend<G, I>
                         fence.target.process_id,
                         fence.target.window_handle,
                         points,
+                        &mut self.pointer_context,
                     )
                     .map_err(|_| Reason::TargetUnavailable)?;
                 let mut sample = RejectedFenceDiagnostic::new(
@@ -1457,6 +1459,7 @@ fn with_native_backend<G: FnMut() -> Result<(), UiaError>, I: FnMut() -> bool>(
     let mut backend = NativeBackend {
         gate,
         interrupted,
+        pointer_context: Default::default(),
         started: Instant::now(),
         timer: crate::cadence::HighResTimer::new(),
         rejection: None,
@@ -1758,6 +1761,7 @@ pub fn send_guarded_key_sequence_batch(
     let mut backend = NativeBackend {
         gate: input_available,
         interrupted,
+        pointer_context: Default::default(),
         started: Instant::now(),
         timer: crate::cadence::HighResTimer::new(),
         rejection: None,

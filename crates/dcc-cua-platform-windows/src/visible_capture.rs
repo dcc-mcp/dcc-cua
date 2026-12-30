@@ -27,9 +27,10 @@ use windows::Win32::{
     },
 };
 
-mod pointer_route;
+pub(crate) mod pointer_route;
 mod process_slot;
 mod qt_savebits;
+mod sample_clip;
 mod wgc_overlay;
 pub use wgc_overlay::WgcOverlayMask;
 
@@ -1499,7 +1500,8 @@ pub fn exact_window_pixel_evidence(
     process_id: u32,
     window_handle: u64,
 ) -> Result<ExactWindowPixelEvidence, VisibleWindowCaptureError> {
-    exact_evidence_for_input(process_id, window_handle, &[]).map(|(evidence, _, _)| evidence)
+    exact_evidence_for_input(process_id, window_handle, &[], &mut Default::default())
+        .map(|(evidence, _, _)| evidence)
 }
 
 #[derive(Default)]
@@ -1535,6 +1537,7 @@ pub(crate) fn exact_evidence_for_input(
     process_id: u32,
     window_handle: u64,
     points: &[(i32, i32)],
+    context: &mut pointer_route::PointerContext,
 ) -> Result<(ExactWindowPixelEvidence, Option<RouteHit>, bool), VisibleWindowCaptureError> {
     let _dpi_scope = ThreadDpiAwarenessGuard::per_monitor_v2()?;
     validate_exact_window_owner(process_id, window_handle)
@@ -1613,13 +1616,17 @@ pub(crate) fn exact_evidence_for_input(
             }
             occlusion.regions.sort_unstable();
             occlusion.regions.dedup();
+            let mut route = context.route(points);
             inspect_route(points, occlusion.regions, |point, regions| {
                 let mut proof =
                     point_from_regions(process_id, window_handle, point, current, regions)?;
                 // Only the pointer delivery decision may use this additional
                 // evidence. Keep the full occlusion map for capture and diagnosis.
-                if !proof.visible && !evidence.unobscured {
-                    match pointer_route::confirmed(&evidence, &proof, point, &occlusion.roots) {
+                if proof.visible && !route.same_recipient(&evidence, &proof) {
+                    proof.visible = false;
+                    proof.overlap_refusal = Some("The bound WebView2 recipient changed.");
+                } else if !proof.visible && !evidence.unobscured {
+                    match route.confirmed(&evidence, &proof, point, &occlusion.roots) {
                         Ok(()) => proof.visible = true,
                         Err(reason) => proof.overlap_refusal = Some(reason),
                     }
@@ -2041,7 +2048,13 @@ pub(super) fn bitblt_desktop_region(
 ) -> Result<VisibleWindowCapture, VisibleWindowCaptureError> {
     let physical_rect = physical_capture_rect(physical_rect)?;
     run_bounded_visible_capture(VISIBLE_CAPTURE_TIMEOUT, move || {
-        bitblt_desktop_region_sync(process_id, window_handle, physical_rect, redacted_regions)
+        bitblt_desktop_region_sync(
+            process_id,
+            window_handle,
+            physical_rect,
+            redacted_regions,
+            None,
+        )
     })
 }
 
@@ -2050,6 +2063,7 @@ fn bitblt_desktop_region_sync(
     window_handle: u64,
     physical_rect: RECT,
     redacted_regions: Vec<[i32; 4]>,
+    samples: Option<&[[i32; 4]]>,
 ) -> Result<VisibleWindowCapture, VisibleWindowCaptureError> {
     let physical_rect = physical_capture_rect(physical_rect)?;
     let physical_width = physical_rect.right - physical_rect.left;
@@ -2093,17 +2107,23 @@ fn bitblt_desktop_region_sync(
             ReleaseDC(HWND(std::ptr::null_mut()), screen_dc);
             return Err(capture_error("select the exact capture bitmap"));
         }
-        let copied = BitBlt(
-            memory_dc,
-            0,
-            0,
-            physical_width,
-            physical_height,
-            screen_dc,
-            physical_rect.left,
-            physical_rect.top,
-            SRCCOPY,
-        );
+        let op = match samples {
+            Some(samples) => sample_clip::select(memory_dc, capture_bounds, samples),
+            None => Ok(SRCCOPY),
+        };
+        let copied = op.and_then(|op| {
+            BitBlt(
+                memory_dc,
+                0,
+                0,
+                physical_width,
+                physical_height,
+                screen_dc,
+                physical_rect.left,
+                physical_rect.top,
+                op,
+            )
+        });
         let mut bitmap_info = BITMAPINFO {
             bmiHeader: BITMAPINFOHEADER {
                 biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
