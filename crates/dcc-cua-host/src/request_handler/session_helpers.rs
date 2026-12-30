@@ -655,6 +655,7 @@ pub(crate) async fn handle_accessibility_snapshot(
         host.target_process_id,
         host.target_window_handle,
         &observation_id,
+        &session_id,
     );
     host.renew_remote_lease(&observation, &root).await;
     let target = host

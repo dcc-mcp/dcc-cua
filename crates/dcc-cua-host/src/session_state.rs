@@ -444,6 +444,7 @@ impl HostSession {
             self.target_process_id,
             self.target_window_handle,
             &observation_id,
+            &self.runtime_session_id,
         );
     }
 
