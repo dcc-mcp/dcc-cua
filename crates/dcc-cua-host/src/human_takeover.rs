@@ -106,6 +106,29 @@ pub(crate) fn bind_lease(process_id: u32, window_handle: u64) -> Result<(), crat
     let now = now_ms();
     state.guard.poll_idle(now);
     let status = state.guard.status();
+    let released_paused_lease = state.lease.process_id == 0
+        && state.lease.window_handle == 0
+        && status.state == dcc_cua_core::PointerTakeoverState::StoppedLatched;
+    if released_paused_lease {
+        // Claim ownership of a paused lease released by an ended session while
+        // keeping explicit stop latched and input admission closed until a
+        // quiet window, fresh exact-target observation, and explicit
+        // resume_session confirmation complete.
+        let generation = state.lease.generation.saturating_add(1).max(1);
+        state.fresh_observation_cycle = None;
+        state.effect_reconciled_cycle = None;
+        state.fresh_observation_process_id = None;
+        state.fresh_observation_window_handle = None;
+        state.fresh_observation_id = None;
+        state.fresh_observation_session_id = None;
+        state.lease = SharedPointerLeaseIdentity {
+            lease_id: format!("dcc-cua-window-{process_id}-{window_handle}"),
+            process_id,
+            window_handle,
+            generation,
+        };
+        return Ok(());
+    }
     if status.stop_latched
         || status.held_button_bits != 0
         || matches!(
@@ -328,6 +351,10 @@ fn ensure_started_locked(state: &mut HumanTakeoverRuntime) -> Result<(), crate::
     }
     if let Some(observer) = state.observer.as_ref() {
         if observer.is_running() {
+            if state.guard.status().state == dcc_cua_core::PointerTakeoverState::Inactive {
+                let lease = state.lease.clone();
+                state.guard.activate(lease, now_ms());
+            }
             return Ok(());
         }
         let reason = "observer stopped or lost events";
@@ -555,6 +582,38 @@ pub(crate) fn approve_human_resume(
         let was_paused = dcc_cua_interrupt::is_soft_paused();
         dcc_cua_interrupt::set_soft_pause(false);
         return Ok(was_paused);
+    }
+    if status.state == dcc_cua_core::PointerTakeoverState::StoppedLatched {
+        if !state.guard.is_quiet_period_elapsed(now) {
+            return Err(crate::HostError::ComputerUse(
+                dcc_cua_core::ComputerUseError::new(
+                    dcc_cua_core::ComputerUseErrorCode::UserInterrupted,
+                    "human pointer takeover is still active; wait for the pointer to become quiet",
+                ),
+            ));
+        }
+        let cycle = status.yield_cycle;
+        let evidence_ready = state.fresh_observation_cycle == Some(cycle)
+            && state.effect_reconciled_cycle == Some(cycle)
+            && state.fresh_observation_process_id == Some(process_id)
+            && state.fresh_observation_window_handle == Some(window_handle)
+            && observation_id.is_some_and(|id| state.fresh_observation_id.as_deref() == Some(id))
+            && state.fresh_observation_session_id.as_deref() == Some(session_id);
+        if !evidence_ready {
+            return Err(crate::HostError::ComputerUse(
+                dcc_cua_core::ComputerUseError::new(
+                    dcc_cua_core::ComputerUseErrorCode::FreshObservationRequired,
+                    "resume confirmation requires the latest exact-target observation",
+                ),
+            ));
+        }
+        let lease = state.lease.clone();
+        state.guard.clear_stop_latch();
+        state.guard.activate(lease, now);
+        dcc_cua_interrupt::set_soft_pause(false);
+        #[cfg(feature = "companion")]
+        emit_human_takeover_resumed(&mut state);
+        return Ok(true);
     }
     if status.state != dcc_cua_core::PointerTakeoverState::IdleEligible {
         return Err(crate::HostError::ComputerUse(

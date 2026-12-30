@@ -272,6 +272,16 @@ impl HumanPointerTakeoverGuard {
         }
     }
 
+    /// Return whether any recorded quiet deadline has elapsed and no human
+    /// pointer button is currently held.
+    #[must_use]
+    pub fn is_quiet_period_elapsed(&self, now_ms: u64) -> bool {
+        self.held_button_bits == 0
+            && self
+                .quiet_deadline_ms
+                .is_none_or(|deadline_ms| now_ms >= deadline_ms)
+    }
+
     /// Close monitoring when the lease ends.
     pub fn close(&mut self, now_ms: u64) -> PointerTakeoverEvent {
         self.admission_open = false;

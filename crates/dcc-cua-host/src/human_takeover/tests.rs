@@ -226,7 +226,46 @@ async fn release_lease_for_target_preserves_takeover_pause_and_clears_ownership(
     assert!(released_status.stop_latched);
     assert!(!released_status.admission_open);
     assert!(dcc_cua_interrupt::is_soft_paused());
-    assert!(bind_lease(702, 802).is_err());
+
+    // Claiming the released paused lease transfers ownership while keeping
+    // explicit stop latched and input admission closed.
+    bind_lease(702, 802).expect("released paused lease must be claimable for recovery");
+    let claimed_status = {
+        let state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (state.lease.clone(), state.guard.status())
+    };
+    assert_eq!(claimed_status.0.process_id, 702);
+    assert_eq!(claimed_status.0.window_handle, 802);
+    assert!(claimed_status.1.stop_latched);
+    assert!(!claimed_status.1.admission_open);
+    assert!(dcc_cua_interrupt::is_soft_paused());
+    assert!(
+        bind_lease(703, 803).is_err(),
+        "claimed paused lease must block another target until resumed"
+    );
+
+    // Recovery requires a fresh observation for the claimed target and
+    // explicit approve_human_resume confirmation.
+    let cycle = observed_yield_cycle();
+    note_fresh_observation(702, 802, "obs-recovered", "session-702", cycle);
+    let resumed = approve_human_resume(702, 802, Some("obs-recovered"), "session-702")
+        .expect("claimed paused lease must recover after quiet and fresh observation");
+    assert!(resumed);
+    assert!(!dcc_cua_interrupt::is_soft_paused());
+    let recovered_status = {
+        let state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.guard.status()
+    };
+    assert_eq!(
+        recovered_status.state,
+        dcc_cua_core::PointerTakeoverState::Active
+    );
+    assert!(recovered_status.admission_open);
+    assert!(!recovered_status.stop_latched);
 
     let mut state = runtime()
         .lock()
@@ -338,6 +377,99 @@ async fn note_fresh_observation_rejects_repeated_gesture_revision() {
     let err = approve_human_resume(901, 902, Some("obs-pre-gesture"), "session-rev")
         .expect_err("repeated yielded gesture must invalidate pre-gesture observation");
     assert!(err.to_string().contains("observation"));
+
+    let mut state = runtime()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    state.guard = previous_guard;
+    state.lease = previous_lease;
+    state.activity_revision = previous_revision;
+    dcc_cua_interrupt::set_soft_pause(false);
+}
+
+#[rstest]
+#[tokio::test]
+async fn inactive_guard_reactivates_when_observer_is_running() {
+    let _fixture = crate::tests::INPUT_QUEUE_FIXTURE.lock().await;
+    let (previous_guard, previous_lease, previous_observer) = {
+        let mut state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous_guard = state.guard.clone();
+        let previous_lease = state.lease.clone();
+        let previous_observer = state.observer.take();
+        let lease = SharedPointerLeaseIdentity {
+            lease_id: "test-window-inactive".into(),
+            process_id: 721,
+            window_handle: 821,
+            generation: 1,
+        };
+        state.lease = lease.clone();
+        state.guard = HumanPointerTakeoverGuard::default();
+        state.guard.activate(lease, now_ms());
+        dcc_cua_interrupt::set_soft_pause(false);
+        (previous_guard, previous_lease, previous_observer)
+    };
+
+    release_lease_for_target(721, 821);
+    let ready = is_human_quiet_ready().expect("inactive guard must reactivate without deadlock");
+
+    let status = {
+        let mut state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let status = state.guard.status();
+        state.guard = previous_guard;
+        state.lease = previous_lease;
+        state.observer = previous_observer;
+        dcc_cua_interrupt::set_soft_pause(false);
+        status
+    };
+
+    assert!(ready);
+    assert_eq!(status.state, dcc_cua_core::PointerTakeoverState::Active);
+    assert!(status.admission_open);
+}
+
+#[rstest]
+#[tokio::test]
+async fn desktop_takeover_recovers_with_fresh_observation_and_explicit_resume() {
+    let _fixture = crate::tests::INPUT_QUEUE_FIXTURE.lock().await;
+    let (previous_guard, previous_lease, previous_revision) = {
+        let mut state = runtime()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous_guard = state.guard.clone();
+        let previous_lease = state.lease.clone();
+        let previous_revision = state.activity_revision;
+        let lease = SharedPointerLeaseIdentity {
+            lease_id: "dcc-cua-host-process".into(),
+            process_id: 0,
+            window_handle: 0,
+            generation: 1,
+        };
+        state.lease = lease.clone();
+        state.guard =
+            HumanPointerTakeoverGuard::new(dcc_cua_interrupt::QuietPeriodConfig::new(0, 0, 0));
+        let at_ms = now_ms();
+        state.guard.activate(lease, at_ms);
+        state
+            .guard
+            .on_pointer_activity(false, true, false, 0, at_ms);
+        dcc_cua_interrupt::set_soft_pause(true);
+        (previous_guard, previous_lease, previous_revision)
+    };
+
+    let cycle = observed_yield_cycle();
+    let missing_obs = approve_human_resume(0, 0, None, "desktop-runtime-a")
+        .expect_err("desktop resume must require a fresh observation");
+    assert!(missing_obs.to_string().contains("observation"));
+
+    note_fresh_observation(0, 0, "desktop-obs-1", "desktop-runtime-a", cycle);
+    let resumed = approve_human_resume(0, 0, Some("desktop-obs-1"), "desktop-runtime-a")
+        .expect("desktop resume must succeed after quiet period and fresh observation");
+    assert!(resumed);
+    assert!(!dcc_cua_interrupt::is_soft_paused());
 
     let mut state = runtime()
         .lock()

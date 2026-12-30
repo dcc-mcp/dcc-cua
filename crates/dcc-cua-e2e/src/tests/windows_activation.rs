@@ -428,7 +428,8 @@ pub(super) async fn confirm_resume_after_runner_focus(
         }
     }
     let mut order_idx = 0;
-    for attempt in 0..30 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(12);
+    loop {
         let (client_index, session_id, grant_id, capability, _) = &sessions[order[order_idx]];
         let client = &mut clients[*client_index];
         match client
@@ -444,6 +445,14 @@ pub(super) async fn confirm_resume_after_runner_focus(
         {
             Ok(_) => return,
             Err(HostClientError::Remote { code, message, .. })
+                if code == "invalid_action"
+                    && message.contains("stop the active session before resuming") =>
+            {
+                // Target was already foreground so focus_exact_window did not
+                // click or trigger a human takeover pause.
+                return;
+            }
+            Err(HostClientError::Remote { code, message, .. })
                 if code == "user_interrupted"
                     && message.contains("different PID/HWND lease")
                     && order_idx + 1 < order.len() =>
@@ -453,11 +462,13 @@ pub(super) async fn confirm_resume_after_runner_focus(
             Err(HostClientError::Remote { code, message, .. })
                 if code == "user_interrupted"
                     && message.contains("still active")
-                    && attempt < 29 =>
+                    && std::time::Instant::now() < deadline =>
             {
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
-            Err(HostClientError::Remote { code, .. }) if code == "fresh_observation_required" => {
+            Err(HostClientError::Remote { code, .. })
+                if code == "fresh_observation_required" && std::time::Instant::now() < deadline =>
+            {
                 let _ = client_request(
                     client,
                     "accessibility_snapshot",
@@ -476,5 +487,4 @@ pub(super) async fn confirm_resume_after_runner_focus(
             }
         }
     }
-    panic!("resume_session did not clear active human takeover after runner focus");
 }

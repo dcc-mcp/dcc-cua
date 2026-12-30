@@ -1945,6 +1945,33 @@ pub(crate) async fn handle_request_inner(
             task_grant_id,
             window_capability,
         } => {
+            if !sessions.contains_key(&session_id) && desktop_sessions.contains_key(&session_id) {
+                let desktop = authorized_desktop_session(
+                    desktop_sessions,
+                    &session_id,
+                    &task_grant_id,
+                    &window_capability,
+                )
+                .await?;
+                let observation_id = desktop
+                    .remote_lease
+                    .as_ref()
+                    .map(|lease| lease.observation_id.as_str());
+                let resumed = crate::human_takeover::approve_human_resume(
+                    0,
+                    0,
+                    observation_id,
+                    &desktop.runtime_session_id,
+                )?;
+                return Ok((
+                    json!({
+                        "type": "session_resumed",
+                        "session_id": session_id,
+                        "resumed": resumed,
+                    }),
+                    None,
+                ));
+            }
             let host =
                 authorized_session(sessions, &session_id, &task_grant_id, &window_capability)
                     .await?;

@@ -150,6 +150,7 @@ pub(super) async fn handle_desktop_session_snapshot(
     .await?;
     let observe = ObserveGuard::begin(buddy_client, &session_id, None);
     let yield_guard = OverlayYieldGuard::yield_desktop(buddy_client);
+    let capture_takeover_cycle = crate::human_takeover::observed_yield_cycle();
     let snapshot = host.session.screenshot().await;
     drop(yield_guard);
     let snapshot = match snapshot {
@@ -195,8 +196,11 @@ pub(super) async fn handle_desktop_session_snapshot(
         ),
     };
     let probe = dcc_cua_core::interactive_desktop_diagnostic();
-    let mut lease =
-        crate::remote_lease::DesktopLease::new(&probe, &snapshot.state, current_observation_id);
+    let mut lease = crate::remote_lease::DesktopLease::new(
+        &probe,
+        &snapshot.state,
+        current_observation_id.clone(),
+    );
     if let Some(sequence) = previous_sequence {
         lease.transition_sequence = sequence.saturating_add(1);
     }
@@ -206,6 +210,13 @@ pub(super) async fn handle_desktop_session_snapshot(
         host.latest_shared_image = Some(shared);
     }
     host.remote_lease = Some(lease);
+    crate::human_takeover::note_fresh_observation(
+        0,
+        0,
+        &current_observation_id,
+        &host.runtime_session_id,
+        capture_takeover_cycle,
+    );
     Ok((
         json!({
             "type":"desktop_snapshot",
