@@ -34,7 +34,7 @@ fn occurrence(
 #[rstest]
 fn capabilities_are_strictly_read_only_without_runtime() {
     let caps = compiled_capabilities();
-    assert_eq!(caps.capability, SCOPED_PERCEPTION_CAPABILITY);
+    assert_eq!(caps.capability.as_ref(), SCOPED_PERCEPTION_CAPABILITY);
     assert!(caps.read_only);
     assert!(!caps.grants_input_authority);
     assert!(!caps.infers_user_intent);
@@ -45,6 +45,11 @@ fn capabilities_are_strictly_read_only_without_runtime() {
     assert!(caps.supports_generation_fencing);
     assert!(caps.supports_revocation_invalidation);
     assert_eq!(caps.max_payload_bytes, MAX_PAYLOAD_BYTES);
+
+    let encoded: String = serde_json::to_string(&caps).unwrap();
+    let decoded: ScopedPerceptionCapabilities = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(decoded, caps);
+    assert!(matches!(decoded.capability, Cow::Owned(_)));
 }
 
 #[rstest]

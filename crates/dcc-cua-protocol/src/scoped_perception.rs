@@ -10,6 +10,7 @@
 //! Explicit stop, generation replacement, and revoked authorization invalidate
 //! pending observations for that subscription.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
@@ -34,10 +35,10 @@ pub const MAX_PAYLOAD_BYTES: usize = 4_096;
 pub const MAX_TRACKED_OCCURRENCE_IDS: usize = 256;
 
 /// Compiled capability description queryable without a Desktop or agent runtime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScopedPerceptionCapabilities {
-    pub capability: &'static str,
+    pub capability: Cow<'static, str>,
     pub contract_version: u32,
     pub read_only: bool,
     pub grants_input_authority: bool,
@@ -56,7 +57,7 @@ pub struct ScopedPerceptionCapabilities {
 #[must_use]
 pub const fn compiled_capabilities() -> ScopedPerceptionCapabilities {
     ScopedPerceptionCapabilities {
-        capability: SCOPED_PERCEPTION_CAPABILITY,
+        capability: Cow::Borrowed(SCOPED_PERCEPTION_CAPABILITY),
         contract_version: 1,
         read_only: true,
         grants_input_authority: false,
