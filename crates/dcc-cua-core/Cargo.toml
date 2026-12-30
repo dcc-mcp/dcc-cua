@@ -15,6 +15,7 @@ path = "src/lib.rs"
 
 [features]
 test-support = []
+scoped-perception = ["dcc-cua-protocol/scoped-perception"]
 
 [dependencies]
 base64 = "0.22"
