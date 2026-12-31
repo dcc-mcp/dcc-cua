@@ -411,6 +411,19 @@ DCC_CUA_API DccCuaStatus dcc_cua_capture_desktop_frame_v1(
     DccCuaFrame *out_frame,
     DccCuaBuffer *out_error);
 
+/**
+ * Unhide and restore a running system-tray-hidden main window matching any
+ * comma-separated executable stem in `names_ptr` (e.g. `"weixin,wechat"`).
+ * Writes the woken `NativeWindowInfo` JSON (or `null`) to `out_json`.
+ * Caller owns `out_json` and `out_error`; release both with
+ * `dcc_cua_buffer_free_v1`.
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_wake_tray_window_json_v1(
+    const uint8_t *names_ptr,
+    size_t names_len,
+    DccCuaBuffer *out_json,
+    DccCuaBuffer *out_error);
+
 #ifdef __cplusplus
 }  /* extern "C" */
 #endif
