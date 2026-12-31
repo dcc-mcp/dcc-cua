@@ -184,7 +184,7 @@ jobs:
           if [ -n "$extension_tag" ]; then
             echo "extension_version=${extension_tag#dcc-cua-browser-extension-v}" >> "$GITHUB_OUTPUT"
           fi
-      - uses: googleapis/release-please-action@45996ed1f6d02564a971a2fa1b5860e934307cf7 # v5
+      - uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5
         id: release
         if: steps.release_preflight.outputs.already_released != 'true' && github.event_name != 'workflow_dispatch'
         with:
@@ -690,7 +690,7 @@ jobs:
             --tag-sha "$tag_sha" \
             --release-target "$release_target" \
             --expected-sha "$EXPECTED_SHA"
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
@@ -898,7 +898,7 @@ jobs:
           python -B scripts/release_integrity.py verify-extension-assets \
             --directory dist \
             --version "$EXTENSION_VERSION"
-      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+      - uses: google-github-actions/auth@9f7340860df7cdfaba9f643d21e26ff0024a5e77 # v3
         id: google-auth
         with:
           token_format: access_token
@@ -1003,7 +1003,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ needs.release-please.outputs.extension_source_sha }}
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: 22
           cache: npm
