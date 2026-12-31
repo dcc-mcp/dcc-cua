@@ -769,6 +769,25 @@ pub const DCC_CUA_FRAME_FORMAT_JPEG: u32 = 1;
 
 pub struct DccCuaSession {
     inner: std::sync::Mutex<crate::native::NativeSession>,
+    human_interrupted: Arc<AtomicBool>,
+    closing: AtomicBool,
+}
+
+/// Acquire a strong `Arc<DccCuaSession>` reference from a raw caller pointer
+/// without transferring ownership away from the caller.
+///
+/// # Safety
+/// `session` must be null or a valid pointer produced by `Arc::into_raw` in
+/// `dcc_cua_session_open_v1` that has not yet had its caller reference freed.
+unsafe fn borrow_session_arc(session: *mut DccCuaSession) -> Option<Arc<DccCuaSession>> {
+    if session.is_null() {
+        return None;
+    }
+    // SAFETY: Caller guarantees the pointer retains at least one live `Arc` count.
+    unsafe {
+        Arc::increment_strong_count(session);
+        Some(Arc::from_raw(session))
+    }
 }
 
 #[repr(C)]
@@ -921,12 +940,15 @@ pub unsafe extern "C" fn dcc_cua_session_open_v1(
         };
         match crate::native::NativeSession::open(pid, hwnd, config) {
             Ok(session) => {
-                let boxed = Box::new(DccCuaSession {
+                let human_interrupted = session.human_interrupted_flag();
+                let arc = Arc::new(DccCuaSession {
                     inner: std::sync::Mutex::new(session),
+                    human_interrupted,
+                    closing: AtomicBool::new(false),
                 });
                 // SAFETY: `out_session` was checked non-null.
                 unsafe {
-                    *out_session = Box::into_raw(boxed);
+                    *out_session = Arc::into_raw(arc) as *mut DccCuaSession;
                 }
                 DccCuaStatus::Ok
             }
@@ -953,10 +975,13 @@ pub unsafe extern "C" fn dcc_cua_session_close_v1(session: *mut *mut DccCuaSessi
         if ptr.is_null() {
             return;
         }
-        // SAFETY: Clear caller pointer before dropping to prevent double-free.
+        // SAFETY: Clear caller pointer before dropping its Arc reference so
+        // concurrent/re-entrant callbacks holding a clone never see UAF.
         unsafe {
             *session = std::ptr::null_mut();
-            let _ = Box::from_raw(ptr);
+            let arc = Arc::from_raw(ptr);
+            arc.closing.store(true, Ordering::Release);
+            drop(arc);
         }
     }));
 }
@@ -974,13 +999,15 @@ pub unsafe extern "C" fn dcc_cua_session_register_overlay_v1(
 ) -> DccCuaStatus {
     clear_buffer_out(out_error);
     ffi_guard(out_error, || {
-        if session.is_null() {
+        let Some(sess_arc) = (unsafe { borrow_session_arc(session) }) else {
             write_error_out(out_error, "null_pointer", "session must not be null");
             return DccCuaStatus::NullPointer;
+        };
+        if sess_arc.closing.load(Ordering::Acquire) {
+            write_error_out(out_error, "shutdown", "session is closing or closed");
+            return DccCuaStatus::Shutdown;
         }
-        // SAFETY: `session` was checked non-null.
-        let guard = unsafe { &(*session).inner };
-        let Ok(mut sess) = guard.lock() else {
+        let Ok(mut sess) = sess_arc.inner.lock() else {
             write_error_out(out_error, "internal", "session lock poisoned");
             return DccCuaStatus::Internal;
         };
@@ -1022,9 +1049,19 @@ pub unsafe extern "C" fn dcc_cua_session_grab_frame_v1(
             );
             return DccCuaStatus::NullPointer;
         }
-        // SAFETY: `session` was checked non-null.
-        let guard = unsafe { &(*session).inner };
-        let Ok(mut sess) = guard.lock() else {
+        let Some(sess_arc) = (unsafe { borrow_session_arc(session) }) else {
+            write_error_out(
+                out_error,
+                "null_pointer",
+                "session and out_frame must not be null",
+            );
+            return DccCuaStatus::NullPointer;
+        };
+        if sess_arc.closing.load(Ordering::Acquire) {
+            write_error_out(out_error, "shutdown", "session is closing or closed");
+            return DccCuaStatus::Shutdown;
+        }
+        let Ok(mut sess) = sess_arc.inner.lock() else {
             write_error_out(out_error, "internal", "session lock poisoned");
             return DccCuaStatus::Internal;
         };
@@ -1132,11 +1169,34 @@ pub unsafe extern "C" fn dcc_cua_session_execute_json_v1(
                 return DccCuaStatus::InvalidArgument;
             }
         };
-        // SAFETY: `session` was checked non-null.
-        let guard = unsafe { &(*session).inner };
-        let Ok(mut sess) = guard.lock() else {
-            write_error_out(out_error, "internal", "session lock poisoned");
-            return DccCuaStatus::Internal;
+        // Retain a strong Arc clone for the full execute call so a callback
+        // calling `dcc_cua_session_close_v1` defers deallocation until return.
+        let Some(sess_arc) = (unsafe { borrow_session_arc(session) }) else {
+            write_error_out(
+                out_error,
+                "null_pointer",
+                "session and out_result_json must not be null",
+            );
+            return DccCuaStatus::NullPointer;
+        };
+        if sess_arc.closing.load(Ordering::Acquire) {
+            write_error_out(out_error, "shutdown", "session is closing or closed");
+            return DccCuaStatus::Shutdown;
+        }
+        let mut sess = match sess_arc.inner.try_lock() {
+            Ok(guard) => guard,
+            Err(std::sync::TryLockError::WouldBlock) => {
+                write_error_out(
+                    out_error,
+                    "invalid_argument",
+                    "session is busy (re-entrant execute is not supported)",
+                );
+                return DccCuaStatus::InvalidArgument;
+            }
+            Err(std::sync::TryLockError::Poisoned(_)) => {
+                write_error_out(out_error, "internal", "session lock poisoned");
+                return DccCuaStatus::Internal;
+            }
         };
         let mut trampoline = |ev: DccCuaTrajectoryEvent| {
             if let Some(cb) = callback {
@@ -1179,15 +1239,19 @@ pub unsafe extern "C" fn dcc_cua_session_human_interrupted_v1(
             );
             return DccCuaStatus::NullPointer;
         }
-        // SAFETY: `session` was checked non-null.
-        let guard = unsafe { &(*session).inner };
-        let Ok(sess) = guard.lock() else {
-            write_error_out(out_error, "internal", "session lock poisoned");
-            return DccCuaStatus::Internal;
+        let Some(sess_arc) = (unsafe { borrow_session_arc(session) }) else {
+            write_error_out(
+                out_error,
+                "null_pointer",
+                "session and out_interrupted must not be null",
+            );
+            return DccCuaStatus::NullPointer;
         };
+        // Lock-free read so trajectory callbacks can poll interruption without deadlocking.
+        let interrupted = sess_arc.human_interrupted.load(Ordering::Acquire);
         // SAFETY: `out_interrupted` was checked non-null.
         unsafe {
-            *out_interrupted = sess.human_interrupted();
+            *out_interrupted = interrupted;
         }
         DccCuaStatus::Ok
     })
@@ -1208,13 +1272,12 @@ pub unsafe extern "C" fn dcc_cua_session_reset_interrupt_v1(
             write_error_out(out_error, "null_pointer", "session must not be null");
             return DccCuaStatus::NullPointer;
         }
-        // SAFETY: `session` was checked non-null.
-        let guard = unsafe { &(*session).inner };
-        let Ok(sess) = guard.lock() else {
-            write_error_out(out_error, "internal", "session lock poisoned");
-            return DccCuaStatus::Internal;
+        let Some(sess_arc) = (unsafe { borrow_session_arc(session) }) else {
+            write_error_out(out_error, "null_pointer", "session must not be null");
+            return DccCuaStatus::NullPointer;
         };
-        sess.reset_human_interrupt();
+        // Lock-free reset so trajectory callbacks can clear interruption without deadlocking.
+        sess_arc.human_interrupted.store(false, Ordering::Release);
         DccCuaStatus::Ok
     })
 }

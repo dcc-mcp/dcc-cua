@@ -13,9 +13,15 @@ fn resolve_point_handles_all_coordinate_spaces() {
         (600, 450)
     );
     assert_eq!(
-        resolve_point(42, 84, CoordinateSpace::Screen, bounds).unwrap(),
-        (42, 84)
+        resolve_point(142, 284, CoordinateSpace::Screen, bounds).unwrap(),
+        (142, 284)
     );
+    // Out-of-bounds and overflow inputs must fail closed.
+    assert!(resolve_point(-1, 10, CoordinateSpace::Window, bounds).is_err());
+    assert!(resolve_point(1000, 10, CoordinateSpace::Window, bounds).is_err());
+    assert!(resolve_point(i32::MAX, 10, CoordinateSpace::Window, bounds).is_err());
+    assert!(resolve_point(42, 84, CoordinateSpace::Screen, bounds).is_err());
+    assert!(resolve_point(1000, 500, CoordinateSpace::Normalized1000, bounds).is_err());
 }
 
 #[rstest]

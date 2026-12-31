@@ -178,6 +178,12 @@ mod fallback {
         pub fn human_interrupted(&self) -> bool {
             false
         }
+        pub fn human_interrupted_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false))
+        }
+        pub fn self_escape_held_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicUsize> {
+            std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0))
+        }
         pub fn reset_human_interrupt(&self) {}
         pub fn grab_frame(
             &mut self,

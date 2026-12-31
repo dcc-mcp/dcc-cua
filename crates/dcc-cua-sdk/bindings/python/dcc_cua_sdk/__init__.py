@@ -125,9 +125,12 @@ def load_library(path: Optional[str | os.PathLike[str]] = None) -> ctypes.CDLL:
     candidates.extend([
         here / name,
         here.parent / name,
-        here.parents[4] / "target" / "release" / name,
-        here.parents[4] / "target" / "debug" / name,
     ])
+    if len(here.parents) > 4:
+        candidates.extend([
+            here.parents[4] / "target" / "release" / name,
+            here.parents[4] / "target" / "debug" / name,
+        ])
 
     lib_path: Optional[str] = None
     for cand in candidates:
@@ -412,6 +415,8 @@ class NativeSession:
             "trusted_overlay_hwnds": list(trusted_overlay_hwnds),
         }).encode("utf-8")
         err = _DccCuaBuffer()
+        self._in_execute = 0
+        self._close_pending = False
         st = self._lib.dcc_cua_session_open_v1(
             pid, hwnd, cfg, len(cfg), ctypes.byref(self._handle), ctypes.byref(err)
         )
@@ -424,6 +429,9 @@ class NativeSession:
         self.close()
 
     def close(self) -> None:
+        if self._in_execute > 0:
+            self._close_pending = True
+            return
         if self._handle and self._handle.value:
             self._lib.dcc_cua_session_close_v1(ctypes.byref(self._handle))
 
@@ -487,11 +495,18 @@ class NativeSession:
             cb = _TRAJECTORY_CB(_trampoline)
         else:
             cb = _TRAJECTORY_CB()
-        st = self._lib.dcc_cua_session_execute_json_v1(
-            self._handle, raw_req, len(raw_req), cb, None, ctypes.byref(out), ctypes.byref(err)
-        )
-        _check_status(self._lib, st, err)
-        res = json.loads(_take_buffer(self._lib, out).decode("utf-8"))
+        self._in_execute += 1
+        try:
+            st = self._lib.dcc_cua_session_execute_json_v1(
+                self._handle, raw_req, len(raw_req), cb, None, ctypes.byref(out), ctypes.byref(err)
+            )
+            _check_status(self._lib, st, err)
+            res = json.loads(_take_buffer(self._lib, out).decode("utf-8"))
+        finally:
+            self._in_execute -= 1
+            if self._in_execute == 0 and self._close_pending:
+                self._close_pending = False
+                self.close()
         fp = res.get("final_point")
         return ActionResult(
             ok=bool(res["ok"]),

@@ -53,3 +53,21 @@ fn hermite_stroke_subdivides_smooth_arc_without_overshoot() {
         assert!(p.y >= 240 && p.y <= 400, "unexpected overshoot: {p:?}");
     }
 }
+
+#[rstest]
+#[case(60)]
+#[case(120)]
+#[case(250)]
+fn hermite_stroke_handles_large_control_point_counts_without_panic(#[case] count: usize) {
+    let ctrl: Vec<(i32, i32)> = (0..count)
+        .map(|i| (100 + i as i32 * 3, 200 + ((i % 20) as i32) * 2))
+        .collect();
+    let pts = interpolate_stroke_hermite(&ctrl, 500, 120);
+    assert!(pts.len() >= 2 && pts.len() <= 200, "len={}", pts.len());
+    assert_eq!((pts.first().unwrap().x, pts.first().unwrap().y), ctrl[0]);
+    assert_eq!(
+        (pts.last().unwrap().x, pts.last().unwrap().y),
+        *ctrl.last().unwrap()
+    );
+    assert_eq!(pts.last().unwrap().offset_ms, 500);
+}

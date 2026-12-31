@@ -160,7 +160,13 @@ public:
     return *this;
   }
 
-  void close() noexcept { dcc_cua_session_close_v1(&raw_); }
+  void close() noexcept {
+    if (in_execute_ > 0) {
+      close_pending_ = true;
+      return;
+    }
+    dcc_cua_session_close_v1(&raw_);
+  }
 
   void register_overlay(uint32_t overlay_pid, uint64_t overlay_hwnd = 0) {
     Buffer err;
@@ -191,11 +197,26 @@ public:
                            TrajectoryFn on_event = {}) {
     Buffer out;
     Buffer err;
+    CallbackState state{&on_event, nullptr};
     auto cb = on_event ? &trampoline : nullptr;
-    void *ctx = on_event ? static_cast<void *>(&on_event) : nullptr;
+    void *ctx = on_event ? static_cast<void *>(&state) : nullptr;
+    struct ExecuteScope {
+      Session *self;
+      ~ExecuteScope() noexcept {
+        if (--self->in_execute_ == 0 && self->close_pending_) {
+          self->close_pending_ = false;
+          dcc_cua_session_close_v1(&self->raw_);
+        }
+      }
+    };
+    ++in_execute_;
+    ExecuteScope scope{this};
     auto st = dcc_cua_session_execute_json_v1(
         raw_, reinterpret_cast<const uint8_t *>(action_json.data()),
         action_json.size(), cb, ctx, out.raw_ptr(), err.raw_ptr());
+    if (state.exception) {
+      std::rethrow_exception(state.exception);
+    }
     check_status(st, err);
     return out.to_string();
   }
@@ -215,13 +236,28 @@ public:
   }
 
 private:
-  static void trampoline(void *ctx, const DccCuaTrajectoryEvent *ev) {
-    if (ctx && ev) {
-      (*static_cast<TrajectoryFn *>(ctx))(*ev);
+  struct CallbackState {
+    TrajectoryFn *fn = nullptr;
+    std::exception_ptr exception;
+  };
+
+  static void trampoline(void *ctx, const DccCuaTrajectoryEvent *ev) noexcept {
+    if (!ctx || !ev) {
+      return;
+    }
+    auto *state = static_cast<CallbackState *>(ctx);
+    try {
+      (*state->fn)(*ev);
+    } catch (...) {
+      if (!state->exception) {
+        state->exception = std::current_exception();
+      }
     }
   }
 
   DccCuaSession *raw_ = nullptr;
+  int in_execute_ = 0;
+  bool close_pending_ = false;
 };
 
 inline std::string list_installed_apps_json(bool use_warm_cache = true) {

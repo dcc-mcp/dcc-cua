@@ -10,7 +10,7 @@
 
 use std::collections::HashSet;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -454,6 +454,7 @@ pub struct NativeSession {
     sleeper: HighResSleeper,
     pointer_observer: Option<WindowsPointerObserver>,
     human_interrupted: Arc<AtomicBool>,
+    self_escape_held: Arc<AtomicUsize>,
     trusted_pids: HashSet<u32>,
     trusted_hwnds: HashSet<u64>,
 }
@@ -483,9 +484,10 @@ impl NativeSession {
         };
 
         let human_interrupted = Arc::new(AtomicBool::new(false));
+        let self_escape_held = Arc::new(AtomicUsize::new(0));
         let pointer_observer = if config.enable_human_takeover_hook {
             let flag = Arc::clone(&human_interrupted);
-            WindowsPointerObserver::start(Arc::new(move |activity| {
+            let observer = WindowsPointerObserver::start(Arc::new(move |activity| {
                 if !activity.provenance.is_controller_owned()
                     && (activity.meaningful
                         || matches!(activity.kind, PointerActivityKind::ButtonDown(_)))
@@ -493,7 +495,12 @@ impl NativeSession {
                     flag.store(true, Ordering::Release);
                 }
             }))
-            .ok()
+            .map_err(|err| {
+                NativeSessionError::InvalidTarget(format!(
+                    "failed to start human takeover pointer observer: {err}"
+                ))
+            })?;
+            Some(observer)
         } else {
             None
         };
@@ -509,6 +516,7 @@ impl NativeSession {
             sleeper: HighResSleeper::new(),
             pointer_observer,
             human_interrupted,
+            self_escape_held,
             trusted_pids,
             trusted_hwnds,
         })
@@ -549,7 +557,18 @@ impl NativeSession {
 
     #[must_use]
     pub fn human_interrupted(&self) -> bool {
-        self.human_interrupted.load(Ordering::Acquire) || escape_pressed_now()
+        self.human_interrupted.load(Ordering::Acquire)
+            || (self.self_escape_held.load(Ordering::Acquire) == 0 && escape_pressed_now())
+    }
+
+    #[must_use]
+    pub fn human_interrupted_flag(&self) -> Arc<AtomicBool> {
+        Arc::clone(&self.human_interrupted)
+    }
+
+    #[must_use]
+    pub fn self_escape_held_flag(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.self_escape_held)
     }
 
     pub fn reset_human_interrupt(&self) {
@@ -786,12 +805,13 @@ impl NativeSession {
                 let count = count.unwrap_or(1).clamp(1, 3);
                 let pacing = pacing.unwrap_or(self.config.pacing);
                 let mod_vks = resolve_modifier_vks(modifiers)?;
-                let mut guard = HeldInputGuard::default();
+                let mut guard = HeldInputGuard::new(Arc::clone(&self.self_escape_held));
                 let mut sent =
                     self.fly_to(target, pacing, TrajectoryPhase::Approach, started, sink)?;
                 sent += self.press_modifiers(&mod_vks, &mut guard)?;
                 for idx in 0..count {
                     self.abort_check()?;
+                    self.check_point_unoccluded(target)?;
                     sent += send_mouse_button(button, true)?;
                     guard.hold_button(button);
                     emit(
@@ -829,7 +849,7 @@ impl NativeSession {
                         self.sleep_interruptible(Duration::from_millis(70))?;
                     }
                 }
-                sent += guard.release_all();
+                sent += guard.release_all()?;
                 Ok(NativeActionResult {
                     ok: true,
                     elapsed_ms: started.elapsed().as_millis() as u64,
@@ -853,7 +873,7 @@ impl NativeSession {
                 self.check_point_unoccluded(target)?;
                 let pacing = pacing.unwrap_or(self.config.pacing);
                 let mod_vks = resolve_modifier_vks(modifiers)?;
-                let mut guard = HeldInputGuard::default();
+                let mut guard = HeldInputGuard::new(Arc::clone(&self.self_escape_held));
                 let mut sent =
                     self.fly_to(target, pacing, TrajectoryPhase::Approach, started, sink)?;
                 sent += self.press_modifiers(&mod_vks, &mut guard)?;
@@ -866,6 +886,7 @@ impl NativeSession {
                     };
                     for _ in 0..detents {
                         self.abort_check()?;
+                        self.check_point_unoccluded(target)?;
                         sent += send_mouse_wheel(wheel, horiz)?;
                         emit(
                             sink,
@@ -879,7 +900,7 @@ impl NativeSession {
                         );
                     }
                 }
-                sent += guard.release_all();
+                sent += guard.release_all()?;
                 Ok(NativeActionResult {
                     ok: true,
                     elapsed_ms: started.elapsed().as_millis() as u64,
@@ -949,13 +970,27 @@ impl NativeSession {
             }
             NativeAction::Keypress { keys, duration_ms } => {
                 let vks = resolve_chord_vks(keys)?;
-                let mut guard = HeldInputGuard::default();
+                let mut guard = HeldInputGuard::new(Arc::clone(&self.self_escape_held));
                 let mut sent = 0u32;
                 let cadence = self.config.keyboard_cadence;
                 for &vk in &vks {
                     self.abort_check()?;
-                    sent += send_key(vk, false)?;
-                    guard.hold_key(vk);
+                    let is_escape = (vk & 0xff) == VK_ESCAPE;
+                    if is_escape {
+                        self.self_escape_held.fetch_add(1, Ordering::AcqRel);
+                    }
+                    match send_key(vk, false) {
+                        Ok(n) => {
+                            sent += n;
+                            guard.hold_key(vk);
+                        }
+                        Err(err) => {
+                            if is_escape {
+                                self.self_escape_held.fetch_sub(1, Ordering::AcqRel);
+                            }
+                            return Err(err);
+                        }
+                    }
                     if cadence.modifier_settle_ms() > 0 && vks.len() > 1 {
                         self.sleep_interruptible(Duration::from_millis(
                             cadence.modifier_settle_ms(),
@@ -976,7 +1011,7 @@ impl NativeSession {
                 if hold > 0 {
                     self.sleep_interruptible(Duration::from_millis(hold.min(10_000)))?;
                 }
-                sent += guard.release_all();
+                sent += guard.release_all()?;
                 Ok(NativeActionResult {
                     ok: true,
                     elapsed_ms: started.elapsed().as_millis() as u64,
@@ -1059,7 +1094,7 @@ impl NativeSession {
         self.check_point_unoccluded((first.x, first.y))?;
         self.check_point_unoccluded((last.x, last.y))?;
         let mod_vks = resolve_modifier_vks(modifiers)?;
-        let mut guard = HeldInputGuard::default();
+        let mut guard = HeldInputGuard::new(Arc::clone(&self.self_escape_held));
 
         // 1. Critically-damped approach flight to stroke start
         let mut sent = self.fly_to(
@@ -1071,8 +1106,9 @@ impl NativeSession {
         )?;
         sent += self.press_modifiers(&mod_vks, &mut guard)?;
 
-        // 2. Press mouse button down at exact start point
+        // 2. Press mouse button down at exact start point (re-verify occlusion after flight)
         self.abort_check()?;
+        self.check_point_unoccluded((first.x, first.y))?;
         sent += send_mouse_button(button, true)?;
         guard.hold_button(button);
         emit(
@@ -1128,7 +1164,7 @@ impl NativeSession {
                 elapsed_ms: started.elapsed().as_millis() as u64,
             },
         );
-        sent += guard.release_all();
+        sent += guard.release_all()?;
 
         Ok(NativeActionResult {
             ok: true,
@@ -1333,13 +1369,21 @@ impl Drop for NativeSession {
     }
 }
 
-#[derive(Default)]
 struct HeldInputGuard {
     buttons: Vec<WindowsPointerButton>,
     keys: Vec<u16>,
+    self_escape_held: Arc<AtomicUsize>,
 }
 
 impl HeldInputGuard {
+    fn new(self_escape_held: Arc<AtomicUsize>) -> Self {
+        Self {
+            buttons: Vec::new(),
+            keys: Vec::new(),
+            self_escape_held,
+        }
+    }
+
     fn hold_button(&mut self, btn: WindowsPointerButton) {
         self.buttons.push(btn);
     }
@@ -1354,19 +1398,45 @@ impl HeldInputGuard {
         self.keys.push(vk);
     }
 
-    fn release_all(&mut self) -> u32 {
+    fn release_all(&mut self) -> Result<u32, NativeSessionError> {
         let mut sent = 0u32;
-        for btn in self.buttons.drain(..).rev() {
-            if let Ok(n) = send_mouse_button(btn, false) {
-                sent += n;
+        let mut first_err: Option<NativeSessionError> = None;
+
+        while let Some(btn) = self.buttons.last().copied() {
+            match send_mouse_button(btn, false) {
+                Ok(n) => {
+                    self.buttons.pop();
+                    sent += n;
+                }
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                    break;
+                }
             }
         }
-        for vk in self.keys.drain(..).rev() {
-            if let Ok(n) = send_key(vk, true) {
-                sent += n;
+        while let Some(vk) = self.keys.last().copied() {
+            match send_key(vk, true) {
+                Ok(n) => {
+                    self.keys.pop();
+                    if (vk & 0xff) == VK_ESCAPE {
+                        self.self_escape_held.fetch_sub(1, Ordering::AcqRel);
+                    }
+                    sent += n;
+                }
+                Err(err) => {
+                    if first_err.is_none() {
+                        first_err = Some(err);
+                    }
+                    break;
+                }
             }
         }
-        sent
+        match first_err {
+            Some(err) => Err(err),
+            None => Ok(sent),
+        }
     }
 }
 
@@ -1426,19 +1496,39 @@ fn resolve_point(
             "window bounds are empty".into(),
         ));
     }
-    let pt = match space {
-        CoordinateSpace::Window => (bx + x, by + y),
+    let (px, py) = match space {
+        CoordinateSpace::Window => (
+            bx.checked_add(x).ok_or_else(|| {
+                NativeSessionError::InvalidAction("window X coordinate overflow".into())
+            })?,
+            by.checked_add(y).ok_or_else(|| {
+                NativeSessionError::InvalidAction("window Y coordinate overflow".into())
+            })?,
+        ),
         CoordinateSpace::Normalized1000 => {
-            let nx = x.clamp(0, 999);
-            let ny = y.clamp(0, 999);
-            (
-                bx + ((i64::from(nx) * i64::from(bw) + 500) / 1000) as i32,
-                by + ((i64::from(ny) * i64::from(bh) + 500) / 1000) as i32,
-            )
+            if !(0..=999).contains(&x) || !(0..=999).contains(&y) {
+                return Err(NativeSessionError::InvalidAction(format!(
+                    "normalized coordinate ({x}, {y}) is outside [0, 999]"
+                )));
+            }
+            let dx = ((i64::from(x) * i64::from(bw) + 500) / 1000).min(i64::from(bw - 1));
+            let dy = ((i64::from(y) * i64::from(bh) + 500) / 1000).min(i64::from(bh - 1));
+            (bx + dx as i32, by + dy as i32)
         }
         CoordinateSpace::Screen => (x, y),
     };
-    Ok(pt)
+    let right = i64::from(bx) + i64::from(bw);
+    let bottom = i64::from(by) + i64::from(bh);
+    let inside = i64::from(px) >= i64::from(bx)
+        && i64::from(px) < right
+        && i64::from(py) >= i64::from(by)
+        && i64::from(py) < bottom;
+    if !inside {
+        return Err(NativeSessionError::InvalidAction(format!(
+            "resolved point ({px}, {py}) lies outside target window bounds [{bx}, {by}, {bw}, {bh}]"
+        )));
+    }
+    Ok((px, py))
 }
 
 fn smart_drag_ms(dist_px: f64) -> u64 {

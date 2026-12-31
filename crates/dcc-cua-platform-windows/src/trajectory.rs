@@ -357,8 +357,20 @@ pub fn interpolate_stroke_hermite(
         );
     }
 
+    let max_points = max_points.clamp(4, 200);
+    // Bound input control points so downstream subdivision budgets never invert clamp bounds.
+    let max_ctrl = (max_points / 2).max(2);
+    let pts: Vec<(f64, f64)> = if pts.len() > max_ctrl {
+        (0..max_ctrl)
+            .map(|i| {
+                let idx = (i * (pts.len() - 1) + (max_ctrl - 1) / 2) / (max_ctrl - 1);
+                pts[idx]
+            })
+            .collect()
+    } else {
+        pts
+    };
     let n = pts.len();
-    let max_points = max_points.clamp(n, 200);
     let duration_ms = duration_ms.clamp(24, 10_000);
 
     // Compute chord lengths and overshoot-clamped Catmull-Rom tangents.
@@ -400,7 +412,9 @@ pub fn interpolate_stroke_hermite(
 
     // Budget per-segment subdivisions proportionally to chord length (~3-5 px step).
     let raw_budget = (total_chord / 4.0).ceil() as usize;
-    let target_samples = raw_budget.clamp(n * 2, max_points - 1);
+    let hi = max_points.saturating_sub(1).max(2);
+    let lo = (n * 2).min(hi);
+    let target_samples = raw_budget.clamp(lo, hi);
 
     let mut dense: Vec<(f64, f64)> = Vec::with_capacity(target_samples + 1);
     dense.push(pts[0]);
