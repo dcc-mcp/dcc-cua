@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
+use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
@@ -26,7 +26,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
     GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WS_DISABLED, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WindowFromPoint,
 };
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::Threading::{
@@ -55,6 +55,7 @@ use crate::trajectory::{
 };
 use crate::wgc::{PersistentWgcCapture, SnapshotDevice};
 
+const LAYERED_CLICK_THROUGH: u32 = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0;
 const PASS_THROUGH_FLAGS: u32 = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0;
 const TOPMOST_DISABLED_PASS_THROUGH: u32 = WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_TOPMOST.0;
 
@@ -1310,7 +1311,26 @@ impl NativeSession {
             let ex = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
             let passive_overlay = (ex & PASS_THROUGH_FLAGS) == PASS_THROUGH_FLAGS
                 || ((style & WS_DISABLED.0) != 0
-                    && (ex & TOPMOST_DISABLED_PASS_THROUGH) == TOPMOST_DISABLED_PASS_THROUGH);
+                    && (ex & TOPMOST_DISABLED_PASS_THROUGH) == TOPMOST_DISABLED_PASS_THROUGH)
+                || ((ex & LAYERED_CLICK_THROUGH) == LAYERED_CLICK_THROUGH && {
+                    // Win32 routes pointer events straight through `WS_EX_LAYERED |
+                    // WS_EX_TRANSPARENT` windows (such as click-through Tauri/Electron
+                    // desktop companions or HUDs without `WS_EX_NOACTIVATE`). Confirm via
+                    // kernel `WindowFromPoint` that this window does not intercept input
+                    // at `s.point` before letting Z-order enumeration continue.
+                    let hit = unsafe {
+                        WindowFromPoint(POINT {
+                            x: s.point.0,
+                            y: s.point.1,
+                        })
+                    };
+                    let hit_root = if hit.0.is_null() {
+                        HWND::default()
+                    } else {
+                        unsafe { GetAncestor(hit, GA_ROOT) }
+                    };
+                    hit != hwnd && hit_root != hwnd
+                });
             if passive_overlay {
                 return BOOL(1);
             }
