@@ -1564,3 +1564,42 @@ pub unsafe extern "C" fn dcc_cua_capture_desktop_frame_v1(
         DccCuaStatus::Ok
     })
 }
+
+/// Unhide and restore a running system-tray-hidden main window matching any
+/// comma-separated executable stem in `process_names` (e.g. `"weixin,wechat"`).
+/// Writes the woken `NativeWindowInfo` JSON (or `null` if none matched) to `out_json`.
+///
+/// # Safety
+/// `names_ptr` must be valid UTF-8 for `names_len` bytes; `out_json` and
+/// `out_error` must be writable when non-null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_wake_tray_window_json_v1(
+    names_ptr: *const u8,
+    names_len: usize,
+    out_json: *mut DccCuaBuffer,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_json);
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        if out_json.is_null() {
+            write_error_out(out_error, "null_pointer", "out_json must not be null");
+            return DccCuaStatus::NullPointer;
+        }
+        let raw = match read_utf8_arg(names_ptr, names_len) {
+            Ok(t) => t,
+            Err((status, msg)) => {
+                write_error_out(out_error, "invalid_argument", msg);
+                return status;
+            }
+        };
+        let names: Vec<&str> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let woken = crate::native::wake_tray_window(&names);
+        let value = serde_json::to_value(&woken).unwrap_or(serde_json::Value::Null);
+        write_json_out(out_json, &value)
+    })
+}

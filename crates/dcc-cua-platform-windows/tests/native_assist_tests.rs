@@ -1,8 +1,32 @@
 #![cfg(windows)]
 
-use dcc_cua_platform_windows::{extract_interactive_ui_elements, validate_open_url};
+use dcc_cua_platform_windows::{
+    extract_interactive_ui_elements, is_tray_main_window_candidate, validate_open_url,
+};
 use rstest::rstest;
 use serde_json::json;
+
+#[rstest]
+#[case("微信", "Qt51514QWindowIcon", [1, 1, 1179, 771], false, false, true)]
+#[case("Weixin", "Qt51514QWindowIcon", [895, 440, 131, 148], false, false, false)]
+#[case("WxTrayIconMessageWindow", "Qt51514WxTrayIconMessageWindowClass", [38, 38, 1440, 769], false, false, false)]
+#[case("Default IME", "IME", [0, 0, 0, 0], false, false, false)]
+#[case("GDI+ Window (WeixinUpdate.exe)", "GDI+ Hook Window Class", [0, 0, 500, 400], false, false, false)]
+#[case("微信", "ConfirmDialog", [335, 256, 510, 260], false, true, false)]
+#[case("微信", "Qt51514QWindowIcon", [1, 1, 1179, 771], true, false, false)]
+fn tray_main_window_candidate_matches_real_main_window_and_rejects_helpers(
+    #[case] title: &str,
+    #[case] class_name: &str,
+    #[case] bounds: [i32; 4],
+    #[case] is_toolwindow: bool,
+    #[case] has_owner: bool,
+    #[case] expected: bool,
+) {
+    assert_eq!(
+        is_tray_main_window_candidate(title, class_name, bounds, is_toolwindow, has_owner),
+        expected
+    );
+}
 
 #[rstest]
 #[case("https://github.com/dcc-mcp", true)]

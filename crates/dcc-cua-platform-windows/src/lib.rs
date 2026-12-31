@@ -195,7 +195,8 @@ pub use native_assist::{
 #[cfg(windows)]
 pub use native_session::{
     CoordinateSpace, NativeAction, NativeActionResult, NativeCapturedFrame, NativeSession,
-    NativeSessionConfig, NativeSessionError, NativeWindowInfo, list_visible_windows,
+    NativeSessionConfig, NativeSessionError, NativeWindowInfo, is_tray_main_window_candidate,
+    list_visible_windows, wake_tray_window,
 };
 pub use related_popups::{
     RelatedPopupCandidate, RelatedPopupSnapshotRegion, compute_clamped_union_bounds,

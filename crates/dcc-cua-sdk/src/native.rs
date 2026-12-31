@@ -17,10 +17,11 @@ pub use dcc_cua_platform_windows::{
     TrajectoryEvent, TrajectoryPhase, WaitForWindowQuery, WindowsPointerButton,
     capture_desktop_frame, critically_damped_ease, effective_flight_distance,
     enumerate_hardware_encoders, extract_interactive_ui_elements, extract_windows_exe,
-    flight_duration_ms, interpolate_drag_eased, interpolate_stroke_hermite, launch_app,
-    launch_via_start_menu, list_installed_apps, list_visible_windows, open_url,
-    parse_windows_lnk_candidates, probe_runtime_capabilities, resolve_windows_lnk_target,
-    sample_approach_flight, snapshot_ui_elements, validate_open_url, wait_for_window,
+    flight_duration_ms, interpolate_drag_eased, interpolate_stroke_hermite,
+    is_tray_main_window_candidate, launch_app, launch_via_start_menu, list_installed_apps,
+    list_visible_windows, open_url, parse_windows_lnk_candidates, probe_runtime_capabilities,
+    resolve_windows_lnk_target, sample_approach_flight, snapshot_ui_elements, validate_open_url,
+    wait_for_window, wake_tray_window,
 };
 
 #[cfg(windows)]
@@ -355,6 +356,10 @@ mod fallback {
 
     pub fn capture_desktop_frame() -> Result<NativeCapturedFrame, String> {
         Err("in-process capture_desktop_frame is currently implemented for Windows".into())
+    }
+
+    pub fn wake_tray_window(_process_names: &[&str]) -> Option<NativeWindowInfo> {
+        None
     }
 }
 
