@@ -412,3 +412,59 @@ fn desktop_target_failure_diagnostic_is_sanitized_and_never_authorizes_input() {
         );
     }
 }
+
+#[rstest]
+fn capture_excluded_non_companion_window_is_never_exempted() {
+    use windows::{
+        Win32::{
+            Foundation::HWND,
+            UI::WindowsAndMessaging::{
+                CreateWindowExW, DestroyWindow, SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE,
+                WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TRANSPARENT, WS_POPUP,
+            },
+        },
+        core::w,
+    };
+
+    struct OwnedWindow(HWND);
+    impl Drop for OwnedWindow {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+
+    let hwnd = unsafe {
+        CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+            w!("STATIC"),
+            w!("dcc-cua-capture-exclusion-guard"),
+            WS_POPUP,
+            0,
+            0,
+            16,
+            16,
+            None,
+            None,
+            None,
+            None,
+        )
+    }
+    .expect("create isolated fixture window");
+    let window = OwnedWindow(hwnd);
+    unsafe {
+        SetWindowDisplayAffinity(window.0, WDA_EXCLUDEFROMCAPTURE)
+            .expect("apply WDA_EXCLUDEFROMCAPTURE to fixture window");
+    }
+
+    // Default scope: no external window is exempted.
+    with_trusted_buddy_overlay_pid(None, || {
+        assert!(!super::is_click_through_buddy_overlay(window.0));
+    });
+    // Even if the current PID is scoped, capture exclusion alone never exempts
+    // a non-companion window class/process.
+    with_trusted_buddy_overlay_pid(Some(std::process::id()), || {
+        assert!(!super::is_click_through_buddy_overlay(window.0));
+    });
+}

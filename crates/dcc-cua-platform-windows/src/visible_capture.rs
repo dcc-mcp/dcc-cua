@@ -27,7 +27,6 @@ use windows::Win32::{
     },
 };
 
-mod agent_overlay;
 pub(crate) mod pointer_route;
 mod process_slot;
 mod qt_savebits;
@@ -1079,8 +1078,7 @@ unsafe extern "system" fn collect_root_z_order(window: HWND, context: LPARAM) ->
     let window_handle = window.0 as usize as u64;
     if visible
         && window_handle != enumeration.target_window_handle
-        && (agent_overlay::is_registered_agent_overlay(window)
-            || is_click_through_buddy_overlay(window))
+        && is_click_through_buddy_overlay(window)
     {
         enumeration.roots.push((window_handle, [0; 4], false));
         return BOOL(1);
