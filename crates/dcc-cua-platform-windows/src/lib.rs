@@ -32,6 +32,8 @@ pub mod hardware_encoders;
 #[cfg(windows)]
 mod input;
 #[cfg(windows)]
+pub mod native_assist;
+#[cfg(windows)]
 mod native_capture_popup;
 #[cfg(windows)]
 mod native_menu_dismiss;
@@ -184,6 +186,11 @@ pub use apps_launch::{
 pub use hardware_encoders::{
     HardwareEncoderInfo, HardwareEncoderInventory, HardwareEncoderVendor, HardwareVideoCodec,
     enumerate_hardware_encoders,
+};
+#[cfg(windows)]
+pub use native_assist::{
+    NativeUiElement, NativeUiSnapshot, capture_desktop_frame, extract_interactive_ui_elements,
+    open_url, snapshot_ui_elements, validate_open_url,
 };
 #[cfg(windows)]
 pub use native_session::{

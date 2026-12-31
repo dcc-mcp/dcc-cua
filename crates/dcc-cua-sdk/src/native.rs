@@ -13,12 +13,14 @@ pub use dcc_cua_platform_windows::{
     HardwareVideoCodec, HighResSleeper, InstalledAppInfo, InstalledAppsCatalog, KeyboardCadence,
     LaunchAppRequest, LaunchAppResult, NativeAction, NativeActionResult, NativeCapturedFrame,
     NativeRuntimeCapabilities, NativeSession, NativeSessionConfig, NativeSessionError,
-    NativeWindowInfo, PointerPacing, ScheduledPoint, TrajectoryEvent, TrajectoryPhase,
-    WaitForWindowQuery, WindowsPointerButton, critically_damped_ease, effective_flight_distance,
-    enumerate_hardware_encoders, extract_windows_exe, flight_duration_ms, interpolate_drag_eased,
-    interpolate_stroke_hermite, launch_app, launch_via_start_menu, list_installed_apps,
-    list_visible_windows, parse_windows_lnk_candidates, probe_runtime_capabilities,
-    resolve_windows_lnk_target, sample_approach_flight, wait_for_window,
+    NativeUiElement, NativeUiSnapshot, NativeWindowInfo, PointerPacing, ScheduledPoint,
+    TrajectoryEvent, TrajectoryPhase, WaitForWindowQuery, WindowsPointerButton,
+    capture_desktop_frame, critically_damped_ease, effective_flight_distance,
+    enumerate_hardware_encoders, extract_interactive_ui_elements, extract_windows_exe,
+    flight_duration_ms, interpolate_drag_eased, interpolate_stroke_hermite, launch_app,
+    launch_via_start_menu, list_installed_apps, list_visible_windows, open_url,
+    parse_windows_lnk_candidates, probe_runtime_capabilities, resolve_windows_lnk_target,
+    sample_approach_flight, snapshot_ui_elements, validate_open_url, wait_for_window,
 };
 
 #[cfg(windows)]
@@ -310,6 +312,49 @@ mod fallback {
 
     pub fn escape_pressed_now() -> bool {
         false
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct NativeUiElement {
+        pub id: u32,
+        pub role: String,
+        pub name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub value: Option<String>,
+        pub bounds: [i32; 4],
+        pub center: [i32; 2],
+        pub enabled: bool,
+        pub focused: bool,
+        pub editable: bool,
+    }
+
+    #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct NativeUiSnapshot {
+        pub pid: u32,
+        pub window_id: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub document_title: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub document_url: Option<String>,
+        pub elements: Vec<NativeUiElement>,
+        pub elapsed_ms: u64,
+    }
+
+    pub fn open_url(_url: &str) -> Result<(), String> {
+        Err("in-process open_url is currently implemented for Windows".into())
+    }
+
+    pub fn snapshot_ui_elements(
+        _pid: u32,
+        _hwnd: u64,
+        _max_nodes: u32,
+        _max_depth: u32,
+    ) -> Result<NativeUiSnapshot, String> {
+        Err("in-process snapshot_ui_elements is currently implemented for Windows".into())
+    }
+
+    pub fn capture_desktop_frame() -> Result<NativeCapturedFrame, String> {
+        Err("in-process capture_desktop_frame is currently implemented for Windows".into())
     }
 }
 
