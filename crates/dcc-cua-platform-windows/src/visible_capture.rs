@@ -27,6 +27,7 @@ use windows::Win32::{
     },
 };
 
+mod agent_overlay;
 pub(crate) mod pointer_route;
 mod process_slot;
 mod qt_savebits;
@@ -870,7 +871,6 @@ impl RootPurpose {
 }
 
 const DCC_BUDDY_OVERLAY_CLASS: &str = "DCC.Buddy.Overlay.v1";
-const DCC_CUA_AGENT_OVERLAY_PIDS: &str = "DCC_CUA_AGENT_OVERLAY_PIDS";
 
 static TRUSTED_BUDDY_OVERLAY_PIDS: std::sync::OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, u32>>,
@@ -955,63 +955,6 @@ fn is_trusted_buddy_process_name(image_path: &[u16]) -> bool {
         || matches("dcc-buddy-daemon.exe")
         || matches("dcc-buddy.exe")
         || matches("dcc-mcp-desktop.exe")
-}
-
-/// Return the explicitly registered Agent UI PIDs that are allowed to be
-/// treated as non-interactive overlays during an exact-window proof.
-///
-/// This is deliberately opt-in and PID-scoped. A full-screen Codex window is
-/// an Agent UI surface, but it must not become an implicit exemption for every
-/// window with the same executable name. The Agent Host sets this value for a
-/// bounded task and clears it when the task ends.
-fn registered_agent_overlay_pids() -> Vec<u32> {
-    std::env::var(DCC_CUA_AGENT_OVERLAY_PIDS)
-        .ok()
-        .into_iter()
-        .flat_map(|raw| {
-            raw.split([',', ';', ' ', '\t', '\r', '\n'])
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
-        .filter_map(|item| item.trim().parse::<u32>().ok())
-        .filter(|pid| *pid != 0)
-        .collect()
-}
-
-fn is_registered_agent_overlay(window: HWND) -> bool {
-    use windows_sys::Win32::System::Threading::{PROCESS_NAME_WIN32, QueryFullProcessImageNameW};
-
-    let mut pid = 0_u32;
-    unsafe { GetWindowThreadProcessId(window, Some(&mut pid)) };
-    if pid == 0 {
-        return false;
-    }
-    let mut buf = [0_u16; 1024];
-    let mut len = buf.len() as u32;
-    let ok = process_slot::query(process_slot::Owner::Companion, pid, |handle| {
-        (unsafe {
-            QueryFullProcessImageNameW(handle, PROCESS_NAME_WIN32, buf.as_mut_ptr(), &mut len)
-        } != 0)
-            .then_some(())
-    });
-    if ok.is_none() || len == 0 || (len as usize) > buf.len() {
-        return false;
-    }
-    let file_name = buf[..len as usize]
-        .rsplit(|&unit| unit == u16::from(b'\\') || unit == u16::from(b'/'))
-        .next()
-        .unwrap_or(&buf[..len as usize]);
-    let is_agent_image = ["ChatGPT.exe", "Codex.exe", "Antigravity.exe"]
-        .into_iter()
-        .any(|expected| {
-            file_name.len() == expected.len()
-                && file_name.iter().zip(expected.bytes()).all(|(&unit, byte)| {
-                    u8::try_from(unit).is_ok_and(|actual| actual.eq_ignore_ascii_case(&byte))
-                })
-        });
-    is_agent_image
-        && (registered_agent_overlay_pids().is_empty()
-            || registered_agent_overlay_pids().contains(&pid))
 }
 
 fn window_belongs_to_trusted_buddy(window: HWND) -> bool {
@@ -1134,20 +1077,10 @@ unsafe extern "system" fn collect_root_z_order(window: HWND, context: LPARAM) ->
     }
     let visible = unsafe { IsWindowVisible(window) }.as_bool();
     let window_handle = window.0 as usize as u64;
-    // Explicitly registered Agent UI surfaces are control overlays. They may
-    // cover the desktop visually, but they cannot receive the target's input
-    // and must not make the exact target fail closed as an unrelated foreign
-    // occluder. The PID and executable name are revalidated on every pass.
     if visible
         && window_handle != enumeration.target_window_handle
-        && is_registered_agent_overlay(window)
-    {
-        enumeration.roots.push((window_handle, [0; 4], false));
-        return BOOL(1);
-    }
-    if visible
-        && window_handle != enumeration.target_window_handle
-        && is_click_through_buddy_overlay(window)
+        && (agent_overlay::is_registered_agent_overlay(window)
+            || is_click_through_buddy_overlay(window))
     {
         enumeration.roots.push((window_handle, [0; 4], false));
         return BOOL(1);
