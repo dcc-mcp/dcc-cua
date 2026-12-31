@@ -10,6 +10,7 @@
 //!   (overshoot-safe tangents + arc-length parameterization).
 
 use serde::{Deserialize, Serialize};
+#[cfg(windows)]
 use std::time::{Duration, Instant};
 
 const CRITICALLY_DAMPED_OMEGA: f64 = 7.0;
