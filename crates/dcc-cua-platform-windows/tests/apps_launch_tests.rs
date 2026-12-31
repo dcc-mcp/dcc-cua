@@ -28,7 +28,7 @@ fn extract_windows_exe_cases(#[case] raw: &str, #[case] expected: Option<&str>) 
     assert_eq!(extract_windows_exe(raw).as_deref(), expected);
 }
 
-#[test]
+#[rstest]
 fn parse_windows_lnk_candidates_reads_unicode_linkinfo_and_env_block() {
     let mut bytes = vec![0u8; 76];
     bytes[0..4].copy_from_slice(&0x4Cu32.to_le_bytes());
@@ -70,10 +70,15 @@ fn parse_windows_lnk_candidates_reads_unicode_linkinfo_and_env_block() {
     assert!(cands.iter().any(|c| c == r"C:\Windows\System32\mstsc.exe"));
 }
 
-#[test]
-fn start_menu_launcher_rejects_empty_multiline_and_oversized_queries() {
-    assert!(launch_via_start_menu("", 2_000).is_err());
-    assert!(launch_via_start_menu("   ", 2_000).is_err());
-    assert!(launch_via_start_menu("Blender\ncalc", 2_000).is_err());
+#[rstest]
+#[case("")]
+#[case("   ")]
+#[case("Blender\ncalc")]
+fn start_menu_launcher_rejects_invalid_queries(#[case] query: &str) {
+    assert!(launch_via_start_menu(query, 2_000).is_err());
+}
+
+#[rstest]
+fn start_menu_launcher_rejects_oversized_query() {
     assert!(launch_via_start_menu(&"a".repeat(80), 2_000).is_err());
 }
