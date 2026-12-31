@@ -23,10 +23,11 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetThreadDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor, GetClassNameW,
-    GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
-    GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, WS_DISABLED, WS_EX_LAYERED,
-    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WindowFromPoint,
+    BringWindowToTop, EnumWindows, GA_ROOT, GA_ROOTOWNER, GWL_EXSTYLE, GWL_STYLE, GetAncestor,
+    GetClassNameW, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, GetWindowTextLengthW,
+    GetWindowTextW, GetWindowThreadProcessId, IsIconic, IsWindow, IsWindowVisible, SW_RESTORE,
+    SW_SHOW, SetForegroundWindow, ShowWindow, WS_DISABLED, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WindowFromPoint,
 };
 use windows_sys::Win32::Foundation::CloseHandle;
 use windows_sys::Win32::System::Threading::{
@@ -276,6 +277,164 @@ pub fn list_visible_windows(
         let _ = EnumWindows(Some(enum_proc), LPARAM((&raw mut state) as isize));
     }
     state.out
+}
+
+/// Pure classifier deciding whether a hidden top-level Win32 window is a real
+/// application main window sitting in the Windows System Tray (e.g. WeChat 4.0
+/// `Weixin.exe` `Qt51514QWindowIcon`, WXWork, QQ, Feishu, DingTalk, WorkBuddy)
+/// rather than an invisible helper/IME/tray-message/GDI+ window.
+pub fn is_tray_main_window_candidate(
+    title: &str,
+    class_name: &str,
+    bounds: [i32; 4],
+    is_toolwindow: bool,
+    has_owner: bool,
+) -> bool {
+    if is_toolwindow || has_owner {
+        return false;
+    }
+    let trimmed = title.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if bounds[2] < 300 || bounds[3] < 200 {
+        return false;
+    }
+    let cls = class_name.to_ascii_lowercase();
+    if cls.is_empty()
+        || cls == "ime"
+        || cls == "button"
+        || cls == "static"
+        || cls.contains("trayicon")
+        || cls.contains("messagewindow")
+        || cls.contains("hotplug")
+        || cls.contains("crashpad")
+        || cls.contains("tooltip")
+        || cls.contains("popupshadow")
+        || cls.contains("gdi+")
+        || cls.contains("msctfime")
+    {
+        return false;
+    }
+    true
+}
+
+fn normalize_proc_stem(raw: &str) -> String {
+    let trimmed = raw.trim().to_ascii_lowercase();
+    let stem = trimmed.strip_suffix(".exe").unwrap_or(&trimmed);
+    stem.chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+}
+
+/// Find a running system-tray-hidden main window whose executable stem matches
+/// any entry in `process_names` (e.g. `&["weixin", "wechat"]`), unhide and
+/// restore it (`SW_SHOW` + `SW_RESTORE` + `SetForegroundWindow`), and return
+/// its live [`NativeWindowInfo`] once visible.
+pub fn wake_tray_window(process_names: &[&str]) -> Option<NativeWindowInfo> {
+    let targets: Vec<String> = process_names
+        .iter()
+        .map(|s| normalize_proc_stem(s))
+        .filter(|s| !s.is_empty())
+        .collect();
+    if targets.is_empty() {
+        return None;
+    }
+    let _dpi = PmV2DpiGuard::enter();
+
+    struct Candidate {
+        hwnd: HWND,
+        pid: u32,
+        area: u64,
+        visible: bool,
+    }
+    struct State {
+        targets: Vec<String>,
+        best: Option<Candidate>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let state = unsafe { &mut *(lparam.0 as *mut State) };
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == 0 {
+            return BOOL(1);
+        }
+        let app_name = process_basename(pid);
+        let norm = normalize_proc_stem(&app_name);
+        if !state.targets.iter().any(|t| t == &norm) {
+            return BOOL(1);
+        }
+        let ex_style = unsafe { GetWindowLongPtrW(hwnd, GWL_EXSTYLE) } as u32;
+        let is_toolwindow = (ex_style & WS_EX_TOOLWINDOW.0) != 0;
+        let id = hwnd.0 as usize as u64;
+        let owner = unsafe { GetAncestor(hwnd, GA_ROOTOWNER) }.0 as usize as u64;
+        let has_owner = owner != 0 && owner != id;
+        let title = read_window_title(hwnd);
+        let class_name = read_window_class(hwnd);
+        let bounds = window_physical_bounds(hwnd).unwrap_or([0, 0, 0, 0]);
+        if !is_tray_main_window_candidate(&title, &class_name, bounds, is_toolwindow, has_owner) {
+            return BOOL(1);
+        }
+        let visible = unsafe { IsWindowVisible(hwnd) }.as_bool();
+        let area = u64::from(bounds[2].max(0) as u32) * u64::from(bounds[3].max(0) as u32);
+        let replace = match &state.best {
+            None => true,
+            Some(prev) => (visible, area) > (prev.visible, prev.area),
+        };
+        if replace {
+            state.best = Some(Candidate {
+                hwnd,
+                pid,
+                area,
+                visible,
+            });
+        }
+        BOOL(1)
+    }
+
+    let mut state = State {
+        targets,
+        best: None,
+    };
+    unsafe {
+        let _ = EnumWindows(Some(enum_proc), LPARAM((&raw mut state) as isize));
+    }
+    let chosen = state.best?;
+    unsafe {
+        let _ = ShowWindow(chosen.hwnd, SW_SHOW);
+        if IsIconic(chosen.hwnd).as_bool() || !chosen.visible {
+            let _ = ShowWindow(chosen.hwnd, SW_RESTORE);
+        }
+        let _ = BringWindowToTop(chosen.hwnd);
+        let _ = SetForegroundWindow(chosen.hwnd);
+    }
+    // Give Qt/Electron/Win32 a brief frame to flip WS_VISIBLE and settle bounds.
+    let deadline = Instant::now() + Duration::from_millis(350);
+    while Instant::now() < deadline {
+        if unsafe { IsWindowVisible(chosen.hwnd) }.as_bool() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    if !unsafe { IsWindowVisible(chosen.hwnd) }.as_bool() {
+        return None;
+    }
+    let hwnd_u64 = chosen.hwnd.0 as usize as u64;
+    let fg = unsafe { GetForegroundWindow() }.0 as usize as u64;
+    let bounds = window_physical_bounds(chosen.hwnd).unwrap_or([0, 0, 0, 0]);
+    let dpi = unsafe { GetDpiForWindow(chosen.hwnd) }.max(96);
+    Some(NativeWindowInfo {
+        pid: chosen.pid,
+        window_id: hwnd_u64,
+        title: read_window_title(chosen.hwnd),
+        app_name: process_basename(chosen.pid),
+        class_name: read_window_class(chosen.hwnd),
+        owner_window_id: None,
+        bounds,
+        dpi,
+        is_foreground: hwnd_u64 == fg,
+        minimized: unsafe { IsIconic(chosen.hwnd) }.as_bool(),
+        visible: true,
+    })
 }
 
 /// Configuration for [`NativeSession::open`].

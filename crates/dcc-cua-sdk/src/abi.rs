@@ -1431,3 +1431,175 @@ pub unsafe extern "C" fn dcc_cua_runtime_capabilities_json_v1(
         write_json_out(out_json, &value)
     })
 }
+
+/// Open a validated `http://` or `https://` URL directly in the user's default
+/// browser in-process (zero sidecar or shell spawn).
+///
+/// # Safety
+/// `url_ptr` must be valid UTF-8 for `url_len` bytes; `out_error` must be writable when non-null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_open_url_v1(
+    url_ptr: *const u8,
+    url_len: usize,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        let url = match read_utf8_arg(url_ptr, url_len) {
+            Ok(t) => t,
+            Err((status, msg)) => {
+                write_error_out(out_error, "invalid_argument", msg);
+                return status;
+            }
+        };
+        match crate::native::open_url(url) {
+            Ok(()) => DccCuaStatus::Ok,
+            Err(err) => {
+                let is_runtime_err = err.contains("ShellExecuteW")
+                    || err.contains("currently implemented for Windows");
+                if is_runtime_err {
+                    write_error_out(out_error, "open_url_failed", err);
+                    DccCuaStatus::RuntimeUnavailable
+                } else {
+                    write_error_out(out_error, "invalid_argument", err);
+                    DccCuaStatus::InvalidArgument
+                }
+            }
+        }
+    })
+}
+
+/// Snapshot compact interactive UI Automation controls (`#1..#N`) for `(pid, hwnd)`
+/// directly in-process with password/credential fields redacted.
+///
+/// # Safety
+/// `out_json` and `out_error`, when non-null, must point to writable `DccCuaBuffer`s.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_snapshot_ui_elements_json_v1(
+    pid: u32,
+    hwnd: u64,
+    max_nodes: u32,
+    max_depth: u32,
+    out_json: *mut DccCuaBuffer,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_json);
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        if out_json.is_null() {
+            write_error_out(out_error, "null_pointer", "out_json must not be null");
+            return DccCuaStatus::NullPointer;
+        }
+        match crate::native::snapshot_ui_elements(pid, hwnd, max_nodes, max_depth) {
+            Ok(snap) => {
+                let value = serde_json::to_value(&snap).unwrap_or_else(|_| json!({}));
+                write_json_out(out_json, &value)
+            }
+            Err(err) => {
+                write_error_out(out_error, "uia_snapshot_failed", err);
+                DccCuaStatus::RuntimeUnavailable
+            }
+        }
+    })
+}
+
+/// Capture the primary monitor directly in-process as BGRA8 or JPEG.
+///
+/// # Safety
+/// `out_frame` and `out_error`, when non-null, must point to writable memory.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_capture_desktop_frame_v1(
+    jpeg_quality: f32,
+    out_frame: *mut DccCuaFrame,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        if out_frame.is_null() {
+            write_error_out(out_error, "null_pointer", "out_frame must not be null");
+            return DccCuaStatus::NullPointer;
+        }
+        // SAFETY: `out_frame` was validated non-null.
+        unsafe {
+            *out_frame = DccCuaFrame::empty();
+        }
+        let frame = match crate::native::capture_desktop_frame() {
+            Ok(f) => f,
+            Err(err) => {
+                write_error_out(out_error, "capture_failed", err);
+                return DccCuaStatus::RuntimeUnavailable;
+            }
+        };
+        let (format, bytes) = if jpeg_quality > 0.0 {
+            match frame.encode_jpeg(jpeg_quality.clamp(0.1, 1.0)) {
+                Ok(jpeg) => (DCC_CUA_FRAME_FORMAT_JPEG, jpeg),
+                Err(err) => {
+                    write_error_out(out_error, "encode_failed", err);
+                    return DccCuaStatus::Internal;
+                }
+            }
+        } else {
+            (
+                DCC_CUA_FRAME_FORMAT_BGRA8,
+                std::sync::Arc::unwrap_or_clone(frame.bgra),
+            )
+        };
+        // SAFETY: `out_frame` was validated non-null.
+        unsafe {
+            *out_frame = DccCuaFrame {
+                width: frame.width,
+                height: frame.height,
+                bounds_x: frame.bounds[0],
+                bounds_y: frame.bounds[1],
+                bounds_w: frame.bounds[2],
+                bounds_h: frame.bounds[3],
+                dpi: frame.dpi,
+                format,
+                sequence: frame.sequence,
+                capture_ms: frame.capture_ms,
+                reused_cached: frame.reused_cached,
+                data: DccCuaBuffer::from_vec(bytes),
+            };
+        }
+        DccCuaStatus::Ok
+    })
+}
+
+/// Unhide and restore a running system-tray-hidden main window matching any
+/// comma-separated executable stem in `process_names` (e.g. `"weixin,wechat"`).
+/// Writes the woken `NativeWindowInfo` JSON (or `null` if none matched) to `out_json`.
+///
+/// # Safety
+/// `names_ptr` must be valid UTF-8 for `names_len` bytes; `out_json` and
+/// `out_error` must be writable when non-null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn dcc_cua_wake_tray_window_json_v1(
+    names_ptr: *const u8,
+    names_len: usize,
+    out_json: *mut DccCuaBuffer,
+    out_error: *mut DccCuaBuffer,
+) -> DccCuaStatus {
+    clear_buffer_out(out_json);
+    clear_buffer_out(out_error);
+    ffi_guard(out_error, || {
+        if out_json.is_null() {
+            write_error_out(out_error, "null_pointer", "out_json must not be null");
+            return DccCuaStatus::NullPointer;
+        }
+        let raw = match read_utf8_arg(names_ptr, names_len) {
+            Ok(t) => t,
+            Err((status, msg)) => {
+                write_error_out(out_error, "invalid_argument", msg);
+                return status;
+            }
+        };
+        let names: Vec<&str> = raw
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let woken = crate::native::wake_tray_window(&names);
+        let value = serde_json::to_value(&woken).unwrap_or(serde_json::Value::Null);
+        write_json_out(out_json, &value)
+    })
+}

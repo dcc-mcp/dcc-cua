@@ -32,6 +32,8 @@ pub mod hardware_encoders;
 #[cfg(windows)]
 mod input;
 #[cfg(windows)]
+pub mod native_assist;
+#[cfg(windows)]
 mod native_capture_popup;
 #[cfg(windows)]
 mod native_menu_dismiss;
@@ -176,8 +178,9 @@ pub fn desktop_state() -> WindowsDesktopState {
 #[cfg(windows)]
 pub use apps_launch::{
     InstalledAppInfo, InstalledAppsCatalog, LaunchAppRequest, LaunchAppResult,
-    NativeRuntimeCapabilities, WaitForWindowQuery, launch_app, list_installed_apps,
-    probe_runtime_capabilities, wait_for_window,
+    NativeRuntimeCapabilities, WaitForWindowQuery, extract_windows_exe, launch_app,
+    launch_via_start_menu, list_installed_apps, parse_windows_lnk_candidates,
+    probe_runtime_capabilities, resolve_windows_lnk_target, wait_for_window,
 };
 #[cfg(windows)]
 pub use hardware_encoders::{
@@ -185,9 +188,15 @@ pub use hardware_encoders::{
     enumerate_hardware_encoders,
 };
 #[cfg(windows)]
+pub use native_assist::{
+    NativeUiElement, NativeUiSnapshot, capture_desktop_frame, extract_interactive_ui_elements,
+    open_url, snapshot_ui_elements, validate_open_url,
+};
+#[cfg(windows)]
 pub use native_session::{
     CoordinateSpace, NativeAction, NativeActionResult, NativeCapturedFrame, NativeSession,
-    NativeSessionConfig, NativeSessionError, NativeWindowInfo, list_visible_windows,
+    NativeSessionConfig, NativeSessionError, NativeWindowInfo, is_tray_main_window_candidate,
+    list_visible_windows, wake_tray_window,
 };
 pub use related_popups::{
     RelatedPopupCandidate, RelatedPopupSnapshotRegion, compute_clamped_union_bounds,

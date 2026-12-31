@@ -376,6 +376,54 @@ DCC_CUA_API DccCuaStatus dcc_cua_runtime_capabilities_json_v1(
     DccCuaBuffer *out_json,
     DccCuaBuffer *out_error);
 
+/**
+ * Open a validated `http://` or `https://` URL in the user's default browser.
+ * Returns `DCC_CUA_STATUS_INVALID_ARGUMENT` for invalid URL input and
+ * `DCC_CUA_STATUS_RUNTIME_UNAVAILABLE` for unsupported-platform or shell launch
+ * failures. Release `out_error` with `dcc_cua_buffer_free_v1`.
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_open_url_v1(const uint8_t *url_ptr,
+                                             size_t url_len,
+                                             DccCuaBuffer *out_error);
+
+/**
+ * Snapshot compact interactive UI Automation controls (`#1..#N`) for
+ * `(pid, hwnd)` with password/credential fields redacted.
+ * Caller owns `out_json` and `out_error`; release both with
+ * `dcc_cua_buffer_free_v1`.
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_snapshot_ui_elements_json_v1(
+    uint32_t pid,
+    uint64_t hwnd,
+    uint32_t max_nodes,
+    uint32_t max_depth,
+    DccCuaBuffer *out_json,
+    DccCuaBuffer *out_error);
+
+/**
+ * Capture the primary monitor in-process as BGRA8 (`jpeg_quality <= 0.0f`) or
+ * JPEG (`jpeg_quality > 0.0f`, clamped to `[0.1f, 1.0f]`).
+ * Caller owns `out_frame` and `out_error`; release `out_frame` with
+ * `dcc_cua_frame_free_v1` and `out_error` with `dcc_cua_buffer_free_v1`.
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_capture_desktop_frame_v1(
+    float jpeg_quality,
+    DccCuaFrame *out_frame,
+    DccCuaBuffer *out_error);
+
+/**
+ * Unhide and restore a running system-tray-hidden main window matching any
+ * comma-separated executable stem in `names_ptr` (e.g. `"weixin,wechat"`).
+ * Writes the woken `NativeWindowInfo` JSON (or `null`) to `out_json`.
+ * Caller owns `out_json` and `out_error`; release both with
+ * `dcc_cua_buffer_free_v1`.
+ */
+DCC_CUA_API DccCuaStatus dcc_cua_wake_tray_window_json_v1(
+    const uint8_t *names_ptr,
+    size_t names_len,
+    DccCuaBuffer *out_json,
+    DccCuaBuffer *out_error);
+
 #ifdef __cplusplus
 }  /* extern "C" */
 #endif
