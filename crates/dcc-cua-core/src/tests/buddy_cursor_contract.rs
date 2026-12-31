@@ -233,6 +233,47 @@ fn rejects_digest_mismatch_and_invalid_contracts() {
             ..
         })
     ));
+
+    // Unsupported role kind rejected.
+    let mut bad = sample_contract_json();
+    bad["roles"]["dynamic-studio-role"]["kind"] = json!("unsupported");
+    assert!(matches!(
+        BuddyCursorContract::from_json_bytes(&serde_json::to_vec(&bad).unwrap()),
+        Err(CursorContractError::InvalidField {
+            field: "roles.kind",
+            ..
+        })
+    ));
+
+    // portrait_variant with slots instead of sources rejected.
+    let mut bad = sample_contract_json();
+    bad["roles"]["dynamic-studio-role"]["kind"] = json!("portrait_variant");
+    assert!(matches!(
+        BuddyCursorContract::from_json_bytes(&serde_json::to_vec(&bad).unwrap()),
+        Err(CursorContractError::InvalidField { field: "roles", .. })
+    ));
+
+    // studio_profile with sources instead of slots rejected.
+    let mut bad = sample_contract_json();
+    bad["roles"]["dynamic-portrait-variant"]["kind"] = json!("studio_profile");
+    assert!(matches!(
+        BuddyCursorContract::from_json_bytes(&serde_json::to_vec(&bad).unwrap()),
+        Err(CursorContractError::InvalidField { field: "roles", .. })
+    ));
+
+    // Ordinary asset key named "takeover" rejected to avoid sentinel collision.
+    let mut bad = sample_contract_json();
+    bad["roles"]["dynamic-studio-role"]["slots"]["takeover"] = json!({
+        "path": "studio/pets/dynamic/takeover.png",
+        "sha256": SAMPLE_SHA
+    });
+    assert!(matches!(
+        BuddyCursorContract::from_json_bytes(&serde_json::to_vec(&bad).unwrap()),
+        Err(CursorContractError::InvalidField {
+            field: "roles.assets",
+            ..
+        })
+    ));
 }
 
 #[rstest]
@@ -249,12 +290,56 @@ fn rejects_unknown_role_state_and_pin_mismatch() {
         Err(CursorContractError::UnknownState { .. })
     ));
 
+    // A non-takeover state whose target happens to be "takeover" in an unvalidated struct
+    // must not be treated as a takeover event.
+    let mut unvalidated = contract.clone();
+    unvalidated
+        .roles
+        .get_mut("dynamic-studio-role")
+        .unwrap()
+        .states
+        .insert("idle".to_owned(), TAKEOVER_STATE.to_owned());
+    assert!(matches!(
+        unvalidated.resolve_role_state("dynamic-studio-role", "idle", true),
+        Err(CursorContractError::UnknownState { .. })
+    ));
+
     let mut pin = PinnedArtworkCursorRef::load_pinned().unwrap();
     pin.contract_version = "9.9.9".to_owned();
     assert!(matches!(
         contract.validate_against_pin(&pin),
         Err(CursorContractError::PinMismatch {
             field: "contract_version",
+            ..
+        })
+    ));
+
+    let mut pin = PinnedArtworkCursorRef::load_pinned().unwrap();
+    pin.studio_version = "9.9.9".to_owned();
+    assert!(matches!(
+        contract.validate_against_pin(&pin),
+        Err(CursorContractError::PinMismatch {
+            field: "studio_version",
+            ..
+        })
+    ));
+
+    let mut pin = PinnedArtworkCursorRef::load_pinned().unwrap();
+    pin.presentation_policy.cua_v2_fallback.canvas = [0, 0];
+    assert!(matches!(
+        contract.validate_against_pin(&pin),
+        Err(CursorContractError::PinMismatch {
+            field: "presentation_policy.cua_v2_fallback",
+            ..
+        })
+    ));
+
+    let mut pin = PinnedArtworkCursorRef::load_pinned().unwrap();
+    pin.presentation_policy.cua_v2_fallback.authored_hotspot = [999, 999];
+    assert!(matches!(
+        contract.validate_against_pin(&pin),
+        Err(CursorContractError::PinMismatch {
+            field: "presentation_policy.cua_v2_fallback",
             ..
         })
     ));

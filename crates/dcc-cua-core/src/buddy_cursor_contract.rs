@@ -219,10 +219,9 @@ impl BuddyCursorRole {
     /// Return the asset map for this role (`slots` for studio profiles, `sources` for portrait variants).
     #[must_use]
     pub fn assets(&self) -> &BTreeMap<String, BuddyCursorAssetRef> {
-        if !self.slots.is_empty() {
-            &self.slots
-        } else {
-            &self.sources
+        match self.kind.as_str() {
+            "portrait_variant" => &self.sources,
+            _ => &self.slots,
         }
     }
 }
@@ -345,17 +344,42 @@ impl BuddyCursorContract {
             if role_key.trim().is_empty() || role.id.trim().is_empty() {
                 return Err(invalid("roles", "role key and id must not be empty"));
             }
-            if !role.slots.is_empty() && !role.sources.is_empty() {
+            let assets = match role.kind.as_str() {
+                "studio_profile" => {
+                    if role.slots.is_empty() || !role.sources.is_empty() {
+                        return Err(invalid(
+                            "roles",
+                            format!(
+                                "studio_profile role '{role_key}' must declare non-empty 'slots' and no 'sources'"
+                            ),
+                        ));
+                    }
+                    &role.slots
+                }
+                "portrait_variant" => {
+                    if role.sources.is_empty() || !role.slots.is_empty() {
+                        return Err(invalid(
+                            "roles",
+                            format!(
+                                "portrait_variant role '{role_key}' must declare non-empty 'sources' and no 'slots'"
+                            ),
+                        ));
+                    }
+                    &role.sources
+                }
+                other => {
+                    return Err(invalid(
+                        "roles.kind",
+                        format!("role '{role_key}' has unsupported kind '{other}'"),
+                    ));
+                }
+            };
+            if assets.contains_key(TAKEOVER_STATE) {
                 return Err(invalid(
-                    "roles",
-                    format!("role '{role_key}' must declare either 'slots' or 'sources', not both"),
-                ));
-            }
-            let assets = role.assets();
-            if assets.is_empty() {
-                return Err(invalid(
-                    "roles",
-                    format!("role '{role_key}' must declare at least one asset"),
+                    "roles.assets",
+                    format!(
+                        "role '{role_key}' must not use reserved key '{TAKEOVER_STATE}' as an ordinary asset"
+                    ),
                 ));
             }
             for asset in assets.values() {
@@ -408,6 +432,13 @@ impl BuddyCursorContract {
                 actual: self.version.clone(),
             });
         }
+        if self.studio_version != pin.studio_version {
+            return Err(CursorContractError::PinMismatch {
+                field: "studio_version",
+                pinned: pin.studio_version.clone(),
+                actual: self.studio_version.clone(),
+            });
+        }
         if self.logical_size != pin.invariants.logical_size {
             return Err(CursorContractError::PinMismatch {
                 field: "logical_size",
@@ -429,13 +460,11 @@ impl BuddyCursorContract {
                 actual: self.presentation_policy.preferred_path.clone(),
             });
         }
-        if self.presentation_policy.cua_v2_fallback.profile
-            != pin.presentation_policy.cua_v2_fallback.profile
-        {
+        if self.presentation_policy.cua_v2_fallback != pin.presentation_policy.cua_v2_fallback {
             return Err(CursorContractError::PinMismatch {
-                field: "presentation_policy.cua_v2_fallback.profile",
-                pinned: pin.presentation_policy.cua_v2_fallback.profile.clone(),
-                actual: self.presentation_policy.cua_v2_fallback.profile.clone(),
+                field: "presentation_policy.cua_v2_fallback",
+                pinned: format!("{:?}", pin.presentation_policy.cua_v2_fallback),
+                actual: format!("{:?}", self.presentation_policy.cua_v2_fallback),
             });
         }
         Ok(())
@@ -462,7 +491,7 @@ impl BuddyCursorContract {
                 role: role_key.to_owned(),
                 state: state.to_owned(),
             })?;
-        if state == TAKEOVER_STATE || target == TAKEOVER_STATE {
+        if state == TAKEOVER_STATE {
             return Ok(CursorPresentationResolution::HiddenForTakeover {
                 role_id: &role.id,
                 native_owner_preserved: true,
