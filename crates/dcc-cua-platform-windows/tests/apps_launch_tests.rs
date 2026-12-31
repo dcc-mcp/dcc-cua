@@ -18,6 +18,9 @@ use rstest::rstest;
     r"C:\Windows\System32\notepad.exe",
     Some(r"C:\Windows\System32\notepad.exe")
 )]
+#[case(r"C:\Apps\app.exe 参数", Some(r"C:\Apps\app.exe"))]
+#[case(r"C:\Apps\测试测试a.exe", Some(r"C:\Apps\测试测试a.exe"))]
+#[case(r"C:\Apps\测试-launcher.exe", Some(r"C:\Apps\测试-launcher.exe"))]
 #[case(
     r"shell:appsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
     None
