@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "artwork_repo": "dcc-mcp/artwork",
+  "artwork_commit": "f97df21b66d0f07a0671643a89e2792c4f60bb84",
+  "contract_path": "studio/cursors/contract.json",
+  "contract_sha256": "f328c402dbfbd1b558e413e55b12f6df2047e1b748452d30bdbf237c399b1ea3",
+  "source_pack_sha256": "22829455f39dc9d5134c7c6a0038dab46594f340182fad2a868e4c1a695bc869",
+  "contract_version": "0.1.0",
+  "studio_version": "0.2.0-rc.1",
+  "presentation_policy": {
+    "preferred_path": "transparent_source_raster",
+    "cua_v2_fallback": {
+      "profile": "cua-driver-actions-v2",
+      "canvas": [128, 128],
+      "authored_hotspot": [55, 30],
+      "compiler_version": "0.86.0",
+      "fidelity_note": "approximate vector representation of raster source; not pixel-identical"
+    },
+    "missing_or_unsupported": "fallback to native host safe pointer without altering permissions or routing"
+  },
+  "invariants": {
+    "logical_size": 32,
+    "logical_anchor": [4, 4],
+    "takeover_hides_agent_portrait": true,
+    "terminal_states_require_readback": ["done", "failed"],
+    "click_flash_ms": 150
+  }
+}

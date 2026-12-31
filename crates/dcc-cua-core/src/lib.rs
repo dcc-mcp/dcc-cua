@@ -6,6 +6,7 @@
 
 mod accessibility_snapshot;
 mod action_effect;
+pub mod buddy_cursor_contract;
 mod capture_diagnostics;
 mod context_only;
 mod contracts;

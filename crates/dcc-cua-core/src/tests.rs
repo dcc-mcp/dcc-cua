@@ -157,6 +157,7 @@ macro_rules! run_combined_down_drag_sequence {
     };
 }
 
+mod buddy_cursor_contract;
 mod drag;
 mod drag_windows;
 mod error_contracts;
