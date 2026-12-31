@@ -20,3 +20,19 @@ cua-cursor-theme validate assets/cursor-theme/dcc-cua.cua-theme
 
 The source design and this derivative are MIT licensed. See the repository and
 upstream CUA license notices.
+
+## Shared Buddy state-driven cursor contract
+
+`artwork-cursor-contract.json` pins the merged immutable `dcc-mcp/artwork`
+source contract (`studio/cursors/contract.json`) by commit SHA and SHA-256
+digest. Profiles and approved portrait variants are loaded dynamically by
+`dcc_cua_core::buddy_cursor_contract` without hard-coding a role registry.
+
+- **Preferred path**: transparent source raster artwork anchored at logical
+  hotspot `(4, 4)` inside a `32x32` logical canvas.
+- **Compatible vector fallback**: `dcc-cua.cua-theme` (`cua-driver-actions-v2`)
+  remains an approximate vector representation and is not pixel-identical to
+  the raster source.
+- **Invariants**: `takeover` hides the Agent portrait and preserves native
+  user cursor ownership; `done` and `failed` require confirmed runtime
+  readback; authorization, Stop, and routing remain unchanged.
